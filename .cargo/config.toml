@@ -1,0 +1,75 @@
+# The busbar release ed25519 PUBLIC key is a build input (the repository variable
+# BUSBAR_RELEASE_PUBKEY in CI; not a secret): plugin-loader embeds it at build time so a binary
+# trusts first-party plugins with zero configuration. A keyless build refuses every published
+# first-party plugin, which the upgrade tests treat as a failed candidate at setup; the suite sets
+# the variable to its own run key at its candidate build.
+#
+# The retired 1.5 key (b18395a3…), whose seed lived in a GitHub org secret, is NOT committed here,
+# and plugin-loader refuses what it signed even in a build that embeds it (RETIRED_RELEASE_KEYS).
+# No key is committed until the 1.6.0 key ceremony (#1713) names the new roots.
+
+# W17, THE LINKING DESIGN: every shipped binary and every plugin cdylib needs nothing at run time
+# beyond the OS's own C runtime. On Windows that means the MSVC CRT is linked STATICALLY, so neither
+# busbar.exe nor a plugin DLL needs the Visual C++ Redistributable. One CRT per module is safe here
+# because the plugin memory ABI never frees across the boundary: each side frees only what it
+# allocated (busbar-contract abi/host/hook.rs HostBuf, abi/host/service.rs caller-sized buffers).
+# A build that sets RUSTFLAGS itself bypasses this table (cargo's precedence), so the release
+# builders carry the same flag (busbar-release build, the shared release tooling; scripts/pgo-build.sh: CRT_FLAG), and the
+# `runtime_deps` row of release/artifact-contract.json asserts it on the shipped bytes.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# Qualified first-party builds use the official aws-lc-sys vendored, static AWS-LC.
+# Target-suffixed inputs take precedence upstream, so force both forms for each release target.
+# An explicit AWS_LC_SYS_SYSTEM_DIR remains a contradictory input and is refused upstream.
+# Cargo discovers this file from its invocation directory; dependency checkouts do not impose it
+# on consumer roots. Plugin and generated-workspace build roots must carry these [env] settings.
+[env]
+AWS_LC_SYS_USE_SYSTEM = { value = "0", force = true }
+AWS_LC_SYS_STATIC = { value = "1", force = true }
+AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu = { value = "0", force = true }
+AWS_LC_SYS_STATIC_x86_64_unknown_linux_gnu = { value = "1", force = true }
+AWS_LC_SYS_USE_SYSTEM_aarch64_unknown_linux_gnu = { value = "0", force = true }
+AWS_LC_SYS_STATIC_aarch64_unknown_linux_gnu = { value = "1", force = true }
+AWS_LC_SYS_USE_SYSTEM_x86_64_apple_darwin = { value = "0", force = true }
+AWS_LC_SYS_STATIC_x86_64_apple_darwin = { value = "1", force = true }
+AWS_LC_SYS_USE_SYSTEM_aarch64_apple_darwin = { value = "0", force = true }
+AWS_LC_SYS_STATIC_aarch64_apple_darwin = { value = "1", force = true }
+AWS_LC_SYS_USE_SYSTEM_x86_64_pc_windows_msvc = { value = "0", force = true }
+AWS_LC_SYS_STATIC_x86_64_pc_windows_msvc = { value = "1", force = true }
+
+# Test threads get the main thread's 8 MiB stack. The YAML depth limit (busbar_contract::yaml
+# MAX_DEPTH = 128, serde_yaml's) is reached through serde recursion whose debug-build frames are
+# several times larger than release frames; libtest's 2 MiB default thread stack overflows at that
+# limit in a debug test build (yaml_1_5_5_meaning nesting_is_allowed_128_deep,
+# unbounded_recursion_is_refused, kernel test_structural_check_does_not_overflow_on_deeply_nested_config).
+# Not forced: an explicit RUST_MIN_STACK in the environment wins.
+RUST_MIN_STACK = "8388608"
+
+# jemalloc's background purge thread is on from the first allocation, through the allocator's own
+# build-time `malloc_conf` (tikv-jemalloc-sys `--with-malloc-conf`), so the binary calls no `mallctl`
+# at run time (UNSAFE-MIN QJ (a)). Capped to one background thread, two arenas, 1000 ms dirty/muzzy
+# decay, 8 KiB tcache max with at most 4 cached blocks per 5 to 8 KiB class, and tighter extent fit
+# to avoid steady-state madvise/arena lock thrash.
+JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,max_background_threads:1,narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:1000,tcache_max:8192,tcache_ncached_max:5120-8192:4,lg_extent_max_active_fit:2", force = true }
+AARCH64_APPLE_DARWIN_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "", force = true }
+X86_64_APPLE_DARWIN_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "", force = true }
+# Linux adds `thp:never` (SPEED-BOOT): every mapping the allocator makes is marked MADV_NOHUGEPAGE.
+# Each core's thread allocates at start, so each per-core arena holds a few partly used extents and
+# metadata blocks; on a host whose transparent huge pages are `always`, the kernel backed every
+# touched 2 MiB-aligned region of them with a whole huge page (a 32-core boot held about 270 MiB,
+# 215 MiB of it huge pages; with `thp:never` about 98 MiB). On a `madvise` host jemalloc asks for
+# none anyway. Only Linux targets carry it: jemalloc has no THP control elsewhere and would print a
+# configuration error at every start. tikv-jemalloc-sys reads `<TARGET>_JEMALLOC_SYS_WITH_MALLOC_CONF`
+# before the plain name. Proof: busbar-host carriers_tests.rs jemalloc_and_upstream_out_keep_cap_avoid_hot_concurrency_thrash.
+X86_64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,max_background_threads:1,narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:1000,tcache_max:8192,tcache_ncached_max:5120-8192:4|512-4096:20,lg_extent_max_active_fit:2,thp:never", force = true }
+AARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,max_background_threads:1,narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:1000,tcache_max:8192,tcache_ncached_max:5120-8192:4|512-4096:20,lg_extent_max_active_fit:2,thp:never", force = true }
+X86_64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,max_background_threads:1,narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:1000,tcache_max:8192,tcache_ncached_max:5120-8192:4|512-4096:20,lg_extent_max_active_fit:2,thp:never", force = true }
+AARCH64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,max_background_threads:1,narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:1000,tcache_max:8192,tcache_ncached_max:5120-8192:4|512-4096:20,lg_extent_max_active_fit:2,thp:never", force = true }
+
+# Q24 wipe proofs (busbar-plugin-test `canary_scan`) read freed memory back, so the test processes keep
+# freed pages mapped: jemalloc's decay is off (UNSAFE-MIN §4.4). Not forced; a test run only.
+_RJEM_MALLOC_CONF = "dirty_decay_ms:-1,muzzy_decay_ms:-1"
