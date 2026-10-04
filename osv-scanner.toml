@@ -1,0 +1,3 @@
+# The root OSV policy: the vulnerabilities osv-scanner may ignore. Each one mirrors a row of deny.toml's
+# [advisories] ignore (busbar-ci-checks the_osv_policy_ignores_only_what_deny_toml_ignores). None today:
+# paste (RUSTSEC-2024-0436) is banned in deny.toml and left the graph (tikv-jemalloc-ctl takes pastey).
