@@ -1,0 +1,6 @@
+#define BBC_AUTH_STYLE_CHALLENGE ((uint64_t)0x10ull)
+#define BBC_AUTH_STYLE_CHALLENGE_SINCE "2"
+#define BBC_AUTH_TAG_L_CHALLENGE ((uint16_t)0x012Cu)
+#define BBC_AUTH_TAG_L_CHALLENGE_SINCE "2;not_stated"
+#define BBC_AUTH_TAG_L_PRIOR_GRANT ((uint16_t)0x012Du)
+#define BBC_AUTH_TAG_L_PRIOR_GRANT_SINCE "2;not_stated"
