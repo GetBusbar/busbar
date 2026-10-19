@@ -359,7 +359,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-admin-tokens"
 version = "1.5.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=648b6683d0b9274c02a20f6da17146ba1b85f74c#648b6683d0b9274c02a20f6da17146ba1b85f74c"
+source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=3149dd7ef8509fd1fcbed9369c9684c179b99b8c#3149dd7ef8509fd1fcbed9369c9684c179b99b8c"
 dependencies = [
  "busbar-contract",
  "serde_json",
@@ -368,7 +368,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-admin-tokens-plugin"
 version = "1.5.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=648b6683d0b9274c02a20f6da17146ba1b85f74c#648b6683d0b9274c02a20f6da17146ba1b85f74c"
+source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=3149dd7ef8509fd1fcbed9369c9684c179b99b8c#3149dd7ef8509fd1fcbed9369c9684c179b99b8c"
 dependencies = [
  "busbar-auth-admin-tokens",
  "busbar-contract",
@@ -377,7 +377,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-header"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=70f356722c37b7efe9e8fc5f23d3f30e606556f0#70f356722c37b7efe9e8fc5f23d3f30e606556f0"
+source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=0839d7c6dcaaa090d835a87cdd14bcd9ba258690#0839d7c6dcaaa090d835a87cdd14bcd9ba258690"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -388,7 +388,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oauth"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=5925b95c8939a448d550d96c61223b7fbd5f1108#5925b95c8939a448d550d96c61223b7fbd5f1108"
+source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=3bdc7f78086c2cd212aad04c9537d7abff65de03#3bdc7f78086c2cd212aad04c9537d7abff65de03"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -396,7 +396,6 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "sha2",
  "zeroize",
 ]
@@ -429,7 +428,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-sigv4"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=c50e40bda6f5c176655119b438228bda2df5650e#c50e40bda6f5c176655119b438228bda2df5650e"
+source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=dce6932fe7196d1e8cf1bd0618607f1e920f0a6c#dce6932fe7196d1e8cf1bd0618607f1e920f0a6c"
 dependencies = [
  "busbar-contract",
  "hex",
@@ -641,7 +640,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-ranking"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-ranking?rev=7e1285e2e3293627723ab2754b9ddbfddeba9c46#7e1285e2e3293627723ab2754b9ddbfddeba9c46"
+source = "git+https://github.com/GetBusbar/busbar-hook-ranking?rev=50a43e1819da5586c2ecdf401040d9c5ddad3a8e#50a43e1819da5586c2ecdf401040d9c5ddad3a8e"
 dependencies = [
  "busbar-contract",
  "serde_json",
@@ -825,7 +824,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=2f5a9d9e09461db1661134a704cf536926f2a95f#2f5a9d9e09461db1661134a704cf536926f2a95f"
+source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=938d17974212f44f8fa31cfce8e8e89880bdf309#938d17974212f44f8fa31cfce8e8e89880bdf309"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -862,9 +861,9 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
+source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=88fd9847bb3c8c66af12203ebb4bbcd57cadc60c#88fd9847bb3c8c66af12203ebb4bbcd57cadc60c"
 dependencies = [
  "busbar-contract",
- "busbar-plugin-loader",
  "bytes",
  "serde",
  "serde_json",
@@ -914,7 +913,7 @@ dependencies = [
 [[package]]
 name = "busbar-secret-env"
 version = "1.0.0"
-source = "git+https://github.com/GetBusbar/busbar-secret-env?rev=495318c9fa50c42b28705208fd02e83e3f363312#495318c9fa50c42b28705208fd02e83e3f363312"
+source = "git+https://github.com/GetBusbar/busbar-secret-env?rev=d73a5c503b9a7cddbcda22a643aa4b842f168c87#d73a5c503b9a7cddbcda22a643aa4b842f168c87"
 dependencies = [
  "busbar-contract",
  "serde_json",
@@ -923,7 +922,7 @@ dependencies = [
 [[package]]
 name = "busbar-secret-file"
 version = "1.0.0"
-source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=479c833a108bc5d94e03f754b0a1b5f9ea97c0e3#479c833a108bc5d94e03f754b0a1b5f9ea97c0e3"
+source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=e1a5a17a4953faaeb69ba5b6e5bc141d21cd133c#e1a5a17a4953faaeb69ba5b6e5bc141d21cd133c"
 dependencies = [
  "busbar-contract",
  "serde_json",
@@ -932,15 +931,16 @@ dependencies = [
 [[package]]
 name = "busbar-store-memory"
 version = "1.5.0"
-source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=848851e63ac7a454eb3d5daf9e11d739c48d738b#848851e63ac7a454eb3d5daf9e11d739c48d738b"
+source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=0db18e38aa720a6a01e1f8a5a4e03b645aca7ccc#0db18e38aa720a6a01e1f8a5a4e03b645aca7ccc"
 dependencies = [
  "busbar-contract",
+ "sha2",
 ]
 
 [[package]]
 name = "busbar-transport-grpc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-grpc?rev=22583694522c76cbb7f0ac5a23f3c1233eefc807#22583694522c76cbb7f0ac5a23f3c1233eefc807"
+source = "git+https://github.com/GetBusbar/busbar-transport-grpc?rev=a645a4afab8e1e38cc1dc1010d38dcbb26f99eb2#a645a4afab8e1e38cc1dc1010d38dcbb26f99eb2"
 dependencies = [
  "busbar-contract",
  "bytes",
@@ -953,7 +953,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=d1e0353c549515a5ae3f29eb22e8feec84130acd#d1e0353c549515a5ae3f29eb22e8feec84130acd"
+source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=364cdd5bcb99d7ced36c68e0d3e7166ef3c42a45#364cdd5bcb99d7ced36c68e0d3e7166ef3c42a45"
 dependencies = [
  "busbar-contract",
  "bytes",
@@ -1412,7 +1412,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3158,7 +3158,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3645,7 +3645,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4255,7 +4255,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
