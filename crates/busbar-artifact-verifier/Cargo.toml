@@ -1,0 +1,24 @@
+[package]
+name = "busbar-artifact-verifier"
+version = "1.6.0"
+publish = false
+edition = "2021"
+rust-version = "1.97"
+description = "Standalone artifact metadata, archive and release verification with compile-selected cryptography."
+license = "Apache-2.0"
+
+[features]
+test-support = []
+
+[dependencies]
+busbar-crypto = { path = "../busbar-crypto" }
+# The JSON facade (`json`) and the seven kind ABI numbers (`versions`).
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["json"] }
+serde = { workspace = true }
+hex = { workspace = true }
+time = { workspace = true, features = ["formatting", "macros", "parsing"] }
+tar = { workspace = true }
+flate2 = { workspace = true }
+
+[lints]
+workspace = true
