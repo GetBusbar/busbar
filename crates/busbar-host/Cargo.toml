@@ -1,0 +1,44 @@
+[package]
+# rc3: every plugin image and OS resource, over the frozen plugin ABI (budget 7,500 lines)
+name = "busbar-host"
+version = "1.6.0"
+publish = false
+edition = "2021"
+rust-version = "1.97"
+description = "rc3 core: every plugin image and OS resource, over the frozen plugin ABI (budget 7,500 lines)"
+license = "Apache-2.0"
+
+[dependencies]
+# The ABI and its host side (IF §10), reused byte-identical; never busbar-ffi directly (unsafe.yaml).
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "loader", "net", "codec"] }
+busbar-crypto = { path = "../busbar-crypto", features = ["tls"] }
+# The plugins directory (image/dir.rs): tarball, manifest, digest and trust evaluation, reused byte-identical.
+busbar-artifact-verifier = { path = "../busbar-artifact-verifier" }
+# Reads the stamp as the SDK's own `Stamp` type (one codec: no restated layout).
+zerocopy = { version = "0.8", default-features = false }
+# The data plane: one current-thread runtime per worker, fed by one accept thread.
+tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "sync", "signal", "macros", "time"] }
+socket2 = { version = "0.6", features = ["all"] }
+# Outbound TLS (tls.rs): rustls through busbar-crypto's constructor and provider only, its tokio
+# adapter, and the bundled Mozilla roots rc1 trusts by default (`outbound.tls.roots: bundled`).
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false }
+webpki-roots = "1"
+# A minted upstream credential read lock-free while it holds (mint.rs; already in the lock through busbar-engine).
+arc-swap = { workspace = true }
+# Wipes a TLS private key's text and DER as they drop (already in the lock through busbar-crypto).
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+[target.'cfg(unix)'.dependencies]
+# Safe Unix syscalls for sealed Linux memfd and private 0700 plugin staging (already pinned in lock).
+rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process"] }
+
+[dev-dependencies]
+busbar-crypto = { path = "../busbar-crypto", features = ["test-support"] }
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "loader", "net", "codec", "test-support"] }
+
+[features]
+test-harness = []
+
+[lints]
+workspace = true
