@@ -3587,4 +3587,4 @@ source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=3f295719ab86a3
 [[patch.unused]]
 name = "postgres-protocol"
 version = "0.6.12"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=fdce47d399cd6489ac75c29e8366e69ce4490af2#fdce47d399cd6489ac75c29e8366e69ce4490af2"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=05dd0a6cea0aacabdf6783c0330415cefa83d11a#05dd0a6cea0aacabdf6783c0330415cefa83d11a"
