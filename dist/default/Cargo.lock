@@ -315,7 +315,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oidc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=eff30ee669c9895f90efc6871409bbfec630b60f#eff30ee669c9895f90efc6871409bbfec630b60f"
+source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=35dece2e5da32969c4cb117e14a2ec2d2dd21e45#35dece2e5da32969c4cb117e14a2ec2d2dd21e45"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -331,7 +331,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oidc-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=eff30ee669c9895f90efc6871409bbfec630b60f#eff30ee669c9895f90efc6871409bbfec630b60f"
+source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=35dece2e5da32969c4cb117e14a2ec2d2dd21e45#35dece2e5da32969c4cb117e14a2ec2d2dd21e45"
 dependencies = [
  "busbar-auth-oidc",
  "busbar-contract",
