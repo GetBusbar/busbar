@@ -575,7 +575,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-otlp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-otlp?rev=b4e723e2df36712e46d7c87a53e7fa656ed8f697#b4e723e2df36712e46d7c87a53e7fa656ed8f697"
+source = "git+https://github.com/GetBusbar/busbar-export-otlp?rev=b21f7857e49bd203c9d3527f0a5439706c93a71b#b21f7857e49bd203c9d3527f0a5439706c93a71b"
 dependencies = [
  "busbar-contract",
  "prost",
@@ -589,7 +589,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-otlp-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-otlp?rev=b4e723e2df36712e46d7c87a53e7fa656ed8f697#b4e723e2df36712e46d7c87a53e7fa656ed8f697"
+source = "git+https://github.com/GetBusbar/busbar-export-otlp?rev=b21f7857e49bd203c9d3527f0a5439706c93a71b#b21f7857e49bd203c9d3527f0a5439706c93a71b"
 dependencies = [
  "busbar-contract",
  "busbar-export-otlp",
@@ -618,7 +618,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-webhook"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-webhook?rev=4fefafa98a69e5d3a536c823271e84c8103194cd#4fefafa98a69e5d3a536c823271e84c8103194cd"
+source = "git+https://github.com/GetBusbar/busbar-export-webhook?rev=e81ab8eea78ea5f3f0dd4a1f25f0e729a9b9e05f#e81ab8eea78ea5f3f0dd4a1f25f0e729a9b9e05f"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -780,7 +780,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=dca6d9cb3362f8c62a9a16e260b3893cebcd7b84#dca6d9cb3362f8c62a9a16e260b3893cebcd7b84"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=92260067e5e0812e0ee11ed1c5ae2e0bd1ead5a4#92260067e5e0812e0ee11ed1c5ae2e0bd1ead5a4"
 dependencies = [
  "busbar-contract",
  "bytes",
@@ -796,7 +796,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-mcp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=3356c7c885b2c6ace4f1505c49d20a06c735dcca#3356c7c885b2c6ace4f1505c49d20a06c735dcca"
+source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=2e87932eff0bf4a43e54e7e9bdd23b84c6af1e20#2e87932eff0bf4a43e54e7e9bdd23b84c6af1e20"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -811,7 +811,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=5bcdf11a470f1641d0a4a05f37af101150b3a750#5bcdf11a470f1641d0a4a05f37af101150b3a750"
+source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=faec31408150f6805f3e7a6eef98a7bc3ef08179#faec31408150f6805f3e7a6eef98a7bc3ef08179"
 dependencies = [
  "busbar-contract",
  "bytes",
@@ -4141,9 +4141,9 @@ checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
 [[patch.unused]]
 name = "mysql_common"
 version = "0.35.5"
-source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=3f295719ab86a393bd279b95131de7e56bd4a312#3f295719ab86a393bd279b95131de7e56bd4a312"
+source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=36ed0825e1a0e3b7b9faf3be0a5b7b1ae73de5e8#36ed0825e1a0e3b7b9faf3be0a5b7b1ae73de5e8"
 
 [[patch.unused]]
 name = "postgres-protocol"
 version = "0.6.12"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=3fdc1a22f762096027ea0fde6b74985cb6e832bf#3fdc1a22f762096027ea0fde6b74985cb6e832bf"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=c3979e4ad067abd15782c319e82495d17fade3b9#c3979e4ad067abd15782c319e82495d17fade3b9"
