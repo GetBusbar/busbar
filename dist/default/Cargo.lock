@@ -796,7 +796,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-mcp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=0873a9b3efc33497ea6617442332fd50184a6370#0873a9b3efc33497ea6617442332fd50184a6370"
+source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=a758ed351c8edd4274ec3c7b07c9b66c501a885d#a758ed351c8edd4274ec3c7b07c9b66c501a885d"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
