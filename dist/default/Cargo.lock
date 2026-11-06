@@ -315,7 +315,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oidc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=328fcc9c21e8b0c8d3d7a55646245f04fc77eda9#328fcc9c21e8b0c8d3d7a55646245f04fc77eda9"
+source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=8fed4cc8032fd40163f8d7f55b7d5df000b83e21#8fed4cc8032fd40163f8d7f55b7d5df000b83e21"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -331,7 +331,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oidc-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=328fcc9c21e8b0c8d3d7a55646245f04fc77eda9#328fcc9c21e8b0c8d3d7a55646245f04fc77eda9"
+source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=8fed4cc8032fd40163f8d7f55b7d5df000b83e21#8fed4cc8032fd40163f8d7f55b7d5df000b83e21"
 dependencies = [
  "busbar-auth-oidc",
  "busbar-contract",
@@ -631,7 +631,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-ranking"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-ranking?rev=c60598a5bb3716a110533852aed8af20e885cb8b#c60598a5bb3716a110533852aed8af20e885cb8b"
+source = "git+https://github.com/GetBusbar/busbar-hook-ranking?rev=a2c3399607786a731219952b6571f770bd85e0f3#a2c3399607786a731219952b6571f770bd85e0f3"
 dependencies = [
  "busbar-contract",
  "serde_json",
@@ -780,7 +780,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=411da3e2f0c338684c0f759f520d463a14b87515#411da3e2f0c338684c0f759f520d463a14b87515"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=dca6d9cb3362f8c62a9a16e260b3893cebcd7b84#dca6d9cb3362f8c62a9a16e260b3893cebcd7b84"
 dependencies = [
  "busbar-contract",
  "bytes",
@@ -4146,4 +4146,4 @@ source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=3f295719ab86a3
 [[patch.unused]]
 name = "postgres-protocol"
 version = "0.6.12"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=e0daed0284eee420189813f792c3a38f93f30b42#e0daed0284eee420189813f792c3a38f93f30b42"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=68db6b11ad3aee44d0f713ec174573f9c93e02b8#68db6b11ad3aee44d0f713ec174573f9c93e02b8"
