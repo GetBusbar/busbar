@@ -340,7 +340,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-sigv4"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=14cbbad03e7f5b7dee495f9fdda99416f307b873#14cbbad03e7f5b7dee495f9fdda99416f307b873"
+source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=3c2ea2a4e6398d828632088f28cb5a83d1841582#3c2ea2a4e6398d828632088f28cb5a83d1841582"
 dependencies = [
  "busbar-contract",
  "hex",
