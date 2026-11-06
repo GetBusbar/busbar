@@ -811,7 +811,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=faec31408150f6805f3e7a6eef98a7bc3ef08179#faec31408150f6805f3e7a6eef98a7bc3ef08179"
+source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=bc6e1718f344cbe67ecc3c1a1dbee3cd5944f837#bc6e1718f344cbe67ecc3c1a1dbee3cd5944f837"
 dependencies = [
  "busbar-contract",
  "bytes",
