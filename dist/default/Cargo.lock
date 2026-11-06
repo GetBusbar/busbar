@@ -892,7 +892,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=e2420f20f64c69cc70eee5042c68cb1c8e638228#e2420f20f64c69cc70eee5042c68cb1c8e638228"
+source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=24a31d99702ab7a524fa9f07afa0f4ae9444bb1a#24a31d99702ab7a524fa9f07afa0f4ae9444bb1a"
 dependencies = [
  "busbar-contract",
  "bytes",
@@ -918,7 +918,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-tcp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-tcp?rev=a6504781a3f472bcaed232a44be32e6185f7e9b1#a6504781a3f472bcaed232a44be32e6185f7e9b1"
+source = "git+https://github.com/GetBusbar/busbar-transport-tcp?rev=a967c529d7ac271abea1f30d332f4b68f9c6d681#a967c529d7ac271abea1f30d332f4b68f9c6d681"
 dependencies = [
  "busbar-contract",
 ]
@@ -926,7 +926,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-tcp-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-tcp?rev=a6504781a3f472bcaed232a44be32e6185f7e9b1#a6504781a3f472bcaed232a44be32e6185f7e9b1"
+source = "git+https://github.com/GetBusbar/busbar-transport-tcp?rev=a967c529d7ac271abea1f30d332f4b68f9c6d681#a967c529d7ac271abea1f30d332f4b68f9c6d681"
 dependencies = [
  "busbar-contract",
  "busbar-transport-tcp",
