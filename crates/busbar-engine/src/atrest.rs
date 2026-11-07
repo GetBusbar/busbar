@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! At-rest AES-256-GCM sealing for issued credentials, deployment keysets, and credentials lifted
+//! by standalone `busbar-migrate` (`v1:aead:<kid>:<nonce>:<ciphertext and tag>`, HKDF-SHA256).
+
+use std::io::{ErrorKind, Read};
+use std::{fs::File, path::Path};
+
+use busbar_config::stamp::{directory, fatal, io_refusal};
+use busbar_host::errors::Refusal;
+use busbar_plugin_sdk::codec::{base64url_decode, base64url_encode, hex_lower};
+use busbar_plugin_sdk::secure::SecureVec;
+
+pub const AEAD: &str = "v1:aead:";
+pub const AT_REST_INSTANCE: &str = "busbar.boot";
+pub const AT_REST_KID_SCHEMA: &str = "busbar.at_rest_kid.v1";
+pub const AT_REST_KIDS_KEY: &[u8] = b"kids";
+pub const SIGNING_KEY_IN_USE: &str =
+    "BUSBAR-8040 signing-key-in-use: the store has an at-rest sealing fence, \
+     so auth.signing_key cannot be removed or downgraded to plaintext";
+
+pub fn decode_marker(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "the at-rest key marker is malformed")?;
+    Ok(text
+        .split(',')
+        .filter(|kid| !kid.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+const LABEL: &[u8] = b"busbar credential-at-rest v1";
+const KID_LABEL: &[u8] = b"busbar credential-at-rest kid v1";
+
+/// AES-256-GCM at-rest sealer and key id derived from the external recovery key.
+pub struct Sealer {
+    kid: String,
+    key: busbar_crypto::Aes256Gcm,
+}
+
+impl Sealer {
+    /// Loads an exact 32-byte external recovery key from outside `config`'s directory.
+    pub fn load(config: &Path, external: &Path) -> Result<Self, Refusal> {
+        let refused = |error: std::io::Error| {
+            io_refusal(config, "cannot read the external recovery key for", &error)
+        };
+        let dir = directory(config).canonicalize().map_err(refused)?;
+        let key = external.canonicalize().map_err(refused)?;
+        let meta = std::fs::symlink_metadata(&key).map_err(refused)?;
+        if key.starts_with(&dir) || !meta.file_type().is_file() || meta.len() != 32 {
+            return Err(refused(ErrorKind::InvalidData.into()));
+        }
+        // Re-check the opened file handle (regular file, exact 32 bytes) to guard against path swap races.
+        let mut file = File::open(&key).map_err(refused)?;
+        let opened = file.metadata().map_err(refused)?;
+        if !opened.is_file() || opened.len() != 32 {
+            return Err(refused(ErrorKind::InvalidData.into()));
+        }
+        let mut raw = SecureVec::zeroed(32);
+        file.read_exact(&mut raw).map_err(refused)?;
+        Self::of_material(&raw).map_err(|e| fatal(format!("CONFIG: {e}")))
+    }
+
+    /// Derives the AES-256-GCM key and 8-byte hex key id from `material` via HKDF-SHA256.
+    pub fn of_material(material: &[u8]) -> Result<Self, String> {
+        let expand = |label: &[u8]| {
+            let mut out = SecureVec::zeroed(32);
+            busbar_crypto::hkdf_sha256(&[], material, label, &mut out).map(|()| out)
+        };
+        let (secret, kid) = expand(LABEL)
+            .and_then(|key| expand(KID_LABEL).map(|kid| (key, kid)))
+            .map_err(|e| format!("{e:?}"))?;
+        let digest = busbar_crypto::sha256(&kid);
+        let key_bytes: &[u8; 32] = secret.as_slice().try_into().map_err(|_| "bad key len")?;
+        let key = busbar_crypto::Aes256Gcm::new(key_bytes).map_err(|e| format!("{e:?}"))?;
+        Ok(Self {
+            kid: hex_lower(digest.get(..8).unwrap_or_default()),
+            key,
+        })
+    }
+
+    fn credential_aad(meta: [&str; 4]) -> Vec<u8> {
+        let mut aad = Vec::new();
+        for part in meta {
+            aad.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            aad.extend_from_slice(part.as_bytes());
+        }
+        aad
+    }
+
+    pub fn kid(&self) -> &str {
+        &self.kid
+    }
+
+    /// Seals `plain` under `meta` as `v1:aead:<kid>:<nonce>:<ciphertext+tag>`.
+    pub fn seal_credential(&self, meta: [&str; 4], plain: &[u8]) -> Result<String, String> {
+        let mut buf = SecureVec::from(plain);
+        let (nonce, tag) = self
+            .key
+            .seal_random_nonce(&Self::credential_aad(meta), &mut buf)
+            .map_err(|e| format!("{e:?}"))?;
+        buf.extend_from_slice(&tag);
+        let (n, b) = (base64url_encode(&nonce), base64url_encode(&buf));
+        Ok(format!("{AEAD}{}:{n}:{b}", self.kid))
+    }
+
+    /// Opens an envelope produced by [`Self::seal_credential`] under this key and `meta`.
+    pub fn open_credential(
+        &self,
+        meta: [&str; 4],
+        envelope: &str,
+    ) -> Option<busbar_plugin_sdk::secure::SecureVec> {
+        let mut parts = envelope.strip_prefix(AEAD)?.splitn(3, ':');
+        let (kid, nonce, body) = (parts.next()?, parts.next()?, parts.next()?);
+        let nonce = <[u8; 12]>::try_from(base64url_decode(nonce.as_bytes())?.as_slice()).ok()?;
+        let mut buf = base64url_decode(body.as_bytes())?;
+        let split = buf.len().checked_sub(16)?;
+        let tag = <[u8; 16]>::try_from(buf.get(split..)?).ok()?;
+        let aad = Self::credential_aad(meta);
+        let opened = self
+            .key
+            .open_in_place(&nonce, &aad, buf.get_mut(..split)?, &tag);
+        (kid == self.kid && opened.is_ok()).then(|| {
+            buf.truncate(split);
+            buf
+        })
+    }
+}
