@@ -315,7 +315,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oidc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=f0a8ae1d8adcb79d451f78015f474ebe8fa5c9dc#f0a8ae1d8adcb79d451f78015f474ebe8fa5c9dc"
+source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=b0b28fb5919bc890b757445c3a07e45489c017ee#b0b28fb5919bc890b757445c3a07e45489c017ee"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -331,7 +331,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oidc-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=f0a8ae1d8adcb79d451f78015f474ebe8fa5c9dc#f0a8ae1d8adcb79d451f78015f474ebe8fa5c9dc"
+source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=b0b28fb5919bc890b757445c3a07e45489c017ee#b0b28fb5919bc890b757445c3a07e45489c017ee"
 dependencies = [
  "busbar-auth-oidc",
  "busbar-contract",
@@ -599,7 +599,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-prometheus"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=3485dc80eaa5fdb07b781b2c70439fa1b8771d26#3485dc80eaa5fdb07b781b2c70439fa1b8771d26"
+source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=6119af7fe5ecaf8dd226d06cad95b8d6625740fd#6119af7fe5ecaf8dd226d06cad95b8d6625740fd"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -610,7 +610,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-prometheus-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=3485dc80eaa5fdb07b781b2c70439fa1b8771d26#3485dc80eaa5fdb07b781b2c70439fa1b8771d26"
+source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=6119af7fe5ecaf8dd226d06cad95b8d6625740fd#6119af7fe5ecaf8dd226d06cad95b8d6625740fd"
 dependencies = [
  "busbar-contract",
  "busbar-export-prometheus",
@@ -619,7 +619,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-webhook"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-webhook?rev=8334549214be42e6ee6ed69a7f8387a5c58ec6b6#8334549214be42e6ee6ed69a7f8387a5c58ec6b6"
+source = "git+https://github.com/GetBusbar/busbar-export-webhook?rev=aa0b513206b6922f41d1549b2bd72f067a2e5712#aa0b513206b6922f41d1549b2bd72f067a2e5712"
 dependencies = [
  "busbar-contract",
  "serde",
