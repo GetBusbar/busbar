@@ -287,7 +287,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-header"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=2e3fc8f0f952cbdd7e8fa27fc210ad762bb216cd#2e3fc8f0f952cbdd7e8fa27fc210ad762bb216cd"
+source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=11ab0ee7f2d318995e305d4613c37b149e52f979#11ab0ee7f2d318995e305d4613c37b149e52f979"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -4160,4 +4160,4 @@ source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=88ead46d5ac156
 [[patch.unused]]
 name = "postgres-protocol"
 version = "0.6.12"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=64928b6ec6ce32069a5af4c2f29cbfa70fc4cec0#64928b6ec6ce32069a5af4c2f29cbfa70fc4cec0"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=a937ef3fb9df0dfff82bb07d82d3ceadaa9fc8d0#a937ef3fb9df0dfff82bb07d82d3ceadaa9fc8d0"
