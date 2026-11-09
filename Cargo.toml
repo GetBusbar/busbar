@@ -134,8 +134,8 @@ busbar-contract = { path = "crates/busbar-contract" }
 # Pinned dependency fixes: h2 sensitive fields, WebSocket 1014 and bounded frame diagnostics.
 [patch.crates-io]
 # Dependency patches are effective only at the consuming workspace root.
-mysql_common = { git = "https://github.com/GetBusbar/busbar-store-mysql", rev = "772b7ad392d9e338510797c82dcc8cfadd84a9eb" }
-postgres-protocol = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "2bd00f5d9399191fdf612750bfbb8c76f6c9b41c" }
+mysql_common = { git = "https://github.com/GetBusbar/busbar-store-mysql", rev = "d42fb91f812532fbccc6d779b3916c4e20360a62" }
+postgres-protocol = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "865636a1dfcc04efee3a9beed0050b4c198d6fe9" }
 aws-lc-sys = { git = "https://github.com/MattJackson/aws-lc-sys", rev = "3469edb189e0cc2fab40e88f551713a828a5d867" }
 jobserver = { git = "https://github.com/MattJackson/jobserver-rs", rev = "fbe3efc1acc11add04854cc093f97876e439e129" }
 stringprep = { git = "https://github.com/MattJackson/rust-stringprep", rev = "da1e3cea3ca61b8b3882a71ee96496cd231601f2" }
