@@ -4155,7 +4155,7 @@ checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
 [[patch.unused]]
 name = "mysql_common"
 version = "0.35.5"
-source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=c220a0990e379709ef9d2d6d9d881bd601545131#c220a0990e379709ef9d2d6d9d881bd601545131"
+source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=dc1afdc1b5b0ce2c7a2152c96e34a440fd98f949#dc1afdc1b5b0ce2c7a2152c96e34a440fd98f949"
 
 [[patch.unused]]
 name = "postgres-protocol"
