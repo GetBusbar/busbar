@@ -795,7 +795,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=11c540dc9bb2b6025a6bf2a3a3dc3d35761af8af#11c540dc9bb2b6025a6bf2a3a3dc3d35761af8af"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=c912b7149c8da4fd534a8d541603091c5e708e75#c912b7149c8da4fd534a8d541603091c5e708e75"
 dependencies = [
  "busbar-contract",
  "bytes",
@@ -962,7 +962,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-ws"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-ws?rev=0fa4f1209bce61edf608ab219097db65323e6943#0fa4f1209bce61edf608ab219097db65323e6943"
+source = "git+https://github.com/GetBusbar/busbar-transport-ws?rev=43e79ad22610ccaff9df698f9e8c822d36d32133#43e79ad22610ccaff9df698f9e8c822d36d32133"
 dependencies = [
  "busbar-contract",
  "httpdate",
