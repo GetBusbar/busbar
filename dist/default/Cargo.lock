@@ -784,7 +784,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=067d9eb1ca8fce4a597b0308b764ea9ac4177585#067d9eb1ca8fce4a597b0308b764ea9ac4177585"
+source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=b9e0fff1c50158748f15c5373ccaed71ec7b2384#b9e0fff1c50158748f15c5373ccaed71ec7b2384"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -795,7 +795,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=4bf84ddf67ab6028b6515e91fac072d2820b5400#4bf84ddf67ab6028b6515e91fac072d2820b5400"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=7227511f9b0cddce6fb1b2e0f51f26f037f5f2f5#7227511f9b0cddce6fb1b2e0f51f26f037f5f2f5"
 dependencies = [
  "busbar-contract",
  "bytes",
