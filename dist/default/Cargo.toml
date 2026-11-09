@@ -1213,7 +1213,7 @@ busbar-contract = { path = "../../crates/busbar-contract" }
 # Exact release-line fixes submitted upstream: h2 sensitive indexed fields and WebSocket 1014.
 [patch.crates-io]
 # Dependency patches are effective only at the consuming workspace root.
-mysql_common = { git = "https://github.com/GetBusbar/busbar-store-mysql", rev = "d42fb91f812532fbccc6d779b3916c4e20360a62" }
+mysql_common = { git = "https://github.com/GetBusbar/busbar-store-mysql", rev = "d817ca942f12361430c90561177ea25ded9d7ca8" }
 postgres-protocol = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "0fdf56a1c070dd057232898d87c4ad453e1f9da5" }
 aws-lc-sys = { git = "https://github.com/MattJackson/aws-lc-sys", rev = "3469edb189e0cc2fab40e88f551713a828a5d867" }
 jobserver = { git = "https://github.com/MattJackson/jobserver-rs", rev = "fbe3efc1acc11add04854cc093f97876e439e129" }
