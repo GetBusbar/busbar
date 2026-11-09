@@ -268,7 +268,7 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 [[package]]
 name = "busbar-auth-admin-tokens"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=94128de7c062adcbd6724c89f8104b74e07e19a6#94128de7c062adcbd6724c89f8104b74e07e19a6"
+source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=25e9836d902bb93f9b2fcb18b5e6d06a11706ce4#25e9836d902bb93f9b2fcb18b5e6d06a11706ce4"
 dependencies = [
  "busbar-contract",
  "tracing",
@@ -278,7 +278,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-admin-tokens-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=94128de7c062adcbd6724c89f8104b74e07e19a6#94128de7c062adcbd6724c89f8104b74e07e19a6"
+source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=25e9836d902bb93f9b2fcb18b5e6d06a11706ce4#25e9836d902bb93f9b2fcb18b5e6d06a11706ce4"
 dependencies = [
  "busbar-auth-admin-tokens",
  "busbar-contract",
@@ -287,7 +287,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-header"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=11ab0ee7f2d318995e305d4613c37b149e52f979#11ab0ee7f2d318995e305d4613c37b149e52f979"
+source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=b09adcd2d729ef0521fc6a34b44e45df6b502d9d#b09adcd2d729ef0521fc6a34b44e45df6b502d9d"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -299,7 +299,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oauth"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=0d9067ee2f495f9aa958822b6fbccfbc2fcc2526#0d9067ee2f495f9aa958822b6fbccfbc2fcc2526"
+source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=306c17fea29513796312133c16924de8f15dc5a8#306c17fea29513796312133c16924de8f15dc5a8"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -315,7 +315,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oidc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=b0b28fb5919bc890b757445c3a07e45489c017ee#b0b28fb5919bc890b757445c3a07e45489c017ee"
+source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=6ad1d358a9e0a3e4f1352694096a84af6ae57305#6ad1d358a9e0a3e4f1352694096a84af6ae57305"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -331,7 +331,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oidc-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=b0b28fb5919bc890b757445c3a07e45489c017ee#b0b28fb5919bc890b757445c3a07e45489c017ee"
+source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=6ad1d358a9e0a3e4f1352694096a84af6ae57305#6ad1d358a9e0a3e4f1352694096a84af6ae57305"
 dependencies = [
  "busbar-auth-oidc",
  "busbar-contract",
@@ -340,7 +340,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-sigv4"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=fa40de733481a52501187e93d2c641f8ebff5850#fa40de733481a52501187e93d2c641f8ebff5850"
+source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=ae76e14552c499b2b8c57aa0c500f19677a2d072#ae76e14552c499b2b8c57aa0c500f19677a2d072"
 dependencies = [
  "busbar-contract",
  "hex",
@@ -353,7 +353,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-webhook-signature"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-webhook-signature?rev=9d43202736c98b241bad8b996b8c113268a3e2fc#9d43202736c98b241bad8b996b8c113268a3e2fc"
+source = "git+https://github.com/GetBusbar/busbar-auth-webhook-signature?rev=2f41d5c60b1583d778f17deec6f1d57d7eb5654a#2f41d5c60b1583d778f17deec6f1d57d7eb5654a"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -557,7 +557,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-file"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-file?rev=9e494610288e5899f0de1ba08257b4b3cd7b3236#9e494610288e5899f0de1ba08257b4b3cd7b3236"
+source = "git+https://github.com/GetBusbar/busbar-export-file?rev=552c806256d16e96ec98617b7cc2540c7278ae03#552c806256d16e96ec98617b7cc2540c7278ae03"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -567,7 +567,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-file-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-file?rev=9e494610288e5899f0de1ba08257b4b3cd7b3236#9e494610288e5899f0de1ba08257b4b3cd7b3236"
+source = "git+https://github.com/GetBusbar/busbar-export-file?rev=552c806256d16e96ec98617b7cc2540c7278ae03#552c806256d16e96ec98617b7cc2540c7278ae03"
 dependencies = [
  "busbar-contract",
  "busbar-export-file",
@@ -576,7 +576,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-otlp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-otlp?rev=58f9ea73f733121111047790744d9957ad5d395a#58f9ea73f733121111047790744d9957ad5d395a"
+source = "git+https://github.com/GetBusbar/busbar-export-otlp?rev=069babaae1f408a59a0c9b0711a0b167f7c23051#069babaae1f408a59a0c9b0711a0b167f7c23051"
 dependencies = [
  "busbar-contract",
  "prost",
@@ -590,7 +590,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-otlp-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-otlp?rev=58f9ea73f733121111047790744d9957ad5d395a#58f9ea73f733121111047790744d9957ad5d395a"
+source = "git+https://github.com/GetBusbar/busbar-export-otlp?rev=069babaae1f408a59a0c9b0711a0b167f7c23051#069babaae1f408a59a0c9b0711a0b167f7c23051"
 dependencies = [
  "busbar-contract",
  "busbar-export-otlp",
@@ -599,7 +599,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-prometheus"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=6119af7fe5ecaf8dd226d06cad95b8d6625740fd#6119af7fe5ecaf8dd226d06cad95b8d6625740fd"
+source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=5039ac8392790a8548b539250a9c6f3b41500f08#5039ac8392790a8548b539250a9c6f3b41500f08"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -610,7 +610,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-prometheus-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=6119af7fe5ecaf8dd226d06cad95b8d6625740fd#6119af7fe5ecaf8dd226d06cad95b8d6625740fd"
+source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=5039ac8392790a8548b539250a9c6f3b41500f08#5039ac8392790a8548b539250a9c6f3b41500f08"
 dependencies = [
  "busbar-contract",
  "busbar-export-prometheus",
@@ -619,7 +619,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-webhook"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-webhook?rev=aa0b513206b6922f41d1549b2bd72f067a2e5712#aa0b513206b6922f41d1549b2bd72f067a2e5712"
+source = "git+https://github.com/GetBusbar/busbar-export-webhook?rev=842ce2a72d3e5f01028371a84501a15d18f97ece#842ce2a72d3e5f01028371a84501a15d18f97ece"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -632,7 +632,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-ranking"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-ranking?rev=3e590fdffb77d3041a89bc5698a98694f07bf776#3e590fdffb77d3041a89bc5698a98694f07bf776"
+source = "git+https://github.com/GetBusbar/busbar-hook-ranking?rev=6feb1becf806d07b733aea8d29b3c3318d604320#6feb1becf806d07b733aea8d29b3c3318d604320"
 dependencies = [
  "busbar-contract",
  "serde_json",
@@ -762,7 +762,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-a2a"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=5e242f7494210e2cbd8d33c8eb376f4a6d82be96#5e242f7494210e2cbd8d33c8eb376f4a6d82be96"
+source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=e9cc468d8142d7d244183f79199e7793c7892bcc#e9cc468d8142d7d244183f79199e7793c7892bcc"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -784,7 +784,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=c1778ad96788cd8a697b5c6500f02070dc03c82c#c1778ad96788cd8a697b5c6500f02070dc03c82c"
+source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=f83af5100fe01b8e3835c38987a801540ff4eefc#f83af5100fe01b8e3835c38987a801540ff4eefc"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -795,7 +795,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=7aa1a375d43205c81320877ea0688a7cdabdb23c#7aa1a375d43205c81320877ea0688a7cdabdb23c"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=11c540dc9bb2b6025a6bf2a3a3dc3d35761af8af#11c540dc9bb2b6025a6bf2a3a3dc3d35761af8af"
 dependencies = [
  "busbar-contract",
  "bytes",
@@ -810,7 +810,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-mcp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=19539670c4f47f461a9656a056c17fe3873bbe14#19539670c4f47f461a9656a056c17fe3873bbe14"
+source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=ec276eda4298f9f6cf197153b34e0e9708a26f73#ec276eda4298f9f6cf197153b34e0e9708a26f73"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -825,7 +825,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=124b083f8d0685d615f71759467f23f705c73b16#124b083f8d0685d615f71759467f23f705c73b16"
+source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=850fa0eb6032ca73689d31d22adffb9079e25658#850fa0eb6032ca73689d31d22adffb9079e25658"
 dependencies = [
  "busbar-contract",
  "bytes",
@@ -862,7 +862,7 @@ dependencies = [
 [[package]]
 name = "busbar-secret-env"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-secret-env?rev=d87885fafc5514bb4afad62a70485bde9facf75f#d87885fafc5514bb4afad62a70485bde9facf75f"
+source = "git+https://github.com/GetBusbar/busbar-secret-env?rev=151f46cd5a434cf32038303edb2297ad9da8f5bd#151f46cd5a434cf32038303edb2297ad9da8f5bd"
 dependencies = [
  "busbar-contract",
  "serde_json",
@@ -871,7 +871,7 @@ dependencies = [
 [[package]]
 name = "busbar-secret-file"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=a6f93821ea30747398240d88ecd02b208f54dff6#a6f93821ea30747398240d88ecd02b208f54dff6"
+source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=1b1984d206454e18c115fc0cd8ea17b42b7b8035#1b1984d206454e18c115fc0cd8ea17b42b7b8035"
 dependencies = [
  "busbar-contract",
  "libc",
@@ -882,7 +882,7 @@ dependencies = [
 [[package]]
 name = "busbar-store-memory"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=21a3356570925c993da71abcf514ab28ae2680eb#21a3356570925c993da71abcf514ab28ae2680eb"
+source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=a9f28759d926133c03e2dc6dd5b26d7f6b292d27#a9f28759d926133c03e2dc6dd5b26d7f6b292d27"
 dependencies = [
  "busbar-contract",
  "getrandom 0.3.4",
@@ -893,7 +893,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-grpc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-grpc?rev=82c2e401b2369171253142e83e15a1f3c1828274#82c2e401b2369171253142e83e15a1f3c1828274"
+source = "git+https://github.com/GetBusbar/busbar-transport-grpc?rev=09b84d61e4c670dde8cedeccced8ecb1ccd74a4a#09b84d61e4c670dde8cedeccced8ecb1ccd74a4a"
 dependencies = [
  "busbar-contract",
  "bytes",
@@ -907,7 +907,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=04d943c23db2f0a86268bb3fb57ce0d6499eb316#04d943c23db2f0a86268bb3fb57ce0d6499eb316"
+source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=12e7da11837d1e831fdb841e9c382541abdd8465#12e7da11837d1e831fdb841e9c382541abdd8465"
 dependencies = [
  "busbar-contract",
  "bytes",
@@ -925,7 +925,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-stdio"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-stdio?rev=0a4468ce1e812aef9504c347f3205f249ad03fe9#0a4468ce1e812aef9504c347f3205f249ad03fe9"
+source = "git+https://github.com/GetBusbar/busbar-transport-stdio?rev=c043a2046c709ae2be448f4425a9564cd0d29027#c043a2046c709ae2be448f4425a9564cd0d29027"
 dependencies = [
  "busbar-contract",
 ]
@@ -933,7 +933,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-tcp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-tcp?rev=1d93867534bbe5e727454d338e47acbb731f85e8#1d93867534bbe5e727454d338e47acbb731f85e8"
+source = "git+https://github.com/GetBusbar/busbar-transport-tcp?rev=022538c0010bd1f1e527b9da91065586f9675053#022538c0010bd1f1e527b9da91065586f9675053"
 dependencies = [
  "busbar-contract",
 ]
@@ -941,7 +941,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-tcp-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-tcp?rev=1d93867534bbe5e727454d338e47acbb731f85e8#1d93867534bbe5e727454d338e47acbb731f85e8"
+source = "git+https://github.com/GetBusbar/busbar-transport-tcp?rev=022538c0010bd1f1e527b9da91065586f9675053#022538c0010bd1f1e527b9da91065586f9675053"
 dependencies = [
  "busbar-contract",
  "busbar-transport-tcp",
@@ -950,7 +950,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-webrtc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=3b717f609375f7ce8cb152bf2e8af11ff86d008b#3b717f609375f7ce8cb152bf2e8af11ff86d008b"
+source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=3d85b58e8f3d6f5aae75cd3d83d03ba10c0862e8#3d85b58e8f3d6f5aae75cd3d83d03ba10c0862e8"
 dependencies = [
  "aes",
  "busbar-contract",
@@ -962,7 +962,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-ws"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-ws?rev=b1b568b42069a9d41e811903de49c936cb133f25#b1b568b42069a9d41e811903de49c936cb133f25"
+source = "git+https://github.com/GetBusbar/busbar-transport-ws?rev=0fa4f1209bce61edf608ab219097db65323e6943#0fa4f1209bce61edf608ab219097db65323e6943"
 dependencies = [
  "busbar-contract",
  "httpdate",
@@ -4155,9 +4155,9 @@ checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
 [[patch.unused]]
 name = "mysql_common"
 version = "0.35.5"
-source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=dc1afdc1b5b0ce2c7a2152c96e34a440fd98f949#dc1afdc1b5b0ce2c7a2152c96e34a440fd98f949"
+source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=f8dd3fc2d27b1d243f9a1d6d1d7a81d3afdc6341#f8dd3fc2d27b1d243f9a1d6d1d7a81d3afdc6341"
 
 [[patch.unused]]
 name = "postgres-protocol"
 version = "0.6.12"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=08fbba82b3fce70015da7148c63d8e3f31a30557#08fbba82b3fce70015da7148c63d8e3f31a30557"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=f86b45afb9d05cbff203075d8d94cc1812cbea21#f86b45afb9d05cbff203075d8d94cc1812cbea21"
