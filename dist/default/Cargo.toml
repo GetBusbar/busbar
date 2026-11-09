@@ -867,8 +867,8 @@ busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-adm
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "774c5c1a1ab9da064360d22db86834941782a528" }
 # auth-oidc dev a19d113327 (security item 3, #59 + #62): discovery and the JWKS in open-web, the
 # token exchange in the default class named per request (a private IdP refused unless allowlisted).
-busbar-auth-oidc = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "bd0460998627935af5c9d5d34010c94a157c53db" }
-busbar-auth-oidc-plugin = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "bd0460998627935af5c9d5d34010c94a157c53db" }
+busbar-auth-oidc = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "d6ab31d1ee0c006ac6110a477baaaa49e50b750a" }
+busbar-auth-oidc-plugin = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "d6ab31d1ee0c006ac6110a477baaaa49e50b750a" }
 busbar-export-file = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "67fd86f4d93e2fd4035ba74a1dd4f7b00f5356e2" }
 busbar-export-file-plugin = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "67fd86f4d93e2fd4035ba74a1dd4f7b00f5356e2" }
 busbar-export-otlp = { git = "https://github.com/GetBusbar/busbar-export-otlp", rev = "bd85f45df0f6240478535cd25487a3ba844f0167" }
