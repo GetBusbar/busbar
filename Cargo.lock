@@ -3599,9 +3599,9 @@ checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
 [[patch.unused]]
 name = "mysql_common"
 version = "0.35.5"
-source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=f262dedeb51bfc4a4517d7009360172a4b43692c#f262dedeb51bfc4a4517d7009360172a4b43692c"
+source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=88ead46d5ac156b1cdbaa172efc09c1732a69367#88ead46d5ac156b1cdbaa172efc09c1732a69367"
 
 [[patch.unused]]
 name = "postgres-protocol"
 version = "0.6.12"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=d004ad2fa835c6776330567e6ff29ad68c6e28c1#d004ad2fa835c6776330567e6ff29ad68c6e28c1"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=64928b6ec6ce32069a5af4c2f29cbfa70fc4cec0#64928b6ec6ce32069a5af4c2f29cbfa70fc4cec0"
