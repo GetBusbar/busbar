@@ -377,6 +377,7 @@ dependencies = [
  "http",
  "idna",
  "indexmap",
+ "libc",
  "memchr",
  "num-bigint",
  "ring",
@@ -385,11 +386,10 @@ dependencies = [
  "serde_yaml_ng",
  "sha2",
  "smallvec",
- "stringprep",
  "tracing",
  "tracing-core",
  "tracing-log",
- "unicode-normalization",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -599,7 +599,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-prometheus"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=4884baaf392d8987edefba850e4b5212bed84cdf#4884baaf392d8987edefba850e4b5212bed84cdf"
+source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=c32f0612f26974d26a5afb2f2ff5edcb7c5c2dd7#c32f0612f26974d26a5afb2f2ff5edcb7c5c2dd7"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -610,7 +610,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-prometheus-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=4884baaf392d8987edefba850e4b5212bed84cdf#4884baaf392d8987edefba850e4b5212bed84cdf"
+source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=c32f0612f26974d26a5afb2f2ff5edcb7c5c2dd7#c32f0612f26974d26a5afb2f2ff5edcb7c5c2dd7"
 dependencies = [
  "busbar-contract",
  "busbar-export-prometheus",
@@ -3335,16 +3335,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "stringprep"
-version = "0.1.5"
-source = "git+https://github.com/MattJackson/rust-stringprep?rev=da1e3cea3ca61b8b3882a71ee96496cd231601f2#da1e3cea3ca61b8b3882a71ee96496cd231601f2"
-dependencies = [
- "unicode-bidi",
- "unicode-normalization",
- "unicode-properties",
-]
-
-[[package]]
 name = "strum"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3773,12 +3763,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "unicode-properties"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
-
-[[package]]
 name = "unsafe-libyaml"
 version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4145,6 +4129,9 @@ name = "zeroize"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "zmij"
@@ -4161,3 +4148,8 @@ source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=914fab6e61e5ba
 name = "postgres-protocol"
 version = "0.6.12"
 source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=e9bd59d109fdd3376d9b2c43aad86b32f8a2d83b#e9bd59d109fdd3376d9b2c43aad86b32f8a2d83b"
+
+[[patch.unused]]
+name = "stringprep"
+version = "0.1.5"
+source = "git+https://github.com/MattJackson/rust-stringprep?rev=da1e3cea3ca61b8b3882a71ee96496cd231601f2#da1e3cea3ca61b8b3882a71ee96496cd231601f2"
