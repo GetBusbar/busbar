@@ -1021,7 +1021,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-ws"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-ws?rev=8fa020401393d15e9898235ac1d903af8470d315#8fa020401393d15e9898235ac1d903af8470d315"
+source = "git+https://github.com/GetBusbar/busbar-transport-ws?rev=70b6f90897186d1cd0350f70bac235c614c9cec3#70b6f90897186d1cd0350f70bac235c614c9cec3"
 dependencies = [
  "busbar-contract",
  "httpdate",
