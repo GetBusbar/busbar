@@ -654,7 +654,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-webrequest"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-webrequest?rev=de9577fcbb59f001790d0ac3a063739ed634ff3a#de9577fcbb59f001790d0ac3a063739ed634ff3a"
+source = "git+https://github.com/GetBusbar/busbar-hook-webrequest?rev=fa6829e5e6c3b858dfb9345140d33f06d5127a6d#fa6829e5e6c3b858dfb9345140d33f06d5127a6d"
 dependencies = [
  "busbar-contract",
  "http",
