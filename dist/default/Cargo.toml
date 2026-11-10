@@ -904,7 +904,7 @@ resolver = "2"
 members = ["."]
 
 [workspace.dependencies]
-busbar-hook-webrequest = { git = "https://github.com/GetBusbar/busbar-hook-webrequest", rev = "f02a24cd55eed7462d5e934c1ff6150d2485c80c" }
+busbar-hook-webrequest = { git = "https://github.com/GetBusbar/busbar-hook-webrequest", rev = "275aee359f236f4beebe56dbde6d299f9819b72d" }
 busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "2ff6d74773e8dbfadd8b75d836675c1dc4675864" }
 busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "9e31e125bfd049d877747e33eb8ad83a1591277b" }
 # THE LLM PLANE, pinned from its own repo like every other plane. da2ab5f (stuck3-1427-journal) is
