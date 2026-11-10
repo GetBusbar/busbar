@@ -926,12 +926,12 @@ busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-a
 # token exchange in the default class named per request (a private IdP refused unless allowlisted).
 busbar-auth-oidc = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "231f32024a1f27c90c08ce5657e87654263ad07c" }
 busbar-auth-oidc-plugin = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "231f32024a1f27c90c08ce5657e87654263ad07c" }
-busbar-export-file = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "d8af7d251f89653fe40b16636e991b4806f6ad19" }
-busbar-export-file-plugin = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "d8af7d251f89653fe40b16636e991b4806f6ad19" }
+busbar-export-file = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "064e2c18adce8ab4c031d5d931775c88ab13bd95" }
+busbar-export-file-plugin = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "064e2c18adce8ab4c031d5d931775c88ab13bd95" }
 busbar-export-otlp = { git = "https://github.com/GetBusbar/busbar-export-otlp", rev = "16b38ac007bb0cd207529d3315d4f6c2292a032e" }
 busbar-export-otlp-plugin = { git = "https://github.com/GetBusbar/busbar-export-otlp", rev = "16b38ac007bb0cd207529d3315d4f6c2292a032e" }
-busbar-export-prometheus = { git = "https://github.com/GetBusbar/busbar-export-prometheus", rev = "a82805ab5e20db63441929c57176cc090ee4f8cd" }
-busbar-export-prometheus-plugin = { git = "https://github.com/GetBusbar/busbar-export-prometheus", rev = "a82805ab5e20db63441929c57176cc090ee4f8cd" }
+busbar-export-prometheus = { git = "https://github.com/GetBusbar/busbar-export-prometheus", rev = "7a047f0b5a31392153c7a752043ab14df5e5a7f9" }
+busbar-export-prometheus-plugin = { git = "https://github.com/GetBusbar/busbar-export-prometheus", rev = "7a047f0b5a31392153c7a752043ab14df5e5a7f9" }
 # THE SECRET SOURCES (THE DESIGN, "Plugins"; ARCHITECT 2026-10-02 WIRE-SECRET): `busbar` links each logic
 # crate's door on the secret axis; kernel tests answer the axis with the external testkit's
 # double (`busbar_kernel_testkit::test_support::secrets`), naming neither. One rev each.

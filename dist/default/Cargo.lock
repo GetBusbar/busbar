@@ -570,7 +570,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-file"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-file?rev=d8af7d251f89653fe40b16636e991b4806f6ad19#d8af7d251f89653fe40b16636e991b4806f6ad19"
+source = "git+https://github.com/GetBusbar/busbar-export-file?rev=064e2c18adce8ab4c031d5d931775c88ab13bd95#064e2c18adce8ab4c031d5d931775c88ab13bd95"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -580,7 +580,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-file-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-file?rev=d8af7d251f89653fe40b16636e991b4806f6ad19#d8af7d251f89653fe40b16636e991b4806f6ad19"
+source = "git+https://github.com/GetBusbar/busbar-export-file?rev=064e2c18adce8ab4c031d5d931775c88ab13bd95#064e2c18adce8ab4c031d5d931775c88ab13bd95"
 dependencies = [
  "busbar-contract",
  "busbar-export-file",
@@ -612,7 +612,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-prometheus"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=a82805ab5e20db63441929c57176cc090ee4f8cd#a82805ab5e20db63441929c57176cc090ee4f8cd"
+source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=7a047f0b5a31392153c7a752043ab14df5e5a7f9#7a047f0b5a31392153c7a752043ab14df5e5a7f9"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -623,7 +623,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-prometheus-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=a82805ab5e20db63441929c57176cc090ee4f8cd#a82805ab5e20db63441929c57176cc090ee4f8cd"
+source = "git+https://github.com/GetBusbar/busbar-export-prometheus?rev=7a047f0b5a31392153c7a752043ab14df5e5a7f9#7a047f0b5a31392153c7a752043ab14df5e5a7f9"
 dependencies = [
  "busbar-contract",
  "busbar-export-prometheus",
