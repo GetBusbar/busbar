@@ -588,7 +588,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-otlp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-otlp?rev=64482f9367c7407bc7472874fdcf0b30fee68d58#64482f9367c7407bc7472874fdcf0b30fee68d58"
+source = "git+https://github.com/GetBusbar/busbar-export-otlp?rev=a0392aa23031f007abb5a96c8cb3193115e07ff8#a0392aa23031f007abb5a96c8cb3193115e07ff8"
 dependencies = [
  "busbar-contract",
  "prost",
@@ -602,7 +602,7 @@ dependencies = [
 [[package]]
 name = "busbar-export-otlp-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-export-otlp?rev=64482f9367c7407bc7472874fdcf0b30fee68d58#64482f9367c7407bc7472874fdcf0b30fee68d58"
+source = "git+https://github.com/GetBusbar/busbar-export-otlp?rev=a0392aa23031f007abb5a96c8cb3193115e07ff8#a0392aa23031f007abb5a96c8cb3193115e07ff8"
 dependencies = [
  "busbar-contract",
  "busbar-export-otlp",
