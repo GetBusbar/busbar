@@ -918,7 +918,7 @@ busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postg
 # THE LLM PLANE, pinned from its own repo like every other plane. da2ab5f (stuck3-1427-journal) is
 # e154678 plus its held-cell test reading the rig's node journal (busbar #1427: the node amendment
 # journal is an instance the node owns; `node_recent` is gone).
-busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "0afac62fab318a9cf27dd167cbf88c2d09b08781" }
+busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "824fd742af04307bb772023308dbd84416e867c7" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "91cc8bed09d7f26b6a7570ed89a14ab791a2e88f" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "91cc8bed09d7f26b6a7570ed89a14ab791a2e88f" }
