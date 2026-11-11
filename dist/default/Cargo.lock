@@ -645,7 +645,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-complexity"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-complexity?rev=c40df4f46668bb931ec225d9412e1b1dc47eb8fd#c40df4f46668bb931ec225d9412e1b1dc47eb8fd"
+source = "git+https://github.com/GetBusbar/busbar-hook-complexity?rev=325922a545890ff36816cc91acd386642deac9e0#325922a545890ff36816cc91acd386642deac9e0"
 dependencies = [
  "busbar-contract",
  "serde",
