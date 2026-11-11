@@ -1022,7 +1022,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-webrtc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=99507ea7603a1e481c8cacf19ae6575366d07862#99507ea7603a1e481c8cacf19ae6575366d07862"
+source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=dce1dafe599a477c5320a021fefd11fb3f7b66cb#dce1dafe599a477c5320a021fefd11fb3f7b66cb"
 dependencies = [
  "aes",
  "busbar-contract",
@@ -1034,7 +1034,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-ws"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-ws?rev=1ad3ee3bf683c259a10b7de9ac9ffaf35d4dab47#1ad3ee3bf683c259a10b7de9ac9ffaf35d4dab47"
+source = "git+https://github.com/GetBusbar/busbar-transport-ws?rev=d8d58402f79b4accb44381a055ad5884bda33492#d8d58402f79b4accb44381a055ad5884bda33492"
 dependencies = [
  "busbar-contract",
  "httpdate",
