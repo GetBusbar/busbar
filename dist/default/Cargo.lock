@@ -800,7 +800,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-a2a"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=fc951ebe714ed2dc919afd0830dcfdfd627bd64b#fc951ebe714ed2dc919afd0830dcfdfd627bd64b"
+source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=30e8e28548e6bc08be34b70a6f3ba82050824fea#30e8e28548e6bc08be34b70a6f3ba82050824fea"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -822,7 +822,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=d9f6a9664a25d09e7a6438a3b98d87292c51303b#d9f6a9664a25d09e7a6438a3b98d87292c51303b"
+source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=fd58371f5066ef09fb70bc779c97d52edcdeab0b#fd58371f5066ef09fb70bc779c97d52edcdeab0b"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -848,7 +848,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-mcp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=3dca8b3486e3758661e64aa1e8e67dcd1ae73545#3dca8b3486e3758661e64aa1e8e67dcd1ae73545"
+source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=10500503ea10502eb891be089bb948910f29e7ca#10500503ea10502eb891be089bb948910f29e7ca"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
