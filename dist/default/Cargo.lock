@@ -932,7 +932,7 @@ dependencies = [
 [[package]]
 name = "busbar-store-postgres"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=c0d1a7f9184905f33ddbcf90be75bb1fe7dd9e98#c0d1a7f9184905f33ddbcf90be75bb1fe7dd9e98"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=ce898dd7e7b6393547bfb157e186b60275bd2509#ce898dd7e7b6393547bfb157e186b60275bd2509"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -2568,7 +2568,7 @@ checksum = "c33a9471896f1c69cecef8d20cbe2f7accd12527ce60845ff44c153bb2a21b49"
 [[package]]
 name = "postgres-protocol"
 version = "0.6.12"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=c0d1a7f9184905f33ddbcf90be75bb1fe7dd9e98#c0d1a7f9184905f33ddbcf90be75bb1fe7dd9e98"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=ce898dd7e7b6393547bfb157e186b60275bd2509#ce898dd7e7b6393547bfb157e186b60275bd2509"
 dependencies = [
  "base64 0.22.1",
  "byteorder",
@@ -4435,4 +4435,4 @@ checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
 [[patch.unused]]
 name = "mysql_common"
 version = "0.35.5"
-source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=cce39f94fe0bdbbe6b4dd7cc1b8f48ab532a3205#cce39f94fe0bdbbe6b4dd7cc1b8f48ab532a3205"
+source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=47c18eb53d35e6447796833d3487acc2acd3d2b3#47c18eb53d35e6447796833d3487acc2acd3d2b3"
