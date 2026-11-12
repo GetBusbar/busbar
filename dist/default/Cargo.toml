@@ -938,8 +938,8 @@ busbar-export-prometheus-plugin = { git = "https://github.com/GetBusbar/busbar-e
 # The env source's logic crate is also the door the loader's secret conformance suite links; its cdylib
 # crate (`busbar-secret-env-plugin`, same repo) is NOT a dependency: it is built from this pinned
 # checkout by the build:dlopen-cdylibs step and dlopened.
-busbar-secret-env = { git = "https://github.com/GetBusbar/busbar-secret-env", rev = "4e67e037d072c0a2c973649e1682b8fb5a3dca57" }
-busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", rev = "eced1a53b801bdb3e037579f1d3e21b6ee40166c" }
+busbar-secret-env = { git = "https://github.com/GetBusbar/busbar-secret-env", rev = "48f1cb8b375e6eb78a6fd93efbfd44480a3f3675" }
+busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", rev = "1093df03ed931873520f5442e75ebcd429c03b09" }
 # THE REQUEST-LOG WEBHOOK SINK: the one home of its pinned rev (a rev bump is this one edit). `busbar`
 # links the logic crate; `busbar-plugin-loader`'s conformance test builds the cdylib crate. Same repo,
 # same rev, one resolved copy in Cargo.lock.
