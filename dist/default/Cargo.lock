@@ -901,7 +901,7 @@ dependencies = [
 [[package]]
 name = "busbar-secret-env"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-secret-env?rev=10361ea07a5dbc25af0ff6f21a7b7375414519d5#10361ea07a5dbc25af0ff6f21a7b7375414519d5"
+source = "git+https://github.com/GetBusbar/busbar-secret-env?rev=45bb76fabdead93a8415e3356e95a0afe591fb95#45bb76fabdead93a8415e3356e95a0afe591fb95"
 dependencies = [
  "busbar-contract",
  "serde_json",
@@ -910,7 +910,7 @@ dependencies = [
 [[package]]
 name = "busbar-secret-file"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=5127cd3f1e22705e8c37cd5259385238d10b58ec#5127cd3f1e22705e8c37cd5259385238d10b58ec"
+source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=04130f49911c5630dfd7a12a80e06de5884074ff#04130f49911c5630dfd7a12a80e06de5884074ff"
 dependencies = [
  "busbar-contract",
  "libc",
