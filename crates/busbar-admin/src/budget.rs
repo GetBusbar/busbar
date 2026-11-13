@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! Per-principal per-minute admin mutation rate budgets.
+//!
+//! Exceeding a class budget returns 429 (`Retry-After: 60`) and audits the first denial per window.
+//! Scope-forbidden requests do not consume budget; `Forbidden` throttles their audit rows to one per window.
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
+pub(crate) const WINDOW_SECS: u64 = 60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Class {
+    Config,
+    Crud,
+    PluginInspect,
+    Forbidden,
+}
+
+impl Class {
+    busbar_engine::impl_one! { fn info(self) -> (u32, &'static str) { match self { Class::Config => (10, "config"), Class::Crud => (60, "crud"), Class::PluginInspect => (30, "plugin-inspect"), Class::Forbidden => (0, "forbidden") } } }
+}
+
+/// Paths classified as `config`: `(prefix, exact)`.
+const CONFIG_PATHS: [(&str, bool); 6] = [
+    ("/config/", false),
+    ("/admin-auth", true),
+    ("/overlay/", false),
+    ("/plugins/reload", true),
+    ("/plugins/rollback", true),
+    ("/restart", true),
+];
+
+/// Classifies an admin mutation on `rel` (below the admin mount).
+/// Only `identity-providers` and `export` are named-map sections.
+pub(crate) fn classify(rel: &str) -> Class {
+    if rel == "/config/validate" {
+        return Class::Crud;
+    }
+    if rel == "/plugins/inspect" {
+        return Class::PluginInspect;
+    }
+    let named = ["identity-providers", "export"].iter().any(|key| {
+        rel.strip_prefix('/')
+            .and_then(|rest| rest.strip_prefix(key))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    });
+    let config = CONFIG_PATHS
+        .iter()
+        .any(|&(p, exact)| if exact { rel == p } else { rel.starts_with(p) })
+        || (rel.starts_with("/hooks/") && rel.contains("/attachments/"));
+    if named || config {
+        Class::Config
+    } else {
+        Class::Crud
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Check {
+    Admitted,
+    Denied { first: bool },
+}
+
+#[derive(Debug, Default)]
+struct State {
+    latest: u64,
+    behind_since: Option<u64>,
+    /// Per class, each principal's `(admitted, denied)` counts in window `latest`.
+    windows: [BTreeMap<String, (u32, u32)>; 4],
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Budget(Mutex<State>);
+
+impl Budget {
+    /// Charges one request of `class` by `principal` against the window `now` (unix seconds) falls in.
+    pub(crate) fn check(&self, principal: &str, class: Class, now: u64) -> Check {
+        let arrived = now - now % WINDOW_SECS;
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let entries = state.latest;
+        if arrived.saturating_add(WINDOW_SECS) < state.latest {
+            // A clock rewound by more than a window re-bases the limiter once it has stayed behind a whole window.
+            let since = state.behind_since.map_or(now, |since| since.min(now));
+            if now - since >= WINDOW_SECS {
+                state.latest = arrived;
+                state.behind_since = None;
+            } else {
+                state.behind_since = Some(since);
+            }
+        } else {
+            state.behind_since = None;
+        }
+        let window = arrived.max(state.latest);
+        state.latest = window;
+        if window != entries {
+            state.windows.iter_mut().for_each(BTreeMap::clear);
+        }
+        let Some(entry) = state
+            .windows
+            .get_mut(class as usize)
+            .map(|map| map.entry(principal.to_owned()).or_default())
+        else {
+            return Check::Admitted;
+        };
+        if entry.0 >= class.info().0 {
+            entry.1 += 1;
+            return Check::Denied {
+                first: entry.1 == 1,
+            };
+        }
+        entry.0 += 1;
+        Check::Admitted
+    }
+
+    /// `WhoamiView.rate`: each class's limit, window and what `principal` has left of it now (`read` is unbudgeted).
+    pub(crate) fn rates(&self, principal: &str, now: u64) -> String {
+        use Class::{Config as C, Crud, Forbidden as F, PluginInspect as P};
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (live, wins) = (state.latest == now - now % WINDOW_SECS, &state.windows);
+        let rate = |class: Class| {
+            let ((limit, name), at) = (class.info(), wins.get(class as usize));
+            let held = at.and_then(|w| w.get(principal));
+            let used = held.filter(|_| live).map_or(0, |e| e.0);
+            let name = name.replace('-', "_").replace("forbidden", "read");
+            let left = limit.saturating_sub(used);
+            format!(r#""{name}":{{"limit":{limit},"window_s":{WINDOW_SECS},"remaining":{left}}}"#)
+        };
+        format!("{{{}}}", [C, Crud, P, F].map(rate).join(","))
+    }
+}
+
+impl crate::Admin {
+    /// Charges one permitted mutation against its class budget, returning 429 when exhausted
+    /// and auditing the first denial per window.
+    pub(crate) fn spend(
+        &self,
+        who: &crate::Who,
+        method: &str,
+        (route, raw_route): (&str, &str),
+        path: &str,
+    ) -> Option<(crate::Answer, bool)> {
+        // Plane-handled GETs are also budgeted because they can forward upstream under operator egress.
+        let mutating = matches!(method, "POST" | "PUT" | "PATCH" | "DELETE");
+        let plane = self.node.admin_verb_class(method, raw_route);
+        if !mutating && !(method == "GET" && plane.is_some()) {
+            return None;
+        }
+        let now = crate::now_secs();
+        let principal = who.principal.as_str();
+        // A plane states the class of its own verbs; the rest follow their path.
+        let class = match plane {
+            Some(true) => Class::Config,
+            _ => classify(route),
+        };
+        let Check::Denied { first } = self.budget.check(principal, class, now) else {
+            return None;
+        };
+        if first {
+            self.node.ledger().admin(
+                "admin.rate_limited",
+                &format!("{}:{path}", class.info().1),
+                "rejected",
+                principal,
+            );
+        }
+        let refused = crate::Answer::refuse(
+            429,
+            "mutation_budget",
+            "admin mutation rate limit exceeded; retry next minute",
+        );
+        Some((refused.with("retry-after", WINDOW_SECS.to_string()), first))
+    }
+}
