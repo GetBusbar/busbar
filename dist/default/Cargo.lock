@@ -922,7 +922,7 @@ dependencies = [
 [[package]]
 name = "busbar-store-memory"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=6833bc62d0a008a7dfc50e20c8f953485b47ef06#6833bc62d0a008a7dfc50e20c8f953485b47ef06"
+source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=7e3e647a09693bdbcc4a1b582af50d481c2e55bf#7e3e647a09693bdbcc4a1b582af50d481c2e55bf"
 dependencies = [
  "busbar-contract",
  "getrandom 0.3.4",
@@ -933,12 +933,13 @@ dependencies = [
 [[package]]
 name = "busbar-store-postgres"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=e77b851c967ccd082460bfb0e0d574b0b2d08385#e77b851c967ccd082460bfb0e0d574b0b2d08385"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=474b96f88b76151b90db7fa13c57ffd1febcfd53#474b96f88b76151b90db7fa13c57ffd1febcfd53"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
  "bytes",
  "fallible-iterator 0.2.0",
+ "foldhash 0.2.0",
  "getrandom 0.3.4",
  "postgres-protocol",
  "postgres-types",
@@ -953,7 +954,7 @@ dependencies = [
 [[package]]
 name = "busbar-store-sqlite"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-sqlite?rev=20ade6808fa3d5b192cf7fe3cf167d689511d64e#20ade6808fa3d5b192cf7fe3cf167d689511d64e"
+source = "git+https://github.com/GetBusbar/busbar-store-sqlite?rev=2094c14d634cd057ec918d0ab6df3755e3ab6a7d#2094c14d634cd057ec918d0ab6df3755e3ab6a7d"
 dependencies = [
  "busbar-contract",
  "getrandom 0.3.4",
@@ -2542,7 +2543,7 @@ checksum = "c33a9471896f1c69cecef8d20cbe2f7accd12527ce60845ff44c153bb2a21b49"
 [[package]]
 name = "postgres-protocol"
 version = "0.6.12"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=e77b851c967ccd082460bfb0e0d574b0b2d08385#e77b851c967ccd082460bfb0e0d574b0b2d08385"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=474b96f88b76151b90db7fa13c57ffd1febcfd53#474b96f88b76151b90db7fa13c57ffd1febcfd53"
 dependencies = [
  "base64 0.22.1",
  "byteorder",
