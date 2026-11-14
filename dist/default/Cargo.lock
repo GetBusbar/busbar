@@ -308,10 +308,11 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oauth"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=0a38d187222c1b5b9423dba1b17b4ce883162dd9#0a38d187222c1b5b9423dba1b17b4ce883162dd9"
+source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=89f3ccdf5253d147ebfce20e5815c1deb9d34b18#89f3ccdf5253d147ebfce20e5815c1deb9d34b18"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
+ "foldhash 0.2.0",
  "http",
  "ring",
  "serde",
