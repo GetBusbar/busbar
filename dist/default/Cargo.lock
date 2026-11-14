@@ -975,7 +975,7 @@ dependencies = [
 [[package]]
 name = "busbar-store-memory"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=a21d6d6b8762d19f929f8051ce6a4c7a9d7178be#a21d6d6b8762d19f929f8051ce6a4c7a9d7178be"
+source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=150fdbe3f8540734d80cd9e588fd947a23467e15#150fdbe3f8540734d80cd9e588fd947a23467e15"
 dependencies = [
  "busbar-contract",
  "getrandom 0.3.4",
@@ -986,7 +986,7 @@ dependencies = [
 [[package]]
 name = "busbar-store-postgres"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=b21caeac5c6732b79d8f9eeaa4be61598ee7c857#b21caeac5c6732b79d8f9eeaa4be61598ee7c857"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=87cf4d7a0d4558ca697cbecdfc87645c49e18ed7#87cf4d7a0d4558ca697cbecdfc87645c49e18ed7"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -1007,7 +1007,7 @@ dependencies = [
 [[package]]
 name = "busbar-store-sqlite"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-sqlite?rev=8ea2be3e8b263eafbcb7fd3d7d9f587e786b6c30#8ea2be3e8b263eafbcb7fd3d7d9f587e786b6c30"
+source = "git+https://github.com/GetBusbar/busbar-store-sqlite?rev=23d6c239d9f970d7dcf2b518bd5400e237fa6d70#23d6c239d9f970d7dcf2b518bd5400e237fa6d70"
 dependencies = [
  "busbar-contract",
  "getrandom 0.3.4",
@@ -2550,7 +2550,7 @@ checksum = "c33a9471896f1c69cecef8d20cbe2f7accd12527ce60845ff44c153bb2a21b49"
 [[package]]
 name = "postgres-protocol"
 version = "0.6.12"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=b21caeac5c6732b79d8f9eeaa4be61598ee7c857#b21caeac5c6732b79d8f9eeaa4be61598ee7c857"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=87cf4d7a0d4558ca697cbecdfc87645c49e18ed7#87cf4d7a0d4558ca697cbecdfc87645c49e18ed7"
 dependencies = [
  "base64 0.22.1",
  "byteorder",
@@ -4353,4 +4353,4 @@ checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
 [[patch.unused]]
 name = "mysql_common"
 version = "0.35.5"
-source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=431ec48f49d7925304402136ef6b4c9e2120cb6b#431ec48f49d7925304402136ef6b4c9e2120cb6b"
+source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=0d01e881144171f2ee415a2c991114ae518c570b#0d01e881144171f2ee415a2c991114ae518c570b"
