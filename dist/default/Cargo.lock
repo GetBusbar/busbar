@@ -834,7 +834,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=9af5e3f17abdcdaa3a3bb53837221227d96e9a3c#9af5e3f17abdcdaa3a3bb53837221227d96e9a3c"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=7be04646bfdd3ec41427893cfbb8380de2a54553#7be04646bfdd3ec41427893cfbb8380de2a54553"
 dependencies = [
  "busbar-contract",
  "bytes",
