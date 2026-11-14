@@ -4350,4 +4350,4 @@ checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
 [[patch.unused]]
 name = "mysql_common"
 version = "0.35.5"
-source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=022015f2446c5845da391e9055e75325e23e82c6#022015f2446c5845da391e9055e75325e23e82c6"
+source = "git+https://github.com/GetBusbar/busbar-store-mysql?rev=431ec48f49d7925304402136ef6b4c9e2120cb6b#431ec48f49d7925304402136ef6b4c9e2120cb6b"
