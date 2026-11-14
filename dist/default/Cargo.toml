@@ -929,8 +929,8 @@ busbar-auth-oidc = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev 
 busbar-auth-oidc-plugin = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "c5601cdba039d34681c3e21bc8995f75242dcb2d" }
 busbar-export-file = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "fa7d8473b752d73c77998fbd5b4b9c7d452f3ad2" }
 busbar-export-file-plugin = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "fa7d8473b752d73c77998fbd5b4b9c7d452f3ad2" }
-busbar-export-otlp = { git = "https://github.com/GetBusbar/busbar-export-otlp", rev = "f52dd769d8b3d12734b7f64d1089d9ef95f655f9" }
-busbar-export-otlp-plugin = { git = "https://github.com/GetBusbar/busbar-export-otlp", rev = "f52dd769d8b3d12734b7f64d1089d9ef95f655f9" }
+busbar-export-otlp = { git = "https://github.com/GetBusbar/busbar-export-otlp", rev = "bd9ba11ffffb74c8765f1531d9c664ce4c7423a5" }
+busbar-export-otlp-plugin = { git = "https://github.com/GetBusbar/busbar-export-otlp", rev = "bd9ba11ffffb74c8765f1531d9c664ce4c7423a5" }
 busbar-export-prometheus = { git = "https://github.com/GetBusbar/busbar-export-prometheus", rev = "a0438e8d66a63cc6ec4edadbe15bad841e990b3c" }
 busbar-export-prometheus-plugin = { git = "https://github.com/GetBusbar/busbar-export-prometheus", rev = "a0438e8d66a63cc6ec4edadbe15bad841e990b3c" }
 # THE SECRET SOURCES (THE DESIGN, "Plugins"; ARCHITECT 2026-10-02 WIRE-SECRET): `busbar` links each logic
