@@ -914,8 +914,8 @@ members = ["."]
 
 [workspace.dependencies]
 busbar-hook-webrequest = { git = "https://github.com/GetBusbar/busbar-hook-webrequest", rev = "8084a3f690440a0f86a92776546713c966c48212" }
-busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "6664d3c50a3976caf7841b4dd501fd81149ad55e" }
-busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "20449a9ba9d0ef29dea6773efc892858fd970575" }
+busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "ebc75fcf797602733de2d8e94e4eb1cff6167d17" }
+busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "39d4709ac588dce4818ba4dcc5f5df88bca3d23e" }
 # THE LLM PLANE, pinned from its own repo like every other plane. da2ab5f (stuck3-1427-journal) is
 # e154678 plus its held-cell test reading the rig's node journal (busbar #1427: the node amendment
 # journal is an instance the node owns; `node_recent` is gone).
@@ -1019,7 +1019,7 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # (oracle BOOT-W15). d7a62c4 is 5927d5e plus the upsert-by-id fix (492c728, busbar-store-memory fj#44):
 # a parented upserted plane record is keyed on its own id, so get/delete by (kind, id) reach it.
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
-busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "ed0844b8ffdf768c38f080db2d52b20864f1b7ec" }
+busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "1eff6fdc020fd39d857faeaccb61df699ea1f513" }
 # THE MCP PLANE (kind: plane), pulled at a pinned rev: the logic crate the root links as the mcp plane's
 # door row (`plane-mcp-door`, `busbar_plane_mcp::tool_door::door`) and installs in every build's tests.
 # Its dropped-in cdylib twin (`busbar-plane-mcp-plugin`) and its gates live in that repo's plugin CI.
@@ -1271,7 +1271,7 @@ busbar-contract = { path = "../../crates/busbar-contract" }
 [patch.crates-io]
 # Dependency patches are effective only at the consuming workspace root.
 mysql_common = { git = "https://github.com/GetBusbar/busbar-store-mysql", rev = "364374ca753a54ed1807a2a27912942307a38deb" }
-postgres-protocol = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "20449a9ba9d0ef29dea6773efc892858fd970575" }
+postgres-protocol = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "39d4709ac588dce4818ba4dcc5f5df88bca3d23e" }
 aws-lc-sys = { git = "https://github.com/MattJackson/aws-lc-sys", rev = "3469edb189e0cc2fab40e88f551713a828a5d867" }
 jobserver = { git = "https://github.com/MattJackson/jobserver-rs", rev = "fbe3efc1acc11add04854cc093f97876e439e129" }
 stringprep = { git = "https://github.com/MattJackson/rust-stringprep", rev = "da1e3cea3ca61b8b3882a71ee96496cd231601f2" }
