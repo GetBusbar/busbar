@@ -801,7 +801,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-a2a"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=0d27f24a29153097ff610c2fd2dd7709172573fa#0d27f24a29153097ff610c2fd2dd7709172573fa"
+source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=3c9ac166e6296c1585a601c2997a0282c8c75266#3c9ac166e6296c1585a601c2997a0282c8c75266"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -823,7 +823,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=12ec296655ca8ccfb4032343977f09a037c50b01#12ec296655ca8ccfb4032343977f09a037c50b01"
+source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=b80dee862a74b4215ab6e3c845d39851d2885a42#b80dee862a74b4215ab6e3c845d39851d2885a42"
 dependencies = [
  "busbar-contract",
  "serde",
@@ -834,7 +834,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=9af5e3f17abdcdaa3a3bb53837221227d96e9a3c#9af5e3f17abdcdaa3a3bb53837221227d96e9a3c"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=0813ad73aca12c216e7ea06b312c8d548177f767#0813ad73aca12c216e7ea06b312c8d548177f767"
 dependencies = [
  "busbar-contract",
  "bytes",
@@ -849,7 +849,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-mcp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=0cb6c72a971e55b1fdab70df2d9570c09c8b4104#0cb6c72a971e55b1fdab70df2d9570c09c8b4104"
+source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=cc4831e42604ecc5b771aeaafb2db275b31e0b41#cc4831e42604ecc5b771aeaafb2db275b31e0b41"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -865,7 +865,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=195a34bbeb1ad112dd8ba4aa868622d6eda86261#195a34bbeb1ad112dd8ba4aa868622d6eda86261"
+source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=bc0c823335727b071b6d8f877574fe6e919ad1d0#bc0c823335727b071b6d8f877574fe6e919ad1d0"
 dependencies = [
  "busbar-contract",
  "bytes",
@@ -1023,7 +1023,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-webrtc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=ff36b4c90068b9eba96d6ade6dbe2bdc5404478c#ff36b4c90068b9eba96d6ade6dbe2bdc5404478c"
+source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=76f1da563d57faaef3b8076b50066ce9a2fb0d1d#76f1da563d57faaef3b8076b50066ce9a2fb0d1d"
 dependencies = [
  "aes",
  "busbar-contract",
