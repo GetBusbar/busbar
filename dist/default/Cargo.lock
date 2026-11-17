@@ -347,21 +347,20 @@ dependencies = [
 [[package]]
 name = "busbar-auth-admin-tokens"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=556f6ae217ac61f4c0646b8bbfbcc1ff1ec10459#556f6ae217ac61f4c0646b8bbfbcc1ff1ec10459"
+source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=bead41507e567f4c2a20b0f80eaf80bb19ed9d63#bead41507e567f4c2a20b0f80eaf80bb19ed9d63"
 dependencies = [
- "busbar-contract",
- "serde_json",
- "tracing",
- "zeroize",
+ "busbar-plugin-abi",
+ "serde",
+ "sonic-rs",
 ]
 
 [[package]]
 name = "busbar-auth-admin-tokens-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=556f6ae217ac61f4c0646b8bbfbcc1ff1ec10459#556f6ae217ac61f4c0646b8bbfbcc1ff1ec10459"
+source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=bead41507e567f4c2a20b0f80eaf80bb19ed9d63#bead41507e567f4c2a20b0f80eaf80bb19ed9d63"
 dependencies = [
  "busbar-auth-admin-tokens",
- "busbar-contract",
+ "busbar-plugin-abi",
 ]
 
 [[package]]
