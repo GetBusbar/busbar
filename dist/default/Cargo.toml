@@ -747,8 +747,8 @@ busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postg
 # Published MIN-3 LLM implementation, linked through its PLUGIN header.
 busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "3cd19741ace96d549b912bfd99858939935693d0" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
-busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "556f6ae217ac61f4c0646b8bbfbcc1ff1ec10459" }
-busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "556f6ae217ac61f4c0646b8bbfbcc1ff1ec10459" }
+busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "bead41507e567f4c2a20b0f80eaf80bb19ed9d63" }
+busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "bead41507e567f4c2a20b0f80eaf80bb19ed9d63" }
 # auth-oidc dev a19d113327 (security item 3, #59 + #62): discovery and the JWKS in open-web, the
 # token exchange in the default class named per request (a private IdP refused unless allowlisted).
 busbar-auth-oidc = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "9bab78f1d4029a748c66e6b4ac79c78fcb07eb65" }
