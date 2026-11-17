@@ -227,8 +227,8 @@ members = ["."]
 # Dependency patches are effective only at the consuming workspace root: the root workspace's, verbatim.
 [patch.'https://github.com/GetBusbar/busbar']
 busbar-contract = { path = "../../crates/busbar-contract" }
-busbar-crypto-backend = { path = "../../crates/busbar-crypto-backend" }
 
+busbar-crypto-backend = { path = "../../crates/busbar-crypto-backend" }
 
 [patch.crates-io]
 aws-lc-sys = { git = "https://github.com/MattJackson/aws-lc-sys", rev = "3469edb189e0cc2fab40e88f551713a828a5d867" }
