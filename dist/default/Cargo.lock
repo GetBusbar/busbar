@@ -644,6 +644,7 @@ dependencies = [
  "busbar-plane-streaming",
  "busbar-plugin-abi",
  "busbar-plugin-loader",
+ "busbar-plugin-test",
  "busbar-ports",
  "busbar-secret-env",
  "busbar-secret-file",
@@ -969,7 +970,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=8f8dd958e1f5f66daa280c905ba50ae38b68f36b#8f8dd958e1f5f66daa280c905ba50ae38b68f36b"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=3cd19741ace96d549b912bfd99858939935693d0#3cd19741ace96d549b912bfd99858939935693d0"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -1064,6 +1065,19 @@ dependencies = [
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "busbar-plugin-test"
+version = "1.6.0"
+dependencies = [
+ "busbar-contract",
+ "busbar-plugin-abi",
+ "busbar-plugin-loader",
+ "busbar-ports",
+ "tokio",
+ "tracing",
  "zeroize",
 ]
 
