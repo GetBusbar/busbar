@@ -534,6 +534,8 @@ tokio-tungstenite = { workspace = true }
 h2 = { workspace = true }
 # The root's transport refresh fixture uses the connector's instance-local test support.
 busbar-core-connector = { path = "../../crates/busbar-core-connector", features = ["test-support"] }
+# tests/hook_parity_driver: the plane's driver proofs run on the plugin-test Harness beside the host seat.
+busbar-plugin-test = { path = "../../crates/busbar-plugin-test" }
 # The kernel's test fixtures on its pub API (the root's tests and this crate's).
 # `tests/plane_integration.rs` reads a plane's admission audience as a URL.
 url = { workspace = true }
@@ -745,7 +747,7 @@ busbar-hook-webrequest = { git = "https://github.com/GetBusbar/busbar-hook-webre
 busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "683440f6df46f7a5f78555552d4acae3f462cb92" }
 busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "1cc1ed8d72c5c67892244460f236c442cb8147e7" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header.
-busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "8f8dd958e1f5f66daa280c905ba50ae38b68f36b" }
+busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "3cd19741ace96d549b912bfd99858939935693d0" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "556f6ae217ac61f4c0646b8bbfbcc1ff1ec10459" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "556f6ae217ac61f4c0646b8bbfbcc1ff1ec10459" }
