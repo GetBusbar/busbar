@@ -1093,23 +1093,21 @@ dependencies = [
 [[package]]
 name = "busbar-secret-env"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-secret-env?rev=c85ebb34f94f42af80b99434a5582904cac3ae75#c85ebb34f94f42af80b99434a5582904cac3ae75"
+source = "git+https://github.com/GetBusbar/busbar-secret-env?rev=11d7978e66457baf6bbfde5fddeb0de0b6b64c17#11d7978e66457baf6bbfde5fddeb0de0b6b64c17"
 dependencies = [
- "busbar-contract",
- "serde",
- "serde_json",
+ "busbar-plugin-abi",
+ "sonic-rs",
 ]
 
 [[package]]
 name = "busbar-secret-file"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=2d9b713ec8c8d65c7f2172fcb2b0e4d82e819f3b#2d9b713ec8c8d65c7f2172fcb2b0e4d82e819f3b"
+source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=5f4e6f60326e5243f00581e2732fe868b8b9580f#5f4e6f60326e5243f00581e2732fe868b8b9580f"
 dependencies = [
- "busbar-contract",
+ "busbar-plugin-abi",
  "libc",
  "serde",
  "serde_json",
- "zeroize",
 ]
 
 [[package]]
@@ -3635,7 +3633,7 @@ version = "2.1.1"
 source = "git+https://github.com/MattJackson/serde-saphyr?rev=a94d2da01a448d348b5d14945e29192e511b8452#a94d2da01a448d348b5d14945e29192e511b8452"
 dependencies = [
  "annotate-snippets",
- "base64 0.22.1",
+ "base64 0.23.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -4005,7 +4003,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
