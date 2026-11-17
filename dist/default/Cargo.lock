@@ -428,7 +428,9 @@ dependencies = [
  "async-trait",
  "axum-core",
  "base64 0.22.1",
+ "busbar-count",
  "busbar-crypto",
+ "busbar-secure",
  "bytes",
  "ciborium",
  "foldhash 0.2.0",
@@ -539,6 +541,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "busbar-count"
+version = "1.6.0"
+dependencies = [
+ "serde",
+ "sonic-rs",
+]
+
+[[package]]
 name = "busbar-crypto"
 version = "1.6.0"
 dependencies = [
@@ -606,6 +616,7 @@ dependencies = [
  "busbar-plane-llm",
  "busbar-plane-mcp",
  "busbar-plane-streaming",
+ "busbar-plugin-abi",
  "busbar-plugin-loader",
  "busbar-ports",
  "busbar-secret-env",
@@ -894,48 +905,37 @@ dependencies = [
 [[package]]
 name = "busbar-plane-a2a"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=03b8ad26fe4f492588840d3d11deb2552a755fca#03b8ad26fe4f492588840d3d11deb2552a755fca"
+source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=044039d33f65758c1eb5fdad9b9b1385f2d94c55#044039d33f65758c1eb5fdad9b9b1385f2d94c55"
 dependencies = [
- "base64 0.22.1",
- "busbar-contract",
- "foldhash 0.2.0",
- "httpdate",
- "indexmap",
- "memchr",
+ "busbar-plugin-abi",
  "pbjson",
  "pbjson-build",
- "percent-encoding",
- "proc-macro2",
  "prost",
  "prost-build",
  "protoc-bin-vendored",
  "serde",
- "serde_json",
- "syn 2.0.117",
- "tracing",
- "url",
- "zeroize",
+ "sonic-rs",
 ]
 
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=8787940a5cb455c48c0dafb686623d14c70ff82e#8787940a5cb455c48c0dafb686623d14c70ff82e"
+source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=2b9d54b7061312a5935773f698caf30fa7c35ea3#2b9d54b7061312a5935773f698caf30fa7c35ea3"
 dependencies = [
- "busbar-contract",
+ "busbar-plugin-abi",
  "memchr",
  "serde",
- "serde_json",
- "tracing",
+ "sonic-rs",
 ]
 
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=b83082609ba31420f7dd4b6d16179f3e87c05d3c#b83082609ba31420f7dd4b6d16179f3e87c05d3c"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=916e3e00406374d97f8904455437a23ed804406e#916e3e00406374d97f8904455437a23ed804406e"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
+ "busbar-plugin-abi",
  "bytes",
  "crc32fast",
  "foldhash 0.2.0",
@@ -951,15 +951,15 @@ dependencies = [
 [[package]]
 name = "busbar-plane-mcp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=10d7e69d045e11aabb5973b0372e83261bb69029#10d7e69d045e11aabb5973b0372e83261bb69029"
+source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=50673a1ec42ad826eefc9512a478a3cb05e5ced9#50673a1ec42ad826eefc9512a478a3cb05e5ced9"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
+ "busbar-plugin-abi",
  "foldhash 0.2.0",
  "indexmap",
  "jsonschema",
  "percent-encoding",
- "ring",
  "serde",
  "serde_json",
  "tracing",
@@ -969,10 +969,11 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=f38555215f791abfd642df8c904789baa1400d54#f38555215f791abfd642df8c904789baa1400d54"
+source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=c74b036cc627be615f0ef5fb2af4ddd94cf9401e#c74b036cc627be615f0ef5fb2af4ddd94cf9401e"
 dependencies = [
+ "base64 0.22.1",
  "bumpalo",
- "busbar-contract",
+ "busbar-plugin-abi",
  "bytes",
  "foldhash 0.2.0",
  "serde",
@@ -990,6 +991,7 @@ dependencies = [
  "base64 0.22.1",
  "busbar-crypto",
  "busbar-ffi",
+ "busbar-secure",
  "crossbeam-queue",
  "hex",
  "percent-encoding",
@@ -1052,6 +1054,13 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "busbar-secure"
+version = "1.6.0"
+dependencies = [
  "zeroize",
 ]
 
@@ -3622,7 +3631,6 @@ version = "1.0.151"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
 dependencies = [
- "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -3749,7 +3757,7 @@ dependencies = [
 [[package]]
 name = "sonic-number"
 version = "0.1.3"
-source = "git+https://github.com/MattJackson/sonic-rs?rev=10b80cdcbfb07c0edc6535df28f7b248dc4f5223#10b80cdcbfb07c0edc6535df28f7b248dc4f5223"
+source = "git+https://github.com/MattJackson/sonic-rs?rev=1241c129cef83686109f820825206f56ff470f67#1241c129cef83686109f820825206f56ff470f67"
 dependencies = [
  "cfg-if",
 ]
@@ -3757,7 +3765,7 @@ dependencies = [
 [[package]]
 name = "sonic-rs"
 version = "0.5.11"
-source = "git+https://github.com/MattJackson/sonic-rs?rev=10b80cdcbfb07c0edc6535df28f7b248dc4f5223#10b80cdcbfb07c0edc6535df28f7b248dc4f5223"
+source = "git+https://github.com/MattJackson/sonic-rs?rev=1241c129cef83686109f820825206f56ff470f67#1241c129cef83686109f820825206f56ff470f67"
 dependencies = [
  "ahash",
  "bumpalo",
@@ -3777,7 +3785,7 @@ dependencies = [
 [[package]]
 name = "sonic-simd"
 version = "0.1.4"
-source = "git+https://github.com/MattJackson/sonic-rs?rev=10b80cdcbfb07c0edc6535df28f7b248dc4f5223#10b80cdcbfb07c0edc6535df28f7b248dc4f5223"
+source = "git+https://github.com/MattJackson/sonic-rs?rev=1241c129cef83686109f820825206f56ff470f67#1241c129cef83686109f820825206f56ff470f67"
 dependencies = [
  "cfg-if",
 ]
