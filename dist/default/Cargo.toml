@@ -223,7 +223,8 @@ close_fds = { workspace = true }
 tikv-jemallocator = { workspace = true, features = ["disable_initial_exec_tls"] }
 
 [features]
-test-harness = []
+# The harness build (never shipped): HARNESS-SIGN's first-party key hook and `--store-kit`.
+test-harness = ["busbar-kernel/store-kit"]
 openapi-schema = ["busbar-kernel/openapi-schema", "busbar-core-admin/openapi-schema"]
 loom-model = ["busbar-kernel/loom-model"]
 
@@ -331,8 +332,6 @@ auth-oauth = "auths"
 auth-webhook-signature = "auths"
 store-memory = "stores"
 hooks-ranking = "hooks"
-secret-env = "secret-doors"
-secret-file = "secret-doors"
 transport-tcp = "transport transport-door"
 # `connector-door`: the framer's door is opened on the root's one Connector, so an outbound need on
 # its schemes is served compiled-in (the streaming door's ws needs bind on the ws row). Every
@@ -500,7 +499,6 @@ listener_session = "busbar-transport-ws"
 listener_carrier = "busbar-transport-tcp"
 boot_session_locate = "busbar-transport-ws"
 door_steps = "busbar-auth-oauth"
-inbound = "busbar-plane-llm"
 admin_application = "busbar-hook-webrequest"
 sqlite_application = "busbar-store-sqlite"
 linked_auth = "busbar-auth-webhook-signature"
@@ -510,7 +508,7 @@ migration_table_hook = "busbar-hook-webrequest"
 
 [package.metadata.busbar.test-linked]
 planes = ["busbar-plane-llm", "busbar-plane-mcp", "busbar-plane-a2a"]
-# The secret sources those tests read references through: the axis the root links (`secret-doors`),
+# The secret sources those tests read references through: the native secret images the root links,
 # published beside the planes so a test reads the source shorthand those sources declare.
 secrets = ["busbar-secret-env", "busbar-secret-file"]
 # The operator credential's auth plugin the admin tests (`tests/admin_cross_plane/`) authenticate
@@ -749,8 +747,8 @@ busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postg
 # Published MIN-3 LLM implementation, linked through its PLUGIN header.
 busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "3cd19741ace96d549b912bfd99858939935693d0" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
-busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "556f6ae217ac61f4c0646b8bbfbcc1ff1ec10459" }
-busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "556f6ae217ac61f4c0646b8bbfbcc1ff1ec10459" }
+busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "bead41507e567f4c2a20b0f80eaf80bb19ed9d63" }
+busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "bead41507e567f4c2a20b0f80eaf80bb19ed9d63" }
 # auth-oidc dev a19d113327 (security item 3, #59 + #62): discovery and the JWKS in open-web, the
 # token exchange in the default class named per request (a private IdP refused unless allowlisted).
 busbar-auth-oidc = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "9bab78f1d4029a748c66e6b4ac79c78fcb07eb65" }
@@ -767,8 +765,8 @@ busbar-export-prometheus-plugin = { git = "https://github.com/GetBusbar/busbar-e
 # The env source's logic crate is also the door the loader's secret conformance suite links; its cdylib
 # crate (`busbar-secret-env-plugin`, same repo) is NOT a dependency: it is built from this pinned
 # checkout by the build:dlopen-cdylibs step and dlopened.
-busbar-secret-env = { git = "https://github.com/GetBusbar/busbar-secret-env", rev = "20a9b35fe5c26a97031a5beb0d03cae40e762437" }
-busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", rev = "6c122411993b1e7e8927f02ca1543a8681e39a13" }
+busbar-secret-env = { git = "https://github.com/GetBusbar/busbar-secret-env", rev = "2cea70f876a7de81cd94439fe436ae09f40f3d97" }
+busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", rev = "d66fe8edae5fed9ad46d5c5781ffb7c51973d450" }
 # THE REQUEST-LOG WEBHOOK SINK: the one home of its pinned rev (a rev bump is this one edit). `busbar`
 # links the logic crate; `busbar-plugin-loader`'s conformance test builds the cdylib crate. Same repo,
 # same rev, one resolved copy in Cargo.lock.
