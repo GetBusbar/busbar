@@ -378,16 +378,13 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oauth"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=1202725e4a4d6e2987519fd4bff6a0f59948070e#1202725e4a4d6e2987519fd4bff6a0f59948070e"
+source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=ffa871854cdf7576b8a6ee028bed7cf3f510419a#ffa871854cdf7576b8a6ee028bed7cf3f510419a"
 dependencies = [
  "base64 0.22.1",
- "busbar-contract",
- "foldhash 0.2.0",
- "http",
+ "busbar-plugin-abi",
+ "percent-encoding",
  "serde",
- "serde_json",
- "tracing",
- "zeroize",
+ "sonic-rs",
 ]
 
 [[package]]
@@ -969,7 +966,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=4faf2eb2dc578c97d11985a497dec38a1d689c79#4faf2eb2dc578c97d11985a497dec38a1d689c79"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=f4872ef5c24fed9fb6e9a68f879e22aa8d284239#f4872ef5c24fed9fb6e9a68f879e22aa8d284239"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -1131,34 +1128,29 @@ dependencies = [
 [[package]]
 name = "busbar-store-postgres"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=12a24d1416fea5a6a112946fe8d24eb178e344c3#12a24d1416fea5a6a112946fe8d24eb178e344c3"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=31e37b5b02dedbed51a005fc5b70e55b055279bf#31e37b5b02dedbed51a005fc5b70e55b055279bf"
 dependencies = [
  "base64 0.22.1",
- "busbar-contract",
+ "busbar-plugin-abi",
  "bytes",
  "fallible-iterator 0.2.0",
  "foldhash 0.2.0",
  "percent-encoding",
  "postgres-protocol",
  "postgres-types",
- "serde",
  "serde_json",
  "stringprep",
- "tracing",
  "zeroize",
 ]
 
 [[package]]
 name = "busbar-store-sqlite"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-sqlite?rev=6a85bb29288dd08bd68f34b2dcb47c180d411f0c#6a85bb29288dd08bd68f34b2dcb47c180d411f0c"
+source = "git+https://github.com/GetBusbar/busbar-store-sqlite?rev=0e210bfcca439bbe6826ac6892b2de5d9e13d340#0e210bfcca439bbe6826ac6892b2de5d9e13d340"
 dependencies = [
- "busbar-contract",
- "foldhash 0.2.0",
- "getrandom 0.3.4",
+ "busbar-plugin-abi",
  "rusqlite",
  "serde_json",
- "winapi-util",
 ]
 
 [[package]]
@@ -4547,15 +4539,6 @@ name = "winapi-i686-pc-windows-gnu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
-
-[[package]]
-name = "winapi-util"
-version = "0.1.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
-dependencies = [
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "winapi-x86_64-pc-windows-gnu"
