@@ -473,13 +473,11 @@ node = "plane_node"
 # Source-owned root fixtures from any plugin kind, compiled only in root test builds.
 [package.metadata.busbar.root-test-sources]
 file_export = "busbar-export-file"
-auth_oidc = "busbar-auth-oidc"
 ranking_hook = "busbar-hook-ranking"
 source_file = "busbar-secret-file"
 metrics_fixture = "busbar-export-prometheus"
 
 [package.metadata.busbar.test-common-sources]
-token_verifier = "busbar-auth-oidc"
 metrics_fixture = "busbar-export-prometheus"
 
 [package.metadata.busbar.test-source-contexts]
@@ -499,7 +497,6 @@ listener_carrier = "busbar-transport-tcp"
 boot_session_locate = "busbar-transport-ws"
 admin_application = "busbar-hook-webrequest"
 linked_auth = "busbar-auth-webhook-signature"
-migration_table_auth = "busbar-auth-oidc"
 migration_table_hook = "busbar-hook-webrequest"
 
 [package.metadata.busbar.test-linked]
@@ -755,8 +752,8 @@ busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-adm
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "7dfeb0c499b383ee410229ec22a30a8a2762deeb" }
 # auth-oidc dev a19d113327 (security item 3, #59 + #62): discovery and the JWKS in open-web, the
 # token exchange in the default class named per request (a private IdP refused unless allowlisted).
-busbar-auth-oidc = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "aec280897aafc492f0d4bce04cbae8c5a863822e" }
-busbar-auth-oidc-plugin = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "aec280897aafc492f0d4bce04cbae8c5a863822e" }
+busbar-auth-oidc = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "e96abbf6103bcefba64e2460ca6872574a0e654c" }
+busbar-auth-oidc-plugin = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "e96abbf6103bcefba64e2460ca6872574a0e654c" }
 busbar-export-file = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "4e388ae20431befd7cc51b28de0ff9fb68b7cd16" }
 busbar-export-file-plugin = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "4e388ae20431befd7cc51b28de0ff9fb68b7cd16" }
 busbar-export-otlp = { git = "https://github.com/GetBusbar/busbar-export-otlp", rev = "6025c90550503efe485f5890491e74eb49733643" }
