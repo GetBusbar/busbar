@@ -725,7 +725,7 @@ busbar-hook-webrequest = { git = "https://github.com/GetBusbar/busbar-hook-webre
 busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "583201564eb16007d28147b8b7d9eb9d25428eb9" }
 busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "fa3f8f6bbd0c8235211e4e5bf1af443e8c24fdd9" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header.
-busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "3cd19741ace96d549b912bfd99858939935693d0" }
+busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "a3de8569e94e2356eb86eff7d0fcf95921e59c77" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "bead41507e567f4c2a20b0f80eaf80bb19ed9d63" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "bead41507e567f4c2a20b0f80eaf80bb19ed9d63" }
