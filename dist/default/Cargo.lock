@@ -380,26 +380,23 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oidc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=aec280897aafc492f0d4bce04cbae8c5a863822e#aec280897aafc492f0d4bce04cbae8c5a863822e"
+source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=e96abbf6103bcefba64e2460ca6872574a0e654c#e96abbf6103bcefba64e2460ca6872574a0e654c"
 dependencies = [
  "base64 0.22.1",
- "busbar-contract",
- "foldhash 0.2.0",
- "http",
+ "busbar-plugin-abi",
+ "percent-encoding",
  "serde",
- "serde_json",
- "tracing",
+ "sonic-rs",
  "url",
- "zeroize",
 ]
 
 [[package]]
 name = "busbar-auth-oidc-plugin"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=aec280897aafc492f0d4bce04cbae8c5a863822e#aec280897aafc492f0d4bce04cbae8c5a863822e"
+source = "git+https://github.com/GetBusbar/busbar-auth-oidc?rev=e96abbf6103bcefba64e2460ca6872574a0e654c#e96abbf6103bcefba64e2460ca6872574a0e654c"
 dependencies = [
  "busbar-auth-oidc",
- "busbar-contract",
+ "busbar-plugin-abi",
 ]
 
 [[package]]
