@@ -725,7 +725,7 @@ members = ["."]
 
 [workspace.dependencies]
 busbar-hook-webrequest = { git = "https://github.com/GetBusbar/busbar-hook-webrequest", rev = "b6b85c0650f4237e9cc5cc752ef9562e7f8bee2d" }
-busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "6a85bb29288dd08bd68f34b2dcb47c180d411f0c" }
+busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "0e210bfcca439bbe6826ac6892b2de5d9e13d340" }
 busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "12a24d1416fea5a6a112946fe8d24eb178e344c3" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header.
 busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "4faf2eb2dc578c97d11985a497dec38a1d689c79" }
