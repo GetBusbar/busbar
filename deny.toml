@@ -274,6 +274,7 @@ allow-git = [
     "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite",
     "https://git.getbusbar.dev/GetBusbar/busbar-transport-grpc",
     "https://git.getbusbar.dev/GetBusbar/busbar-transport-http",
+    "https://git.getbusbar.dev/GetBusbar/busbar-transport-stdio",
     "https://git.getbusbar.dev/GetBusbar/busbar-transport-webrtc",
     "https://git.getbusbar.dev/GetBusbar/busbar-transport-ws",
     # postgres-protocol fork at its exact rev, via busbar-store-postgres in dist/default (busbar#429).
