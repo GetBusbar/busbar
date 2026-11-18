@@ -1128,20 +1128,18 @@ dependencies = [
 [[package]]
 name = "busbar-store-postgres"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=12a24d1416fea5a6a112946fe8d24eb178e344c3#12a24d1416fea5a6a112946fe8d24eb178e344c3"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=31e37b5b02dedbed51a005fc5b70e55b055279bf#31e37b5b02dedbed51a005fc5b70e55b055279bf"
 dependencies = [
  "base64 0.22.1",
- "busbar-contract",
+ "busbar-plugin-abi",
  "bytes",
  "fallible-iterator 0.2.0",
  "foldhash 0.2.0",
  "percent-encoding",
  "postgres-protocol",
  "postgres-types",
- "serde",
  "serde_json",
  "stringprep",
- "tracing",
  "zeroize",
 ]
 
