@@ -1082,7 +1082,7 @@ dependencies = [
 [[package]]
 name = "busbar-secret-env"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-secret-env?rev=11d7978e66457baf6bbfde5fddeb0de0b6b64c17#11d7978e66457baf6bbfde5fddeb0de0b6b64c17"
+source = "git+https://github.com/GetBusbar/busbar-secret-env?rev=474633c00e5e4f9b52c076265fe180ae44ba69a0#474633c00e5e4f9b52c076265fe180ae44ba69a0"
 dependencies = [
  "busbar-plugin-abi",
  "sonic-rs",
@@ -1109,13 +1109,11 @@ dependencies = [
 [[package]]
 name = "busbar-store-memory"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=95df883c645a49df152043b00b8e41ffb756de87#95df883c645a49df152043b00b8e41ffb756de87"
+source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=274a2f78a1a2458bb4abfde419f37ba63d96328b#274a2f78a1a2458bb4abfde419f37ba63d96328b"
 dependencies = [
- "busbar-contract",
+ "busbar-plugin-abi",
  "foldhash 0.2.0",
- "getrandom 0.3.4",
  "serde_json",
- "smallvec",
 ]
 
 [[package]]
