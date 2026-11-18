@@ -726,7 +726,7 @@ members = ["."]
 [workspace.dependencies]
 busbar-hook-webrequest = { git = "https://github.com/GetBusbar/busbar-hook-webrequest", rev = "e385a20442c00b1294668a56f63979f55371aa86" }
 busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "583201564eb16007d28147b8b7d9eb9d25428eb9" }
-busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "1cc1ed8d72c5c67892244460f236c442cb8147e7" }
+busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "fa3f8f6bbd0c8235211e4e5bf1af443e8c24fdd9" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header.
 busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "3cd19741ace96d549b912bfd99858939935693d0" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
