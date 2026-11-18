@@ -255,6 +255,28 @@ allow-git = [
     "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens",
     "https://git.getbusbar.dev/GetBusbar/busbar-secret-env",
     "https://git.getbusbar.dev/GetBusbar/busbar-secret-file",
+    # Every other first-party plugin dist/default pins, on the canonical GitLab host at its pinned rev
+    # (the fleet repin moves each pin from the github.com mirror to this host; W02: the GitHub export
+    # rewrites these URLs to github.com).
+    "https://git.getbusbar.dev/GetBusbar/busbar-auth-header",
+    "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth",
+    "https://git.getbusbar.dev/GetBusbar/busbar-auth-oidc",
+    "https://git.getbusbar.dev/GetBusbar/busbar-auth-sigv4",
+    "https://git.getbusbar.dev/GetBusbar/busbar-auth-webhook-signature",
+    "https://git.getbusbar.dev/GetBusbar/busbar-export-file",
+    "https://git.getbusbar.dev/GetBusbar/busbar-export-otlp",
+    "https://git.getbusbar.dev/GetBusbar/busbar-export-prometheus",
+    "https://git.getbusbar.dev/GetBusbar/busbar-export-webhook",
+    "https://git.getbusbar.dev/GetBusbar/busbar-hook-complexity",
+    "https://git.getbusbar.dev/GetBusbar/busbar-hook-ranking",
+    "https://git.getbusbar.dev/GetBusbar/busbar-hook-webrequest",
+    "https://git.getbusbar.dev/GetBusbar/busbar-store-memory",
+    "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres",
+    "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite",
+    "https://git.getbusbar.dev/GetBusbar/busbar-transport-grpc",
+    "https://git.getbusbar.dev/GetBusbar/busbar-transport-http",
+    "https://git.getbusbar.dev/GetBusbar/busbar-transport-webrtc",
+    "https://git.getbusbar.dev/GetBusbar/busbar-transport-ws",
     # postgres-protocol fork at its exact rev, via busbar-store-postgres in dist/default (busbar#429).
     "https://github.com/MattJackson/rust-postgres",
 ]
