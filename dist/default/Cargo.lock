@@ -355,15 +355,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "busbar-auth-admin-tokens-plugin"
-version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=bead41507e567f4c2a20b0f80eaf80bb19ed9d63#bead41507e567f4c2a20b0f80eaf80bb19ed9d63"
-dependencies = [
- "busbar-auth-admin-tokens",
- "busbar-plugin-abi",
-]
-
-[[package]]
 name = "busbar-auth-header"
 version = "1.6.0"
 source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=3f2e6ffae11bd1cceb05ce57dbb652cb2cef7dc0#3f2e6ffae11bd1cceb05ce57dbb652cb2cef7dc0"
@@ -604,7 +595,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "busbar-auth-admin-tokens-plugin",
+ "busbar-auth-admin-tokens",
  "busbar-auth-header",
  "busbar-auth-oauth",
  "busbar-auth-oidc",
