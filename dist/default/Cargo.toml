@@ -827,7 +827,7 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "3bc40e980b6779dc89893c94b07edfbcc1a08a88" }
 # Published MIN-3 MCP implementation, linked through its PLUGIN header.
-busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "eb9a1687d5bda716adbebec7316476aaab3efa4d" }
+busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "6a63bd0c7e4fd5cf48350005c182e2cd943226ed" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header.
 busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "d2e1c2cbb1eb3fdc9042e296a55e5e4c12278493" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header.

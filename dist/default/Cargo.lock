@@ -986,7 +986,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-mcp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=eb9a1687d5bda716adbebec7316476aaab3efa4d#eb9a1687d5bda716adbebec7316476aaab3efa4d"
+source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=6a63bd0c7e4fd5cf48350005c182e2cd943226ed#6a63bd0c7e4fd5cf48350005c182e2cd943226ed"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -996,7 +996,6 @@ dependencies = [
  "jsonschema",
  "percent-encoding",
  "serde",
- "serde_json",
  "tracing",
  "url",
 ]
