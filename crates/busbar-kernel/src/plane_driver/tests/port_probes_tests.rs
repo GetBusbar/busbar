@@ -262,15 +262,18 @@ fn plane_ok() -> Plane {
     plane(false, true)
 }
 
-/// What a probe's session tells its effects that a unit's money reads: the usage it counted and that its far end
-/// was dialled (the unit ran). A probe has no unit, so neither may be said.
+/// What a probe's session tells its effects that a unit's money reads: a usage it counted (the feed reports the
+/// session's usage after every answer; an empty one is nothing to bill, as port_serve's books read it) and that its
+/// far end was dialled (the unit ran). A probe has no unit, so neither may be said.
 #[derive(Default)]
 struct Ledgered(Mutex<Vec<&'static str>>);
 
 impl Effects for Ledgered {
     fn emit(&self, _: u64, _: &[u8]) {}
-    fn observed_usage(&self, _: &crate::plane_driver::usage::SessionUsage) {
-        self.0.lock().unwrap().push("observed_usage");
+    fn observed_usage(&self, usage: &crate::plane_driver::usage::SessionUsage) {
+        if !usage.is_empty() {
+            self.0.lock().unwrap().push("observed_usage");
+        }
     }
     fn dialled(&self) {
         self.0.lock().unwrap().push("dialled");
