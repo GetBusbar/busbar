@@ -996,11 +996,12 @@ async fn a_need_dials_localhost_through_the_system_resolver() {
         !addrs.is_empty() && addrs.iter().all(|at| at.ip().is_loopback() && at.port() == addr.port()),
         "the system resolver's answer for localhost: {addrs:?}"
     );
+    let dest = format!("localhost:{}", addr.port());
     let io = test_io();
     let mut d = io
         .dial(Dial {
             instance: 7,
-            dest: "localhost:443",
+            dest: &dest,
             route: super::super::judge::Route {
                 addrs,
                 tunnel: None,

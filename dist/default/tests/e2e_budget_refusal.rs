@@ -182,7 +182,8 @@ fn refused_before_dispatch(node: &Node, upstream: &Scripted, key: &Key, served: 
 }
 
 #[test]
-fn e2e_budget_refusal_a_request_cap_refuses_before_dispatch_naming_its_bucket_and_charges_nothing() {
+fn e2e_budget_refusal_a_request_cap_refuses_before_dispatch_naming_its_bucket_and_charges_nothing()
+{
     assert_call_price();
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
     let node = capped(
@@ -233,7 +234,7 @@ fn e2e_budget_refusal_a_token_cap_refuses_before_dispatch_naming_its_bucket_and_
 }
 
 #[test]
-fn a_money_cap_refuses_before_dispatch_naming_its_bucket_and_charges_nothing() {
+fn e2e_budget_refusal_a_money_cap_refuses_before_dispatch_naming_its_bucket_and_charges_nothing() {
     assert_call_price();
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
     // A budget of one minor unit: one call costs two, so the next request is refused.
@@ -315,7 +316,8 @@ impl Held {
 }
 
 #[test]
-fn a_concurrency_cap_refuses_before_dispatch_naming_its_bucket_and_charges_nothing() {
+fn e2e_budget_refusal_a_concurrency_cap_refuses_before_dispatch_naming_its_bucket_and_charges_nothing(
+) {
     assert_call_price();
     let upstream = Held::start();
     let node = capped("budget-concurrent", &upstream.url(), "{ concurrent: 1 }");
