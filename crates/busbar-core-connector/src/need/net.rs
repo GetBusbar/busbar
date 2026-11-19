@@ -287,10 +287,16 @@ pub(super) async fn handshake(
         .unwrap_or("")
         .into();
     let resumed = matches!(conn.handshake_kind(), Some(rustls::HandshakeKind::Resumed));
+    let channel_binding = conn
+        .peer_certificates()
+        .and_then(<[_]>::first)
+        .map(|leaf| crate::tls::client::end_point_binding(leaf.as_ref()))
+        .ok_or(NeedErr::Tls)?;
     Ok(Dialled {
         conn: Stream::Tls(Box::new(tls)),
         alpn,
         resumed,
+        channel_binding,
     })
 }
 
@@ -422,6 +428,7 @@ impl NeedIo for ConnectorIo {
                 conn: Stream::Plain(net),
                 alpn: "".into(),
                 resumed: false,
+                channel_binding: Box::default(),
             });
         };
         let alpn = if plan.alpn.is_empty() {
