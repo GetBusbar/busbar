@@ -329,44 +329,18 @@ impl SelectedPolicy {
                 );
             }
         }
-        // Temporary validation indexes are dropped before publication; actual target metadata
-        // remains solely in the candidate's existing routing/catalog owners.
-        let mut actual = BTreeMap::new();
-        let mut resources = BTreeMap::new();
-        for target in targets {
-            if !valid_selected_identifier(target.instance)
-                || target
-                    .resource
-                    .is_some_and(|resource| !valid_selected_identifier(resource))
-                || target.pool.is_empty()
-                || target.member.is_empty()
-            {
-                errors.push("selected target contains an invalid configured identity".into());
-                continue;
-            }
-            let key = (target.instance, target.kind, target.pool, target.member);
-            let value = (target.resource, target.attempt_accounting);
-            if actual.insert(key, value).is_some_and(|old| old != value) {
-                errors.push("one actual selected target has conflicting resource metadata".into());
-            }
-            if let Some(resource) = target.resource {
-                resources
-                    .entry((target.instance, resource))
-                    .and_modify(|supported| *supported &= target.attempt_accounting)
-                    .or_insert(target.attempt_accounting);
-            }
-        }
+        errors.extend(target_errors);
         let mut compiled = BTreeMap::new();
         for (name, group) in groups {
             let mut rows = Vec::new();
             for limit in &group.limits {
-                if let Some(row) = compile_row(name, limit, &resources, &mut errors) {
+                if let Some(row) = compile_row(name, limit, &available, &mut errors) {
                     rows.push(row);
                 }
             }
             if let Some(template) = &group.child_default {
                 for limit in &template.limits {
-                    let _ = compile_row(name, limit, &resources, &mut errors);
+                    let _ = compile_row(name, limit, &available, &mut errors);
                 }
             }
             if let Some(old) = previous {

@@ -439,12 +439,31 @@ impl Exchange {
             }
         };
         let Some(((verdict, also), proxy)) = got else {
+            // The dial's one bound runs while the judgement pends: the parked reader is woken when it passes.
+            if let State::Judging { bound, .. } = &mut self.state {
+                if bound.passed(cx) {
+                    return self.dial_bound_passed();
+                }
+            }
             return Poll::Pending;
         };
-        let State::Judging { dial, via, .. } = std::mem::replace(&mut self.state, State::Gone)
+        let State::Judging {
+            mut dial,
+            via,
+            bound,
+            ..
+        } = std::mem::replace(&mut self.state, State::Gone)
         else {
             return Poll::Ready(Err(ConnError::Closed));
         };
+        // A judgement that pended hands the connect and the handshake only what is left of the bound, never a new
+        // one; a refusal is answered as the refusal it is.
+        if verdict.is_ok() {
+            match bound.left(dial.open_timeout, crate::clock::now()) {
+                Some(left) => dial.open_timeout = left,
+                None => return self.dial_bound_passed(),
+            }
+        }
         let mut why = None;
         let dialled = match (via, proxy) {
             // Through the proxy: the two judgements, the tunnel's target, the plaintext rule on the
@@ -489,6 +508,26 @@ impl Exchange {
                 Poll::Ready(Err(error))
             }
         }
+    }
+
+    /// The dial's bound passed before its judgement let the dial begin: nothing is dialled, the judgement is let
+    /// go of and the head wiped, and the open is answered `Timeout` at stage DEADLINE. No far end was reached, so
+    /// no provider is charged for it.
+    fn dial_bound_passed(&mut self) -> Poll<Result<(), ConnError>> {
+        self.state = State::Gone;
+        let failure = NativeFailure {
+            cause: ConnCause {
+                stage: stage::DEADLINE,
+                text: "the dial's bound passed before its destination was judged".to_owned(),
+                outbound: false,
+            },
+        };
+        self.refused = Some(crate::cold::conns::native_unreached(&failure));
+        let error = error_of(&failure);
+        self.cause = Some(failure.cause);
+        self.failed = Some(error);
+        self.let_go_of_head(true);
+        Poll::Ready(Err(error))
     }
 
     /// A failed attempt, decided from what was sent of it (`again::attempt_failed`): `Pending` when the
