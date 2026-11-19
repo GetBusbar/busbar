@@ -586,10 +586,11 @@ fn an_empty_data_chain_is_refused_at_boot_before_any_listener_accepts() {
     );
 }
 
-/// `mcp: { canonical_uri }` naming no issuer is refused at boot with the plane's own refusal (core hands the plane
-/// the whole block, canonical_uri included); no listener ever accepts. The documented full block boots (below).
+/// `mcp: { canonical_uri }` naming no issuer boots: a plane carries no auth policy (owner directive ANON-PLANES; auth
+/// is core's), and RFC 9728 makes `authorization_servers` OPTIONAL. The node serves, and the plane's old refusal is
+/// nowhere in its log. The documented full block boots too (below).
 #[test]
-fn an_mcp_block_with_a_canonical_uri_and_no_issuer_is_refused_at_boot_by_the_plane() {
+fn an_mcp_block_with_a_canonical_uri_and_no_issuer_boots() {
     let dir = workdir();
     let (data, admin) = (boot::free_port(), boot::free_port());
     let digest = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
@@ -607,10 +608,28 @@ fn an_mcp_block_with_a_canonical_uri_and_no_issuer_is_refused_at_boot_by_the_pla
         Chain::Keys,
         &sections,
     );
-    let log = boot_is_refused(&dir, data, admin);
+    let log = std::fs::File::create(dir.join("out.log")).expect("the boot log");
+    let process = boot::Reap(
+        Command::new(boot::exe())
+            .current_dir(&dir)
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env("MOCK_KEY", "mock-upstream-key")
+            .stdout(log.try_clone().expect("the boot log"))
+            .stderr(log)
+            .spawn()
+            .expect("boot the default binary"),
+    );
+    let mut node = Node {
+        process,
+        dir,
+        data,
+        admin,
+    };
+    node.wait_ready();
     assert!(
-        log.contains("mcp.authorization_servers must list at least one issuer"),
-        "the refusal is the plane's: a block naming no issuer; log:\n{log}"
+        !node.log().contains("must list at least one issuer"),
+        "no plane refuses a block naming no issuer; log:\n{}",
+        node.log()
     );
 }
 
