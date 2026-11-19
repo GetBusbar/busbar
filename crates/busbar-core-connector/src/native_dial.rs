@@ -1230,9 +1230,11 @@ impl NativeConnection {
                 {
                     break;
                 }
-                let state = tls
-                    .process_new_packets()
-                    .map_err(|error| NativeFailure::at(stage::SECURITY, error.to_string()))?;
+                // A refused handshake keeps rustls's words plus the remedy core states for an unknown issuer or a CA
+                // served as the leaf (docs/mcp.md "A self-signed upstream"), as every dialled handshake does.
+                let state = tls.process_new_packets().map_err(|error| {
+                    NativeFailure::at(stage::SECURITY, crate::cold::tls::handshake_refusal(&error))
+                })?;
                 let ready = state.plaintext_bytes_to_read();
                 if ready > 0 {
                     let at = plain.len();

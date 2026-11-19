@@ -623,6 +623,16 @@ where
         self.admitted
             .count(cx.kind.word(), cx.instance, cx.name, admit);
         let dest = normalise(&checked.endpoint.dest)?;
+        // BUSBAR-6014, before the pool, DNS and the dial: a name offered for a dialled host is that
+        // host. A unix path names no host; its binding is the operator's (rules (1) to (3)).
+        if p.bits != TLS_NONE
+            && !p.sni.is_empty()
+            && unix.is_none()
+            && !offered_name_admitted(&dest, p.sni)
+        {
+            self.audit_refused(cx, n.dest, n.egress, "offered-name");
+            return Err(NeedErr::Denied);
+        }
         let deadline = Instant::now()
             + self.budget(
                 cx,
