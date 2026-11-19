@@ -449,10 +449,7 @@ fn plan_fixture(source: &str) -> (Value, Vec<String>) {
 fn a_1_5_5_rate_card_without_units_migrates_to_one_that_bills_the_same() {
     let source = std::fs::read_to_string(RATE_CARD_1_5_5).expect("the shipped 1.5.5 fixture");
     let before = typed_card(&value(&source)).expect("the 1.5.5 card types");
-    assert!(
-        before[LANE].units.is_empty(),
-        "the fixture states no units"
-    );
+    assert!(before[LANE].units.is_empty(), "the fixture states no units");
     let (planned, report) = plan_fixture(&source);
     let entry = planned.at("rate_card").at(LANE);
     assert_eq!(entry.at("input_utok"), &value("3.0"), "token prices kept");
@@ -505,12 +502,15 @@ fn first_boot_migrates_ttl_write_units_and_bills_the_partitioned_write() {
     let (planned, _) = plan_fixture(&source);
     assert_eq!(
         planned.at("config_version").as_u64(),
-        Some(u64::from(busbar_contract::upgrade::CONFIG_FORMAT)),
+        Some(busbar_contract::upgrade::CONFIG_FORMAT),
         "the first boot stamps the document it runs"
     );
     let card = typed_card(&planned).expect("the planned card types");
     for unit in WRITE_TIER_UNITS {
-        assert_eq!(planned.at("rate_card").at(LANE).at("units").at(unit), &value("3"));
+        assert_eq!(
+            planned.at("rate_card").at(LANE).at("units").at(unit),
+            &value("3")
+        );
     }
     // Each TTL part bills at the write rate (3 micro-units a token), never at 0.
     assert_eq!(billed(&card, &[("cache_write_30m", 8)]), 8 * 3_000);
