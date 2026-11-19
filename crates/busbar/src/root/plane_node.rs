@@ -187,6 +187,7 @@ impl Node {
             mono: AtomicU64::new(0),
             native_money: Mutex::new(Vec::new()),
             clock: Arc::new(busbar_kernel::WallClock),
+            cards: Arc::new(|| crate::root::kernel::ROOT_CARD.pin()),
         }
     }
 
@@ -305,6 +306,31 @@ impl Node {
             clock,
             ..Self::new()
         }
+    }
+
+    /// A node whose native units pin their rate-card history from `cards`.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_cards(cards: CardSource) -> Self {
+        Self {
+            cards,
+            ..Self::new()
+        }
+    }
+
+    /// Open a native unit's record-to-be on `post`, as [`Node::install_native`] does once its
+    /// owner has entered: under its principal, at its one arrival reading, with its checkpoint
+    /// identity (`data`, its origin).
+    pub(super) fn open_native(
+        &self,
+        post: &NodeEndPost,
+        key: UnitKey,
+        principal: PrincipalId,
+        arrived: Arrived,
+        origin: OriginKind,
+    ) {
+        post.open(key, principal, arrived, None);
+        post.checkpoint_identity(key, OpClassId::new("data"), origin);
     }
 
     #[must_use]
