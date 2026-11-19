@@ -16,7 +16,7 @@ use oauth_as::client::{Client, ClientAuth, ClientId};
 use oauth_as::grant::GrantType;
 use oauth_as::scope::ScopeSet;
 use oauth_as::store::Storage as _;
-use serde_json::{json, Value};
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 
 use crate::config::OauthAsCfg;
 
