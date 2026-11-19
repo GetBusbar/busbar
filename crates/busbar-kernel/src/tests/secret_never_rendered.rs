@@ -60,8 +60,11 @@ impl<T: std::fmt::Debug> Renders<T> {
     }
 }
 
-fn renders<T>() -> bool {
-    Renders::<T>(std::marker::PhantomData).debug_line()
+/// The probe at a concrete type (inside a generic function `T: Debug` is unknown and the fallback always wins).
+macro_rules! renders {
+    ($t:ty) => {
+        Renders::<$t>(std::marker::PhantomData).debug_line()
+    };
 }
 
 /// What the member's credential source answers each mint, in order; the last answer repeats.
@@ -360,24 +363,24 @@ fn a_secret_pasted_as_its_reference_is_refused_and_never_rendered_in_the_refusal
 #[tokio::test(start_paused = true)]
 async fn the_per_hop_binding_and_the_route_carrying_it_secret_never_rendered_in_debug() {
     assert!(
-        renders::<SelectedRouteKey>(),
+        renders!(SelectedRouteKey),
         "the probe's control: the selected row's key (names only) renders"
     );
     assert!(
-        !renders::<NativeBinding>(),
+        !renders!(NativeBinding),
         "the binding renders no Debug line"
     );
-    assert!(!renders::<NativeBindingSpec>());
-    assert!(!renders::<NativeCredential>());
-    assert!(!renders::<SelectedCredential>());
-    assert!(!renders::<NativeRouteBindings>());
-    assert!(!renders::<OutboundAnswer>());
+    assert!(!renders!(NativeBindingSpec));
+    assert!(!renders!(NativeCredential));
+    assert!(!renders!(SelectedCredential));
+    assert!(!renders!(NativeRouteBindings));
+    assert!(!renders!(OutboundAnswer));
     assert!(
-        !renders::<AuthBinding>(),
+        !renders!(AuthBinding),
         "the route's auth binding renders no Debug line"
     );
     assert!(
-        !renders::<MemberRoute>(),
+        !renders!(MemberRoute),
         "the member route that carries the binding renders no Debug line"
     );
 

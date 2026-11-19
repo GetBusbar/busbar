@@ -174,7 +174,11 @@ impl Resolve for Names {
             _ => None,
         };
         std::thread::spawn(move || {
-            done(answer.map(|ip| vec![ip]).ok_or_else(|| "NXDOMAIN".to_owned()));
+            done(
+                answer
+                    .map(|ip| vec![ip])
+                    .ok_or_else(|| "NXDOMAIN".to_owned()),
+            );
         });
     }
 }
@@ -376,7 +380,8 @@ mod native_egress_guard {
     /// and a metadata name is refused before it is ever resolved. The positive control proves the rig dials: the
     /// loopback-allowed class reaches the canary.
     #[test]
-    fn metadata_and_internal_destinations_are_refused_at_a_native_egress_operator_additions_included() {
+    fn metadata_and_internal_destinations_are_refused_at_a_native_egress_operator_additions_included(
+    ) {
         let egress = NativeEgress::new(&owner_default());
         let canary = Canary::start();
         let port = canary.port();
@@ -573,7 +578,10 @@ mod native_egress_guard {
                 "https://metadata.google.internal/token".to_owned(),
                 DEST_METADATA,
             ),
-            (format!("https://imds-proxy.test:{port}/token"), DEST_METADATA),
+            (
+                format!("https://imds-proxy.test:{port}/token"),
+                DEST_METADATA,
+            ),
             ("https://10.9.9.9/token".to_owned(), DEST_METADATA),
         ];
         let rig = AuthRig::new(&owner_default());
@@ -829,8 +837,8 @@ struct AuthRig {
 impl AuthRig {
     fn new(destinations: &Destinations) -> Self {
         let runtime = runtime();
-        let process = busbar_plugin_loader::process::ProcessResources::new()
-            .expect("the process resources");
+        let process =
+            busbar_plugin_loader::process::ProcessResources::new().expect("the process resources");
         let mut sugars = Sugars::default();
         sugars
             .declare(
@@ -912,10 +920,7 @@ impl AuthRig {
     /// Open `config` as a new instance and mint once: whether the mint answered a credential.
     fn mint(&self, style: &str, config: &busbar_contract::json::Value) -> bool {
         let bytes = busbar_contract::json::to_vec(config).expect("json");
-        let name = format!(
-            "{style}-{}",
-            self.opened.fetch_add(1, Ordering::SeqCst)
-        );
+        let name = format!("{style}-{}", self.opened.fetch_add(1, Ordering::SeqCst));
         let spec = self.spec(&name, &bytes);
         self.runtime.block_on(async {
             let port: Arc<dyn AuthPort> = self

@@ -259,7 +259,8 @@ impl Drop for NativeHead {
 const BUSY: &str = "the connection takes no new stream now";
 
 /// The words of a secured connection whose carrier ended with no TLS close_notify before it.
-const CUT: &str = "the far end's carrier ended without its TLS close_notify: an answer not yet ended may be \
+const CUT: &str =
+    "the far end's carrier ended without its TLS close_notify: an answer not yet ended may be \
                    cut short, and is failed";
 
 /// Why a native dial failed: the stage, whether it was core's own outbound head the framer refused (a local
@@ -1389,9 +1390,7 @@ impl NativeConnection {
         let before = self.inbox_pieces();
         let at = self.now().0;
         if let Some(session) = self.session.as_mut() {
-            session
-                .timer(at)
-                .map_err(|ended| session_failure(&ended))?;
+            session.timer(at).map_err(|ended| session_failure(&ended))?;
             self.apply_last()?;
         }
         Ok(self.inbox_pieces() > before)
