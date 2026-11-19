@@ -103,6 +103,10 @@ impl Arrived {
     }
 }
 
+/// The rate-card history a native unit is admitted under, pinned at its open.
+pub(crate) type CardSource =
+    Arc<dyn Fn() -> Option<crate::root::kernel::PinnedHistory> + Send + Sync>;
+
 pub(crate) struct Node {
     kernel: Arc<busbar_kernel::teller::Kernel>,
     pub(in crate::root) inflight: busbar_kernel::inflight::InFlight,
@@ -321,7 +325,7 @@ impl Node {
     /// Open a native unit's record-to-be on `post`, as [`Node::install_native`] does once its
     /// owner has entered: under its principal, at its one arrival reading, with its checkpoint
     /// identity (`data`, its origin).
-    pub(super) fn open_native(
+    fn open_native(
         &self,
         post: &NodeEndPost,
         key: UnitKey,
