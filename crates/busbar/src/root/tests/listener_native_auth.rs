@@ -509,6 +509,7 @@ impl Rig {
         let connection = Self::connect_on(&listener, &budget);
         Self {
             handle,
+            transport,
             listener,
             connection,
             budget,
@@ -542,9 +543,9 @@ impl Rig {
     /// A reload: the next generation, its slot assembled and installed, published on the handle.
     async fn reload(&self) -> Arc<App> {
         let base = (*self.handle.load()).clone();
-        let next = assemble(&base, &self.served, &*self.owners_of);
-        self.handle.swap(Arc::clone(&next.app)).await;
-        next.app
+        let next = assemble(&base, &self.served, &*self.owners_of, &self.transport);
+        self.handle.swap(Arc::clone(&next)).await;
+        next
     }
 
     async fn mint(&self, name: &str) -> (busbar_contract::records::VirtualKey, String) {
