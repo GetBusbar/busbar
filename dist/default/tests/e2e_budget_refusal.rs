@@ -182,7 +182,7 @@ fn refused_before_dispatch(node: &Node, upstream: &Scripted, key: &Key, served: 
 }
 
 #[test]
-fn a_request_cap_refuses_before_dispatch_naming_its_bucket_and_charges_nothing() {
+fn e2e_budget_refusal_a_request_cap_refuses_before_dispatch_naming_its_bucket_and_charges_nothing() {
     assert_call_price();
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
     let node = capped(
@@ -210,7 +210,7 @@ fn a_request_cap_refuses_before_dispatch_naming_its_bucket_and_charges_nothing()
 }
 
 #[test]
-fn a_token_cap_refuses_before_dispatch_naming_its_bucket_and_charges_nothing() {
+fn e2e_budget_refusal_a_token_cap_refuses_before_dispatch_naming_its_bucket_and_charges_nothing() {
     assert_call_price();
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
     // One call reports five tokens: past the cap of four, so the next request is refused.

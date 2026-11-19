@@ -607,6 +607,7 @@ fn v7_records_verify_against_the_published_page() {
                 ],
                 attempts_total: 2,
                 records: RecordFacts::default(),
+                delivery: None,
             },
             linked_ms: 1_700_000_000_000 + seq,
             seq,
