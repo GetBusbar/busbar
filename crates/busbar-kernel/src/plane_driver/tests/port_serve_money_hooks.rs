@@ -57,6 +57,11 @@ fn out_of_budget() -> ClientRefusal {
 }
 
 fn request(order: &Order) -> Request {
+    request_refused(order, out_of_budget)
+}
+
+/// [`request`], whose monetary callback refuses with `refusal`.
+fn request_refused(order: &Order, refusal: fn() -> ClientRefusal) -> Request {
     let core = Arc::new(KernelServices::new().with_pool(Arc::new(BlockingPool::new(
         tokio::runtime::Handle::current(),
         16,

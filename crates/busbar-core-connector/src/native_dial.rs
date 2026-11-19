@@ -1131,13 +1131,13 @@ impl NativeConnection {
             leftover: &[],
             head: &[],
             local_fingerprint: "",
-            mono_ns: mono(),
+            mono_ns: read_clock().1,
         };
         let session = TransportConn::begin(
             Arc::clone(&self.carrier.port),
             &conn,
             self.carrier.stall_ms,
-            Instant::now(),
+            read_clock().0,
             self.storage.clone(),
         )
         .map_err(|ended| session_failure(&ended))?;
