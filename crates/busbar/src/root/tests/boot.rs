@@ -866,6 +866,175 @@ pub(super) fn constructor_child(validate: bool) -> ! {
     panic!("the start fixture must be refused before it serves");
 }
 
+/// PROOF-093-G:20 (LEDGER S-R1). A swapped, unpinned, below-floor or untrusted store archive is refused before any
+/// code of its image runs, at a real process start under the engine's own native load guard: the fixture is a
+/// native-stamped store image whose C constructor writes a marker when the image is loaded. It exports no plugin
+/// door, so even the matching archive is refused, but only after `dlopen` ran its constructor: the positive control
+/// that the marker is reachable.
+#[cfg(target_os = "linux")]
+#[test]
+fn bootstrap_archive_pins_refuse_before_native_constructors() {
+    use crate::root::loader::sign::{sha256_hex, sign, Manifest, SigningKey};
+    const CHILD: &str = "BUSBAR_BOOTSTRAP_ARCHIVE_CHILD";
+    const MARKER: &str = "BUSBAR_BOOTSTRAP_CTOR_MARKER";
+    const NAME: &str = "busbar-store-bootstrap-constructor";
+    const ALIAS: &str = "constructor-store";
+    const PUBLISHER: &str = "constructor-publisher";
+    if std::env::var_os(CHILD).is_some() {
+        constructor_child(false);
+    }
+    let dir = scratch("bootstrap-constructor");
+    // The constructor fixture at `version`: its native stamp and a constructor writing `$MARKER`.
+    let image = |version: &str| -> Vec<u8> {
+        let stamp = busbar_plugin_abi::stamp::emit(&busbar_plugin_abi::stamp::Spec {
+            kind: busbar_plugin_abi::types::KindCode::Store,
+            kind_abi: busbar_plugin_abi::versions::STORE,
+            kind_minor: busbar_plugin_abi::versions::STORE_MINOR,
+            layout: busbar_plugin_abi::store::FP,
+            out_of_process: false,
+            engine_min: None,
+            engine_max: None,
+            name: NAME,
+            version,
+            build_id: None,
+            crypto: "host",
+        })
+        .0;
+        let bytes: Vec<String> = stamp.iter().map(|b| format!("0x{b:02x}")).collect();
+        let source = dir.join(format!("constructor-{version}.c"));
+        let library = dir.join(format!("constructor-{version}.so"));
+        std::fs::write(
+            &source,
+            format!(
+                r#"#include <stdio.h>
+#include <stdlib.h>
+const unsigned char busbar_constructor_stamp[{len}] __attribute__((used, aligned(8))) = {{ {bytes} }};
+__attribute__((constructor)) static void mark_loaded(void) {{
+    const char *path = getenv("{MARKER}");
+    if (path) {{ FILE *out = fopen(path, "wb"); if (out) {{ fputs("loaded", out); fclose(out); }} }}
+}}
+"#,
+                len = stamp.len(),
+                bytes = bytes.join(", "),
+            ),
+        )
+        .unwrap();
+        let compiled = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&library)
+            .output()
+            .expect("run the C compiler");
+        assert!(
+            compiled.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        std::fs::read(library).unwrap()
+    };
+    let archive = |key: &SigningKey, version: &str, lib: &[u8]| -> Vec<u8> {
+        let manifest = sign(
+            key,
+            Manifest {
+                name: NAME.into(),
+                alias: ALIAS.into(),
+                former_names: vec![ALIAS.into()],
+                kind: "store".into(),
+                version: version.into(),
+                publisher: PUBLISHER.into(),
+                abi_version: crate::root::loader::supported_abi("store").unwrap(),
+                ..Default::default()
+            },
+            lib,
+        );
+        crate::root::loader::tarball::package(&manifest, "lib.so", lib).unwrap()
+    };
+    let key = SigningKey::from_bytes(&[0x35; 32]);
+    let stranger = SigningKey::from_bytes(&[0x36; 32]);
+    let older = archive(&key, "1.0.0", &image("1.0.0"));
+    let newer = archive(&key, "1.1.0", &image("1.1.0"));
+    let older_hash = sha256_hex(&older);
+    let newer_hash = sha256_hex(&newer);
+    let plugins = dir.join("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(plugins.join("store.tar.gz"), &older).unwrap();
+    let config = dir.join("config.yaml");
+    let providers = dir.join("providers.yaml");
+    std::fs::write(&providers, "{}\n").unwrap();
+    for (tag, pin, minimum, trusted, constructor) in [
+        ("swapped", Some(newer_hash.as_str()), "1.0.0", &key, false),
+        ("unpinned", None, "1.0.0", &key, false),
+        (
+            "below-floor",
+            Some(older_hash.as_str()),
+            "1.1.0",
+            &key,
+            false,
+        ),
+        (
+            "untrusted",
+            Some(older_hash.as_str()),
+            "1.0.0",
+            &stranger,
+            false,
+        ),
+        ("matching", Some(older_hash.as_str()), "1.0.0", &key, true),
+    ] {
+        let marker = dir.join(format!("{tag}.marker"));
+        let fetch: Vec<_> = pin
+            .into_iter()
+            .map(|pin| {
+                serde_json::json!({"url": "https://distribution-fixtures.example/store.tar.gz", "sha256": pin})
+            })
+            .collect();
+        let document = serde_json::json!({
+            "providers": {}, "models": {}, "store": {"module": ALIAS, "settings": {}},
+            "listen": "127.0.0.1:0", "admin_listen": "127.0.0.1:0",
+            "plugins": {
+                "enabled": true, "dir": plugins,
+                "trust": {"publishers": [{
+                    "name": PUBLISHER, "plugins": [NAME],
+                    "keys": [{"public_key": hex::encode(trusted.verifying_key().as_bytes()), "revoked": false}]
+                }]},
+                "min_versions": std::collections::BTreeMap::from([(NAME, minimum)]),
+                "fetch": fetch
+            }
+        });
+        std::fs::write(&config, serde_json::to_string_pretty(&document).unwrap()).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "root::boot::tests::bootstrap_archive_pins_refuse_before_native_constructors",
+                "--nocapture",
+            ])
+            .current_dir(&dir)
+            .env(CHILD, "1")
+            .env(MARKER, &marker)
+            .env("BUSBAR_CONFIG", &config)
+            .env("BUSBAR_PROVIDERS", &providers)
+            .env("BUSBAR_DATA_DIR", dir.join("state"))
+            .output()
+            .unwrap();
+        let logs = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "{tag}: the fixture exports no door, so the start is refused: {logs}"
+        );
+        assert_eq!(
+            marker.exists(),
+            constructor,
+            "{tag}: the constructor ran exactly when the archive passed its pin, floor and trust: {logs}"
+        );
+        assert!(
+            !dir.join("state/plugin-highwater.json").exists(),
+            "{tag}: application floors must remain Store-only"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn provider_location_refuses_a_scheme_core_does_not_dial_and_an_omitted_target() {
     let rows: Arc<dyn PluginRows> = Arc::new(PluginRegistry::empty());

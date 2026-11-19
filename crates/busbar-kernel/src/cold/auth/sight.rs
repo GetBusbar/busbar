@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Cold code for `auth::sight_redirect`: the text of a redirect core did not follow, spelled only
-//! when a card fetch is answered with one.
+//! when a sight fetch of an upstream's published document is answered with one.
 
 /// Core's text for a redirect it did not follow, byte for byte (§12.14).
 #[cold]

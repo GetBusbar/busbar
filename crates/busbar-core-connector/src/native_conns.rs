@@ -133,6 +133,9 @@ pub(crate) struct Exchange {
     pub(crate) failed: Option<ConnError>,
     /// Why it failed, where a stage is known.
     pub(crate) cause: Option<ConnCause>,
+    /// Why its judgement or its dial failed before a line existed, in words naming who failed
+    /// (`DeclaredConns::conn_refusal`): a pended refusal is busbar's policy, never the path's.
+    pub(crate) refused: Option<NeedRefusal>,
     /// Where the connection goes back to when the exchange ended whole; `None` = it is never kept. Moved into the
     /// idle set with the connection (never copied).
     pub(crate) key: Option<PoolKey>,
@@ -406,6 +409,7 @@ impl Exchange {
                         None,
                         &mut None,
                     );
+                    why = Some(crate::cold::conns::verdict_reason(v, false));
                     Err(super::pended_verdict(v))
                 }
                 Ok(addr) => dial_at(dial, addr, also, storage, &mut why),
@@ -428,6 +432,7 @@ impl Exchange {
                     self.evidence
                         .push(crate::outbound::redial::Recorded::AtProxy);
                 }
+                self.refused = why;
                 self.failed = Some(error);
                 Poll::Ready(Err(error))
             }
@@ -1030,6 +1035,7 @@ impl super::Connector {
                 ended: false,
                 failed: None,
                 cause: None,
+                refused: None,
                 key,
                 reopen: Some(reopen),
                 kept,
@@ -1265,6 +1271,14 @@ impl super::Connector {
             .or_else(|| exchange.connection().and_then(|conn| conn.cause().cloned()));
         native.end(exchange);
         cause
+    }
+
+    /// Why a native entry's judgement or dial failed before a line existed, where it did.
+    pub(crate) fn native_refusal(native: &NativeHeld) -> Option<NeedRefusal> {
+        let exchange = native.begin(Waker::noop())?;
+        let refused = exchange.refused.clone();
+        native.end(exchange);
+        refused
     }
 
     /// The facts of a native entry's connection, once it exists.
