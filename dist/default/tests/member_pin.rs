@@ -407,7 +407,7 @@ fn an_mtls_member_pinned_registration_presents_its_client_identity_and_one_with_
 
     match seat.exchange("certless") {
         Ended::Failed(_, cause) => assert!(
-            cause.contains("CertificateRequired") || cause.contains("certificate"),
+            cause.contains("CertificateRequired"),
             "the far end's refusal is the cause, in words: {cause}"
         ),
         other => {
