@@ -146,7 +146,7 @@ fn a_refusing_gate_answers_an_unbilled_route_before_anything_is_minted() {
                 && record["reason"]["hook"] == "gate"
                 && record["usage"]["classes"]
                     .as_object()
-                    .is_some_and(serde_json::Map::is_empty)),
+                    .is_some_and(|members| members.is_empty())),
         "a route that bills nothing opened a unit: {records:?}"
     );
 }
@@ -173,8 +173,14 @@ fn unbilled_hook_refusal_is_audited() {
 
     let record = node.settled_where(&key, |record| record["outcome"] == "refused");
     assert_eq!(record["reason"]["code"], "hook_veto", "{record}");
-    assert_eq!(record["reason"]["hook"], "gate", "the record names the hook: {record}");
-    assert_eq!(record["status"], 451, "the status the caller was answered: {record}");
+    assert_eq!(
+        record["reason"]["hook"], "gate",
+        "the record names the hook: {record}"
+    );
+    assert_eq!(
+        record["status"], 451,
+        "the status the caller was answered: {record}"
+    );
     assert_eq!(record["op_class"], "data", "{record}");
     assert_eq!(
         record["usage"]["classes"],
