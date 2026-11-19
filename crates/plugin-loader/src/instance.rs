@@ -1547,6 +1547,36 @@ impl Described {
         })
     }
 
+    /// The values core hands an instance in its bag (§12.7 core values): `public_url` at each
+    /// D_PUBLIC_URL_PATH and the caller-mode upstream names at each D_CALLER_UPSTREAMS_PATH the
+    /// image declared (only a plane declares them). The same writes for the open and for a
+    /// comparison against what the instance settled. A position the operator's config already
+    /// holds is accepted only when it holds the identical value.
+    pub fn write_core_values(
+        &self,
+        v: &mut json::Value,
+        public_url: Option<&str>,
+        caller_upstreams: &[Box<str>],
+        name: &str,
+    ) -> Result<(), OpenError> {
+        if self.kind != KindCode::Plane {
+            return Ok(());
+        }
+        if let Some(url) = public_url {
+            for p in self.paths(busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH) {
+                chains::set_at(v, p, json::Value::from(url), name)?;
+            }
+        }
+        for p in self.paths(busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH) {
+            let names = caller_upstreams
+                .iter()
+                .map(|n| json::Value::from(&**n))
+                .collect::<Vec<json::Value>>();
+            chains::set_at(v, p, json::Value::from(names), name)?;
+        }
+        Ok(())
+    }
+
     /// A plane image's describe, decoded under the plane rules its admission already held it to
     /// (its routes, each with its stated admission and resource kinds), read before any instance
     /// opens. `None` for an image of another kind, or a describe those rules refuse.
