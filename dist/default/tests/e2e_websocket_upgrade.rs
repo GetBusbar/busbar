@@ -21,12 +21,12 @@ mod e2e_support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use busbar_contract::json::{json, JsonValueTrait as _};
 use e2e_support::{
     bearer, chat_answer, delivery, post_json, realtime, streams_section, Deployment, Key, Node,
     Scripted, CHAT, WAIT, WS_TRANSPORT_IMAGE,
 };
 use futures::{SinkExt, StreamExt};
-use busbar_contract::json::{json, JsonValueTrait as _};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};

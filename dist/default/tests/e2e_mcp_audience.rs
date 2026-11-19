@@ -18,8 +18,8 @@
 mod common;
 mod e2e_support;
 
-use e2e_support::{chat_answer, llm, post_json, send, Node, Reply, Scripted, CHAT};
 use busbar_contract::json::json;
+use e2e_support::{chat_answer, llm, post_json, send, Node, Reply, Scripted, CHAT};
 
 const INITIALIZE: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}}"#;
 
@@ -27,7 +27,8 @@ const INITIALIZE: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","par
 /// `canonical_uri` beside the plane's own keys, the issuer under `resource`, and the tool server under
 /// `servers` (core's declared upstream path, so core consumes its url and pin). NEEDS MIN3-REDS 196:
 /// the migrator's own output must restart. The top-level `tools:` section is not a 1.6 section.
-const MCP_SECTION: &str = "mcp:\n  format: 2\n  canonical_uri: \"http://127.0.0.1:{data_port}/mcp\"\n  \
+const MCP_SECTION: &str =
+    "mcp:\n  format: 2\n  canonical_uri: \"http://127.0.0.1:{data_port}/mcp\"\n  \
      resource: { authorization_servers: [\"http://127.0.0.1:{admin_port}\"] }\n  \
      servers:\n    t1: { url: \"https://t.example/rpc\", pin: { mechanism: unpinned } }\n";
 

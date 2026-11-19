@@ -17,11 +17,11 @@
 mod common;
 mod e2e_support;
 
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use e2e_support::{
     abstain, chat_answer, gate_hook, llm, post_json, realtime, reject, streams_section, Deployment,
     Scripted, CHAT, WEBREQUEST_HOOK_IMAGE,
 };
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
 
 const REFUSAL: &str = "refused by the e2e gate";
 
