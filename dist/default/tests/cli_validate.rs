@@ -2217,7 +2217,10 @@ fn validate_lane(tag: &str, api_key: &str, style: &str, extra: &str) -> (i32, St
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            "listen: \"127.0.0.1:0\"\nstore: {{module: memory}}\nproviders:\n  mock:\n    \
+            "listen: \"127.0.0.1:0\"\nadmin_listen: \"127.0.0.1:0\"\n\
+             listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
+             admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
+             auth: {{ chain: [] }}\nstore: {{module: memory}}\nproviders:\n  mock:\n    \
              api_key: {api_key}\n    auth: {style}\n{extra}models:\n  test-model:\n    \
              provider: mock\n"
         ),
