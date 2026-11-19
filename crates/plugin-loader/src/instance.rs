@@ -89,6 +89,14 @@ impl ImagesBuilder {
             issued: Vec::new(),
         }
     }
+    /// The admitted image that already answers to `word` (its identity or a `former_names` word), and who vouched
+    /// for it: the other claimant a `NameConflict` refusal's word names.
+    pub fn claimant(&self, word: &str) -> Option<(&str, &crate::admit::Signer)> {
+        self.entries
+            .iter()
+            .find(|e| &*e.identity == word || e.former_names.iter().any(|w| &**w == word))
+            .map(|e| (&*e.identity, &e.signer))
+    }
     pub fn finish(self) -> Images {
         Images {
             host: self.host,

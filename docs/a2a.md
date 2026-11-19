@@ -151,13 +151,13 @@ The A2A specification models three bindings as three interfaces of **one** agent
 |---|---|---|---|
 | `/.well-known/oauth-protected-resource/a2a` | GET | **none** | RFC 9728 metadata. |
 | `/.well-known/agent-card.json` | GET | **none** | Busbar's own agent card. |
-| `/a2a` and `/a2a/` | POST | key | The JSON-RPC binding, plane-scoped: the agent is resolved from the caller's catalogue. |
-| `/a2a/agents/{agent_id}` | GET | key | One fronted agent's rewritten card. |
-| `/a2a/agents/{agent_id}/.well-known/agent-card.json` | GET | key | The same card at the protocol's well-known path under the agent's endpoint. |
-| `/a2a/agents/{agent_id}` (and `/a2a/agents/{agent_id}/`) | POST | key | The JSON-RPC binding, addressed to one agent. |
-| `/a2a/message:send`, `/a2a/message:stream`, `/a2a/tasks`, `/a2a/tasks/{id}` (GET, and POST for the colon verbs), `/a2a/tasks/{id}/pushNotificationConfigs[/{config_id}]`, `/a2a/extendedAgentCard` | per row | key | The HTTP+JSON binding. |
+| `/a2a` and `/a2a/` | POST | chain | The JSON-RPC binding, plane-scoped: the agent is resolved from the caller's catalogue. |
+| `/a2a/agents/{agent_id}` | GET | chain | One fronted agent's rewritten card. |
+| `/a2a/agents/{agent_id}/.well-known/agent-card.json` | GET | chain | The same card at the protocol's well-known path under the agent's endpoint. |
+| `/a2a/agents/{agent_id}` (and `/a2a/agents/{agent_id}/`) | POST | chain | The JSON-RPC binding, addressed to one agent. |
+| `/a2a/message:send`, `/a2a/message:stream`, `/a2a/tasks`, `/a2a/tasks/{id}` (GET, and POST for the colon verbs), `/a2a/tasks/{id}/pushNotificationConfigs[/{config_id}]`, `/a2a/extendedAgentCard` | per row | chain | The HTTP+JSON binding. |
 | `/a2a/push` | POST | **none** (own token) | Busbar's own push-notification callback. See [Push notifications](#push-notifications). |
-| `/lf.a2a.v1.A2AService/{method}` | POST | key | The gRPC binding. |
+| `/lf.a2a.v1.A2AService/{method}` | POST | chain | The gRPC binding. |
 
 The push callback is a public route on the data listener, declared among the plane's admin routes and served to an agent that holds no Busbar key. `/a2a/` with a trailing slash is a second claim rather than a redirect, and each configured agent's `/a2a/agents/<id>/` spelling is claimed exactly, because an A2A client joins relative calls to the card's `url` and arrives there.
 
