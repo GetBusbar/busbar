@@ -52,7 +52,12 @@ fn served(node: &Node, token: &str, when: &str) {
     let chat =
         json!({ "model": MODEL, "messages": [{ "role": "user", "content": "ping" }] }).to_string();
     let reply = post_json(node.data, "/v1/chat/completions", token, chat.as_bytes());
-    assert_eq!(reply.status, 200, "a priced call {when} is served: {}", reply.text());
+    assert_eq!(
+        reply.status,
+        200,
+        "a priced call {when} is served: {}",
+        reply.text()
+    );
 }
 
 /// MONEY: groups are created and deleted on a deployment that serves an LLM plane, and a key bound
@@ -95,7 +100,12 @@ fn an_operator_creates_and_deletes_groups_on_an_llm_deployment() {
         deleted.text()
     );
     let gone = node.operator("GET", "/api/v1/admin/groups/team-b", None);
-    assert_eq!(gone.status, 404, "the deleted group is gone: {}", gone.text());
+    assert_eq!(
+        gone.status,
+        404,
+        "the deleted group is gone: {}",
+        gone.text()
+    );
     served(&node, &key.token, "after the group deletion");
     assert_eq!(
         upstream.posts("chat/completions"),
