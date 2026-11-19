@@ -1879,15 +1879,14 @@ fn prepare_serving_owned(
             next_destination = next_destination
                 .checked_add(1)
                 .ok_or("catalog destination IDs exhausted")?;
-            let need = busbar_contract::conn::NeedId(next_need);
-            next_need = next_need
-                .checked_add(1)
-                .ok_or("catalog Need IDs exhausted")?;
+            let need = allocate_need()?;
+            let websocket = allocate_need()?;
             allocations.insert(
                 pair.clone(),
                 super::min3_provider_catalog::Allocation {
                     destination,
                     need,
+                    websocket,
                     upstream: format!("catalog-{}", destination.get()).into(),
                 },
             );

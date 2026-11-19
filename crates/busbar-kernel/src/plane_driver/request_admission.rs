@@ -411,12 +411,6 @@ impl RequestAllocation {
         if !self.context.is_live() || self.context.instance() != routes.instance {
             return Err(AdmissionError::Stale);
         }
-        let name = match &domain {
-            RequestDomain::NamedPool(n)
-            | RequestDomain::DirectModel(n)
-            | RequestDomain::Registration(n) => n.as_str(),
-            RequestDomain::Local => "",
-        };
         let grants = if let Some((_, walk_key)) = &walk {
             let grants = routes.member_grants(&self.key, self.selection.as_deref());
             if !grants.contains_key(walk_key.as_str()) {
@@ -426,7 +420,18 @@ impl RequestAllocation {
         } else {
             MemberGrants::new()
         };
-        let pool = format!("{}{PLANE_LANE_SEP}{name}", routes.instance);
+        // Only a forwarded walk is re-routed; the route it asked for stays acceptable to a
+        // later FORWARD of the same session (`AdmittedRequest::accepts_route`).
+        let (domain, walk, asked) = match walk {
+            Some((walk, key)) => {
+                let asked = (domain.clone(), key.clone());
+                let (domain, key) = self.downgraded(routes, &grants, domain, key);
+                let asked = (asked.1 != key).then_some(asked);
+                (domain, Some((walk, key)), asked)
+            }
+            None => (domain, None, None),
+        };
+        let pool = format!("{}{PLANE_LANE_SEP}{}", routes.instance, domain.name());
         self.context.admission_phase().change(RESOLVING, READY)?;
         self.armed = false;
         Ok(RequestPoolReceipt {
