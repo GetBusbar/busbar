@@ -800,6 +800,83 @@ mod nest_custody {
         rig.nothing_ran_or_charged(0, &[parent.id], "anonymous parent");
     }
 
+    /// MONEY (v1.5.5 `a_full_journal_lane_refuses_a_new_unit_with_the_reason`, PROOF-093-F row 443, LEDGER
+    /// M-12): while the node's journal custody is full, a new native unit (a keyed parent's child) is refused at
+    /// the money gate before anything runs: the plane is never driven, no money unit, input or frame is held for
+    /// it, the node holds nothing open, and the node states why: its journal custody buffer is full. The
+    /// originals the journal accepted stay retained.
+    #[tokio::test]
+    async fn a_full_journal_lane_refuses_a_new_unit_with_the_reason() {
+        use busbar_kernel::persistence::journal::{BufferBudget, RuntimeJournal};
+        use busbar_kernel_wal::{Entry, RecordClass};
+
+        // money_gate_tests' custody: three records fill it; the book's history is not what is full.
+        const CUSTODY: BufferBudget = BufferBudget {
+            records: 3,
+            bytes: 1024 * 1024,
+        };
+        const HISTORY: BufferBudget = BufferBudget {
+            records: 64,
+            bytes: 1024 * 1024,
+        };
+        let journal = RuntimeJournal::open(
+            crate::root::real_store::core().await,
+            busbar_kernel::door::op_id().counter(),
+            CUSTODY,
+        )
+        .await
+        .expect("the native journal opens");
+        let book = crate::root::durability::node_book(journal.clone(), HISTORY)
+            .await
+            .expect("the native node book opens")
+            .durability;
+        let node = Arc::new(crate::root::plane_node::Node::new());
+        node.bind_book(book);
+        for index in 0..3 {
+            journal
+                .stage_run(&[Entry::new(RecordClass::Load, vec![index])])
+                .expect("an original fits the custody");
+        }
+        assert!(
+            journal
+                .stage_run(&[Entry::new(RecordClass::Load, Vec::new())])
+                .is_err(),
+            "full custody refuses more originals"
+        );
+        let held = journal.pending_records();
+
+        let key = payer();
+        let rig = seat_rig_on(Arc::clone(&node)).await;
+        let parent = rig.parent(Some(&key));
+        assert_eq!(
+            rig.run(&parent, Some(Arc::clone(&key))).await,
+            NestReply::Unserved(MONEY_UNRECORDABLE),
+            "the node refuses the new unit"
+        );
+        rig.nothing_ran_or_charged(1, &[parent.id], "full journal custody");
+        assert_eq!(
+            rig.snapshot.post.open_units(),
+            0,
+            "nothing is held open for it"
+        );
+        assert_eq!(node.native_pending(), 0, "the node retains no unit");
+        assert_eq!(node.money_refusals(), 1, "the refused open is counted once");
+        let refusal = node
+            .money_gate()
+            .expect_err("the node states why it refuses");
+        assert_eq!(refusal.status, 503);
+        assert!(
+            refusal.text.contains("journal custody buffer is full"),
+            "the reason identifies the full native journal custody: {}",
+            refusal.text
+        );
+        assert_eq!(
+            journal.pending_records(),
+            held,
+            "the accepted originals remain retained"
+        );
+    }
+
     /// SECURITY, LEDGER S-R11 (cut-root/TESTS.tsv:283; the v1.5.5 case drove the deleted DoorSteps): a
     /// child carrying a host grant bound to one target of a pooled llm route. The native nest has no
     /// checked target-binding or spend-cap input (PortUpstream; NEEDS S-R11 part 2), so it cannot narrow
