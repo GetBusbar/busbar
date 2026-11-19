@@ -854,6 +854,7 @@ impl NativeConnection {
         stream: u64,
         buf: &mut [u8],
     ) -> Poll<Result<Piece, NativeFailure>> {
+        self.drive();
         loop {
             if let Some(piece) = self.take_piece(stream, buf) {
                 // The reader took body bytes: on a multiplexed session that is the credit that reopens the
@@ -894,6 +895,7 @@ impl NativeConnection {
     /// ended. Otherwise the connection is moved as far as it goes and `cx`'s waker is kept on its socket
     /// and its timer, so a wait over several connections names the one that answered.
     pub fn poll_ready(&mut self, cx: &mut Context<'_>, stream: u64) -> bool {
+        self.drive();
         if self.take_piece_ready(stream) || self.cause.is_some() {
             return true;
         }
@@ -905,6 +907,7 @@ impl NativeConnection {
 
     /// Everything queued for the socket is on it.
     pub fn poll_flushed(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), NativeFailure>> {
+        self.drive();
         if let Err(failure) = self.progress(cx) {
             return Poll::Ready(Err(failure));
         }
@@ -917,6 +920,7 @@ impl NativeConnection {
 
     /// Core is done with `stream` before its end (the caller went away): `emit(stream, E_RESET)` and forget it.
     pub fn reset(&mut self, stream: u64) {
+        self.drive();
         let Some(at) = self.streams.iter().position(|one| one.id == stream) else {
             return;
         };
@@ -928,18 +932,19 @@ impl NativeConnection {
             self.wire.stopping(stream, Reason::Cancelled);
             let _ = self.emit(stream, wire::E_RESET, 0, &[]);
         }
-        let _ = self.stream_over(stream, false);
+        let _ = self.over(stream, false);
     }
 
     /// The exchange on `stream` ended and its reader took everything: the stream is forgotten.
     pub fn finish(&mut self, stream: u64) {
+        self.drive();
         if let Some(at) = self
             .streams
             .iter()
             .position(|one| one.id == stream && one.over && one.inbox.is_empty())
         {
             self.streams.swap_remove(at);
-            let _ = self.stream_over(stream, false);
+            let _ = self.over(stream, false);
         }
     }
 
