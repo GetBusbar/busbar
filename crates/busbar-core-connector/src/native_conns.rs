@@ -156,8 +156,6 @@ pub(crate) enum State {
         dial: PendingDial,
         /// The operator's proxy this dial goes through, with the judgement of the proxy's own host.
         via: Option<route::Via>,
-        /// The dial's one bound, running while the judgement pends.
-        bound: DialBound,
     },
     Dialled(NativeConnection),
     /// A stream on a connection other exchanges on this core ride too (its session multiplexes).
