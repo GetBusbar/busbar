@@ -780,7 +780,10 @@ async fn r2_boot_a_plane_whose_start_errs_refuses_boot() {
     );
     let app = Arc::new(app);
     let handle = Arc::new(busbar_kernel::state::AppHandle::new(app));
-    let ctx = busbar_kernel::plane_driver::registry::BootCtx::for_start(&handle, None);
+    let ctx = busbar_kernel::plane_driver::registry::BootCtx::for_start(
+        &handle,
+        std::collections::BTreeMap::new(),
+    );
 
     let err = busbar_kernel::boot::run_start_hooks(&[&REFUSES_START], &ctx)
         .expect_err("a plane whose start returns Err must refuse boot, not continue");
