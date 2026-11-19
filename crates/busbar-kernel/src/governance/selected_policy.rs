@@ -523,7 +523,7 @@ fn compatible_definition(
 fn compile_row(
     group: &str,
     limit: &LimitCfg,
-    resources: &BTreeMap<(&str, &str), bool>,
+    available: &Availability,
     errors: &mut Vec<String>,
 ) -> Option<CompiledRule> {
     let selected = limit.selected.as_ref()?;
@@ -531,7 +531,10 @@ fn compile_row(
         errors.push(crate::cold::governance::selected_policy::selected_policy_invalid_rule(group));
         return None;
     }
-    match resources.get(&(selected.instance(), selected.resource())) {
+    match available
+        .get(selected.instance())
+        .and_then(|resources| resources.get(selected.resource()))
+    {
         None => errors.push(
             crate::cold::governance::selected_policy::selected_policy_unavailable_target(
                 group,
@@ -614,6 +617,7 @@ impl PendingSelectedPolicy {
         Ok(SelectedPolicy {
             groups: self.groups,
             cost: self.cost,
+            available: self.available,
             revision,
             activated_minute: minute,
             identity: Arc::new(()),
