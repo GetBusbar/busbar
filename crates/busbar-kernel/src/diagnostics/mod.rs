@@ -1332,32 +1332,32 @@ diagnostics! {
         "1.5's `refresh_ttl` was a background sweep cadence (default 6h). Its replacement `verify_ttl` is the longest a cached tool listing may be served before a `tools/call` re-verifies the upstream live (default 5s). The migration carried your value over unchanged, which can leave a long drift-serving window on the request path.",
         "Review the migrated `verify_ttl`: a few seconds is the default, `0` is strict-live, and a large value is an explicit security downgrade."
         => migrate_refresh_ttl_meaning_changed(entry, value) "{entry}.refresh_ttl -> verify_ttl (value `{value}` carried over). The meaning CHANGED: `refresh_ttl` was a background sweep cadence (default 6h); `verify_ttl` is the MAX staleness before a `tools/call` re-verifies the upstream live (default 5s). Your value is now a drift-serving window on the request path — reconsider it: a few seconds is the new default, `0` is strict-live, and a large value is an explicit security downgrade",
-        example "mcp_servers:\n  search:\n    refresh_ttl: 6h",
-        detail "mcp_servers.search.refresh_ttl -> verify_ttl (value `6h` carried over). The meaning CHANGED: `refresh_ttl` was a background sweep cadence (default 6h); `verify_ttl` is the MAX staleness before a `tools/call` re-verifies the upstream live (default 5s). Your value is now a drift-serving window on the request path — reconsider it: a few seconds is the new default, `0` is strict-live, and a large value is an explicit security downgrade";
+        example "<section>:\n  search:\n    refresh_ttl: 6h",
+        detail "<section>.search.refresh_ttl -> verify_ttl (value `6h` carried over). The meaning CHANGED: `refresh_ttl` was a background sweep cadence (default 6h); `verify_ttl` is the MAX staleness before a `tools/call` re-verifies the upstream live (default 5s). Your value is now a drift-serving window on the request path — reconsider it: a few seconds is the new default, `0` is strict-live, and a large value is an explicit security downgrade";
 
     MIGRATE_ADMIN_SCOPE_WIDENED = 3406, Config, Actionable, "migrate-admin-scope-widened", "1.6.0", false,
         "Migration widened a retired delegated admin scope to full",
         "1.5.2 retired the delegated admin scopes. An auth chain entry or role binding that granted one is migrated to `full`, the nearest scope that keeps every call it allowed working, which may be broader than intended.",
         "Review the named entry and tighten it to `read-only` if `full` is too broad."
         => migrate_admin_scope_widened(entry, old) "{entry}: {old} -> full (the delegated {old} scope is retired in 1.5.2; tighten to read-only if full is too broad)",
-        example "auth:\n  admin_auth:\n    - oidc: { max_admin_scope: keys }",
-        detail "auth.admin_auth entry 'oidc' max_admin_scope: keys -> full (the delegated keys scope is retired in 1.5.2; tighten to read-only if full is too broad)";
+        example "auth:\n  admin_auth:\n    - <auth instance>: { max_admin_scope: keys }",
+        detail "auth.admin_auth entry '<auth instance>' max_admin_scope: keys -> full (the delegated keys scope is retired in 1.5.2; tighten to read-only if full is too broad)";
 
     MIGRATE_EMPTY_ALLOWED_POOLS_FLIPPED = 3407, Config, Actionable, "migrate-empty-allowed-pools-flipped", "1.6.0", false,
         "An empty allowed_pools list now means no pools",
         "Before 1.5.0 an empty `allowed_pools: []` on a role binding meant every pool; since 1.5.0 it means no pool. The migration keeps the list as written, so the role now reaches nothing.",
         "If the role should reach every pool, delete the `allowed_pools` line (omitted means all). If it should reach none, keep `[]`."
         => migrate_empty_allowed_pools_flipped(module, role) "auth.role_bindings.{module}.{role}.allowed_pools: [] - the MEANING of an empty list FLIPPED in 1.5.0: it used to mean ALL pools, it now means NO pools. If this role should reach every pool, DELETE the allowed_pools line (omitted = all); if it should reach none, keep []",
-        example "auth:\n  role_bindings:\n    oidc:\n      engineers: { allowed_pools: [] }",
-        detail "auth.role_bindings.oidc.engineers.allowed_pools: [] - the MEANING of an empty list FLIPPED in 1.5.0: it used to mean ALL pools, it now means NO pools. If this role should reach every pool, DELETE the allowed_pools line (omitted = all); if it should reach none, keep []";
+        example "auth:\n  role_bindings:\n    <auth instance>:\n      engineers: { allowed_pools: [] }",
+        detail "auth.role_bindings.<auth instance>.engineers.allowed_pools: [] - the MEANING of an empty list FLIPPED in 1.5.0: it used to mean ALL pools, it now means NO pools. If this role should reach every pool, DELETE the allowed_pools line (omitted = all); if it should reach none, keep []";
 
     MIGRATE_UNGOVERNED_BINDING_ADDED = 3408, Config, Actionable, "migrate-ungoverned-binding-added", "1.6.0", false,
         "Migration added a binding that keeps 1.5.5's ungoverned access",
         "1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (401). To keep a migrated deployment serving the same callers, the migration wrote an empty binding for them: every pool, no group, no budget.",
         "Tighten the named binding (allowed_pools, a group with limits) or remove it to refuse those principals."
         => migrate_ungoverned_binding_added(provider, role, who) "auth.role_bindings.{provider}.\"{role}\" was written by the migration to keep 1.5.5's access: {who} is admitted on every pool with no budget, as 1.5.5 admitted them. Tighten it (allowed_pools, a group with limits) or remove it to refuse them",
-        example "auth:\n  auth_chain: [oidc]",
-        detail "auth.role_bindings.oidc.\"*\" was written by the migration to keep 1.5.5's access: every principal it identifies is admitted on every pool with no budget, as 1.5.5 admitted them. Tighten it (allowed_pools, a group with limits) or remove it to refuse them";
+        example "auth:\n  auth_chain: [<auth instance>]",
+        detail "auth.role_bindings.<auth instance>.\"*\" was written by the migration to keep 1.5.5's access: every principal it identifies is admitted on every pool with no budget, as 1.5.5 admitted them. Tighten it (allowed_pools, a group with limits) or remove it to refuse them";
 
     /// RETIRED before 1.6.0 shipped: nothing captures a worker count any more, so nothing emits it.
     MIGRATE_WORKER_THREADS_IGNORED = 3409, Config, Actionable, "migrate-worker-threads-ignored", "1.6.0", true,
@@ -1466,8 +1466,8 @@ diagnostics! {
         "An entry under `auth.role_bindings` names a module that is in neither auth chain, a role that shadows the reserved operator principal, an unknown admin scope or admin verb, a grant kind no installed plane declares, or a group that does not exist. A binding like that grants nothing, or grants something other than what it says.",
         "Fix the binding the message names; the message prints the exact YAML to add where a module or group is missing."
         => config_role_binding_invalid(detail) "{detail}",
-        example "auth:\n  role_bindings:\n    oidc:\n      engineers: { group: eng }   # no group `eng`",
-        detail "role_bindings.oidc.engineers names group 'eng', which does not exist.\nPaste this under groups and set its limits:\n\n  eng:\n    limits:\n      - { requests: 0, per: minute }\n";
+        example "auth:\n  role_bindings:\n    <auth instance>:\n      engineers: { group: eng }   # no group `eng`",
+        detail "role_bindings.<auth instance>.engineers names group 'eng', which does not exist.\nPaste this under groups and set its limits:\n\n  eng:\n    limits:\n      - { requests: 0, per: minute }\n";
 
     CONFIG_AUTH_CHAIN_INVALID = 3115, Config, Fatal, "config-auth-chain-invalid", "1.6.0", false,
         "The auth chain cannot authenticate as configured",
