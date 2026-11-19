@@ -402,8 +402,10 @@ mod admin_installed_schema;
 #[path = "admin_application/admin_effect_authority.rs"]
 mod admin_effect_authority;
 
-// The `admin_application` source-owner context (busbar-hook-webrequest@4a91545) is not mounted: two
-// of its files call the deleted door loader and connector; they are fixed in the plugin's repository.
+// Source owners supply product fixtures and scenarios in this original test scope (the
+// `admin_application` context: busbar-hook-webrequest, ported onto the native path at f650219).
+include!(concat!(env!("OUT_DIR"), "/context_test_sources.rs"));
+owner_test_sources!(admin_application);
 
 #[path = "admin_application/admin_generation_etags.rs"]
 mod admin_application_admin_generation_etags;

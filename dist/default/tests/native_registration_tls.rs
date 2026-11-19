@@ -383,8 +383,8 @@ fn a_registrations_peer_key_pin_refuses_a_far_end_serving_another_key_and_reache
     let seat = seat(
         41,
         json!({
-            "pinned": {"url": url(addr), "tls": {"trust": pki.ca.pem, "pin_spki": [leaf.pin_hex]}},
-            "mispinned": {"url": url(addr), "tls": {"trust": pki.ca.pem, "pin_spki": [never_served.pin_hex]}},
+            "pinned": {"url": url(addr), "tls": {"trust": pki.ca.pem.as_str(), "pin_spki": [leaf.pin_hex.as_str()]}},
+            "mispinned": {"url": url(addr), "tls": {"trust": pki.ca.pem.as_str(), "pin_spki": [never_served.pin_hex.as_str()]}},
         }),
     );
 
@@ -418,7 +418,7 @@ fn a_pinned_self_signed_leaf_with_no_member_root_is_refused_for_its_chain_in_wor
     let (addr, rx) = far_end(&leaf);
     let seat = seat(
         43,
-        json!({"unrooted": {"url": url(addr), "tls": {"pin_spki": [leaf.pin_hex]}}}),
+        json!({"unrooted": {"url": url(addr), "tls": {"pin_spki": [leaf.pin_hex.as_str()]}}}),
     );
     let Ended::Failed(_, cause) = seat.exchange("unrooted") else {
         panic!("an unrooted self-signed leaf is refused");
@@ -438,7 +438,7 @@ fn a_ca_certificate_served_as_its_own_leaf_is_refused_with_a_ca_false_remedy() {
     let (addr, rx) = far_end(&leaf);
     let seat = seat(
         44,
-        json!({"ca-leaf": {"url": url(addr), "tls": {"trust": leaf.pem, "pin_spki": [leaf.pin_hex]}}}),
+        json!({"ca-leaf": {"url": url(addr), "tls": {"trust": leaf.pem, "pin_spki": [leaf.pin_hex.as_str()]}}}),
     );
     let Ended::Failed(_, cause) = seat.exchange("ca-leaf") else {
         panic!("a CA served as its own leaf is refused");
@@ -459,8 +459,8 @@ fn a_self_signed_leaf_as_its_member_root_is_reached_under_its_pin_and_refused_un
     let seat = seat(
         45,
         json!({
-            "rooted": {"url": url(addr), "tls": {"trust": leaf.pem, "pin_spki": [leaf.pin_hex]}},
-            "rooted-mispinned": {"url": url(addr), "tls": {"trust": leaf.pem, "pin_spki": [other.pin_hex]}},
+            "rooted": {"url": url(addr), "tls": {"trust": leaf.pem, "pin_spki": [leaf.pin_hex.as_str()]}},
+            "rooted-mispinned": {"url": url(addr), "tls": {"trust": leaf.pem, "pin_spki": [other.pin_hex.as_str()]}},
         }),
     );
 
@@ -514,7 +514,7 @@ fn structured_member_tls_validates_certificates_and_does_not_accept_nested_ident
     let leaf = pki.leaf("member.example", "member leaf");
     let at = format!("{INSTANCE}/members/member");
     let rooted = compose(
-        json!({"member": {"url": "https://member.example/", "tls": {"trust": pki.ca.pem}}}),
+        json!({"member": {"url": "https://member.example/", "tls": {"trust": pki.ca.pem.as_str()}}}),
     )
     .expect("a CA is the member's root");
     assert_eq!(
@@ -531,15 +531,15 @@ fn structured_member_tls_validates_certificates_and_does_not_accept_nested_ident
     for tls in [
         json!({"trust": ""}),
         json!({"trust": "not certificate material"}),
-        json!({"trust": leaf.key_pem}),
+        json!({"trust": leaf.key_pem.as_str()}),
         json!({"trust": 123}),
         json!({"trust": {"cert": "hidden", "key": "hidden"}}),
-        json!({"trust": leaf.pem}),
+        json!({"trust": leaf.pem.as_str()}),
         json!("not a bundle"),
     ] {
         let why = compose(json!({"member": {"url": "https://member.example/", "tls": tls}}))
             .err()
-            .unwrap_or_else(|| panic!("refused: {tls}"));
+            .unwrap_or_else(|| panic!("refused: {tls:?}"));
         assert!(why.contains(&at), "the member is named: {why}");
         assert!(
             !why.contains("PRIVATE KEY") && !why.contains(&key_body),
