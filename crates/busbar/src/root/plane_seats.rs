@@ -1060,19 +1060,7 @@ fn egress_of(
         .flat_map(|walked| walked.members.iter())
         .map(|member| (member.destination, member.name.as_str().to_owned()))
         .collect();
-    let cell = || busbar_kernel::store::pool_breaker_cfg(None);
-    let policy = pool.pools.keys().fold(
-        super::adapters::BreakerPolicy::new().with_default_cell(cell()),
-        |policy, name| {
-            let configured = catalog.and_then(|catalog| catalog.pools.get(name.as_str()));
-            policy.with_pool(
-                name.as_str(),
-                busbar_kernel::store::pool_breaker_cfg(
-                    configured.and_then(|pool| pool.config.breaker.as_ref()),
-                ),
-            )
-        },
-    );
+    let policy = breaker_policy(pool, catalog, sections);
     let limits = busbar_kernel::config::limits::installed();
     let (hard_down_cooldown_secs, max_honored_retry_after_secs) = limits.as_ref().map_or(
         (
