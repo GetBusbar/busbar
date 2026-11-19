@@ -551,9 +551,13 @@ fn sleep_for(after: Duration) -> Pin<Box<tokio::time::Sleep>> {
     Box::pin(tokio::time::sleep(after))
 }
 
-/// The host's monotonic reading on the clock a framer's WAKE_AT is stated on.
-fn mono() -> u64 {
-    busbar_plugin_abi::host_side::host_vt::vt::mono()
+/// One reading of the clock a dialled session runs on ([`crate::off_path::framing::session_clock`]: the
+/// instant and, taken with it, the host's `mono` that WAKE_AT and `ConnIn.mono_ns` are stated in), counted.
+fn read_clock() -> (Instant, u64) {
+    busbar_contract::work_count::tally(busbar_contract::work_count::Work::ClockRead);
+    #[cfg(test)]
+    crate::clock::reads::read();
+    crate::off_path::framing::session_clock()
 }
 
 fn io_failure(stage: u64) -> impl Fn(io::Error) -> NativeFailure {
