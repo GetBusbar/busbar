@@ -291,6 +291,11 @@ pub mod need {
         pub pooled: u64,
         pub alpn: Option<String>,
     }
+    /// What [`starttls_bound`] answers: the far end's channel binding (RFC 5929 section 4.1
+    /// `tls-server-end-point`, the leaf certificate hashed with its signature hash).
+    pub struct Upgraded {
+        pub channel_binding: Vec<u8>,
+    }
     pub struct Fetch<'a> {
         pub method: &'a str,
         pub url: &'a str,
@@ -469,6 +474,18 @@ pub mod need {
                 tls,
             },
             unit,
+        )
+    }
+    /// [`starttls`], answering the upgraded conn's channel binding (STARTTLS data1): the far end's
+    /// RFC 5929 `tls-server-end-point` value, for SCRAM-*-PLUS and the like.
+    pub fn starttls_bound<'a>(c: &'a Conn, tls: Tls<'a>) -> NeedFut<'a, Upgraded> {
+        NeedFut::new(
+            Req::StartTls {
+                conn: c.id,
+                chain: c.chain,
+                tls,
+            },
+            upgraded,
         )
     }
     pub fn write<'a>(c: &'a Conn, bytes: &'a [u8]) -> NeedFut<'a, ()> {
@@ -1500,6 +1517,16 @@ pub mod need {
 
     fn unit(req: &mut Req<'_>, results: &mut Results<'_>) -> Result<(), NeedErr> {
         results.next(req.op()).map(drop)
+    }
+
+    fn upgraded(req: &mut Req<'_>, results: &mut Results<'_>) -> Result<Upgraded, NeedErr> {
+        let res = results.next(req.op())?;
+        if !matches!(res.data1.len(), 32 | 48 | 64) {
+            bad()
+        }
+        Ok(Upgraded {
+            channel_binding: res.data1.to_vec(),
+        })
     }
 
     fn opened(req: &mut Req<'_>, results: &mut Results<'_>) -> Result<Opened, NeedErr> {
