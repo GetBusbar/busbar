@@ -495,7 +495,7 @@ async fn a_valid_webhook_is_admitted_and_its_body_is_reachable_only_after_verifi
         verified.body(),
         binding.snapshot().unwrap().body()
     ));
-    let event: serde_json::Value = serde_json::from_slice(verified.body()).unwrap();
+    let event = busbar_contract::json::parse_value(verified.body()).unwrap();
     assert_eq!(event["type"], "response.completed");
     assert_eq!(owner.signed_subject(), Some(SUBJECT));
     // A signed sender earns no key: no principal's authorization stands behind the answer.

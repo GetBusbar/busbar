@@ -59,12 +59,10 @@ fn registry() -> Arc<dyn busbar_contract::plugin_rows::PluginRows> {
 
 /// Settings holding a secret reference at a path the plugin does not declare: resolution refuses.
 fn refused_settings() -> busbar_contract::plugin_settings::Settings {
-    let mut map = serde_json::Map::new();
-    map.insert(
-        "token".into(),
-        serde_json::json!({"$secret": {"module": "env", "settings": {"name": "IDP_TOKEN"}}}),
-    );
-    map.into()
+    busbar_contract::json::parse_str(
+        r#"{"token": {"$secret": {"module": "env", "settings": {"name": "IDP_TOKEN"}}}}"#,
+    )
+    .expect("settings holding an undeclared secret reference")
 }
 
 fn entry(settings: Option<busbar_contract::plugin_settings::Settings>) -> AuthChainEntry {
@@ -95,7 +93,7 @@ fn method_of(settings: Option<busbar_contract::plugin_settings::Settings>) -> Au
         AuthMethodCfg {
             module: MODULE.into(),
             browser_login: None,
-            settings: settings.unwrap_or_else(|| serde_json::Map::new().into()),
+            settings: settings.unwrap_or_default(),
         },
     );
     cfg

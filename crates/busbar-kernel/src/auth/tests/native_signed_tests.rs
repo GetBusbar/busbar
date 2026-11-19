@@ -211,9 +211,9 @@ async fn a_valid_webhook_is_admitted_and_its_body_is_parsed_only_after_verificat
     let ingress = ingress();
     let received = webhook("msg_1", NOW - 5, BODY);
     let parsed = AtomicUsize::new(0);
-    let parse = |body: &[u8]| -> serde_json::Value {
+    let parse = |body: &[u8]| -> busbar_contract::json::Value {
         parsed.fetch_add(1, Ordering::SeqCst);
-        serde_json::from_slice(body).expect("the sender's JSON")
+        busbar_contract::json::parse_value(body).expect("the sender's JSON")
     };
 
     let verified = ingress.admit(&received).await.expect("a signed webhook");

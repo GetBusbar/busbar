@@ -280,71 +280,30 @@ store: {{ module: memory }}
     .expect("config.yaml");
 }
 
-/// An OpenAI-shaped upstream on loopback that answers every chat call, counting them.
-fn spawn_upstream() -> (u16, Arc<AtomicUsize>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the upstream");
-    let port = listener
-        .local_addr()
-        .expect("the upstream's address")
-        .port();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&calls);
-    std::thread::spawn(move || {
-        for conn in listener.incoming() {
-            let Ok(mut stream) = conn else { continue };
-            let counted = Arc::clone(&counted);
-            std::thread::spawn(move || {
-                if read_request(&mut stream).is_none() {
-                    return;
-                }
-                counted.fetch_add(1, Ordering::SeqCst);
-                let body = format!(
-                    r#"{{"id":"chatcmpl-min3","object":"chat.completion","created":0,"model":"{MODEL}","choices":[{{"index":0,"message":{{"role":"assistant","content":"served"}},"finish_reason":"stop"}}],"usage":{{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}}}"#
-                );
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
-                     connection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.flush();
-            });
-        }
+/// An OpenAI-shaped upstream on a loopback TLS socket (its own private CA, a leaf for `127.0.0.1`) that answers
+/// every chat call. A chat body carries no JSON-RPC `method`, so every call is counted under `""`.
+fn spawn_upstream() -> upstream::Responder {
+    let body = serde_json::json!({
+        "id": "chatcmpl-min3",
+        "object": "chat.completion",
+        "created": 0,
+        "model": MODEL,
+        "choices": [{
+            "index": 0,
+            "message": { "role": "assistant", "content": "served" },
+            "finish_reason": "stop",
+        }],
+        "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 },
     });
-    (port, calls)
+    upstream::Responder::start_tls(BTreeMap::from([(
+        String::new(),
+        upstream::Answer::Http { status: 200, body },
+    )]))
 }
 
-/// One request's head and body (by content-length), or None when the peer closes first.
-fn read_request(stream: &mut TcpStream) -> Option<Vec<u8>> {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .ok()?;
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let head_end = loop {
-        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break at + 4;
-        }
-        let n = stream.read(&mut chunk).ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    };
-    let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
-    let len = head
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length:"))
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-    while buf.len() < head_end + len {
-        let n = stream.read(&mut chunk).ok()?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-    Some(buf)
+/// The chat calls the upstream received.
+fn chat_calls(upstream: &upstream::Responder) -> usize {
+    upstream.received().get("").copied().unwrap_or(0)
 }
 
 /// One HTTP/1.1 exchange: the status and the body text.
@@ -528,8 +487,8 @@ fn the_linked_webrtc_image_is_an_opened_transport_instance() {
 
 #[test]
 fn a_provider_call_dials_out_through_the_linked_http_image_and_the_memory_store_records_it() {
-    let (upstream, calls) = spawn_upstream();
-    let node = Node::boot(Some(upstream), true);
+    let upstream = spawn_upstream();
+    let node = Node::boot(Some(&upstream), true);
     assert_instance(&node, "store", "busbar-store-memory");
     let key = node.mint("min3-provider-call", None);
     let (status, body) = exchange(
@@ -548,7 +507,7 @@ fn a_provider_call_dials_out_through_the_linked_http_image_and_the_memory_store_
     );
     assert!(body.contains("served"), "the upstream's answer: {body}");
     assert_eq!(
-        calls.load(Ordering::SeqCst),
+        chat_calls(&upstream),
         1,
         "exactly one dial reached the upstream"
     );
@@ -695,8 +654,8 @@ fn the_documented_mcp_canonical_uri_is_the_planes_audience_and_binds_it() {
 /// reason (an "is not served" line naming the route in the boot log). A refused plane answer carries its reason.
 #[test]
 fn each_linked_plane_answers_one_keyed_request_or_states_its_refusal() {
-    let (upstream, _calls) = spawn_upstream();
-    let node = Node::boot_with_planes(Some(upstream), true, true);
+    let upstream = spawn_upstream();
+    let node = Node::boot_with_planes(Some(&upstream), true, true);
     let key = node.mint("min3-planes", None);
     let mcp_key = node.mint("min3-planes-mcp", Some(&mcp_audience(node.data)));
     let chat = format!(r#"{{"model":"{MODEL}","messages":[{{"role":"user","content":"ping"}}]}}"#);
