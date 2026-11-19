@@ -993,7 +993,10 @@ async fn a_need_dials_localhost_through_the_system_resolver() {
         .await
         .expect("localhost resolves and is admitted in the loopback-allowed class");
     assert!(
-        !addrs.is_empty() && addrs.iter().all(|at| at.ip().is_loopback() && at.port() == addr.port()),
+        !addrs.is_empty()
+            && addrs
+                .iter()
+                .all(|at| at.ip().is_loopback() && at.port() == addr.port()),
         "the system resolver's answer for localhost: {addrs:?}"
     );
     let dest = format!("localhost:{}", addr.port());
@@ -1028,7 +1031,9 @@ impl SocketPath {
     fn new(tag: &str) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self(std::env::temp_dir().join(format!("busbar-need-{tag}-{}-{n}.sock", std::process::id())))
+        Self(
+            std::env::temp_dir().join(format!("busbar-need-{tag}-{}-{n}.sock", std::process::id())),
+        )
     }
 
     /// The need's dest: `unix:` and the path.
@@ -1086,12 +1091,19 @@ async fn an_operator_infrastructure_need_reaches_a_unix_domain_far_end() {
         .await
         .expect("the unix socket is reached");
     assert_eq!(&*d.alpn, "", "plaintext: nothing negotiated");
-    assert!(d.channel_binding.is_empty(), "plaintext: no channel binding");
+    assert!(
+        d.channel_binding.is_empty(),
+        "plaintext: no channel binding"
+    );
     assert_eq!(io.write(&mut d.conn, b"hello", BUDGET).await, Ok(5));
     let mut buf = [0u8; 16];
     let n = io.read(&mut d.conn, &mut buf, BUDGET).await.unwrap();
     assert_eq!(&buf[..n], b"hello");
-    assert_eq!(&far.await.unwrap(), b"hello", "the far end read what was sent");
+    assert_eq!(
+        &far.await.unwrap(),
+        b"hello",
+        "the far end read what was sent"
+    );
 }
 
 /// PROOF-093-B:167 (cut/TESTS.tsv:352): a unix Need dial to a path no listener is bound at answers
@@ -1110,7 +1122,10 @@ async fn no_socket_at_the_path_is_refused() {
     // A path whose socket file outlived its listener is no listener either.
     let stale = SocketPath::new("stale");
     drop(std::os::unix::net::UnixListener::bind(&stale.0).expect("a listener, let go at once"));
-    assert!(stale.0.exists(), "the socket file stays behind its listener");
+    assert!(
+        stale.0.exists(),
+        "the socket file stays behind its listener"
+    );
     let dest = stale.dest();
     assert_eq!(
         io.dial(unix_dial(&dest)).await.err(),
