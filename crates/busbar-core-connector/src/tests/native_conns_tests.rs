@@ -3949,7 +3949,9 @@ mod dial_and_request_bounds {
 
     /// The stage `conn` failed at.
     fn stage_of(connector: &Connector, conn: ConnId) -> Option<u64> {
-        connector.failure_cause(OWNER, conn).map(|cause| cause.stage)
+        connector
+            .failure_cause(OWNER, conn)
+            .map(|cause| cause.stage)
     }
 
     /// `conn` read by a reader that parks until it is woken (at most `wait`): what it was answered.
@@ -4165,7 +4167,10 @@ mod dial_and_request_bounds {
         judge.answer(&format!("slow.test:{}", far.addr.port()), Ok(far.addr));
         for _ in 0..3 {
             assert!(
-                matches!(read_now(&connector, conn), std::task::Poll::Ready(Err(ConnError::Timeout))),
+                matches!(
+                    read_now(&connector, conn),
+                    std::task::Poll::Ready(Err(ConnError::Timeout))
+                ),
                 "a judgement answered past the dial's bound is answered Timeout"
             );
             assert_eq!(
@@ -4174,7 +4179,10 @@ mod dial_and_request_bounds {
                 "a wait names it"
             );
         }
-        assert_eq!(stage_of(&connector, conn), Some(super::super::native_dial::stage::DEADLINE));
+        assert_eq!(
+            stage_of(&connector, conn),
+            Some(super::super::native_dial::stage::DEADLINE)
+        );
         assert_eq!(
             far.accepted_after(Duration::from_millis(300)).await,
             0,
@@ -4208,7 +4216,10 @@ mod dial_and_request_bounds {
             opened.elapsed() >= Duration::from_millis(300),
             "not before the bound"
         );
-        assert_eq!(stage_of(&connector, conn), Some(super::super::native_dial::stage::DEADLINE));
+        assert_eq!(
+            stage_of(&connector, conn),
+            Some(super::super::native_dial::stage::DEADLINE)
+        );
         judge.answer(&format!("never.test:{}", far.addr.port()), Ok(far.addr));
         assert!(matches!(
             read_now(&connector, conn),
@@ -4240,7 +4251,10 @@ mod dial_and_request_bounds {
         let read = parked_read(&connector, conn, Duration::from_secs(10)).await;
         let took = opened.elapsed();
         assert_eq!(read.map(|_| ()), Err(ConnError::Timeout));
-        assert_eq!(stage_of(&connector, conn), Some(super::super::native_dial::stage::DEADLINE));
+        assert_eq!(
+            stage_of(&connector, conn),
+            Some(super::super::native_dial::stage::DEADLINE)
+        );
         assert!(
             took >= Duration::from_millis(2_000),
             "not before the bound: {took:?}"
@@ -4291,14 +4305,24 @@ mod dial_and_request_bounds {
         let Err(failure) = flushed else {
             panic!("a far end that never answers its handshake never opens");
         };
-        assert_eq!(failure.cause.stage, super::super::native_dial::stage::DEADLINE);
-        assert!(took >= Duration::from_millis(1_000), "not before the bound: {took:?}");
+        assert_eq!(
+            failure.cause.stage,
+            super::super::native_dial::stage::DEADLINE
+        );
+        assert!(
+            took >= Duration::from_millis(1_000),
+            "not before the bound: {took:?}"
+        );
         assert!(
             took < Duration::from_millis(1_500),
             "the handshake was not given a new bound at the transition: {took:?}"
         );
         assert_eq!(far.accepted.load(Ordering::SeqCst), 1, "the connect landed");
-        assert_eq!(far.first_byte().await, Some(HANDSHAKE_RECORD), "the handshake began");
+        assert_eq!(
+            far.first_byte().await,
+            Some(HANDSHAKE_RECORD),
+            "the handshake began"
+        );
     }
 
     /// TESTS.tsv:201. Landing spends the dial's bound: a landed connection outlives it. The request's bound runs on
@@ -4346,7 +4370,11 @@ mod dial_and_request_bounds {
         replied.answered();
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(unanswered.within_due(), Err(ConnError::Timeout));
-        assert_eq!(replied.within_due(), Ok(()), "a begun answer is never timed out by it");
+        assert_eq!(
+            replied.within_due(),
+            Ok(()),
+            "a begun answer is never timed out by it"
+        );
         assert!(replied.due.lock().unwrap().is_none());
     }
 }
