@@ -535,6 +535,11 @@ mod nest_custody {
     }
 
     async fn seat_rig() -> Rig {
+        seat_rig_on(crate::root::plane_node::node()).await
+    }
+
+    /// The rig, its nests posting to `node`.
+    async fn seat_rig_on(node: Arc<crate::root::plane_node::Node>) -> Rig {
         // Two requests at most, one of them Data: a second Data request is refused while one
         // admitted request is held by anything.
         let budget = ProcessAdmission::with_limits(2, 32, 8);
@@ -622,9 +627,7 @@ mod nest_custody {
                 billing: Some(billing.clone()),
                 ..Default::default()
             },
-            post: Arc::new(crate::root::plane_node::NodeEndPost::new(
-                crate::root::plane_node::node(),
-            )),
+            post: Arc::new(crate::root::plane_node::NodeEndPost::new(node)),
             guests: Default::default(),
             frames: Mutex::default(),
         });
