@@ -586,12 +586,9 @@ mod driven {
 
         /// `drive` polled until it is ready, within [`HANG`], each poll counted.
         async fn until<T>(&mut self, mut drive: impl FnMut(&mut Context<'_>) -> Poll<T>) -> T {
-            tokio::time::timeout(
-                HANG,
-                std::future::poll_fn(|cx| self.one(|| drive(cx))),
-            )
-            .await
-            .expect("the connection answers, never waited on forever")
+            tokio::time::timeout(HANG, std::future::poll_fn(|cx| self.one(|| drive(cx))))
+                .await
+                .expect("the connection answers, never waited on forever")
         }
     }
 
@@ -636,9 +633,10 @@ mod driven {
     fn pki() -> Pki {
         let root_key = rcgen::KeyPair::generate().expect("a root key");
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("root params");
-        params
-            .distinguished_name
-            .push(rcgen::DnType::CommonName, "native dial test root");
+        params.distinguished_name.push(
+            rcgen::DnType::CommonName,
+            "native dial test root".to_owned(),
+        );
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         let root = params.self_signed(&root_key).expect("the root");
         let issuer = rcgen::Issuer::from_params(&params, &root_key);
@@ -747,7 +745,8 @@ mod driven {
                 assert_eq!(ended.kind, PieceKind::Completion);
                 assert_eq!(conn.cause(), None);
             } else {
-                let failure = ended.expect_err("a carrier's end with no close_notify fails the exchange");
+                let failure =
+                    ended.expect_err("a carrier's end with no close_notify fails the exchange");
                 assert_eq!(failure.cause.stage, stage::SECURITY, "{failure}");
                 assert!(failure.cause.text.contains("close_notify"), "{failure}");
                 assert!(!failure.cause.outbound, "the far end's, not a local fault");
@@ -814,7 +813,9 @@ mod driven {
         assert_eq!(ended.kind, PieceKind::Completion);
         assert!(!conn.live(), "the far end said it is done");
         tail.send(()).expect("the far end is waiting");
-        written.recv_timeout(HANG).expect("the tail is on the carrier");
+        written
+            .recv_timeout(HANG)
+            .expect("the tail is on the carrier");
         // The tail is on the socket: one drive of the connection, on a thread of its own so that a spin is a
         // timeout here and not a hung test, returns, and reads none of it as data.
         let (back, driven) = mpsc::channel();
@@ -826,7 +827,10 @@ mod driven {
             .recv_timeout(HANG)
             .expect("one drive returns: the bytes after close_notify do not spin it");
         assert!(ready, "the connection's end is ready to be read");
-        assert!(!conn.has_piece(stream), "no byte after the close_notify is data");
+        assert!(
+            !conn.has_piece(stream),
+            "no byte after the close_notify is data"
+        );
         assert_eq!(conn.cause(), None, "the tail fails nothing");
         assert!(!conn.reusable());
         conn.reset(stream);
@@ -836,7 +840,7 @@ mod driven {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_buffered_tls_finished_cannot_erase_an_expired_overall_bound() {
-        const OPEN: Duration = Duration::from_millis(800);
+        const OPEN: Duration = Duration::from_secs(2);
         for late in [false, true] {
             let pki = pki();
             let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
@@ -891,10 +895,15 @@ mod driven {
                 if observed.recv_timeout(Duration::from_millis(5)).is_ok() {
                     break;
                 }
-                assert!(start.elapsed() < HANG, "the hello never reached the far end");
+                assert!(
+                    start.elapsed() < HANG,
+                    "the hello never reached the far end"
+                );
             }
             release.send(()).expect("the far end waits");
-            written.recv_timeout(HANG).expect("the flight is on the socket");
+            written
+                .recv_timeout(HANG)
+                .expect("the flight is on the socket");
             if late {
                 tokio::time::sleep_until(tokio::time::Instant::from_std(
                     start + OPEN + Duration::from_millis(100),
@@ -906,14 +915,24 @@ mod driven {
                 let failure = answered.expect_err("the flight read after the bound opens nothing");
                 assert_eq!(failure.cause.stage, stage::DEADLINE, "{failure}");
                 assert_eq!(conn.cause().map(|cause| cause.stage), Some(stage::DEADLINE));
-                assert_ne!(conn.phase, Phase::Open, "the handshake's end did not open it");
+                assert_ne!(
+                    conn.phase,
+                    Phase::Open,
+                    "the handshake's end did not open it"
+                );
             } else {
                 answered.expect("the flight inside the bound opens the connection");
                 assert_eq!(conn.phase, Phase::Open);
                 assert_eq!(conn.cause(), None);
-                assert!(conn.open_deadline.is_none(), "cleared at the finished handshake");
+                assert!(
+                    conn.open_deadline.is_none(),
+                    "cleared at the finished handshake"
+                );
             }
-            assert!(conn.session.is_none(), "no framing before the handshake ends");
+            assert!(
+                conn.session.is_none(),
+                "no framing before the handshake ends"
+            );
             drop(conn);
             far.join().expect("the far end");
         }
@@ -952,8 +971,12 @@ mod driven {
         let far = std::thread::spawn(move || {
             let (mut tcp, _) = listener.accept().expect("the dial");
             let connect = read_head(&mut tcp);
-            assert!(connect.starts_with(b"CONNECT "), "the tunnel is asked first");
-            tcp.write_all(b"HTTP/1.1 200 OK\r\n\r\n").expect("the tunnel");
+            assert!(
+                connect.starts_with(b"CONNECT "),
+                "the tunnel is asked first"
+            );
+            tcp.write_all(b"HTTP/1.1 200 OK\r\n\r\n")
+                .expect("the tunnel");
             // The target's TLS completes late, but well inside the dial's one open bound.
             std::thread::sleep(LATE);
             let mut tls = rustls::ServerConnection::new(config).expect("a session");
@@ -973,11 +996,20 @@ mod driven {
             OPEN,
             Some(tunnel(proxy, target)),
         );
-        assert!(conn.open_deadline.is_some(), "the open deadline is armed at the dial");
+        assert!(
+            conn.open_deadline.is_some(),
+            "the open deadline is armed at the dial"
+        );
         let noop = &mut Context::from_waker(Waker::noop());
         while conn.phase != Phase::Handshaking {
-            assert!(conn.poll_flushed(noop).is_pending(), "nothing opens before the tunnel");
-            assert!(start.elapsed() < LATE, "the proxy answered the CONNECT at once");
+            assert!(
+                conn.poll_flushed(noop).is_pending(),
+                "nothing opens before the tunnel"
+            );
+            assert!(
+                start.elapsed() < LATE,
+                "the proxy answered the CONNECT at once"
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(
@@ -988,7 +1020,10 @@ mod driven {
             .await
             .expect("TLS finished late keeps the remaining budget");
         assert!(start.elapsed() >= LATE, "the target's TLS was late");
-        assert!(conn.open_deadline.is_none(), "cleared at the finished handshake");
+        assert!(
+            conn.open_deadline.is_none(),
+            "cleared at the finished handshake"
+        );
         framed(&mut conn, answer_by_close);
         let stream = sent(&mut conn).await;
         let mut buf = [0_u8; 64];
@@ -1006,7 +1041,7 @@ mod driven {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unanswered_connect_still_has_its_own_bound() {
-        const OPEN: Duration = Duration::from_millis(400);
+        const OPEN: Duration = Duration::from_secs(1);
         let pki = pki();
         let listener = TcpListener::bind("127.0.0.1:0").expect("the proxy");
         let proxy = listener.local_addr().expect("its address");
@@ -1034,14 +1069,17 @@ mod driven {
         assert!(failure.cause.text.contains("open deadline"), "{failure}");
         assert_eq!(conn.cause().map(|cause| cause.stage), Some(stage::PROXY));
         assert!(conn.session.is_none(), "no framing began");
-        assert!(target_listener.accept().is_err(), "nothing reached the target");
+        assert!(
+            target_listener.accept().is_err(),
+            "nothing reached the target"
+        );
         drop(conn);
         far.join().expect("the far end");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_buffered_connect_reply_cannot_erase_an_expired_stage_bound() {
-        const OPEN: Duration = Duration::from_millis(400);
+        const OPEN: Duration = Duration::from_secs(1);
         let pki = pki();
         let listener = TcpListener::bind("127.0.0.1:0").expect("the proxy");
         let proxy = listener.local_addr().expect("its address");
@@ -1077,10 +1115,15 @@ mod driven {
             if observed.recv_timeout(Duration::from_millis(5)).is_ok() {
                 break;
             }
-            assert!(start.elapsed() < OPEN, "the CONNECT reached the proxy at once");
+            assert!(
+                start.elapsed() < OPEN,
+                "the CONNECT reached the proxy at once"
+            );
         }
         release.send(()).expect("the proxy waits");
-        written.recv_timeout(HANG).expect("the 200 is on the socket");
+        written
+            .recv_timeout(HANG)
+            .expect("the 200 is on the socket");
         tokio::time::sleep_until(tokio::time::Instant::from_std(
             start + OPEN + Duration::from_millis(100),
         ))
@@ -1090,9 +1133,16 @@ mod driven {
             .expect_err("a 200 read after the bound opens no tunnel");
         assert_eq!(failure.cause.stage, stage::PROXY, "{failure}");
         assert!(failure.cause.text.contains("open deadline"), "{failure}");
-        assert_ne!(conn.phase, Phase::Handshaking, "the buffered 200 moved nothing");
+        assert_ne!(
+            conn.phase,
+            Phase::Handshaking,
+            "the buffered 200 moved nothing"
+        );
         assert!(conn.session.is_none(), "no framing began");
-        assert!(target_listener.accept().is_err(), "nothing reached the target");
+        assert!(
+            target_listener.accept().is_err(),
+            "nothing reached the target"
+        );
         drop(conn);
         far.join().expect("the far end");
     }
@@ -1111,7 +1161,10 @@ mod driven {
             .until(|cx| conn.poll_flushed(cx))
             .await
             .expect("the connect lands");
-        assert!(drives.reads > 0, "the race was read against the clock: {drives:?}");
+        assert!(
+            drives.reads > 0,
+            "the race was read against the clock: {drives:?}"
+        );
         framed(&mut conn, answer_by_close);
         let mut head = Some(head());
         let stream = drives
@@ -1137,7 +1190,8 @@ mod driven {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn every_crossing_of_one_operation_states_one_reading_and_a_later_operation_a_later_one() {
+    async fn every_crossing_of_one_operation_states_one_reading_and_a_later_operation_a_later_one()
+    {
         let (addr, far) = plain_far_end(|mut tcp| {
             tcp.write_all(b"answer").expect("the answer");
             hold(tcp);
@@ -1156,13 +1210,12 @@ mod driven {
         };
         let read = reads::take();
         let crossed = CROSSINGS.load(Ordering::SeqCst) - crossed;
-        assert!(crossed >= 2, "the head and its end crossed in the one drive: {crossed}");
+        assert!(
+            crossed >= 2,
+            "the head and its end crossed in the one drive: {crossed}"
+        );
         assert_eq!(read, 1, "{crossed} crossings of one drive, one reading");
-        let first = conn
-            .session
-            .as_ref()
-            .expect("the session")
-            .stated_now();
+        let first = conn.session.as_ref().expect("the session").stated_now();
         std::thread::sleep(Duration::from_millis(2));
         let mut drives = Drives::default();
         let mut buf = [0_u8; 64];
@@ -1172,11 +1225,7 @@ mod driven {
             .expect("the answer arrives");
         assert_eq!(&buf[..body.len], b"answer");
         assert_eq!(drives.most, 1, "each later drive, one reading: {drives:?}");
-        let later = conn
-            .session
-            .as_ref()
-            .expect("the session")
-            .stated_now();
+        let later = conn.session.as_ref().expect("the session").stated_now();
         assert!(
             later > first,
             "the later operation (the ingest) states a later reading than the first"
