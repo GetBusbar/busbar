@@ -384,6 +384,11 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
         finish: finish_tag(record.outcome.finish),
         reason: reason_of(record),
         status: (v7 && record.unit.status != 0).then_some(record.unit.status),
+        delivery: record.unit.delivery.map(|delivery| wire::UnitDelivery {
+            state: delivery.state(),
+            reason: delivery.reason(),
+            body_bytes: delivery.body_bytes(),
+        }),
         timing: v7.then(|| UnitTiming {
             ttft_us: nonzero(record.unit.ttft_us),
             total_us: nonzero(record.unit.total_us),
