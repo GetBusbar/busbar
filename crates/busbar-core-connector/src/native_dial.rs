@@ -738,6 +738,7 @@ impl NativeConnection {
         head: &mut Option<NativeHead>,
         body_follows: bool,
     ) -> Poll<Result<u64, NativeFailure>> {
+        self.drive();
         if let Err(failure) = self.progress(cx) {
             return Poll::Ready(Err(failure));
         }
@@ -810,6 +811,7 @@ impl NativeConnection {
         bytes: &[u8],
         end: bool,
     ) -> Poll<Result<usize, NativeFailure>> {
+        self.drive();
         if let Err(failure) = self.progress(cx) {
             return Poll::Ready(Err(failure));
         }
