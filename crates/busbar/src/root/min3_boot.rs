@@ -2354,19 +2354,42 @@ pub(super) async fn finish_with_store(
                 .ok_or_else(|| {
                     format!("CONFIG: instance {index} did not settle its converting CONFIG")
                 })?;
-            if let Some((_, marked)) = legacy_marks
+            let marked = legacy_marks
                 .iter()
-                .find(|(name, _)| instance.kind == KindCode::Auth && *name == instance.name)
-            {
+                .find(|(name, _)| instance.kind == KindCode::Auth && *name == instance.name);
+            if let Some((_, marked)) = marked {
                 guard_legacy_marks(instance, &described, marked, &answer, &candidate_secrets)
                     .await?;
             }
-            settled.push(settlement::answer(
-                u32::try_from(index).map_err(|_| "CONFIG: too many configured instances")?,
-                instance,
-                &described,
-                answer,
-            )?);
+            let index = u32::try_from(index).map_err(|_| "CONFIG: too many configured instances")?;
+            if instance.kind == KindCode::Auth && implicit_auth.contains(&instance.name) {
+                // Core's implicit binding of a provider has no authored block (as at normalization):
+                // only a marked 1.5.5 credential is filed, as that provider's `api_key`, the
+                // documented 1.6 shape.
+                if marked.is_none() {
+                    continue;
+                }
+                let provider = provider_plan
+                    .bindings
+                    .implicit
+                    .iter()
+                    .find(|one| *one.name == *instance.name)
+                    .and_then(|one| match &one.credential {
+                        busbar_kernel::auth_bindings::CredentialFrom::ProviderApiKey(p) => {
+                            Some(p.to_string())
+                        }
+                        _ => None,
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "CONFIG: `auth.{}`: a marked 1.5.5 credential binds no provider's api_key",
+                            instance.name
+                        )
+                    })?;
+                settled.push(settlement::provider_credential(index, &provider, answer)?);
+                continue;
+            }
+            settled.push(settlement::answer(index, instance, &described, answer)?);
         }
         // Temporary planes are never composed into seats or published. Keep bootstrap owners
         // while the record/config writers run, then close them before replacing this process.
