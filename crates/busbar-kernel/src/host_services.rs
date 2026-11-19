@@ -1872,7 +1872,7 @@ impl KernelServices {
         };
         let (rows, decided) = snapshot.map_or_else(
             || (Vec::new(), Vec::new()),
-            |snapshot| (snapshot.demotions, snapshot.decisions),
+            |snapshot| (snapshot.demotions, snapshot.rulings),
         );
         let mut instances = self.lock_instances();
         if self
@@ -1970,7 +1970,7 @@ impl KernelServices {
             Some((counterparty, r.recorded_at.saturating_mul(1000)))
         });
         self.trust
-            .admit_with_decisions(&key, facts.trust.iter().cloned(), replayed, &decided);
+            .admit_with_rulings(&key, facts.trust.iter().cloned(), replayed, &decided);
         instances.insert(key, Arc::new(facts));
         Ok(())
     }
@@ -2151,7 +2151,7 @@ impl KernelServices {
         let Ok(kept) = record.kept().await else {
             return Resolution::Unknown;
         };
-        let Some(row) = kept.decisions.into_iter().find(|row| {
+        let Some(row) = kept.rulings.into_iter().find(|row| {
             trust_key(&row.instance, &row.counterparty, row.item.as_deref()) == key
                 && row.decided_at == Some(decided_at)
                 && row.operation.as_deref() == operation
@@ -2738,7 +2738,7 @@ impl KernelServices {
         pool.run_async(Box::pin(async move {
             let (_resync, _upkeep) = (resync, upkeep);
             let snapshot = trust.decision_snapshot();
-            match record.decisions().await {
+            match record.rulings().await {
                 Ok(rows) => trust.resync_decided(&snapshot, &rows),
                 Err(why) => crate::diagnostics::diag_warn!(
                     crate::diagnostics::REVOCATION_RESYNC_FAILED,
