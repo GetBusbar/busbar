@@ -331,7 +331,11 @@ async fn a_probe_writes_no_dispatch_record() {
 
         probes.probe(0, Duration::from_secs(1)).await;
 
-        assert_eq!(plane.seen.lock().unwrap().len(), 1, "{served}: the plane was asked");
+        assert_eq!(
+            plane.seen.lock().unwrap().len(),
+            1,
+            "{served}: the plane was asked"
+        );
         assert_eq!(rig.opened(), 1, "{served}: the probe was sent");
         assert_eq!(
             rig.journal(),
@@ -344,7 +348,10 @@ async fn a_probe_writes_no_dispatch_record() {
             "{served}: a probe spends no member budget, so there is none to refund"
         );
         let (observed, probed) = rig.outcomes();
-        assert!(observed.is_empty(), "{served}: nothing organic: {observed:?}");
+        assert!(
+            observed.is_empty(),
+            "{served}: nothing organic: {observed:?}"
+        );
         assert_eq!(
             probed,
             vec![(DestinationId::new(1), found)],

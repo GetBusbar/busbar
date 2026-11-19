@@ -775,7 +775,9 @@ impl ProbeEgress {
     }
 
     /// The outcomes the breaker was told as organic traffic, and as probe findings.
-    pub(crate) fn outcomes(&self) -> (Vec<(DestinationId, Outcome)>, Vec<(DestinationId, Outcome)>) {
+    pub(crate) fn outcomes(
+        &self,
+    ) -> (Vec<(DestinationId, Outcome)>, Vec<(DestinationId, Outcome)>) {
         (
             self.book.observed.lock().unwrap().clone(),
             self.book.probed.lock().unwrap().clone(),

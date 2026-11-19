@@ -91,9 +91,116 @@ pub const fn selected_by(by: VerifyBy) -> bool {
 /// names only its subject; the key it binds is the one entered here. Two requests that state the
 /// same subject under different keys (two providers naming one subject) make that subject's mint
 /// ambiguous, and an ambiguous mint is refused.
+///
+/// It is also the node's book of unredeemed tickets: every mint holds a slot under its issuer key
+/// until the ticket is redeemed or expires, within [`TICKETS_PER_KEY_MAX`] and
+/// [`TICKETS_PER_NODE_MAX`].
 #[derive(Default)]
 pub struct Issuers {
     held: Mutex<HashMap<(u64, Box<str>), Held>>,
+    unredeemed: Mutex<Unredeemed>,
+}
+
+/// The unredeemed tickets minted on this node: each issuer key's count by expiry, and the total.
+#[derive(Default)]
+struct Unredeemed {
+    by_key: HashMap<Box<str>, BTreeMap<u64, usize>>,
+    total: usize,
+}
+
+impl Unredeemed {
+    /// Let go of every ticket of `key` that has expired at `now_s`.
+    fn prune_key(&mut self, key: &str, now_s: u64) {
+        let Some(held) = self.by_key.get_mut(key) else {
+            return;
+        };
+        let live = held.split_off(&now_s.saturating_add(1));
+        let expired: usize = std::mem::replace(held, live).values().sum();
+        self.total -= expired;
+        if held.is_empty() {
+            self.by_key.remove(key);
+        }
+    }
+
+    /// Hold one more ticket of `key` expiring at `expires_at`, or say why the node holds no more.
+    fn hold(&mut self, key: &str, expires_at: u64, now_s: u64) -> Result<(), TicketRefusal> {
+        self.prune_key(key, now_s);
+        if let Some(held) = self.by_key.get(key) {
+            if held.values().sum::<usize>() >= TICKETS_PER_KEY_MAX {
+                let earliest = held.keys().next().copied().unwrap_or(now_s);
+                return Err(TicketRefusal::KeySaturated {
+                    retry_after_secs: retry_after(earliest, now_s),
+                });
+            }
+        }
+        if self.total >= TICKETS_PER_NODE_MAX {
+            let keys: Vec<Box<str>> = self.by_key.keys().cloned().collect();
+            for each in &keys {
+                self.prune_key(each, now_s);
+            }
+            if self.total >= TICKETS_PER_NODE_MAX {
+                let earliest = self
+                    .by_key
+                    .values()
+                    .filter_map(|held| held.keys().next().copied())
+                    .min()
+                    .unwrap_or(now_s);
+                return Err(TicketRefusal::NodeSaturated {
+                    retry_after_secs: retry_after(earliest, now_s),
+                });
+            }
+        }
+        *self
+            .by_key
+            .entry(Box::from(key))
+            .or_default()
+            .entry(expires_at)
+            .or_insert(0) += 1;
+        self.total += 1;
+        Ok(())
+    }
+
+    /// One ticket of `key` expiring at `expires_at` is no longer unredeemed.
+    fn release(&mut self, key: &str, expires_at: u64) {
+        let Some(held) = self.by_key.get_mut(key) else {
+            return;
+        };
+        let Some(count) = held.get_mut(&expires_at) else {
+            return;
+        };
+        *count -= 1;
+        if *count == 0 {
+            held.remove(&expires_at);
+        }
+        self.total -= 1;
+        if held.is_empty() {
+            self.by_key.remove(key);
+        }
+    }
+}
+
+/// The seconds until the slot expiring at `earliest` frees, at least one.
+fn retry_after(earliest: u64, now_s: u64) -> u32 {
+    u32::try_from(earliest.saturating_sub(now_s))
+        .unwrap_or(u32::MAX)
+        .max(1)
+}
+
+/// One ticket's slot in the node's book, held while its mint is in flight: given back when the mint
+/// fails or is dropped, kept once the ticket is minted.
+struct Slot<'a> {
+    issuers: &'a Issuers,
+    key: &'a str,
+    expires_at: u64,
+    kept: bool,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.issuers.release(self.key, self.expires_at);
+        }
+    }
 }
 
 struct Held {
@@ -141,6 +248,33 @@ impl Issuers {
         held.get(&(instance, Box::<str>::from(subject)))
             .filter(|entry| !entry.ambiguous)
             .map(|entry| Arc::clone(&entry.key))
+    }
+
+    /// Hold a slot for one ticket of `key` expiring at `expires_at`, before anything is written.
+    fn hold<'a>(
+        &'a self,
+        key: &'a str,
+        expires_at: u64,
+        now_s: u64,
+    ) -> Result<Slot<'a>, TicketRefusal> {
+        self.unredeemed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .hold(key, expires_at, now_s)?;
+        Ok(Slot {
+            issuers: self,
+            key,
+            expires_at,
+            kept: false,
+        })
+    }
+
+    /// A ticket of `key` expiring at `expires_at` was redeemed, or its mint did not complete.
+    fn release(&self, key: &str, expires_at: u64) {
+        self.unredeemed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .release(key, expires_at);
     }
 }
 
