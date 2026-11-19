@@ -987,6 +987,37 @@ fn a_message_for_the_far_end_in_pieces_is_written_whole() {
     assert_eq!(ran.wire.written(), [(TEXT, b"abcd".to_vec())]);
 }
 
+/// PROOF-093-D:50 (cut/TESTS.tsv:607, owed by P095): a plane's empty far-bound message (UP_MSG with no
+/// bytes, a whole message of each kind) is a message: it is written to the far end, in the plane's
+/// order, and never dropped for being empty.
+#[test]
+fn a_dialed_session_writes_an_empty_frame_that_states_no_route() {
+    let ran = Session::new(
+        vec![says(TEXT, b"ping"), Step::Caller(ClientEvent::Closed)],
+        vec![
+            [commit(), vec![It::UpMsg(TEXT, b"")]].concat(),
+            vec![
+                It::UpMsg(BINARY, b""),
+                It::UpMsg(TEXT, b"ping"),
+                It::UpMsg(TEXT, b""),
+            ],
+            over(),
+        ],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        ran.wire.written(),
+        [
+            (TEXT, Vec::new()),
+            (BINARY, Vec::new()),
+            (TEXT, b"ping".to_vec()),
+            (TEXT, Vec::new()),
+        ],
+        "every empty message the plane wrote for the far end is written to it, as its kind, in order"
+    );
+}
+
 #[test]
 fn a_request_that_is_not_an_upgrade_is_never_relayed() {
     // The same plane and far end, on a client side that takes no messages (any request but an upgrade).
