@@ -556,6 +556,10 @@ pub mod router;
 mod tests;
 
 #[cfg(test)]
+#[path = "tests/secret_never_rendered.rs"]
+mod secret_never_rendered;
+
+#[cfg(test)]
 #[path = "tests/caps_tests/mod.rs"]
 mod caps_tests;
 
