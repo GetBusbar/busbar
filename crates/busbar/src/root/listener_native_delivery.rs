@@ -33,6 +33,12 @@ pub(super) enum ResponseAuthority {
     /// A plane route answered with no unit: verified and not billed, or admitted with nobody to
     /// verify (`busbar_kernel::inbound::native::PhysicalUnbilledExecution`).
     Unbilled(Arc<busbar_kernel::inbound::native::PhysicalUnbilledExecution>),
+    /// A verified request on a plane route with no unit, refused by one of the route's hooks: the
+    /// records of the hooks that ran, the refusing one's head `veto`, for the refusal's audit line.
+    UnbilledHookRefused {
+        owner: Arc<busbar_kernel::inbound::native::PhysicalUnbilledExecution>,
+        hooks: Vec<HookApplied>,
+    },
     /// A core route that requires a key, served to the caller the data chain verified.
     CoreKey(Arc<busbar_kernel::inbound::native::PhysicalKeyExecution>),
     /// A core keyed route refused: the one unverified answer, or the verifier's 503.

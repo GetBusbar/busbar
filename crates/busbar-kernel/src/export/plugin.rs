@@ -485,6 +485,8 @@ pub fn assemble_routes(
     seats: Vec<crate::plane_driver::port::PortSeat>,
     exports: Exports,
 ) -> Result<crate::state::App, String> {
+    // Two seated planes stating one admin route: neither is published.
+    crate::plane_driver::port_admin::admin_conflict(&seats)?;
     let routes = crate::off_path::export::project_routes(cfg, &exports.sinks);
     let routes = app.plugin_routes.with_export_routes(routes)?;
     app.boot_route_paths = Arc::new(routes.paths());
