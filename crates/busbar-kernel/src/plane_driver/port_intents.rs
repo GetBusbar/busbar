@@ -1717,7 +1717,15 @@ fn prerequisite(intent: &Intent) -> bool {
             | Intent::Judge { .. }
             | Intent::Work { op: WORK_FIND, .. }
             | Intent::Handle { .. }
-    )
+    ) || verifies_destination(intent)
+}
+
+/// The one path's Verify step: a read of the operator's approval of a destination (TRUST, whatever
+/// its op, and TRUST_VERIFY against the root core holds). It changes no state and opens no wire, so
+/// it is asked before the request is admitted, beside the grant (ENTITLE) it precedes, for every
+/// plane alike.
+pub(crate) fn verifies_destination(intent: &Intent) -> bool {
+    matches!(intent, Intent::Trust { .. } | Intent::TrustVerify { .. })
 }
 
 /// Who a plane instance is to the store: its record namespace (IF §12.5).
