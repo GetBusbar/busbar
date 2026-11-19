@@ -123,7 +123,7 @@ fn the_mounted_plane_admin_routes_are_the_frozen_table() {
              does not hold: its admission scope is unfrozen"
         );
         assert!(
-            !core_serves(method, path),
+            !core_serves(method.as_str(), path.as_str()),
             "`{image}` mounts {method} {path}, which core's own verb table also serves"
         );
     }
