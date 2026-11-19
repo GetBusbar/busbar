@@ -437,6 +437,9 @@ impl<T: Tickets> IssuerBound<T> {
             );
             return Err(TicketDenied::Invalid);
         };
+        // The row is taken: whatever is decided below, the ticket is no longer unredeemed.
+        self.issuers
+            .release(&binding.key.id, binding.expires_at);
         if binding.door != door {
             tracing::info!(
                 plane = plane.name,
@@ -511,6 +514,21 @@ impl<T: Tickets> Tickets for IssuerBound<T> {
                 expires_at: now_s.saturating_add(ttl_s),
             };
             let row = SecureVec::from(binding.seal(m.record).ok_or(RecordsDenied::TooLarge)?);
+            // The issuer key's unredeemed tickets are bounded on this node, and so are the
+            // node's: a saturated mint is refused before any row is written.
+            let mut slot = match self.issuers.hold(&key.id, binding.expires_at, now_s) {
+                Ok(slot) => slot,
+                Err(refusal) => {
+                    tracing::info!(
+                        plane = who.name,
+                        key = %key.id,
+                        retry_after_s = refusal.retry_after_secs(),
+                        "{}",
+                        refusal.reason()
+                    );
+                    return Err(RecordsDenied::Quota);
+                }
+            };
             let minted = self
                 .inner
                 .mint(
@@ -528,6 +546,8 @@ impl<T: Tickets> Tickets for IssuerBound<T> {
                     },
                 )
                 .await?;
+            // The ticket is unredeemed until its redemption or its expiry gives the slot back.
+            slot.kept = true;
             // The issuance is recorded with who it is for and how long it lives, never its text.
             tracing::info!(
                 plane = who.name,

@@ -2197,7 +2197,12 @@ fn validate_and_boot_refuse_an_off_curve_publisher_key() {
 #[cfg(linked_section_pools)]
 fn validate_lane(tag: &str, api_key: &str, style: &str, extra: &str) -> (i32, String) {
     let dir = fixture_dir(tag);
-    write_configs(&dir, "");
+    // `error_map` is required on a written catalog entry (the llm plane's D_PROVIDER_SCHEMA).
+    std::fs::write(
+        dir.join("providers.yaml"),
+        "mock:\n  protocol: openai\n  base_url: \"https://127.0.0.1:9\"\n  error_map: {}\n",
+    )
+    .unwrap();
     let api_key = api_key.replace("{dir}", &dir.display().to_string());
     std::fs::write(
         dir.join("sa.json"),
