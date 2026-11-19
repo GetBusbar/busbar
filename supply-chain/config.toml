@@ -389,7 +389,7 @@ criteria = "safe-to-deploy"
 [[exemptions.hyper]]
 version = "1.12.0@git:ba66651802c4aa70a709cfde732600e4f9bd488e"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the adopted fork rebased onto hyper v1.12.0 (96fc1174), the same three commits as the earlier c140435f: 5b1c5189 plus one compile-only commit in src/proto/h1/encode.rs (chunked serialization spans read through the bytes Chain accessors); hyper manifest unchanged. Same source record as 5b1c5189 (house-recovery-execution/w07/SOURCE.md); remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for the adopted fork at ba666518 on hyper v1.12.0 (moved from the earlier 96fc1174 to the revision the lock pins), the same three commits as the earlier c140435f: 5b1c5189 plus one compile-only commit in src/proto/h1/encode.rs (chunked serialization spans read through the bytes Chain accessors); hyper manifest unchanged. Same source record as 5b1c5189 (house-recovery-execution/w07/SOURCE.md); remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
 
 [[exemptions.hyper-util]]
 version = "0.1.21@git:6008c6a4a06490b18a8c057d3944739d4a51424e"
