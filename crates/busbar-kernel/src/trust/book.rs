@@ -577,10 +577,10 @@ impl TrustBook {
         entries: impl IntoIterator<Item = (String, TrustEntry)>,
         demoted: impl IntoIterator<Item = (&'a str, u64)>,
     ) {
-        self.admit_with_decisions(instance, entries, demoted, &[]);
+        self.admit_with_rulings(instance, entries, demoted, &[]);
     }
 
-    pub(crate) fn admit_with_decisions<'a>(
+    pub(crate) fn admit_with_rulings<'a>(
         &self,
         instance: &Arc<str>,
         entries: impl IntoIterator<Item = (String, TrustEntry)>,
@@ -590,7 +590,7 @@ impl TrustBook {
         self.admit_read_since(instance, entries, demoted, decided, None);
     }
 
-    /// [`Self::admit_with_decisions`] for rows `decided` read after `read_at` was taken. A
+    /// [`Self::admit_with_rulings`] for rows `decided` read after `read_at` was taken. A
     /// counterparty decided in this process since `read_at` (its decision epoch moved) replays none
     /// of them: its live state holds a decision newer than every row read before it, and replaying
     /// one would undo it (a revocation made while a reload read its rows would come back approved).

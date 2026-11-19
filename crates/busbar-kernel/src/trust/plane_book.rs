@@ -298,7 +298,7 @@ impl CoreTrustBook {
             &Arc::from(plane_name),
             entries,
             demoted,
-            &kept.decisions,
+            &kept.rulings,
             Some(&read_at),
         );
         Ok(())
