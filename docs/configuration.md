@@ -145,6 +145,37 @@ a plane section. `oauth_as:` is likewise an opaque section owned by the OAuth au
 plane (the MCP protected-resource metadata and its authorization servers); see that plane's
 documentation. Both are judged by their owners, not by this reference.
 
+#### Binding a route to its auth instances (`<plane>.routes.<id>.auth_instances`)
+
+Planes know nothing of auth, and auth plugins know nothing of planes: core authenticates a request,
+then calls the plane. A plane only states the class of caller a route admits (a key holder, anyone,
+or a **signed sender**). Which configured auth instances judge a route is core configuration, keyed
+by the plane instance's section and the route's id:
+
+```yaml
+identity-providers:
+  openai-webhooks:
+    module: webhook-signature
+    settings:
+      variant: standard-webhooks
+      signing_secret: { env: OPENAI_WEBHOOK_SECRET }   # whsec_...
+
+llm:
+  routes:
+    "11": { auth_instances: [openai-webhooks] }        # POST /v1/llm/webhooks/openai
+```
+
+- **Signed-ingress routes are not served until bound.** A route whose caller is a signed sender
+  (a webhook such as `POST /v1/llm/webhooks/openai`, route `11` of the llm plane) has no verifier
+  until an entry here names one. Unbound, it is not mounted: a request to it is answered exactly as a
+  request to no route, and the boot log says `route '<plane>/<id>' ... is not served`.
+- **Bound, core verifies before the plane sees a byte.** The named instances verify the signature
+  over the exact body received. A missing or wrong signature, a body changed after signing, or a
+  message delivered a second time (each message id is admitted once) gets the one `401`, and the
+  plane is not called. A signed delivery opens no unit and is never billed.
+- Each name must be an instance defined under `identity-providers:`; an empty list, an unknown name
+  or a route id the plane instance does not serve refuses the configuration, naming the route.
+
 ---
 
 ## Environment interpolation
@@ -1516,6 +1547,7 @@ Rename the registration; any other name works.
 | `hooks` | The all-section hook attach list: hooks listed here run for every registration in the section, in addition to each registration's own `hooks:`. |
 | `upstream_credentials` | The all-section default credential mode (`own` or `passthrough`) for upstream calls; a registration may override it. |
 | `usage_observations` | Durable usage accounting policy keyed by configured member (accounting namespace, usage classes, reservation). Host-owned; never a registration. |
+| `routes` | Core's per-route settings, by route id: `routes.<id>.auth_instances` binds a route to the auth instances that judge it (see [Binding a route to its auth instances](#binding-a-route-to-its-auth-instances-planeroutesidauth_instances)). Never part of the plane's settings. |
 
 ### Reserved settings Busbar owns
 

@@ -761,10 +761,7 @@ pub(crate) fn plane_facts(decl: &busbar_kernel::plane_driver::registry::PlaneDec
     facts.insert("subject_noun", Value::from(decl.subject_noun));
     facts.insert("admin_noun", Value::from(decl.admin_noun));
     facts.insert("audit_kind", Value::from(decl.audit_kind));
-    facts.insert(
-        "card_signing",
-        Value::from(decl.card_signing_domain.is_some()),
-    );
+    facts.insert("signing", Value::from(decl.signing_domain.is_some()));
     facts.insert(
         "billable_classes",
         Value::from(

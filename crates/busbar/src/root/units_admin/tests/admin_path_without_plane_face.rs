@@ -1108,8 +1108,8 @@ const A_SERVED_PLANE: busbar_contract::plane::PlaneDeclaration =
         subject_noun: "example",
         admin_noun: "example",
         audit_kind: "example",
-        card_signing_domain: None,
-        card_kid_prefix: None,
+        signing_domain: None,
+        signing_kid_prefix: None,
         owned_config_sections: &["examples"],
         billable_classes: &[busbar_contract::plane::BillableClass {
             class: "calls",

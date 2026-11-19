@@ -158,8 +158,8 @@ static FACTS_PLANE: busbar_kernel::plane_driver::registry::PlaneDeclaration =
         subject_noun: "example",
         admin_noun: "example",
         audit_kind: "example",
-        card_signing_domain: None,
-        card_kid_prefix: None,
+        signing_domain: None,
+        signing_kid_prefix: None,
         owned_config_sections: &["example_extras"],
         billable_classes: &[busbar_kernel::plane_driver::registry::BillableClass {
             class: "calls",
@@ -188,6 +188,6 @@ fn runtime_plane_facts_match_the_declaration() {
     );
     assert_eq!(facts["fee_units"], json!(["per_request"]));
     assert_eq!(facts["record_kinds"], json!(["note"]));
-    assert_eq!(facts["card_signing"], json!(false));
+    assert_eq!(facts["signing"], json!(false));
     assert_eq!(facts["fallback"], json!(false));
 }

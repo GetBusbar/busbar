@@ -356,6 +356,49 @@ fn with_origins(mut refusal: String, candidates: &[Candidate]) -> String {
     refusal
 }
 
+/// A native admission's refusal as the boot prints it. A `NameConflict` (an identity or `former_names` word
+/// answered twice) also names where each claimant comes from, so the operator knows which archive to remove:
+/// the refused image and the admitted image already answering the word, each by its archive's file (`file_of`
+/// its identity), or `linked` for an image this build compiles in.
+pub fn claim_conflict(
+    refusal: &crate::refusal::Refusal,
+    newcomer: &crate::admit::Signer,
+    admitted: &crate::instance::ImagesBuilder,
+    file_of: &dyn Fn(&str) -> Option<String>,
+) -> String {
+    let mut line = refusal.to_string();
+    if refusal.code != crate::refusal::RefusalCode::NameConflict {
+        return line;
+    }
+    let named = |identity: &str, signer: &crate::admit::Signer| {
+        let origin = match signer {
+            crate::admit::Signer::Linked => Some("linked".to_owned()),
+            crate::admit::Signer::Dropped { .. } => file_of(identity),
+        };
+        origin.map_or_else(
+            || format!("'{identity}'"),
+            |origin| format!("'{identity}' from {origin}"),
+        )
+    };
+    let claimants: Vec<String> = refusal
+        .plugin
+        .as_deref()
+        .map(|identity| named(identity, newcomer))
+        .into_iter()
+        .chain(
+            admitted
+                .claimant(&refusal.have)
+                .map(|(identity, signer)| named(identity, signer)),
+        )
+        .collect();
+    if !claimants.is_empty() {
+        line.push_str(" (");
+        line.push_str(&claimants.join("; "));
+        line.push_str("; remove one)");
+    }
+    line
+}
+
 /// One selected instance: which candidate, under which instance name (the config key).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selected {

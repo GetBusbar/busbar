@@ -247,8 +247,8 @@ fn a_door_registration_folds_into_a_row_every_word_of_which_is_the_doors() {
         (decl.subject_noun, decl.admin_noun, decl.audit_kind),
         ("fleet member", "member", "fleet_member")
     );
-    assert_eq!(decl.card_signing_domain, Some("fleet/signing/v1"));
-    assert_eq!(decl.card_kid_prefix, Some("fleet-"));
+    assert_eq!(decl.signing_domain, Some("fleet/signing/v1"));
+    assert_eq!(decl.signing_kid_prefix, Some("fleet-"));
     assert_eq!(decl.billable_classes[0].class, "bytes");
     assert_eq!(decl.billable_classes[0].family, "byte");
     assert_eq!(decl.fee_units, &["request"]);
