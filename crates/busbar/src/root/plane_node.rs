@@ -783,15 +783,19 @@ impl Node {
         open: &OpenUnit,
         // The original money owner's transferred report, never a re-derived bill.
         report: Option<&Report>,
+        // The answer's final delivery verdict, sealed with the line; None when none registered.
+        delivery: Option<busbar_kernel_audit::DeliveryFacts>,
     ) -> Result<AuditInputs, &'static str> {
-        self.native_inputs(
+        let mut inputs = self.native_inputs(
             terminal.context(),
             terminal.outcome(),
             terminal.facts(),
             terminal.admission().is_some(),
             open,
             report,
-        )
+        )?;
+        inputs.unit.delivery = delivery;
+        Ok(inputs)
     }
 
     /// A native unit's terminal line: its terminal's context, outcome and facts (`admitted`: money
@@ -871,6 +875,7 @@ impl Node {
                 attempts,
                 attempts_total,
                 records: ran.records.clone(),
+                delivery: None,
             },
         })
     }

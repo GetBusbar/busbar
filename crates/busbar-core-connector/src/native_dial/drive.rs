@@ -164,9 +164,9 @@ pub(crate) fn ended_of(failure: &NativeFailure, far_end: Option<Ended>, began: b
 }
 
 impl NativeConnection {
-    /// The race's clock: nanoseconds since the dial began. One reading per call.
-    fn race_now(&self) -> u64 {
-        let now = super::read_clock().0;
+    /// The race's clock: nanoseconds since the dial began, on the drive's one reading.
+    fn race_now(&mut self) -> u64 {
+        let now = self.now().0;
         u64::try_from(now.saturating_duration_since(self.started).as_nanos()).unwrap_or(u64::MAX)
     }
 
