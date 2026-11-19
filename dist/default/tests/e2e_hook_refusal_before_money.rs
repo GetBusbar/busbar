@@ -137,9 +137,56 @@ fn a_refusing_gate_answers_an_unbilled_route_before_anything_is_minted() {
         "a served mint states one ticket: {}",
         served.text()
     );
+    // The one record of this key is the gate's refusal (`unbilled_hook_refusal_is_audited`): the
+    // served mint opened no unit and nothing of either request used anything.
+    let records = node.records_of(&key);
     assert!(
-        node.records_of(&key).is_empty(),
-        "a route that bills nothing opened a unit: {:?}",
+        records.len() <= 1
+            && records.iter().all(|record| record["outcome"] == "refused"
+                && record["reason"]["hook"] == "gate"
+                && record["usage"]["classes"]
+                    .as_object()
+                    .is_some_and(serde_json::Map::is_empty)),
+        "a route that bills nothing opened a unit: {records:?}"
+    );
+}
+
+/// A gate's refusal on a route that opens no unit is written to the durable audit record, not
+/// only logged: one line under the caller's key, refused for the hook's veto, naming the hook
+/// that refused and the status the caller was answered, with no usage and nothing billed.
+#[test]
+fn unbilled_hook_refusal_is_audited() {
+    let gate = Scripted::start(200, &reject(451, REFUSAL));
+    let node = realtime(
+        Deployment::new("gate-unbilled-audit"),
+        &format!("http://127.0.0.1:{}", e2e_support::closed_port()),
+    )
+    .plugin("hook", WEBREQUEST_HOOK_IMAGE)
+    .section(&gate_hook(&gate))
+    .section(&streams_section("  hooks: [gate]\n"))
+    .boot();
+    let key = node.mint(&json!({ "name": "e2e-gate-unbilled-audit" }));
+    let mint = br#"{"session":{"type":"realtime","model":"test-model"}}"#;
+
+    let refused = post_json(node.data, "/v1/realtime/client_secrets", &key.token, mint);
+    assert_eq!(refused.status, 451, "the gate's status: {}", refused.text());
+
+    let record = node.settled_where(&key, |record| record["outcome"] == "refused");
+    assert_eq!(record["reason"]["code"], "hook_veto", "{record}");
+    assert_eq!(record["reason"]["hook"], "gate", "the record names the hook: {record}");
+    assert_eq!(record["status"], 451, "the status the caller was answered: {record}");
+    assert_eq!(record["op_class"], "data", "{record}");
+    assert_eq!(
+        record["usage"]["classes"],
+        json!({}),
+        "a refusal before money used nothing: {record}"
+    );
+    assert_eq!(record["usage"]["fee_count"], 0, "{record}");
+    assert!(record.get("billing").is_none(), "nothing billed: {record}");
+    assert_eq!(
+        node.records_of(&key).len(),
+        1,
+        "one refusal, one line: {:?}",
         node.records_of(&key)
     );
 }
