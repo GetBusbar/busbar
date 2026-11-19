@@ -2034,6 +2034,33 @@ pub mod need {
             assert!(w.put_pod_tail(tag::NEED_RES, &head, &tail).is_ok());
         }
 
+        /// STARTTLS data1 is the far end's channel binding; `starttls_bound` reads it as written.
+        #[test]
+        fn a_starttls_answer_carries_the_channel_binding() {
+            let binding = [7_u8; 48];
+            let mut w = Reply::new();
+            result(&mut w, op::STARTTLS, 0, 0, 0, b"h2", &binding);
+            result(&mut w, op::STARTTLS, need_status::TLS, 0, 0, b"", b"");
+            let bytes = w.as_bytes();
+            let mut req = Req::StartTls {
+                conn: 3,
+                chain: 9,
+                tls: Tls::Required {
+                    sni: "db.test",
+                    alpn: &[],
+                    trust: TrustHandle(0),
+                },
+            };
+            let Ok(up) = upgraded(&mut req, &mut Results::at(bytes, 0, 9)) else {
+                panic!("upgraded")
+            };
+            assert_eq!(up.channel_binding, binding);
+            assert!(matches!(
+                upgraded(&mut req, &mut Results::at(bytes, 1, 9)),
+                Err(NeedErr::Tls)
+            ));
+        }
+
         /// The §6.1 table, answer side, and a batch's per-item answers.
         #[test]
         fn answers_decode_as_the_table_says() {

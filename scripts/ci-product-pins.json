@@ -222,13 +222,13 @@
     {
       "repo": "busbar-auth-oidc",
       "url": "https://github.com/GetBusbar/busbar-auth-oidc",
-      "commit": "c05ffd0e50dddd851608bacdce76a230d37d91d6",
+      "commit": "a4b88e82b6bfc022630548c5097ca06a40f844e1",
       "package": "busbar-auth-oidc-plugin",
       "kind": "auth",
       "alias": "oidc",
       "image": "libbusbar_auth_oidc_plugin.so",
       "declares": "auth-oidc/declares.json",
-      "lock_sha256": "b55a59aba7efef49d2461f69a2c15abe93d19830801e1d43da9ca95c1ca53d24",
+      "lock_sha256": "83f7ba2f4297c07ddf1114bade8ed88d69599b3328e1a98329a1cd90262631e7",
       "former_names": [
         "busbar-auth-oidc-plugin"
       ]

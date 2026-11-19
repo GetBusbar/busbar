@@ -245,7 +245,7 @@ fn hook(name: &'static str, head: HookHead, failed: bool) -> HookApplied {
 async fn sealed_after(stages: &[&[HookApplied]]) -> AuditRecord {
     let rig = Rig::new(None).await;
     let key = rig.open(1);
-    for hooks in stages {
+    for &hooks in stages {
         busbar_kernel::plane_driver::HookJournal::hooks_ran(
             &*rig.post,
             &busbar_kernel::plane_driver::HooksRan { unit: key, hooks },

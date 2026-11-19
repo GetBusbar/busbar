@@ -418,7 +418,7 @@ mod routed {
         RequestWalk, SectionPool,
     };
     use crate::plane_driver::{FeeRefund, NativeAdmissionError};
-    use crate::upstreams::{ConfiguredUpstreams, ProgramPin, StdioCommand, UpstreamDef, UpstreamTls};
+    use crate::upstreams::{ConfiguredUpstreams, UpstreamDef, UpstreamTls};
     use busbar_contract::kinds::codes::KindCode;
     use busbar_contract::records::ScopeRef;
     use busbar_contract::services::Caller;
@@ -442,7 +442,7 @@ mod routed {
             resource: None,
             allow_private: false,
             url: Some("https://upstream.example".into()),
-            command: None::<StdioCommand>,
+            command: None,
             tls: UpstreamTls {
                 pin_spki: vec![],
                 client_identity: None,
@@ -453,7 +453,6 @@ mod routed {
     }
 
     fn routes() -> RequestRoutes {
-        let _ = ProgramPin::Unpinned;
         let upstreams = Arc::new(ConfiguredUpstreams::from_definitions(
             ["m1", "m2", "m3"]
                 .into_iter()
@@ -660,7 +659,7 @@ mod routed {
             .flat_map(|(lane, units)| {
                 units
                     .into_iter()
-                    .filter(|(_, count)| *count != busbar_contract::Count::ZERO)
+                    .filter(|(_, count)| *count != busbar_contract::count::Count::ZERO)
                     .map(move |(class, _)| (lane.clone(), class))
             })
             .collect()
