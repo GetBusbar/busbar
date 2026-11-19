@@ -525,6 +525,12 @@ path = "tests/law7_direct_model_route.rs"
 name = "decisions_served"
 path = "tests/decisions_served.rs"
 
+# Boots the real binary with the webrequest hook image dropped in and decisions hooks bound (the
+# native path of the cases 239c3bddf6 deleted with the door router).
+[[test]]
+name = "decisions_hooks"
+path = "tests/product/decisions_hooks.rs"
+
 [[test]]
 name = "root_listeners_are_the_connectors"
 path = "tests/root_listeners_are_the_connectors.rs"
