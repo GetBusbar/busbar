@@ -38,6 +38,9 @@ use super::min3_outbound_auth::{AdmittedStyle, Prepared, SelectedRow, Selection}
 pub(crate) struct Allocation {
     pub(crate) destination: DestinationId,
     pub(crate) need: NeedId,
+    /// The need the route's WebSocket spelling rides (`MemberRoute::ride_websocket`); held even when
+    /// the base URL has no such spelling, so it is never another route's.
+    pub(crate) websocket: NeedId,
     pub(crate) upstream: Box<str>,
 }
 
@@ -105,9 +108,7 @@ impl StagedCatalog {
                 .url
                 .as_ref()
                 .ok_or("catalog definition has no destination")?;
-            routes.insert(
-                row.allocation.destination,
-                MemberRoute {
+            let mut route = MemberRoute {
                     connection_required: row.connection_required,
                     need: row.allocation.need,
                     base_url: url.to_string(),
@@ -127,8 +128,11 @@ impl StagedCatalog {
                     },
                     ride_anchors: Vec::new(),
                     spelled: Vec::new(),
-                },
-            );
+            };
+            // A WebSocket request to the model dials its provider's base URL in the WebSocket scheme
+            // (docs/voice.md: realtime sessions dial the model's provider), on the need allocated for it.
+            route.ride_websocket(row.allocation.websocket);
+            routes.insert(row.allocation.destination, route);
             members.push(SeatMember {
                 destination: row.allocation.destination,
                 upstream: row.definition.name.clone(),
