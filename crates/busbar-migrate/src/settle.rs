@@ -71,6 +71,11 @@ pub enum BagPlacement {
     Block,
     /// An auth binding's `config:` object `{style, credential, settings}` (LEGACY-KEYFILE-MARKER r2 §6).
     Config,
+    /// The settled `credential` of core's implicit binding for one provider, filed as that provider's
+    /// `api_key` (`path` = `["providers", "<p>"]`): the documented 1.6 shape
+    /// `providers.<p>: {auth: <style>, api_key: <reference>}` (docs/migration-1.6.md, docs/providers.md).
+    /// Only a secret reference is filed, never a value; nothing else of the binding is written.
+    ProviderCredential,
 }
 
 /// A planned 0600 secret file: a lifted literal. The bytes are wiped on drop and never printed.
