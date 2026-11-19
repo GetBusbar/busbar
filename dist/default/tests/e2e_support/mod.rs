@@ -144,7 +144,7 @@ impl Reply {
     }
 
     pub fn json(&self) -> Value {
-        serde_json::from_slice(&self.body)
+        busbar_contract::json::parse_value(&self.body)
             .unwrap_or_else(|_| panic!("the answer is JSON: {} {}", self.status, self.text()))
     }
 
