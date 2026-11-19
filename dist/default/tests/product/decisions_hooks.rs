@@ -318,157 +318,157 @@ mod decisions_hooks {
     /// The webrequest gate's security cells (LEDGER S-R32, S-R33): a refusing gate stops the unit
     /// before any dial, and the base config file's hook is the operator's, not the admin API's.
     mod webrequest_gate {
-    use super::*;
+        use super::*;
 
-    /// Row 617 (SECURITY-OWED row 34): every admin mutation of a hook the base config file
-    /// defines is refused 409 and changes nothing: not the running config, its version or
-    /// history, not the hook's binding (the far end it asks), not the decisions seat's behaviour.
-    #[test]
-    fn rejected_file_hook_mutations_keep_actual_native_callers_and_behavior() {
-        let upstream = FarEnd::start(provider);
-        let hook = FarEnd::start(reject_409);
-        let elsewhere = FarEnd::start(no_opinion);
-        let s = served(
-            "file-authority",
-            &upstream,
-            Some(Cell {
-                target: &hook,
-                prompt: "ro",
-                bound: Bound::Section,
-            }),
-        );
-
-        let refused = s.decide();
-        assert_refused(&refused, 409, "api_usage_error");
-        assert!(
-            upstream.bodies().is_empty(),
-            "the configured gate refuses before forwarding"
-        );
-        assert_eq!(hook.ops("decide"), 1, "the configured gate was asked once");
-
-        let before = running(&s.node);
-        let base = before.3["items"]
-            .as_array()
-            .unwrap_or_else(|| panic!("a hooks page has items: {}", before.3))
-            .iter()
-            .find(|one| one["name"] == "cell")
-            .unwrap_or_else(|| panic!("the base hook is listed: {}", before.3))
-            .clone();
-        assert!(
-            base.to_string().contains(&hook.url()),
-            "the base hook asks its configured far end: {base}"
-        );
-        let replacement = json!({
-            "kind": "gate",
-            "module": "webrequest",
-            "settings": {"url": elsewhere.url()},
-        });
-
-        for (round, (method, path, request)) in [
-            (
-                "POST",
-                "/api/v1/admin/hooks",
-                json!({"name": "cell", "config": replacement.clone()}),
-            ),
-            (
-                "PUT",
-                "/api/v1/admin/hooks/cell",
-                json!({"config": replacement}),
-            ),
-            (
-                "PATCH",
-                "/api/v1/admin/hooks/cell/settings",
-                json!({"settings": {"url": elsewhere.url()}}),
-            ),
-            ("DELETE", "/api/v1/admin/hooks/cell", json!({})),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let answer = s.node.operator(method, path, Some(&request));
-            assert_eq!(answer.status, 409, "{method} {path}: {}", answer.text());
-            assert!(
-                answer.text().contains("defined in the base config file"),
-                "{method} {path}: {}",
-                answer.text()
-            );
-            assert_eq!(
-                running(&s.node),
-                before,
-                "{method} {path} changed the running configuration"
+        /// Row 617 (SECURITY-OWED row 34): every admin mutation of a hook the base config file
+        /// defines is refused 409 and changes nothing: not the running config, its version or
+        /// history, not the hook's binding (the far end it asks), not the decisions seat's behaviour.
+        #[test]
+        fn rejected_file_hook_mutations_keep_actual_native_callers_and_behavior() {
+            let upstream = FarEnd::start(provider);
+            let hook = FarEnd::start(reject_409);
+            let elsewhere = FarEnd::start(no_opinion);
+            let s = served(
+                "file-authority",
+                &upstream,
+                Some(Cell {
+                    target: &hook,
+                    prompt: "ro",
+                    bound: Bound::Section,
+                }),
             );
 
             let refused = s.decide();
             assert_refused(&refused, 409, "api_usage_error");
             assert!(
                 upstream.bodies().is_empty(),
-                "after {method} {path} the refused unit reached the provider"
+                "the configured gate refuses before forwarding"
             );
-            assert_eq!(
-                hook.ops("decide"),
-                round + 2,
-                "after {method} {path} the configured far end is still the one asked"
-            );
+            assert_eq!(hook.ops("decide"), 1, "the configured gate was asked once");
+
+            let before = running(&s.node);
+            let base = before.3["items"]
+                .as_array()
+                .unwrap_or_else(|| panic!("a hooks page has items: {}", before.3))
+                .iter()
+                .find(|one| one["name"] == "cell")
+                .unwrap_or_else(|| panic!("the base hook is listed: {}", before.3))
+                .clone();
             assert!(
-                elsewhere.bodies().is_empty(),
-                "after {method} {path} the refused edit's far end was asked"
+                base.to_string().contains(&hook.url()),
+                "the base hook asks its configured far end: {base}"
+            );
+            let replacement = json!({
+                "kind": "gate",
+                "module": "webrequest",
+                "settings": {"url": elsewhere.url()},
+            });
+
+            for (round, (method, path, request)) in [
+                (
+                    "POST",
+                    "/api/v1/admin/hooks",
+                    json!({"name": "cell", "config": replacement.clone()}),
+                ),
+                (
+                    "PUT",
+                    "/api/v1/admin/hooks/cell",
+                    json!({"config": replacement}),
+                ),
+                (
+                    "PATCH",
+                    "/api/v1/admin/hooks/cell/settings",
+                    json!({"settings": {"url": elsewhere.url()}}),
+                ),
+                ("DELETE", "/api/v1/admin/hooks/cell", json!({})),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let answer = s.node.operator(method, path, Some(&request));
+                assert_eq!(answer.status, 409, "{method} {path}: {}", answer.text());
+                assert!(
+                    answer.text().contains("defined in the base config file"),
+                    "{method} {path}: {}",
+                    answer.text()
+                );
+                assert_eq!(
+                    running(&s.node),
+                    before,
+                    "{method} {path} changed the running configuration"
+                );
+
+                let refused = s.decide();
+                assert_refused(&refused, 409, "api_usage_error");
+                assert!(
+                    upstream.bodies().is_empty(),
+                    "after {method} {path} the refused unit reached the provider"
+                );
+                assert_eq!(
+                    hook.ops("decide"),
+                    round + 2,
+                    "after {method} {path} the configured far end is still the one asked"
+                );
+                assert!(
+                    elsewhere.bodies().is_empty(),
+                    "after {method} {path} the refused edit's far end was asked"
+                );
+            }
+        }
+
+        /// Row 618 (SECURITY-OWED row 33): a global gate refuses a decisions request with its own
+        /// status, in the policy words, before the provider is dialled.
+        #[test]
+        fn a_global_gate_refuses_a_decisions_request_before_its_dial() {
+            let upstream = FarEnd::start(provider);
+            let hook = FarEnd::start(reject_409);
+            let s = served(
+                "global-gate",
+                &upstream,
+                Some(Cell {
+                    target: &hook,
+                    prompt: "ro",
+                    bound: Bound::Global,
+                }),
+            );
+
+            let refused = s.decide();
+
+            assert_refused(&refused, 409, "api_usage_error");
+            assert!(hook.ops("decide") >= 1, "the global gate was asked");
+            assert!(
+                upstream.bodies().is_empty(),
+                "the gated unit reached the provider: {:?}",
+                upstream.bodies()
             );
         }
-    }
 
-    /// Row 618 (SECURITY-OWED row 33): a global gate refuses a decisions request with its own
-    /// status, in the policy words, before the provider is dialled.
-    #[test]
-    fn a_global_gate_refuses_a_decisions_request_before_its_dial() {
-        let upstream = FarEnd::start(provider);
-        let hook = FarEnd::start(reject_409);
-        let s = served(
-            "global-gate",
-            &upstream,
-            Some(Cell {
-                target: &hook,
-                prompt: "ro",
-                bound: Bound::Global,
-            }),
-        );
+        /// Row 620 (SECURITY-OWED row 33): a gate named in `decisions.hooks` refuses the unit with
+        /// its own status, in the policy words, before the provider is dialled.
+        #[test]
+        fn a_gate_named_in_decisions_hooks_refuses_the_unit() {
+            let upstream = FarEnd::start(provider);
+            let hook = FarEnd::start(reject_403);
+            let s = served(
+                "section-gate",
+                &upstream,
+                Some(Cell {
+                    target: &hook,
+                    prompt: "ro",
+                    bound: Bound::Section,
+                }),
+            );
 
-        let refused = s.decide();
+            let refused = s.decide();
 
-        assert_refused(&refused, 409, "api_usage_error");
-        assert!(hook.ops("decide") >= 1, "the global gate was asked");
-        assert!(
-            upstream.bodies().is_empty(),
-            "the gated unit reached the provider: {:?}",
-            upstream.bodies()
-        );
-    }
-
-    /// Row 620 (SECURITY-OWED row 33): a gate named in `decisions.hooks` refuses the unit with
-    /// its own status, in the policy words, before the provider is dialled.
-    #[test]
-    fn a_gate_named_in_decisions_hooks_refuses_the_unit() {
-        let upstream = FarEnd::start(provider);
-        let hook = FarEnd::start(reject_403);
-        let s = served(
-            "section-gate",
-            &upstream,
-            Some(Cell {
-                target: &hook,
-                prompt: "ro",
-                bound: Bound::Section,
-            }),
-        );
-
-        let refused = s.decide();
-
-        assert_refused(&refused, 403, "permission_denied");
-        assert!(hook.ops("decide") >= 1, "the section's gate was asked");
-        assert!(
-            upstream.bodies().is_empty(),
-            "the gated unit reached the provider: {:?}",
-            upstream.bodies()
-        );
-    }
+            assert_refused(&refused, 403, "permission_denied");
+            assert!(hook.ops("decide") >= 1, "the section's gate was asked");
+            assert!(
+                upstream.bodies().is_empty(),
+                "the gated unit reached the provider: {:?}",
+                upstream.bodies()
+            );
+        }
     }
 
     /// Row 619: a rewrite by a gate named in `decisions.hooks` is the request the provider receives.
