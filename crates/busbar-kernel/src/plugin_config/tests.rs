@@ -260,19 +260,17 @@ fn a_dest_binds_with_its_defaults_and_keep_is_bounded() {
 #[test]
 fn a_trust_path_holds_pem_or_refuses() {
     let b = binder("unused");
-    let pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+    let root = anchor::made("Bound Root", anchor::Kind::Ca, anchor::IN_FORCE);
+    let pem = root.pem.as_str();
     let cfg = json!({"ca_cert_pem": pem});
     let out = read(
         &b.bind(6, &bytes(&cfg), &[], &["/ca_cert_pem"], &[], &[])
             .expect("binds"),
     );
     assert_eq!(out, json!({"ca_cert_pem": {"$trust": 1}}));
-    let anchor = b.trust(6, 1).expect("bound");
-    assert_eq!(anchor.der.len(), 1);
-    assert_eq!(
-        anchor.sha256,
-        busbar_contract::crypto::sha256(&anchor.der[0])
-    );
+    let bound = b.trust(6, 1).expect("bound");
+    assert_eq!(bound.der, vec![root.der.clone()]);
+    assert_eq!(bound.sha256, busbar_contract::crypto::sha256(&bound.der[0]));
     let back = read(&b.unbind_refs(6, &bytes(&out)).expect("unbinds"));
     assert_eq!(back, cfg);
     let bad = json!({"ca_cert_pem": "not a pem"});
