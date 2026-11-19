@@ -3395,6 +3395,7 @@ mod trust_authority_tests;
 
 pub mod admission_table;
 pub mod core_answer;
+#[cfg(test)]
 pub mod reference_plane;
 pub mod route_record;
 

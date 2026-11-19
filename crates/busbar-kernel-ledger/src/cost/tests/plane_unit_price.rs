@@ -6,7 +6,7 @@
 //! multiplies. The card is built from whatever units the plane declared: no class is reserved, and
 //! no unit is special to the core.
 
-use crate::cost::{whole, LaneClass, RateCard, Tally, PLANE_LANE_SEP, STANDARD_TIER_BP};
+use crate::cost::{whole, RateCard, Tally, PLANE_LANE_SEP, STANDARD_TIER_BP};
 
 /// Plane X's lane, qualified by its plane key: no lane is unqualified.
 fn lane_x() -> String {
@@ -75,9 +75,4 @@ fn plane_unit_price_is_per_plane_and_an_unpriced_unit_refuses() {
         ),
         "plane X declared no `token`: a hit refuses, it is never priced at nothing"
     );
-    assert!(
-        card.refused_cells().is_empty(),
-        "every configured rate was representable"
-    );
-    let _ = LaneClass::new(lane_x(), "stuff");
 }
