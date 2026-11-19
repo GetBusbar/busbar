@@ -511,7 +511,8 @@ async fn a_unit_a_hook_vetoed_names_the_hook_and_the_reason() {
     let node = crate::root::plane_node::Node::new();
     node.bind_book(Arc::clone(&book));
     assert_eq!(node.native_open_unit_count(), 0, "nothing open before");
-    node.core_audit().count_refusal("listen", StepName::Approve, ReasonCode::HookVeto, 403);
+    node.core_audit()
+        .count_refusal("listen", StepName::Approve, ReasonCode::HookVeto, 403);
     node.flush_cores()
         .await
         .expect("the flush commits the veto's line");
