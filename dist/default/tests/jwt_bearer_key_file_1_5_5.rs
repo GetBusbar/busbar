@@ -36,16 +36,21 @@ fn workdir(tag: &str) -> PathBuf {
 /// holding `key_path`, through the first boot's write-back and automatic restart.
 fn boot_1_5_5(dir: &Path, key_path: &Path) -> common::chat_spend::Gateway {
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
-    let signing = common::chat_spend::signing_key(dir);
-    let mut doc = busbar_contract::yaml::from_str(
-        "store: { module: memory }\n\
-         providers:\n  mock:\n    api_key: { env: SA_PATH }\n    auth: jwt-bearer\n\
-         models:\n  test-model:\n    provider: mock\n",
+    // A 1.5.5 document (no `config_version`): loopback listeners accepted in the clear and an
+    // explicit open relay, so the only credential in it is the jwt-bearer provider's.
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "listen: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\n\
+             listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
+             admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
+             admin_require_mtls: false\nstore: {{ module: memory }}\nauth: {{ chain: [] }}\n\
+             providers:\n  mock:\n    api_key: {{ env: SA_PATH }}\n    auth: jwt-bearer\n\
+             models:\n  test-model:\n    provider: mock\n"
+        ),
     )
     .unwrap();
-    common::chat_spend::serve(&mut doc, data, admin, &signing);
-    let config = dir.join("config.yaml");
-    std::fs::write(&config, busbar_contract::yaml::to_string(&doc).unwrap()).unwrap();
     let providers = dir.join("providers.yaml");
     // `error_map` is required on a written catalog entry (the llm plane's D_PROVIDER_SCHEMA).
     std::fs::write(
