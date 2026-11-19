@@ -1194,3 +1194,110 @@ async fn an_audience_bound_token_is_confined_to_its_door_plane() {
         "a plain key is refused on the audience-bound plane"
     );
 }
+
+/// P058B (PROOF-058 / LEDGER S-C8, the listener's half). An anonymous caller (no credential) on a
+/// principal-required route is refused with the one 401, and the listener's delivery of that
+/// refusal writes its audit count: one (listener, Authenticate, Unauthenticated, 401) count on
+/// the connection's core, and no record line (the request has no identity and opened no unit).
+/// The refusal is the listener's own (`refuse_prepared` over the route's chain), registered and
+/// delivered by `RegisteredResponse` exactly as `dispatch` delivers it; the core's count is what
+/// the audit flush writes.
+#[tokio::test]
+async fn refused_anonymous_is_counted_once_by_the_listener_on_its_core() {
+    use busbar_contract::caps::{ReasonCode, StepName};
+    use busbar_core_connector::framed_stream::session::{Feed, RegisterResponse};
+    use busbar_plugin_abi::transport::{E_END, E_HEAD};
+
+    let rig = Rig::new().await;
+    let (mut request, owner) = rig.arrive(1, KEYED, Vec::new());
+    let failed = match verify(&mut request).await {
+        Ok(_) => panic!("an anonymous caller was admitted on a principal-required route"),
+        Err(failed) => failed,
+    };
+    assert_eq!(
+        failed.reason(),
+        DataRefused::Credential,
+        "the chain refuses a caller that presents no credential"
+    );
+    let listener: Box<str> = request.binding().slot().into();
+    let route = slot_of(&request)
+        .data_for(request.binding())
+        .expect("the route has its data completion");
+    let seat = rig.seat_of(&request).clone();
+    let Ok((response, refusal)) = super::data::refuse_prepared(request, failed, &route, &seat)
+    else {
+        panic!("the anonymous caller's denial has its answer")
+    };
+    assert_eq!(response.status(), 401, "the one unverified answer");
+    assert_eq!(
+        refusal.counted(),
+        Some((StepName::Authenticate, ReasonCode::Unauthenticated)),
+        "the refusal is counted as an unauthenticated request"
+    );
+    assert_eq!(refusal.unit(), None, "no unit was opened for it");
+
+    // The connection's response side, as the listener's connection owns it: its core's audit
+    // state, its registrations and its feeds, the carrier answering both.
+    let (_store, service, mut ledger, cores) =
+        crate::root::durability::response_intent_tests::rig().await;
+    let core = cores.core();
+    let connection = service
+        .connection(Arc::clone(&core))
+        .expect("the connection's response identities");
+    let (registrations, mut registered) = tokio::sync::mpsc::channel::<RegisterResponse>(1);
+    let (feeds, mut fed) = tokio::sync::mpsc::channel::<Feed>(1);
+    let carrier = tokio::spawn(async move {
+        let RegisterResponse { key, admitted } = registered
+            .recv()
+            .await
+            .expect("the refusal registers its response");
+        assert!(admitted.send(ledger.admit(key)).is_ok());
+        let mut feed = fed.recv().await.expect("the refusal is fed to the carrier");
+        let mut pieces = Vec::new();
+        while let Some(piece) = feed.pieces.recv().await {
+            pieces.push(piece.piece);
+        }
+        // The carrier is gone after the answer's last piece: its delivery is terminal.
+        drop(ledger);
+        pieces
+    });
+
+    let node = crate::root::plane_node::Node::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let Ok(registered) = super::delivery::RegisteredResponse::register(
+        &connection,
+        &registrations,
+        super::delivery::ResponseAuthority::Refused(refusal),
+        Arc::new(owner),
+        deadline,
+        &node,
+    )
+    .await
+    else {
+        panic!("the refusal registers with the listener's delivery")
+    };
+    assert!(
+        core.refusals_held().is_empty(),
+        "nothing is counted before the answer is delivered"
+    );
+    let completed = registered.send_http(response, &feeds).await;
+    assert!(completed.result.is_ok(), "the refusal is delivered whole");
+    let pieces = carrier.await.expect("the carrier ends");
+    assert_eq!(pieces.first(), Some(&E_HEAD), "the 401 head goes first");
+    assert_eq!(pieces.last(), Some(&E_END), "and the answer ends");
+
+    let held = core.refusals_held();
+    assert_eq!(held.len(), 1, "one count for the one refusal");
+    let count = &held[0];
+    assert_eq!(&*count.listener, &*listener, "on the listener it arrived on");
+    assert_eq!(
+        (count.step, count.reason, count.status, count.count),
+        (StepName::Authenticate, ReasonCode::Unauthenticated, 401, 1),
+        "Authenticate / Unauthenticated, answered 401, once"
+    );
+    assert_eq!(
+        core.records().held(),
+        0,
+        "a refusal with no identity is a count, not a record line"
+    );
+}

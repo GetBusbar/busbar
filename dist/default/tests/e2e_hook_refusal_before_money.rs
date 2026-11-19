@@ -27,15 +27,18 @@ const REFUSAL: &str = "refused by the e2e gate";
 
 /// Every string in `value` that starts with `prefix`.
 fn strings_starting(value: &Value, prefix: &str, found: &mut Vec<String>) {
-    match value {
-        Value::String(text) if text.starts_with(prefix) => found.push(text.clone()),
-        Value::Array(items) => items
+    if let Some(text) = value.as_str() {
+        if text.starts_with(prefix) {
+            found.push(text.to_owned());
+        }
+    } else if let Some(items) = value.as_array() {
+        items
             .iter()
-            .for_each(|item| strings_starting(item, prefix, found)),
-        Value::Object(members) => members
-            .values()
-            .for_each(|member| strings_starting(member, prefix, found)),
-        _ => {}
+            .for_each(|item| strings_starting(item, prefix, found));
+    } else if let Some(members) = value.as_object() {
+        members
+            .iter()
+            .for_each(|(_, member)| strings_starting(member, prefix, found));
     }
 }
 
