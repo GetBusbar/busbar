@@ -234,13 +234,22 @@ fn write_configs(
     let (catalog, routing) = upstream.map_or_else(
         || ("{}\n".to_owned(), String::new()),
         |upstream| {
+            // The provider's credential goes only over TLS: the upstream is a TLS responder, and the
+            // one trust store (`outbound.tls`, docs/configuration.md) trusts its private CA for that
+            // destination alone (an IP entry matches the IP-literal dial; its anchors replace roots).
+            let ca = upstream
+                .ca_pem
+                .as_ref()
+                .expect("the provider upstream is a TLS responder");
+            let ca = serde_json::to_string(ca).expect("a YAML-compatible PEM string");
             (
-                format!("mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{upstream}\"\n  error_map: {{}}\n"),
-                // The upstream is plaintext loopback: only the llm plane's own audited acceptance
-                // admits that dial (TRANSPORT-SECURITY-POLICY §4; no loopback exemption).
+                format!(
+                    "mock:\n  protocol: openai\n  base_url: \"{}\"\n  error_map: {{}}\n",
+                    upstream.url()
+                ),
                 format!(
                     "providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\nmodels:\n  {MODEL}:\n    provider: mock\n\
-                     llm:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n"
+                     outbound:\n  tls:\n    destinations:\n      - match: \"127.0.0.1\"\n        trust_anchors: [{ca}]\n"
                 ),
             )
         },
