@@ -707,6 +707,33 @@ fn anonymous_profile_a2a_foreign_task_id_is_not_found() {
     );
 }
 
+/// BOUNDARY-AUDIT F-3: no-auth needs no `public_url`. With `chain: [anonymous]` no 401 is ever
+/// answered, so the challenge a plane's route declares (MCP's RFC 9728 `resource_metadata`, which
+/// names the public URL) is never written and does not decide the mount: the MCP session route is
+/// served without `public_url`, as the LLM plane's routes are, within the same grant.
+#[test]
+fn anonymous_profile_without_a_public_url_serves_mcp_sessions_and_the_llm_plane() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let tools = Upstream::start();
+    let node = boot("no-public-url", &upstream, &tools, false);
+    let chat = json!({ "model": "e2e", "messages": [{ "role": "user", "content": "hi" }] });
+    let served = post(node.data, "/v1/chat/completions", &[], &chat.to_string());
+    assert!(
+        !refused(&served),
+        "the llm plane serves without public_url: {} {}",
+        served.status,
+        served.text()
+    );
+    let session = mcp_open(node.data);
+    let called = call(node.data, &session, "probe_ping", "no-public-url");
+    assert!(
+        called.status == 200 && called.text().contains("ping: no-public-url"),
+        "the MCP session serves without public_url: {} {}",
+        called.status,
+        called.text()
+    );
+}
+
 #[test]
 fn anonymous_profile_binding_of_a_kind_no_loaded_plane_states_is_refused() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
