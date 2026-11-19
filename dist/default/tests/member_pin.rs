@@ -129,7 +129,9 @@ type Saw = (bool, Option<Vec<u8>>, Vec<u8>);
 fn mutual_far_end(leaf: &Issued, clients: &Pki) -> (SocketAddr, Receiver<Saw>) {
     let mut roots = rustls::RootCertStore::empty();
     roots
-        .add(rustls::pki_types::CertificateDer::from(clients.ca.der.clone()))
+        .add(rustls::pki_types::CertificateDer::from(
+            clients.ca.der.clone(),
+        ))
         .expect("the client root");
     let verifier = busbar_contract::crypto::tls::client_verifier(Arc::new(roots), |b| b)
         .expect("a client verifier that refuses a certless client");
@@ -408,7 +410,9 @@ fn an_mtls_member_pinned_registration_presents_its_client_identity_and_one_with_
             cause.contains("CertificateRequired") || cause.contains("certificate"),
             "the far end's refusal is the cause, in words: {cause}"
         ),
-        other => panic!("a member presenting no identity is refused by a mutual far end: {other:?}"),
+        other => {
+            panic!("a member presenting no identity is refused by a mutual far end: {other:?}")
+        }
     }
     let (completed, presented, bytes) = saw(&rx);
     assert!(!completed, "the far end refused the handshake");
