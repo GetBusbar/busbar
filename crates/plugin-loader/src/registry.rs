@@ -75,7 +75,7 @@ impl LoadablePlugin {
 
     /// Whether this row is the module `name`: its manifest's name, or the name its Statement
     /// states. Process start registers a plane under its Statement's name (`decision`), while its
-    /// signed manifest carries its repo's (`busbar-plane-decisions`).
+    /// signed manifest carries its repo's name.
     #[must_use]
     pub fn is_module(&self, name: &str) -> bool {
         self.manifest.name == name

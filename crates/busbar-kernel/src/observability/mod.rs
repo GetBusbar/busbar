@@ -252,12 +252,12 @@ fn log_levels_from(
     RustLogError,
 > {
     let console = console_filter(raw)?;
-    // The console's most verbose level: what OTLP must at least match.
+    // The console's most verbose level: what the trace export must at least match.
     let stderr =
         tracing_subscriber::layer::Filter::<tracing_subscriber::Registry>::max_level_hint(&console)
             .unwrap_or(tracing_subscriber::filter::LevelFilter::TRACE);
-    let otlp = stderr.max(tracing_subscriber::filter::LevelFilter::DEBUG);
-    Ok((console, otlp))
+    let trace_filter = stderr.max(tracing_subscriber::filter::LevelFilter::DEBUG);
+    Ok((console, trace_filter))
 }
 
 fn log_levels() -> Result<
@@ -274,18 +274,18 @@ pub fn init_log_bridge() -> Result<(), tracing_log::log::SetLoggerError> {
     tracing_log::LogTracer::init()
 }
 
-/// Install the process's one subscriber: a stderr `fmt` layer filtered by `RUST_LOG`, and the OTLP
+/// Install the process's one subscriber: a stderr `fmt` layer filtered by `RUST_LOG`, and the trace
 /// export layer. Logs ALWAYS go to stderr, as in 1.5.5, so stdout is never written by logging and
 /// stays free for a plane serving its protocol on stdout (`--stdio`).
 pub fn init_logging() -> Result<crate::export::traces::TracePublisher, LoggingError> {
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::Layer as _;
-    let (stderr_filter, otlp_filter) = log_levels().map_err(LoggingError::RustLog)?;
+    let (stderr_filter, trace_filter) = log_levels().map_err(LoggingError::RustLog)?;
     let fmt_layer = tracing_subscriber::fmt::layer()
         .with_writer(std::io::stderr)
         .with_target(false)
         .with_filter(stderr_filter);
-    let (export_layer, publisher) = crate::export::traces::dormant(otlp_filter);
+    let (export_layer, publisher) = crate::export::traces::dormant(trace_filter);
     let subscriber = tracing_subscriber::registry()
         .with(export_layer)
         .with(fmt_layer);
