@@ -55,8 +55,8 @@ struct Node {
 
 impl Node {
     /// Boot on fresh loopback ports. `operator`: bind the admin listener behind the linked admin-tokens image; `upstream`:
-    /// route one model to that loopback port.
-    fn boot(upstream: Option<u16>, operator: bool) -> Self {
+    /// route one model to that loopback TLS responder, its CA trusted for that destination alone.
+    fn boot(upstream: Option<&upstream::Responder>, operator: bool) -> Self {
         Self::boot_with_planes(upstream, operator, false)
     }
 
@@ -64,7 +64,11 @@ impl Node {
     /// (mcp) are mounted too, and the documented `mcp: { canonical_uri, authorization_servers }` (docs/mcp.md):
     /// the audience the MCP plane is bound to (RFC 8707), `{MCP_AUDIENCE}` on the data listener, and the one
     /// issuer its protected resource metadata names (required), the admin listener.
-    fn boot_with_planes(upstream: Option<u16>, operator: bool, planes: bool) -> Self {
+    fn boot_with_planes(
+        upstream: Option<&upstream::Responder>,
+        operator: bool,
+        planes: bool,
+    ) -> Self {
         let dir = workdir();
         let (data, admin) = (boot::free_port(), boot::free_port());
         let digest = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
@@ -207,7 +211,7 @@ fn write_configs(
     data: u16,
     admin: u16,
     operator: Option<&str>,
-    upstream: Option<u16>,
+    upstream: Option<&upstream::Responder>,
     chain: Chain,
     extra: &str,
 ) {
