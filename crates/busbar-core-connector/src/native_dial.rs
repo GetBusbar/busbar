@@ -1409,6 +1409,7 @@ impl NativeConnection {
             session,
             streams,
             wake,
+            reading,
             ..
         } = self;
         let Some(session) = session.as_mut() else {
