@@ -64,7 +64,7 @@ pub struct KeptDecision {
 /// Every kept trust row the `decisions` view lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept {
-    pub decisions: Vec<KeptDecision>,
+    pub rulings: Vec<KeptDecision>,
     pub quarantines: Vec<DemotionRow>,
 }
 
@@ -151,14 +151,14 @@ impl TrustReadout {
     }
 
     /// Every kept decision and quarantine, read without settling pending writes (r3 §3.5).
-    pub async fn kept_decisions(&self) -> Result<Kept, Unavailable> {
+    pub async fn kept_rulings(&self) -> Result<Kept, Unavailable> {
         let record = self.kernel.trust_decision_record().ok_or_else(|| {
-            Unavailable("trust decisions cannot be kept: no bound decision record".into())
+            Unavailable("trust rulings cannot be kept: no bound ruling record".into())
         })?;
         let snapshot = record.kept().await.map_err(Unavailable)?;
         Ok(Kept {
-            decisions: snapshot
-                .decisions
+            rulings: snapshot
+                .rulings
                 .into_iter()
                 .map(|row| KeptDecision {
                     pin: row.declared.as_ref().map(PinFacts::of),
