@@ -190,12 +190,18 @@ pub(super) async fn open(
     records: Records,
     directory: Directory,
 ) -> Result<Opened, OpenError> {
+    // The reservation keeps the operator's `module` word, which may be a `former_names` word; the
+    // descriptor and the frozen word catalog are keyed by the admitted image's canonical identity.
+    let identity = built
+        .registry
+        .identity_of(prepared.identity())
+        .ok_or_else(|| OpenError::Unknown("reserved hook lost its admitted image".into()))?;
     let described = built
         .registry
-        .described(prepared.identity())
+        .described(&identity)
         .ok_or_else(|| OpenError::Unknown("reserved hook lost its admitted descriptor".into()))?;
     let who = Namespace {
-        plugin: Arc::from(prepared.identity()),
+        plugin: Arc::from(identity),
         name: Arc::from(prepared.name()),
         instance: prepared.id(),
         slot: prepared.slot(),

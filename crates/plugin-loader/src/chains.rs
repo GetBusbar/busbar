@@ -552,8 +552,10 @@ fn bind_error(name: &str, e: BindError) -> OpenError {
     plan_error(text)
 }
 
-/// RFC 6901 `pointer` into `v`: the parent object and the last token.
-fn set_at(
+/// RFC 6901 `pointer` into `v`: the parent object and the last token. A position already holding
+/// the identical value (a reload of a document that carries what core wrote) is left as it is;
+/// any other held value is refused, whatever the value is.
+pub(crate) fn set_at(
     v: &mut json::Value,
     pointer: &str,
     value: json::Value,
@@ -568,8 +570,12 @@ fn set_at(
     let object = parent
         .as_object_mut()
         .ok_or_else(|| refuse("the parent is not an object"))?;
-    if object.get(&key).is_some_and(|held| !held.is_null()) {
-        return Err(refuse("the operator's config already holds that position"));
+    match object.get(&key) {
+        Some(held) if *held == value => return Ok(()),
+        Some(held) if !held.is_null() => {
+            return Err(refuse("the operator's config already holds that position"));
+        }
+        _ => {}
     }
     object.insert(&key, value);
     Ok(())
@@ -838,19 +844,12 @@ impl Registry {
             if marked {
                 insert_marker(&mut v, &marks, s.name)?;
             }
-            if let Some(url) = s.public_url {
-                for p in &urls {
-                    set_at(&mut v, p, json::Value::from(url), s.name)?;
-                }
-            }
-            for p in &ups {
-                let names = s
-                    .caller_upstreams
-                    .iter()
-                    .map(|n| json::Value::from(n.to_string().as_str()))
-                    .collect::<Vec<json::Value>>();
-                set_at(&mut v, p, json::Value::from(names), s.name)?;
-            }
+            entry.described.write_core_values(
+                &mut v,
+                s.public_url,
+                s.caller_upstreams,
+                s.name,
+            )?;
             let dests = count_dests(&v);
             if write_urls || !ups.is_empty() || marked {
                 (SecureVec::from(json::to_vec(&v).unwrap_or_default()), dests)

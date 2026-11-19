@@ -274,3 +274,52 @@ fn the_code_a_stream_was_reset_with_is_kept_for_its_reader() {
     assert_eq!(piece.kind, PieceKind::Completion);
     assert_eq!(one.close_code, None);
 }
+
+/// THE NATIVE EXCHANGE (P095-32): what a message upstream's stream hands its reader. (The rest of the batch is in
+/// `tests/native_conns_tests.rs` and, through the linked http image, `dist/default/tests/native_dial_answers.rs`.)
+mod native_exchange {
+    use super::*;
+
+    /// A message upstream's EMPTY messages, binary and text, each the whole of its message, reach the reader as body
+    /// pieces of their kind that end their message; none of them ends the exchange: it completes only on the
+    /// stream's end, after every message before it.
+    #[test]
+    fn a_dialled_exchange_relays_empty_messages_and_completes_only_on_the_end_flag() {
+        let mut one = Stream::new(1);
+        one.push_body(true, wire::MSG_BINARY | wire::MSG_FIN, b"");
+        one.push_body(true, wire::MSG_TEXT | wire::MSG_FIN, b"");
+        one.push_body(true, wire::MSG_BINARY | wire::MSG_FIN, b"x");
+        let mut buf = [0_u8; 64];
+        let mut seen = Vec::new();
+        while let Some(piece) = take_from(&mut one, &mut buf) {
+            let piece = piece.expect("a piece");
+            seen.push((
+                piece.kind,
+                buf[..piece.len].to_vec(),
+                piece.end,
+                one.last_text,
+            ));
+        }
+        assert_eq!(
+            seen,
+            [
+                (PieceKind::Body, Vec::new(), true, Some(false)),
+                (PieceKind::Body, Vec::new(), true, Some(true)),
+                (PieceKind::Body, b"x".to_vec(), true, Some(false)),
+            ],
+            "two empty messages and one byte, each a whole message of its kind"
+        );
+        assert!(!one.over, "no message, empty or not, ends the exchange");
+        one.inbox.push_back(Inbound::End);
+        let end = take_from(&mut one, &mut buf)
+            .expect("the end")
+            .expect("a piece");
+        assert_eq!(
+            (end.kind, end.len),
+            (PieceKind::Completion, 0),
+            "the exchange completes on the stream's end"
+        );
+        assert!(one.over);
+        assert!(take_from(&mut one, &mut buf).is_none(), "nothing after it");
+    }
+}
