@@ -74,7 +74,13 @@ impl Rig {
     ) {
         // At this head the native drive hands the node nothing it measured (NEEDS 162): there is
         // no entry to hand it to.
-        let _ = (key, status, first_write_after_ns, ended_after_ns, ARRIVED_NS);
+        let _ = (
+            key,
+            status,
+            first_write_after_ns,
+            ended_after_ns,
+            ARRIVED_NS,
+        );
     }
 
     /// End `key` with `outcome` as an unadmitted native terminal, freeze its line with the node's
@@ -93,7 +99,9 @@ impl Rig {
         let pass = crate::root::durability::tests::audit_pass();
         let frozen = {
             let units = self.post.lock(key);
-            let open = units.get(&key).expect("the unit is open on the node's post");
+            let open = units
+                .get(&key)
+                .expect("the unit is open on the node's post");
             match crate::root::durability::FrozenNativeAudit::prepare((), &self.book, &pass, |_| {
                 self.node
                     .native_inputs(&ctx, outcome, facts, false, open, None)
@@ -193,7 +201,10 @@ async fn a_borrowed_unit_seals_its_verified_destination() {
     );
     assert_eq!(record.unit.attempts_total, 1, "one dial, one attempt");
     assert_eq!(record.controls.hold_ref, None, "no hold is journalled");
-    assert_eq!(record.controls.settle_ref, None, "no settlement is journalled");
+    assert_eq!(
+        record.controls.settle_ref, None,
+        "no settlement is journalled"
+    );
 }
 
 /// OWED F:183 (cut-root 452): a native request refused at its open (its route's chain denied it
@@ -359,10 +370,7 @@ async fn a_unit_seals_the_policy_epoch_of_the_configuration_in_force_when_it_arr
         record.controls.policy_epoch, 5,
         "a unit arriving after the next configuration names that one"
     );
-    assert_eq!(
-        record.usage.rate_card_version,
-        Some(entry_key(&history, 1))
-    );
+    assert_eq!(record.usage.rate_card_version, Some(entry_key(&history, 1)));
 }
 
 /// OWED G:2 (cut-root 457), MONEY provenance: under a history whose entry in force is an Amend over
@@ -419,7 +427,10 @@ async fn timing_sealed_before_post() {
         record.unit.status, 200,
         "the status the caller was answered with"
     );
-    assert_eq!(record.unit.ttft_us, 5_000, "the first write, in microseconds");
+    assert_eq!(
+        record.unit.ttft_us, 5_000,
+        "the first write, in microseconds"
+    );
     assert_eq!(
         record.unit.total_us, 9_000,
         "the last frame, in microseconds"
@@ -436,7 +447,10 @@ async fn a_unit_that_wrote_nothing_has_no_ttft() {
     let record = rig.seal(key, Outcome::Completed).await;
     assert_eq!(record.unit.status, 200);
     assert_eq!(record.unit.ttft_us, 0, "no body was written");
-    assert!(record.unit.total_us > 0, "the total is measured on every unit");
+    assert!(
+        record.unit.total_us > 0,
+        "the total is measured on every unit"
+    );
     assert_eq!(
         record.unit.attempts_total, 0,
         "a unit that dialled nothing made no attempt"
