@@ -567,9 +567,8 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
 
     // The caller's credential offered to an own-credential binding is refused before it crosses.
     let caller_cred = [inbound[0]];
-    let refused = auths.block_on(
-        oidc_binding.credential(cx(), &upstream(&upstream_headers, &caller_cred)),
-    );
+    let refused =
+        auths.block_on(oidc_binding.credential(cx(), &upstream(&upstream_headers, &caller_cred)));
     assert!(
         matches!(refused, Err(PortError::Refused { .. })),
         "the engine never hands a caller credential to an own-credential binding"
@@ -577,13 +576,15 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
 
     let mut sealed: Vec<(String, u32)> = Vec::new();
     let mut held: Vec<Vec<u8>> = Vec::new();
-    for (name, binding) in [("auth-header", &header_binding), ("auth-oidc", &oidc_binding)] {
-        let credential = match auths.block_on(
-            binding.credential(cx(), &upstream(&upstream_headers, &[])),
-        ) {
-            Ok(credential) => credential,
-            Err(e) => panic!("{name} mints its upstream credential: {e:?}"),
-        };
+    for (name, binding) in [
+        ("auth-header", &header_binding),
+        ("auth-oidc", &oidc_binding),
+    ] {
+        let credential =
+            match auths.block_on(binding.credential(cx(), &upstream(&upstream_headers, &[]))) {
+                Ok(credential) => credential,
+                Err(e) => panic!("{name} mints its upstream credential: {e:?}"),
+            };
         assert!(
             credential.require_secure(),
             "{name}'s credential is sealed onto a secured connection"
@@ -648,7 +649,12 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
         })
         .chain(drifts.iter().map(|drift| format!("SHAPE: {drift}")))
         .collect();
-    assert!(lines.is_empty(), "{}\n{}", after.summary(), lines.join("\n"));
+    assert!(
+        lines.is_empty(),
+        "{}\n{}",
+        after.summary(),
+        lines.join("\n")
+    );
     println!("{}", after.summary());
 }
 
@@ -660,7 +666,11 @@ fn crossing_recorder_self_test_records_a_planted_crossing() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let recorder = armed();
     assert!(recorder.plant("self-test-provider-key", PLANTED_IN_CLEAR, &["auth-header"]));
-    assert!(recorder.plant("self-test-caller-credential", PLANTED_CALLER, &["auth-header"]));
+    assert!(recorder.plant(
+        "self-test-caller-credential",
+        PLANTED_CALLER,
+        &["auth-header"]
+    ));
     let before = snapshot();
 
     // A transport handed a provider credential in the clear: the leak the sealed form exists to stop.
@@ -669,7 +679,10 @@ fn crossing_recorder_self_test_records_a_planted_crossing() {
     let http = transports
         .open_transport("http-witness", b"{}")
         .unwrap_or_else(|e| panic!("open http-witness: {e:?}"));
-    let written = dial(&*http, &client_head(&[], &[("x-api-key", PLANTED_IN_CLEAR)]));
+    let written = dial(
+        &*http,
+        &client_head(&[], &[("x-api-key", PLANTED_IN_CLEAR)]),
+    );
     assert!(written.sealed.is_empty());
 
     // An auth instance that is not the caller's verifier, lent the caller's credential.
@@ -699,9 +712,11 @@ fn crossing_recorder_self_test_records_a_planted_crossing() {
         .collect();
     assert!(
         !to_transport.is_empty()
-            && to_transport.iter().all(|leak| leak.kind == KindCode::Transport
-                && &*leak.name == "http-witness"
-                && matches!(leak.place, Place::Blob(_))),
+            && to_transport
+                .iter()
+                .all(|leak| leak.kind == KindCode::Transport
+                    && &*leak.name == "http-witness"
+                    && matches!(leak.place, Place::Blob(_))),
         "the recorder missed a credential handed to a transport in the clear: {leaks:?}"
     );
     let to_auth: Vec<&Leak> = leaks

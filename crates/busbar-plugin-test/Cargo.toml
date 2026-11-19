@@ -59,6 +59,11 @@ path = "tests/auth_record_host.rs"
 name = "store_no_growth_case"
 path = "tests/store_no_growth_case.rs"
 
+# LEDGER S-R39 / F-4: the secret-crossing canary on the process's one crossing recorder, so its own binary.
+[[test]]
+name = "crossing"
+path = "tests/crossing.rs"
+
 # The IF §14 conformance cases (W1-T1; WBS rule 10): one module per case file, each arm a test named for its
 # owner while ignored.
 [[test]]
