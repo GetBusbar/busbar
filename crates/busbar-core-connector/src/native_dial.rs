@@ -1136,6 +1136,7 @@ impl NativeConnection {
         if self.session.is_some() {
             return Ok(());
         }
+        let (at, mono_ns) = self.now();
         let alpn = self
             .agreed
             .as_deref()
@@ -1165,13 +1166,13 @@ impl NativeConnection {
             leftover: &[],
             head: &[],
             local_fingerprint: "",
-            mono_ns: read_clock().1,
+            mono_ns,
         };
         let session = TransportConn::begin(
             Arc::clone(&self.carrier.port),
             &conn,
             self.carrier.stall_ms,
-            read_clock().0,
+            at,
             self.storage.clone(),
         )
         .map_err(|ended| session_failure(&ended))?;
