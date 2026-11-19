@@ -352,10 +352,17 @@ async fn a_probe_writes_no_dispatch_record() {
             observed.is_empty(),
             "{served}: nothing organic: {observed:?}"
         );
+        // How many findings one round reports (the far end's own reading as well as the plane's) is the probe
+        // verdict rows' (P095-37, NEEDS row of P095-24); here: the breaker hears of this member only, as a probe,
+        // and the plane's finding is the last word.
+        assert!(
+            probed.iter().all(|(member, _)| *member == DestinationId::new(1)),
+            "{served}: {probed:?}"
+        );
         assert_eq!(
-            probed,
-            vec![(DestinationId::new(1), found)],
-            "{served}: only the probe's finding reaches the breaker"
+            probed.last(),
+            Some(&(DestinationId::new(1), found)),
+            "{served}: the plane's finding reaches the breaker as a probe's"
         );
         assert!(
             effects.0.lock().unwrap().is_empty(),
