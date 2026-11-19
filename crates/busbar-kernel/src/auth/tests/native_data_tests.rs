@@ -2128,6 +2128,170 @@ async fn native_data_record_writes_must_be_caller_scoped() {
     }
 }
 
+/// The fixture plane, answering its request as a governed tool call does before it may be served:
+/// its grants (ENTITLE), the operator's approval of its destination (TRUST of the item and of the
+/// party, TRUST_VERIFY) and the caller's record (LOOKUP).
+struct VerifyingCalls(PlaneCalls);
+impl crate::plane_driver::port_session::Calls for VerifyingCalls {
+    type Session = ();
+    fn resource_scoped(&self, route: u32) -> bool {
+        self.0.resource_scoped(route)
+    }
+    fn request(
+        &self,
+        request: &busbar_ports::plane::PlaneIn<'_>,
+        body: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        use busbar_plugin_abi::plane::{LK_CALLER, TRUST_SERVES, TRUST_STATE};
+        use busbar_ports::plane::PlaneOut;
+        self.0.request(request, body, sink)?;
+        sink(PlaneOut::Entitle {
+            check: 0,
+            grant: "server:probe",
+        });
+        sink(PlaneOut::Trust {
+            check: 0,
+            op: TRUST_SERVES,
+            party: "probe",
+            item: Some(("ping", None)),
+        });
+        sink(PlaneOut::Trust {
+            check: 1,
+            op: TRUST_STATE,
+            party: "probe",
+            item: None,
+        });
+        sink(PlaneOut::TrustVerify {
+            check: 2,
+            party: "probe",
+            payload: b"card",
+            signatures: b"[]",
+        });
+        sink(PlaneOut::Lookup {
+            flags: LK_CALLER,
+            limit: 1,
+            key: b"kept",
+        });
+        Ok(())
+    }
+    fn piece(
+        &self,
+        session: &mut (),
+        exchange: u32,
+        flags: u32,
+        from: u32,
+        bytes: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.piece(session, exchange, flags, from, bytes, sink)
+    }
+    fn rewrite(
+        &self,
+        session: &mut (),
+        conversation: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.rewrite(session, conversation, sink)
+    }
+    fn end(
+        &self,
+        session: (),
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.end(session, sink)
+    }
+    fn probe(
+        &self,
+        target: &busbar_ports::plane::TargetIn<'_>,
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.probe(target, sink)
+    }
+    fn render(
+        &self,
+        request: &busbar_ports::plane::PlaneIn<'_>,
+        code: u32,
+        text: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.render(request, code, text, sink)
+    }
+    fn upstream(
+        &self,
+        session: &mut (),
+        target: &busbar_ports::plane::TargetIn<'_>,
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.upstream(session, target, sink)
+    }
+}
+
+/// The one path on a DATA unit: Verify precedes Admit. A request answer that asks the operator's
+/// approval of its destination (TRUST, TRUST_VERIFY) beside its grant is a pending admission's
+/// read, taken before any unit opens; it was refused `NotDriven`, so every admitted call of a plane
+/// that verifies its destination failed before the plane was answered.
+#[tokio::test]
+async fn native_data_request_verifies_its_destination_before_admission() {
+    let f = fixture_with(true, false, Vec::new());
+    let (request, wire, cx, _owner) = arrival(&f, 1);
+    let authorized = f
+        .route
+        .prepare_test(request, wire, cx)
+        .await
+        .unwrap()
+        .complete()
+        .await
+        .unwrap();
+    let mut allocation = NativeDataAllocation::register(authorized).unwrap();
+    let audit = audit_custody(&mut allocation);
+    let pending = Arc::new(allocation.into_pending(|_| panic!("no money is asked here")));
+    let calls = VerifyingCalls(PlaneCalls(AtomicUsize::new(0), false));
+    let effects = DataEffects(&pending);
+    let withheld = pending.withheld();
+    let begun = pending
+        .snapshot()
+        .with_auth_input(|request| {
+            let lent: Vec<_> = request
+                .headers
+                .iter()
+                .filter(|field| {
+                    !withheld
+                        .iter()
+                        .any(|carrier| carrier.eq_ignore_ascii_case(field.name.get()))
+                })
+                .copied()
+                .collect();
+            crate::plane_driver::port_session::Task::begin(
+                &calls,
+                &busbar_ports::plane::PlaneIn {
+                    route: pending.route(),
+                    flags: 0,
+                    auth: AUTH_PRINCIPAL,
+                    method: request.method,
+                    path: request.path,
+                    query: request.query,
+                    headers: &lent,
+                    identity: pending.identity().identity_records(),
+                    request_id: pending.binding().invocation().request_id().get(),
+                    carrier: 0,
+                    work: "",
+                    ticket_record: &[],
+                },
+                request.body,
+                &effects,
+            )
+            .map(|(_, first)| first.intents.len())
+        })
+        .unwrap();
+    assert!(
+        matches!(begun, Ok(5)),
+        "a destination's verification is taken with the grant: {begun:?}"
+    );
+    assert!(pending.execution().is_none(), "nothing ran before admission");
+    drop(audit);
+}
+
 /// A ticket route at its own preparation, end to end.
 #[path = "native_data_ticket_tests.rs"]
 mod ticket;
