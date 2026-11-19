@@ -22,7 +22,7 @@ pub struct DemotionRow {
 
 pub struct Snapshot {
     pub demotions: Vec<DemotionRow>,
-    pub decisions: Vec<RulingRow>,
+    pub rulings: Vec<RulingRow>,
 }
 
 /// Why a decision write did not definitely apply (TRUST-ADMIN-PRODUCER-DESIGN r3 §4.4).
