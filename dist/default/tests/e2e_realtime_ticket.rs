@@ -54,11 +54,14 @@ fn mint_ticket(node: &Node) -> String {
     );
     assert_eq!(minted.status, 200, "the mint: {}", minted.text());
     fn find(value: &Value) -> Option<String> {
-        match value {
-            Value::String(text) if text.starts_with("ek_") => Some(text.clone()),
-            Value::Array(items) => items.iter().find_map(find),
-            Value::Object(members) => members.values().find_map(find),
-            _ => None,
+        if let Some(text) = value.as_str() {
+            text.starts_with("ek_").then(|| text.to_owned())
+        } else if let Some(items) = value.as_array() {
+            items.iter().find_map(find)
+        } else {
+            value
+                .as_object()
+                .and_then(|members| members.iter().find_map(|(_, member)| find(member)))
         }
     }
     find(&minted.json()).unwrap_or_else(|| panic!("a mint states its ticket: {}", minted.text()))
