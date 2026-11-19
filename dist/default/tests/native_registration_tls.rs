@@ -438,7 +438,7 @@ fn a_ca_certificate_served_as_its_own_leaf_is_refused_with_a_ca_false_remedy() {
     let (addr, rx) = far_end(&leaf);
     let seat = seat(
         44,
-        json!({"ca-leaf": {"url": url(addr), "tls": {"trust": leaf.pem, "pin_spki": [leaf.pin_hex.as_str()]}}}),
+        json!({"ca-leaf": {"url": url(addr), "tls": {"trust": leaf.pem.as_str(), "pin_spki": [leaf.pin_hex.as_str()]}}}),
     );
     let Ended::Failed(_, cause) = seat.exchange("ca-leaf") else {
         panic!("a CA served as its own leaf is refused");
@@ -459,8 +459,8 @@ fn a_self_signed_leaf_as_its_member_root_is_reached_under_its_pin_and_refused_un
     let seat = seat(
         45,
         json!({
-            "rooted": {"url": url(addr), "tls": {"trust": leaf.pem, "pin_spki": [leaf.pin_hex.as_str()]}},
-            "rooted-mispinned": {"url": url(addr), "tls": {"trust": leaf.pem, "pin_spki": [other.pin_hex.as_str()]}},
+            "rooted": {"url": url(addr), "tls": {"trust": leaf.pem.as_str(), "pin_spki": [leaf.pin_hex.as_str()]}},
+            "rooted-mispinned": {"url": url(addr), "tls": {"trust": leaf.pem.as_str(), "pin_spki": [other.pin_hex.as_str()]}},
         }),
     );
 
@@ -568,7 +568,7 @@ fn legacy_identity_selector_does_not_parse_member_tls_bundle() {
     });
     let split = busbar_kernel::upstreams::declared(
         INSTANCE,
-        &json!({"members": {"member": member}}),
+        &json!({"members": {"member": member.clone()}}),
         MEMBERS,
         &busbar_kernel::plugin_config::upstream_anchor,
     )
@@ -579,13 +579,13 @@ fn legacy_identity_selector_does_not_parse_member_tls_bundle() {
     assert!(anchors.client_identity.is_none());
     assert!(anchors.key_pin.is_none());
     assert_eq!(
-        split.visible_bag.pointer("/members/member/client_identity"),
-        member.pointer("/client_identity"),
+        split.visible_bag["members"]["member"]["client_identity"],
+        member["client_identity"],
         "the plane's own identity text is left to the plane"
     );
     assert_eq!(
-        split.visible_bag.pointer("/members/member/ca_cert_pem"),
-        member.pointer("/ca_cert_pem")
+        split.visible_bag["members"]["member"]["ca_cert_pem"],
+        member["ca_cert_pem"]
     );
 }
 
@@ -641,8 +641,8 @@ fn member_tls_rules_reject_candidate_before_apply_and_ignore_unselected_sections
     .expect("an unselected section is not judged");
     assert_eq!(split.definitions.len(), 0, "it makes no member");
     assert_eq!(
-        split.visible_bag.pointer("/elsewhere"),
-        unselected.pointer("/elsewhere"),
+        split.visible_bag["elsewhere"],
+        unselected["elsewhere"],
         "it stays in the plane's bag as written"
     );
 }
