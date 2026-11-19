@@ -27,18 +27,13 @@ crates/busbar-core-oauth2/src/tests/cimd_tests.rs                               
 crates/busbar-kernel/src/off_path/plane_door.rs                                            # W3-D-CONTRACT
 crates/busbar-kernel/src/tests/trust_verify_tests.rs                                       # W3-D-CONTRACT
 crates/busbar/src/main.rs                                                                  # W3-D-CONTRACT
-crates/busbar/src/root/door_steps.rs                                                       # W3-D-CONTRACT
 crates/busbar/src/root/tests/auth_bindings.rs                                              # W3-D-CONTRACT
-crates/busbar/src/root/tests/serve.rs                                                      # W3-D-CONTRACT
 crates/busbar/src/root/units_admin/tests/admin_path_without_plane_face.rs                  # W3-D-CONTRACT
 crates/busbar/src/tests/kernel_application/misc_router_door.rs                             # W3-D-CONTRACT
 crates/plugin-loader/src/boot.rs                                                           # W3-D-CONTRACT
 crates/plugin-loader/src/integer_token.rs                                                  # W3-D-CONTRACT
 crates/plugin-loader/src/pack.rs                                                           # W3-D-CONTRACT
 crates/plugin-loader/src/settings_schema.rs                                                # W3-D-CONTRACT
-
-# W3-D-LOADER: the old dispatch and the loader modules it alone references.
-crates/plugin-loader/src/dispatch/                                                         # W3-D-LOADER
 
 # D: the #162 slices convert these (and drop the manifests' serde_json rows once no file in the crate names it).
 crates/busbar-contract/Cargo.toml                                                          # D
@@ -108,7 +103,6 @@ crates/busbar-kernel/Cargo.toml                                                 
 crates/busbar-kernel/src/auth/tests/login_tests.rs                                         # D
 crates/busbar-kernel/src/auth/tests/plugin_chain_tests.rs                                  # D
 crates/busbar-kernel/src/config_validate/deal.rs                                           # D
-crates/busbar-kernel/src/config_validate/mod.rs                                            # D
 crates/busbar-kernel/src/config_validate/tests/deal.rs                                     # D
 crates/busbar-kernel/src/config_validate/tests/secret_shorthand_declared_tests.rs          # D
 crates/busbar-kernel/src/config_validate/tests/undeclared_secret_refs_tests.rs             # D
@@ -171,16 +165,13 @@ crates/busbar/src/root/durability/unit_checkpoint_tests.rs                      
 crates/busbar/src/root/min3_boot.rs                                                        # D
 crates/busbar/src/root/min3_provider_plan.rs                                               # D
 crates/busbar/src/root/off_path/door_steps.rs                                              # D
-crates/busbar/src/root/off_path/serve.rs                                                   # D
 crates/busbar/src/root/principal_transition.rs                                             # D
 crates/busbar/src/root/tests/admin_plugin_admission.rs                                     # D
 crates/busbar/src/root/tests/boot.rs                                                       # D
-crates/busbar/src/root/tests/connector.rs                                                  # D
 crates/busbar/src/root/tests/door_steps.rs                                                 # D
 crates/busbar/src/root/tests/fixture_bootstrap.rs                                          # D
 crates/busbar/src/root/tests/min3_boot.rs                                                  # D
 crates/busbar/src/root/tests/native_export_lifecycle.rs                                    # D
-crates/busbar/src/root/tests/policy.rs                                                     # D
 crates/busbar/src/root/tests/principal_transition.rs                                       # D
 crates/busbar/src/root/tests/shutdown.rs                                                   # D
 crates/busbar/src/root/tests/test_plugins.rs                                               # D
