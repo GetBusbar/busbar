@@ -228,4 +228,53 @@ mod tests {
             fp(b"pub struct S { pub a: u32 }")
         );
     }
+
+    #[test]
+    fn a_trailing_comma_never_moves_a_fingerprint() {
+        let bare =
+            fp(b"pub struct S { pub a: u32, pub b: [u8; 2] } pub const L: [u16; 2] = [1, 2];");
+        assert_eq!(
+            fp(b"pub struct S { pub a: u32, pub b: [u8; 2], } pub const L: [u16; 2] = [1, 2,];"),
+            bare
+        );
+        // A doc comment between the comma and the brace is still formatting.
+        assert_eq!(
+            fp(br#"pub struct S { pub a: u32, pub b: [u8; 2], #[doc = " last"] } pub const L: [u16; 2] = [1, 2 , ];"#),
+            bare
+        );
+        assert_eq!(
+            fp(stringify!(
+                pub struct S {
+                    pub a: u32,
+                    pub b: [u8; 2],
+                }
+                pub const L: [u16; 2] = [1, 2];
+            )
+            .as_bytes()),
+            bare
+        );
+        // A comma before `)` is wire: `(T,)` is a one-element tuple, `(T)` is T.
+        assert_ne!(
+            fp(b"pub struct T(pub (u32,));"),
+            fp(b"pub struct T(pub (u32));")
+        );
+        // A comma between two items is wire.
+        assert_ne!(fp(b"[1, 2]"), fp(b"[1 2]"));
+    }
+
+    #[test]
+    fn an_interface_change_moves_a_fingerprint() {
+        let base = fp(b"pub struct S { pub a: u32, pub b: u64 } pub const N: u32 = 1;");
+        for changed in [
+            &b"pub struct S { pub a: u64, pub b: u64 } pub const N: u32 = 1;"[..], // a field's type
+            b"pub struct S { pub b: u64, pub a: u32 } pub const N: u32 = 1;",      // field order
+            b"pub struct S { pub x: u32, pub b: u64 } pub const N: u32 = 1;",      // a field's name
+            b"pub struct S { pub a: u32, pub b: u64, pub c: u8 } pub const N: u32 = 1;", // a field added
+            b"pub struct S { pub a: u32 } pub const N: u32 = 1;", // a field removed
+            b"pub struct S { pub a: u32, pub b: u64 } pub const N: u32 = 2;", // a number
+            b"#[repr(C)] pub struct S { pub a: u32, pub b: u64 } pub const N: u32 = 1;", // an attribute
+        ] {
+            assert_ne!(fp(changed), base);
+        }
+    }
 }

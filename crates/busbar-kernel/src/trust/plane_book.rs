@@ -85,14 +85,6 @@ impl TrustAudit {
     }
 }
 
-/// The core-only namespace the book keeps its durable rows in: a stamp name no plugin can hold (it starts with
-/// NUL), and the plane instance name with core's `trust` tag. Rows: `R`-keyed operator decisions and drift
-/// demotions of items ([`RulingRow`]), `D`-keyed counterparty quarantines (the epoch-ms they were recorded at).
-const BOOK_PLUGIN: &str = "\0busbar";
-const TAG: &str = "trust";
-/// The most rows of one kind an admission reads back.
-const MAX_ROWS: u32 = 4_096;
-
 /// `sha256:<hex>` of a digest.
 #[must_use]
 pub fn digest_text(digest: &[u8; 32]) -> String {
@@ -117,21 +109,6 @@ fn distrust_code(why: Distrust) -> u32 {
         Distrust::Changed => DISTRUST_CHANGED,
         Distrust::UnknownItem => DISTRUST_UNKNOWN_ITEM,
     }
-}
-
-fn decision_key(party: &str, item: Option<&str>) -> Vec<u8> {
-    let mut key = Vec::with_capacity(4 + party.len() + item.map_or(0, str::len));
-    key.push(b'R');
-    key.extend_from_slice(&u16::try_from(party.len()).unwrap_or(u16::MAX).to_be_bytes());
-    key.extend_from_slice(party.as_bytes());
-    if let Some(item) = item {
-        key.extend_from_slice(item.as_bytes());
-    }
-    key
-}
-
-fn demotion_key(party: &str) -> Vec<u8> {
-    [b"D".as_slice(), party.as_bytes()].concat()
 }
 
 /// One `trust.<plane instance>.<upstream>` value (IF §12.10 CORE_CFG(TRUST_APPROVAL), §12.14): `root` =
