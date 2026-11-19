@@ -166,7 +166,8 @@ pub(crate) fn ended_of(failure: &NativeFailure, far_end: Option<Ended>, began: b
 impl NativeConnection {
     /// The race's clock: nanoseconds since the dial began. One reading per call.
     fn race_now(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_nanos()).unwrap_or(u64::MAX)
+        let now = super::read_clock().0;
+        u64::try_from(now.saturating_duration_since(self.started).as_nanos()).unwrap_or(u64::MAX)
     }
 
     /// Begin the connect the race asked for. A socket the system refuses at once is the race's
@@ -450,7 +451,7 @@ impl NativeConnection {
             return Ok(());
         };
         session
-            .consumed(stream, count, std::time::Instant::now())
+            .consumed(stream, count, super::read_clock().0)
             .map_err(|ended| super::session_failure(&ended))?;
         self.apply_outbound().map(|_| ())
     }

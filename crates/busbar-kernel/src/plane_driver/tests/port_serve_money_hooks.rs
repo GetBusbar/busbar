@@ -624,6 +624,45 @@ async fn a_route_with_no_hook_asks_its_money_once_and_calls_no_hook() {
     );
 }
 
+/// The money's refusal of a unit it cannot state: `Unpriced`, as the native refusal map answers it
+/// (`R_INVALID` at the unpriced status).
+fn unstated() -> ClientRefusal {
+    ClientRefusal {
+        status: u16::try_from(crate::plane_driver::refusal_status(
+            busbar_contract::caps::ReasonCode::Unpriced,
+        ))
+        .expect("an HTTP status"),
+        code: busbar_plugin_abi::fail::refused::R_INVALID,
+        text: "the unit's money is unstated".into(),
+    }
+}
+
+/// E:37 (MONEY). A native session whose money is unstated (the pending admission's money answers
+/// `Unpriced`) is refused before the plane is handed any piece, and the caller hears nothing: the
+/// plane's own answer stays buffered and is dropped, no unit is admitted, nothing is emitted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_is_refused_while_its_money_is_unstated() {
+    let order = Order::default();
+    let request = request_refused(&order, unstated);
+    let plane = Plane {
+        request: vec![It::Respond(200), It::End],
+        ..Plane::default()
+    };
+    match serve(&plane, &request, None).await {
+        Err(SessionError::AdmissionRefused(refusal)) => assert_eq!(refusal, unstated()),
+        other => panic!("the unstated money refuses the session: {other:?}"),
+    }
+    assert_eq!(ordered(&order), ["money"], "the money was asked once");
+    assert!(
+        plane.piece_log.lock().unwrap().is_empty(),
+        "no piece crossed to the plane"
+    );
+    assert!(
+        request.pending.admitted().is_none(),
+        "no unit was admitted, so nothing was emitted to the caller"
+    );
+}
+
 /// The record host of [`a_native_record_write_waits_for_the_money_and_is_never_made_without_it`]:
 /// each STORE it is asked to make goes into the order, as "store".
 struct Recording(Order);
