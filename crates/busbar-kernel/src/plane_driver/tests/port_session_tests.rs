@@ -836,6 +836,82 @@ fn a_trailers_only_answer_has_a_head_then_trailers_and_no_body() {
     assert_eq!(first.client.len(), 3);
 }
 
+/// PROOF-093-D:181 (cut-root/TESTS.tsv:78, owed by P095): an answer whose closing fields are folded
+/// into its head (the plane writes them as head fields and writes no TRAILERS) is a head and its end:
+/// core adds no `trailer` field to the head and hands out no trailers item, so nothing advertises a
+/// trailer block the answer never sends. The same fields after TRAILERS are the trailer block.
+#[test]
+fn folded_closing_fields_do_not_advertise_a_trailer_block() {
+    let folded = Script {
+        request: vec![
+            It::Respond(200),
+            It::Header("content-type", b"application/test-framed"),
+            It::Header("x-retained", b"head-value"),
+            It::Header("frame-status", b"5"),
+            It::Header("frame-details", b"details"),
+            It::End,
+        ],
+        ..Script::default()
+    };
+    let fx = Emitted::default();
+    let (_, first) = Task::begin(&folded, &req(), b"", &fx).unwrap();
+    assert_eq!(
+        first.client,
+        vec![
+            ToClient::Head {
+                status: 200,
+                fields: vec![
+                    (
+                        b"content-type".to_vec(),
+                        b"application/test-framed".to_vec()
+                    ),
+                    (b"x-retained".to_vec(), b"head-value".to_vec()),
+                    (b"frame-status".to_vec(), b"5".to_vec()),
+                    (b"frame-details".to_vec(), b"details".to_vec()),
+                ],
+            },
+            ToClient::End,
+        ],
+        "the folded closing fields ride the head; no trailers item and no body follow"
+    );
+    let ToClient::Head { fields, .. } = &first.client[0] else {
+        unreachable!("the first item is the head");
+    };
+    assert!(
+        !fields
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(b"trailer")),
+        "core advertises no trailer block for an answer that sends none"
+    );
+
+    // The neighbour: the same closing fields after TRAILERS are the answer's trailer block.
+    let trailing = Script {
+        request: vec![
+            It::Respond(200),
+            It::Header("content-type", b"application/test-framed"),
+            It::Trailers,
+            It::Header("frame-status", b"5"),
+            It::End,
+        ],
+        ..Script::default()
+    };
+    let (_, first) = Task::begin(&trailing, &req(), b"", &fx).unwrap();
+    assert_eq!(
+        first.client,
+        vec![
+            ToClient::Head {
+                status: 200,
+                fields: vec![(
+                    b"content-type".to_vec(),
+                    b"application/test-framed".to_vec()
+                )],
+            },
+            ToClient::Trailers(vec![(b"frame-status".to_vec(), b"5".to_vec())]),
+            ToClient::End,
+        ]
+    );
+}
+
 #[test]
 fn an_emit_reaches_its_effect_in_sink_order_and_is_not_a_client_item() {
     let script = Script {

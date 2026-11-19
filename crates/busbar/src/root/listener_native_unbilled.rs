@@ -24,6 +24,7 @@ use busbar_kernel::inbound::native::{
 use busbar_kernel::plane_driver::dispatch::LaneQualifier;
 use busbar_kernel::plane_driver::port::{HttpHead, HttpIn, PortSeat, ServeError, ServeIn, Served};
 use busbar_kernel::plane_driver::port_auth::{Credentials, Principal, Subject};
+use busbar_kernel_audit::HookApplied;
 use tokio::task::JoinHandle;
 
 use super::data::{self, ClientPipe};
@@ -43,6 +44,9 @@ impl UnbilledWork {
 
 pub(super) enum UnbilledAuthority {
     Served(Arc<PhysicalUnbilledExecution>),
+    /// Refused by one of the route's hooks, with no unit to hold the hooks' records: the records
+    /// of the hooks that ran, in the order they ran, for the refusal's own audit line.
+    HookRefused(Arc<PhysicalUnbilledExecution>, Vec<HookApplied>),
     Refused(PhysicalRefusal),
 }
 
