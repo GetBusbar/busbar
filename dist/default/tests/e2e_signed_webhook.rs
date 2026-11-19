@@ -47,7 +47,7 @@ fn bound_section() -> String {
 fn node(tag: &str, upstream: &Scripted, bound: bool) -> Node {
     let b64 = base64::engine::general_purpose::STANDARD;
     let deployment = llm(tag, upstream, None)
-        .plugin("auth", WEBHOOK_SIGNATURE_IMAGE)
+        .staged_image("auth", WEBHOOK_SIGNATURE_IMAGE)
         .identity(
             "openai-webhooks",
             &format!(

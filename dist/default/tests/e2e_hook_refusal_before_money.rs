@@ -100,7 +100,7 @@ fn a_refusing_gate_answers_an_unbilled_route_before_anything_is_minted() {
         // The mint dials nobody: a provider that is not there is never missed.
         &format!("http://127.0.0.1:{}", e2e_support::closed_port()),
     )
-    .plugin("hook", WEBREQUEST_HOOK_IMAGE)
+    .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
     .section(&gate_hook(&gate))
     .section(&streams_section("  hooks: [gate]\n"))
     .boot();
@@ -161,7 +161,7 @@ fn unbilled_hook_refusal_is_audited() {
         Deployment::new("gate-unbilled-audit"),
         &format!("http://127.0.0.1:{}", e2e_support::closed_port()),
     )
-    .plugin("hook", WEBREQUEST_HOOK_IMAGE)
+    .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
     .section(&gate_hook(&gate))
     .section(&streams_section("  hooks: [gate]\n"))
     .boot();

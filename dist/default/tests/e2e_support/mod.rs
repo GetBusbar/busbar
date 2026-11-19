@@ -371,7 +371,7 @@ impl Deployment {
     /// The image `variable` names, dropped in as a signed archive under the fixture publisher.
     /// With the variable unset the distribution is taken to link the image: a node that neither
     /// links it nor is given it refuses to boot, and the test fails there.
-    pub fn plugin(mut self, kind: &str, variable: &str) -> Deployment {
+    pub fn staged_image(mut self, kind: &str, variable: &str) -> Deployment {
         let Some(path) = std::env::var_os(variable) else {
             return self;
         };
@@ -658,7 +658,7 @@ pub fn llm(tag: &str, upstream: &Scripted, gate: Option<&Scripted>) -> Deploymen
     match gate {
         None => deployment.section("pools:\n  e2e:\n    members:\n      - { model: test-model }\n"),
         Some(gate) => deployment
-            .plugin("hook", WEBREQUEST_HOOK_IMAGE)
+            .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
             .section(&gate_hook(gate))
             .section(
                 "pools:\n  hooks: [gate]\n  e2e:\n    members:\n      - { model: test-model }\n",
