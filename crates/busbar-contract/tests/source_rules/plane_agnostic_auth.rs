@@ -163,6 +163,23 @@ fn the_rule_finds_a_planted_plane_specific_auth_branch() {
             .any(|v| v.contains("`a2a` in identifier `A2a`")),
         "{found:?}"
     );
+    // PLANE-NEUTRAL's shape: core handing its published key to one plane found by its section.
+    let issuer = syn::parse_file(
+        r#"
+        fn published(gov: &Gov) -> Option<Key> {
+            let decl = plane_decl_for_config_section("agents")?;
+            gov.key(decl.signing_domain?)
+        }
+        "#,
+    )
+    .expect("the planted issuer source parses");
+    assert!(
+        violations(&issuer)
+            .iter()
+            .any(|v| v.contains("`agents` in literal")),
+        "{:?}",
+        violations(&issuer)
+    );
     let clean = syn::parse_file(
         r#"
         /// A route the MCP and A2A planes declare as keeping state per caller.
