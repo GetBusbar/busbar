@@ -91,6 +91,15 @@ impl Boot<'_> {
             "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n",
         )
         .expect("providers.yaml");
+        // The `keys` verifier needs the signing key 1.6.0 no longer generates: one the binary under test
+        // generated for this run, as a file reference.
+        let signing_key = if self.auth.contains("[keys]") {
+            let file = dir.join("signing.key");
+            std::fs::write(&file, signing_key()).expect("signing.key");
+            format!("  signing_key: {{ file: \"{}\" }}\n", file.display())
+        } else {
+            String::new()
+        };
         std::fs::write(
             dir.join("config.yaml"),
             format!(
@@ -102,7 +111,7 @@ admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test 
 store: {{ module: memory }}
 identity-providers:
   admin-tokens: {operator}
-{idps}{auth}providers:
+{idps}{auth}{signing_key}providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
 models:
