@@ -84,11 +84,21 @@ fn envelope(value: &Value) -> Result<&str> {
     Ok(name)
 }
 
-/// THE PAGE'S FIELD TABLE, in position order: each field, its kind, and whether it is optional. The
-/// rows are those of the page's three-column table (`Position`, `Field`, `Kind`) and of its
-/// four-column table (`Present` = `records tail`), numbered as one sequence. The optional rows are
-/// framed only when the record carries the first of them; a record without them skips them all.
+/// THE PAGE'S FIELD TABLE, in position order: each field, its kind, and whether it is optional
+/// (see [`tailed_layout`]).
 fn layout(page: &str) -> Result<Vec<(&str, Kind, bool)>> {
+    Ok(tailed_layout(page)?
+        .into_iter()
+        .map(|(field, kind, tail)| (field, kind, tail.is_some()))
+        .collect())
+}
+
+/// THE PAGE'S FIELD TABLE, in position order: each field, its kind, and the optional tail it
+/// belongs to. The rows are those of the page's three-column table (`Position`, `Field`, `Kind`)
+/// and of its four-column tables (`Present` = `records tail` or `delivery tail`), numbered as one
+/// sequence. Each tail's rows are framed only when the record carries the first of them; a record
+/// without them skips them all, whatever it carries of another tail.
+fn tailed_layout(page: &str) -> Result<Vec<(&str, Kind, Option<&'static str>)>> {
     let mut fields = Vec::new();
     for line in page.lines() {
         let cells: Vec<_> = line
@@ -110,8 +120,9 @@ fn layout(page: &str) -> Result<Vec<(&str, Kind, bool)>> {
             _ => return Err("the embedded digest field table is invalid"),
         };
         let optional = match cells.get(3) {
-            None => false,
-            Some(&"records tail") => true,
+            None => None,
+            Some(&"records tail") => Some("records tail"),
+            Some(&"delivery tail") => Some("delivery tail"),
             Some(_) => return Err("the embedded optional digest field table is invalid"),
         };
         if position != fields.len() + 1 {
