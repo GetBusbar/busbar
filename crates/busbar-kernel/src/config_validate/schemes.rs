@@ -104,6 +104,21 @@ pub fn dial_scheme_of_url(url: &str) -> Result<DialScheme, SchemeRefused> {
     dial_scheme(scheme)
 }
 
+/// The same destination spelled in the WebSocket scheme its own scheme upgrades to (`https` -> `wss`,
+/// `http` -> `ws`, secured as it was), the authority, path and query kept as written: the base URL a
+/// member's WebSocket request dials. `None` = the URL is already a WebSocket one, or names no scheme
+/// this table dials over HTTP.
+#[must_use]
+pub fn websocket_spelling(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let row = dial_scheme(scheme).ok()?;
+    if row.default_carrier != CARRIER_HTTP {
+        return None;
+    }
+    let upgraded = if row.secured { WSS } else { WS };
+    Some(format!("{}://{rest}", upgraded.word()))
+}
+
 impl DialScheme {
     /// The carrier for a plane's choice: `CARRIER_DEFAULT` resolves to this scheme's default, an explicit carrier
     /// must be one the scheme allows. The result is never 0, so it is safe to hand to `Carriers::get`.
