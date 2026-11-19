@@ -316,7 +316,7 @@ struct Binding {
 impl Binding {
     /// The row: the mark, the expiry, the door, the key record, then the plane's record.
     fn seal(&self, plane_record: &[u8]) -> Option<Vec<u8>> {
-        let key = serde_json::to_vec(&self.key).ok()?;
+        let key = busbar_contract::json::to_vec(&self.key).ok()?;
         let door = self.door.as_bytes();
         if key.len() + door.len() + BINDING_MARK.len() + 8 + 2 + 4 > BINDING_ROOM
             || plane_record.len() > PLANE_RECORD_MAX
@@ -348,7 +348,7 @@ impl Binding {
         let (len, rest) = rest.split_at_checked(4)?;
         let len = usize::try_from(u32::from_be_bytes(len.try_into().ok()?)).ok()?;
         let (key, plane_record) = rest.split_at_checked(len)?;
-        let key: VirtualKey = serde_json::from_slice(key).ok()?;
+        let key: VirtualKey = busbar_contract::json::parse(key).ok()?;
         Some((
             Self {
                 key,
