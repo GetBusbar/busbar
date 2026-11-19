@@ -223,7 +223,12 @@ fn every_name_a_scoped_key_is_shown_it_can_call_and_every_withheld_name_is_refus
     let shown = openai_ids(&listing(&node, "/v1/models", &scoped.token));
     assert!(!shown.is_empty(), "the scoped key is shown its grant");
     for name in &shown {
-        let reply = post_json(node.data, "/v1/chat/completions", &scoped.token, &chat(name));
+        let reply = post_json(
+            node.data,
+            "/v1/chat/completions",
+            &scoped.token,
+            &chat(name),
+        );
         assert_eq!(
             reply.status,
             200,
@@ -239,7 +244,12 @@ fn every_name_a_scoped_key_is_shown_it_can_call_and_every_withheld_name_is_refus
     );
 
     for name in [WITHHELD_POOL, WITHHELD_MODEL] {
-        let reply = post_json(node.data, "/v1/chat/completions", &scoped.token, &chat(name));
+        let reply = post_json(
+            node.data,
+            "/v1/chat/completions",
+            &scoped.token,
+            &chat(name),
+        );
         assert!(
             !reply.admitted(),
             "`{name}`, withheld from the scoped key, is refused at admission: {} {}",
