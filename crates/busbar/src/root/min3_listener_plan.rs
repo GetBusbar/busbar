@@ -432,7 +432,15 @@ fn route_chains(
                 // Nothing is served without its admission.
                 NativeUpgradeRoute::admits(app, seat, route)
             } else {
-                NativeDataRoute::admits(app, seat, route)
+                // A chain of `anonymous` alone never answers 401: the route's challenge is never
+                // written, so it does not decide the mount (no-auth serves every plane alike).
+                let names: &[Box<str>] = match own {
+                    Some(Some(names)) => names,
+                    _ => &config.data_chain,
+                };
+                let open_chain = !names.is_empty()
+                    && names.iter().all(|name| &**name == busbar_kernel::auth::native_chain::ANONYMOUS);
+                NativeDataRoute::admits(app, seat, route, open_chain)
             } {
                 Some(unadmitted_line(
                     &seat.instance,

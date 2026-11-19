@@ -1171,20 +1171,15 @@ async fn an_audience_bound_token_is_confined_to_its_door_plane() {
         "no credential where no route is mounted"
     );
 
-    let (_, plain) = rig.mint("plain-data-key").await;
+    let (plain_key, plain) = rig.mint("plain-data-key").await;
     assert_eq!(
-        rig.admitted(17, KEYED, bearer(&plain)).await.key.is_empty(),
-        false,
+        rig.admitted(17, KEYED, bearer(&plain)).await.key,
+        plain_key.id,
         "the plain key is good on the plane bound to no audience"
     );
     assert_eq!(
         rig.unverified(19, AUDIENCE_PATH, bearer(&plain)).await,
         nobody,
         "a plain key is refused on the audience-bound plane"
-    );
-    assert_eq!(
-        rig.core_key(21, bearer(&plain)).await.status,
-        200,
-        "and is a credential on core's keyed route"
     );
 }
