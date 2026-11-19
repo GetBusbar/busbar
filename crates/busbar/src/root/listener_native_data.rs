@@ -152,8 +152,16 @@ impl DataSettlement {
         }
         let mut end = end_of(u32::from(self.status), self.ran);
         end.cut = matches!(snapshot.terminal, Some(DeliveryTerminal::Failed(_)));
+        // THE DELIVERY RECORD (OPEN-3 18): the verdict is final (its terminal is checked above),
+        // and the connection froze its record with it; the unit's line seals it. It never stands
+        // in the way of the unit's settlement: a record the audit's tags could not state is sealed
+        // as none, never guessed.
+        let sealed = delivery.reader().record().and_then(|record| {
+            busbar_kernel_audit::DeliveryFacts::new(record.state, record.reason, record.body_bytes)
+        });
         // Delivered output retired at delivery: the verified snapshot is the physical proof.
-        self.node.delivered(snapshot, self.ran, work_failed)?;
+        self.node
+            .delivered(snapshot, sealed, self.ran, work_failed)?;
         // This first cohort uses the adopted ordinary DATA callback. Selected activation
         // requires its finite route ceiling and actual Node audit admission producer.
         if admitted.selected.is_some() {
