@@ -109,25 +109,25 @@ impl StagedCatalog {
                 .as_ref()
                 .ok_or("catalog definition has no destination")?;
             let mut route = MemberRoute {
-                    connection_required: row.connection_required,
-                    need: row.allocation.need,
-                    base_url: url.to_string(),
-                    auth: Some(binding),
-                    provider: busbar_contract::kept::Text::from(Arc::<str>::from(row.provider)),
-                    keep: ResponseKeep {
-                        mode: KEEP_ALL_EXCEPT_DENIED,
-                        kept: Vec::new(),
-                        denied: Vec::new(),
-                    },
-                    rides: Vec::new(),
-                    // Canonical configured-provider reach is anchored to this route's exact URL.
-                    // It does not change metadata, own-listener, TLS, redirects or OPEN_WEB policy.
-                    anchors: Anchors {
-                        private_reach: row.definition.allow_private,
-                        ..Anchors::default()
-                    },
-                    ride_anchors: Vec::new(),
-                    spelled: Vec::new(),
+                connection_required: row.connection_required,
+                need: row.allocation.need,
+                base_url: url.to_string(),
+                auth: Some(binding),
+                provider: busbar_contract::kept::Text::from(Arc::<str>::from(row.provider)),
+                keep: ResponseKeep {
+                    mode: KEEP_ALL_EXCEPT_DENIED,
+                    kept: Vec::new(),
+                    denied: Vec::new(),
+                },
+                rides: Vec::new(),
+                // Canonical configured-provider reach is anchored to this route's exact URL.
+                // It does not change metadata, own-listener, TLS, redirects or OPEN_WEB policy.
+                anchors: Anchors {
+                    private_reach: row.definition.allow_private,
+                    ..Anchors::default()
+                },
+                ride_anchors: Vec::new(),
+                spelled: Vec::new(),
             };
             // A WebSocket request to the model dials its provider's base URL in the WebSocket scheme
             // (docs/voice.md: realtime sessions dial the model's provider), on the need allocated for it.
@@ -220,6 +220,19 @@ pub(crate) fn prepare(
             .providers
             .get(&target.provider)
             .ok_or("catalog provider is absent from its candidate")?;
+        // A credential in the URL is not carried (P094: 1.5.5's `user:pass@` is not restored). The
+        // refusal names the setting and where the credential goes, and repeats none of the URL.
+        if busbar_contract::net::url_authority(&provider.base_url)
+            .userinfo
+            .is_some()
+        {
+            return Err(format!(
+                "`providers.{name}.base_url` carries userinfo; a provider's credential goes in its auth \
+                 binding (`providers.{name}.api_key`, a secret reference, with the `auth:` style its \
+                 backend takes), never in its URL",
+                name = target.provider
+            ));
+        }
         let key = SelectedRouteKey {
             plane: plan.instance.as_str().into(),
             pool: pair.0.as_str().into(),

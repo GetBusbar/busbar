@@ -130,6 +130,14 @@ impl PortBilling {
         self
     }
 
+    /// The governance book this billing admits on: the one that judges a walk's
+    /// `on_exhaust: downgrade` (`RequestAllocation::with_downgrades`), so the walk is re-routed
+    /// by the same budgets its admission then charges.
+    #[must_use]
+    pub fn governance(&self) -> Arc<GovState> {
+        Arc::clone(&self.gov)
+    }
+
     /// Allocate the real unit before route resolution. This creates no monetary Open, charge
     /// or grant. Root registers this same key in the checked pre-admission invocation phase.
     #[must_use]
