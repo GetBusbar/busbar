@@ -1048,8 +1048,8 @@ static TOKEN_FAMILY_PLANE: crate::plane_driver::registry::PlaneDecl =
             subject_noun: "stream",
             admin_noun: "stream",
             audit_kind: "stream",
-            card_signing_domain: None,
-            card_kid_prefix: None,
+            signing_domain: None,
+            signing_kid_prefix: None,
             owned_config_sections: &[],
             billable_classes: &[
                 crate::plane_driver::registry::BillableClass {
@@ -2065,8 +2065,8 @@ static CLASS_PARENT_PLANE: crate::plane_driver::registry::PlaneDecl =
             subject_noun: "stream",
             admin_noun: "stream",
             audit_kind: "stream",
-            card_signing_domain: None,
-            card_kid_prefix: None,
+            signing_domain: None,
+            signing_kid_prefix: None,
             owned_config_sections: &[],
             billable_classes: &[
                 crate::plane_driver::registry::BillableClass {
