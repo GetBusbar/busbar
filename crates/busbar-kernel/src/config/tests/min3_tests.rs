@@ -581,6 +581,68 @@ fn a_bad_upstream_entry_refuses_the_config_at_load() {
     );
 }
 
+/// LEDGER S-R12 (cut-root/TESTS.tsv:306, restored on the native registration): an operator who pastes the secret
+/// itself where a member's credential REFERENCE belongs (in each of the forms that take one, in each shape the
+/// deleted per-hop test pasted it) is refused at load, and the refusal names the member and the key and never
+/// repeats the secret.
+#[test]
+fn a_secret_pasted_as_its_reference_is_never_echoed_in_the_refusal() {
+    const SECRET: &str = "sk-live-4f9QzX7pL2mV8rT1";
+    let pasted = [
+        format!("{{{SECRET}}}"),
+        format!("{{{SECRET}: {{file: /x}}}}"),
+        SECRET.to_string(),
+        format!("'{SECRET}'"),
+        format!("{{env: {{{SECRET}: 1}}}}"),
+        format!("{{file: [{SECRET}]}}"),
+        format!("{{module: file, settings: {SECRET}}}"),
+        format!("{{module: [{SECRET}]}}"),
+        format!("{{template: {SECRET}}}"),
+    ];
+    for secret in &pasted {
+        for (key, auth) in [
+            ("bearer", format!("{{bearer: {secret}}}")),
+            (
+                "api_key.secret",
+                format!("{{api_key: {{header: x-api-key, secret: {secret}}}}}"),
+            ),
+            (
+                "token_exchange.subject_token",
+                format!(
+                    "{{token_exchange: {{token_url: 'https://idp.vendor/token', resource: \
+                     'https://agent.vendor', subject_token: {secret}}}}}"
+                ),
+            ),
+        ] {
+            let yaml = format!(
+                "servers: {{planner: {{url: 'https://agent.vendor/planner', auth: {auth}}}}}"
+            );
+            let doc: busbar_contract::yaml::Value =
+                busbar_contract::yaml::from_str(&yaml).expect("the operator's YAML parses");
+            let authored = busbar_contract::json::to_value(&doc).expect("as JSON");
+            let refused = crate::upstreams::declared(
+                "plane",
+                &authored,
+                &["/servers/*"],
+                &crate::plugin_config::upstream_anchor,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("`{key}: {secret}` is refused at load"));
+            for line in &refused {
+                assert!(
+                    !line.contains(SECRET),
+                    "the refusal for `{key}: {secret}` echoes the secret: {line}"
+                );
+            }
+            assert!(
+                refused.iter().any(|line| line
+                    .contains(&format!("plane/servers/planner.auth.{key}"))),
+                "the refusal for `{key}: {secret}` names the member and the key: {refused:?}"
+            );
+        }
+    }
+}
+
 // These fixtures exercise core entry grammar; the former top-level section is no longer admitted.
 fn parsed_registrations(yaml: &str) -> Result<BTreeMap<Box<str>, UpstreamCfg>, Vec<String>> {
     let doc: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(yaml).unwrap();
