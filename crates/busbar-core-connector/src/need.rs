@@ -164,6 +164,9 @@ pub struct Dialled<C> {
     pub alpn: Box<str>,
     /// The TLS session was resumed.
     pub resumed: bool,
+    /// The far end's channel binding (RFC 5929 section 4.1 `tls-server-end-point`: its leaf
+    /// certificate hashed with the certificate's signature hash); empty in the clear.
+    pub channel_binding: Box<[u8]>,
 }
 
 /// A FETCH, decided and judged by the handler; the transport only carries it.
@@ -814,7 +817,8 @@ where
                 0
             },
         );
-        res.put0(up.alpn.as_bytes())
+        res.put0(up.alpn.as_bytes())?;
+        res.put1(&up.channel_binding)
     }
 
     async fn write(
