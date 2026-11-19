@@ -839,13 +839,13 @@ async fn decision_row_echoes_the_operation_id() {
         String::from_utf8_lossy(&answer.body)
     );
     let kept = busbar_kernel::trust::TrustReadout::over(Arc::clone(&kernel))
-        .kept_decisions()
+        .kept_rulings()
         .await
         .expect("custody is bound");
-    assert_eq!(kept.decisions.len(), 1);
-    assert_eq!(kept.decisions[0].operation.as_deref(), Some("op-123"));
+    assert_eq!(kept.rulings.len(), 1);
+    assert_eq!(kept.rulings[0].operation.as_deref(), Some("op-123"));
     assert_eq!(
-        kept.decisions[0].decided_by,
+        kept.rulings[0].decided_by,
         Some(DecidedBy::Principal { id: "op".into() })
     );
 }
@@ -872,7 +872,7 @@ async fn no_pin_material_anywhere() {
     .await;
     let listed = super::trust_list_effect(Some(&kernel)).expect("listed");
     let kept = busbar_kernel::trust::TrustReadout::over(Arc::clone(&kernel))
-        .kept_decisions()
+        .kept_rulings()
         .await
         .expect("custody is bound");
     for (carrier, bytes) in [
