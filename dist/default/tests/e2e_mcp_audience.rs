@@ -19,7 +19,7 @@ mod common;
 mod e2e_support;
 
 use e2e_support::{chat_answer, llm, post_json, send, Node, Reply, Scripted, CHAT};
-use serde_json::json;
+use busbar_contract::json::json;
 
 const INITIALIZE: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}}"#;
 
