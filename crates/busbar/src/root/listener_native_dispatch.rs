@@ -141,6 +141,9 @@ fn unbilled(served: UnbilledResponse) -> Answered {
         response,
         match authority {
             UnbilledAuthority::Served(owner) => ResponseAuthority::Unbilled(owner),
+            UnbilledAuthority::HookRefused(owner, hooks) => {
+                ResponseAuthority::UnbilledHookRefused { owner, hooks }
+            }
             UnbilledAuthority::Refused(owner) => ResponseAuthority::Refused(owner),
         },
         Some(Settlement::Unbilled(work)),

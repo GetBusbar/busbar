@@ -29,6 +29,63 @@ pub fn matching<'a>(routes: &'a [Mounted], method: &str, path: &str) -> Option<&
         .find(|m| m.methods & bit != 0 && path_matches(PATH_PATTERN, &m.pattern, path))
 }
 
+/// Two seated planes whose admin routes one operator request could name at an equal precedence
+/// (CG-62, the data listener's rule): [`answer`] serves the first plane in seat order, so the
+/// other's route would be shadowed without a word. The candidate holding both is refused before
+/// its seats are published, naming the listener, both planes, the methods and the paths, and how
+/// to resolve it. A plane's own routes are its own to order.
+///
+/// # Errors
+/// The conflict, as the operator reads it.
+pub fn admin_conflict(seats: &[PortSeat]) -> Result<(), String> {
+    use crate::guest::{Claimant, GuestList, GuestRefusal, Line, LineAuth, Route};
+    use busbar_contract::route::{AuthPoints, PATH_EXACT};
+    let lines = seats
+        .iter()
+        .flat_map(|seat| {
+            seat.driver.routes().admin.iter().map(move |route| Line {
+                route: Route {
+                    methods: route.methods,
+                    path_form: if route.pattern.contains('{') {
+                        PATH_PATTERN
+                    } else {
+                        PATH_EXACT
+                    },
+                    path: route.pattern.to_string(),
+                    fields: Vec::new(),
+                    rung: route.route,
+                },
+                claimant: Claimant::Plane(seat.instance.clone()),
+                dialect: 0,
+                auth: LineAuth::None,
+                upgrade: None,
+                offered: AuthPoints::EMPTY,
+            })
+        })
+        .collect();
+    let Err(GuestRefusal::EqualPrecedence(pair)) = GuestList::seal(lines) else {
+        return Ok(());
+    };
+    let named = |line: &Line| {
+        let verbs = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+            .into_iter()
+            .filter(|verb| line.route.methods & method_bit(verb) != 0)
+            .collect::<Vec<_>>()
+            .join("|");
+        let instance = match &line.claimant {
+            Claimant::Plane(instance) => instance.as_str(),
+            Claimant::Need(instance, _) | Claimant::Clean(instance) => instance.as_str(),
+        };
+        format!("plane `{instance}` {verbs} {}", line.route.path)
+    };
+    Err(format!(
+        "the admin listener: admin route conflict between {} and {}; one operator request would \
+         reach only the first. Disable one of the two plane instances",
+        named(&pair.0),
+        named(&pair.1)
+    ))
+}
+
 /// Whether an installed plane declares an admin route this request names (so the caller reads the body and asks
 /// [`answer`]; any other request is the router's).
 #[must_use]
