@@ -197,11 +197,7 @@ pub(crate) fn prepare(
         return Err("registration and catalog have an ambiguous configured selector".into());
     }
     let mut destinations: BTreeSet<_> = registered.routes.keys().copied().collect();
-    let mut needs: BTreeSet<_> = registered
-        .members
-        .iter()
-        .map(|member| member.need)
-        .collect();
+    let mut needs: BTreeSet<_> = registered.needs().collect();
     let mut names: BTreeSet<Box<str>> = registered_definitions.names().map(Box::from).collect();
     let mut rows = BTreeMap::new();
     let mut auth_rows = Vec::new();
@@ -214,7 +210,7 @@ pub(crate) fn prepare(
         if !destinations.insert(allocation.destination) {
             return Err("catalog destination collision with another selected route".into());
         }
-        if !needs.insert(allocation.need) {
+        if !needs.insert(allocation.need) || !needs.insert(allocation.websocket) {
             return Err("catalog need collision with another selected route".into());
         }
         if !names.insert(allocation.upstream.clone()) {
