@@ -155,7 +155,12 @@ each attempt's `outcome`, `target` and `reason` (u32-length-prefixed UTF-8) and
 `us` (u64), then `attempts_total` (u64). When the record keeps a records tail,
 the body goes on with `user` (u64 0 for none, or u64 1 and u32-length-prefixed
 UTF-8), the label count (u64, at most 8) and each label's `name` and `value`
-(u32-length-prefixed UTF-8); a body without it ends at `attempts_total`. A
-reader rejects an unknown outcome, more than four attempts, a nonce of another
-length, more than eight labels, an empty records tail, truncation, trailing
-bytes or a mismatched tag/recipe. V5 and V6 records keep their original journal bytes.
+(u32-length-prefixed UTF-8); a body without it ends at `attempts_total`. When
+the record seals a delivery tail, the records tail is written first (empty if
+the record keeps neither user nor label), then `delivery_state` and
+`delivery_reason` (u32-length-prefixed UTF-8, the reason empty when `whole`)
+and `delivery_body_bytes` (u64). A reader rejects an unknown outcome, more than
+four attempts, a nonce of another length, more than eight labels, an empty
+records tail not followed by a delivery tail, an unknown delivery state or
+reason, a reason that disagrees with the state, truncation, trailing bytes or a
+mismatched tag/recipe. V5 and V6 records keep their original journal bytes.

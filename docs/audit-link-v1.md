@@ -112,6 +112,19 @@ that keeps neither has no tail; a verifier frames the tail exactly when the publ
 | 59 | `labels[].name` | text | records tail |
 | 60 | `labels[].value` | text | records tail |
 
+### The delivery tail
+
+Positions 61 to 63 follow the line's other content only when the line seals how the unit's
+answer reached its caller; a verifier frames the tail exactly when the published line carries
+`delivery_state`, whether or not it carries a records tail. A line without it has no delivery
+tail, and the link follows its other content directly.
+
+| Position | Field | Kind | Present |
+| --- | --- | --- | --- |
+| 61 | `delivery_state` | text | delivery tail |
+| 62 | `delivery_reason` | text | delivery tail |
+| 63 | `delivery_body_bytes` | number | delivery tail |
+
 ### The link
 
 The content comes first so it can be hashed before the chain is read; these three fields are
@@ -119,9 +132,9 @@ absorbed last, in chain order:
 
 | Position | Field | Kind |
 | --- | --- | --- |
-| 61 | `linked_ms` | number |
-| 62 | `seq` | number |
-| 63 | `prev_hash` | bytes32 |
+| 64 | `linked_ms` | number |
+| 65 | `seq` | number |
+| 66 | `prev_hash` | bytes32 |
 
 `prev_hash` is the predecessor's fingerprint (32 zero bytes, published as the empty text, for a
 chain's first line). `seq` counts from one and is contiguous. A verifier recomputes every line's
