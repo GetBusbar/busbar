@@ -106,6 +106,32 @@ pub(super) fn answer(
     })
 }
 
+/// LEGACY-KEYFILE-MARKER r2 §6 for core's implicit binding of provider `provider`: its settled
+/// `credential` is filed as `providers.<provider>.api_key`, the documented 1.6 shape (the binding has
+/// no authored block of its own). The caller has run the marked-slot guard over this answer.
+pub(super) fn provider_credential(
+    index: u32,
+    provider: &str,
+    settled: Settled,
+) -> Result<busbar_migrate::Settled, String> {
+    if !settled.core_cfg.is_empty() {
+        return Err(format!(
+            "CONFIG: instance {index}: a provider's credential binding answered core config"
+        ));
+    }
+    let settings = core::str::from_utf8(settled.config_json.as_slice())
+        .map_err(|_| format!("CONFIG: instance {index} returned invalid CONFIG"))?;
+    Ok(busbar_migrate::Settled {
+        index,
+        path: vec!["providers".to_owned(), provider.to_owned()],
+        placement: busbar_migrate::BagPlacement::ProviderCredential,
+        settings: Some(SecureString::from(settings)),
+        core_cfg: Vec::new(),
+        allowed_lifts: Default::default(),
+        known_secrets: Vec::new(),
+    })
+}
+
 fn expand(
     config: &json::Value,
     pattern: &str,

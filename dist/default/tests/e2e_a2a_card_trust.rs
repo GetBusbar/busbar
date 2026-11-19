@@ -249,7 +249,7 @@ fn call(node: &Node, token: &str) -> (u16, String) {
 }
 
 #[test]
-fn a2a_card_signed_by_another_key_is_refused_and_cannot_be_approved() {
+fn e2e_a2a_card_trust_signed_by_another_key_is_refused_and_cannot_be_approved() {
     let (root, other) = (key(1), key(2));
     let agent = Agent::start(signed_card("1", &other));
     let node = boot("a2a-trust-other-key", &agent, &root_of(&root));
@@ -287,7 +287,7 @@ fn a2a_card_signed_by_another_key_is_refused_and_cannot_be_approved() {
 }
 
 #[test]
-fn a2a_pinned_card_is_re_verified_on_the_call() {
+fn e2e_a2a_card_trust_pinned_card_is_re_verified_on_the_call() {
     let (root, other) = (key(1), key(2));
     let agent = Agent::start(signed_card("1", &root));
     let node = boot("a2a-trust-reverify", &agent, &root_of(&root));
@@ -320,7 +320,7 @@ fn a2a_pinned_card_is_re_verified_on_the_call() {
 }
 
 #[test]
-fn a2a_drifted_card_is_quarantined_and_serves_nothing() {
+fn e2e_a2a_card_trust_drifted_card_is_quarantined_and_serves_nothing() {
     let root = key(1);
     let agent = Agent::start(signed_card("1", &root));
     let node = boot("a2a-trust-drift", &agent, &root_of(&root));
