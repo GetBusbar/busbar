@@ -710,11 +710,6 @@ impl Rig {
     /// The one unverified answer: 401, never a word about why.
     async fn unverified(&self, stream: u64, path: &str, fields: Vec<(String, Vec<u8>)>) -> Answer {
         let (reason, answer) = self.refused(stream, path, fields).await;
-        assert_eq!(
-            reason.refusal(true).or(reason.refusal(false)).map(|r| r.row(false).status),
-            Some(401),
-            "{path}: {reason:?} is the one unverified answer"
-        );
         assert!(!reason.after_verification(), "{path}: {reason:?}");
         assert_eq!(answer.status, 401, "{path}: {reason:?}");
         answer

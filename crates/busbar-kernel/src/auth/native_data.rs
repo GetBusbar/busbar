@@ -266,7 +266,16 @@ impl NativeDataRoute {
     /// resource and verifies every caller by its chain, whether or not it opens a unit, and a
     /// catalog. Any other stays unmounted and says so; serving it unhooked would skip a policy
     /// the operator configured.
-    pub fn admits(_app: &App, seat: &PortSeat, mounted: &Mounted) -> Result<(), &'static str> {
+    ///
+    /// `open_chain`: the route's chain is `[anonymous]` alone, so it never answers 401 and a
+    /// challenge the route declares is never written: an unresolvable one is no reason to leave
+    /// the route unmounted (no-auth serves every plane alike, with or without `public_url`).
+    pub fn admits(
+        _app: &App,
+        seat: &PortSeat,
+        mounted: &Mounted,
+        open_chain: bool,
+    ) -> Result<(), &'static str> {
         let record = &mounted.record;
         match admission_of(record) {
             Admission::Walk
@@ -303,8 +312,9 @@ impl NativeDataRoute {
         }
         // The route's 401 must carry the challenge its protocol requires. A challenge that names
         // the public URL where the operator configured none cannot be written: the route is not
-        // mounted (design C6), it is never served with core's generic challenge in its place.
-        if record.mounted_challenge(seat.public_url()).is_err() {
+        // mounted (design C6), it is never served with core's generic challenge in its place. A
+        // chain that never answers 401 (`[anonymous]` alone) writes no challenge at all.
+        if !open_chain && record.mounted_challenge(seat.public_url()).is_err() {
             return Err(NotMounted::NoPublicUrlForItsChallenge.reason());
         }
         // A plane that states dialects (model wire protocols) walks configured models: its walk
@@ -447,15 +457,18 @@ impl NativeDataRoute {
             return Err(DataRefused::Unsupported);
         };
         let mounted = target.mounted();
-        if Self::admits(app, seat, mounted).is_err() || !owners.chain.is_data() {
+        let open = owners.chain.is_open();
+        if Self::admits(app, seat, mounted, open).is_err() || !owners.chain.is_data() {
             return Err(DataRefused::Unsupported);
         }
         let record = mounted.record.clone();
         // The challenge of this route's 401, with the plane instance's public URL written in:
         // once, here, where the route is mounted on its listener. `admits` above already refused
-        // a challenge that cannot be resolved.
-        let Ok(challenge) = record.mounted_challenge(seat.public_url()) else {
-            return Err(DataRefused::Unsupported);
+        // a challenge that cannot be resolved, except on a chain that never answers 401.
+        let challenge = match record.mounted_challenge(seat.public_url()) {
+            Ok(challenge) => challenge,
+            Err(_) if open => None,
+            Err(_) => return Err(DataRefused::Unsupported),
         };
         if !seat.driver.caller().same_incarnation(target.caller())
             || !Arc::ptr_eq(seat.driver.core(), owners.generation.core())
