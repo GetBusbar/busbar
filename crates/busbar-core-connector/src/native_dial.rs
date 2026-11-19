@@ -1027,8 +1027,9 @@ impl NativeConnection {
     /// `emit(0, E_CLOSE, CR_NORMAL)` when the session is live, then one non-blocking attempt to write what it
     /// answered; the connection is dropped (its buffers wiped) on return.
     pub fn close(mut self) {
+        self.drive();
+        let now = self.now().0;
         if let Some(session) = self.session.as_mut() {
-            let now = read_clock().0;
             if session.close(wire::CR_NORMAL, now).is_ok() {
                 // E_CLOSE's answer is parts like any other: checked, then queued as one run.
                 let _ = self.apply_outbound();
