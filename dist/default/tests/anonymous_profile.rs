@@ -285,7 +285,13 @@ fn write_config(
     upstream: &Scripted,
     binding: &str,
     extra: &str,
+    public_url: bool,
 ) -> PathBuf {
+    let public = if public_url {
+        format!("public_url: \"http://127.0.0.1:{data}\"\n")
+    } else {
+        String::new()
+    };
     std::fs::write(
         dir.join("providers.yaml"),
         format!(
@@ -305,8 +311,7 @@ listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" 
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_require_mtls: false
 store: {{module: memory}}
-public_url: "http://127.0.0.1:{data}"
-identity-providers:
+{public}identity-providers:
   admin-tokens:
     module: admin-tokens
     settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
@@ -353,7 +358,7 @@ fn busbar(config: &Path, args: &[&str]) -> Command {
 }
 
 /// Boots the anonymous profile with every plane, the MCP plane's two registrations approved.
-fn boot(tag: &str, upstream: &Scripted, tools: &Upstream) -> Node {
+fn boot(tag: &str, upstream: &Scripted, tools: &Upstream, public_url: bool) -> Node {
     let dir = fixture_dir(tag);
     let data = common::boot::free_port();
     let admin = common::boot::free_port();
@@ -364,6 +369,7 @@ fn boot(tag: &str, upstream: &Scripted, tools: &Upstream) -> Node {
         upstream,
         BINDING,
         &mcp_sections(data, tools),
+        public_url,
     );
     let log = dir.join("node.log");
     let out = std::fs::File::create(&log).expect("the node's log");
@@ -488,7 +494,7 @@ fn call(port: u16, id: &str, tool: &str, label: &str) -> Reply {
 fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_it() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let tools = Upstream::start();
-    let node = boot("planes", &upstream, &tools);
+    let node = boot("planes", &upstream, &tools, true);
     let chat = |pool: &str| {
         json!({ "model": pool, "messages": [{ "role": "user", "content": "hi" }] }).to_string()
     };
@@ -630,7 +636,7 @@ fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_i
 fn anonymous_profile_mcp_sessions_are_reached_only_by_their_own_id() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let tools = Upstream::start();
-    let node = boot("sessions", &upstream, &tools);
+    let node = boot("sessions", &upstream, &tools, true);
     let first = mcp_open(node.data);
     let second = mcp_open(node.data);
     assert_ne!(first, second, "every session has its own id");
@@ -684,7 +690,7 @@ fn anonymous_profile_mcp_sessions_are_reached_only_by_their_own_id() {
 fn anonymous_profile_a2a_foreign_task_id_is_not_found() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let tools = Upstream::start();
-    let node = boot("a2a", &upstream, &tools);
+    let node = boot("a2a", &upstream, &tools, true);
     let reply = post(
         node.data,
         "/a2a/agents/conformance-agent",
@@ -713,6 +719,7 @@ fn anonymous_profile_binding_of_a_kind_no_loaded_plane_states_is_refused() {
             &upstream,
             binding,
             "",
+            true,
         );
         let out = busbar(&config, &["--validate"])
             .output()
