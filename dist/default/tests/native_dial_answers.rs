@@ -124,7 +124,11 @@ mod native_exchange {
                     }
                     for (after, bytes) in answer.iter() {
                         std::thread::sleep(*after);
-                        if stream.write_all(bytes).and_then(|()| stream.flush()).is_err() {
+                        if stream
+                            .write_all(bytes)
+                            .and_then(|()| stream.flush())
+                            .is_err()
+                        {
                             return;
                         }
                     }
@@ -173,7 +177,11 @@ mod native_exchange {
     impl Fixture {
         /// A GET of `/v1` at `addr` bounded by `timeout_ms`, read piece by piece until the exchange completes or a
         /// read fails, then closed: every piece handed, and how the reading ended.
-        fn exchange(&self, addr: SocketAddr, timeout_ms: u64) -> (Vec<Handed>, Result<(), ConnError>) {
+        fn exchange(
+            &self,
+            addr: SocketAddr,
+            timeout_ms: u64,
+        ) -> (Vec<Handed>, Result<(), ConnError>) {
             let target = format!("http://{addr}/v1");
             runtime().block_on(async {
                 let conn = self
@@ -296,7 +304,10 @@ mod native_exchange {
             Ok(()),
             "an answer begun inside the bound is not cut by it: {handed:?}"
         );
-        assert_eq!(handed.first().map(|(_, status, _)| *status), Some(Some(200)));
+        assert_eq!(
+            handed.first().map(|(_, status, _)| *status),
+            Some(Some(200))
+        );
         assert_eq!(body(&handed), b"headtail");
 
         let late = far_end(&[(
@@ -327,7 +338,10 @@ mod native_exchange {
         for timeout_ms in [u64::MAX, u64::MAX - 1] {
             let (handed, ended) = fixture.exchange(far, timeout_ms);
             assert_eq!(ended, Ok(()), "{timeout_ms}: {handed:?}");
-            assert_eq!(handed.first().map(|(_, status, _)| *status), Some(Some(200)));
+            assert_eq!(
+                handed.first().map(|(_, status, _)| *status),
+                Some(Some(200))
+            );
             assert_eq!(body(&handed), b"headtail", "{timeout_ms}");
         }
     }

@@ -44,7 +44,7 @@ use std::task::Waker;
 
 use busbar_contract::conn::ConnError;
 
-use super::{error_of, shared, Exchange, PendingDial, State};
+use super::{error_of, shared, DialBound, Exchange, PendingDial, State};
 use crate::conns::native_dial::NativeFailure;
 use crate::conns::Answer;
 use crate::outbound::delivery;
@@ -276,7 +276,15 @@ impl crate::conns::Connector {
                 return Err(error);
             }
         };
-        exchange.state = State::Judging { answer, dial, via };
+        // The fresh attempt's own dial bound, from this redial's one clock reading: its judgement, connect and
+        // handshake are spent from it (the request's whole bound still holds the exchange).
+        let bound = DialBound::new(crate::clock::now(), dial.open_timeout);
+        exchange.state = State::Judging {
+            answer,
+            dial,
+            via,
+            bound,
+        };
         self.count_redial();
         waker.wake_by_ref();
         Ok(())
