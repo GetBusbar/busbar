@@ -5,6 +5,10 @@
 //! `id.timestamp.body` in `webhook-id`, `webhook-timestamp`, `webhook-signature`). The sender
 //! holds no key: its signature admits it. A delivery whose body is not the one that was signed is
 //! refused, and is told exactly what a sender with no signature is told.
+//!
+//! The plane knows nothing of auth: it declares the route signed-ingress and names no header and
+//! no verifier. The operator binds the route to its verifier in core config
+//! (`llm.routes.<id>.auth_instances`); a signed route no configuration binds is not served.
 
 #![cfg(unix)]
 #![cfg(all(
