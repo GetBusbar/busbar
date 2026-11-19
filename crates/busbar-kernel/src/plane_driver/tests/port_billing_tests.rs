@@ -849,19 +849,12 @@ mod routed {
         assert_eq!(admitted(&on_frontier).pool(), format!("seat{SEP}frontier"));
         let on_value = charge(&b, &key, 2, "frontier");
         assert_eq!(on_value.downgraded.as_deref(), Some("value"));
-        let request = admitted(&on_value);
-        assert_eq!(request.pool(), format!("seat{SEP}value"));
-        let charged: Vec<String> = request
-            .charge()
-            .cells
-            .iter()
-            .map(|(bucket, _)| bucket.to_string())
-            .collect();
-        assert!(
-            charged.contains(&pool_bucket("value")) && !charged.contains(&pool_bucket("frontier")),
-            "the new route's plan charges the downgrade pool's bucket only: {charged:?}"
+        assert_eq!(admitted(&on_value).pool(), format!("seat{SEP}value"));
+        assert_eq!(
+            (usage(&b, &pool_bucket("frontier")), usage(&b, &pool_bucket("value"))),
+            ((1, FEE), (1, FEE)),
+            "the new route's plan charges the downgrade pool's bucket, not the exhausted one"
         );
-        assert_eq!(usage(&b, &pool_bucket("value")), (1, FEE));
         let spent = charge(&b, &key, 3, "frontier");
         assert_eq!(spent.downgraded.as_deref(), Some("value"));
         assert!(
