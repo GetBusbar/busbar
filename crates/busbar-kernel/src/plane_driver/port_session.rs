@@ -1824,12 +1824,13 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                     .exchanges
                     .iter()
                     .any(|exchange| exchange.id != 0 || (!messages && !exchange.msgs.is_empty()))
-                // The reads (LOOKUP, ENTITLE, JUDGE), the handle that scopes an anonymous caller
-                // (HANDLE), and record writes (STORE, DELETE, COMMIT) whose own flags bind every record
-                // to the caller (`caller_scoped_write`): any other write is refused here, whatever the
-                // plane asked. A write is resolved only after the unit is admitted: the pending
-                // admission's screen holds it (`port_serve`), and the resolver scopes it to the DATA
-                // identity's subject, or the anonymous caller's handle (`port::serve_inner`'s principal).
+                // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
+                // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
+                // (STORE, DELETE, COMMIT) whose own flags bind every record to the caller
+                // (`caller_scoped_write`): any other write is refused here, whatever the plane asked.
+                // A write is resolved only after the unit is admitted: the pending admission's screen
+                // holds it (`port_serve`), and the resolver scopes it to the DATA identity's subject,
+                // or the anonymous caller's handle (`port::serve_inner`'s principal).
                 || answer.intents.iter().any(|intent| {
                     !matches!(
                         intent,
@@ -1837,7 +1838,9 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                             | Intent::Entitle { .. }
                             | Intent::Judge { .. }
                             | Intent::Handle { .. }
-                    ) && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
+                    ) && !super::port_intents::verifies_destination(intent)
+                        && super::port_intents::caller_scoped_write(intent, &answer.lent)
+                            != Some(true)
                 }))
         {
             self.session = None;
