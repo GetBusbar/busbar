@@ -744,10 +744,11 @@ fn pool_members(pool: &busbar_contract::yaml::Value) -> Result<Vec<String>, Stri
 fn extend_sections(
     instance: &str,
     seat: &mut SeatPool,
-    sections: &BTreeMap<String, SectionPool>,
+    sections: &BTreeMap<String, ConfiguredSectionPool>,
 ) -> Result<BTreeMap<String, SectionPool>, String> {
     let walked: BTreeMap<String, SectionPool> = sections
         .iter()
+        .map(|(name, configured)| (name, &configured.pool))
         .filter_map(|(name, pool)| {
             let members: Vec<String> = pool
                 .members
