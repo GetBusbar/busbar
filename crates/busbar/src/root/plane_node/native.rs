@@ -30,6 +30,9 @@ pub(super) struct NativeUnit {
     terminal: Option<NativeAuditTerminal>,
     // Physical retirement proof: the delivered terminal snapshot, or W04's carrier receipt.
     delivered: bool,
+    // The answer's final delivery verdict, sealed with the unit's line (OPEN-3 18). None when the
+    // answer never registered (a carrier receipt is not a verdict).
+    delivery: Option<busbar_kernel_audit::DeliveryFacts>,
     frozen: Option<crate::root::durability::FrozenNativeAudit>,
     journal_confirmed: bool,
     stream: Arc<StreamOwner>,
@@ -236,6 +239,7 @@ impl Node {
                     owner: Some(owner),
                     terminal: None,
                     delivered: false,
+                    delivery: None,
                     frozen: None,
                     journal_confirmed: false,
                     stream,
