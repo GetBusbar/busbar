@@ -34,9 +34,19 @@ const WEBHOOK: &str = "/v1/llm/webhooks/openai";
 const EVENT: &[u8] =
     br#"{"id":"evt_e2e_1","object":"event","type":"response.completed","created_at":1,"data":{"id":"resp_e2e_1"}}"#;
 
-fn boot(tag: &str, upstream: &Scripted) -> Node {
+/// The llm plane's id for the webhook route (its describe: `id::WEBHOOK`), the key the operator
+/// binds it by.
+const WEBHOOK_ROUTE: u32 = 11;
+
+/// The operator's binding of the webhook route to the `openai-webhooks` verifier.
+fn bound_section() -> String {
+    format!("llm:\n  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [openai-webhooks] }}\n")
+}
+
+/// A node with the verifier configured; `bound`: the operator binds the webhook route to it.
+fn node(tag: &str, upstream: &Scripted, bound: bool) -> Node {
     let b64 = base64::engine::general_purpose::STANDARD;
-    llm(tag, upstream, None)
+    let deployment = llm(tag, upstream, None)
         .plugin("auth", WEBHOOK_SIGNATURE_IMAGE)
         .identity(
             "openai-webhooks",
@@ -45,8 +55,16 @@ fn boot(tag: &str, upstream: &Scripted) -> Node {
                  signing_secret: {{ env: {SECRET_ENV} }} }} }}"
             ),
         )
-        .env(SECRET_ENV, &format!("whsec_{}", b64.encode(SECRET)))
-        .boot()
+        .env(SECRET_ENV, &format!("whsec_{}", b64.encode(SECRET)));
+    if bound {
+        deployment.section(&bound_section()).boot()
+    } else {
+        deployment.boot()
+    }
+}
+
+fn boot(tag: &str, upstream: &Scripted) -> Node {
+    node(tag, upstream, true)
 }
 
 /// The three headers of a delivery of `signed` made now, under the shared secret.

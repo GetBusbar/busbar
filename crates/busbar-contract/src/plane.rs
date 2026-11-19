@@ -42,12 +42,13 @@ pub struct PlaneDeclaration {
     /// The record resource kind for a registration on this plane, and the prefix of every action
     /// word the plane's verbs record.
     pub audit_kind: &'static str,
-    /// The versioned domain this plane's card-signing subkey is derived under, or `None` for a plane
-    /// that signs no cards. A constant, never a signer: the host derives and signs.
-    pub card_signing_domain: Option<&'static str>,
-    /// The `kid` prefix this plane stamps on its card signatures, or `None` for a plane that signs
-    /// no cards.
-    pub card_kid_prefix: Option<&'static str>,
+    /// The versioned domain this plane's signing subkey is derived under, or `None` for a plane
+    /// that signs nothing. A constant, never a signer: the host derives and signs. Declaring it is
+    /// also how a plane asks for the deployment's PUBLISHED key of that domain at start.
+    pub signing_domain: Option<&'static str>,
+    /// The `kid` prefix this plane stamps on its signatures, or `None` for a plane that signs
+    /// nothing.
+    pub signing_kid_prefix: Option<&'static str>,
     /// The top-level config sections this plane declares it owns the grammar of — distinct from
     /// [`Self::config_section`], which is the one section that declares the plane. A section is
     /// owned by exactly one plane; the host refuses a boot where two claim one.
