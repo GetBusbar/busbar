@@ -806,10 +806,10 @@ async fn stale_review_refuses_without_mutation_and_names_the_key() {
     );
     assert!(
         busbar_kernel::trust::TrustReadout::over(Arc::clone(&kernel))
-            .kept_decisions()
+            .kept_rulings()
             .await
             .expect("custody is bound")
-            .decisions
+            .rulings
             .is_empty(),
         "nothing was kept"
     );
