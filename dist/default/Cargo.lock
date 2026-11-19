@@ -1065,6 +1065,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "busbar-seal"
+version = "1.6.0"
+
+[[package]]
 name = "busbar-secret-env"
 version = "1.6.0"
 source = "git+https://github.com/GetBusbar/busbar-secret-env?rev=73f8989fa40f0cc7c831051a6e9d1e3d33e79e15#73f8989fa40f0cc7c831051a6e9d1e3d33e79e15"
@@ -1083,10 +1087,6 @@ dependencies = [
  "serde",
  "serde_json",
 ]
-
-[[package]]
-name = "busbar-seal"
-version = "1.6.0"
 
 [[package]]
 name = "busbar-secure"
