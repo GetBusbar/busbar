@@ -2449,8 +2449,21 @@ pub(super) async fn finish_with_store(
             continue;
         }
         if !initial {
-            let authored = busbar_contract::json::parse_value(&instance.config)
+            // Compared with what core handed the instance: the authored bag plus the core values
+            // the open wrote into it, kind-neutrally (the describe names the positions).
+            let mut authored = busbar_contract::json::parse_value(&instance.config)
                 .map_err(|_| "CONFIG: invalid candidate authoring settings")?;
+            let (_, spec) = specs
+                .get(index)
+                .ok_or("CONFIG: normalized instance has no open specification")?;
+            described
+                .write_core_values(
+                    &mut authored,
+                    spec.public_url,
+                    spec.caller_upstreams,
+                    spec.name,
+                )
+                .map_err(|error| format!("CONFIG: {error:?}"))?;
             let settled = busbar_contract::json::parse_value(answer.config_json.as_slice())
                 .map_err(|_| "CONFIG: invalid candidate normalized settings")?;
             if authored != settled {
