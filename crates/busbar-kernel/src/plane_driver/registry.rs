@@ -8,7 +8,9 @@ pub struct BootCtx {
 
     pub handle: Option<std::sync::Arc<crate::state::AppHandle>>,
 
-    pub card_issuer: Option<CardIssuer>,
+    /// The deployment's published key of each plane's own declared signing domain, by plane key.
+    /// Only a plane that declares a signing domain has a row.
+    pub published_keys: std::collections::BTreeMap<&'static str, PublishedKey>,
 }
 
 impl BootCtx {
@@ -20,13 +22,13 @@ impl BootCtx {
                 .is_some_and(|gov| gov.core_store_handle().is_ok()),
             app: Some(app.clone()),
             handle: None,
-            card_issuer: None,
+            published_keys: std::collections::BTreeMap::new(),
         }
     }
 
     pub fn for_start(
         handle: &std::sync::Arc<crate::state::AppHandle>,
-        card_issuer: Option<CardIssuer>,
+        published_keys: std::collections::BTreeMap<&'static str, PublishedKey>,
     ) -> Self {
         let has_store = handle
             .load()
@@ -37,9 +39,26 @@ impl BootCtx {
             has_store,
             app: None,
             handle: Some(handle.clone()),
-            card_issuer,
+            published_keys,
         }
     }
+}
+
+/// The published key of every plane in `decls` that declares a signing domain, by plane key:
+/// `publish(domain, kid_prefix)` is the deployment's public half for that domain (`None` = no
+/// signing key is configured, and no plane gets a row). A plane that declares none gets no row.
+pub fn published_keys_for(
+    decls: &[&'static PlaneDecl],
+    publish: impl Fn(&str, &str) -> Option<PublishedKey>,
+) -> std::collections::BTreeMap<&'static str, PublishedKey> {
+    decls
+        .iter()
+        .filter_map(|d| {
+            let domain = d.signing_domain?;
+            let prefix = d.signing_kid_prefix?;
+            Some((d.key, publish(domain, prefix)?))
+        })
+        .collect()
 }
 
 impl PlaneBootCtx for BootCtx {

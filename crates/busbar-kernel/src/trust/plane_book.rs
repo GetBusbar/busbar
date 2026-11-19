@@ -376,8 +376,8 @@ impl CoreTrustBook {
     }
 }
 
-/// Keyed by (plane plugin, plane instance name, configured upstream name): durable, replica-shared.
-impl<R: PluginRecords> CoreTrustBook<R> {
+/// Keyed by (plane instance name, configured upstream name): durable, replica-shared.
+impl CoreTrustBook {
     /// SIGHT: record the observation (catalogue hash stamps the re-verification clock; each item digest is
     /// compared with the approval; drift quarantines the counterparty and is audited `trust_drift`).
     pub fn sight<'a>(
@@ -390,19 +390,20 @@ impl<R: PluginRecords> CoreTrustBook<R> {
         Box::pin(async move {
             let label = plane.name;
             if let Some(catalog) = catalog {
+                // The sighting's one reading of the clock: its judgement and its quarantine row's.
+                let now_ms = (self.clock_ms)();
                 let _permit = self
                     .book
                     .begin_sighting(label, party, None)
                     .map_err(|_| RecordsDenied::Invalid)?;
                 let (_, effect) = self
                     .book
-                    .sight(label, party, &digest_text(&catalog), (self.clock_ms)())
+                    .sight(label, party, &digest_text(&catalog), now_ms)
                     .map_err(|_| RecordsDenied::Invalid)?;
                 match effect {
                     Effect::Demote => {
                         self.audit.record(AUDIT_TRUST_DRIFT, label, party, "");
-                        self.keep_quarantine(label, party, Some((self.clock_ms)()))
-                            .await?;
+                        self.keep_quarantine(label, party, Some(now_ms)).await?;
                     }
                     Effect::Clear => self.keep_quarantine(label, party, None).await?,
                     Effect::None => {}
