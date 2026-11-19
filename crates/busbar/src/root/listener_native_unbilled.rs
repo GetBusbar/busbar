@@ -289,6 +289,7 @@ async fn serve(
         let _ = work.await;
         return Err(InputError::Invalid);
     };
+    let mut hook_refusal = None;
     let (response, work) = match head {
         Ok(head) => (pipe.response(head), Some(work)),
         Err(_) => {
@@ -298,16 +299,21 @@ async fn serve(
                 // the route's hooks at the hook's own status, before anything of the plane's
                 // answer was released.
                 Some(Served::Refused(refused)) => {
-                    if let Some(hook) = hooked.as_ref().and_then(|hooked| hooked.refused_by()) {
-                        // The refusal names the hook that refused, with no unit to hold it.
-                        tracing::info!(
-                            route,
-                            request_id = binding.invocation().request_id().get(),
-                            hook = hook.as_str(),
-                            status = refused.decision.status,
-                            hooks_ran = hooked.as_ref().map_or(0, |hooked| hooked.hooks().len()),
-                            "a hook refused a request on a route that opens no unit"
-                        );
+                    if let Some(hooked) = hooked.as_ref() {
+                        if let Some(hook) = hooked.refused_by() {
+                            // The refusal names the hook that refused. No unit holds the hooks'
+                            // records: the refusal's own audit line is written from them.
+                            let hooks = hooked.hooks();
+                            tracing::info!(
+                                route,
+                                request_id = binding.invocation().request_id().get(),
+                                hook = hook.as_str(),
+                                status = refused.decision.status,
+                                hooks_ran = hooks.len(),
+                                "a hook refused a request on a route that opens no unit"
+                            );
+                            hook_refusal = Some(hooks);
+                        }
                     }
                     (data::refusal_response(refused.items, &source)?, None)
                 }
@@ -321,7 +327,10 @@ async fn serve(
     };
     Ok(UnbilledResponse {
         response,
-        authority: UnbilledAuthority::Served(owner),
+        authority: match hook_refusal {
+            Some(hooks) => UnbilledAuthority::HookRefused(owner, hooks),
+            None => UnbilledAuthority::Served(owner),
+        },
         work: UnbilledWork(work),
     })
 }
