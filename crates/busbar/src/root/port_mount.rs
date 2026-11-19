@@ -491,10 +491,10 @@ pub(crate) async fn signed_of(
     Some(admitted.is_ok())
 }
 
-/// The model names a ROUTE_CATALOG route lists: the governed principal's view. A request that carries no governance
-/// context lists nothing.
-fn models_of(ctx: &PlaneReqCtx) -> Vec<String> {
-    let (Some(app), Some(gov)) = (app_of(&ctx.engine), ctx.gov.as_ref()) else {
+/// The model names a ROUTE_CATALOG route lists: the governed principal's view of the request's engine
+/// snapshot. A request that carries no governance context lists nothing.
+fn models_of(engine: &Arc<dyn std::any::Any + Send + Sync>, gov: Option<&GovCtx>) -> Vec<String> {
+    let (Some(app), Some(gov)) = (app_of(engine), gov) else {
         return Vec::new();
     };
     busbar_kernel::endpoints::catalog_names(&app, gov, &LaneQualifier::default())
