@@ -242,6 +242,19 @@ async fn rejected_upgrade_retires_original_tcp_writer_before_failed_receipt() {
     assert_eq!(script.dropped.load(Ordering::Relaxed), 1);
 }
 
+/// A framer that answers by `lean` alone and records nothing ([`TransportConn::lean`]).
+pub(crate) fn lean_script(lean: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>))) -> Script {
+    Script {
+        quarantined: false,
+        respond: Box::new(|_| Vec::new()),
+        lean: Some(lean),
+        seen: Arc::default(),
+        charges: Arc::default(),
+        credits: Credits::default(),
+        dropped: Arc::default(),
+    }
+}
+
 /// The log a scripted framer records the engine's credits in.
 type Credits = Arc<Mutex<Vec<(u64, u64)>>>;
 

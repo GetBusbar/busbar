@@ -831,6 +831,23 @@ impl TransportConn {
         Self::scripted_stating(script, stall_ms, now, session)
     }
 
+    /// A session whose framer answers by `answer` alone (no state, nothing recorded): what a test of a
+    /// connection that drives a session (the native dial's) puts in place of a port's.
+    #[cfg(test)]
+    pub(crate) fn lean(
+        answer: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>)),
+        multiplex: bool,
+        now: Instant,
+    ) -> Self {
+        Self::scripted_as(tests::lean_script(answer), None, now, multiplex)
+    }
+
+    /// The reading the last crossing of this session stated (tests only).
+    #[cfg(test)]
+    pub(crate) fn stated_now(&self) -> Instant {
+        self.answers.now
+    }
+
     /// As [`Self::scripted_as`], stating exactly `session` (a test of the windows states small ones).
     #[cfg(test)]
     pub(crate) fn scripted_stating(
