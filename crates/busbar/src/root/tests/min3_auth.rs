@@ -309,7 +309,7 @@ async fn store_app() -> Arc<busbar_kernel::state::App> {
     std::fs::write(&operator_token, "actual-min3-auth-operator")
         .expect("write the operator credential");
     let operator = plugins::bind_operator();
-    let mut document = serde_json::json!({
+    let mut document = busbar_contract::json::json!({
         "public_url": "https://gw.example",
         "providers": {},
         "models": {},
@@ -318,11 +318,11 @@ async fn store_app() -> Arc<busbar_kernel::state::App> {
         "store": { "module": module, "settings": plugins::application_store_settings(&directory) },
         "advanced": {},
     });
-    document["identity-providers"][operator] = serde_json::json!({
+    document["identity-providers"][operator] = busbar_contract::json::json!({
         "module": operator, "settings": { "sha256": plugins::operator_sha256_of(&operator_token) },
     });
     let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
+        &document,
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the deployment parses");

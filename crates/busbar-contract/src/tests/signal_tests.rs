@@ -185,13 +185,13 @@ fn the_two_retired_signals_load_with_a_warning_and_are_gone() {
     }
 
     // The same through a config document: it loads, and the two are not in what was loaded.
-    let stated: Stated = serde_json::from_str(
+    let stated: Stated = crate::json::parse_str(
         r#"{"signals": ["candidate_error_rate", "candidate_breaker_state", "response_tokens_out"]}"#,
     )
     .expect("an old config that names a retired signal still loads");
     assert_eq!(stated.signals, [Signal::CandidateBreakerState]);
     let only_retired: Stated =
-        serde_json::from_str(r#"{"signals": ["response_tokens_out"]}"#).unwrap();
+        crate::json::parse_str(r#"{"signals": ["response_tokens_out"]}"#).unwrap();
     assert!(only_retired.signals.is_empty());
 }
 
@@ -216,8 +216,8 @@ fn only_the_two_signals_hook_3_0_stopped_sending_are_retired() {
 /// make `signals:` accept a misspelling.
 #[test]
 fn a_signal_that_never_existed_is_still_refused_at_load() {
-    assert!(serde_json::from_str::<Stated>(r#"{"signals": ["candidate_eror_rate"]}"#).is_err());
-    let none: Stated = serde_json::from_str("{}").unwrap();
+    assert!(crate::json::parse_str::<Stated>(r#"{"signals": ["candidate_eror_rate"]}"#).is_err());
+    let none: Stated = crate::json::parse_str("{}").unwrap();
     assert!(none.signals.is_empty());
 }
 

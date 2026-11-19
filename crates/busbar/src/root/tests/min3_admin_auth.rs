@@ -363,7 +363,9 @@ fn an_unregistered_auth_module_is_refused_with_the_1_5_5_words_on_the_native_bin
         env!("BUSBAR_CORE_DIR"),
         "/../../testing/shadow-oracle/golden/1.5.5/cells/boot.refusal__BOOT-133__boot.json"
     ));
-    let cell: serde_json::Value = serde_json::from_str(GOLDEN).expect("the golden cell parses");
+    use busbar_contract::json::JsonValueTrait as _;
+    let cell: busbar_contract::json::Value =
+        busbar_contract::json::parse_str(GOLDEN).expect("the golden cell parses");
     let golden = cell["effects"]["stderr"]
         .as_str()
         .expect("the cell records stderr")
