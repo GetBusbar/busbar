@@ -104,50 +104,29 @@ pub(crate) fn bind_jwt_bearer(
             ));
             continue;
         }
+        // The provider keeps the documented 1.6 shape, `providers.<p>: {auth: jwt-bearer, api_key:
+        // <reference>}` (docs/migration-1.6.md, docs/providers.md): core opens its implicit binding
+        // `<p>-outbound` from it, and the converting open files the settled credential back as the
+        // provider's `api_key`. Only the binding's credential slot is marked.
         let instance = format!("{name}-outbound");
-        let credential = entry.remove_key("api_key").unwrap_or(Value::Null);
-        let mut settings: Pairs = Vec::new();
-        for key in FORWARDED {
-            let authored = entry.remove_key(key);
-            let value = authored.or_else(|| listed.and_then(|c| c.get(key)).cloned());
-            if let Some(value) = value.filter(|v| !v.is_null()) {
-                settings.insert_key(key, value);
-            }
-        }
-        entry.insert_key("auth", Value::from(instance.as_str()));
-        let auth = root
-            .entry_or_insert_with("auth", || Value::Map(Vec::new()))
-            .as_mapping_mut()
-            .ok_or_else(|| Refusal::Config("auth: is not a mapping".into()))?;
-        if auth.get_key(instance.as_str()).is_some() {
+        let taken = root
+            .get_key("identity-providers")
+            .and_then(|providers| providers.get(instance.as_str()))
+            .is_some();
+        if taken {
             return Err(Refusal::Config(format!(
-                "auth.{instance}: the name the 1.5.5 jwt-bearer provider `{name}` is migrated to is \
-                 already taken; rename that instance, then boot again"
+                "identity-providers.{instance}: the name core gives the 1.5.5 jwt-bearer provider \
+                 `{name}`'s binding is already taken; rename that instance, then boot again"
             )));
         }
-        let config: Pairs = vec![
-            (Value::from("style"), Value::from(JWT_BEARER)),
-            (Value::from("credential"), credential),
-            (Value::from("settings"), Value::Map(settings)),
-        ];
-        let module: Pairs = vec![(
-            Value::from(crate::styles::DEFERRED),
-            Value::from(JWT_BEARER),
-        )];
-        auth.insert_key(
-            instance.as_str(),
-            Value::Map(vec![
-                (Value::from("module"), Value::Map(module)),
-                (Value::from("config"), Value::Map(config)),
-            ]),
-        );
         marks.push(Mark {
             instance: vec!["auth".to_owned(), instance.clone()],
             pointer: "/credential".to_owned(),
         });
         report.push(format!(
-            "providers.{name}: its 1.5.5 jwt-bearer credential is bound as auth.{instance}; the \
-             auth plugin converts a 1.5.5 key-file reference on this boot"
+            "providers.{name}: its 1.5.5 jwt-bearer credential stays its api_key, presented through \
+             core's binding auth.{instance}; the auth plugin converts a 1.5.5 key-file reference to \
+             `api_key: {{file: <path>}}` on this boot"
         ));
     }
     Ok(())
