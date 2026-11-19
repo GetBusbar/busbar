@@ -269,7 +269,6 @@ auth:
     keys:
       "*": {binding}
 mcp:
-  canonical_uri: "http://127.0.0.1:{data}{DOOR}"
   format: 2
   resource:
     authorization_servers: ["http://127.0.0.1:{admin}"]
@@ -435,7 +434,6 @@ async fn mint_tool_key(node: &Node) -> String {
         node,
         &json!({
             "name": "toolkind",
-            "audience": node.canonical_uri(),
             "allowed_mcp_servers": [SERVER],
             "allowed_mcp_tools": [format!("{SERVER}_{GRANTED}")],
         }),
