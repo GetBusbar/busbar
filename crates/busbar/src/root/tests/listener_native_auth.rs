@@ -266,11 +266,8 @@ fn seat(
     let seat = PortSeat {
         public_url: Some(PUBLIC_URL.into()),
         image: Arc::new(
-            busbar_kernel::plane_driver::image_identity::PlaneImageIdentity::new(
-                name.into(),
-                None,
-            )
-            .expect("the plane image identity"),
+            busbar_kernel::plane_driver::image_identity::PlaneImageIdentity::new(name.into(), None)
+                .expect("the plane image identity"),
         ),
         instance: name.into(),
         request_routes: Arc::new(
@@ -368,7 +365,7 @@ fn assemble(
         &owners,
         None,
     )
-        .expect("the data slot assembles over the stated routes");
+    .expect("the data slot assembles over the stated routes");
     let mut app = base.clone();
     crate::root::serve::install_native_slots(
         &mut app,
@@ -522,7 +519,10 @@ impl Rig {
         }
     }
 
-    fn connect_on(listener: &PhysicalListener, budget: &Arc<ProcessAdmission>) -> PhysicalConnection {
+    fn connect_on(
+        listener: &PhysicalListener,
+        budget: &Arc<ProcessAdmission>,
+    ) -> PhysicalConnection {
         listener.connect(
             AcceptedConnection::capture(
                 &budget.connection_storage(AdmissionClass::Data),
@@ -574,8 +574,11 @@ impl Rig {
         path: &str,
         fields: Vec<(String, Vec<u8>)>,
     ) -> (CompletingPhysicalRequest, StreamOwner) {
-        let arrival = Arrival::at(busbar_kernel::store::monotonic_ns(), Duration::from_secs(30))
-            .expect("the arrival's deadline");
+        let arrival = Arrival::at(
+            busbar_kernel::store::monotonic_ns(),
+            Duration::from_secs(30),
+        )
+        .expect("the arrival's deadline");
         let mut head = Head::default();
         head.method = "POST".into();
         head.target = path.into();
@@ -658,12 +661,7 @@ async fn verify(
 
 impl Rig {
     /// A request the route admits, joined to its physical arrival as the listener joins it.
-    async fn admitted(
-        &self,
-        stream: u64,
-        path: &str,
-        fields: Vec<(String, Vec<u8>)>,
-    ) -> Admitted {
+    async fn admitted(&self, stream: u64, path: &str, fields: Vec<(String, Vec<u8>)>) -> Admitted {
         let (mut request, _owner) = self.arrive(stream, path, fields);
         let authorization = match verify(&mut request).await {
             Ok(authorization) => authorization,
@@ -699,8 +697,7 @@ impl Rig {
             .data_for(request.binding())
             .expect("the route has its data completion");
         let seat = self.seat_of(&request).clone();
-        let Ok((response, _refusal)) =
-            super::data::refuse_prepared(request, failed, &route, &seat)
+        let Ok((response, _refusal)) = super::data::refuse_prepared(request, failed, &route, &seat)
         else {
             panic!("{path}: a denial has its answer")
         };
@@ -754,8 +751,11 @@ impl Rig {
         fields: Vec<(String, Vec<u8>)>,
     ) -> (CompletingPhysicalRequest, StreamOwner) {
         let (_, method, _) = self.keyed_core();
-        let arrival = Arrival::at(busbar_kernel::store::monotonic_ns(), Duration::from_secs(30))
-            .expect("the arrival's deadline");
+        let arrival = Arrival::at(
+            busbar_kernel::store::monotonic_ns(),
+            Duration::from_secs(30),
+        )
+        .expect("the arrival's deadline");
         let mut head = Head::default();
         head.method = method.as_str().into();
         head.target = path.into();
@@ -853,8 +853,12 @@ async fn actual_inbound_keys_preserve_resolution_revocation_rotation_and_carrier
         nobody
     );
     assert_eq!(
-        rig.unverified(17, KEYED, vec![("x-api-key".into(), new.clone().into_bytes())])
-            .await,
+        rig.unverified(
+            17,
+            KEYED,
+            vec![("x-api-key".into(), new.clone().into_bytes())]
+        )
+        .await,
         nobody,
         "a token on a carrier the route does not read is no credential"
     );
@@ -863,7 +867,9 @@ async fn actual_inbound_keys_preserve_resolution_revocation_rotation_and_carrier
     let (key, token) = rig.mint("inbound-gate").await;
     let (mut request, _owner) = rig.arrive(19, KEYED, bearer(&token));
     let binding = request.binding().clone();
-    let route = slot_of(&request).data_for(&binding).expect("data completion");
+    let route = slot_of(&request)
+        .data_for(&binding)
+        .expect("data completion");
     let preparation = request.begin_data_preparation().expect("the latch");
     let pending = match route
         .prepare(
@@ -946,9 +952,15 @@ async fn actual_ticket_preflight_preserves_unspent_custody_and_invalid_prefix_re
 
     // Neither spent it: alone, on its route, it admits once, as its issuer.
     let admitted = rig.admitted(11, TICKETED, bearer(&ticket)).await;
-    assert_eq!(admitted.key, key.id, "the ticket runs under its issuer's key");
+    assert_eq!(
+        admitted.key, key.id,
+        "the ticket runs under its issuer's key"
+    );
     assert_eq!(admitted.subject, subject);
-    assert_eq!(admitted.ticket_record.as_deref(), Some(&b"session-config"[..]));
+    assert_eq!(
+        admitted.ticket_record.as_deref(),
+        Some(&b"session-config"[..])
+    );
     assert_eq!(
         rig.unverified(13, TICKETED, bearer(&ticket)).await,
         nobody,
@@ -1027,8 +1039,7 @@ async fn actual_inbound_generation_keeps_only_original_request_authority() {
     );
 
     // The new generation's slot has no completion for a binding of the old one.
-    let new_slot =
-        crate::root::serve::native_slot(&second, "listen").expect("the reload's slot");
+    let new_slot = crate::root::serve::native_slot(&second, "listen").expect("the reload's slot");
     assert!(new_slot.data_for(&pending_binding).is_err());
     assert!(!Arc::ptr_eq(
         new_slot.prepared(),
