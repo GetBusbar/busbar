@@ -80,6 +80,7 @@ fn every_seat_is_given_the_services_the_boot_can_build_and_no_more() {
     assert!(services.entitlements.is_none());
     assert!(services.signer.is_none());
     assert!(services.connections.is_none());
+    // SIGHT/TRUST: the serving kernel's trust book when one is given; none given here, so unknown.
     assert!(services.trust.is_none());
     assert!(services.media.is_none());
 }
