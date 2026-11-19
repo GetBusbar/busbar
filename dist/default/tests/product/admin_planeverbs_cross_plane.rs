@@ -68,7 +68,11 @@ fn mounted_plane_admin_routes() -> std::collections::BTreeSet<(String, String, S
         else {
             continue;
         };
-        for route in describe.routes.iter().filter(|r| r.flags & ROUTE_ADMIN != 0) {
+        for route in describe
+            .routes
+            .iter()
+            .filter(|r| r.flags & ROUTE_ADMIN != 0)
+        {
             let mut named = 0;
             for method in METHODS {
                 if route.methods & method_bit(method) != 0 {
@@ -114,9 +118,7 @@ fn the_mounted_plane_admin_routes_are_the_frozen_table() {
     );
     for (method, path, image) in &mounted {
         assert!(
-            ADMIN_VERBS
-                .iter()
-                .any(|(m, p, _)| m == method && p == path),
+            ADMIN_VERBS.iter().any(|(m, p, _)| m == method && p == path),
             "`{image}` mounts the admin verb {method} {path}, which the frozen ADMIN_VERBS table \
              does not hold: its admission scope is unfrozen"
         );
