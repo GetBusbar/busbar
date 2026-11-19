@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! STEPS[0]: a 1.5.5 jwt-bearer provider's credential becomes an explicit outbound binding, and its
-//! slot is marked in core's side table (LEGACY-KEYFILE-MARKER r2, adopted, §3 and §7).
+//! STEPS[0]: a 1.5.5 jwt-bearer provider's credential slot is marked in core's side table
+//! (LEGACY-KEYFILE-MARKER r2, adopted, §3 and §7).
 //!
 //! A provider whose effective 1.5.5 style is `jwt-bearer` (the deployment `auth`, else the catalog's)
-//! and which a model reaches gets `auth.<p>-outbound = {module: {"$style": jwt-bearer}, config:
-//! {style, credential, settings}}`. The provider names that instance, and loses `api_key` and the
-//! forwarded keys. The credential slot is recorded in the plan's side table as a [`Mark`]. The
-//! written text never carries `$migrated`: core inserts it only at the migrating bind. An unreached
-//! jwt-bearer provider gets no binding (1.5.5 never resolved its key). Core never reads a
-//! credential's value here.
+//! and which a model reaches keeps the documented 1.6 shape `providers.<p>: {auth: jwt-bearer,
+//! api_key: <reference>}` (docs/migration-1.6.md, docs/providers.md) as written. Core opens its
+//! implicit binding `auth.<p>-outbound` (`{style, credential, settings}`, the credential being the
+//! provider's `api_key`) from it, and the slot `/credential` of that binding is recorded in the plan's
+//! side table as a [`Mark`]; the converting open files the settled credential back as the provider's
+//! `api_key` (`BagPlacement::ProviderCredential`). The written text never carries `$migrated`: core
+//! inserts it only at the migrating bind. An unreached jwt-bearer provider is not bound (1.5.5 never
+//! resolved its key). Core never reads a credential's value here.
 
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
@@ -21,9 +23,6 @@ pub const MIGRATED: &str = "$migrated";
 
 /// The 1.5.5 style word this pass binds.
 const JWT_BEARER: &str = "jwt-bearer";
-
-/// The provider keys 1.5.5 forwarded to a jwt-bearer credential (the binding's `settings`).
-const FORWARDED: [&str; 3] = ["token_url", "scope", "subject"];
 
 /// One slot in the plan's side table: the instance's document path and the pointer, relative to its
 /// `config`, whose value is 1.5.5's.

@@ -135,6 +135,35 @@ LITERAL private or loopback address (`127.0.0.1`, `::1`, `10/8`, `172.16/12`, `1
 `100.64/10`, link-local). It does not resolve names in order to classify them, because a name it
 cannot classify might point anywhere, so it fails closed. There is no opt-out field.
 
+### A provider behind a private certificate authority
+
+A provider served over `https://` with a certificate from your own CA (an internal vLLM gateway, a
+self-hosted proxy) needs no provider-level CA key. The CA is trusted in the one outbound trust store,
+[`outbound.tls`](configuration.md#advancedtls), scoped to that provider's host, so the same anchor
+validation, fingerprint log, audit record and expiry sweep apply as for every other outbound dial:
+
+```yaml
+# providers.yaml
+internal-vllm:
+  protocol: openai
+  base_url: https://vllm.corp.internal/v1
+  error_map: {}
+```
+
+```yaml
+# config.yaml
+outbound:
+  tls:
+    destinations:
+      - match: vllm.corp.internal          # the base_url host: exact name, IP or CIDR
+        trust_anchors: [ { file: /etc/busbar/ca/corp-root.pem } ]
+```
+
+The anchors of a matching entry replace the bundled roots for that host alone (add
+`include_roots: true` to keep them). The certificate chain, host name and validity are always
+verified; no setting turns verification off. List the CA that issued the server's certificate, not
+the server certificate itself (BUSBAR-3137).
+
 ### Mixing local and hosted in one pool
 
 Local members sit in a pool beside hosted ones and take part in the same failover, breaker and policy
