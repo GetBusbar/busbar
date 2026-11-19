@@ -23,10 +23,10 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use busbar_contract::json::json;
 use e2e_support::{
     abstain, chat_answer, delivery, llm, post_json, Deployment, Scripted, CHAT, WAIT,
 };
-use busbar_contract::json::json;
 
 #[test]
 fn an_answered_request_is_delivered_whole_and_its_record_states_the_body_bytes() {
