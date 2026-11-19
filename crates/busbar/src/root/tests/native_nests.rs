@@ -797,6 +797,64 @@ mod nest_custody {
         rig.nothing_ran_or_charged(0, &[parent.id], "anonymous parent");
     }
 
+    /// SECURITY, LEDGER S-R11 (cut-root/TESTS.tsv:283; the v1.5.5 case drove the deleted DoorSteps): a
+    /// child carrying a host grant bound to one target of a pooled llm route. The native nest has no
+    /// checked target-binding or spend-cap input (PortUpstream; NEEDS S-R11 part 2), so it cannot narrow
+    /// a pooled walk to the bound target, and it walks nothing: a grant bound to a pool member and one
+    /// bound outside the pool are both refused CONSTRAINTS_UNAVAILABLE before any plane call, money unit,
+    /// input reservation or frame opens. The same parent's child without a grant is served, so the grant
+    /// alone is what refuses.
+    #[tokio::test]
+    async fn child_grant_on_a_pooled_llm_target_walks_only_the_target() {
+        use busbar_kernel::hook_child::{Cancellation, Constraints, Grant};
+        let key = payer();
+        for binding in ["m-anthropic", "m-other"] {
+            let rig = seat_rig().await;
+            let parent = rig.parent(Some(&key));
+            let mut child = nest(parent.id, Some(Arc::clone(&key)));
+            child.constraints = Some(Constraints {
+                grant: Arc::new(Grant {
+                    revision: 1,
+                    plane: "seat".to_string(),
+                    operation: "op".to_string(),
+                    target: "/call/local".to_string(),
+                    target_binding: binding.to_string(),
+                    max_input_bytes: 1024,
+                    max_output_bytes: 1024,
+                    max_children: 1,
+                    timeout_ms: 1_000,
+                    max_budget_micros: 1_000_000,
+                }),
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                cancellation: Arc::new(Cancellation::default()),
+            });
+            assert_eq!(
+                child.constraints.as_ref().map(|c| c.grant.validate()),
+                Some(Ok(())),
+                "{binding}: the grant itself is well formed"
+            );
+            assert_eq!(
+                NativeNests::run(Arc::clone(&rig.snapshot), &parent.context, &child, 0, ROUTE)
+                    .await,
+                NestReply::Unserved(CONSTRAINTS_UNAVAILABLE),
+                "{binding}: a granted child is never served unconstrained"
+            );
+            rig.nothing_ran_or_charged(1, &[parent.id], binding);
+        }
+
+        let rig = seat_rig().await;
+        let parent = rig.parent(Some(&key));
+        assert_ne!(
+            rig.run(&parent, Some(Arc::clone(&key))).await,
+            NestReply::Unserved(CONSTRAINTS_UNAVAILABLE)
+        );
+        assert_eq!(
+            rig.plane.calls.load(Ordering::SeqCst),
+            1,
+            "the same parent's child without a grant reaches its plane"
+        );
+    }
+
     /// Retire the parent while its child runs, as its unit's cleanup does: its frame goes, its
     /// own share of the admitted request is dropped, its money settles and its record ends.
     /// `child_frame_too`: the child's own nested frame is cancelled as well.

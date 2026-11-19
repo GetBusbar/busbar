@@ -349,6 +349,7 @@ async fn catalog_with_registration_collision(collision: bool) -> (CatalogSeat, S
                 min3_provider_catalog::Allocation {
                     destination: busbar_contract::dest::DestinationId::new(100 + i as u64),
                     need: NeedId(100 + i as u32),
+                    websocket: NeedId(200 + i as u32),
                     upstream: format!("catalog-{i}").into(),
                 },
             )
@@ -473,8 +474,15 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
             matches!(target.identity, busbar_kernel::plane_driver::port_upstream::TargetIdentity::Model {dialect, model} if &*dialect == "wire" && &*model == "wire-model")
         );
     }
-    assert_eq!(table.declared.lock().unwrap().len(), pool.members.len());
-    assert_eq!(table.anchored.lock().unwrap().len(), pool.members.len());
+    // Every network member here is http(s): its own need and its WebSocket spelling's.
+    assert_eq!(
+        table.declared.lock().unwrap().len(),
+        2 * pool.members.len()
+    );
+    assert_eq!(
+        table.anchored.lock().unwrap().len(),
+        2 * pool.members.len()
+    );
 }
 
 #[tokio::test]
@@ -665,21 +673,28 @@ async fn a_seat_with_configured_upstreams_is_composed_with_its_walk_and_its_carr
         *table.declared.lock().unwrap(),
         [
             (seat_owner(7), NeedId(0), "https".to_owned()),
+            (seat_owner(7), NeedId(2), "wss".to_owned()),
             (seat_owner(7), NeedId(1), "http".to_owned()),
+            (seat_owner(7), NeedId(3), "ws".to_owned()),
         ],
-        "one need per network upstream, on the seat's own owner"
+        "each network upstream's own need and its WebSocket spelling's, on the seat's own owner"
     );
     let anchored = table.anchored.lock().unwrap().clone();
     assert_eq!(
         anchored.len(),
-        2,
-        "each member seals its own trust and private-reach policy"
+        4,
+        "each member seals its own trust and private-reach policy on every need it opens"
     );
     assert_eq!(anchored[0].0, NeedId(0));
     assert!(anchored[0]
         .2
         .as_deref()
         .is_some_and(|pin| pin.starts_with("sha256/")));
+    assert_eq!(
+        (anchored[1].0, anchored[1].1.as_str(), &anchored[1].2),
+        (NeedId(2), "wss://alpha.example/v1", &anchored[0].2),
+        "the pin holds on the WebSocket spelling too"
+    );
 
     // The carrier reads the same table: a CHANNEL to a configured upstream finds it, any other name does not.
     let session = wiring.carrier.session();

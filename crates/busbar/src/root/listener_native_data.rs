@@ -723,8 +723,9 @@ pub(super) async fn prepare_for(
     let authorized = request
         .complete(authorization)
         .map_err(|_| InputError::Invalid)?;
-    let mut allocation =
-        NativeDataAllocation::register(authorized).map_err(|_| InputError::Invalid)?;
+    let mut allocation = NativeDataAllocation::register(authorized)
+        .map_err(|_| InputError::Invalid)?
+        .with_downgrades(billing.governance());
     let classes = seat.driver.usage_classes();
     let fee_units = seat.driver.fee_units();
     let (native_node, unit, ordinary) = node

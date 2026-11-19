@@ -160,6 +160,8 @@ impl Binder {
             let handle = push_secret(&mut entry, reference, node)?;
             replace(&mut doc, at, SECRET, handle);
         }
+        // The bind's one clock reading, taken only when a trust path is present: every anchor is judged in force now.
+        let now = (!trust_at.is_empty()).then(std::time::SystemTime::now);
         for at in &trust_at {
             let Some(node) = doc.pointer(at) else {
                 continue;
@@ -167,12 +169,13 @@ impl Binder {
             if node.is_null() {
                 continue;
             }
-            let anchor =
-                node.as_str()
-                    .and_then(pem::trust_anchor)
-                    .ok_or_else(|| BindError::BadPem {
-                        pointer: at.as_str().into(),
-                    })?;
+            let anchor = node
+                .as_str()
+                .zip(now)
+                .and_then(|(text, now)| pem::trust_anchor(text, now).ok())
+                .ok_or_else(|| BindError::BadPem {
+                    pointer: at.as_str().into(),
+                })?;
             entry.trust_text.push(node.clone());
             entry.trust.push(Arc::new(anchor));
             if entry.secrets.len() + entry.trust.len() > MAX_BINDINGS {

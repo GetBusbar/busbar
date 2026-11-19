@@ -2563,4 +2563,67 @@ mod trust_relay {
             "every forged op is refused as does-not-serve, in intent order"
         );
     }
+
+    /// LEDGER S-C6 (cut/TESTS.tsv:500; the old `serve_tests.rs` case drove the deleted admin serve table): a
+    /// route the admin gate lent no trust authority cannot decide trust. Natively no route can (the S-C4 case
+    /// above is an admitted operator on an admin route); these are the other routes a forged decision could
+    /// ride: an admin route with no admitted principal, a data route under a verified principal and an
+    /// anonymous data route. On each, core asks the host only the genuine read and answers every forged op
+    /// DISTRUST_UNKNOWN.
+    #[test]
+    fn plane_route_without_trust_verbs_cannot_decide() {
+        let forged = [service_op::TRUST_DECIDE, 0, u32::MAX];
+        let cases: [(Option<u32>, Option<(&str, &[u8])>, &str); 3] = [
+            (
+                Some(7),
+                None,
+                "an admin route the gate admitted no principal on",
+            ),
+            (
+                None,
+                Some(("member-bob", &b"ID-MEMBER"[..])),
+                "a data route under a verified principal",
+            ),
+            (None, None, "an anonymous data route"),
+        ];
+        for (route, principal, case) in cases {
+            let mut request: Vec<It> = forged.iter().map(|&op| It::TrustOp { op }).collect();
+            request.push(It::TrustServes {
+                item: Some(("tool", Some([4; 32]))),
+            });
+            let script = Script {
+                request,
+                ..Script::default()
+            };
+            let host = Host {
+                distrust: DISTRUST_NOT_APPROVED,
+                ..Host::default()
+            };
+            let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+            let mut resolver = Resolver::new(&host, None);
+            if let Some(route) = route {
+                resolver = resolver.with_route(route);
+            }
+            if let Some((subject, identity)) = principal {
+                resolver = resolver.with_principal(subject, identity);
+            }
+            finish(task.resolve(first, &resolver, &Quiet)).unwrap();
+
+            assert_eq!(
+                host.seen(),
+                ["trust_serves github item=Some((\"tool\", true))"],
+                "{case}: no decision reaches the host, only the genuine read"
+            );
+            assert_eq!(
+                trust_answers(&only_piece(&script, P_TRUST)),
+                [
+                    (service_op::TRUST_DECIDE, DISTRUST_UNKNOWN, vec![]),
+                    (0, DISTRUST_UNKNOWN, vec![]),
+                    (u32::MAX, DISTRUST_UNKNOWN, vec![]),
+                    (8, DISTRUST_NOT_APPROVED, vec![]),
+                ],
+                "{case}: every forged op is refused as does-not-serve"
+            );
+        }
+    }
 }

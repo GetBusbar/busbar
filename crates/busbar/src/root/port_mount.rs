@@ -697,7 +697,7 @@ async fn answer(
                 Arc::clone(&app.cost),
                 now_s,
             ) {
-                Ok(allocation) => allocation,
+                Ok(allocation) => allocation.with_downgrades(billing.governance()),
                 Err(_) => return failed(StatusCode::SERVICE_UNAVAILABLE),
             };
             let Some(original_route) = seat.retain_route(&invocation.context, route.route) else {

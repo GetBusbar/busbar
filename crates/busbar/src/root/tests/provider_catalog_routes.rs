@@ -80,6 +80,7 @@ fn allocated(plan: &CatalogPlan) -> Allocations {
                 Allocation {
                     destination: DestinationId::new(100 + i as u64),
                     need: NeedId(100 + i as u32),
+                    websocket: NeedId(200 + i as u32),
                     upstream: format!("catalog-{i}").into(),
                 },
             )
@@ -124,6 +125,7 @@ fn catalog_route_requires_the_actual_roots_allocation_for_every_pair() {
         Allocation {
             destination: DestinationId::new(999),
             need: NeedId(999),
+            websocket: NeedId(998),
             upstream: "unowned".into(),
         },
     );
@@ -225,7 +227,10 @@ fn a_catalog_url_with_userinfo_does_not_become_a_model_route() {
         Ok(_) => panic!("userinfo accepted"),
         Err(error) => error,
     };
-    assert!(error.contains("configured provider destination"));
+    assert!(
+        error.contains("`providers.p.base_url` carries userinfo"),
+        "{error}"
+    );
     assert!(!error.contains("DO_NOT_ECHO"));
 }
 

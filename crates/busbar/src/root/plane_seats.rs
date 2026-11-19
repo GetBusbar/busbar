@@ -865,6 +865,34 @@ fn egress_of(
                             member.upstream
                         )
                     })?;
+            // Every need the member rides (its WebSocket spelling) is declared over its own scheme and
+            // held to the member's anchors and private reach exactly as its own need is.
+            for (need, _) in &route.rides {
+                let base_url = route
+                    .ride(need.0.checked_add(1).ok_or("ride need IDs exhausted")?)
+                    .ok_or("a member's ride has no base URL")?
+                    .base_url;
+                table
+                    .declared
+                    .declare(owner, *need, &upstream_need(base_url), None, None)
+                    .map_err(|refused| {
+                        format!(
+                            "upstream `{}` of plane `{instance}` cannot be reached over its WebSocket \
+                             spelling: the connection table refused its scheme or target ({refused:?})",
+                            member.upstream
+                        )
+                    })?;
+                table
+                    .conns
+                    .anchor(owner, *need, &route.provider, base_url, route.anchors_for(*need))
+                    .map_err(|refused| {
+                        format!(
+                            "upstream `{}` of plane `{instance}`: its trust anchors could not be sealed \
+                             on its WebSocket spelling ({refused:?})",
+                            member.upstream
+                        )
+                    })?;
+            }
         }
     }
     let names: Vec<(busbar_kernel_egress::ports::DestinationId, String)> = pool

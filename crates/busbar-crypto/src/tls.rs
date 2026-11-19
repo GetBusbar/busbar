@@ -189,3 +189,75 @@ pub fn signing_key(
 ) -> Result<Arc<dyn rustls::sign::SigningKey>, rustls::Error> {
     provider().key_provider.load_private_key(key.clone_key())
 }
+
+/// How long before its `notBefore` a trust anchor is already held in force: five minutes of clock skew, the trust
+/// store's tolerance (BUSBAR-3137: "not yet valid (more than five minutes before `notBefore`)").
+pub const ANCHOR_NOT_BEFORE_TOLERANCE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// THE TRUST-ANCHOR RULE: whether the DER certificate `der`, configured by an operator as a root, can serve as one
+/// at `now`. It must be an X.509 v3 certificate in force (`notBefore`, with [`ANCHOR_NOT_BEFORE_TOLERANCE`], to
+/// `notAfter`), and either a CA (`basicConstraints CA:TRUE`, `keyCertSign` when `keyUsage` is present, taken by
+/// rustls as an anchor) or a self-signed certificate that verifies as its own root (a server's own `CA:FALSE`
+/// certificate configured as its root: the documented self-signed-upstream recipe). A leaf another CA issued can
+/// verify nothing and is refused. Err = why, in words that never repeat the certificate.
+pub fn check_trust_anchor(der: &[u8], now: std::time::SystemTime) -> Result<(), String> {
+    use x509_cert::der::Decode as _;
+    use x509_cert::ext::pkix::{BasicConstraints, KeyUsage};
+    let cert = x509_cert::Certificate::from_der(der)
+        .map_err(|e| format!("it is not an X.509 certificate: {e}"))?;
+    let tbs = cert.tbs_certificate();
+    if tbs.version() != x509_cert::Version::V3 {
+        return Err("it is not an X.509 v3 certificate".into());
+    }
+    let secs = |t: x509_cert::time::Time| t.to_unix_duration().as_secs();
+    let not_before = secs(tbs.validity().not_before);
+    let not_after = secs(tbs.validity().not_after);
+    let at = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if not_before > at.saturating_add(ANCHOR_NOT_BEFORE_TOLERANCE.as_secs()) {
+        return Err(format!("it is not valid yet (notBefore {not_before})"));
+    }
+    if at >= not_after {
+        return Err(format!("it has expired (notAfter {not_after})"));
+    }
+    let ca = tbs
+        .get_extension::<BasicConstraints>()
+        .map_err(|e| format!("its basicConstraints do not parse: {e}"))?
+        .is_some_and(|(_, bc)| bc.ca);
+    let anchor = CertificateDer::from(der);
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(anchor.clone())
+        .map_err(|e| format!("rustls does not accept it as a trust anchor: {e}"))?;
+    if ca {
+        if let Some((_, ku)) = tbs
+            .get_extension::<KeyUsage>()
+            .map_err(|e| format!("its keyUsage does not parse: {e}"))?
+        {
+            if !ku.key_cert_sign() {
+                return Err("it is a CA whose keyUsage does not include keyCertSign".into());
+            }
+        }
+        return Ok(());
+    }
+    // Not a CA: only a certificate that is its own issuer verifies anything as a root. Judged in force at `now`,
+    // or at its notBefore when that is within the tolerance ahead.
+    let parsed = rustls::server::ParsedCertificate::try_from(&anchor)
+        .map_err(|e| format!("it does not parse as a certificate: {e}"))?;
+    let when = rustls_pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+        at.max(not_before),
+    ));
+    rustls::client::verify_server_cert_signed_by_trust_anchor(
+        &parsed,
+        &roots,
+        &[],
+        when,
+        webpki_algs(),
+    )
+    .map_err(|_| {
+        "it is neither a CA certificate (basicConstraints CA:TRUE) nor a self-signed certificate that \
+         verifies as its own root: list the CA that issued it"
+            .to_owned()
+    })
+}

@@ -1,0 +1,648 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! A NATIVE REGISTRATION'S TLS, END TO END (P095-13, PROOF-093-G:58..66, SECURITY-OWED rows 4..8): a plane's member
+//! registration is split from its config by core (`busbar_kernel::upstreams::declared`, as the root's MIN-3 boot
+//! does), composed into the seat's pool (`SeatPool::of`), and its route's anchors are sealed on the connector for
+//! the member's need exactly as the root's seat egress does (`plane_seats::egress_of`: `anchor(owner, need,
+//! provider, base_url, anchors)`). The connector is handed the default distribution's own http image as its HTTP
+//! carrier (as the root does at boot) and dials a real TLS far end that reports, per connection, whether a
+//! handshake completed and every request byte it was sent.
+//!
+//! The registration grammar is the native one (`tls: {pin_spki, trust, client_identity}`): `tls.trust` is the
+//! member's own root (the former `tls.ca_cert_pem`), `tls.pin_spki` the far end's key pin (the former
+//! `pin: {mechanism: cert_spki}`).
+
+#![cfg(unix)]
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use busbar_contract::abi::host::conn::connector::{DIRECTION_OUTBOUND, EGRESS_DEFAULT, KEEP_NAMED};
+use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
+use busbar_contract::conn::{
+    ConnError, ConnId, Conns, DeclaredConns, InstanceId, OpenDesc, PieceKind, PollConns,
+};
+use busbar_contract::crypto::testing::rcgen::{
+    self, BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, PublicKeyData as _,
+};
+use busbar_contract::json::{json, Value};
+use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
+use busbar_contract::transport::trust::EgressTrust;
+use busbar_core_connector::native_dial::NativeCarrier;
+use busbar_core_connector::{Connector, Judged, Verdict};
+use busbar_kernel::plane_driver::port_egress::SeatPool;
+use busbar_plugin_abi::plane::CARRIER_HTTP;
+use busbar_plugin_test::fake_needs::FakeNeeds;
+use busbar_plugin_test::suites::harness::Harness;
+
+/// The plane instance the registrations are split for.
+const INSTANCE: &str = "p";
+/// The registration path the plane declares (member registrations are a map, one name per member).
+const MEMBERS: &[&str] = &["/members/*"];
+/// The native pin refusal (`native_dial.rs` `finish_handshake`).
+const PIN_REFUSED: &str = "the far end's key does not match the destination's pinned key";
+
+struct Free;
+
+impl StorageAccount for Free {
+    fn try_reserve(&self, _: usize) -> Result<(), StorageDenied> {
+        Ok(())
+    }
+    fn release(&self, _: usize) {}
+}
+
+/// A certificate and its key.
+struct Issued {
+    der: Vec<u8>,
+    pem: String,
+    key_der: Vec<u8>,
+    key_pem: String,
+    /// `tls.pin_spki`'s spelling of its key: 64 hex digits of the SHA-256 of its SubjectPublicKeyInfo.
+    pin_hex: String,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn issued(cert: &rcgen::Certificate, key: &KeyPair) -> Issued {
+    Issued {
+        der: cert.der().to_vec(),
+        pem: cert.pem(),
+        key_der: key.serialize_der(),
+        key_pem: key.serialize_pem(),
+        pin_hex: hex(&busbar_contract::crypto::sha256(
+            &key.subject_public_key_info(),
+        )),
+    }
+}
+
+/// A CA and the leaves it issues.
+struct Pki {
+    ca: Issued,
+    issuer: Issuer<'static, KeyPair>,
+}
+
+impl Pki {
+    fn new(name: &str) -> Self {
+        let key = KeyPair::generate().expect("a CA key");
+        let mut params = CertificateParams::new(Vec::<String>::new()).expect("CA parameters");
+        params.distinguished_name.push(DnType::CommonName, name);
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let cert = params.self_signed(&key).expect("the CA");
+        let ca = issued(&cert, &key);
+        Self {
+            ca,
+            issuer: Issuer::new(params, key),
+        }
+    }
+
+    /// A `CA:FALSE` leaf for `san`, with its own subject name.
+    fn leaf(&self, san: &str, name: &str) -> Issued {
+        let key = KeyPair::generate().expect("a leaf key");
+        let mut params = CertificateParams::new(vec![san.to_owned()]).expect("leaf parameters");
+        params.distinguished_name.push(DnType::CommonName, name);
+        params.is_ca = IsCa::ExplicitNoCa;
+        let cert = params.signed_by(&key, &self.issuer).expect("the leaf");
+        issued(&cert, &key)
+    }
+}
+
+/// A self-signed certificate for `127.0.0.1`, its own issuer under its own name: a leaf (`CA:FALSE`) or, with
+/// `ca`, a CA certificate (`CA:TRUE`) served as if it were one.
+fn self_signed(name: &str, ca: bool) -> Issued {
+    let key = KeyPair::generate().expect("a key");
+    let mut params = CertificateParams::new(vec!["127.0.0.1".to_owned()]).expect("parameters");
+    params.distinguished_name.push(DnType::CommonName, name);
+    params.is_ca = if ca {
+        IsCa::Ca(BasicConstraints::Unconstrained)
+    } else {
+        IsCa::ExplicitNoCa
+    };
+    let cert = params.self_signed(&key).expect("the certificate");
+    issued(&cert, &key)
+}
+
+/// What one connection to the far end saw: whether its handshake completed, and every request byte it was sent.
+type Saw = (bool, Vec<u8>);
+
+/// A TLS far end at `127.0.0.1` serving `leaf`: each request head is answered 200 `ok`; each connection reports
+/// what it saw when it ends.
+fn far_end(leaf: &Issued) -> (SocketAddr, Receiver<Saw>) {
+    let config = busbar_contract::crypto::tls::server_config(|b| {
+        b.with_no_client_auth().with_single_cert(
+            vec![rustls::pki_types::CertificateDer::from(leaf.der.clone())],
+            rustls::pki_types::PrivateKeyDer::try_from(leaf.key_der.clone())
+                .expect("the leaf key DER"),
+        )
+    })
+    .expect("the far end's TLS configuration");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the far end");
+    let addr = listener.local_addr().expect("its address");
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            let config = Arc::clone(&config);
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let _ = conn.set_read_timeout(Some(Duration::from_secs(20)));
+                let Ok(mut session) = rustls::ServerConnection::new(config) else {
+                    let _ = tx.send((false, Vec::new()));
+                    return;
+                };
+                while session.is_handshaking() {
+                    if session.complete_io(&mut conn).is_err() {
+                        let _ = tx.send((false, Vec::new()));
+                        return;
+                    }
+                }
+                let mut tls = rustls::StreamOwned::new(session, conn);
+                let mut got = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                let mut answered = 0;
+                loop {
+                    let n = match tls.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    got.extend_from_slice(&chunk[..n]);
+                    let heads = got.windows(4).filter(|w| *w == b"\r\n\r\n").count();
+                    while answered < heads {
+                        answered += 1;
+                        let _ = tls.write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                        );
+                        let _ = tls.flush();
+                    }
+                }
+                let _ = tx.send((true, got));
+            });
+        }
+    });
+    (addr, rx)
+}
+
+fn saw(rx: &Receiver<Saw>) -> Saw {
+    rx.recv_timeout(Duration::from_secs(20))
+        .expect("the far end reports the connection")
+}
+
+fn loopback(target: &str, _: u32, _: Judged) -> Option<Result<SocketAddr, Verdict>> {
+    Some(
+        target
+            .parse::<SocketAddr>()
+            .ok()
+            .filter(|address| address.ip().is_loopback())
+            .ok_or(busbar_contract::abi::host::service::DEST_UNRESOLVABLE),
+    )
+}
+
+fn need() -> ReadNeed {
+    ReadNeed {
+        direction: DIRECTION_OUTBOUND,
+        egress_class: EGRESS_DEFAULT,
+        transport: "https".into(),
+        auth: String::new(),
+        target_from: String::new(),
+        trust_from: String::new(),
+        details: ReadBlob {
+            fmt: 0,
+            flags: 0,
+            bytes: Vec::new(),
+        },
+        timeout_ms: 0,
+        keep_mode: KEEP_NAMED,
+        keep_response_headers: Vec::new(),
+        deny_response_headers: Vec::new(),
+    }
+}
+
+/// The process's one runtime (the connector's process reactor is installed once per process).
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        busbar_core_connector::io::install_process_reactor(rt.handle().clone());
+        rt
+    })
+}
+
+/// One plane instance's seat: the connector the root builds (an explicit TLS policy, so a member's own root may be
+/// added to it), its HTTP carrier the linked http image, and the registrations' needs declared and anchored as the
+/// seat's egress does.
+struct Seat {
+    owner: InstanceId,
+    connector: Connector,
+    pool: SeatPool,
+    _harness: Harness,
+}
+
+/// The registrations `members` (name -> registration) of one plane instance, owned by `owner`.
+fn seat(owner: u64, members: Value) -> Seat {
+    let split = busbar_kernel::upstreams::declared(
+        INSTANCE,
+        &json!({ "members": members }),
+        MEMBERS,
+        &busbar_kernel::plugin_config::upstream_anchor,
+    )
+    .expect("the registrations are admitted");
+    let pool = SeatPool::of(INSTANCE, &split.definitions).expect("the seat composes");
+    let harness = Harness::admit_linked(&busbar_transport_http::PLUGIN, FakeNeeds::new())
+        .expect("the linked http image admits");
+    let port = harness
+        .open_transport("busbar-transport-http", b"{}")
+        .expect("the linked http image opens");
+    let _ = runtime();
+    let connector = Connector::serving_with_trust(
+        Arc::new(loopback),
+        EgressTrust::default(),
+        Arc::new(|_, _| {}),
+    )
+    .expect("the trust builds");
+    connector
+        .carry_natively(
+            vec![NativeCarrier {
+                instance: Arc::from("busbar-transport-http"),
+                port,
+                carrier: CARRIER_HTTP,
+                stall_ms: None,
+            }],
+            StorageSource::new(Arc::new(Free) as Arc<dyn StorageAccount>),
+        )
+        .expect("the boot hand-over");
+    let owner = InstanceId(owner);
+    for member in &pool.members {
+        let route = &pool.routes[&member.destination];
+        DeclaredConns::declare(&connector, owner, route.need, &need(), None, None)
+            .expect("https is declared natively");
+        PollConns::anchor(
+            &connector,
+            owner,
+            route.need,
+            &route.provider,
+            &route.base_url,
+            &route.anchors,
+        )
+        .expect("the registration's anchors seal");
+    }
+    Seat {
+        owner,
+        connector,
+        pool,
+        _harness: harness,
+    }
+}
+
+/// How one exchange ended: its status, or the error and the connection's cause text.
+#[derive(Debug, PartialEq)]
+enum Ended {
+    Status(Option<u32>),
+    Failed(ConnError, String),
+}
+
+impl Seat {
+    /// One GET to the registration `name`'s own URL, through its own need and seal, read to its end.
+    fn exchange(&self, name: &str) -> Ended {
+        let member = self
+            .pool
+            .members
+            .iter()
+            .find(|m| &*m.upstream == name)
+            .expect("the registration is a member");
+        let route = &self.pool.routes[&member.destination];
+        runtime().block_on(async {
+            let opened = self.connector.open(
+                self.owner,
+                route.need,
+                &OpenDesc {
+                    target: &route.base_url,
+                    method: b"GET",
+                    head_target: b"/agent",
+                    timeout_ms: 10_000,
+                    member: &route.provider,
+                    ..OpenDesc::default()
+                },
+            );
+            let conn = match opened {
+                Ok(conn) => conn,
+                Err(error) => return Ended::Failed(error, String::new()),
+            };
+            let ended = self.read(conn).await;
+            let _ = self.connector.close(self.owner, conn);
+            ended
+        })
+    }
+
+    async fn read(&self, conn: ConnId) -> Ended {
+        let mut buf = vec![0_u8; 16 * 1024];
+        let mut status = None;
+        loop {
+            let piece = tokio::time::timeout(
+                Duration::from_secs(20),
+                std::future::poll_fn(|cx| self.connector.poll_read(self.owner, conn, cx, &mut buf)),
+            )
+            .await
+            .expect("an answer or an error within 20 s");
+            match piece {
+                Err(error) => {
+                    let cause = DeclaredConns::cause(&self.connector, self.owner, conn)
+                        .map(|c| c.text)
+                        .unwrap_or_default();
+                    return Ended::Failed(error, cause);
+                }
+                Ok(piece) => match piece.kind {
+                    PieceKind::Fields if status.is_none() => status = piece.status_code,
+                    PieceKind::Completion => return Ended::Status(status),
+                    _ => {}
+                },
+            }
+        }
+    }
+}
+
+fn url(addr: SocketAddr) -> String {
+    format!("https://{addr}/agent")
+}
+
+/// SECURITY-OWED row 4: a native registration's configured peer key pin refuses a far end serving another key, and
+/// no request byte reaches it; the registration pinned to the key the far end serves reaches it.
+#[test]
+fn a_registrations_peer_key_pin_refuses_a_far_end_serving_another_key_and_reaches_its_own() {
+    let pki = Pki::new("Pin Root");
+    let leaf = pki.leaf("127.0.0.1", "pinned far end");
+    let never_served = pki.leaf("127.0.0.1", "never served");
+    let (addr, rx) = far_end(&leaf);
+    let seat = seat(
+        41,
+        json!({
+            "pinned": {"url": url(addr), "tls": {"trust": pki.ca.pem, "pin_spki": [leaf.pin_hex]}},
+            "mispinned": {"url": url(addr), "tls": {"trust": pki.ca.pem, "pin_spki": [never_served.pin_hex]}},
+        }),
+    );
+
+    assert_eq!(
+        seat.exchange("pinned"),
+        Ended::Status(Some(200)),
+        "the registration pinned to the far end's key reaches it"
+    );
+    let (completed, bytes) = saw(&rx);
+    assert!(
+        completed && bytes.starts_with(b"GET /agent "),
+        "{completed} {bytes:?}"
+    );
+
+    match seat.exchange("mispinned") {
+        Ended::Failed(_, cause) => assert_eq!(cause, PIN_REFUSED, "the pin refused it"),
+        other => panic!("a far end serving another key is refused: {other:?}"),
+    }
+    let (_, bytes) = saw(&rx);
+    assert!(
+        bytes.is_empty(),
+        "no request byte reached the far end: {bytes:?}"
+    );
+}
+
+/// SECURITY-OWED row 5: a pin is checked on top of the chain, not instead of it. A pinned self-signed `CA:FALSE`
+/// leaf whose registration names no member root is refused for its chain, and the cause says so in words.
+#[test]
+fn a_pinned_self_signed_leaf_with_no_member_root_is_refused_for_its_chain_in_words() {
+    let leaf = self_signed("unrooted far end", false);
+    let (addr, rx) = far_end(&leaf);
+    let seat = seat(
+        43,
+        json!({"unrooted": {"url": url(addr), "tls": {"pin_spki": [leaf.pin_hex]}}}),
+    );
+    let Ended::Failed(_, cause) = seat.exchange("unrooted") else {
+        panic!("an unrooted self-signed leaf is refused");
+    };
+    let unknown = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
+    assert!(cause.starts_with(&unknown.to_string()), "{cause}");
+    assert!(cause.contains("does not chain"), "{cause}");
+    let (completed, bytes) = saw(&rx);
+    assert!(!completed && bytes.is_empty(), "no request byte was sent");
+}
+
+/// SECURITY-OWED row 6: a self-signed `CA:TRUE` certificate served as the far end's own leaf, configured as the
+/// registration's member root and pinned, is refused, and the cause asks for a `CA:FALSE` leaf.
+#[test]
+fn a_ca_certificate_served_as_its_own_leaf_is_refused_with_a_ca_false_remedy() {
+    let leaf = self_signed("ca as its own leaf", true);
+    let (addr, rx) = far_end(&leaf);
+    let seat = seat(
+        44,
+        json!({"ca-leaf": {"url": url(addr), "tls": {"trust": leaf.pem, "pin_spki": [leaf.pin_hex]}}}),
+    );
+    let Ended::Failed(_, cause) = seat.exchange("ca-leaf") else {
+        panic!("a CA served as its own leaf is refused");
+    };
+    assert!(cause.contains("CA:FALSE"), "{cause}");
+    let (completed, bytes) = saw(&rx);
+    assert!(!completed && bytes.is_empty(), "no request byte was sent");
+}
+
+/// The documented self-signed recipe (docs/mcp.md "A self-signed upstream"), and the pin still narrows it: a
+/// self-signed `CA:FALSE` leaf configured as the registration's member root is reached under a pin naming its key,
+/// and refused with exactly the pin's refusal, no request byte sent, under a pin naming another key.
+#[test]
+fn a_self_signed_leaf_as_its_member_root_is_reached_under_its_pin_and_refused_under_another() {
+    let leaf = self_signed("self-signed far end", false);
+    let other = self_signed("another key", false);
+    let (addr, rx) = far_end(&leaf);
+    let seat = seat(
+        45,
+        json!({
+            "rooted": {"url": url(addr), "tls": {"trust": leaf.pem, "pin_spki": [leaf.pin_hex]}},
+            "rooted-mispinned": {"url": url(addr), "tls": {"trust": leaf.pem, "pin_spki": [other.pin_hex]}},
+        }),
+    );
+
+    match seat.exchange("rooted-mispinned") {
+        Ended::Failed(_, cause) => assert_eq!(cause, PIN_REFUSED),
+        other => panic!("another key's pin is refused: {other:?}"),
+    }
+    let (_, bytes) = saw(&rx);
+    assert!(
+        bytes.is_empty(),
+        "no request byte reached the far end: {bytes:?}"
+    );
+
+    assert_eq!(
+        seat.exchange("rooted"),
+        Ended::Status(Some(200)),
+        "the documented recipe is reached"
+    );
+    let (completed, bytes) = saw(&rx);
+    assert!(completed && bytes.starts_with(b"GET /agent "), "{bytes:?}");
+}
+
+/// The registrations `members` split for the plane: Ok(the composed seat pool) or every refusal, joined.
+fn compose(members: Value) -> Result<SeatPool, String> {
+    let split = busbar_kernel::upstreams::declared(
+        INSTANCE,
+        &json!({ "members": members }),
+        MEMBERS,
+        &busbar_kernel::plugin_config::upstream_anchor,
+    )
+    .map_err(|refused| refused.join("\n"))?;
+    SeatPool::of(INSTANCE, &split.definitions)
+}
+
+fn only_anchors(pool: &SeatPool) -> &busbar_contract::transport::trust::Anchors {
+    &pool
+        .routes
+        .values()
+        .next()
+        .expect("the registration's route")
+        .anchors
+}
+
+/// A registration's `tls.trust` (its member root) is validated as a trust anchor: a CA is taken whole; empty text,
+/// non-certificate text, a private key, a number, an identity nested inside it, a bare text where the TLS map
+/// belongs, and a leaf another CA issued are each refused naming the member, never repeating key material or the
+/// nested identity's values.
+#[test]
+fn structured_member_tls_validates_certificates_and_does_not_accept_nested_identity() {
+    let pki = Pki::new("Member Root");
+    let leaf = pki.leaf("member.example", "member leaf");
+    let at = format!("{INSTANCE}/members/member");
+    let rooted = compose(
+        json!({"member": {"url": "https://member.example/", "tls": {"trust": pki.ca.pem}}}),
+    )
+    .expect("a CA is the member's root");
+    assert_eq!(
+        only_anchors(&rooted).extra_anchors,
+        vec![pki.ca.der.clone()]
+    );
+
+    let key_body = leaf
+        .key_pem
+        .lines()
+        .nth(1)
+        .expect("the key's first base64 line")
+        .to_owned();
+    for tls in [
+        json!({"trust": ""}),
+        json!({"trust": "not certificate material"}),
+        json!({"trust": leaf.key_pem}),
+        json!({"trust": 123}),
+        json!({"trust": {"cert": "hidden", "key": "hidden"}}),
+        json!({"trust": leaf.pem}),
+        json!("not a bundle"),
+    ] {
+        let why = compose(json!({"member": {"url": "https://member.example/", "tls": tls}}))
+            .err()
+            .unwrap_or_else(|| panic!("refused: {tls}"));
+        assert!(why.contains(&at), "the member is named: {why}");
+        assert!(
+            !why.contains("PRIVATE KEY") && !why.contains(&key_body),
+            "{why}"
+        );
+        assert!(!why.contains("hidden"), "{why}");
+    }
+    for member in [
+        json!({"url": "https://member.example/"}),
+        json!({"url": "https://member.example/", "tls": {}}),
+    ] {
+        let pool = compose(json!({ "member": member })).expect("no TLS is no anchor");
+        assert!(only_anchors(&pool).extra_anchors.is_empty());
+    }
+}
+
+/// TLS-shaped data a registration carries outside core's `tls` key (the former legacy identity selector: an
+/// identity and a CA bundle at the member's own level, for the plane) is never read as core's: the route seals no
+/// extra anchor, no client identity and no pin, and the plane's own keys stay in its bag as written.
+#[test]
+fn legacy_identity_selector_does_not_parse_member_tls_bundle() {
+    let member = json!({
+        "url": "https://member.example/",
+        "client_identity": {"cert": "plane-cert", "key": "plane-key"},
+        "ca_cert_pem": "malformed",
+    });
+    let split = busbar_kernel::upstreams::declared(
+        INSTANCE,
+        &json!({"members": {"member": member}}),
+        MEMBERS,
+        &busbar_kernel::plugin_config::upstream_anchor,
+    )
+    .expect("plane-owned keys are not core's to judge");
+    let pool = SeatPool::of(INSTANCE, &split.definitions).expect("the seat composes");
+    let anchors = only_anchors(&pool);
+    assert!(anchors.extra_anchors.is_empty());
+    assert!(anchors.client_identity.is_none());
+    assert!(anchors.key_pin.is_none());
+    assert_eq!(
+        split.visible_bag.pointer("/members/member/client_identity"),
+        member.pointer("/client_identity"),
+        "the plane's own identity text is left to the plane"
+    );
+    assert_eq!(
+        split.visible_bag.pointer("/members/member/ca_cert_pem"),
+        member.pointer("/ca_cert_pem")
+    );
+}
+
+/// An identity is a whole thing: a registration whose `tls.client_identity` names only a key (no certificate) does
+/// not compose, the refusal names the member's `tls.client_identity`, and it never repeats the key's text.
+#[test]
+fn structured_tls_preserves_sibling_identity_requirements() {
+    let at = format!("{INSTANCE}/members/member");
+    let why = compose(json!({"member": {
+        "url": "https://member.example/",
+        "tls": {"client_identity": {"key": "secret-key"}},
+    }}))
+    .err()
+    .expect("an identity without its certificate is refused");
+    assert!(why.contains("client_identity"), "{why}");
+    assert!(
+        why.contains(&at) || why.contains("upstreams.member"),
+        "{why}"
+    );
+    assert!(!why.contains("secret-key"), "{why}");
+}
+
+/// SECURITY-OWED row 8: a configuration candidate whose selected registration carries a bad `tls.trust` is refused
+/// when it is split, before any seat is composed or any instance applied; TLS-shaped data in a section the plane
+/// does not declare as registrations is not reinterpreted: it stays in the plane's bag as written and makes no
+/// member.
+#[test]
+fn member_tls_rules_reject_candidate_before_apply_and_ignore_unselected_sections() {
+    let candidate = json!({
+        "members": {"member": {"url": "https://member.example/", "tls": {"trust": "invalid"}}},
+    });
+    let refused = busbar_kernel::upstreams::declared(
+        INSTANCE,
+        &candidate,
+        MEMBERS,
+        &busbar_kernel::plugin_config::upstream_anchor,
+    )
+    .err()
+    .expect("the candidate is refused before apply")
+    .join("\n");
+    assert!(refused.contains("tls.trust"), "{refused}");
+
+    let unselected = json!({
+        "members": {},
+        "elsewhere": {"x": {"url": "https://x.example/", "tls": {"trust": "invalid"}}},
+    });
+    let split = busbar_kernel::upstreams::declared(
+        INSTANCE,
+        &unselected,
+        MEMBERS,
+        &busbar_kernel::plugin_config::upstream_anchor,
+    )
+    .expect("an unselected section is not judged");
+    assert_eq!(split.definitions.len(), 0, "it makes no member");
+    assert_eq!(
+        split.visible_bag.pointer("/elsewhere"),
+        unselected.pointer("/elsewhere"),
+        "it stays in the plane's bag as written"
+    );
+}

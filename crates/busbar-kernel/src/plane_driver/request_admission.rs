@@ -97,6 +97,15 @@ pub enum RequestDomain {
     Registration(String),
     Local,
 }
+impl RequestDomain {
+    /// The operator name the unit's pool is qualified with (`""` for a local unit).
+    pub fn name(&self) -> &str {
+        match self {
+            Self::NamedPool(n) | Self::DirectModel(n) | Self::Registration(n) => n,
+            Self::Local => "",
+        }
+    }
+}
 
 /// The members a unit may reach, walk by walk, by their qualified names
 /// (`<instance><sep><member>`). A walk the key reaches whole shares the routes' own member list,
@@ -423,12 +432,10 @@ impl RequestAllocation {
         // Only a forwarded walk is re-routed; the route it asked for stays acceptable to a
         // later FORWARD of the same session (`AdmittedRequest::accepts_route`).
         let (domain, walk, asked) = match walk {
-            Some((walk, key)) => {
-                let asked = (domain.clone(), key.clone());
-                let (domain, key) = self.downgraded(routes, &grants, domain, key);
-                let asked = (asked.1 != key).then_some(asked);
-                (domain, Some((walk, key)), asked)
-            }
+            Some((walk, key)) => match self.downgraded(routes, &grants, &domain) {
+                Some((to, to_key)) => (to, Some((walk, to_key)), Some((domain, key))),
+                None => (domain, Some((walk, key)), None),
+            },
             None => (domain, None, None),
         };
         let pool = format!("{}{PLANE_LANE_SEP}{}", routes.instance, domain.name());
@@ -461,20 +468,19 @@ impl RequestAllocation {
     /// it may reach. A hop to a pool the chain already walked ends it (cycle-bounded: each hop
     /// names a pool not walked before). Where the chain ends, the unit stays: if that pool is
     /// still exhausted, its admission refuses it with the plain budget refusal naming it, and
-    /// nothing is charged.
+    /// nothing is charged. `None`: the walk stays on the pool it asked for.
     fn downgraded(
         &self,
         routes: &RequestRoutes,
         grants: &MemberGrants,
-        mut domain: RequestDomain,
-        mut walk: String,
-    ) -> (RequestDomain, String) {
-        let Some(governance) = &self.downgrades else {
-            return (domain, walk);
-        };
-        let mut walked = vec![domain.name().to_owned()];
+        asked: &RequestDomain,
+    ) -> Option<(RequestDomain, String)> {
+        let governance = self.downgrades.as_ref()?;
+        let mut walked = vec![asked.name().to_owned()];
+        let mut moved: Option<(RequestDomain, String)> = None;
         loop {
-            let pool = format!("{}{PLANE_LANE_SEP}{}", routes.instance, domain.name());
+            let at = moved.as_ref().map_or(asked, |(domain, _)| domain);
+            let pool = format!("{}{PLANE_LANE_SEP}{}", routes.instance, at.name());
             let Some(to) = governance.budget_downgrade(&self.cost, &self.key, &pool, self.arrived)
             else {
                 break;
@@ -485,14 +491,15 @@ impl RequestAllocation {
             let Ok((next, next_walk)) = routes.resolve(Some(&to)) else {
                 break;
             };
-            if !grants.contains_key(next_walk.as_str()) {
+            if walked.iter().any(|name| name == next.name())
+                || !grants.contains_key(next_walk.as_str())
+            {
                 break;
             }
-            walked.push(to);
-            domain = next;
-            walk = next_walk;
+            walked.push(next.name().to_owned());
+            moved = Some((next, next_walk));
         }
-        (domain, walk)
+        moved
     }
 }
 impl Drop for RequestAllocation {
@@ -514,6 +521,8 @@ pub struct RequestPoolReceipt {
     pool: String,
     domain: RequestDomain,
     walk: Option<(RequestWalk, String)>,
+    /// The route the FORWARD asked for, when a budget downgrade moved the walk off it.
+    asked: Option<(RequestDomain, String)>,
     command: Option<SelectedCommand>,
     selection: Option<Arc<SelectedResources>>,
     armed: bool,
@@ -535,6 +544,10 @@ impl RequestPoolReceipt {
     }
     pub fn walk_key(&self) -> Option<&str> {
         self.walk.as_ref().map(|(_, key)| key.as_str())
+    }
+    /// The pool name a budget downgrade moved the walk to (`on_exhaust: downgrade`), if one did.
+    pub fn downgraded(&self) -> Option<&str> {
+        self.asked.as_ref().map(|_| self.domain.name())
     }
     pub fn begin(mut self) -> Result<CommittingRequest, AdmissionError> {
         if !self.context.is_live() {
@@ -655,6 +668,7 @@ impl CommittingRequest {
             grants: self.route.grants.clone(),
             domain: self.route.domain.clone(),
             walk: self.route.walk.clone(),
+            asked: self.route.asked.clone(),
             command: self.route.command.clone(),
             selection: self.route.selection.clone(),
             money,
@@ -681,6 +695,7 @@ pub struct AdmittedRequest {
     grants: Arc<MemberGrants>,
     domain: RequestDomain,
     walk: Option<(RequestWalk, String)>,
+    asked: Option<(RequestDomain, String)>,
     command: Option<SelectedCommand>,
     selection: Option<Arc<SelectedResources>>,
     money: Arc<UnitMoney>,
@@ -759,11 +774,17 @@ impl AdmittedRequest {
         self.walk.as_ref().map(|(_, key)| key.as_str())
     }
     /// A later FORWARD may only reuse the same frozen route; Local never acquires a route later.
+    /// A unit a budget downgrade moved also accepts the route its FORWARD asked for: the plane
+    /// names the same model again, and the unit stays on the walk it was admitted on.
     pub fn accepts_route(&self, routes: &RequestRoutes, selector: Option<&str>) -> bool {
         self.is_live()
             && Arc::ptr_eq(&self.routes, &routes.identity)
             && routes.resolve(selector).is_ok_and(|(domain, walk)| {
-                domain == self.domain && self.walk_key() == Some(walk.as_str())
+                (domain == self.domain && self.walk_key() == Some(walk.as_str()))
+                    || self
+                        .asked
+                        .as_ref()
+                        .is_some_and(|(asked, key)| *asked == domain && *key == walk)
             })
     }
     pub(in crate::plane_driver) fn matches_money(
