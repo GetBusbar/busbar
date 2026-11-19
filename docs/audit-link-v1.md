@@ -173,6 +173,10 @@ previous line's `hash` and each `seq` to be the previous one plus one.
 - `user` is the end user as kept (a pseudonym `u_` and 32 hex digits, or the plain value cut to
   128 bytes); `labels[]` holds at most eight allow-listed request headers, each `name` (lower case)
   and `value` (verbatim, at most 128 bytes), in the allow-list's order.
+- `delivery_state` is `whole`, `part` or `none`: whether every byte made for the answer, through
+  its end, was accepted on the caller's connection. `delivery_reason` is empty when `whole`, else
+  `caller_gone`, `deadline`, `cancelled`, `protocol`, `transport_fault` or `shutdown`.
+  `delivery_body_bytes` counts the body bytes made for the answer, HTTP framing excluded.
 
 A line whose recipe a build cannot compute is refused with `AUDIT_RECIPE_UNSUPPORTED`, never
 treated as verified.
