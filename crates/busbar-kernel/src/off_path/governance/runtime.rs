@@ -821,8 +821,12 @@ pub(crate) fn group_provision_build(
     }
     let mut next = current.clone();
     next.config_version = current.config_version.wrapping_add(1);
-    next.cost = std::sync::Arc::new(next.cost.with_groups(&groups));
-    next.groups_registry = groups;
+    next.replace_groups(groups).map_err(|errors| {
+        TxnError::Validation(format!(
+            "invalid group `{name}`: {}",
+            GroupProvisionJoined(&errors)
+        ))
+    })?;
     Ok(next)
 }
 

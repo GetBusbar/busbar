@@ -923,8 +923,12 @@ pub(crate) fn build_without_group(
     }
     let mut next = current.clone();
     next.config_version = current.config_version.wrapping_add(1);
-    next.cost = std::sync::Arc::new(next.cost.with_groups(&groups));
-    next.groups_registry = groups;
+    next.replace_groups(groups).map_err(|errors| {
+        AdminError::Validation(format!(
+            "cannot delete group `{name}`: {}",
+            errors.join("; ")
+        ))
+    })?;
     Ok(next)
 }
 
