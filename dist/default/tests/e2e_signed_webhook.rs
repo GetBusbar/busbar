@@ -160,3 +160,60 @@ fn a_delivery_whose_body_is_not_the_one_signed_is_refused() {
         honest.text()
     );
 }
+
+/// Secure default: a verifier is configured but no operator binds the signed route to it, so the
+/// route is not mounted. A correctly signed delivery is answered exactly as a request to no route.
+#[test]
+fn a_signed_ingress_route_no_config_binds_is_not_served() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let node = node("webhook-unbound", &upstream, false);
+
+    let reply = deliver(&node, &signature_headers("msg_e2e_unbound", EVENT), EVENT);
+    let mut sent = vec![("Content-Type", "application/json")];
+    let headers = signature_headers("msg_e2e_nowhere", EVENT);
+    sent.extend(headers.iter().map(|(name, value)| (*name, value.as_str())));
+    let nowhere = send(node.data, "POST", "/v1/llm/webhooks/nowhere", &sent, EVENT);
+
+    assert_eq!(
+        (reply.status, &reply.body, reply.header_names()),
+        (nowhere.status, &nowhere.body, nowhere.header_names()),
+        "an unbound signed route is answered as no route: {} {}",
+        reply.status,
+        reply.text()
+    );
+    assert!(
+        node.log().contains(&format!("route 'llm/{WEBHOOK_ROUTE}'")),
+        "the boot says the signed route is not served"
+    );
+    assert_eq!(upstream.posts(""), 0, "nothing reached a provider");
+}
+
+/// One message is admitted once: a second delivery of the same signed message (same
+/// `webhook-id`) is refused with the one 401. A signed delivery opens no unit and spends nothing
+/// upstream.
+#[test]
+fn a_replayed_delivery_is_refused_and_no_delivery_spends() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let node = boot("webhook-replay", &upstream);
+    let headers = signature_headers("msg_e2e_replay", EVENT);
+
+    let first = deliver(&node, &headers, EVENT);
+    assert!(
+        first.status != 401 && first.status != 403,
+        "the first delivery is admitted: answered {} {}",
+        first.status,
+        first.text()
+    );
+    let again = deliver(&node, &headers, EVENT);
+    assert!(
+        again.is_the_unverified_answer(),
+        "the same message delivered again: answered {} {}",
+        again.status,
+        again.text()
+    );
+    assert_eq!(
+        upstream.posts(""),
+        0,
+        "a signed delivery is never billed upstream"
+    );
+}
