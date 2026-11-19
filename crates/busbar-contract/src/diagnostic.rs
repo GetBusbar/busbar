@@ -188,7 +188,7 @@ pub const USAGE_TAP_DECODE_FAILED: Diagnostic = Diagnostic {
     title: "Usage tap: read_response failed to decode a same-protocol 2xx body",
     severity: Severity::BenignRecurring,
     summary: "The usage tap's `read_response` could not decode a same-protocol 2xx body into the \
-              IR, so it bills 0 tokens for the request. Warned once per (protocol, reason); \
+              IR, so it bills 0 units for the request. Warned once per (protocol, reason); \
               BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.",
     action: "None — self-heals per request. If a metered upstream bills 0 units repeatedly, the \
              upstream's response shape may have changed; check for a busbar update covering it.",
