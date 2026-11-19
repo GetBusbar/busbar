@@ -216,7 +216,7 @@ fn runtime() -> tokio::runtime::Runtime {
 /// an upgrade.
 fn ws_deployment(tag: &str, provider: u16) -> Deployment {
     realtime(Deployment::new(tag), &format!("ws://127.0.0.1:{provider}"))
-        .plugin("transport", WS_TRANSPORT_IMAGE)
+        .staged_image("transport", WS_TRANSPORT_IMAGE)
 }
 
 fn ws_node(tag: &str, provider: u16) -> Node {
@@ -529,7 +529,7 @@ fn a_key_over_its_budget_is_refused_before_any_101_and_the_provider_is_never_dia
     let node = Deployment::new("ws-over-budget")
         .provider("rt", "openai", &format!("ws://127.0.0.1:{}", provider.port))
         .provider("mock", "openai", &chat.url(""))
-        .plugin("transport", WS_TRANSPORT_IMAGE)
+        .staged_image("transport", WS_TRANSPORT_IMAGE)
         .section(
             "models:\n  chat-model:\n    provider: mock\n  test-model:\n    provider: rt\n\
              pools:\n  e2e:\n    members:\n      \
