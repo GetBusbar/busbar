@@ -18,16 +18,18 @@
 
 # name  variable                              repository
 # Only the two the tests still read once the old plugin interface is deleted. The tests that read
-# BUSBAR_TEST_TCP_CDYLIB, _HTTP_, _RANKING_, _WEBREQUEST_ and BUSBAR_GOVERNANCE_TEST_PLANE_PLUGIN, and
-# those that want a statement from the OIDC product, load through the old door and go with it: they
-# get no row here. The dist/default e2e tests (tests/e2e_support) drop in the three MIN-3 images the
-# default distribution does not link (separate plugins, not built-ins): ws, webhook-signature, webrequest.
+# BUSBAR_TEST_TCP_CDYLIB, _HTTP_, _RANKING_ and BUSBAR_GOVERNANCE_TEST_PLANE_PLUGIN load through the
+# old door and go with it: they get no row here. The dist/default e2e tests (tests/e2e_support) drop in
+# the three MIN-3 images the default distribution does not link (separate plugins, not built-ins): ws,
+# webhook-signature, webrequest. The token-verifying auth tests (root and dist/default,
+# `token_verifier_cdylib_path`) drop in the OIDC product's MIN-3 image: oidc.
 TEST_LIBS_TABLE='
 sqlite             BUSBAR_TEST_SQLITE_CDYLIB                    busbar-store-sqlite
 mysql              BUSBAR_TEST_MYSQL_CDYLIB                     busbar-store-mysql
 ws                 BUSBAR_TEST_TRANSPORT_WS_CDYLIB              busbar-transport-ws
 webhook-signature  BUSBAR_TEST_AUTH_WEBHOOK_SIGNATURE_CDYLIB    busbar-auth-webhook-signature
 webrequest         BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB           busbar-hook-webrequest
+oidc               BUSBAR_TEST_AUTH_OIDC_CDYLIB                 busbar-auth-oidc
 '
 
 test_lib() { # test_lib <name> <variable> <repository>
