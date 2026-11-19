@@ -3794,6 +3794,416 @@ mod the_deployments_one_guard {
     }
 }
 
+/// THE NATIVE EXCHANGE (P095-32): a per-member need's declaration, a write pending on a judging dial, a request
+/// bound no instant can hold, and an instance forgotten across reloads. The answer-side rows (an empty head, a
+/// bound spent once the answer begins, the largest bound read whole) need an answering session and are proved
+/// through the linked http image (`dist/default/tests/native_dial_answers.rs`); the empty messages of a message
+/// upstream at the native stream (`native_dial/tests.rs`).
+mod native_exchange {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use busbar_contract::abi::host::conn::connector::EGRESS_OPERATOR_INFRASTRUCTURE;
+    use busbar_contract::conn::{ConnId, Ticket};
+    use busbar_contract::crypto::testing::rcgen;
+    use busbar_contract::crypto::testing::rcgen::PublicKeyData as _;
+    use busbar_contract::transport::trust::{Anchors, EgressTrust};
+
+    use super::*;
+    use crate::conns::{due_at, Held};
+
+    /// A need whose target each registration names (`settings.*.<key>`) is declared with no target of its own:
+    /// nothing is resolved, judged or pinned at declare, and each open names its member's target. The control: a
+    /// need whose target is ONE setting is refused while that setting resolved to nothing.
+    #[test]
+    fn actual_member_targets_declare_without_one_resolved_target() {
+        let judged = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&judged);
+        let connector = Connector::serving(
+            Arc::new(
+                move |_: &str, _: u32, _: Judged| -> Option<Result<SocketAddr, Verdict>> {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    Some(Err(busbar_contract::abi::host::service::DEST_UNRESOLVABLE))
+                },
+            ),
+            None,
+            Arc::new(|_, _| {}),
+        );
+        connector
+            .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+            .unwrap();
+        let per_member = [
+            ("settings.*.url", "settings.*.client_identity"),
+            ("settings.*.url", ""),
+            ("settings.*.endpoint.base", "owned.push.ca"),
+        ];
+        for (at, (target_from, trust_from)) in (10_u32..).zip(per_member) {
+            let spec = ReadNeed {
+                target_from: target_from.into(),
+                trust_from: trust_from.into(),
+                ..need()
+            };
+            let id = NeedId(at);
+            assert_eq!(
+                DeclaredConns::declare(&connector, OWNER, id, &spec, None, None),
+                Ok(()),
+                "{target_from} / {trust_from}"
+            );
+            assert_eq!(DeclaredConns::declared(&connector, OWNER, id), Some(Ok(())));
+            assert_eq!(connector.refusal(OWNER, id), None);
+            let native = connector
+                .native_need(OWNER, id)
+                .expect("the per-member need is served natively");
+            assert!(
+                native.declared_target.is_none(),
+                "{target_from}: no one target is resolved for every member"
+            );
+        }
+        let one = ReadNeed {
+            target_from: "settings.url".into(),
+            ..need()
+        };
+        assert_eq!(
+            DeclaredConns::declare(&connector, OWNER, NeedId(7), &one, None, None),
+            Err(ConnError::Refused),
+            "a need whose target is one setting is refused while it resolved to nothing"
+        );
+        assert_eq!(
+            DeclaredConns::declared(&connector, OWNER, NeedId(7)),
+            Some(Err(ConnError::Refused))
+        );
+        assert_eq!(
+            connector.refusal(OWNER, NeedId(7)),
+            Some(NeedRefusal::Policy(crate::conns::refusal_text::UNRESOLVED))
+        );
+        assert!(connector.native_need(OWNER, NeedId(7)).is_none());
+        assert_eq!(
+            judged.load(Ordering::SeqCst),
+            0,
+            "a declaration judges no member's destination"
+        );
+    }
+
+    /// A write pending on a dial whose judgement has not answered parks its caller on its ticket; the judgement's
+    /// refusal wakes that ticket, the write is then answered `Refused`, and the connection closes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pending_empty_write_wakes_on_refusal_and_closes() {
+        let pended: Arc<Mutex<Option<Judged>>> = Arc::default();
+        let pending = Arc::clone(&pended);
+        let wakes: Arc<Mutex<Vec<(InstanceId, Ticket)>>> = Arc::default();
+        let waking = Arc::clone(&wakes);
+        let connector = Connector::serving(
+            Arc::new(
+                move |_: &str, _: u32, done: Judged| -> Option<Result<SocketAddr, Verdict>> {
+                    *pending.lock().unwrap() = Some(done);
+                    None
+                },
+            ),
+            None,
+            Arc::new(move |owner, ticket| waking.lock().unwrap().push((owner, ticket))),
+        );
+        connector
+            .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+            .unwrap();
+        DeclaredConns::declare(&connector, OWNER, NEED, &need(), None, None).unwrap();
+        let conn = connector
+            .open(OWNER, NEED, &desc("http://upstream.test:80/v1"))
+            .expect("the open is taken while its judgement pends");
+        assert_eq!(
+            connector.write(OWNER, conn, b"", true, true),
+            Err(ConnError::Pending),
+            "an empty write pends on the judging dial"
+        );
+        let mut buf = [0_u8; 64];
+        assert_eq!(
+            connector.read(OWNER, conn, 42, &mut buf).map(drop),
+            Err(ConnError::Pending),
+            "the caller parks on its ticket"
+        );
+        assert!(wakes.lock().unwrap().is_empty(), "nothing woke it yet");
+        let refuse = pended
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the judgement pended");
+        refuse(Err(busbar_contract::abi::host::service::DEST_METADATA));
+        assert_eq!(
+            *wakes.lock().unwrap(),
+            vec![(OWNER, 42)],
+            "the refusal wakes the parked caller's ticket"
+        );
+        assert_eq!(
+            connector.wait(OWNER, &[conn], 42),
+            Ok(0),
+            "the woken connection is ready"
+        );
+        assert_eq!(
+            connector.write(OWNER, conn, b"", false, false),
+            Err(ConnError::Refused),
+            "the pending write is answered the refusal"
+        );
+        assert_eq!(
+            connector.read(OWNER, conn, 42, &mut buf).map(drop),
+            Err(ConnError::Refused)
+        );
+        connector
+            .close(OWNER, conn)
+            .expect("the refused connection closes");
+        assert!(
+            connector.write(OWNER, conn, b"", false, false).is_err(),
+            "a closed connection takes no write"
+        );
+        assert!(connector.read(OWNER, conn, 42, &mut buf).is_err());
+    }
+
+    /// The last instant past `now` the platform's clock can hold, to the second.
+    fn last_instant(now: Instant) -> Instant {
+        let (mut lo, mut hi) = (0_u64, u64::MAX);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            if now.checked_add(Duration::from_secs(mid)).is_some() {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        now + Duration::from_secs(lo)
+    }
+
+    /// A plugin's `timeout_ms` is its own number, any `u64`: one past what the clock can hold is no bound of its
+    /// own (never a panic, never a bound already passed), and an open carrying one, or one near the largest, opens
+    /// and is never timed out at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_bound_past_the_clock_is_no_bound_of_its_own() {
+        let now = Instant::now();
+        assert_eq!(due_at(now, 0), None, "0 is no bound of its own");
+        assert_eq!(
+            due_at(now, 300),
+            Some(now + Duration::from_millis(300))
+        );
+        let last = last_instant(now);
+        assert_eq!(due_at(last, u64::MAX), None, "past the clock: no bound");
+        assert_eq!(due_at(last, 1_000), None);
+        let near_the_largest = [u64::MAX, u64::MAX - 1, 1 << 63];
+        for ms in near_the_largest {
+            let held = Held::new().bounded(last, ms);
+            assert!(
+                held.due.lock().unwrap().is_none(),
+                "{ms}: a bound past the clock is none"
+            );
+            assert_eq!(held.within_due(), Ok(()));
+            let held = Held::new().bounded(Instant::now(), ms);
+            assert!(
+                held.due
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_none_or(|due| due.at > now),
+                "{ms}: a bound the clock holds is in the future"
+            );
+            assert_eq!(held.within_due(), Ok(()), "{ms}: never passed at once");
+        }
+        // Through the connection table: the judgement pends, so only the bound could answer the read.
+        let judge = Arc::new(PendingJudge::default());
+        let connector = pooling_with(&judge);
+        for ms in near_the_largest {
+            let conn = connector
+                .open(
+                    OWNER,
+                    NEED,
+                    &OpenDesc {
+                        timeout_ms: ms,
+                        ..desc("http://far.test:80/v1")
+                    },
+                )
+                .unwrap_or_else(|error| panic!("{ms}: the open is taken, not {error:?}"));
+            assert!(
+                read_now(&connector, conn).is_pending(),
+                "{ms}: never timed out at once"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(
+                read_now(&connector, conn).is_pending(),
+                "{ms}: and no bound passes later"
+            );
+            connector.close(OWNER, conn).unwrap();
+        }
+    }
+
+    /// The secure need a destination and a registration are sealed on.
+    const SEALED: NeedId = NeedId(5);
+    /// A need declared in a retired shape (untargeted operator infrastructure): refused, and flagged once.
+    const RETIRED: NeedId = NeedId(6);
+    const SEALED_AT: &str = "https://localhost:8443/v1";
+
+    /// Every per-instance record `c` holds for `owner`, by name; `conn` is the connection `owner` opened.
+    fn records_of(c: &Connector, (owner, conn): (InstanceId, ConnId)) -> Vec<&'static str> {
+        let mut held = Vec::new();
+        if c.slab.get(owner, conn).is_ok() {
+            held.push("open connections");
+        }
+        if c.declared.lock().unwrap().keys().any(|(o, _)| *o == owner) {
+            held.push("declarations");
+        }
+        if c.native_needs
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|(o, _)| *o == owner)
+        {
+            held.push("native needs");
+        }
+        if c.slab.check_need(owner, NEED).is_ok() {
+            held.push("table needs");
+        }
+        if c.anchored.lock().unwrap().keys().any(|(o, _, _)| *o == owner) {
+            held.push("sealed destinations");
+        }
+        if c.member_anchored.lock().unwrap().0.contains_key(&owner) {
+            held.push("sealed registrations");
+        }
+        if c.registered
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|(o, _, _)| *o == owner)
+        {
+            held.push("registrations at a destination");
+        }
+        if c.reaching.lock().unwrap().0.contains_key(&owner) {
+            held.push("private reaches");
+        }
+        if c.auths.lock().unwrap().contains_key(&owner) {
+            held.push("auth bindings");
+        }
+        if c.authority_held.lock().unwrap().contains(&owner) {
+            held.push("held authority");
+        }
+        if c.plaintext_owners.lock().unwrap().contains(&owner) {
+            held.push("plaintext acceptance");
+        }
+        if c.flagged.lock().unwrap().iter().any(|(o, _)| *o == owner) {
+            held.push("flagged shapes");
+        }
+        held
+    }
+
+    const EVERY: [&str; 12] = [
+        "open connections",
+        "declarations",
+        "native needs",
+        "table needs",
+        "sealed destinations",
+        "sealed registrations",
+        "registrations at a destination",
+        "private reaches",
+        "auth bindings",
+        "held authority",
+        "plaintext acceptance",
+        "flagged shapes",
+    ];
+
+    /// What an instance holds once it is loaded: its needs (one in a retired shape), its authority and plaintext
+    /// grants, a sealed destination, a sealed registration with its private reach and auth binding, and an open
+    /// connection to `far` (returned).
+    fn hold(c: &Connector, owner: InstanceId, far: &str, pin: &Anchors) -> (InstanceId, ConnId) {
+        DeclaredConns::declare(c, owner, NEED, &need(), None, None).expect("the plain need");
+        let secure = ReadNeed {
+            transport: "https".into(),
+            ..need()
+        };
+        DeclaredConns::declare(c, owner, SEALED, &secure, None, None).expect("the secure need");
+        let retired = ReadNeed {
+            egress_class: EGRESS_OPERATOR_INFRASTRUCTURE,
+            ..need()
+        };
+        assert_eq!(
+            DeclaredConns::declare(c, owner, RETIRED, &retired, None, None),
+            Err(ConnError::Refused)
+        );
+        DeclaredConns::hold_authority(c, owner);
+        DeclaredConns::accept_plaintext(c, owner);
+        PollConns::anchor(c, owner, SEALED, "", SEALED_AT, pin).expect("the destination sealed");
+        PollConns::anchor(c, owner, SEALED, "planner", SEALED_AT, pin)
+            .expect("the registration sealed");
+        PollConns::seal_reach(c, owner, SEALED, "planner", SEALED_AT, true)
+            .expect("the reach sealed");
+        DeclaredConns::bind_auth(
+            c,
+            owner,
+            SEALED,
+            "planner",
+            "https://vendor.example",
+            binding(1),
+        );
+        let conn = c
+            .open(owner, NEED, &desc(far))
+            .expect("the instance opens a connection");
+        (owner, conn)
+    }
+
+    /// A reload replaces an instance with one under a new id and the gone one is forgotten. Over many reloads every
+    /// record a forgotten instance held is gone (its connections, declarations, native needs, table needs, seals,
+    /// registrations, reaches, auth bindings, grants and flags), the instance that replaced it holds its own, a
+    /// neighbour's are untouched, and a forgotten id declared again holds its records afresh.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_forgotten_instance_leaves_no_record_however_many_reloads() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let far = format!("http://{}/v1", listener.local_addr().unwrap());
+        let config = crate::tls::client::build_client_config(&EgressTrust::default())
+            .expect("a client config");
+        let c = Connector::serving(Arc::new(loopback), Some(Arc::new(config)), Arc::new(|_, _| {}));
+        c.carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+            .unwrap();
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let pin = Anchors {
+            key_pin: Some(busbar_contract::transport::trust::key_pin(
+                &key.subject_public_key_info(),
+            )),
+            ..Anchors::default()
+        };
+
+        let neighbour = hold(&c, OWNER, &far, &pin);
+        let mut live = hold(&c, InstanceId(10), &far, &pin);
+        assert_eq!(records_of(&c, live), EVERY, "a live instance holds its records");
+        let mut gone = Vec::new();
+        for cycle in 11..16 {
+            let next = hold(&c, InstanceId(cycle), &far, &pin);
+            DeclaredConns::forget(&c, live.0);
+            gone.push(live);
+            live = next;
+            for forgotten in &gone {
+                assert_eq!(
+                    records_of(&c, *forgotten),
+                    Vec::<&str>::new(),
+                    "a forgotten instance holds no record (reload {cycle})"
+                );
+            }
+            assert_eq!(
+                records_of(&c, live),
+                EVERY,
+                "the instance that replaced it holds its own (reload {cycle})"
+            );
+        }
+        assert_eq!(
+            records_of(&c, neighbour),
+            EVERY,
+            "a neighbour's records are untouched"
+        );
+        let again = hold(&c, gone[0].0, &far, &pin);
+        assert_eq!(
+            records_of(&c, again),
+            EVERY,
+            "a forgotten id declared again holds its records afresh"
+        );
+        assert_eq!(
+            records_of(&c, gone[0]),
+            EVERY[1..],
+            "and the connection it held before it was forgotten stays gone"
+        );
+    }
+}
+
 /// THE DIAL'S BOUND AND THE REQUEST'S BOUND (P095-33). An open fixes two bounds. The DIAL'S (`PendingDial::open_timeout`)
 /// is the per-open dial timeout, else the need's declared `timeout_ms`, else [`super::DEFAULT_OPEN_TIMEOUT`]; it is
 /// one bound over the pended judgement, the connect and the TLS handshake, never renewed at a stage, and landing
