@@ -15,7 +15,7 @@ use busbar_kernel::inbound::http_projection::HttpProjection;
 use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission, RequestLease};
 use oauth_as::client::ClientId;
-use serde_json as json;
+use busbar_contract::json::{self, JsonValueTrait as _};
 
 use crate::config::OauthAsCfg;
 
@@ -99,7 +99,7 @@ async fn served(
     drop(lease);
     let status = response.status().as_u16();
     let bytes = response.into_body().into_bytes();
-    let value = json::from_slice(&bytes).unwrap_or(json::Value::Null);
+    let value = json::parse_value(&bytes).unwrap_or_default();
     (status, value)
 }
 

@@ -511,8 +511,7 @@ async fn a_unit_a_hook_vetoed_names_the_hook_and_the_reason() {
     let node = crate::root::plane_node::Node::new();
     node.bind_book(Arc::clone(&book));
     assert_eq!(node.native_open_unit_count(), 0, "nothing open before");
-    let core = node.core_audit();
-    core.count_refusal("listen", StepName::Approve, ReasonCode::HookVeto, 403);
+    node.core_audit().count_refusal("listen", StepName::Approve, ReasonCode::HookVeto, 403);
     node.flush_cores()
         .await
         .expect("the flush commits the veto's line");
@@ -544,7 +543,6 @@ async fn a_unit_a_hook_vetoed_names_the_hook_and_the_reason() {
         hook_row("pii-guard", Veto, false),
     ];
     let (served, priceable) = project(&record, &no_plane);
-    drop(core);
     let reason = served.reason.expect("a refused unit carries a reason");
     assert_eq!(reason.code, "hook_veto");
     assert_eq!(reason.class, "policy");
