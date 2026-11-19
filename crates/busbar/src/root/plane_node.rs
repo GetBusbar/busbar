@@ -781,10 +781,29 @@ impl Node {
         // The original money owner's transferred report, never a re-derived bill.
         report: Option<&Report>,
     ) -> Result<AuditInputs, &'static str> {
-        let context = terminal.context();
-        let outcome = terminal.outcome();
-        let facts = terminal.facts();
-        if terminal.admission().is_some() && report.is_none() {
+        self.native_inputs(
+            terminal.context(),
+            terminal.outcome(),
+            terminal.facts(),
+            terminal.admission().is_some(),
+            open,
+            report,
+        )
+    }
+
+    /// A native unit's terminal line: its terminal's context, outcome and facts (`admitted`: money
+    /// was opened for it, so its original report must be present) over what its open unit
+    /// gathered while it ran.
+    fn native_inputs(
+        &self,
+        context: &UnitCtx,
+        outcome: Outcome,
+        facts: busbar_contract::caps::AuditFacts,
+        admitted: bool,
+        open: &OpenUnit,
+        report: Option<&Report>,
+    ) -> Result<AuditInputs, &'static str> {
+        if admitted && report.is_none() {
             return Err("native terminal has no original monetary report");
         }
         let ran = &open.sealing.ran;
@@ -1836,6 +1855,10 @@ mod seal_tests;
 #[cfg(test)]
 #[path = "tests/plane_node_money.rs"]
 mod node_money_tests;
+
+#[cfg(test)]
+#[path = "tests/plane_node_record.rs"]
+mod record_tests;
 
 #[cfg(test)]
 #[test]
