@@ -506,6 +506,8 @@ pub struct NativeConnection {
     race_timer: Option<Pin<Box<tokio::time::Sleep>>>,
     /// The race's time zero.
     started: Instant,
+    /// The drive under way's one clock reading ([`Self::now`]); `None` until it needs the time.
+    reading: Option<(Instant, u64)>,
     last_connect_error: Option<io::Error>,
     /// Bytes the proxy sent past its answer's head: the tunnel's first bytes.
     tunnelled: SecureVec,
