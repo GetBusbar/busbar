@@ -443,6 +443,34 @@ mod decisions_hooks {
         );
     }
 
+    /// Row 620 (SECURITY-OWED row 33): a gate named in `decisions.hooks` refuses the unit with
+    /// its own status, in the policy words, before the provider is dialled.
+    #[test]
+    fn a_gate_named_in_decisions_hooks_refuses_the_unit() {
+        let upstream = FarEnd::start(provider);
+        let hook = FarEnd::start(reject_403);
+        let s = served(
+            "section-gate",
+            &upstream,
+            Some(Cell {
+                target: &hook,
+                prompt: "ro",
+                bound: Bound::Section,
+            }),
+        );
+
+        let refused = s.decide();
+
+        assert_refused(&refused, 403, "permission_denied");
+        assert!(hook.ops("decide") >= 1, "the section's gate was asked");
+        assert!(
+            upstream.bodies().is_empty(),
+            "the gated unit reached the provider: {:?}",
+            upstream.bodies()
+        );
+    }
+    }
+
     /// Row 619: a rewrite by a gate named in `decisions.hooks` is the request the provider receives.
     #[test]
     fn a_decisions_hooks_rewrite_alters_the_request_the_provider_receives() {
@@ -468,33 +496,6 @@ mod decisions_hooks {
         assert!(
             body.ends_with(REWRITTEN),
             "the provider received the hook's document, not the caller's: {body}"
-        );
-    }
-
-    /// Row 620 (SECURITY-OWED row 33): a gate named in `decisions.hooks` refuses the unit with
-    /// its own status, in the policy words, before the provider is dialled.
-    #[test]
-    fn a_gate_named_in_decisions_hooks_refuses_the_unit() {
-        let upstream = FarEnd::start(provider);
-        let hook = FarEnd::start(reject_403);
-        let s = served(
-            "section-gate",
-            &upstream,
-            Some(Cell {
-                target: &hook,
-                prompt: "ro",
-                bound: Bound::Section,
-            }),
-        );
-
-        let refused = s.decide();
-
-        assert_refused(&refused, 403, "permission_denied");
-        assert!(hook.ops("decide") >= 1, "the section's gate was asked");
-        assert!(
-            upstream.bodies().is_empty(),
-            "the gated unit reached the provider: {:?}",
-            upstream.bodies()
         );
     }
 
