@@ -213,8 +213,6 @@ pub enum KernelVerb {
 
     PostAuthToken,
     GetAuthToken,
-    GetV1Models,
-    GetV1BetaModels,
     GetStats,
     GetHealthz,
     GetMetrics,
@@ -312,8 +310,6 @@ pub const TABLE: &[VerbRow] = table! {
     Audit GetRecords "GET" "/api/v1/admin/records" "get_records";
     Named PostAuthToken "POST" "/auth/token" "post_auth_token";
     Named GetAuthToken "GET" "/auth/token" "get_auth_token";
-    Named GetV1Models "GET" "/v1/models" "get_v1_models";
-    Named GetV1BetaModels "GET" "/v1beta/models" "get_v1beta_models";
     Named GetStats "GET" "/stats" "get_stats";
     Named GetHealthz "GET" "/healthz" "get_healthz";
     Named GetMetrics "GET" "/metrics" "get_metrics";
