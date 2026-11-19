@@ -493,7 +493,8 @@ fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_i
         json!({ "model": pool, "messages": [{ "role": "user", "content": "hi" }] }).to_string()
     };
     let decide = |pool: &str| json!({ "model": pool, "state": { "amount": 7 } }).to_string();
-    let realtime = |pool: &str| json!({ "session": { "type": "realtime", "model": pool } }).to_string();
+    let realtime =
+        |pool: &str| json!({ "session": { "type": "realtime", "model": pool } }).to_string();
     let a2a = json!({ "jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
         "message": { "role": "user", "parts": [{ "kind": "text", "text": "hi" }], "messageId": "m1" },
     } })
@@ -662,7 +663,12 @@ fn anonymous_profile_mcp_sessions_are_reached_only_by_their_own_id() {
         ended.text()
     );
     let gone = mcp(node.data, &first, "tools/list", json!({}));
-    assert_eq!(gone.status, 404, "an ended session is not found: {}", gone.text());
+    assert_eq!(
+        gone.status,
+        404,
+        "an ended session is not found: {}",
+        gone.text()
+    );
     let kept = call(node.data, &second, "probe_ping", "second");
     assert!(
         kept.status == 200 && kept.text().contains("ping: second"),

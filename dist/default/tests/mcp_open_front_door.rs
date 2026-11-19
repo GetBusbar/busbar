@@ -42,13 +42,6 @@ fn plane_section(data_port: u16, admin_port: u16) -> String {
         .replace("{admin_port}", &admin_port.to_string())
 }
 
-fn section_key() -> &'static str {
-    PLANE_SECTION
-        .lines()
-        .next()
-        .expect("the plane-section fixture is not empty")
-}
-
 fn write_config(dir: &Path, data_port: u16, admin_port: u16, auth_block: &str) -> PathBuf {
     write_config_with(dir, data_port, admin_port, auth_block, true)
 }
@@ -135,7 +128,11 @@ fn assert_names_both_keys(where_: &str, text: &str) {
 #[test]
 fn a_front_door_config_with_no_auth_chain_validates_exactly_as_without_the_plane() {
     let run = |with_plane: bool| {
-        let dir = fixture_dir(if with_plane { "validate-plane" } else { "validate-none" });
+        let dir = fixture_dir(if with_plane {
+            "validate-plane"
+        } else {
+            "validate-none"
+        });
         let cfg = write_config_with(&dir, free_port(), free_port(), AUTH_OPEN, with_plane);
         let out = busbar(&cfg, &["--validate"]).output().expect("run busbar");
         let text = format!(
@@ -152,7 +149,10 @@ fn a_front_door_config_with_no_auth_chain_validates_exactly_as_without_the_plane
         (bare_code, bare_chain),
         "an empty chain is judged the same with and without the plane:\nwith:\n{text}\nwithout:\n{bare_text}"
     );
-    assert!(!text.contains("BUSBAR-3116"), "no plane-specific refusal:\n{text}");
+    assert!(
+        !text.contains("BUSBAR-3116"),
+        "no plane-specific refusal:\n{text}"
+    );
 }
 
 #[test]
