@@ -149,6 +149,203 @@ async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler
     println!("{WITNESS}");
 }
 
+/// E:87 (MONEY). A root `rate_card` `cache_write_utok: 0` that arrives after startup (an edited
+/// config.yaml reloaded, or an environment value interpolated at boot) is the 1.5.5 spelling of "no
+/// separate write tariff": it is refused, audited and named with its remedy, and the running card is
+/// unchanged; it never makes cache writes free.
+#[tokio::test]
+async fn reload_refuses_a_root_yaml_zero_cache_write() {
+    const CHILD: &str = "BUSBAR_ZERO_CACHE_WRITE_RELOAD_CHILD";
+    const WITNESS: &str = "actual root zero cache write refusals completed";
+    const REFUSAL: &str = "rate_card.test-model.cache_write_utok: 0 is refused";
+    const REMEDY: &str = "Remove the key (writes price at input_utok)";
+    const ZERO_WRITE_VAR: &str = "BUSBAR_T_ZERO_WRITE";
+    isolated!(CHILD, WITNESS, witness = "zero cache write");
+    crate::dist_root_install::install();
+    let library_path = crate::root::test_plugins::application_store_library();
+    let module = crate::root::test_plugins::native_image(&library_path).name;
+    let manifest = crate::root::test_plugins::native_manifest(
+        "store",
+        &library_path,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let library = std::fs::read(library_path).expect("the actual store library reads");
+    let directory = plugins::scratch("admin-zero-cache-write");
+    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+    std::fs::write(directory.join("store.tar.gz"), archive)
+        .expect("stage the actual store archive");
+    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let operator = crate::root::test_plugins::bind_operator();
+    let mut document = json::json!({
+        "providers": {},
+        "models": {},
+        "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
+        "auth": { "chain": [], "admin_auth": [operator] },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+    });
+    document["plugins"] = plugins::config_document(&plugins::trusted_config(&directory));
+    let deploy = busbar_kernel::config::deploy_from_deserializer(
+        &document,
+        &crate::root::boot::axis_test_grammar(),
+    )
+    .expect("the product deployment parses");
+    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the product deployment resolves");
+    let rules = Arc::new(crate::root::door_steps::Rules::default())
+        as Arc<dyn busbar_kernel::appbuild::RootRules>;
+    let (mut app, rotate, limits) = crate::root::real_store::build_app(
+        crate::root::test_plugins::plaintext_listeners(config),
+        crate::root::test_plugins::trusted_config(&directory),
+        None,
+        Default::default(),
+        Default::default(),
+        (None, None),
+        None,
+        &rules,
+    )
+    .await
+    .expect("the actual product builds the deployment");
+    limits.stage_boot();
+    if let Some(rotate) = rotate {
+        rotate.await;
+    }
+    let config_path = directory.join("config.yaml");
+    let providers_path = directory.join("providers.yaml");
+    std::fs::write(
+        &config_path,
+        busbar_contract::yaml::to_string(&document).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&providers_path, "{}\n").unwrap();
+    app.config_path = Some(config_path.clone());
+    app.providers_path = Some(providers_path.clone());
+    let calls = app
+        .governance
+        .as_ref()
+        .unwrap()
+        .core_store_handle()
+        .expect("actual Store calls");
+    limits
+        .keep()
+        .await
+        .expect("the booted actual rates and limits commit");
+    app.overlay_path = Some(
+        busbar_kernel::config::overlay::OverlayStore::from_core(calls)
+            .expect("actual Store overlay"),
+    );
+    // The running card: writes priced at input_utok (no separate write tariff).
+    let running = std::collections::BTreeMap::from([(
+        "test-model".to_string(),
+        busbar_kernel::config::RateEntryCfg {
+            input_utok: 2.5,
+            output_utok: 10.0,
+            ..Default::default()
+        },
+    )]);
+    app.cost = Arc::new(busbar_kernel::cost::CostModel::resolve_parts(
+        Some(&running),
+        0,
+        &Default::default(),
+    ));
+    let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
+        crate::root::real_store::hydrated(Arc::new(app)).await,
+        1 << 20,
+        0,
+        false,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let before = handle.load();
+    assert_eq!(
+        before.cost.routing_price("test-model", "cache_write"),
+        Some(2.5),
+        "the running card prices a write at input_utok"
+    );
+
+    let mut edited = document.clone();
+    edited["rate_card"] = json::json!({
+        "test-model": {"input_utok": 2.5, "output_utok": 10, "cache_write_utok": 0}
+    });
+    std::fs::write(
+        &config_path,
+        busbar_contract::yaml::to_string(&edited).unwrap(),
+    )
+    .unwrap();
+    let rejected_before = rejected_reloads();
+    let refused = reload(addr).await;
+    let status = refused.status();
+    let body = refused.text().await.unwrap();
+    assert!(
+        status.is_client_error() && body.contains(REFUSAL) && body.contains(REMEDY),
+        "the reload refuses with the key and the remedy: {status} {body}"
+    );
+    assert_eq!(
+        rejected_reloads(),
+        rejected_before + 1,
+        "the refused reload is audited as rejected, once"
+    );
+    let after = handle.load();
+    assert!(Arc::ptr_eq(&after, &before), "the running App is unchanged");
+    assert_eq!(after.config_version, before.config_version);
+    assert_eq!(
+        after.cost.routing_price("test-model", "cache_write"),
+        Some(2.5),
+        "the running card still prices a write at input_utok, never 0"
+    );
+    server.abort();
+
+    // At boot, a root write rate that interpolates to 0 from the environment is refused by the same
+    // reader, before anything is built (this child process is this test's alone).
+    std::env::set_var(ZERO_WRITE_VAR, "0");
+    std::fs::write(
+        &config_path,
+        format!(
+            "{}rate_card:\n  test-model:\n    input_utok: 2.5\n    output_utok: 10\n    \
+             cache_write_utok: ${{{ZERO_WRITE_VAR}}}\n",
+            busbar_contract::yaml::to_string(&document).unwrap()
+        ),
+    )
+    .unwrap();
+    let refused = match busbar_kernel::appbuild::read_config_documents(
+        &config_path,
+        Some(&providers_path),
+        false,
+        busbar_kernel::config::EnvSubst::Strict,
+        &*rules,
+        busbar_kernel::appbuild::DocumentPatchLoad {
+            patch: None,
+            providers_patch: None,
+            admission: None,
+        },
+    ) {
+        Ok(_) => panic!("a root write rate interpolated to 0 refuses boot"),
+        Err(refused) => refused,
+    };
+    assert!(
+        refused.contains(REFUSAL) && refused.contains(REMEDY),
+        "the boot refusal names the key and the remedy: {refused}"
+    );
+    println!("{WITNESS}");
+}
+
+/// How many `config.reload` rows the audit holds as rejected.
+fn rejected_reloads() -> usize {
+    busbar_kernel::audit::auditlog::AUDIT_LOG
+        .list_filtered(
+            0,
+            busbar_kernel::audit_ring::MAX_AUDIT_ENTRIES,
+            Some("config.reload"),
+            None,
+        )
+        .iter()
+        .filter(|row| {
+            row.resource == "config:disk" && row.outcome == busbar_kernel::audit_ring::OUTCOME_REJECTED
+        })
+        .count()
+}
+
 const REFUSED_CANDIDATE_FEE: i64 = 71_001;
 const UNKNOWN_CANDIDATE_FEE: i64 = 71_002;
 const REFUSED_ACTIVATION_FEE: i64 = 71_003;
