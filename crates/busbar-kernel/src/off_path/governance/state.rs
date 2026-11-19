@@ -160,8 +160,9 @@ pub(crate) fn state_vk_id(prefix: &str, raw: &[u8]) -> String {
     format!("{prefix}{}", hex::encode(raw))
 }
 
-/// `state`: the agent-card issuer's key id, resolved once when the planes start.
-pub(crate) fn state_card_kid(prefix: &str, kid: &str) -> String {
+/// `state`: a plane's published signing key id (its declared prefix + the deployment key id),
+/// resolved once when the planes start.
+pub(crate) fn state_signing_kid(prefix: &str, kid: &str) -> String {
     format!("{prefix}{kid}")
 }
 
