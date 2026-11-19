@@ -1289,7 +1289,10 @@ async fn refused_anonymous_is_counted_once_by_the_listener_on_its_core() {
     let held = core.refusals_held();
     assert_eq!(held.len(), 1, "one count for the one refusal");
     let count = &held[0];
-    assert_eq!(&*count.listener, &*listener, "on the listener it arrived on");
+    assert_eq!(
+        &*count.listener, &*listener,
+        "on the listener it arrived on"
+    );
     assert_eq!(
         (count.step, count.reason, count.status, count.count),
         (StepName::Authenticate, ReasonCode::Unauthenticated, 401, 1),
