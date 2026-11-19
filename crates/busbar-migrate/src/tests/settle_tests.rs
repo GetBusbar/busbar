@@ -565,3 +565,68 @@ fn short_and_generic_known_values_pass() {
         assert!(apply(STAMPED, &[settled], false).is_ok(), "{known}");
     }
 }
+
+fn provider_credential(settings: &str) -> Settled {
+    Settled {
+        index: 3,
+        path: vec!["providers".to_owned(), "vertex".to_owned()],
+        settings: Some(busbar_contract::secure::SecureString::from(settings)),
+        core_cfg: Vec::new(),
+        placement: crate::settle::BagPlacement::ProviderCredential,
+        allowed_lifts: Default::default(),
+        known_secrets: Vec::new(),
+    }
+}
+
+const PROVIDER: &str = "config_version: 1\nproviders:\n  vertex:\n    auth: jwt-bearer\n    api_key: {env: SA}\n    scope: s\n";
+
+/// P095-16: a provider's implicit binding settles its credential into the documented 1.6 shape,
+/// `providers.<p>.api_key`; the provider's other keys and its style stay as written, and no
+/// `auth.<p>-outbound` block appears.
+#[test]
+fn a_provider_bindings_settled_credential_becomes_the_providers_api_key() {
+    let applied = apply(
+        PROVIDER,
+        &[provider_credential(
+            r#"{"style": "jwt-bearer", "credential": {"file": "/keys/sa.json"}, "settings": {"scope": "s"}}"#,
+        )],
+        false,
+    )
+    .unwrap();
+    let after = tree(&applied);
+    let vertex = after
+        .get("providers")
+        .and_then(|p| p.get("vertex"))
+        .unwrap();
+    assert_eq!(
+        vertex
+            .get("api_key")
+            .and_then(|k| k.get("file"))
+            .and_then(Value::as_text),
+        Some("/keys/sa.json")
+    );
+    assert_eq!(
+        vertex.get("auth").and_then(Value::as_text),
+        Some("jwt-bearer")
+    );
+    assert_eq!(vertex.get("scope").and_then(Value::as_text), Some("s"));
+    assert!(vertex.get("settings").is_none() && vertex.get("config").is_none());
+    assert!(after.get("auth").is_none());
+}
+
+/// A settled credential that is not a secret reference (a literal) is refused: nothing is written.
+#[test]
+fn a_provider_bindings_literal_credential_is_refused() {
+    let refused = apply(
+        PROVIDER,
+        &[provider_credential(
+            r#"{"style": "jwt-bearer", "credential": "-----BEGIN PRIVATE KEY-----", "settings": {}}"#,
+        )],
+        false,
+    )
+    .err()
+    .expect("a literal credential is refused");
+    let text = refused.to_string();
+    assert!(text.contains("is not a secret reference"), "{text}");
+    assert!(!text.contains("BEGIN"), "{text}");
+}

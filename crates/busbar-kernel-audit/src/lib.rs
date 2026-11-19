@@ -196,7 +196,7 @@ pub use recipe::{
 };
 pub use record::{
     attribution, Attempt, AttemptOutcome, Audit, AuditBreak, AuditBreakKind, AuditChain,
-    AuditInputs, AuditRecord, Controls, FinishClass, HookApplied, HookHead, OpClassId,
+    AuditInputs, AuditRecord, Controls, DeliveryFacts, FinishClass, HookApplied, HookHead, OpClassId,
     OutcomeFacts, QuantitySource, RecordFacts, RecordVersion, Subject, UnitFacts, UnitId, Usage,
     UsageLine, What, ATTEMPT_SLOTS, ATTRIBUTION_SEP, LABEL_SLOTS,
 };
