@@ -183,8 +183,8 @@ pub struct BreakerCfg {
     pub honor_retry_after: bool,
     pub trip: TripConfig,
     /// Whether a transient failure that did NOT breach the trip threshold still benches the cell
-    /// for a cooldown. See ADR-0002 / `docs/circuit-breaker.md`: `true` on a walked (LLM) pool with
-    /// siblings, `false` on a degenerate single-member cell (MCP client leg / A2A relay) that would
+    /// for a cooldown. See ADR-0002 / `docs/circuit-breaker.md`: `true` on a walked pool with
+    /// siblings, `false` on a degenerate single-member cell (a plane relay leg) that would
     /// otherwise refuse every caller after one blip.
     pub bench_below_trip_threshold: bool,
 }

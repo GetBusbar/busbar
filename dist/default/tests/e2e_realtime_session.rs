@@ -19,11 +19,11 @@ mod e2e_support;
 
 use std::time::Duration;
 
+use busbar_contract::json::{self, json, JsonValueTrait as _, Value};
 use e2e_support::{
     bearer, realtime, streams_section, Deployment, Key, Node, WAIT, WS_TRANSPORT_IMAGE,
 };
 use futures::{SinkExt, StreamExt};
-use busbar_contract::json::{self, json, JsonValueTrait as _, Value};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;

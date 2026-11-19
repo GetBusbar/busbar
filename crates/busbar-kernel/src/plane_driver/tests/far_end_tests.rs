@@ -737,11 +737,20 @@ pub(crate) struct ProbeEgress {
 
 impl ProbeEgress {
     pub(crate) fn new(served: bool) -> Self {
-        let script = if served {
+        Self::of(if served {
             Script::Answer(200, None, vec![b""])
         } else {
             Script::Refused
-        };
+        })
+    }
+
+    /// The same walk, its member answering `status` with a short body; the transport reads the status
+    /// as the rig's table does (401/403 hard, 408/429/5xx transient, any other 4xx the caller's).
+    pub(crate) fn answering(status: u32) -> Self {
+        Self::of(Script::Answer(status, None, vec![b"probe answer"]))
+    }
+
+    fn of(script: Script) -> Self {
         let mut r = rig(&[("a.test", script)], OnExhausted::Status503, None);
         let journal = Arc::new(Counted::default());
         r.egress.journal = Arc::clone(&journal) as Arc<dyn Journal>;

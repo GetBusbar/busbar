@@ -66,7 +66,7 @@ pub fn admit_linked(
 
 /// Native stores for tests outside a booted root (the dist fixtures): one registry over one admitted store image,
 /// opening each instance with no Needs and no reference sources. Enough for a store whose `open` makes no NEED and
-/// binds no reference (a local file store such as store-sqlite: it calls only host services). The registry
+/// binds no reference (a local file store: it calls only host services). The registry
 /// outlives every handle it opened.
 pub struct NativeStores {
     registry: crate::instance::Registry,
