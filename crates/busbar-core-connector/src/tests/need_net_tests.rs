@@ -652,6 +652,77 @@ async fn proxied_ip_literal_verifies_the_origin_address_without_sni() {
     task.await.unwrap();
 }
 
+/// A CA whose key is `ca_alg` and an acceptor for an `upstream.test` leaf it signed, offering ALPN
+/// `h2`: (ca_der, leaf_der, acceptor). The leaf's signature hash is the CA key's.
+fn tls_server_signed_with(
+    ca_alg: &'static rcgen::SignatureAlgorithm,
+) -> (Vec<u8>, Vec<u8>, TlsAcceptor) {
+    use busbar_contract::crypto::testing::rcgen::{CertificateParams, IsCa, Issuer, KeyPair};
+    let ca_kp = KeyPair::generate_for(ca_alg).unwrap();
+    let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_cert = ca_params.self_signed(&ca_kp).unwrap();
+    let issuer = Issuer::from_params(&ca_params, ca_kp);
+    let leaf_kp = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec!["upstream.test".to_owned()])
+        .unwrap()
+        .signed_by(&leaf_kp, &issuer)
+        .unwrap();
+    let key = PrivateKeyDer::from_pem_slice(leaf_kp.serialize_pem().as_bytes()).unwrap();
+    let chain = vec![CertificateDer::from(leaf.der().to_vec())];
+    let config = busbar_contract::crypto::tls::server_config(|b| {
+        b.with_no_client_auth().with_single_cert(chain, key)
+    })
+    .unwrap();
+    let mut config = Arc::unwrap_or_clone(config);
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    (
+        ca_cert.der().to_vec(),
+        leaf.der().to_vec(),
+        TlsAcceptor::from(Arc::new(config)),
+    )
+}
+
+/// STARTTLS over a plain conn, then the upgraded conn's channel binding.
+async fn upgraded_binding(ca: Vec<u8>, acceptor: TlsAcceptor) -> Box<[u8]> {
+    let (l, addr) = listener().await;
+    serve_tls_echo(l, acceptor);
+    let io = test_io();
+    let addrs = [addr];
+    let d = io.dial(plain(&addrs)).await.unwrap();
+    assert!(d.channel_binding.is_empty(), "in the clear: nothing to bind");
+    let mut up = io
+        .upgrade(
+            d.conn,
+            plan("upstream.test", Some(anchor(ca)), false),
+            BUDGET,
+        )
+        .await
+        .unwrap();
+    assert_eq!(io.write(&mut up.conn, b"hello", BUDGET).await, Ok(5));
+    up.channel_binding
+}
+
+/// The Need path's STARTTLS hands the plugin the far end's certificate hash for channel binding
+/// (RFC 5929 section 4.1 `tls-server-end-point`): SHA-256 of the leaf's DER for a certificate signed
+/// with SHA-256.
+#[tokio::test]
+async fn starttls_upgrades_the_stream_mid_way_and_its_facts_carry_the_peer_cert_hash() {
+    let (ca, leaf, acceptor) = tls_server_signed_with(&rcgen::PKCS_ECDSA_P256_SHA256);
+    let bound = upgraded_binding(ca, acceptor).await;
+    assert_eq!(&*bound, &busbar_contract::crypto::sha256(&leaf)[..]);
+}
+
+/// The channel-binding hash follows the certificate's signature hash: SHA-384 for a far end whose
+/// certificate is signed `ecdsa-with-SHA384`, never a SHA-256 the plugin's peer would not compute.
+#[tokio::test]
+async fn a_sha384_signed_far_end_binds_with_sha384() {
+    let (ca, leaf, acceptor) = tls_server_signed_with(&rcgen::PKCS_ECDSA_P384_SHA384);
+    let bound = upgraded_binding(ca, acceptor).await;
+    assert_eq!(bound.len(), 48);
+    assert_eq!(&*bound, &busbar_contract::crypto::sha384(&leaf)[..]);
+}
+
 /// What a far end in the clear sends where only the upgraded stream may speak (a STARTTLS
 /// injection): it must never reach the caller as post-upgrade data.
 const FORGED: &[u8] = b"+OK forged in the clear\r\n";

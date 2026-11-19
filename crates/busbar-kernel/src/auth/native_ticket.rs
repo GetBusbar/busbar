@@ -438,8 +438,7 @@ impl<T: Tickets> IssuerBound<T> {
             return Err(TicketDenied::Invalid);
         };
         // The row is taken: whatever is decided below, the ticket is no longer unredeemed.
-        self.issuers
-            .release(&binding.key.id, binding.expires_at);
+        self.issuers.release(&binding.key.id, binding.expires_at);
         if binding.door != door {
             tracing::info!(
                 plane = plane.name,
