@@ -544,6 +544,7 @@ async fn a_unit_a_hook_vetoed_names_the_hook_and_the_reason() {
         hook_row("pii-guard", Veto, false),
     ];
     let (served, priceable) = project(&record, &no_plane);
+    drop(core);
     let reason = served.reason.expect("a refused unit carries a reason");
     assert_eq!(reason.code, "hook_veto");
     assert_eq!(reason.class, "policy");
@@ -559,10 +560,13 @@ async fn a_unit_a_hook_vetoed_names_the_hook_and_the_reason() {
     assert!(served.billing.is_none(), "no billing is served");
     assert_eq!(served.spend_micros, None, "no spend is served");
     assert!(!served.priced);
-    if let Some(Priceable::Legacy(input)) = priceable {
-        assert!(input.classes.is_empty(), "nothing to price");
-        assert_eq!(input.fee_count, 0, "no fee to price");
-    }
+    assert!(
+        !matches!(
+            priceable,
+            Some(crate::root::units_admin::records::Priceable::Selected(_))
+        ),
+        "no selected billing to price"
+    );
 }
 
 #[test]

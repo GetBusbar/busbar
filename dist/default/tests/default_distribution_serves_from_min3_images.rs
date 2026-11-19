@@ -22,13 +22,15 @@
 
 #[path = "common/boot.rs"]
 mod boot;
+#[path = "common/upstream.rs"]
+mod upstream;
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const ADMIN_TOKEN: &str = "min3-images-operator-token";
