@@ -122,8 +122,8 @@ pub struct MemberRoute {
     pub ride_anchors: Vec<(NeedId, busbar_contract::transport::trust::Anchors)>,
     /// The base URL a bound need dials, where its transport spells the member's `base_url` in its
     /// own scheme (a framer composed over the base URL's carrier: the same authority and path, read
-    /// by that framer); a need not listed dials [`Self::base_url`]. Composed by the root, which
-    /// knows the linked transports; the kernel names no scheme.
+    /// by that framer); a need not listed dials [`Self::base_url`]. Composed where the route is built
+    /// ([`Self::ride_websocket`]), from core's scheme table.
     pub spelled: Vec<(NeedId, String)>,
 }
 
