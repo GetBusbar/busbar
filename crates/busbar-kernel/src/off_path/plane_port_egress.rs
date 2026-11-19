@@ -93,6 +93,18 @@ impl SeatPool {
                 url: url.into(),
             });
         }
+        // Each member's WebSocket spelling rides a need of its own, numbered after every member's own
+        // need so no two needs of the seat are the same.
+        let mut next = u32::try_from(members.len()).map_err(|_| "too many upstreams".to_owned())?;
+        for member in &members {
+            if let Some(route) = routes.get_mut(&member.destination) {
+                if route.ride_websocket(NeedId(next)) {
+                    next = next
+                        .checked_add(1)
+                        .ok_or_else(|| "too many upstream needs".to_owned())?;
+                }
+            }
+        }
         // The pool is keyed by its own name: one shared text for both.
         let mut pools = foldhash::HashMap::default();
         let pool = busbar_kernel_egress::Pool::new(instance, walked);
@@ -103,6 +115,16 @@ impl SeatPool {
             routes,
             members,
         })
+    }
+
+    /// Every need the seat's members open on: each member's own and each it rides. A need allocated
+    /// beside this seat must be none of these.
+    pub fn needs(&self) -> impl Iterator<Item = NeedId> + '_ {
+        self.members.iter().map(|member| member.need).chain(
+            self.routes
+                .values()
+                .flat_map(|route| route.rides.iter().map(|(need, _)| *need)),
+        )
     }
 
     /// The probe service's members: each walked member's destination and configured upstream name.
