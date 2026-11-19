@@ -787,8 +787,8 @@ pub struct Connector {
     pub(crate) plaintext_owners: Mutex<HashSet<InstanceId>>,
     /// THE ABI RULES FLAGGED, once per instance and code ([`Connector::flag_once`]): BUSBAR-6017 (a
     /// retired need shape), 6014 (a refused call) and 6015 (an honoured deprecated value), each
-    /// logged and audited the first time an instance meets it.
-    flagged: Mutex<HashSet<(InstanceId, u16)>>,
+    /// logged and audited the first time an instance meets it; an instance's flags go when it retires.
+    pub(crate) flagged: Mutex<HashSet<(InstanceId, u16)>>,
     /// THE PROXY ENVIRONMENT ([`proxy`]); `None` = every dial direct.
     proxy: Option<Arc<proxy::ProxyChoice>>,
     /// HOW A PROGRAM'S ENVIRONMENT REFERENCES RESOLVE ([`spawn_env`]): the resolver the composition
