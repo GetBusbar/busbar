@@ -2013,6 +2013,22 @@ impl KernelServices {
             .map(|d| Arc::clone(&d.record))
     }
 
+    /// THE NATIVE PLANES' TRUST BOOK (IF §12.14): this kernel's own judge over the same durable decision
+    /// record, so a decision made through the admin trust verbs and a plane's SIGHT/TRUST_* read and write one
+    /// book, and the record's re-read ([`Self::trust_resync_tick`]) brings another replica's decisions into it.
+    /// `None` while no Store is attached to the record: no decision could be kept, so no plane is given a book
+    /// and every native trust check answers unknown (fail closed).
+    #[must_use]
+    pub fn plane_trust_book(&self) -> Option<crate::trust::plane_book::CoreTrustBook> {
+        let record = self.trust_decision_record()?;
+        Some(crate::trust::plane_book::CoreTrustBook::new(
+            Arc::clone(&self.trust),
+            record,
+            Arc::new(crate::trust::plane_book::TrustAudit::tracing()),
+            crate::store::now_ms,
+        ))
+    }
+
     /// THE ADMIN DECISION (`POST /trust/approve|revoke`, r3 §4.1–§4.2). `reviewed` is what the
     /// operator reviewed; there is no key-only path. Exactly one typed audit row is written for
     /// every call (r3 §5.2), and [`Decided::audited`] says so.

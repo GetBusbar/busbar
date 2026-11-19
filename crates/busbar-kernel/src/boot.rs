@@ -38,13 +38,15 @@ pub fn run_hydrate_hooks(
 }
 
 pub fn start_planes(app_handle: &Arc<crate::state::AppHandle>) -> Result<(), String> {
-    let card_issuer = app_handle
-        .load()
-        .governance
-        .as_ref()
-        .and_then(|g| g.card_issuer());
-    let ctx = crate::plane_driver::registry::BootCtx::for_start(app_handle, card_issuer);
-    run_start_hooks(&configured_decls(&app_handle.load()), &ctx)
+    let app = app_handle.load();
+    let decls = configured_decls(&app);
+    let published = crate::plane_driver::registry::published_keys_for(&decls, |domain, prefix| {
+        app.governance
+            .as_ref()
+            .and_then(|g| g.published_key(domain, prefix))
+    });
+    let ctx = crate::plane_driver::registry::BootCtx::for_start(app_handle, published);
+    run_start_hooks(&decls, &ctx)
 }
 
 pub fn run_start_hooks(

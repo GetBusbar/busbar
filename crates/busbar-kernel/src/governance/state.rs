@@ -433,15 +433,18 @@ impl GovState {
         *self.caller_refs.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(key));
     }
 
-    pub fn card_issuer(&self) -> Option<crate::plane_driver::registry::CardIssuer> {
-        let decl = crate::plane_driver::registry::plane_decl_for_config_section("agents")?;
-        let domain = decl.card_signing_domain?;
-        let prefix = decl.card_kid_prefix?;
+    /// The PUBLIC half of this deployment's subkey for `domain`, stamped with `kid_prefix`; `None`
+    /// when no signing key is configured. Never the signer or its seed.
+    pub fn published_key(
+        &self,
+        domain: &str,
+        kid_prefix: &str,
+    ) -> Option<crate::plane_driver::registry::PublishedKey> {
         let m = self.signing_material()?;
-        let kid = crate::off_path::governance::state::state_card_kid(prefix, m.signer.kid());
-        Some(crate::plane_driver::registry::CardIssuer {
+        let kid = crate::off_path::governance::state::state_signing_kid(kid_prefix, m.signer.kid());
+        Some(crate::plane_driver::registry::PublishedKey {
             kid,
-            issuer_spki_base64: m.signer.subkey_key_info_base64(domain),
+            spki_base64: m.signer.subkey_key_info_base64(domain),
         })
     }
 

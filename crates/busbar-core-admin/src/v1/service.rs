@@ -983,7 +983,8 @@ pub(crate) async fn build_with_registry(
     AdminError,
 > {
     validate_hook_registry(&registry, &global_hooks)?;
-    let (Some(config_path), Some(_)) = (current.config_path.clone(), current.providers_path.as_ref())
+    let (Some(config_path), Some(_)) =
+        (current.config_path.clone(), current.providers_path.as_ref())
     else {
         return Err(AdminError::Validation(
             "this busbar was started without config files (ephemeral mode); a rollback has no \
@@ -991,9 +992,13 @@ pub(crate) async fn build_with_registry(
                 .into(),
         ));
     };
-    let mut loaded =
-        read_disk_generation(current, &config_path, overlay_anchor(current), "config.rollback")
-            .await?;
+    let mut loaded = read_disk_generation(
+        current,
+        &config_path,
+        overlay_anchor(current),
+        "config.rollback",
+    )
+    .await?;
     let mut cfg = loaded.disk_candidate().map_err(AdminError::Validation)?;
     let base_hook_names = loaded.resource_ownership.hook_names().clone();
     let base_group_names = loaded.resource_ownership.group_names().clone();
