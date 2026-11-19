@@ -718,3 +718,45 @@ async fn ticket_cap_a_saturated_key_is_refused_before_its_ticket_record_is_writt
         "and only that one"
     );
 }
+
+/// SECURITY (resource bound): the node's book frees a key's slot when its ticket expires, and
+/// refuses any key once the node holds [`TICKETS_PER_NODE_MAX`] live tickets, naming when a slot
+/// frees; expired tickets of other keys are let go before the node is called full.
+#[test]
+fn ticket_cap_expiry_frees_a_slot_and_the_node_is_bounded_across_keys() {
+    let mut book = Unredeemed::default();
+    for _ in 0..TICKETS_PER_KEY_MAX {
+        book.hold("k", NOW + 60, NOW)
+            .expect("under the per-key cap");
+    }
+    assert_eq!(
+        book.hold("k", NOW + 60, NOW),
+        Err(MintRefusal::KeySaturated {
+            retry_after_secs: 60
+        })
+    );
+    book.hold("k", NOW + 120, NOW + 60)
+        .expect("the expired tickets gave their slots back");
+    assert_eq!(book.total, 1);
+
+    let mut node = Unredeemed::default();
+    let keys = TICKETS_PER_NODE_MAX / TICKETS_PER_KEY_MAX;
+    for k in 0..keys {
+        for _ in 0..TICKETS_PER_KEY_MAX {
+            node.hold(&format!("key-{k}"), NOW + 30, NOW)
+                .expect("under the node cap");
+        }
+    }
+    assert_eq!(
+        node.hold("fresh", NOW + 30, NOW),
+        Err(MintRefusal::NodeSaturated {
+            retry_after_secs: 30
+        })
+    );
+    node.release("key-0", NOW + 30);
+    node.hold("fresh", NOW + 30, NOW)
+        .expect("a redeemed ticket frees a node slot");
+    assert!(node.hold("fresh", NOW + 30, NOW).is_err());
+    node.hold("fresh", NOW + 90, NOW + 30)
+        .expect("every key's expired tickets are let go before the node is called full");
+}
