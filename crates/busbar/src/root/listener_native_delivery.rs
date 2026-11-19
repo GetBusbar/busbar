@@ -28,7 +28,7 @@ use super::InputError;
 use crate::root::durability::response_intent::{
     ResponseConnection, ResponseDisposition, ResponseFinalizer, ResponsePlan, ResponseRecord,
 };
-use crate::root::plane_node::Node;
+use crate::root::plane_node::{card_in_force, policy_in_force, Node};
 
 /// Root chooses the explicit response class; a missing DATA execution can never become None-unit.
 pub(super) enum ResponseAuthority {

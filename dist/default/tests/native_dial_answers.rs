@@ -262,7 +262,10 @@ mod native_exchange {
         for case in cases {
             let far = far_end(&[(Duration::ZERO, case)]);
             let (handed, ended) = fixture.exchange(far, 20_000);
-            seen.push(format!("{:?} => {ended:?} {handed:?}", String::from_utf8_lossy(case)));
+            seen.push(format!(
+                "{:?} => {ended:?} {handed:?}",
+                String::from_utf8_lossy(case)
+            ));
         }
         panic!("PROBE\n{}", seen.join("\n"));
     }
