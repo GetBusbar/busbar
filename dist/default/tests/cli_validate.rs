@@ -2189,3 +2189,109 @@ fn validate_and_boot_refuse_an_off_curve_publisher_key() {
     assert!(refused(&all), "boot's sentence: {all}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P095-16 (SECURITY-OWED row 39): `--validate` judges a provider credential's shape for its auth
+/// style as boot does, through the linked oauth auth image. One provider `mock` bound under `style`
+/// with `api_key` (`{dir}` is the fixture directory); `sa.json` is a service account whose
+/// `private_key` is not a key and `pair.txt` a well-formed `client_id:client_secret` pair.
+#[cfg(linked_section_pools)]
+fn validate_lane(tag: &str, api_key: &str, style: &str, extra: &str) -> (i32, String) {
+    let dir = fixture_dir(tag);
+    write_configs(&dir, "");
+    let api_key = api_key.replace("{dir}", &dir.display().to_string());
+    std::fs::write(
+        dir.join("sa.json"),
+        format!(r#"{{"client_email":"a@b","private_key":"{LANE_PRIVATE_KEY}"}}"#),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pair.txt"),
+        format!("client-id:{LANE_PAIR_SECRET}"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("config.yaml"),
+        format!(
+            "listen: \"127.0.0.1:0\"\nstore: {{module: memory}}\nproviders:\n  mock:\n    \
+             api_key: {api_key}\n    auth: {style}\n{extra}models:\n  test-model:\n    \
+             provider: mock\n"
+        ),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = format!("stdout={stdout} stderr={stderr}");
+    for value in ["test-key-value", LANE_PRIVATE_KEY, LANE_PAIR_SECRET] {
+        assert!(
+            !out.contains(value),
+            "a credential value never appears in --validate's output: {out}"
+        );
+    }
+    (code, out)
+}
+
+/// The private-key text of the lane's malformed service account (never echoed).
+#[cfg(linked_section_pools)]
+const LANE_PRIVATE_KEY: &str = "witness-not-a-key-51d2";
+/// The secret half of the lane's client-credentials pair (never echoed).
+#[cfg(linked_section_pools)]
+const LANE_PAIR_SECRET: &str = "witness-client-secret-9e04";
+
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_refuses_a_malformed_oauth_client_credential_as_boot_does() {
+    let (code, out) = validate_lane(
+        "cred-shape",
+        "{ env: MOCK_KEY }",
+        "oauth-client-credentials",
+        "    token_url: \"https://127.0.0.1/token\"\n    scope: oracle\n",
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("oauth-client-credentials credential")
+            && out.contains("client_id:client_secret"),
+        "the credential refusal is named: {out}"
+    );
+}
+
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_accepts_a_well_formed_oauth_client_credential() {
+    let (code, out) = validate_lane(
+        "cred-pair",
+        "{ file: \"{dir}/pair.txt\" }",
+        "oauth-client-credentials",
+        "    token_url: \"https://127.0.0.1/token\"\n    scope: oracle\n",
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("credential"), "no credential refusal: {out}");
+}
+
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_refuses_a_malformed_jwt_bearer_service_account_as_boot_does() {
+    let (code, out) = validate_lane("bad-key", "{ file: \"{dir}/sa.json\" }", "jwt-bearer", "");
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("jwt-bearer credential (from ") && out.contains(") is invalid: "),
+        "the credential refusal is named: {out}"
+    );
+}
+
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_refuses_an_unmigrated_jwt_bearer_filename_credential() {
+    let (code, out) = validate_lane(
+        "unreadable-key",
+        "{ file: \"{dir}/pair.txt\" }",
+        "jwt-bearer",
+        "",
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("provider 'mock' jwt-bearer credential (from file:")
+            && out.contains(") is invalid: service-account JSON is invalid:")
+            && out.contains("api_key: {file: <path>}"),
+        "the historical filename credential requires an explicit JSON file reference: {out}"
+    );
+}

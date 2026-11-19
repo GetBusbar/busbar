@@ -352,6 +352,219 @@ fn route_policy_true_is_refused_with_remedy() {
     }
 }
 
+/// The shipped 1.5.5 rate-card fixture: one lane pricing tokens only (`input_utok: 3.0`,
+/// `output_utok: 15.0`), no `units:`.
+const RATE_CARD_1_5_5: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../dist/default/tests/fixtures/upgrade_1_5_5/rate_card.yaml"
+);
+
+/// The fixture's lane.
+const LANE: &str = "test-model";
+
+/// The fallback plane's open units as the boot's facts name them: the two cache-write TTL units and
+/// one other open unit.
+fn open_unit_facts() -> Facts {
+    Facts {
+        open_units: vec![
+            "web_search".into(),
+            WRITE_TIER_UNITS[0].into(),
+            WRITE_TIER_UNITS[1].into(),
+        ],
+        ..facts()
+    }
+}
+
+/// The document's `rate_card:` typed as the boot types it (`RateEntryCfg`, unknown keys refused, an
+/// open-unit rate read exactly).
+fn typed_card(
+    document: &Value,
+) -> Result<std::collections::BTreeMap<String, busbar_kernel::config::RateEntryCfg>, String> {
+    yaml::from_value(document.at("rate_card").clone()).map_err(|error| error.to_string())
+}
+
+/// What the kernel's one cost function bills `counts` on `lane` of `card`, in nano-units.
+fn billed(
+    card: &std::collections::BTreeMap<String, busbar_kernel::config::RateEntryCfg>,
+    counts: &[(&str, u64)],
+) -> u128 {
+    let model = busbar_kernel::cost::CostModel::resolve_parts(
+        Some(card),
+        0,
+        &std::collections::BTreeMap::new(),
+    );
+    let counts = counts
+        .iter()
+        .map(|(class, n)| ((*class).to_owned(), busbar_kernel_ledger::cost::whole(*n)))
+        .collect();
+    model
+        .price_counts_nanos(LANE, &counts)
+        .unwrap_or_else(|| panic!("{LANE} prices {counts:?}"))
+}
+
+/// A Chat call of 100 prompt tokens of which 20 were cache writes, and 9 output tokens, as 1.5.5
+/// metered it: the write inside one `cache_write` count.
+const WRITE_1_5_5: [(&str, u64); 3] = [("input", 80), ("cache_write", 20), ("output", 9)];
+
+/// The same call as 1.6.0 meters a partitioned write: 8 written at the 30-minute TTL, 12 at the
+/// 12-hour TTL.
+const WRITE_PARTITIONED: [(&str, u64); 4] = [
+    ("input", 80),
+    ("cache_write_30m", 8),
+    ("cache_write_12h", 12),
+    ("output", 9),
+];
+
+/// Plan the shipped 1.5.5 fixture as the first boot plans it (`plan`), with a strict parse that
+/// types the planned card; the planned document and its report.
+fn plan_fixture(source: &str) -> (Value, Vec<String>) {
+    let scratch = crate::scratch::Scratch::new();
+    scratch.file(
+        "providers.yaml",
+        "mock:\n  protocol: anthropic\n  base_url: \"https://mock.example\"\n",
+    );
+    let path = scratch.config(source);
+    let facts = open_unit_facts();
+    let check = |text: &str, _: Option<&str>| -> Result<(), String> {
+        typed_card(&yaml::from_str(text).map_err(|error| error.to_string())?).map(drop)
+    };
+    let plan = crate::plan(&crate::Inputs::new(&path, &facts, &check))
+        .unwrap_or_else(|refusal| panic!("the 1.5.5 fixture plans: {refusal}"));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        source,
+        "planning writes nothing"
+    );
+    (
+        yaml::from_str(plan.planned()).expect("the planned document parses"),
+        plan.report().to_vec(),
+    )
+}
+
+/// E:82 (MONEY). A 1.5.5 card with no `units:` gains the open units: the two cache-write TTL units
+/// at the entry's resolved write rate (here its input_utok, 3) as an exact UnitRate, every other
+/// added unit at 0; and the migrated card bills a partitioned write exactly what 1.5.5 billed the
+/// same write.
+#[test]
+fn a_1_5_5_rate_card_without_units_migrates_to_one_that_bills_the_same() {
+    let source = std::fs::read_to_string(RATE_CARD_1_5_5).expect("the shipped 1.5.5 fixture");
+    let before = typed_card(&value(&source)).expect("the 1.5.5 card types");
+    assert!(
+        before[LANE].units.is_empty(),
+        "the fixture states no units"
+    );
+    let (planned, report) = plan_fixture(&source);
+    let entry = planned.at("rate_card").at(LANE);
+    assert_eq!(entry.at("input_utok"), &value("3.0"), "token prices kept");
+    assert_eq!(entry.at("output_utok"), &value("15.0"), "token prices kept");
+    let units = entry.at("units").as_mapping().expect("units were added");
+    assert_eq!(units.len(), 3, "every open unit, no other: {units:?}");
+    let after = typed_card(&planned).expect("the migrated card types as the boot types it");
+    for unit in WRITE_TIER_UNITS {
+        assert_eq!(entry.at("units").at(unit), &value("3"), "{unit}");
+        assert_eq!(
+            after[LANE].units[unit],
+            busbar_kernel_ledger::cost::UnitRate::from_nanos(3_000),
+            "{unit} is the exact write rate"
+        );
+    }
+    assert_eq!(entry.at("units").at("web_search"), &value("0"));
+    assert_eq!(
+        after[LANE].units["web_search"],
+        busbar_kernel_ledger::cost::UnitRate::from_nanos(0)
+    );
+    assert!(
+        report.iter().any(|line| line
+            == "rate_card.test-model.units: added cache_write_30m, cache_write_12h at 3 (the \
+                entry's cache_write_utok, else input_utok; 1.5.5 billed cache writes inside \
+                input, never at 0)"),
+        "{report:?}"
+    );
+    assert!(
+        report.iter().any(|line| line.starts_with(
+            "rate_card.test-model.units: added web_search at 0 (1.6.0 requires every billable unit"
+        )),
+        "{report:?}"
+    );
+
+    // 80 x 3 + 20 x 3 + 9 x 15 = 435 micro-units, in nano-units: 1.5.5's figure, to the nano.
+    let billed_1_5_5 = billed(&before, &WRITE_1_5_5);
+    assert_eq!(billed_1_5_5, 435_000);
+    assert_eq!(billed(&after, &WRITE_PARTITIONED), billed_1_5_5);
+    // An open unit 1.5.5 billed at nothing still bills nothing.
+    let mut searched = WRITE_PARTITIONED.to_vec();
+    searched.push(("web_search", 4));
+    assert_eq!(billed(&after, &searched), billed_1_5_5);
+}
+
+/// E:85 (MONEY). The first boot's plan stamps the 1.5.5 card, adds the TTL write units, and a
+/// partitioned Chat cache write (8 at 30m, 12 at 12h) bills at the write rate, never 0.
+#[test]
+fn first_boot_migrates_ttl_write_units_and_bills_the_partitioned_write() {
+    let source = std::fs::read_to_string(RATE_CARD_1_5_5).expect("the shipped 1.5.5 fixture");
+    let (planned, _) = plan_fixture(&source);
+    assert_eq!(
+        planned.at("config_version").as_u64(),
+        Some(u64::from(busbar_contract::upgrade::CONFIG_FORMAT)),
+        "the first boot stamps the document it runs"
+    );
+    let card = typed_card(&planned).expect("the planned card types");
+    for unit in WRITE_TIER_UNITS {
+        assert_eq!(planned.at("rate_card").at(LANE).at("units").at(unit), &value("3"));
+    }
+    // Each TTL part bills at the write rate (3 micro-units a token), never at 0.
+    assert_eq!(billed(&card, &[("cache_write_30m", 8)]), 8 * 3_000);
+    assert_eq!(billed(&card, &[("cache_write_12h", 12)]), 12 * 3_000);
+    // 80 x 3 + (8 + 12) x 3 + 9 x 15 = 435 micro-units.
+    assert_eq!(billed(&card, &WRITE_PARTITIONED), 435_000);
+}
+
+/// E:86 (MONEY). The migrated TTL write units take the entry's write rate: input_utok when the
+/// entry states no write rate, an explicit cache_write_utok as an exact decimal string; and a
+/// partitioned write bills at that rate.
+#[test]
+fn migrated_ttl_write_units_price_at_the_write_rate() {
+    let (after, report) = passes(
+        "rate_card:\n  test-model: {input_utok: 3.0, output_utok: 15.0, cache_write_utok: 3.75}\n  \
+         other: {input_utok: 2.5, output_utok: 10}\n",
+        &open_unit_facts(),
+    )
+    .unwrap();
+    let card = typed_card(&after).expect("the migrated card types as the boot types it");
+    for (lane, text, nanos) in [(LANE, "'3.75'", 3_750), ("other", "'2.5'", 2_500)] {
+        for unit in WRITE_TIER_UNITS {
+            assert_eq!(
+                after.at("rate_card").at(lane).at("units").at(unit),
+                &value(text),
+                "{lane}.{unit} is an exact decimal string"
+            );
+            assert_eq!(
+                card[lane].units[unit],
+                busbar_kernel_ledger::cost::UnitRate::from_nanos(nanos),
+                "{lane}.{unit}"
+            );
+        }
+    }
+    for (lane, shown, source) in [
+        (LANE, "3.75", "cache_write_utok"),
+        ("other", "2.5", "input_utok"),
+    ] {
+        assert!(
+            report.iter().any(|line| line.starts_with(&format!(
+                "rate_card.{lane}.units: added cache_write_30m, cache_write_12h at {shown} "
+            ))),
+            "{lane}'s write units name their rate ({source}): {report:?}"
+        );
+    }
+    // 80 x 3 + 20 x 3.75 + 9 x 15 = 450 micro-units: the explicit write rate, as 1.5.5 billed it.
+    assert_eq!(billed(&card, &WRITE_PARTITIONED), 450_000);
+    let before = typed_card(&value(
+        "rate_card:\n  test-model: {input_utok: 3.0, output_utok: 15.0, cache_write_utok: 3.75}\n",
+    ))
+    .unwrap();
+    assert_eq!(billed(&before, &WRITE_1_5_5), 450_000);
+}
+
 /// RED before §C (#457): `route_policy: false` (no header, the 1.5.5 default) is dropped and
 /// reported; `server_timing` is kept.
 #[test]

@@ -1509,57 +1509,9 @@ impl GovState {
             let window = budget_window(bucket.window, now);
             let map = guards[gi].as_deref().expect("guard held");
 
-            let (requests, tokens, derived) = match map.get(bucket.bucket_id) {
-                Some(cell) if cell.window_start >= window => (
-                    cell.correction.as_ref().map_or(cell.requests, |branch| {
-                        cell.requests.max(branch.accepted.requests)
-                    }),
-                    bucket.tokens_cap.map_or(Count::ZERO, |_| {
-                        cell.correction.as_ref().map_or_else(
-                            || cell.total_tokens(),
-                            |branch| cell.total_tokens().max(branch.accepted.total_tokens()),
-                        )
-                    }),
-                    bucket.budget_cap.map_or(Ok(0), |_| {
-                        let before = cell.spend(cost, true).and_then(Money::minor_i64)?;
-                        match &cell.correction {
-                            Some(branch) => branch
-                                .accepted
-                                .spend(cost, true)
-                                .and_then(Money::minor_i64)
-                                .map(|after| before.max(after)),
-                            None => Ok(before),
-                        }
-                    }),
-                ),
-
-                _ => (0, Count::ZERO, Ok(0)),
-            };
-
-            let (derived, refused) = match derived {
-                Ok(d) => (d, false),
-                Err(_) => (0, true),
-            };
-
-            let blocked_metric = if bucket
-                .requests_cap
-                .is_some_and(|cap| requests.saturating_add(1) > cap)
+            if let Some((metric, refused)) =
+                bucket_blocked(bucket, map.get(bucket.bucket_id), window, cost, fee)
             {
-                Some("requests")
-            } else if bucket
-                .tokens_cap
-                .is_some_and(|cap| tokens >= whole_count(cap))
-            {
-                Some("tokens")
-            } else if bucket
-                .budget_cap
-                .is_some_and(|cap| refused || derived >= cap || derived.saturating_add(fee) > cap)
-            {
-                Some("budget")
-            } else {
-                None
-            };
-            if let Some(metric) = blocked_metric {
                 drop(guards);
                 drop(grant);
                 return Err(crate::cold::governance::state::state_limit_blocked(
@@ -1638,6 +1590,46 @@ impl GovState {
             grant.charge.cells.push(reached);
         }
         Ok(grant)
+    }
+
+    /// THE DOWNGRADE READ (`on_exhaust: downgrade`, docs/configuration.md "Budgets that teach").
+    /// The pool a unit routed over `pool` (qualified `"<plane>\u{1f}<pool>"` as at admission)
+    /// would be re-admitted through: `Some(downgrade_to)` exactly when admission on `pool` would
+    /// refuse it on a budget limit that declared a downgrade, judged by admission's own rule
+    /// ([`bucket_blocked`], the first blocking bucket in chain order, fee included) in the window
+    /// `now` names. It changes nothing: the unit's walk is resolved on the answer before its
+    /// hooks and its money, and its one admission (on the pool chosen) still judges every limit.
+    /// A block on any other metric, a spend that cannot be derived, a missing group, or no block
+    /// at all is `None`: the unit stays on its pool and admission answers it.
+    pub fn budget_downgrade(
+        &self,
+        cost: &crate::cost::CostModel,
+        key: &VirtualKey,
+        pool: &str,
+        now: u64,
+    ) -> Option<String> {
+        let (plane, pool) = split_plane_lane(pool);
+        let chain = cost.chain_carried(key, None).ok()?;
+        let fee = cost.request_fee_on(plane);
+        for bucket in chain.iter().filter(|b| b.applies_to_pool(pool)) {
+            if bucket.requests_cap.is_none()
+                && bucket.tokens_cap.is_none()
+                && bucket.budget_cap.is_none()
+            {
+                continue;
+            }
+            let window = budget_window(bucket.window, now);
+            let cells = self.budget.read(bucket.bucket_id);
+            if let Some((metric, refused)) =
+                bucket_blocked(bucket, cells.get(bucket.bucket_id), window, cost, fee)
+            {
+                return bucket
+                    .downgrade_to
+                    .filter(|_| metric == "budget" && !refused)
+                    .map(|to| to.value.clone());
+            }
+        }
+        None
     }
 
     /// THE CHILD'S BUDGET READ. A native child shares its parent's admission: it counts no
