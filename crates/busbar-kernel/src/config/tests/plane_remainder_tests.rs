@@ -132,6 +132,94 @@ fn a_plane_sections_fees_are_lifted_off_before_the_plane_sees_them() {
     }
 }
 
+/// E:131 (MONEY). An admin config apply's body is read by the apply's own reader
+/// (`deploy_from_deserializer` over the JSON `config`, under the read's grammar admitting two plane
+/// instances), resolved, and priced as the applied generation's App prices it
+/// (`CostModel::resolve_parts(..).with_plane_fees(..)`). A body moving one plane's `fees:` moves that
+/// plane's fee and nothing else: the other plane's fees and the flat fee stay, the card's changed
+/// fields name that plane alone, and the plane's own section never carries its fees.
+#[test]
+fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
+    use crate::config::grammar::{Item, ItemKind, Standing};
+    use busbar_kernel_ledger::cost::PlaneFees;
+    const MOVED: &str = "fee-plane";
+    const KEPT: &str = "other-plane";
+    const FLAT: i64 = 5;
+    let grammar = Grammar::new(Default::default(), Default::default(), Vec::new()).with_items(
+        [MOVED, KEPT]
+            .iter()
+            .map(|name| Item {
+                kind: ItemKind::Section,
+                name: (*name).to_owned(),
+                module: format!("module-{name}"),
+                image: "linked".to_owned(),
+                standing: Standing::Counts,
+            })
+            .collect(),
+    );
+    let applied = |moved_fee: i64| {
+        let body = serde_json::json!({
+            "providers": {},
+            "models": {},
+            "per_request_fee": FLAT,
+            (MOVED): {"srv": {"url": "https://x.example/srv"}, "fees": {"per_request": moved_fee}},
+            (KEPT): {
+                "peer": {"url": "https://y.example/peer"},
+                "fees": {"per_request": 2, "per_session": 11}
+            },
+        });
+        let deploy = deploy_from_deserializer(body, &grammar)
+            .unwrap_or_else(|e| panic!("the apply body carrying plane sections parses: {e}"));
+        let cfg = resolve(&deploy, &HashMap::new()).expect("the applied document resolves");
+        let cost = crate::cost::CostModel::resolve_parts(
+            cfg.rate_card.as_ref(),
+            cfg.per_request_fee,
+            &cfg.groups,
+        )
+        .with_plane_fees(&cfg.plane_fees);
+        (deploy, cfg, cost)
+    };
+    let (_, running, running_cost) = applied(3);
+    let (deploy, next, next_cost) = applied(7);
+
+    for (plane, section) in &deploy.instance_sections {
+        assert!(
+            section.get("fees").is_none(),
+            "{plane}: the plane's own section never carries its fees: {section:?}"
+        );
+    }
+    assert_eq!(
+        next.plane_fees.get(MOVED),
+        Some(&PlaneFees {
+            per_request: 7,
+            per_session: 0
+        })
+    );
+    assert_eq!(
+        next.plane_fees.get(KEPT),
+        Some(&PlaneFees {
+            per_request: 2,
+            per_session: 11
+        })
+    );
+    assert_eq!(running_cost.request_fee_on(MOVED), 3);
+    assert_eq!(
+        next_cost.request_fee_on(MOVED),
+        7,
+        "the applied App charges the plane its own applied fee"
+    );
+    for cost in [&running_cost, &next_cost] {
+        assert_eq!(cost.request_fee_on(KEPT), 2, "no other plane's fee moves");
+        assert_eq!(cost.card().fee(), FLAT, "the flat fee does not move");
+    }
+    assert_eq!(
+        crate::config::card::CardFields::of_root(&running)
+            .differing_fields(&crate::config::card::CardFields::of_root(&next)),
+        [format!("planes.{MOVED}.fees")],
+        "the apply's card change names that plane's fees alone"
+    );
+}
+
 #[test]
 fn a_plane_entry_named_after_a_reserved_key_is_refused_at_its_position() {
     let mut observed = Vec::new();
