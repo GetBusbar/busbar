@@ -575,7 +575,7 @@ impl busbar_ports::auth::AuthPort for Module {
         req: &busbar_ports::auth::AuthIn<'_>,
         _: Option<&[u8]>,
     ) -> busbar_ports::auth::Verify<'a> {
-        use busbar_plugin_abi::records::{tag, Records, Reply, U64Rec};
+        use busbar_plugin_abi::records::{tag, Records, Reply, U64Rec, Writer};
         use busbar_ports::auth::{decode_verify_ok, Verify, VerifyAnswer, VerifyOk};
         let mine = format!("Bearer cred-{}", self.0);
         let presented = req.headers.iter().any(|pair| {
