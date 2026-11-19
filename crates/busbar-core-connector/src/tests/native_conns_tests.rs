@@ -533,7 +533,11 @@ mod pool_posture_and_joins {
             closed_by_core(&mut my_far, Duration::from_secs(5)),
             "its idle line is closed, not left open"
         );
-        assert_eq!(kept_for(&c, NEIGHBOUR), 1, "the neighbour's line stays kept");
+        assert_eq!(
+            kept_for(&c, NEIGHBOUR),
+            1,
+            "the neighbour's line stays kept"
+        );
         assert!(
             !closed_by_core(&mut their_far, Duration::from_millis(200)),
             "the neighbour's idle line is not closed"
@@ -707,7 +711,11 @@ mod pool_posture_and_joins {
         let conn = open_landed(&c, OWNER, addr).await;
         let (mut bootstrap_far, _) = listener.accept().unwrap();
         answered_and_closed(&c, OWNER, conn);
-        assert_eq!(kept_for(&c, OWNER), 0, "the bootstrap posture keeps no line");
+        assert_eq!(
+            kept_for(&c, OWNER),
+            0,
+            "the bootstrap posture keeps no line"
+        );
         assert!(
             closed_by_core(&mut bootstrap_far, Duration::from_secs(5)),
             "with pooling off, a completed exchange's line is closed"
@@ -979,7 +987,11 @@ mod pool_posture_and_joins {
         assert!(free.lock().unwrap().is_empty(), "nothing is closed yet");
 
         c.finalize_boot_metadata(&[], PoolPosture::NONE);
-        assert_eq!(kept_for(&c, OWNER), 0, "the posture change lets the line go");
+        assert_eq!(
+            kept_for(&c, OWNER),
+            0,
+            "the posture change lets the line go"
+        );
         assert_eq!(
             *free.lock().unwrap(),
             vec![true],
@@ -996,14 +1008,21 @@ mod pool_posture_and_joins {
         let name = format!("joined.test:{}", addr.port());
         let target = format!("http://{name}/v1");
         // Two opens to one key, the second while the first's dial waits on its judgement.
-        let leader = c.open(OWNER, NEED, &desc(&target)).expect("the judgement pends");
-        let follower = c.open(OWNER, NEED, &desc(&target)).expect("the judgement pends");
+        let leader = c
+            .open(OWNER, NEED, &desc(&target))
+            .expect("the judgement pends");
+        let follower = c
+            .open(OWNER, NEED, &desc(&target))
+            .expect("the judgement pends");
         assert_eq!(
             judge.asked().iter().filter(|asked| **asked == name).count(),
             2,
             "each open is judged for itself: none joins another's dial"
         );
-        judge.answer(&name, Err(busbar_contract::abi::host::service::DEST_METADATA));
+        judge.answer(
+            &name,
+            Err(busbar_contract::abi::host::service::DEST_METADATA),
+        );
         assert_eq!(
             read_now(&c, leader).map(|read| read.map(drop)),
             Poll::Ready(Err(ConnError::Refused)),
