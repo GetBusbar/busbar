@@ -26,7 +26,7 @@ use e2e_support::{
     Scripted, CHAT, WAIT, WS_TRANSPORT_IMAGE,
 };
 use futures::{SinkExt, StreamExt};
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, JsonValueTrait as _};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
