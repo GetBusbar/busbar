@@ -316,15 +316,21 @@ llm:
     .unwrap();
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
-    let child = Command::new(common::boot::exe())
+    let mut command = Command::new(common::boot::exe());
+    command
         .env("BUSBAR_CONFIG", dir.join("config.yaml"))
         .env_remove("BUSBAR_PROVIDERS")
         .env("MOCK_KEY", "x")
         .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
         .stdout(log.try_clone().unwrap())
-        .stderr(log)
-        .spawn()
-        .expect("spawn busbar");
+        .stderr(log);
+    if !plugins.is_empty() {
+        command.env(
+            common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
+            common::credentials::harness_release_key_hex(),
+        );
+    }
+    let child = command.spawn().expect("spawn busbar");
     let mut booted = Booted {
         child,
         dir,

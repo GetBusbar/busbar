@@ -190,7 +190,7 @@ pub const USAGE_TAP_DECODE_FAILED: Diagnostic = Diagnostic {
     summary: "The usage tap's `read_response` could not decode a same-protocol 2xx body into the \
               IR, so it bills 0 tokens for the request. Warned once per (protocol, reason); \
               BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.",
-    action: "None — self-heals per request. If a metered dialect bills 0 tokens repeatedly, the \
+    action: "None — self-heals per request. If a metered upstream bills 0 units repeatedly, the \
              upstream's response shape may have changed; check for a busbar update covering it.",
     since: "1.6.0",
     retired: false,
@@ -399,8 +399,8 @@ pub const CONFIG_RESERVED_NAME: Diagnostic = Diagnostic {
     slug: "config-reserved-name",
     title: "A registration is named with a reserved word",
     severity: Severity::Fatal,
-    summary: "Inside a section that registers named entries (`pools:`, `tools:`, `agents:`, \
-              `streams:`, `decisions:` and the rest), a few keys belong to Busbar: the \
+    summary: "Inside a section that registers named entries (`<kind>s:` — the root term each plane \
+              declares), a few keys belong to Busbar: the \
               section-level `hooks`, `upstream_credentials` and `usage_observations`, and the \
               core-owned settings `pools`, `breaker`, `on_exhausted`, `affinity`, `gates`, `tier`, \
               `repeatable`, `work`, `timeout`, `rate_card` and `fees`. A registration that takes one \
@@ -417,6 +417,6 @@ pub const CONFIG_RESERVED_NAME: Diagnostic = Diagnostic {
 pub static CONTRACT_TEXTS: &[ErrorText] = &[ErrorText {
     code: CONFIG_RESERVED_NAME.code,
     text: crate::section::RESERVED_NAME_TEXT,
-    example: "pools:\n  hooks:            # a pool named `hooks`\n    members: [gpt-4o]",
-    example_detail: "a pool may not be named `hooks` (reserved in `pools:`)",
+    example: "<section>:\n  hooks:            # a registration named `hooks`\n    members: [<member>]",
+    example_detail: "a registration may not be named `hooks` (reserved in `<section>:`)",
 }];

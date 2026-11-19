@@ -25,14 +25,21 @@ fn card() -> RateCard {
     RateCard::from_config(
         Some([
             (x.as_str(), vec![("stuff", Some(2_750))]),
-            (y.as_str(), vec![("token", Some(1_000)), ("cache", Some(500))]),
+            (
+                y.as_str(),
+                vec![("token", Some(1_000)), ("cache", Some(500))],
+            ),
         ]),
         0,
     )
 }
 
 /// What a tally at the card makes of one row, in whole nano-units.
-fn priced(card: &RateCard, lane: &str, counts: &[(&str, u64)]) -> Result<u128, crate::cost::MoneyError> {
+fn priced(
+    card: &RateCard,
+    lane: &str,
+    counts: &[(&str, u64)],
+) -> Result<u128, crate::cost::MoneyError> {
     let mut tally = Tally::at_card(card);
     tally.row(
         lane,
