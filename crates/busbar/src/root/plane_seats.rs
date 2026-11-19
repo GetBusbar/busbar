@@ -1237,14 +1237,18 @@ pub(crate) fn compose(
         routes: registration.routes.clone(),
         members: registration.members.clone(),
     };
-    // The section's own pools walk natively over these registrations (#108).
+    // The section's own pools walk natively over these registrations (#108), each judged first
+    // against the registrations of every plane of this boot.
+    let no_sections = BTreeMap::new();
+    let configured_sections = shared
+        .section_pools
+        .get(instance)
+        .map_or(&no_sections, |pools| pools.as_ref());
+    judge_section_pools(instance, &shared.upstreams, configured_sections)?;
     let sections = Arc::new(extend_sections(
         instance,
         &mut pool,
-        shared
-            .section_pools
-            .get(instance)
-            .map_or(&BTreeMap::new(), |pools| pools.as_ref()),
+        configured_sections,
     )?);
     // No kind is inferred, from the instance, the image or the seat carrying a catalog: the plane
     // states it. The kind this seat's walk judges a key under is the walk kind its routes' records
@@ -1311,6 +1315,7 @@ pub(crate) fn compose(
                 table,
                 &pool,
                 catalog.map(Arc::as_ref),
+                configured_sections,
                 busbar_kernel::plane_driver::port::session_ceiling_secs(port.as_ref()),
             )?;
             let walk = PortEgress::new(

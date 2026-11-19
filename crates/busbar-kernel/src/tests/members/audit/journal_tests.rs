@@ -568,7 +568,10 @@ fn the_delivery_tail_is_sealed_only_when_the_verdict_is() {
     for record in [&bare, &delivered, &both] {
         let bytes = journal_body(record).unwrap();
         let back = from_journal_body(&bytes, &declared).unwrap().unwrap();
-        assert_eq!(&back, record, "the journal keeps the delivery tail as sealed");
+        assert_eq!(
+            &back, record,
+            "the journal keeps the delivery tail as sealed"
+        );
         assert_eq!(journal_body(&back).unwrap(), bytes);
         assert_eq!(AuditChain::digest_of(&back), record.hash);
     }

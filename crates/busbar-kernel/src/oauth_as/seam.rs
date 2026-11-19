@@ -187,16 +187,6 @@ pub struct AsPlaneSeam {
 
 static SEAM: OnceLock<AsPlaneSeam> = OnceLock::new();
 
-static HOSTED_LOGIN: OnceLock<crate::auth::login::seam::LoginSeam> = OnceLock::new();
-
-pub(crate) fn install_hosted_login(seam: crate::auth::login::seam::LoginSeam) {
-    let _ = HOSTED_LOGIN.set(seam);
-}
-
-pub(crate) fn hosted_login() -> Option<&'static crate::auth::login::seam::LoginSeam> {
-    HOSTED_LOGIN.get()
-}
-
 pub fn install_as_plane_seam(seam: AsPlaneSeam) {
     assert!(
         SEAM.set(seam).is_ok(),
