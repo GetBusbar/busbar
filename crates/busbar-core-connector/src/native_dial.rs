@@ -659,7 +659,9 @@ impl NativeConnection {
             None
         };
         // The race over the name's admitted addresses: each its share of the open deadline, the other
-        // address family started after a short delay. Its first connect begins here.
+        // address family started after a short delay. Its first connect begins here. The dial's one clock
+        // reading is the race's time zero and the open deadline's start.
+        let started = read_clock().0;
         let mut addrs: smallvec::SmallVec<[SocketAddr; 8]> = smallvec::SmallVec::new();
         addrs.push(addr);
         addrs.extend(also);
