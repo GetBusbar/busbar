@@ -830,6 +830,48 @@ async fn selected_registration_probes_retain_the_exact_pool_and_member() {
     assert!(rig.table.opened.lock().unwrap().is_empty());
 }
 
+/// v1.5.5 `an_undeclared_plane_and_a_passthrough_member_are_never_probed` (PROOF-093-D row 83): a member
+/// that relays its caller's credential is never probed. `probe_selected` answers no far end for a member
+/// whose configured binding is passthrough, nor for a pool member marked passthrough, while the pool's
+/// ordinary member is probeable; nothing is dialled. (A plane that states no FB_PROBES is given no probe
+/// target at all: crates/busbar/src/root/tests/plane_seats.rs, "a plane that states no FB_PROBES is never
+/// probed".)
+#[tokio::test]
+async fn an_undeclared_plane_and_a_passthrough_member_are_never_probed() {
+    let second = Duration::from_secs(1);
+    let mut r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"ok"])),
+            ("b.test", Script::Answer(200, None, vec![b"ok"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    assert!(
+        r.egress
+            .probe_selected(POOL, "m0", DestinationId::new(1), second)
+            .is_some(),
+        "the pool's ordinary member is probed"
+    );
+    assert!(
+        r.egress
+            .probe_selected(POOL, "m1", DestinationId::new(2), second)
+            .is_none(),
+        "the rig's second member's configured binding is passthrough: it is never probed"
+    );
+    r.egress.pools.get_mut(POOL).unwrap().members[0].passthrough = true;
+    assert!(
+        r.egress
+            .probe_selected(POOL, "m0", DestinationId::new(1), second)
+            .is_none(),
+        "a pool member marked passthrough is never probed, whatever its binding"
+    );
+    assert!(
+        r.table.opened.lock().unwrap().is_empty(),
+        "nothing is dialled"
+    );
+}
+
 fn request() -> OutboundRequest {
     OutboundRequest {
         text: false,
