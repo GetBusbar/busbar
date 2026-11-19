@@ -43,7 +43,11 @@ fn arriving(
     unit: u64,
     cost: &Arc<CostModel>,
     arrived: u64,
-) -> (CommittingRequest, InvocationContext, NativeInvocationAdmission) {
+) -> (
+    CommittingRequest,
+    InvocationContext,
+    NativeInvocationAdmission,
+) {
     let (context, lease) = context_with_key(unit, payer());
     let routes = RequestRoutes::new("seat", None, None, None).unwrap();
     let request = RequestAllocation::new(context.clone(), Arc::clone(cost), arrived)
