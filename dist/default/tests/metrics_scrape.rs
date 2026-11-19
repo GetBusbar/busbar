@@ -50,7 +50,7 @@ fn has_samples(reply: &Reply) -> bool {
 }
 
 #[test]
-fn metrics_refuses_an_unauthenticated_scrape_and_serves_an_authenticated_one() {
+fn metrics_scrape_refuses_the_unauthenticated_and_serves_the_authenticated() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let node = llm("metrics-scrape", &upstream, None)
         .plugin("export", PROMETHEUS_IMAGE)
