@@ -1727,6 +1727,8 @@ impl Sealing {
                 attempts,
                 attempts_total,
                 records: ran.records,
+                // This seal runs on the port path, which holds no answer verdict of its own.
+                delivery: None,
             },
         };
         let unit = seal.key.get();
