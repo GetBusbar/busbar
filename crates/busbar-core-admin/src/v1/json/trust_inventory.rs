@@ -520,12 +520,12 @@ pub async fn rows(
                     .collect::<Vec<_>>(),
             )
         }
-        "decisions" => match readout.kept_decisions().await {
+        "decisions" => match readout.kept_rulings().await {
             Ok(Kept {
-                decisions,
+                rulings,
                 quarantines,
             }) => values(
-                &decisions
+                &rulings
                     .iter()
                     .map(decision_row)
                     .chain(quarantines.iter().map(quarantine_row))
