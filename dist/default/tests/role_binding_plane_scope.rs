@@ -428,7 +428,7 @@ async fn mint(node: &Node, body: &Value) -> (u16, Value) {
     )
 }
 
-/// A key granted the server and exactly one of its tools, bound to the MCP plane's audience.
+/// A key granted the server and exactly one of its tools.
 async fn mint_tool_key(node: &Node) -> String {
     let (status, resp) = mint(
         node,
