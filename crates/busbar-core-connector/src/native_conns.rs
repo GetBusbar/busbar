@@ -1182,7 +1182,12 @@ impl super::Connector {
             _ => self.via_for(secure, &dial.located.authority)?,
         };
         let state = match (judged, via) {
-            (None, via) => State::Judging { answer, dial, via },
+            (None, via) => State::Judging {
+                answer,
+                dial,
+                via,
+                bound: DialBound::new(started, open_timeout),
+            },
             (Some(Err(v)), _) => {
                 crate::conns::egress_audit::dial_refused(
                     &dial.located.authority,
@@ -1204,6 +1209,7 @@ impl super::Connector {
                     answer,
                     dial,
                     via: Some(via),
+                    bound: DialBound::new(started, open_timeout),
                 }
             }
         };
