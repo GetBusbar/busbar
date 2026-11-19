@@ -408,6 +408,7 @@ impl SelectedPolicy {
         Ok(PendingSelectedPolicy {
             groups: compiled,
             cost,
+            available,
             previous: previous.map(|policy| Arc::clone(&policy.identity)),
         })
     }

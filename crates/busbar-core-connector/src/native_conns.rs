@@ -143,7 +143,9 @@ impl DialBound {
     fn left(&self, whole: Duration, now: Instant) -> Option<Duration> {
         match self.at {
             None => Some(whole),
-            Some(at) => at.checked_duration_since(now).filter(|left| !left.is_zero()),
+            Some(at) => at
+                .checked_duration_since(now)
+                .filter(|left| !left.is_zero()),
         }
     }
 }
