@@ -232,6 +232,7 @@ fn v7_frames_whole_and_fractional_quantities() {
                 ],
                 attempts_total: 2,
                 records: Default::default(),
+                delivery: None,
             };
             Audit::seal(
                 &mut chain,
