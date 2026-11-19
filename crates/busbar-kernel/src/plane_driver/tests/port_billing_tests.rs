@@ -619,7 +619,7 @@ mod routed {
         let admitted = b.money.admit_existing(
             receipt.begin().unwrap(),
             Arc::from(Vec::<String>::new()),
-            FeeRefund::PlaneFeeUnits(Arc::from(Vec::<u32>::new())),
+            FeeRefund::PlaneFeeUnits(Arc::from(Vec::new())),
             ExhaustionMode::FinishUnit,
         );
         Charged {
