@@ -991,6 +991,33 @@ fn probe_targets(pool: &SeatPool) -> Vec<ProbeTarget> {
     targets
 }
 
+/// The breaker cell of each pool the seat walks: a catalog pool's configured block, a section pool's
+/// configured block, else the default cell.
+fn breaker_policy(
+    pool: &SeatPool,
+    catalog: Option<&CatalogSeat>,
+    sections: &BTreeMap<String, ConfiguredSectionPool>,
+) -> super::adapters::BreakerPolicy {
+    pool.pools.keys().fold(
+        super::adapters::BreakerPolicy::new()
+            .with_default_cell(busbar_kernel::store::pool_breaker_cfg(None)),
+        |policy, name| {
+            let configured = catalog
+                .and_then(|catalog| catalog.pools.get(name.as_str()))
+                .and_then(|pool| pool.config.breaker.as_ref())
+                .or_else(|| {
+                    sections
+                        .get(name.as_str())
+                        .and_then(|section| section.breaker.as_ref())
+                });
+            policy.with_pool(
+                name.as_str(),
+                busbar_kernel::store::pool_breaker_cfg(configured),
+            )
+        },
+    )
+}
+
 /// The seat's egress walk over `table`: its members' needs declared and their anchors sealed, then the walk.
 /// `stated_ceiling_secs`: the session ceiling the seat's plane states (D_SESSION_CEILING_S, `0` = none),
 /// the same value the listener bounds the seat's upgraded sessions by.
@@ -1000,6 +1027,7 @@ fn egress_of(
     table: &ConnTable,
     pool: &SeatPool,
     catalog: Option<&CatalogSeat>,
+    sections: &BTreeMap<String, ConfiguredSectionPool>,
     stated_ceiling_secs: u64,
 ) -> Result<busbar_kernel::plane_driver::Egress, String> {
     for member in &pool.members {

@@ -1139,7 +1139,9 @@ mod tests {
                 .expect("a runtime");
             let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a far end");
             let addr = listener.local_addr().expect("its address");
-            // The far end is ONE thread: it takes every connection, answers each request, and keeps them all.
+            // The far end is ONE thread, alive until the count is done: it takes every connection, answers
+            // each request, and keeps them all.
+            let (stop, stopped) = mpsc::channel::<()>();
             let far = std::thread::spawn(move || {
                 let mut kept = Vec::new();
                 for _ in 0..=DIALS {
@@ -1148,17 +1150,10 @@ mod tests {
                     tcp.write_all(b"pong").expect("the answer");
                     kept.push(tcp);
                 }
+                let _ = stopped.recv();
                 kept
             });
             let counts = runtime.block_on(async {
-                let one = async |conn: &mut NativeConnection| {
-                    let stream = exchanging(conn, answering).await;
-                    let mut buf = [0_u8; 16];
-                    let piece = until(|cx| conn.poll_read(cx, stream, &mut buf))
-                        .await
-                        .expect("the far end's answer");
-                    assert_eq!(&buf[..piece.len], b"pong");
-                };
                 // One whole exchange first: whatever the runtime starts once is started before the count.
                 let mut warm = dial(addr);
                 one(&mut warm).await;
