@@ -677,7 +677,7 @@ impl NativeConnection {
                 // `emit(stream, E_CONSUMED)` with `count` in the call's `credit`: nothing is
                 // written for it but what the transport answers (a window update).
                 if session
-                    .consumed(stream, count, std::time::Instant::now())
+                    .consumed(stream, count, super::read_clock().0)
                     .is_ok()
                 {
                     let _ = self.apply_outbound();

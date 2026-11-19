@@ -939,9 +939,10 @@ mod native_route_plan {
         assert_eq!(owner(&alone, "GET", "/v1/alpha").as_deref(), Some("alpha"));
         assert_eq!(owner(&alone, "POST", "/v1/chat").as_deref(), Some("alpha"));
 
-        let stats = |instance| seat(&core, instance, &Plane::admin(&[(3, METHOD_GET, "/stats")]));
+        let stats =
+            |instance: &str| seat(&core, instance, &Plane::admin(&[(3, METHOD_GET, "/stats")]));
         let refused = busbar_kernel::export::plugin::assemble_routes(
-            super::super::tests::native_route_plan::app(ConfigTables::default()),
+            app(ConfigTables::default()),
             &busbar_kernel::config::ExportCfg::default(),
             vec![stats("alpha"), stats("beta")],
             busbar_kernel::export::plugin::Exports::default(),
@@ -1289,7 +1290,7 @@ mod native_route_plan {
             .values()
             .map(|target| target.model.as_str())
             .collect();
-        assert_eq!(models, ["m", "n"].into());
+        assert_eq!(models, std::collections::BTreeSet::from(["m", "n"]));
         for (entry, other) in [("m", "n"), ("n", "m")] {
             let walk = plan.select(entry).expect("a configured model is an entry");
             assert_eq!(
