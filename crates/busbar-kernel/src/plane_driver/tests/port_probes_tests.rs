@@ -262,6 +262,102 @@ fn plane_ok() -> Plane {
     plane(false, true)
 }
 
+/// What a probe's session tells its effects that a unit's money reads: the usage it counted and that its far end
+/// was dialled (the unit ran). A probe has no unit, so neither may be said.
+#[derive(Default)]
+struct Ledgered(Mutex<Vec<&'static str>>);
+
+impl Effects for Ledgered {
+    fn emit(&self, _: u64, _: &[u8]) {}
+    fn observed_usage(&self, _: &crate::plane_driver::usage::SessionUsage) {
+        self.0.lock().unwrap().push("observed_usage");
+    }
+    fn dialled(&self) {
+        self.0.lock().unwrap().push("dialled");
+    }
+}
+
+/// v1.5.5 `a_probe_writes_no_dispatch_record` (PROOF-093-D row 75, flipped to owed by P094): a probe round over
+/// the production far end ([`EgressProbes`](crate::plane_driver::port_egress::EgressProbes), the egress walk the
+/// seat's sessions use, its journal counting) writes no dispatch, abandon or ledger record and opens no money,
+/// whether the member answers or refuses the dial: the journal is unchanged, the member's budget is neither spent
+/// nor refunded, no organic outcome is recorded, and the plane's money effects are never told anything. Only the
+/// probe's own finding reaches the breaker.
+#[tokio::test]
+async fn a_probe_writes_no_dispatch_record() {
+    use busbar_kernel_egress::ports::{DestinationId, Outcome};
+
+    use crate::plane_driver::far_end::tests::ProbeEgress;
+    use crate::plane_driver::port_egress::{MemberTarget, PortEgress, ProbeTarget as Selected};
+
+    for (served, found) in [
+        (true, Outcome::Success),
+        (false, Outcome::Transient { retry_after: None }),
+    ] {
+        let rig = ProbeEgress::new(served);
+        let targets: crate::plane_driver::port_egress::Targets = Arc::new(|_: &str, _: &str| {
+            Some(MemberTarget {
+                identity: crate::plane_driver::port_upstream::TargetIdentity::Registration,
+                definition: None,
+                resource: None,
+                registered_upstream: None,
+                provider: "{}".into(),
+                base_path: "/v1".into(),
+                flags: 0,
+                params: Vec::new(),
+            })
+        });
+        let walk = PortEgress::new(
+            Arc::clone(&rig.egress),
+            Arc::new(crate::teller::Kernel::new()),
+            "p".into(),
+            busbar_plugin_abi::host_side::caller::Accept::default(),
+            targets,
+        );
+        let far = walk.probes(vec![Selected {
+            destination: DestinationId::new(1),
+            pool: "p".into(),
+            qualified_member: "m0".into(),
+        }]);
+        let plane = Arc::new(plane_ok());
+        let effects = Arc::new(Ledgered::default());
+        let probes = PortProbes::new(
+            Arc::clone(&plane),
+            Arc::new(far),
+            "openai".into(),
+            "probe-model".into(),
+            Arc::clone(&effects) as Arc<dyn Effects + Send + Sync>,
+        );
+
+        probes.probe(0, Duration::from_secs(1)).await;
+
+        assert_eq!(plane.seen.lock().unwrap().len(), 1, "{served}: the plane was asked");
+        assert_eq!(rig.opened(), 1, "{served}: the probe was sent");
+        assert_eq!(
+            rig.journal(),
+            (0, 0),
+            "{served}: a probe writes no dispatch and no abandon record"
+        );
+        assert_eq!(
+            rig.budget(),
+            (0, 0),
+            "{served}: a probe spends no member budget, so there is none to refund"
+        );
+        let (observed, probed) = rig.outcomes();
+        assert!(observed.is_empty(), "{served}: nothing organic: {observed:?}");
+        assert_eq!(
+            probed,
+            vec![(DestinationId::new(1), found)],
+            "{served}: only the probe's finding reaches the breaker"
+        );
+        assert!(
+            effects.0.lock().unwrap().is_empty(),
+            "{served}: a probe opens no money: {:?}",
+            effects.0.lock().unwrap()
+        );
+    }
+}
+
 #[test]
 fn suppression_is_the_breakers_word() {
     let (probes, _, _) = target(
