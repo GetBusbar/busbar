@@ -1236,3 +1236,316 @@ fn audit_rows_are_kept_in_order_and_a_row_with_no_verdict_or_action_is_refused()
         ));
     }
 }
+
+/// PROOF-093-C:138 (cut/TESTS.tsv:509, owed by P095): the plane tick of a served instance
+/// (`PortSeat::tick_task`, port.rs, the plane's declared D_TICK_S) calls `admin(ADMIN_TICK)` once
+/// every period, the first one period after the plane opened; a plane that declares no period, or a
+/// period of 0, is never ticked (its tick task returns at once).
+mod ticks {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use busbar_contract::kinds::codes::KindCode;
+    use busbar_contract::services::Caller;
+    use busbar_plugin_abi::fail::FaultReason;
+    use busbar_plugin_abi::host_side::caller::BoxFut;
+    use busbar_plugin_abi::plane::{ADMIN_TICK, AUTH_PUBLIC};
+    use busbar_ports::plane::{
+        PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
+    };
+    use busbar_ports::{CallCx, PortError};
+
+    use crate::host_services::KernelServices;
+    use crate::plane_driver::port::{PortDriver, PortSeat};
+    use crate::plane_driver::port_intents::{IntentHost, Looked, Namespace};
+    use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
+    use crate::push::StorePushQueue;
+    use crate::refusal::CoreRefusals;
+    use crate::retry::{Retry, RetryPolicy, RetrySite};
+
+    fn refused() -> PortError {
+        PortError::Refused {
+            code: 1,
+            text: "refused".into(),
+            error: None,
+        }
+    }
+
+    /// A plane that declares `tick_s` and counts the ticks it is called with (its tick answers no
+    /// record: nothing is pushed, nothing is emitted).
+    struct Ticking {
+        routes: [RouteInfo; 1],
+        tick_s: Option<u64>,
+        ticks: AtomicUsize,
+    }
+
+    impl PlanePort for Ticking {
+        fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
+            use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
+            Some((SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, ""))
+        }
+        fn routes(&self) -> &[RouteInfo] {
+            &self.routes
+        }
+        fn dialects(&self) -> &[Box<str>] {
+            &[]
+        }
+        fn usage_classes(&self) -> &[UsageClass] {
+            &[]
+        }
+        fn usage_shared(&self) -> (Arc<[UsageClass]>, Arc<[Box<str>]>) {
+            Default::default()
+        }
+        fn facts(&self) -> u64 {
+            0
+        }
+        fn tick_s(&self) -> Option<u64> {
+            self.tick_s
+        }
+        fn admin_openapi(&self) -> Option<&str> {
+            None
+        }
+        fn charge(&self, _: FaultReason) {}
+        fn request(
+            &self,
+            _: &PlaneIn<'_>,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<PlaneSession, PortError> {
+            Err(refused())
+        }
+        fn upstream(
+            &self,
+            _: &mut PlaneSession,
+            _: &TargetIn<'_>,
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn piece(
+            &self,
+            _: &mut PlaneSession,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn rewrite(
+            &self,
+            _: &mut PlaneSession,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn end(&self, _: PlaneSession, _: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn render(
+            &self,
+            _: &PlaneIn<'_>,
+            _: u32,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn probe(
+            &self,
+            _: &TargetIn<'_>,
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<PlaneSession, PortError> {
+            Err(refused())
+        }
+        fn demux(
+            &self,
+            _: &str,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn admin<'a>(
+            &'a self,
+            _: CallCx,
+            op: u32,
+            _: &'a [u8],
+        ) -> BoxFut<'a, Result<Vec<u8>, PortError>> {
+            if op == ADMIN_TICK {
+                self.ticks.fetch_add(1, Ordering::SeqCst);
+                return Box::pin(async { Ok(Vec::new()) });
+            }
+            Box::pin(async { Err(refused()) })
+        }
+    }
+
+    /// A host with no store: a tick here states no intent.
+    struct NoIntents;
+
+    impl IntentHost for NoIntents {
+        fn lookup<'a>(
+            &'a self,
+            _: Scope,
+            _: u32,
+            _: u32,
+            _: &'a [u8],
+            _: &'a mut Looked,
+        ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn store<'a>(
+            &'a self,
+            _: Scope,
+            _: u32,
+            _: u64,
+            _: &'a [u8],
+            _: &'a [u8],
+        ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn delete<'a>(&'a self, _: Scope, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn commit<'a>(
+            &'a self,
+            _: Scope,
+            _: &'a [CommitOp<'a>],
+        ) -> BoxFut<'a, Result<CommitOutcome, RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn push<'a>(&'a self, _: u64, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+    }
+
+    /// The push queue's retry policy: never asked here (a tick that pushes nothing queues nothing).
+    struct NeverRetried;
+
+    impl RetryPolicy for NeverRetried {
+        fn next(&self, _: RetrySite, _: u32, _: &PortError) -> Retry {
+            Retry::Stop
+        }
+    }
+
+    fn seat(tick_s: Option<u64>) -> (PortSeat, Arc<Ticking>) {
+        let plane = Arc::new(Ticking {
+            routes: [RouteInfo {
+                route: 1,
+                methods: 1,
+                flags: 0,
+                auth: AUTH_PUBLIC,
+                pattern: "/ticks".into(),
+                cred_header: None,
+                resource_kinds: Default::default(),
+            }],
+            tick_s,
+            ticks: AtomicUsize::new(0),
+        });
+        let driver = PortDriver::new(
+            Arc::clone(&plane) as Arc<dyn PlanePort>,
+            Arc::new(KernelServices::new()),
+            Caller::for_test(Arc::from("ticking-plane"), KindCode::Plane),
+            Arc::new(CoreRefusals::new()),
+            &|_| None,
+        )
+        .unwrap();
+        let seat = PortSeat {
+            public_url: None,
+            image: Arc::new(
+                crate::plane_driver::image_identity::PlaneImageIdentity::new(
+                    "ticking-plane".into(),
+                    None,
+                )
+                .unwrap(),
+            ),
+            instance: "ticking-plane".into(),
+            request_routes: Arc::new(
+                crate::plane_driver::request_admission::RequestRoutes::new(
+                    "ticking-plane",
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap(),
+            ),
+            channel_budget: crate::channels::budget::ChannelBudget::new().instance(),
+            driver: Arc::new(driver),
+            audience: None,
+            intents: Arc::new(NoIntents),
+            who: Namespace {
+                plugin: Arc::from("ticking-plane"),
+                name: Arc::from("ticking-plane"),
+                instance: 1,
+                slot: 1,
+            },
+            upstream: None,
+            carrier: None,
+        };
+        (seat, plane)
+    }
+
+    async fn queue() -> Arc<StorePushQueue> {
+        Arc::new(StorePushQueue::new(
+            crate::real_store::core().await,
+            Arc::new(NeverRetried),
+        ))
+    }
+
+    /// Sleeps `ms` on the paused clock, then lets the tick task run what came due.
+    async fn at(ms: u64) {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_driver_ticks_at_each_next_tick_and_stops_at_none() {
+        const PERIOD_MS: u64 = 5_000;
+        let (ticked, plane) = seat(Some(PERIOD_MS / 1_000));
+        let task = tokio::spawn(ticked.tick_task(queue().await));
+        // Nothing at the plane's opening: its first period starts then.
+        at(PERIOD_MS - 100).await;
+        assert_eq!(
+            plane.ticks.load(Ordering::SeqCst),
+            0,
+            "no tick before the first period has passed"
+        );
+        for period in 1..=4 {
+            at(200).await;
+            assert_eq!(
+                plane.ticks.load(Ordering::SeqCst),
+                period,
+                "one tick per period passed"
+            );
+            at(PERIOD_MS - 200).await;
+            assert_eq!(
+                plane.ticks.load(Ordering::SeqCst),
+                period,
+                "no second tick inside one period"
+            );
+        }
+        assert!(!task.is_finished(), "a ticking plane's task runs on");
+        task.abort();
+
+        for none in [None, Some(0)] {
+            let (silent, plane) = seat(none);
+            let task = tokio::spawn(silent.tick_task(queue().await));
+            at(PERIOD_MS * 10).await;
+            assert!(
+                task.is_finished(),
+                "a plane declaring {none:?} has no tick task: it returns at once"
+            );
+            assert_eq!(
+                plane.ticks.load(Ordering::SeqCst),
+                0,
+                "a plane declaring {none:?} is never ticked"
+            );
+        }
+    }
+}
