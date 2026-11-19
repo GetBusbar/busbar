@@ -381,11 +381,8 @@ fn stage_prometheus(dir: &Path) -> String {
     );
     let plugins = dir.join("plugins");
     std::fs::create_dir_all(&plugins).expect("the plugins directory");
-    let manifest = common::plugins::native_manifest(
-        "export",
-        &library,
-        common::plugins::FIXTURE_PUBLISHER,
-    );
+    let manifest =
+        common::plugins::native_manifest("export", &library, common::plugins::FIXTURE_PUBLISHER);
     let name = manifest.name.clone();
     let image = std::fs::read(&library).expect("the image reads");
     let archive = common::plugins::signed(

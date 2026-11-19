@@ -2365,6 +2365,10 @@ mod shipped_structured_outputs_tests;
 #[path = "tests/provider_debug_redaction_tests.rs"]
 mod provider_debug_redaction_tests;
 
+#[cfg(test)]
+#[path = "tests/one_root_term.rs"]
+mod one_root_term;
+
 pub mod auth;
 pub mod hooks;
 pub mod limits;
