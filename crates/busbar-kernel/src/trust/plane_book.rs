@@ -9,19 +9,19 @@
 use std::sync::Arc;
 
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _, Value};
-use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
+use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::{
     DISTRUST_CHANGED, DISTRUST_NONE, DISTRUST_NOT_APPROVED, DISTRUST_QUARANTINED, DISTRUST_UNKNOWN,
     DISTRUST_UNKNOWN_ITEM, DISTRUST_UNSIGHTED, SIGNED_MALFORMED_ROOT, SIGNED_MALFORMED_SIGNATURE,
     SIGNED_VERIFIED,
 };
-use busbar_plugin_abi::types::KindCode;
 use busbar_ports::plane::TrustItem;
 
 use super::book::{self as kernel_book, Distrust, Effect, Reviewed, Ruling, RulingRow, TrustFacts};
+use super::demotion::DemotionRecord;
 use super::section::{DeclaredPin, TrustEntry};
-use crate::plane_grants::core_name;
-use crate::plugin_records::{PluginRecords, RecordsDenied, Scope};
+use crate::host_services::demotion_key;
+use crate::plugin_records::RecordsDenied;
 
 /// Audit action: a sighting moved from its approval (the counterparty's catalogue or one item); the detail names
 /// the item, empty for the catalogue.

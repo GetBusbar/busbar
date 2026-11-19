@@ -59,9 +59,20 @@ pub(crate) fn prepare(
         .collect();
     let mut builder = ImagesBuilder::new(&HOST, Arc::clone(process.slots()), Ceilings::DEFAULT);
     for (image, _) in admitted {
-        builder
-            .admit(image)
-            .map_err(|error| GrammarRefusal(error.to_string()))?;
+        let signer = image.signer().clone();
+        if let Err(refusal) = builder.admit(image) {
+            // A claim conflict names both claimants' archives (or `linked`).
+            let file_of = |identity: &str| {
+                metadata
+                    .loadable()
+                    .iter()
+                    .find(|row| row.manifest.name == identity)
+                    .map(|row| row.file.clone())
+            };
+            return Err(GrammarRefusal(busbar_plugin_loader::boot::claim_conflict(
+                &refusal, &signer, &builder, &file_of,
+            )));
+        }
     }
     let images = builder.finish();
     // The build's carrier assignment, against these images' described facts (nothing is opened here).
