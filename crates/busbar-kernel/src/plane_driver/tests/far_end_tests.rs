@@ -4606,6 +4606,9 @@ async fn a_shed_followed_by_a_credential_refusal_is_the_walks_answer() {
 #[path = "auth_fields_copy_tests.rs"]
 mod auth_fields_copy_tests;
 
+#[path = "native_credential_custody_tests.rs"]
+mod native_credential_custody_tests;
+
 #[tokio::test]
 async fn native_credential_hashes_exact_body_bytes() {
     use crate::auth_bindings::native_tests::{native_binding, NativePort};

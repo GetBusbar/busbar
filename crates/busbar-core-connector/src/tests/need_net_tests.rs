@@ -690,7 +690,10 @@ async fn upgraded_binding(ca: Vec<u8>, acceptor: TlsAcceptor) -> Box<[u8]> {
     let io = test_io();
     let addrs = [addr];
     let d = io.dial(plain(&addrs)).await.unwrap();
-    assert!(d.channel_binding.is_empty(), "in the clear: nothing to bind");
+    assert!(
+        d.channel_binding.is_empty(),
+        "in the clear: nothing to bind"
+    );
     let mut up = io
         .upgrade(
             d.conn,
@@ -721,6 +724,42 @@ async fn a_sha384_signed_far_end_binds_with_sha384() {
     let bound = upgraded_binding(ca, acceptor).await;
     assert_eq!(bound.len(), 48);
     assert_eq!(&*bound, &busbar_contract::crypto::sha384(&leaf)[..]);
+}
+
+/// BUSBAR-6014: the TLS name a plugin offers (the SNI and the name verified) must be the dialled
+/// host when the dial names a host, compared as the guard maps names (case, a trailing dot, IDNA); a
+/// dial to an IP literal may offer any name (libpq `hostaddr` + `host`). The handler applies it
+/// before the pool, DNS and the dial (native_need_authority_tests: denied, nothing reached).
+#[test]
+fn an_offered_name_must_be_the_dialled_host_unless_the_dial_is_an_ip_literal() {
+    use crate::need::offered_name_admitted;
+    for (dest, offered) in [
+        ("db.internal:5432", "db.internal"),
+        ("DB.Internal.:5432", "db.internal"),
+        ("db.internal:5432", "DB.INTERNAL."),
+        ("bücher.example:443", "xn--bcher-kva.example"),
+        ("127.0.0.1:5432", "db.internal"),
+        ("[::1]:5432", "db.internal"),
+        ("10.0.0.5:6379", "cache.internal"),
+    ] {
+        assert!(
+            offered_name_admitted(dest, offered),
+            "{dest} offering {offered}"
+        );
+    }
+    for (dest, offered) in [
+        ("prod-db.internal:5432", "lab.internal"),
+        ("db.internal:5432", "db.internal.evil.test"),
+        ("db.internal:5432", "10.0.0.5"),
+        ("db.internal:5432", ""),
+        ("db.internal:5432", "%zz"),
+        ("10.0.0.5:6379", ""),
+    ] {
+        assert!(
+            !offered_name_admitted(dest, offered),
+            "{dest} offering {offered}"
+        );
+    }
 }
 
 /// What a far end in the clear sends where only the upgraded stream may speak (a STARTTLS
