@@ -33,8 +33,7 @@ pub struct Services {
     pub connections:
         Option<Arc<crate::connections::StoreConnections<crate::plugin_records::StoreRecords>>>,
     /// SIGHT and TRUST (§12.14).
-    pub trust:
-        Option<Arc<crate::trust::plane_book::CoreTrustBook<crate::plugin_records::StoreRecords>>>,
+    pub trust: Option<Arc<crate::trust::plane_book::CoreTrustBook>>,
     /// RENDEZVOUS (§12.13).
     pub media: Option<Arc<dyn MediaRendezvous>>,
     /// OBS_SCOPE and OBSERVE (§12.4).

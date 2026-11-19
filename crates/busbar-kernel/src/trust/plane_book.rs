@@ -421,7 +421,7 @@ impl CoreTrustBook {
                 if let Some(fact) = demotion {
                     permit.demoted();
                     self.audit.record(AUDIT_TRUST_DRIFT, label, party, item);
-                    self.keep_decision(&fact).await?;
+                    self.keep_decision(&fact, &[]).await?;
                 }
             }
             Ok(())
@@ -533,11 +533,7 @@ impl CoreTrustBook {
                 Ruling::Approve,
                 Some(Reviewed::Seen(&reviewed)),
             )
-            .await?;
-            if item.is_none() {
-                self.keep_quarantine(plane_name, party, None).await?;
-            }
-            Ok(())
+            .await
         })
     }
 
@@ -561,8 +557,7 @@ impl CoreTrustBook {
     ) -> BoxFut<'a, Result<(), RecordsDenied>> {
         Box::pin(async move {
             self.decide(plane_name, party, None, Ruling::Approve, None)
-                .await?;
-            self.keep_quarantine(plane_name, party, None).await
+                .await
         })
     }
 }
