@@ -428,6 +428,53 @@ fn settle_block(
     Ok(())
 }
 
+/// [`BagPlacement::ProviderCredential`]: the provider's `api_key` becomes the settled binding's
+/// `credential`, a secret reference (a mapping), never a literal. The binding answers no core config.
+fn settle_provider_credential(
+    block: &mut Pairs,
+    answer: &Settled,
+    shown: &str,
+    report: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let index = answer.index;
+    if !answer.core_cfg.is_empty() {
+        return Err(refuse(
+            index,
+            "a provider's credential binding answered core config, which has no place in the \
+             provider; nothing was written",
+        ));
+    }
+    let Some(settings) = &answer.settings else {
+        return Ok(());
+    };
+    let bag: Value = yaml::from_str(settings.as_str()).map_err(|_| {
+        refuse(
+            index,
+            "the settled settings are not a YAML value; nothing was written",
+        )
+    })?;
+    let credential = match &bag {
+        Value::Map(pairs) => pairs.get_key("credential").cloned(),
+        _ => None,
+    };
+    let Some(credential @ Value::Map(_)) = credential else {
+        return Err(refuse(
+            index,
+            &format!(
+                "`{shown}.api_key`: the settled credential is not a secret reference; nothing was \
+                 written"
+            ),
+        ));
+    };
+    if block.get_key("api_key") != Some(&credential) {
+        block.insert_key("api_key", credential);
+        report.push(format!(
+            "{shown}.api_key: its 1.5.5 credential is now an explicit secret reference"
+        ));
+    }
+    Ok(())
+}
+
 /// Whether a known secret is distinctive enough to refuse on: at least 8 bytes and not a bare
 /// boolean or number. A short or generic value (`true`, `admin`, `1234`) legitimately recurs as an
 /// ordinary setting, so matching it would refuse correct migrations (#441).
