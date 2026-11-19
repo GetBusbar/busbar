@@ -23,6 +23,7 @@ mod fee_lane_tests;
 mod history_tests;
 mod identity_tests;
 mod measurement_tests;
+mod plane_unit_price;
 mod posting_tests;
 mod rate_tests;
 mod scale_tests;
