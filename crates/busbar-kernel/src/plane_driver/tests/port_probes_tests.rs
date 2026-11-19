@@ -356,7 +356,9 @@ async fn a_probe_writes_no_dispatch_record() {
         // verdict rows' (P095-37, NEEDS row of P095-24); here: the breaker hears of this member only, as a probe,
         // and the plane's finding is the last word.
         assert!(
-            probed.iter().all(|(member, _)| *member == DestinationId::new(1)),
+            probed
+                .iter()
+                .all(|(member, _)| *member == DestinationId::new(1)),
             "{served}: {probed:?}"
         );
         assert_eq!(
