@@ -107,6 +107,9 @@ pub struct UnitRecord {
     pub reason: Option<UnitReason>,
     /// The answer's HTTP status; null when none was sealed.
     pub status: Option<u16>,
+    /// How the answer reached its caller, as sealed with the unit's end; null on a record sealed
+    /// without it.
+    pub delivery: Option<UnitDelivery>,
     /// The unit's timing (`v7`); null before.
     pub timing: Option<UnitTiming>,
     /// The first four attempts.
@@ -151,6 +154,20 @@ pub struct UnitReason {
     /// decision).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hook: Option<String>,
+}
+
+/// How a unit's answer reached its caller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
+pub struct UnitDelivery {
+    /// `whole`, `part` or `none`: whether every byte made for the answer, through its end, was
+    /// accepted on the caller's connection.
+    pub state: &'static str,
+    /// Null when `whole`; else `caller_gone`, `deadline`, `cancelled`, `protocol`,
+    /// `transport_fault` or `shutdown`.
+    pub reason: Option<&'static str>,
+    /// The body bytes made for the answer, HTTP framing excluded.
+    pub body_bytes: u64,
 }
 
 /// A unit's timing, in microseconds; a member is null when it was not measured.
