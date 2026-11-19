@@ -353,6 +353,19 @@ fn visit_unit_facts(unit: &crate::record::UnitFacts, billing: bool, f: &mut impl
             billing.visit(f);
         }
     }
+    visit_delivery_tail(unit.delivery.as_ref(), f);
+}
+
+/// THE DELIVERY TAIL (`docs/audit-link-v1.md`, `docs/audit-chain-digest-v7.md`): how the unit's
+/// answer reached its caller, framed ONLY when the record seals it, last of the unit's facts. A
+/// record without it keeps its digest; a `whole` delivery frames its reason as the empty text.
+fn visit_delivery_tail(delivery: Option<&crate::record::DeliveryFacts>, f: &mut impl FieldSink) {
+    let Some(delivery) = delivery else {
+        return;
+    };
+    f.text("delivery_state", delivery.state());
+    f.text("delivery_reason", delivery.reason().unwrap_or(""));
+    f.num("delivery_body_bytes", delivery.body_bytes());
 }
 
 /// THE RECORDS TAIL (ADMIN-API-1.6 §3.5; `docs/audit-chain-digest-v7.md`, positions 58 to 62):
