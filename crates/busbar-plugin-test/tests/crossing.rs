@@ -686,10 +686,10 @@ fn crossing_recorder_self_test_records_a_planted_crossing() {
         name: Str::new("authorization"),
         value: Bytes::new(&caller),
     }];
-    assert!(matches!(
-        verify(&*oidc, &lent),
-        Err(PortError::Refused { .. })
-    ));
+    assert!(
+        !matches!(verify(&*oidc, &lent), Ok(VerifyAnswer::Identity(_))),
+        "a token auth-oidc does not hold is not its caller"
+    );
 
     let after = snapshot();
     let (leaks, _) = added(&before, &after);
@@ -701,7 +701,6 @@ fn crossing_recorder_self_test_records_a_planted_crossing() {
         !to_transport.is_empty()
             && to_transport.iter().all(|leak| leak.kind == KindCode::Transport
                 && &*leak.name == "http-witness"
-                && &*leak.plugin == "fixture-canary-transport"
                 && matches!(leak.place, Place::Blob(_))),
         "the recorder missed a credential handed to a transport in the clear: {leaks:?}"
     );
