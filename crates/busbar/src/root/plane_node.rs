@@ -104,6 +104,7 @@ impl Arrived {
 }
 
 /// The rate-card history a native unit is admitted under, pinned at its open.
+#[cfg(test)]
 pub(crate) type CardSource =
     Arc<dyn Fn() -> Option<crate::root::kernel::PinnedHistory> + Send + Sync>;
 
@@ -134,6 +135,7 @@ pub(crate) struct Node {
     /// Where a native unit pins the rate-card history it is admitted under: the process's one
     /// history (`ROOT_CARD`), read once at the unit's open. Its record's card entry and policy
     /// generation are the ones in force at its arrival on that snapshot.
+    #[cfg(test)]
     cards: CardSource,
 
     book: std::sync::OnceLock<Arc<Mutex<crate::root::durability::Durability>>>,
@@ -191,6 +193,7 @@ impl Node {
             mono: AtomicU64::new(0),
             native_money: Mutex::new(Vec::new()),
             clock: Arc::new(busbar_kernel::WallClock),
+            #[cfg(test)]
             cards: Arc::new(|| crate::root::kernel::ROOT_CARD.pin()),
         }
     }

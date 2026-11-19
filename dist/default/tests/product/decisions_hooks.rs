@@ -315,6 +315,11 @@ mod decisions_hooks {
         )
     }
 
+    /// The webrequest gate's security cells (LEDGER S-R32, S-R33): a refusing gate stops the unit
+    /// before any dial, and the base config file's hook is the operator's, not the admin API's.
+    mod webrequest_gate {
+    use super::*;
+
     /// Row 617 (SECURITY-OWED row 34): every admin mutation of a hook the base config file
     /// defines is refused 409 and changes nothing: not the running config, its version or
     /// history, not the hook's binding (the far end it asks), not the decisions seat's behaviour.
