@@ -507,6 +507,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "tracing",
+ "x509-cert",
  "zeroize",
 ]
 

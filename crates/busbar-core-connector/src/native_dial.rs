@@ -690,7 +690,7 @@ impl NativeConnection {
             first_live: true,
             second: None,
             race_timer: None,
-            started: Instant::now(),
+            started: read_clock().0,
             last_connect_error: None,
             tunnelled: SecureVec::new(),
             handed_back: None,
@@ -1009,7 +1009,7 @@ impl NativeConnection {
     /// answered; the connection is dropped (its buffers wiped) on return.
     pub fn close(mut self) {
         if let Some(session) = self.session.as_mut() {
-            let now = Instant::now();
+            let now = read_clock().0;
             if session.close(wire::CR_NORMAL, now).is_ok() {
                 // E_CLOSE's answer is parts like any other: checked, then queued as one run.
                 let _ = self.apply_outbound();
@@ -1358,7 +1358,7 @@ impl NativeConnection {
                 | Act::WireEnd { .. }
                 | Act::Close { .. } => {}
                 Act::Wake(at) => {
-                    let after = Duration::from_nanos(at.saturating_sub(mono()));
+                    let after = Duration::from_nanos(at.saturating_sub(read_clock().1));
                     *wake = Some(sleep_for(after));
                 }
                 Act::Upgrade { .. } => {
