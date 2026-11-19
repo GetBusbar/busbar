@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use e2e_support::{
     abstain, chat_answer, delivery, llm, post_json, Deployment, Scripted, CHAT, WAIT,
 };
-use serde_json::json;
+use busbar_contract::json::json;
 
 #[test]
 fn an_answered_request_is_delivered_whole_and_its_record_states_the_body_bytes() {

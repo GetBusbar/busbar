@@ -21,7 +21,7 @@ use e2e_support::{
     abstain, chat_answer, gate_hook, llm, post_json, realtime, reject, streams_section, Deployment,
     Scripted, CHAT, WEBREQUEST_HOOK_IMAGE,
 };
-use serde_json::{json, Value};
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 
 const REFUSAL: &str = "refused by the e2e gate";
 

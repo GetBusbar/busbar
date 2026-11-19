@@ -26,7 +26,7 @@ use e2e_support::{
     Scripted, CHAT, WAIT, WS_TRANSPORT_IMAGE,
 };
 use futures::{SinkExt, StreamExt};
-use serde_json::{json, Value};
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -274,7 +274,7 @@ async fn received(session: &mut Session, what: &str, is: impl Fn(&Message) -> bo
 
 /// The `type` of a Realtime event.
 fn event_type(bytes: &[u8]) -> Option<String> {
-    serde_json::from_slice::<Value>(bytes).ok()?["type"]
+    busbar_contract::json::parse_value(bytes).ok()?["type"]
         .as_str()
         .map(str::to_owned)
 }
