@@ -9006,6 +9006,17 @@
               "null"
             ]
           },
+          "delivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnitDelivery"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the answer reached its caller, as sealed with the unit's end; null on a record sealed\nwithout it."
+          },
           "finish": {
             "description": "`complete`, `turn_complete`, `partial` or `error`.",
             "type": "string"
@@ -9197,6 +9208,7 @@
           "finish",
           "reason",
           "status",
+          "delivery",
           "timing",
           "attempts",
           "attempts_total",
