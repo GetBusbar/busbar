@@ -323,6 +323,24 @@ fn effective_sni(sni: &str, dest: &str) -> Box<str> {
     }
 }
 
+/// THE OFFERED-NAME RULE (BUSBAR-6014): a TLS name a plugin offers (the SNI and the name verified)
+/// must be the dialled host when `dest` names a host, compared as the guard maps names (case, a
+/// trailing dot, IDNA); a dial to an IP literal may offer any name that reads as a host (libpq
+/// `hostaddr` + `host`). An empty or unreadable name is never admitted.
+pub(crate) fn offered_name_admitted(dest: &str, offered: &str) -> bool {
+    use busbar_contract::net::{host_ip, judged_host};
+    let Ok(offered) = judged_host(offered) else {
+        return false;
+    };
+    let Ok((host, _)) = split_dest(dest) else {
+        return false;
+    };
+    let Ok(dialled) = judged_host(host) else {
+        return false;
+    };
+    !offered.is_empty() && (host_ip(&dialled).is_some() || dialled == offered)
+}
+
 fn record_err(e: RecordsDenied) -> NeedErr {
     match e {
         RecordsDenied::Quota | RecordsDenied::TooLarge => NeedErr::Limit,
