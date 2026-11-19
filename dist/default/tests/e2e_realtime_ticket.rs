@@ -18,10 +18,10 @@
 mod common;
 mod e2e_support;
 
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use e2e_support::{
     bearer, post_json, realtime, send, streams_section, Deployment, Node, Reply, Scripted,
 };
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
 
 /// A browser's offer: one audio line and one data channel, as an OpenAI Realtime client sends.
 const OFFER: &str = "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n\

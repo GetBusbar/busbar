@@ -11,12 +11,12 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use busbar_contract::crypto::ecdsa_p256;
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use busbar_kernel::oauth_as::seam::{DpopAtResource, DpopPresentation, DpopRefused, DpopVerdict};
 use oauth_as::client::{Client, ClientAuth, ClientId};
 use oauth_as::grant::GrantType;
 use oauth_as::scope::ScopeSet;
 use oauth_as::store::Storage as _;
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
 
 use crate::config::OauthAsCfg;
 

@@ -11,11 +11,11 @@
 
 use std::sync::Arc;
 
+use busbar_contract::json::{self, JsonValueTrait as _};
 use busbar_kernel::inbound::http_projection::HttpProjection;
 use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission, RequestLease};
 use oauth_as::client::ClientId;
-use busbar_contract::json::{self, JsonValueTrait as _};
 
 use crate::config::OauthAsCfg;
 
