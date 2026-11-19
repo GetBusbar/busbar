@@ -211,7 +211,12 @@ mod native_exchange {
                     .await
                     .expect("a piece or an error within 20 s");
                     match piece {
-                        Err(error) => break Err(error),
+                        Err(error) => {
+                            // With a failing test's output: why the exchange failed, as the table states it.
+                            let cause = PollConns::failure_cause(&self.connector, OWNER, conn);
+                            eprintln!("the read failed ({error:?}): {cause:?}");
+                            break Err(error);
+                        }
                         Ok(piece) => {
                             handed.push((piece.kind, piece.status_code, buf[..piece.len].to_vec()));
                             if piece.kind == PieceKind::Completion {
