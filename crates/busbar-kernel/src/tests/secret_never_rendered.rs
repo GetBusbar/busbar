@@ -468,10 +468,22 @@ fn a_base_url_userinfo_is_stripped_never_sent_and_its_secret_never_rendered() {
     }
 }
 
-// Row 4.
+// Row 4: the source is down.
 #[tokio::test(start_paused = true)]
 async fn an_unresolvable_upstream_credential_fails_closed_names_the_member_secret_never_rendered() {
-    for answer in [Source::Outage, Source::NotFound] {
+    fails_closed_and_names_the_member(Source::Outage).await;
+}
+
+// Row 4: the source answers definitively that the value is not there (a missing file, an unset variable),
+// and no value was ever held: the operator is told which member, exactly as for an outage.
+#[tokio::test(start_paused = true)]
+async fn a_never_resolved_not_found_credential_fails_closed_names_the_member_secret_never_rendered()
+{
+    fails_closed_and_names_the_member(Source::NotFound).await;
+}
+
+async fn fails_closed_and_names_the_member(answer: Source) {
+    {
         let report = Reported::leak();
         let port = source(&[answer]);
         let failing = binding(Arc::clone(&port), report);

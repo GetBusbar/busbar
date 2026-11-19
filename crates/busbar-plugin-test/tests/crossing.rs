@@ -691,7 +691,8 @@ fn crossing_recorder_self_test_records_a_planted_crossing() {
     let oidc = auths
         .open_auth(
             "auth-oidc-witness",
-            &auth_config(OIDC_KEY, "authorization", OIDC_TOKEN),
+            // Its own values, planted nowhere: the only planted bytes this run crosses are the two below.
+            &auth_config(b"witness-verifier", "authorization", b"witness-presented"),
         )
         .unwrap_or_else(|e| panic!("open auth-oidc-witness: {e:?}"));
     let caller = bearer(PLANTED_CALLER);

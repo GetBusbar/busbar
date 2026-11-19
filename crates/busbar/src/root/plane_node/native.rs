@@ -479,7 +479,9 @@ impl NativeNodeHandle {
             native.freeze_terminal(outcome, snapshot.first_payload_written)?;
             native.delivered = true;
             // The first verdict stays: one answer has one delivery.
-            native.delivery.get_or_insert(delivery);
+            if native.delivery.is_none() {
+                native.delivery = delivery;
+            }
             Ok(())
         })
     }
