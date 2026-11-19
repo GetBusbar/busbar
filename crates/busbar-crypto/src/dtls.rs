@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! DTLS (WebRTC) through the linked backend: dimpl's crypto provider and the per-session
+//! DTLS (the secure datagram path) through the linked backend: dimpl's crypto provider and the per-session
 //! self-signed certificate. Like TLS, the provider is never installed as a process default; every
 //! association is built with [`dtls_provider`].
 

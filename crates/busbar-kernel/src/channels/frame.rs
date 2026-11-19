@@ -9,7 +9,7 @@
 //!   write is the message and one `\n`, and a message holding a `\n` or a `\r` is refused before it is charged.
 //! * `CH_FRAME_SSE`: one message per Server-Sent Event (WHATWG: `data:` lines joined by `\n`, a blank line ends the
 //!   event, `:` comments, `id:` and `retry:` ignored). An event with no `event:` name, or the name `message`, is its
-//!   data; any other named event is `event: <name>\ndata: <data>` so the plane can tell it apart (the legacy MCP
+//!   data; any other named event is `event: <name>\ndata: <data>` so the plane can tell it apart (for example an
 //!   `endpoint` event). A write is `data:` lines and a blank line; a message holding a `\r` is refused.
 
 use busbar_plugin_abi::plane::{CH_FRAME_NDJSON, CH_FRAME_NONE, CH_FRAME_SSE};

@@ -27,7 +27,7 @@ pub const PRIVATE_REFUSED_IN: &[u32] = &[
 /// The loopback-allowed class: private addresses refused but loopback, and an alternate IPv4
 const LOOPBACK_CLASS: u32 = connector::EGRESS_LOOPBACK_ALLOWED;
 
-/// LOOPBACK AS 1.5.5'S COLLECTOR GUARD READ IT (v1.5.5 `crates/busbar/src/observability.rs:620-633`
+/// LOOPBACK AS 1.5.5'S EGRESS GUARD READ IT (v1.5.5 `crates/busbar/src/observability.rs:620-633`
 #[must_use]
 pub fn is_loopback(addr: IpAddr) -> bool {
     match addr {
@@ -36,7 +36,7 @@ pub fn is_loopback(addr: IpAddr) -> bool {
     }
 }
 
-/// A HOST WRITTEN AS LOOPBACK, as 1.5.5's collector and webrequest guards read the URL's host for
+/// A HOST WRITTEN AS LOOPBACK, as 1.5.5's egress guards read the URL's host for
 #[must_use]
 pub fn names_loopback(host: &str) -> bool {
     let Some(name) = norm(host) else {

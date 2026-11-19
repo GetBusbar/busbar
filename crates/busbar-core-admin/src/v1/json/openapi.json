@@ -8910,6 +8910,39 @@
         ],
         "type": "object"
       },
+      "UnitDelivery": {
+        "description": "How a unit's answer reached its caller.",
+        "properties": {
+          "body_bytes": {
+            "description": "The body bytes made for the answer, HTTP framing excluded.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer",
+            "x-busbar-exact-number": {
+              "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
+              "integer_format": "uint64",
+              "representation": "json-integer-token"
+            }
+          },
+          "reason": {
+            "description": "Null when `whole`; else `caller_gone`, `deadline`, `cancelled`, `protocol`,\n`transport_fault` or `shutdown`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "`whole`, `part` or `none`: whether every byte made for the answer, through its end, was\naccepted on the caller's connection.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "reason",
+          "body_bytes"
+        ],
+        "type": "object"
+      },
       "UnitReason": {
         "description": "Why a unit did not complete.",
         "properties": {

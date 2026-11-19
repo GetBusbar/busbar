@@ -161,15 +161,15 @@ pub fn module_version() -> &'static str {
 
 /// The closed set of algorithm names [`supports`] answers for.
 pub mod alg {
-    /// MD5 (Postgres md5 authentication).
+    /// MD5 (legacy protocol use: challenge-response password authentication).
     pub const MD5: &str = "MD5";
     /// SHA-1 outside HMAC.
     pub const SHA1: &str = "SHA1";
-    /// HMAC-SHA1 (webhook signatures).
+    /// HMAC-SHA1 (legacy protocol use: SHA-1 message signatures).
     const HMAC_SHA1: &str = "HMAC_SHA1";
-    /// RSA-OAEP with SHA-1 (MySQL RSA password exchange).
+    /// RSA-OAEP with SHA-1 (legacy protocol use: RSA password exchange).
     pub const RSA_OAEP_SHA1: &str = "RSA_OAEP_SHA1";
-    /// DTLS-SRTP (WebRTC).
+    /// DTLS with SRTP keying (RFC 5764): the secure datagram path.
     pub const DTLS_SRTP: &str = "DTLS_SRTP";
     /// HMAC keys shorter than 112 bits.
     pub const HMAC_KEY_SHORT: &str = "HMAC_KEY_SHORT";
@@ -346,7 +346,7 @@ pub fn hmac_sha256_verify(key: &[u8], msg: &[u8], tag: &[u8]) -> Result<(), Erro
 
 /// HMAC-SHA256 under `key` of the concatenation of `parts`, in order, fed to the backend's incremental
 /// HMAC one part at a time: no part is copied and nothing is allocated, so a message lent in pieces
-/// (a signed webhook's id, timestamp and body) is MACed where it lies.
+/// (for example a signed message's id, timestamp and body) is MACed where it lies.
 ///
 /// The key goes through [`HmacSha256Key::new`], so the backend's key rule is the one-shot
 /// [`hmac_sha256`]'s (a backend may refuse short keys), and the backend cleanses the keyed context
@@ -831,8 +831,8 @@ pub mod ecdh_p256 {
     }
 }
 
-/// Legacy algorithms, for protocol use only: Postgres md5, MySQL RSA password exchange, webhook
-/// SHA-1. Each may be refused by a backend ([`supports`] says which).
+/// Legacy algorithms, for protocol use only: MD5, RSA-OAEP with SHA-1 password exchange, and
+/// SHA-1 and HMAC-SHA1 signatures. Each may be refused by a backend ([`supports`] says which).
 pub mod legacy {
     use super::{map, Error};
     use busbar_crypto_backend as b;

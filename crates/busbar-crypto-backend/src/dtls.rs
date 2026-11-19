@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! dimpl's DTLS crypto provider over AWS-LC (aws-lc-rs), and the per-session self-signed
-//! certificate WebRTC presents. Only `busbar-crypto` calls these. A session key never leaves this
+//! certificate a secure datagram path presents. Only `busbar-crypto` calls these. A session key never leaves this
 //! module: dimpl carries an opaque handle in its place, which the key provider resolves here.
 
 use std::collections::HashMap;
