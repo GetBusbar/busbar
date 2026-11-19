@@ -65,7 +65,8 @@ fn signed_card(version: &str, signer: &SigningKey) -> Value {
     // serde_json's map is ordered by key: the compact text is the card's canonical (RFC 8785) form,
     // every member here being ASCII text, an array or an object.
     let payload = card.to_string();
-    let protected = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "billing-1" }).to_string());
+    let protected =
+        URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "billing-1" }).to_string());
     let input = format!("{protected}.{}", URL_SAFE_NO_PAD.encode(payload.as_bytes()));
     let signature = URL_SAFE_NO_PAD.encode(signer.sign(input.as_bytes()));
     card["signatures"] = json!([{ "protected": protected, "signature": signature }]);
