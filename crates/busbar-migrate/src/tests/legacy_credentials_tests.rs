@@ -156,7 +156,9 @@ fn a_taken_instance_name_is_refused() {
     )
     .unwrap_err();
     assert!(
-        refused.to_string().contains("identity-providers.vertex-outbound"),
+        refused
+            .to_string()
+            .contains("identity-providers.vertex-outbound"),
         "{refused}"
     );
 }
