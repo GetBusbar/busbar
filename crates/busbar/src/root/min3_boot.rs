@@ -2160,11 +2160,24 @@ pub(super) async fn finish_with_store(
         table: ConnTable::installed(),
         section_pools,
     };
+    // One trust book for every seat of this generation: the serving kernel's own judge over its durable
+    // decision record, so the admin trust verbs and the planes' SIGHT/TRUST_* read and write the same book.
+    let trust = services
+        .as_ref()
+        .and_then(|kernel| kernel.plane_trust_book())
+        .map(Arc::new);
+    if trust.is_none() {
+        tracing::warn!(
+            "no durable trust decision record is attached: every native plane trust check answers unknown \
+             (nothing a plane sights is served on trust)"
+        );
+    }
     let mut steps = Steps {
         images: &images,
         registry: &built.registry,
         instances: &specs,
         services,
+        trust,
         seats: Mutex::default(),
         inventory_inputs: Mutex::default(),
         invocations: Mutex::default(),
@@ -2507,6 +2520,7 @@ pub(super) async fn finish_with_store(
         let (_, spec) = specs
             .get(index as usize)
             .ok_or("opened plane has no configured owner")?;
+        steps.admit_trust(spec.name).await?;
         steps
             .compose_plane(spec, who, port, hooks, &opened_hooks)
             .map_err(|error| format!("serving plane {index}: {error:?}"))?;
