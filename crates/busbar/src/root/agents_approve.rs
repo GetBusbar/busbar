@@ -123,12 +123,22 @@ pub(crate) async fn approve(
         Ok(key) => key,
         Err(answer) => return unapplied(answer),
     };
+    // The book keeps a sighted digest as its `sha256:<hex>` text (IF §12.10, `plane_book::digest_text`), the
+    // form the plane's SIGHT of the card is recorded in; `connect` reports the bare hex.
+    let mut raw = [0u8; 32];
+    if hex::decode_to_slice(&fingerprint, &mut raw).is_err() {
+        return unapplied(bound::trust_refused(
+            "malformed_body",
+            "fingerprint is the 64 lowercase hex digits `connect` reported",
+        ));
+    }
+    let reviewed = busbar_kernel::trust::plane_book::digest_text(&raw);
     bound::trust_rule_effect(
         kernel,
         bound::TrustDecision {
             key: &key,
             ruling: Ruling::Approve,
-            reviewed: Reviewed::Seen(&fingerprint),
+            reviewed: Reviewed::Seen(&reviewed),
             actor,
             operation,
         },
