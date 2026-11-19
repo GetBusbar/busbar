@@ -50,7 +50,7 @@ use busbar_plugin_abi::records::{record_size, Fixed, Writer};
 use busbar_plugin_abi::transport as wire;
 use busbar_plugin_abi::vocab::head1::SealedPairRec;
 
-use super::{sleep_for, stage, NativeConnection, NativeFailure, NativeHead, Phase};
+use super::{stage, timer_at, NativeConnection, NativeFailure, NativeHead, Phase};
 use crate::outbound::connect::{Lane, Step as RaceStep};
 use crate::outbound::delivery::Reason;
 use crate::outbound::records::Out;
@@ -263,7 +263,8 @@ impl NativeConnection {
                     cx.waker().wake_by_ref();
                 }
                 RaceStep::Wait(at) => {
-                    let mut timer = sleep_for(Duration::from_nanos(at.saturating_sub(now)));
+                    // `at` is on the race's clock: that far past the dial's own reading.
+                    let mut timer = timer_at(self.started, Duration::from_nanos(at));
                     // Registers this task for the race's next wake.
                     let _ = std::future::Future::poll(timer.as_mut(), cx);
                     self.race_timer = Some(timer);

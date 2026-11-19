@@ -49,6 +49,7 @@ use busbar_core_connector::need::network::{NetworkInputs, ServingConnector};
 use busbar_core_connector::need::observations::{Observations, Outcome};
 use busbar_core_connector::need::{HostNeeds, NeedLimits};
 use busbar_core_connector::process::GuardJudge;
+use busbar_core_connector::tls::store::TrustStore;
 use busbar_core_connector::Connector;
 use busbar_kernel::config::tls::{OutboundTlsCfg, ProxyResolution};
 use busbar_kernel::config::Destinations;
@@ -908,7 +909,7 @@ impl AuthRig {
         }
     }
 
-    /// Open `config` as a new instance and mint once. Err: the mint was refused or failed.
+    /// Open `config` as a new instance and mint once: whether the mint answered a credential.
     fn mint(&self, style: &str, config: &busbar_contract::json::Value) -> bool {
         let bytes = busbar_contract::json::to_vec(config).expect("json");
         let name = format!(
@@ -974,5 +975,3 @@ impl AuthRig {
         }
     }
 }
-
-use busbar_core_connector::tls::store::TrustStore;
