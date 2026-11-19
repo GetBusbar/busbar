@@ -20,8 +20,8 @@ use busbar_plugin_abi::plane::{
 use busbar_plugin_abi::types::KindCode;
 
 use super::*;
-use crate::plugin_records::StoreRecords;
 use crate::trust::book::TrustBook as Judge;
+use crate::trust::demotion::DemotionRecord;
 
 const PAYLOAD: &[u8] = br#"{"name":"peer","version":"1"}"#;
 const KEY_INFO_HEAD: [u8; 12] = [
@@ -93,11 +93,28 @@ impl Rig {
         }
     }
 
+    /// A rig whose store is `backend` (a test that steps in between the record and its backend).
+    async fn over(backend: Arc<dyn busbar_contract::persistence::PersistenceBackend>) -> Self {
+        Self {
+            store: crate::real_store::core_over(backend).await,
+            audit: Arc::new(TrustAudit::recording()),
+        }
+    }
+
+    /// One process's durable trust record over the shared store (a restart or another replica is another one).
+    fn record(&self) -> Arc<DemotionRecord> {
+        let record = DemotionRecord::new();
+        record
+            .set_store(Arc::clone(&self.store))
+            .expect("the record attaches to the store");
+        Arc::new(record)
+    }
+
     /// One process's book over the shared store, admitted with the approvals.
-    async fn book(&self) -> CoreTrustBook<StoreRecords> {
+    async fn book(&self) -> CoreTrustBook {
         let book = CoreTrustBook::new(
             Arc::new(Judge::default()),
-            StoreRecords::new(Arc::clone(&self.store)),
+            self.record(),
             Arc::clone(&self.audit),
             clock,
         );
@@ -210,7 +227,7 @@ async fn a_catalogue_that_moves_from_its_pin_quarantines_until_released() {
     let who = plane();
     let book = CoreTrustBook::new(
         Arc::new(Judge::default()),
-        StoreRecords::new(Arc::clone(&rig.store)),
+        rig.record(),
         Arc::clone(&rig.audit),
         clock,
     );
@@ -240,7 +257,7 @@ async fn a_catalogue_that_moves_from_its_pin_quarantines_until_released() {
 
     let restarted = CoreTrustBook::new(
         Arc::new(Judge::default()),
-        StoreRecords::new(Arc::clone(&rig.store)),
+        rig.record(),
         Arc::clone(&rig.audit),
         clock,
     );
@@ -429,7 +446,7 @@ async fn approval_root_valid_key_admits_and_verifies() {
     let entry = root_approval(&key_info(&key(1))).expect("a valid root key");
     let book = CoreTrustBook::new(
         Arc::new(Judge::default()),
-        StoreRecords::new(Arc::clone(&rig.store)),
+        rig.record(),
         Arc::clone(&rig.audit),
         clock,
     );

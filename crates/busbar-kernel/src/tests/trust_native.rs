@@ -250,7 +250,7 @@ impl Rig {
     }
     pub async fn kept(&self, item: Option<&str>) -> RulingRow {
         self.record
-            .decisions()
+            .rulings()
             .await
             .unwrap()
             .into_iter()

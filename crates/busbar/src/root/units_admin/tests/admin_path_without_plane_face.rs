@@ -2063,10 +2063,10 @@ async fn trust_replay_across_restart() {
     assert_eq!(first.0, 200, "{}", String::from_utf8_lossy(&first.1));
     let kept = || async {
         busbar_kernel::trust::TrustReadout::over(Arc::clone(&kernel))
-            .kept_decisions()
+            .kept_rulings()
             .await
             .expect("custody is bound")
-            .decisions
+            .rulings
     };
     let decided = kept().await;
     assert_eq!(decided.len(), 1);

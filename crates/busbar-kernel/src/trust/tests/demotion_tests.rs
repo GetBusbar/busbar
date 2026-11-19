@@ -102,7 +102,7 @@ async fn approval_and_superseded_demotions_share_one_commit_and_snapshot() {
         .unwrap();
     let snapshot = record.snapshot().await.unwrap();
     assert!(snapshot.demotions.is_empty());
-    assert_eq!(snapshot.decisions, vec![ruling]);
+    assert_eq!(snapshot.rulings, vec![ruling]);
 }
 
 #[tokio::test]
@@ -138,5 +138,5 @@ async fn unattached_owner_has_no_persistent_facts() {
     let record = DemotionRecord::default();
     record.record("peer", "quarantined", 100).await.unwrap();
     assert!(record.read().await.unwrap().is_empty());
-    assert!(record.decisions().await.unwrap().is_empty());
+    assert!(record.rulings().await.unwrap().is_empty());
 }

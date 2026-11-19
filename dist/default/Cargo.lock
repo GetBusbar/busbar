@@ -787,7 +787,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-a2a"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a?rev=b6c5c75ffb14672fe3031c3cb5bfd72eddb40bc0#b6c5c75ffb14672fe3031c3cb5bfd72eddb40bc0"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a?rev=bb5284323cce6f405ce7f74c90c32bf4a290a917#bb5284323cce6f405ce7f74c90c32bf4a290a917"
 dependencies = [
  "busbar-plugin-abi",
  "pbjson",

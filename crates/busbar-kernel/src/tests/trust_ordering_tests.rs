@@ -274,7 +274,7 @@ async fn guarded_trust_conflict_preserves_the_durable_decision() {
     let r = Rig::new().await;
     r.approve().await;
     r.observe(CHANGED).await;
-    let before = r.record.decisions().await.unwrap();
+    let before = r.record.rulings().await.unwrap();
     let rows = r.node.trust_rows();
     // r3 §4.1: approve must review the current sighting; revoke the current sighting or the
     // current approval, so its stale review is a digest that is neither.
@@ -290,7 +290,7 @@ async fn guarded_trust_conflict_preserves_the_durable_decision() {
             Err(TrustRefused::Stale)
         );
         assert_eq!(r.node.trust_rows(), rows);
-        assert_eq!(r.record.decisions().await.unwrap(), before);
+        assert_eq!(r.record.rulings().await.unwrap(), before);
     }
     r.node
         .trust_rule_by(KEY, Ruling::Approve, Reviewed::Seen(CHANGED), "op", None)
