@@ -77,8 +77,8 @@ impl PlaneBootCtx for BootCtx {
         }
     }
 
-    fn card_issuer(&self) -> Option<CardIssuer> {
-        self.card_issuer.clone()
+    fn published_key(&self, plane: &str) -> Option<PublishedKey> {
+        self.published_keys.get(plane).cloned()
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -93,7 +93,7 @@ impl BootCtx {
             has_store: false,
             app: None,
             handle: None,
-            card_issuer: None,
+            published_keys: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -228,23 +228,25 @@ pub struct BuildCtx<'a> {
 
 pub(crate) type BootHook = fn(&dyn PlaneBootCtx) -> Result<(), String>;
 
-/// BUSBAR'S PUBLISHED CARD-ISSUER KEY, computed core-side and handed to the A2A [`PlaneDecl::start`]
-/// hook as PUBLIC values ONLY — the `kid` and the base64 Ed25519 SPKI an operator hands a counterparty
-/// out of band to pin busbar by. Deliberately NOT the signer and NOT its seed: a boot hook publishes
-/// the public half, it never signs, so no signing material crosses this seam (invariant (a)). Lives in
-/// the neutral substrate so the A2A boot hook reads it off [`PlaneBootCtx::card_issuer`] without naming
-/// a `busbar_kernel` type; core re-exports it at `busbar_kernel::plane_driver::registry::CardIssuer` so every
-/// in-core caller (`governance::state`, the A2A plane's own card slot) resolves unchanged.
-#[derive(Clone)]
-pub struct CardIssuer {
+/// THE DEPLOYMENT'S PUBLISHED KEY for one plane's declared signing domain, computed core-side and
+/// handed to that plane's [`PlaneDecl::start`] hook as PUBLIC values ONLY: the `kid` (the plane's
+/// declared prefix + the deployment key id) and the base64 Ed25519 SPKI an operator hands a
+/// counterparty out of band to pin this deployment by. Deliberately NOT the signer and NOT its
+/// seed: a boot hook publishes the public half, it never signs, so no signing material crosses this
+/// seam (invariant (a)). A plane asks for it by declaring a signing domain; what it signs is the
+/// plane's business.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedKey {
     pub kid: String,
-    pub issuer_spki_base64: String,
+    pub spki_base64: String,
 }
 
 pub trait PlaneBootCtx {
     fn has_store(&self) -> bool;
 
-    fn card_issuer(&self) -> Option<CardIssuer>;
+    /// The published key of `plane`'s own declared signing domain; `None` when the plane declares
+    /// none or no signing key is configured.
+    fn published_key(&self, plane: &str) -> Option<PublishedKey>;
 
     fn engine_host(&self) -> std::sync::Arc<dyn crate::plane_driver::EngineHost>;
 
