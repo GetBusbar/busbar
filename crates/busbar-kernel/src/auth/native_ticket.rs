@@ -124,12 +124,12 @@ impl Unredeemed {
     }
 
     /// Hold one more ticket of `key` expiring at `expires_at`, or say why the node holds no more.
-    fn hold(&mut self, key: &str, expires_at: u64, now_s: u64) -> Result<(), TicketRefusal> {
+    fn hold(&mut self, key: &str, expires_at: u64, now_s: u64) -> Result<(), MintRefusal> {
         self.prune_key(key, now_s);
         if let Some(held) = self.by_key.get(key) {
             if held.values().sum::<usize>() >= TICKETS_PER_KEY_MAX {
                 let earliest = held.keys().next().copied().unwrap_or(now_s);
-                return Err(TicketRefusal::KeySaturated {
+                return Err(MintRefusal::KeySaturated {
                     retry_after_secs: retry_after(earliest, now_s),
                 });
             }
@@ -146,7 +146,7 @@ impl Unredeemed {
                     .filter_map(|held| held.keys().next().copied())
                     .min()
                     .unwrap_or(now_s);
-                return Err(TicketRefusal::NodeSaturated {
+                return Err(MintRefusal::NodeSaturated {
                     retry_after_secs: retry_after(earliest, now_s),
                 });
             }
@@ -257,7 +257,7 @@ impl Issuers {
         key: &'a str,
         expires_at: u64,
         now_s: u64,
-    ) -> Result<Slot<'a>, TicketRefusal> {
+    ) -> Result<Slot<'a>, MintRefusal> {
         self.unredeemed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
