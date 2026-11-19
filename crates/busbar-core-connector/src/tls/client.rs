@@ -259,9 +259,9 @@ pub fn peer_key_pin(leaf_der: &[u8]) -> Option<String> {
 #[must_use]
 pub fn end_point_binding(cert_der: &[u8]) -> Box<[u8]> {
     match signature_hash(cert_der) {
-        Some(EndPointHash::Sha384) => Box::new(busbar_contract::crypto::sha384(cert_der)),
-        Some(EndPointHash::Sha512) => Box::new(busbar_contract::crypto::sha512(cert_der)),
-        None => Box::new(busbar_contract::crypto::sha256(cert_der)),
+        Some(EndPointHash::Sha384) => Box::from(&busbar_contract::crypto::sha384(cert_der)[..]),
+        Some(EndPointHash::Sha512) => Box::from(&busbar_contract::crypto::sha512(cert_der)[..]),
+        None => Box::from(&busbar_contract::crypto::sha256(cert_der)[..]),
     }
 }
 
