@@ -256,14 +256,23 @@ impl Proxy {
         body: &[u8],
     ) -> Result<Answer<'o>, CallError> {
         let frame = select_frame(mode, req, body);
-        call::plain(
+        // Resource selection is pure: no host service authority, and a plugin that asks for one is
+        // faulted even if it ignores the denial and answers.
+        let pure = Pure::enter();
+        let answer = call::plain(
             &self.to,
             SELECT_RESOURCES,
             at,
             &frame,
             req.headers.get(),
             buf,
-        )
+        )?;
+        if pure.violated() {
+            return Err(self
+                .instance()
+                .charge(FaultReason::BadRecords(RecErr::Reserved)));
+        }
+        Ok(answer)
     }
 
     /// texts: key. blobs: message.
