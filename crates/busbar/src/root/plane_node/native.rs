@@ -270,15 +270,11 @@ impl Node {
             .context()
             .principal()
             .ok_or_else(|| held(InputError::Invalid))?;
-        native.post.open(
+        self.open_native(
+            &native.post,
             key,
             busbar_contract::caps::PrincipalId::new(&principal.id),
             arrived,
-            None,
-        );
-        native.post.checkpoint_identity(
-            key,
-            busbar_contract::caps::OpClassId::new("data"),
             owner.context().origin,
         );
         Ok((handle, unit, ordinary))
