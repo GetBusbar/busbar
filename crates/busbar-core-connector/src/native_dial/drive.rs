@@ -838,7 +838,7 @@ mod tests {
         use crate::outbound::redial::{decide, Recorded};
 
         /// How long any one step may take before it is a hang.
-        pub(super) const HANG: Duration = Duration::from_secs(10);
+        const HANG: Duration = Duration::from_secs(10);
 
         /// The request head the framer writes.
         const REQUEST: &[u8] = b"GET / HTTP/1.1\r\n\r\n";
@@ -1182,8 +1182,19 @@ mod tests {
                 }
                 (before, during)
             });
+            drop(stop);
             drop(far.join().expect("the far end"));
             counts
+        }
+
+        /// One exchange on `conn`: the request sent and the far end's answer read.
+        async fn one(conn: &mut NativeConnection) {
+            let stream = exchanging(conn, answering).await;
+            let mut buf = [0_u8; 16];
+            let piece = until(|cx| conn.poll_read(cx, stream, &mut buf))
+                .await
+                .expect("the far end's answer");
+            assert_eq!(&buf[..piece.len], b"pong");
         }
 
         /// PROOF-093-B:141 (cut/TESTS.tsv:326): [`DIALS`] native dials (`NativeConnection::dial`) open, move

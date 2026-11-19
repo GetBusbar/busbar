@@ -1183,6 +1183,47 @@ fn a_hook_prerequisite_never_reads_before_its_held_mutation() {
     );
 }
 
+/// The one path's Verify step precedes Admit: a request answer that asks its grant (ENTITLE), the
+/// operator's approval of its destination (TRUST, TRUST_VERIFY) and a record (LOOKUP) is answered
+/// whole by the pending admission's screen, before any unit is opened. A TRUST read is no write
+/// the screen holds: held, it left the request un-admittable and every such call failed.
+#[test]
+fn the_admission_screen_answers_a_destination_verification_beside_the_grant() {
+    let script = Script {
+        request: vec![
+            It::Entitle("mcp_tool:search"),
+            It::TrustServes {
+                item: Some(("search", None)),
+            },
+            It::TrustState,
+            It::TrustVerify,
+            lookup(b"k"),
+        ],
+        ..Script::default()
+    };
+    let host = Host {
+        distrust: DISTRUST_NONE,
+        ..Host::default()
+    };
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    let resolver = Resolver::new(&host, None).with_principal("alice", b"ID");
+    let screened = finish(task.resolve_before_hooks(first, &resolver, &Quiet));
+    assert!(screened.is_ok(), "{screened:?}");
+    let seen = host.seen();
+    for read in ["entitle", "trust_serves github", "trust_state github", "lookup k"] {
+        assert!(
+            seen.iter().any(|call| call.starts_with(read)),
+            "{read} is asked at the screen: {seen:?}"
+        );
+    }
+    assert!(
+        seen.iter().any(|call| call.starts_with("trust_verify")),
+        "the signature check is asked at the screen: {seen:?}"
+    );
+    let kinds: Vec<u32> = script.got().iter().map(|piece| piece.1).collect();
+    assert!(kinds.contains(&P_TRUST), "TRUST_ANS reached the plane: {kinds:?}");
+}
+
 #[test]
 fn a_commit_answers_applied_conflict_or_a_refusal_in_committed() {
     let mut ops = Reply::new();

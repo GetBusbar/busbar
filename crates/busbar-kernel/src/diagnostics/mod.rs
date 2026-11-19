@@ -1480,8 +1480,8 @@ diagnostics! {
     /// RETIRED before 1.6.0 shipped: auth is plane-agnostic. Nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
     CONFIG_PLANE_OPEN_TO_ANONYMOUS = 3116, Config, Fatal, "config-plane-open-to-anonymous", "1.6.0", true,
         "A plane is configured while the data-plane auth chain is empty — RETIRED",
-        "RETIRED. Nothing emits this code: auth is plane-agnostic, and no plane has a refusal of its own. An empty `auth.chain` is refused for every plane alike (\"auth.chain is empty: no verifier, so nobody could be admitted\"); an open deployment names `auth: { chain: [anonymous] }` and is narrowed by `role_bindings.anonymous` on every plane (MCP and A2A included).",
-        "Nothing emits this code. To serve callers that present no credential, write `auth: { chain: [anonymous] }` and grant them under `role_bindings.anonymous`; see docs/mcp.md.";
+        "RETIRED. Nothing emits this code: auth is plane-agnostic, and no plane has a refusal of its own. An empty `auth.chain` is refused for every plane alike (\"auth.chain is empty: no verifier, so nobody could be admitted\"); an open deployment names `auth: { chain: [anonymous] }` and is narrowed by `role_bindings.anonymous` on every plane.",
+        "Nothing emits this code. To serve callers that present no credential, write `auth: { chain: [anonymous] }` and grant them under `role_bindings.anonymous`; see the auth chapter of docs/configuration.md.";
 
     CONFIG_SETTING_OUT_OF_RANGE = 3117, Config, Fatal, "config-setting-out-of-range", "1.6.0", false,
         "A global limit or timing setting is out of range",
@@ -1520,8 +1520,8 @@ diagnostics! {
         "A secret is referenced in a way busbar cannot resolve safely: `none` where a credential is required, a reference form the setting does not accept, a shorthand no admitted secret module declares, or module-level settings on a secret module linked into this build that takes none.",
         "Write the canonical `{ module: <secret module>, settings: {...} }` reference, or a shorthand an admitted secret module declares (`busbar --list-plugins` shows them)."
         => config_secret_reference_invalid(detail) "{detail}",
-        example "auth:\n  signing_key: { vault-path: signing }   # no admitted secret module declares `vault-path`",
-        detail "auth.signing_key: `{vault-path: …}` is a secret shorthand, and no admitted secret module declares `vault-path`. Install a signed `kind: secret` module that declares `vault-path` into plugins.dir and admit it (plugins.enabled, plugins.trust), or write the canonical `{ module: <secret module>, settings: { … } }` reference. `busbar --list-plugins` shows what was admitted";
+        example "auth:\n  signing_key: { <shorthand>: signing }   # no admitted secret module declares `<shorthand>`",
+        detail "auth.signing_key: `{<shorthand>: …}` is a secret shorthand, and no admitted secret module declares `<shorthand>`. Install a signed `kind: secret` module that declares `<shorthand>` into plugins.dir and admit it (plugins.enabled, plugins.trust), or write the canonical `{ module: <secret module>, settings: { … } }` reference. `busbar --list-plugins` shows what was admitted";
 
     CONFIG_METADATA_HOST_ENTRY_INVALID = 3122, Config, Fatal, "config-metadata-host-entry-invalid", "1.6.0", false,
         "A metadata host list entry can never match",
@@ -1600,7 +1600,7 @@ diagnostics! {
         "An entry under `export:` cannot deliver what it promises: an unknown module, settings the module refuses, a stream or field that does not exist, has no producer or that the module cannot carry, a duplicate, an empty list, a pinned field left out, or `durable: true` that this release does not implement.",
         "Fix the sink the message names; the message lists the valid streams and fields. The `export` section of docs/configuration.md describes the sinks, and docs/export/busbar.content.v2.schema.json is the content schema."
         => config_export_invalid(detail) "{detail}",
-        example "export:\n  siem:\n    module: otlp\n    streams: [audit]",
+        example "export:\n  siem:\n    module: <export module>\n    streams: [audit]",
         detail "export.siem.streams: `audit` is NOT a stream — it was a use case, not a data type";
 
     CONFIG_DESTINATION_REFUSED = 3132, Config, Fatal, "config-destination-refused", "1.6.0", false,
