@@ -547,10 +547,17 @@ impl std::fmt::Debug for NativeConnection {
     }
 }
 
-/// A sleep on the process's one runtime, whichever thread polls it.
-fn sleep_for(after: Duration) -> Pin<Box<tokio::time::Sleep>> {
+/// A timer on the process's one runtime, whichever thread polls it, due `after` past `from`: a reading the
+/// operation already took, so arming a timer reads no clock of its own.
+fn timer_at(from: Instant, after: Duration) -> Pin<Box<tokio::time::Sleep>> {
     let _entered = crate::io::enter_process_runtime();
-    Box::pin(tokio::time::sleep(after))
+    match from.checked_add(after) {
+        Some(due) => Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(
+            due,
+        ))),
+        // Past what an instant can hold: the runtime's own far future.
+        None => Box::pin(tokio::time::sleep(after)),
+    }
 }
 
 /// One reading of the clock a dialled session runs on ([`crate::off_path::framing::session_clock`]: the
