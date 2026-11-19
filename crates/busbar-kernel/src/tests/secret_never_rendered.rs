@@ -333,9 +333,7 @@ fn a_secret_pasted_as_its_reference_is_refused_and_never_rendered_in_the_refusal
             ),
             (
                 "command.env.API_KEY",
-                format!(
-                    "{{command: {{argv: [/opt/mcp/server], env: {{API_KEY: {secret}}}}}}}"
-                ),
+                format!("{{command: {{argv: [/opt/mcp/server], env: {{API_KEY: {secret}}}}}}}"),
             ),
         ] {
             let yaml = format!("servers: {{planner: {member}}}");
@@ -365,7 +363,10 @@ async fn the_per_hop_binding_and_the_route_carrying_it_secret_never_rendered_in_
         renders::<SelectedRouteKey>(),
         "the probe's control: the selected row's key (names only) renders"
     );
-    assert!(!renders::<NativeBinding>(), "the binding renders no Debug line");
+    assert!(
+        !renders::<NativeBinding>(),
+        "the binding renders no Debug line"
+    );
     assert!(!renders::<NativeBindingSpec>());
     assert!(!renders::<NativeCredential>());
     assert!(!renders::<SelectedCredential>());
@@ -445,8 +446,8 @@ fn a_base_url_userinfo_is_stripped_never_sent_and_its_secret_never_rendered() {
     // A provider's base URL is dialled as the build's lane holds it: trailing slash trimmed, userinfo stripped
     // (`appbuild`), and the lane renders no URL at all.
     let written = format!("https://{USER}:{PASS}@api.vendor.test:8443/v1/");
-    let dialled =
-        busbar_kernel_egress::trust::net::strip_userinfo(written.trim_end_matches('/')).into_owned();
+    let dialled = busbar_kernel_egress::trust::net::strip_userinfo(written.trim_end_matches('/'))
+        .into_owned();
     assert_eq!(dialled, "https://api.vendor.test:8443/v1");
     let lane = LaneInput {
         model: "m0".into(),
@@ -456,7 +457,9 @@ fn a_base_url_userinfo_is_stripped_never_sent_and_its_secret_never_rendered() {
     };
     for rendered in [format!("{lane:?}"), format!("{lane:#?}")] {
         assert!(
-            !rendered.contains(USER) && !rendered.contains(PASS) && !rendered.contains("api.vendor.test"),
+            !rendered.contains(USER)
+                && !rendered.contains(PASS)
+                && !rendered.contains("api.vendor.test"),
             "the lane renders its URL: {rendered}"
         );
     }
@@ -532,9 +535,11 @@ async fn an_unresolvable_upstream_credential_fails_closed_names_the_member_secre
         // The operator's report names the member whose credential failed, and renders no value.
         let lines = report.lines();
         assert!(
-            lines.iter().any(|line| line.contains("(\"member\", \"m0\")")
-                && line.contains("(\"pool\", \"p\")")
-                && line.contains("(\"plane\", \"plane\")")),
+            lines
+                .iter()
+                .any(|line| line.contains("(\"member\", \"m0\")")
+                    && line.contains("(\"pool\", \"p\")")
+                    && line.contains("(\"plane\", \"plane\")")),
             "the operator's report names the member: {lines:?}"
         );
         for line in &lines {
