@@ -757,7 +757,7 @@ async fn answer(
         None => None,
     };
     let models = if route.catalog {
-        models_of(&ctx)
+        models_of(&ctx.engine, ctx.gov.as_ref())
     } else {
         Vec::new()
     };
