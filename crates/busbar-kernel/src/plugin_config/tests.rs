@@ -594,10 +594,10 @@ fn a_decodable_but_unusable_certificate_is_refused_as_a_trust_anchor_at_boot_and
     let root = made("Usable Root", Kind::Ca, IN_FORCE);
     let own_root = made("tools.internal", Kind::Leaf, IN_FORCE);
     let running = binder("unused");
-    bind(&running, 1, &root.pem).expect("a CA is an anchor");
-    bind(&running, 2, &own_root.pem).expect("a self-signed certificate is its own root");
+    bind(&running, 1, root.pem.as_str()).expect("a CA is an anchor");
+    bind(&running, 2, own_root.pem.as_str()).expect("a self-signed certificate is its own root");
     assert_eq!(running.trust(2, 1).expect("held").der, vec![own_root.der.clone()]);
-    for usable in [&root.pem, &own_root.pem] {
+    for usable in [root.pem.as_str(), own_root.pem.as_str()] {
         crate::plugin_config::upstream_anchor(usable).expect("an upstream's tls.trust takes it");
     }
     let held = running.trust(1, 1).expect("the running anchor").sha256;
@@ -636,6 +636,7 @@ fn a_decodable_but_unusable_certificate_is_refused_as_a_trust_anchor_at_boot_and
         ),
     ];
     for (n, (what, pem, key_pem)) in (10_u64..).zip(&unusable) {
+        let pem = pem.as_str();
         assert!(
             matches!(
                 bind(&binder("unused"), 1, pem),
