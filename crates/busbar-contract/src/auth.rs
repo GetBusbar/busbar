@@ -87,7 +87,7 @@ pub struct BeginLogin {
 
 /// How a login METHOD starts — a pure, declarative classification the chooser reads BEFORE the user
 /// picks (so it never has to call `begin_login`, which mints PKCE state/nonce — side
-/// effects). `Redirect` = OAuth-family (send the browser to an external authorize URL); `Credential` =
+/// effects). `Redirect` = redirect-family (send the browser to an external authorize URL); `Credential` =
 /// collect fields directly from the user and let the plugin verify them (a directory bind, …).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginKind {
@@ -130,7 +130,7 @@ pub struct LoginForm {
     pub fields: Vec<LoginField>,
 }
 
-/// `complete_login` input — an OAuth authorization-code shape OR the generic submitted
+/// `complete_login` input — an authorization-code shape OR the generic submitted
 /// credential map, plus the response of a prior core-executed [`LoginHop`] fed back for verification.
 ///
 /// Its `Debug` withholds the code, the PKCE verifier and every token response: each is a credential.
