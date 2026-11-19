@@ -361,6 +361,46 @@ fn read_to_string(path: &Path) -> String {
     s
 }
 
+/// The variable a runner names the dropped-in Prometheus export image by (the `export-prometheus`
+/// row of `scripts/test-libs.sh`, as `metrics_scrape.rs` reads it). Unset, the distribution is
+/// taken to link the image.
+const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
+
+/// Stage the Prometheus export image under `dir/plugins` as a harness-signed archive, as
+/// `e2e_support::Deployment::staged_image` does, and return the `plugins:` line that admits it
+/// (empty when the runner names no image).
+fn stage_prometheus(dir: &Path) -> String {
+    let Some(path) = std::env::var_os(PROMETHEUS_IMAGE) else {
+        return String::new();
+    };
+    let library = PathBuf::from(path);
+    assert!(
+        library.is_absolute() && library.is_file(),
+        "{PROMETHEUS_IMAGE} names an existing absolute image: {}",
+        library.display()
+    );
+    let plugins = dir.join("plugins");
+    std::fs::create_dir_all(&plugins).expect("the plugins directory");
+    let manifest = common::plugins::native_manifest(
+        "export",
+        &library,
+        common::plugins::FIXTURE_PUBLISHER,
+    );
+    let name = manifest.name.clone();
+    let image = std::fs::read(&library).expect("the image reads");
+    let archive = common::plugins::signed(
+        &common::credentials::harness_release_key(),
+        manifest,
+        &image,
+    );
+    std::fs::write(plugins.join(format!("{name}.tar.gz")), archive)
+        .expect("stage the signed archive");
+    format!(
+        "plugins: {}\n",
+        common::plugins::trusted_config_document(&plugins)
+    )
+}
+
 /// What one request was answered with.
 #[derive(Debug, Clone)]
 struct Answered {
