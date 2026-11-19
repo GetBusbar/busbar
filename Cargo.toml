@@ -1,34 +1,366 @@
 [workspace]
 resolver = "2"
+# dist/default is its own workspace; the root crate depends on no plugin. busbar-crypto-backend is its own
+# lock root so a private build can [patch] a backend of the same name in.
+exclude = ["dist/default", "crates/busbar-crypto-backend"]
 members = [
+    # rc3: the ground-up core, five crates under ci/rc3/budgets.tsv.
+    "crates/busbar-host",
+    "crates/busbar-config",
+    "crates/busbar-engine",
+    "crates/busbar-admin",
     "crates/busbar",
-    "crates/api",
-    "crates/plugin-abi",
-    "crates/plugin-sdk",
-    "crates/plugin-testkit",
-    "crates/plugin-loader",
-    "crates/plugin-sign",
-    "crates/plugin-pack",
-    "crates/secret-ref",
-    "crates/auth-admin-tokens",
-    "crates/auth-static-plugin",
-    "crates/hook-test-plugin",
-    "crates/secret-example-plugin",
-    "crates/store-example-plugin",
-    "crates/export-example-plugin",
-    "crates/hooks-ranking",
-    "crates/store-memory",
+    "crates/busbar-artifact-verifier",
+    "crates/busbar-crypto",
+    # The plugin ABI and its one codec (SDK-CRATE-DESIGN): core and every plugin build on it.
+    "crates/busbar-plugin-sdk",
+    # The one crate that may hold `unsafe` (SDK-CRATE-DESIGN §10).
+    "crates/busbar-ffi",
+    # Standalone 1.5.5 -> 1.6.0 config migrator and rollback CLI (extracted out of daily busbar binary).
+    "tools/busbar-migrate",
 ]
 
+# Each version is written once here; members inherit with `workspace = true` and may add features.
+# `default-features = false` must be set here: a member cannot turn workspace defaults off.
+[workspace.dependencies]
+# Existing fleet HTTP envelope parser, also used by native test-host subjects.
+httparse = { version = "1", default-features = false }
+# The one crypto backend: busbar-crypto names it by this URL; a private build patches its own in.
+busbar-crypto-backend = { path = "crates/busbar-crypto-backend" }
+# Datagram TLS (core #288): the published 0.9.0, patched to the MattJackson/dimpl fork by [patch.crates-io].
+dimpl = { version = "=0.9.0", default-features = false }
+arc-swap = "1"
+axum = "0.8"
+# `busbar_contract::json::Body` (feature `axum`): the responder trait alone, already linked through axum.
+axum-core = "0.5"
+base64 = "0.22"
+bytes = "1"
+# The host buffer pool's per-class bounded MPMC queues (busbar-plugin-sdk[host], IF §10.1, AGREED 209).
+crossbeam-queue = { version = "0.3", default-features = false, features = ["std"] }
+# 3.x dropped its `std` feature (core::error::Error); no default features keeps pkcs8/pem, rand_core and zeroize out.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# FAST-MAPS: the fast map hasher (already locked through hashbrown); `std` gives the HashMap aliases.
+foldhash = "0.2"
+futures = "0.3"
+hex = "0.4.3"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["server", "client", "http1", "http2"] }
+hyper-util = { version = "0.1", default-features = false, features = [
+    "http1",
+    "http2",
+    "server-auto",
+    "server-graceful",
+    "service",
+    "tokio",
+] }
+indexmap = { version = "2", features = ["serde"] }
+# Defaults off: validation is offline, and they pull reqwest and a second crypto backend (aws-lc-rs).
+jsonschema = { version = "0.49", default-features = false }
+libc = "0.2"
+libloading = "0.9"
+loom = "0.7"
+memchr = "2"
+metrics = "0.24.6"
+# No crypto of its own (decision 228): default features off, so no backend; busbar-core-oauth2 passes
+# FacadeCrypto. Keep `axum`, `jwt-p256`, `jwt-rsa` and `jwt-ed25519` off.
+oauth-as = { version = "1.2", default-features = false, features = [
+    "http",
+    "jwt",
+    "consent",
+    "resource-metadata",
+    "par",
+    "dpop",
+    "client-assertion",
+] }
+# URI component codec (DEPENDENCY-LADDER C6); already linked through url. The fleet's
+# plugins take percent-encoding from this row too.
+percent-encoding = "2.3.2"
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+# Test clients only (dev-dependencies of kernel, admin and oauth2; nothing ships it): they speak plain
+# HTTP to loopback servers, so no TLS feature. Its `rustls-tls` turns on rustls's ring provider, a second
+# crypto backend beside AWS-LC (229; tools/ci-checks crypto-graph).
+reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+webpki-roots = "1"
+# Reading a CA certificate's basicConstraints, keyUsage and validity (core-connector trust store,
+# migrations) and building test-support certificates (`busbar-crypto::testing::cert`); parsing/encoding only, no crypto features (`x509-parser` and `rcgen` stay banned in `deny.toml`).
+x509-cert = { version = "0.3", default-features = false }
+rustls-pki-types = { version = "1", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+# THE JSON SEAM (DEP-3): serde_json behind `busbar_plugin_sdk::json` / `busbar_contract::json`.
+# `arbitrary_precision` preserves exact number lexemes (SERDE-NUMBERS r17); `raw_value` enables
+# zero-copy RawValue; `unbounded_depth` allows the facade to enforce MAX_JSON_DEPTH = 128 cleanly.
+serde_json = { version = "1", features = ["arbitrary_precision", "raw_value", "unbounded_depth"] }
+# YAML is serde-saphyr (YAML 1.2, forbid(unsafe_code)) behind `busbar_contract::yaml`, which pins
+# its options to 1.5.5's meaning; the untyped tree is ciborium's `Value` (ordered pairs, no unsafe).
+# busbar-contract's git consumers (the plugins) inherit both through these rows.
+serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize", "serialize"] }
+ciborium = "0.2.2"
+# Names the failing node's path in a YAML error (`a.b[0].c: ...`), as serde_yaml did.
+serde_path_to_error = "0.1.20"
+smallvec = "1"
+socket2 = { version = "0.6", features = ["all"] }
+# The event-stream line parser (`parser::parse_line`) under busbar-contract's SSE framer
+# (DEPENDENCY-LADDER C17); no default features, so no client, JSON or retry layer.
+sseer = { version = "0.3.1", default-features = false }
+# Constant-time byte equality (`redacted::constant_time_eq`); already linked through rustls.
+subtle = { version = "2.6", default-features = false }
+syn = { version = "2", features = ["full", "visit", "parsing", "printing"] }
+# Calendar dates and RFC 3339 (busbar-contract `civil`, release-document times). Members pick their
+# own features.
+time = { version = "0.3.49", default-features = false }
+# No `xattr`: the loader unpacks in memory.
+tar = { version = "0.4", default-features = false }
+# Test-only (dev-dependencies of busbar-kernel and busbar): the per-thread allocation counters through the
+# upstream safe wrapper (UNSAFE-MIN QJ). `stats` makes jemalloc keep them. Upstream 0.8.0 dropped the
+# unmaintained paste dependency (tikv/jemallocator#189, busbar#474).
+tikv-jemalloc-ctl = { version = "=0.8.0", default-features = false, features = ["stats"] }
+tikv-jemallocator = "0.8"
+# Test-only allocation counters (UNSAFE-MIN §4.4): `StatsAlloc<Jemalloc>` counts allocations, deallocations
+# and reallocations process-wide; its own `unsafe impl` is the dependency's (cargo-vet exemption). The
+# `nightly` feature only makes `StatsAlloc::new` a `const fn`, which a `#[global_allocator]` static needs.
+stats_alloc = { version = "0.1.10", features = ["nightly"] }
+# No feature floor: each member picks its own slice.
+tokio = "1"
+tokio-rustls = { version = "0.26", default-features = false }
+tracing = "0.1.44"
+tracing-core = "0.1"
+h2 = "0.4"
+log = "0.4"
+tungstenite = { version = "0.29", default-features = false }
+url = "2"
+# Pinned exactly: the version selects the small unicode-rs IDNA backend over ICU4X.
+idna_adapter = "=1.1.0"
+idna = { version = "1.1.0", default-features = false, features = ["alloc", "compiled_data"] }
+# 1.9: `optimization_barrier`, the barrier after every block-store wipe (busbar-plugin-sdk `secure`, the connector).
+zeroize = "1.9"
+unicode-normalization = "0.1.25"
+# The shared fast-hash aliases (foldhash::HashMap / HashSet, per-process seeded) the bad-pattern rules
+# point at instead of std's SipHash HashMap/HashSet. Already in Cargo.lock.
+
+# Every member takes these with `[lints] workspace = true`.
+[workspace.lints.rust]
+# The unsafe rule (owner, 2 Dec 2026: "tests only, and 1 ffi crate. NO unsafe anywhere else"): every package
+# forbids unsafe code; busbar-ffi alone does not inherit this table. Checked from outside this repository by the
+# injected `unsafe-rule` job (busbar-bad-patterns --only unsafe).
+unsafe_code = "forbid"
+# busbar: the default distribution's build script sets a `linked_section_<section>` cfg per linked
+# plane door; core's source gates a few tests on two of them, and core alone sets none.
+# busbar-core-connector: mio's poll(2) backend switch, mirrored by the short-transfer readiness gate.
+# busbar-plugin-sdk: C-STALE-PANIC's bare-store negative control (CI job `ffi`; busbar-plugin-test runs the case under it).
+# busbar-kernel: busbar_loom, set by CI job `loom` only: the lib test compiles the loom tests and no other unit test;
+# busbar_unit_tests = "a".."d" and "fixtures", set by its build script: the unit-test shards BUSBAR_KERNEL_TEST_SHARD selects (all by default).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(linked_section_pools)", "cfg(linked_section_agents)", "cfg(linked_section_streams)", "cfg(mio_unsupported_force_poll_poll)", "cfg(loom)", "cfg(busbar_abi_test_bare_current)", "cfg(busbar_loom)", "cfg(busbar_unit_tests, values(\"a\", \"b\", \"c\", \"d\", \"fixtures\"))"] }
+
+# Fleet bad-pattern rules: the list is in clippy.toml (a byte-identical copy of example-private/busbar-release
+# template/clippy.toml's block). It is raised to deny only inside module trees that carry the
+# request-path marker; everywhere else these three stay off. The crate-wide rows
+# (clippy-crate-wide/clippy.toml) run in a second clippy pass that raises these three on the command
+# line, which outranks this table.
+[workspace.lints.clippy]
+# clippy's stock too_many_arguments threshold (7) is not a fleet rule; turned off by the owner on 18 Nov 2026.
+# No replacement rule: the number of parameters is not what the lints judge.
+too_many_arguments = "allow"
+disallowed_macros = "allow"
+disallowed_methods = "allow"
+disallowed_types = "allow"
+# Always on, every crate and target: each one's suggested fix is itself allowed.
+assigning_clones = "deny"
+cloned_instead_of_copied = "deny"
+unnecessary_to_owned = "deny"
+mutex_atomic = "deny"
+rc_buffer = "deny"
+large_stack_arrays = "deny"
+large_futures = "deny"
+
+# The one crypto backend: busbar-crypto names it by this URL; a private build patches its own in.
+[patch.'https://github.com/GetBusbar/busbar']
+busbar-crypto-backend = { path = "crates/busbar-crypto-backend" }
+
+# Pinned dependency fixes: h2/hyper serialization labels, TLS output and conformance, WebSocket 1014 and bounded frame diagnostics.
+[patch.crates-io]
+# Adopted funded TLS output/ticket storage and actual wire provenance.
+# upstream: pending write tracking, bounded output and ticket storage (issue proposals, VecInput release PR) plus the TLS conformance carriers 5c5fe531 (record-layer alerts, Finished decode_error, RFC 7507 SCSV; PR text in W-FORK-ENGINE) fe0faaf0 (TLS 1.3 hello refusals, branch upstream/tls13-hello-refusals 18ff3fe2) 6d289cde and 923985ae (TLSfuzzer wrong-alert fixes, branch busbar/pin-tlsfuzzer-rc1, upstream branch upstream/tlsfuzzer-alerts) 17067424 (handshake cap on payload not framing, ClientHello structural cap, record_overflow for plaintext over 2^14, rejected early data skipped once; branch busbar/tls-new-bugs, upstream text RUSTLS-UPSTREAM-NEW), eaa2996d (TLS 1.2 ServerKeyExchange: an ECDSA key signs with any offered SHA-256/384/512 ECDSA scheme, RFC 5246 7.4.1.4.1; branch busbar/tls12-ecdsa-hash) db9237cb (RFC 7507 SCSV first, obsolete groups only in TLS 1.3-only hellos, decode_error for an undecodable key exchange, one KeyUpdate answer per application-data window; branch busbar/tls-fallback-groups) and 3282eedb (an ECH extension whose body decodes with bytes over is ignored like one that does not decode, RFC 8446 4.2; branch busbar/ech-trailing-ignored), all prepared on MattJackson/rustls upstream/* branches (owner files them; FORKS-RETIRE.md); drop each carrier once a rustls 0.23.x release contains it
+rustls = { git = "https://github.com/MattJackson/rustls", rev = "3282eedb64b4c3d8979d556bf620047f2b3f9e25" }
+# Dependency patches are effective only at the consuming workspace root.
+# http comes from crates.io (http 1.6.0): upstream closed hyperium/http#901 #902 (no busbar caller).
+# h2 and hyper forks remain patched until busbar-transport-http/grpc migrate off hyper::serialization (E2b).
+# upstream: pending peer-byte wipe and serialization labels, PRs prepared on MattJackson/h2 upstream/* branches (owner files them)
+h2 = { git = "https://github.com/MattJackson/h2", rev = "517716ab51dc0113e67d46496de1d622f8042b01" }
+# upstream: pending h1 peer-byte wipe, serialization labels and Incoming wire stream, PRs prepared on MattJackson/hyper upstream/* branches (owner files them)
+hyper = { git = "https://github.com/MattJackson/hyper", rev = "8ad13d0ffb92f779892aa8544e997c243c9fb7d1" }
+# upstream: https://github.com/snapview/tungstenite-rs/pull/580
+# upstream: https://github.com/snapview/tungstenite-rs/pull/579
+# upstream: https://github.com/snapview/tungstenite-rs/pull/574
+# release: 0.30.1
+tungstenite = { git = "https://github.com/MattJackson/tungstenite-rs", rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46" }
+# DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.9.0 as published plus three upstream changes merged after it
+# (algesten/dimpl#217, #218, #219), the last of them every random byte (handshake
+# Random, cookie secret, GCM explicit nonce, timer jitter, certificate serial) drawn through the crypto provider's
+# SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. From the MattJackson/dimpl fork
+# (branch pin/0.9.0-backports: tag 0.9.0 plus those changes); it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
+# upstream: https://github.com/algesten/dimpl/pull/217
+# upstream: https://github.com/algesten/dimpl/pull/218
+# upstream: https://github.com/algesten/dimpl/pull/219
+# release: 0.9.1
+dimpl = { git = "https://github.com/MattJackson/dimpl", rev = "472c6c5667ac6dd24ea9ede9f447575a4c329d11" }
+
 [profile.release]
-# Tuned for the shipped "deploy-and-done" binary: max optimization and smallest size,
-# at the cost of slower release compiles (fine — releases are built in CI, not in the loop).
 opt-level = 3        # opt-3 for the CPU-bound in-process work (parse/translate/serialize on the hot
-                     # path). Larger than opt-level "s", but the stripped binary is still small (~11 MB)
-                     # and the extra size is negligible in production, where provider round-trips dwarf it.
-lto = "fat"          # whole-program inlining across crates: faster hot path + smaller binary
+lto = "thin"         # cross-crate inlining by ThinLTO. RAM-IS-A-BUG + LEAN-FIT-OVER-FAT (25 Nov): fat LTO was one
+                     # rustc at 19.0 GiB, over the 11.5 GiB Mac VM job budget; thin with codegen-units 1 peaks at
+                     # 7.97 GiB (busbar-release diag 41167 job 161969, 12 CPUs, 928 s vs 1444 s). B-SYNC (41167 job
+                     # 161971, 3 alternating rounds): OK arm 88.1-88.7 ns vs fat 85.4-87.9 (+2.5%), every other
+                     # B-SYNC and Scrub row equal or 1-2% faster. codegen-units 16 with thin regressed the OK arm 20%.
 codegen-units = 1    # let LTO optimize across the whole crate graph (best codegen, smaller output)
 strip = true         # strip symbols from the shipped binary (much smaller; set RUST_BACKTRACE aside)
-# panic is left at the default `unwind` ON PURPOSE: a panic in one request task must unwind that
-# task, not abort the whole gateway. `panic = "abort"` would trade per-request isolation for a
-# little size — the wrong trade for a service in the request path.
+# `panic` stays `unwind`: a request panic must unwind its task, not abort the gateway.
+
+# Two-tier release opt-level policy (enforced fail-closed by `busbar-ci-checks release-opt-level`):
+# every live runtime crate compiles at opt-level = 3; opt-level = "z" is restricted strictly to
+# cold boot/config/verification/control-plane crates verified off the data-plane request path.
+
+# Cold config loading, YAML parsing/serialization, and YAML error rendering (boot/reload/apply only).
+[profile.release.package.busbar-config]
+opt-level = "z" # cold: config parse, validation, and overlay composition at boot/reload/apply
+
+[profile.release.package.serde-saphyr]
+opt-level = "z" # cold: YAML 1.2 config parser/serializer at boot/reload/apply
+
+[profile.release.package.granit-parser]
+opt-level = "z" # cold: serde-saphyr YAML parser backend at boot/reload/apply
+
+[profile.release.package.annotate-snippets]
+opt-level = "z" # cold: serde-saphyr YAML diagnostic renderer on config errors
+
+[profile.release.package.anstyle]
+opt-level = "z" # cold: ANSI style dependency of annotate-snippets on config errors
+
+[profile.release.package.unicode-width]
+opt-level = "z" # cold: column-width tables for annotate-snippets on config errors
+
+[profile.release.package.encoding_rs]
+opt-level = "z" # cold: character encoding tables pulled by serde-saphyr at boot/reload
+
+[profile.release.package.encoding_rs_io]
+opt-level = "z" # cold: streaming decoder wrapper for serde-saphyr at boot/reload
+
+[profile.release.package.ciborium]
+opt-level = "z" # cold: untyped YAML Value tree used only under busbar-plugin-sdk::yaml
+
+[profile.release.package.ciborium-io]
+opt-level = "z" # cold: ciborium I/O trait dependency
+
+[profile.release.package.ciborium-ll]
+opt-level = "z" # cold: ciborium low-level encoder/decoder dependency
+
+[profile.release.package.half]
+opt-level = "z" # cold: f16 support dependency of ciborium-ll
+
+# Cold control-plane admin API and OAuth 2.1 issuer (off the data-plane request path).
+[profile.release.package.busbar-admin]
+opt-level = "z" # cold: operator admin API, OpenAPI doc, and control-plane mutations
+
+[profile.release.package.oauth-as]
+opt-level = "z" # cold: OAuth 2.1 issuer endpoints mounted only under busbar-admin
+
+# Cold boot-time plugin verification, archive unpack, and dlopen segment bounds checking.
+[profile.release.package.busbar-artifact-verifier]
+opt-level = "z" # cold: plugin tarball, manifest, and signature verification at boot/install
+
+[profile.release.package.tar]
+opt-level = "z" # cold: plugin archive unpacking under busbar-artifact-verifier
+
+[profile.release.package.flate2]
+opt-level = "z" # cold: gzip decode for embedded OpenAPI doc and plugin tarballs only
+
+[profile.release.package.miniz_oxide]
+opt-level = "z" # cold: flate2 pure-Rust deflate backend
+
+[profile.release.package.adler2]
+opt-level = "z" # cold: miniz_oxide Adler-32 checksum
+
+[profile.release.package.simd-adler32]
+opt-level = "z" # cold: miniz_oxide SIMD Adler-32 helper
+
+[profile.release.package.object]
+opt-level = "z" # cold: ELF/Mach-O/PE segment bounds check during plugin dlopen
+
+[profile.release.package.libloading]
+opt-level = "z" # cold: dynamic library loading during plugin boot
+
+# Cold boot-time X.509 trust anchor validation and DER/OID tables.
+[profile.release.package.x509-cert]
+opt-level = "z" # cold: CA trust-anchor decoding at boot/reload
+
+[profile.release.package.spki]
+opt-level = "z" # cold: x509-cert SubjectPublicKeyInfo ASN.1 decoding
+
+[profile.release.package.der]
+opt-level = "z" # cold: ASN.1 DER codec for trust anchors and session cert setup
+
+[profile.release.package.const-oid]
+opt-level = "z" # cold: OID table dependency of x509-cert/der
+
+[profile.release.package.flagset]
+opt-level = "z" # cold: ASN.1 bitflag dependency of der
+
+# Cold schema-compile regex AST parser (matching engine regex/regex-automata stays at opt-level 3).
+[profile.release.package.regex-syntax]
+opt-level = "z" # cold: regex AST/HIR compilation at schema load time only
+
+# Cold non-ASCII IDNA / Unicode confusable tables (ASCII hosts bypass these on a fast path).
+[profile.release.package.idna]
+opt-level = "z" # cold: UTS #46 punycode for non-ASCII URL hosts
+
+[profile.release.package.idna_adapter]
+opt-level = "z" # cold: unicode-rs IDNA backend adapter
+
+[profile.release.package.idna_mapping]
+opt-level = "z" # cold: UTS #46 non-ASCII mapping tables
+
+[profile.release.package.unicode-bidi]
+opt-level = "z" # cold: non-ASCII IDNA BiDi validation tables
+
+[profile.release.package.unicode-normalization]
+opt-level = "z" # cold: non-ASCII IDNA NFC and admin OAuth TR39 NFKD skeleton
+
+[profile.release.package.unicode-joining-type]
+opt-level = "z" # cold: non-ASCII IDNA Arabic joining-type tables
+
+# Cold boot-time Ed25519 pinned-key point decompression (AWS-LC performs all live signing/verify).
+[profile.release.package.curve25519-dalek]
+opt-level = "z" # cold: boot-time Ed25519 pinned-key validation only (QE-BOOT-KEYCHECK)
+
+# Cold YAML config path tracking (split off json feature; zero live request path use).
+[profile.release.package.serde_path_to_error]
+opt-level = "z" # cold: YAML config unknown-field path tracking at boot/reload only
+
+# Cold CLI entry, boot wiring, and shutdown orchestration (hot data-plane lives in busbar-engine/busbar-host).
+[profile.release.package.busbar]
+opt-level = "z" # cold: CLI/boot/reload wiring only (zero hot data-plane loops)
+
+# Test builds run third-party code as the shipped build compiles it: optimised. Unoptimised, a SIMD
+# search (memchr under sseer and SseFrames) keeps each 32-byte vector it loads in a stack slot, so
+# a secret it searched stays in dead stack after every owner wiped its heap copy, which the Q24
+# canary scans (UNSAFE-MIN §4.4) find and the release build never leaves. Workspace crates keep
+# opt-level 0 (debug assertions, fast rebuilds).
+[profile.dev.package."*"]
+opt-level = 3
+
+# Model checking keeps the test profile's assertions and all Loom schedules, but does not need
+# release-grade optimization of the whole kernel test binary. The former opt-3/4-CGU build
+# exhausted a 13.6 GiB CI guest in one rustc process. This profile is selected only by the Loom
+# invocation; ordinary tests and shipped release artifacts keep their existing profiles.
+[profile.loom]
+inherits = "dev"
+opt-level = 1
+codegen-units = 32
+lto = "off"
+debug = 0
+incremental = false
+debug-assertions = true
+overflow-checks = true
