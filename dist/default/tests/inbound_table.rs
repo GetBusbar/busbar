@@ -265,6 +265,7 @@ fn boot(upstream: &str, with_planes: bool) -> Booted {
     let planes = if with_planes { PLANE_SECTIONS } else { "" }
         .replace("{data_port}", &data_port.to_string())
         .replace("{admin_port}", &admin_port.to_string());
+    let plugins = stage_prometheus(&dir);
     // A resolved provider entry needs `error_map` (the llm plane's provider schema).
     std::fs::write(
         dir.join("providers.yaml"),
@@ -307,7 +308,7 @@ pools:
       - {{ model: test-model }}
 llm:
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
-{planes}"#,
+{plugins}{planes}"#,
             signing = dir.join("signing.key").display(),
             admin_sha = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes())
         ),

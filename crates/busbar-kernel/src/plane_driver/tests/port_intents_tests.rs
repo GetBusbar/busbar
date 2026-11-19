@@ -1210,7 +1210,12 @@ fn the_admission_screen_answers_a_destination_verification_beside_the_grant() {
     let screened = finish(task.resolve_before_hooks(first, &resolver, &Quiet));
     assert!(screened.is_ok(), "{screened:?}");
     let seen = host.seen();
-    for read in ["entitle", "trust_serves github", "trust_state github", "lookup k"] {
+    for read in [
+        "entitle",
+        "trust_serves github",
+        "trust_state github",
+        "lookup k",
+    ] {
         assert!(
             seen.iter().any(|call| call.starts_with(read)),
             "{read} is asked at the screen: {seen:?}"
@@ -1221,7 +1226,10 @@ fn the_admission_screen_answers_a_destination_verification_beside_the_grant() {
         "the signature check is asked at the screen: {seen:?}"
     );
     let kinds: Vec<u32> = script.got().iter().map(|piece| piece.1).collect();
-    assert!(kinds.contains(&P_TRUST), "TRUST_ANS reached the plane: {kinds:?}");
+    assert!(
+        kinds.contains(&P_TRUST),
+        "TRUST_ANS reached the plane: {kinds:?}"
+    );
 }
 
 #[test]

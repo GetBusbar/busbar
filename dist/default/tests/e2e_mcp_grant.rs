@@ -513,7 +513,7 @@ async fn call(node: &Node, bearer: &str, tool: &str) -> (u16, String) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_caller_with_no_grant_for_a_tool_never_sees_it_and_cannot_call_it() {
+async fn e2e_mcp_grant_a_caller_with_no_grant_never_sees_the_tool_and_cannot_call_it() {
     let upstream = Upstream::start();
     let node = boot("grant", &upstream);
     let full = mint(&node, "e2e-mcp-full", &[GRANTED, UNGRANTED]).await;

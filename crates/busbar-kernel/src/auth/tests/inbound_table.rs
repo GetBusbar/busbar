@@ -853,7 +853,7 @@ fn a_challenge_is_resolved_once_at_mount() {
     assert_eq!(
         route.record.mounted_challenge(Some("https://gw.example/")),
         Ok(Some(
-            "Bearer resource_metadata=\"https://gw.example/.well-known/reference\"".into()
+            "Reference realm=\"https://gw.example/.well-known/reference\"".into()
         ))
     );
     assert_eq!(
@@ -864,17 +864,17 @@ fn a_challenge_is_resolved_once_at_mount() {
     assert_eq!(plain.record.mounted_challenge(None), Ok(None));
 }
 
-/// The uniform 401 on a route that declares its challenge (MCP's, RFC 9728 §5.1): the header is
-/// `Bearer resource_metadata="<the plane's public URL>/..."`, the same bytes for a caller that
+/// The uniform 401 on a route that declares its challenge: the header is the declared text with
+/// the plane's public URL written in, the same bytes for a caller that
 /// presented nothing and one whose credential failed, and the body is the one 401's body.
 #[test]
 fn www_authenticate_on_the_uniform_401_is_the_routes_declared_challenge() {
     let route = reference(Admission::Selected);
     let mounted = route
         .record
-        .mounted_challenge(Some("https://gw.example/mcp/"))
+        .mounted_challenge(Some("https://gw.example/m/"))
         .expect("a configured public URL resolves the challenge");
-    let expected = "Bearer resource_metadata=\"https://gw.example/mcp/.well-known/reference\"";
+    let expected = "Reference realm=\"https://gw.example/m/.well-known/reference\"";
     assert_eq!(mounted.as_deref(), Some(expected));
     let generic = core_answer::unverified(false, None);
     let absent = core_answer::unverified(false, mounted.as_deref());
