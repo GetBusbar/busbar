@@ -28,6 +28,7 @@ use busbar_kernel::config::{PluginsCfg, RootCfg};
 use busbar_kernel::directory::{KernelDirectory, LogEvents};
 use busbar_kernel::host_services::Standing;
 use busbar_kernel::host_services::{DestJudge, KernelServices};
+use busbar_kernel::trust::plane_book::CoreTrustBook;
 use busbar_kernel::ingress::replay::StoreReplay;
 use busbar_kernel::ingress::signed_ingress::{RouteSecrets, StandardWebhooks};
 use busbar_kernel::persistence::boot_identity::BootIdentity;
@@ -206,18 +207,23 @@ impl TicketStore {
 
 /// The services every plane seat's intents run on (IF §12.1, §12.11): what the boot can build. JUDGE is the
 /// deployment's one destination judge, or the fail-closed one (every destination internal, BUSBAR-7108) when the
-/// process has none. MINT is the ticket store the seat is built with, OBS_SCOPE and OBSERVE the process's observation custody. ENTITLE,
-/// SIGN, CONNECT, SIGHT/TRUST and RENDEZVOUS have no production owner at boot yet (no grant resolver, host signing
-/// key, caller-connection store, trust book or media carrier is built here), so each answers its fail-closed value.
+/// process has none. MINT is the ticket store the seat is built with, OBS_SCOPE and OBSERVE the process's observation custody.
+/// SIGHT and TRUST are the serving kernel's trust book over its durable decision record
+/// ([`KernelServices::plane_trust_book`]), the one the admin trust verbs decide in; `None` (no kernel, or no Store
+/// attached to the record) answers unknown for every check. ENTITLE, SIGN, CONNECT and RENDEZVOUS have no production
+/// owner at boot yet (no grant resolver, host signing key, caller-connection store or media carrier is built here),
+/// so each answers its fail-closed value.
 fn plane_services(
     observations: &ObsCustody,
     tickets: Arc<dyn Tickets>,
     judge: Option<Arc<dyn DestJudge>>,
+    trust: Option<Arc<CoreTrustBook>>,
 ) -> Services {
     Services {
         judge: Some(judge.map_or_else(PlaneJudge::unavailable, PlaneJudge::new)),
         tickets: Some(tickets),
         observations: Some(Arc::new(observations.clone())),
+        trust,
         ..Services::default()
     }
 }
@@ -980,6 +986,9 @@ struct Steps<'r> {
     registry: &'r MinRegistry,
     instances: &'r [(KindCode, InstanceSpec<'r>)],
     services: Option<Arc<KernelServices>>,
+    /// SIGHT and TRUST of every seat: the serving kernel's trust book ([`KernelServices::plane_trust_book`]);
+    /// `None` = no durable decision record, so every native trust check answers unknown.
+    trust: Option<Arc<CoreTrustBook>>,
     seats: Mutex<Vec<PortSeat>>,
     inventory_inputs:
         Mutex<std::collections::BTreeMap<String, super::min3_physical::InventoryInputs>>,
@@ -1200,7 +1209,12 @@ impl Steps<'_> {
             who.clone(),
         )
         .with_work(Arc::new(DurableDecider::new(work, recovers)))
-        .with_services(plane_services(&self.shared.observations, tickets, judge));
+        .with_services(plane_services(
+            &self.shared.observations,
+            tickets,
+            judge,
+            self.trust.clone(),
+        ));
         self.seats
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
