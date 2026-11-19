@@ -241,9 +241,10 @@ fn exchange(
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse().ok())
         .unwrap_or(0);
-    let (head, body) = text
-        .split_once("\r\n\r\n")
-        .map_or_else(|| (text.clone(), String::new()), |(h, b)| (h.to_owned(), b.to_owned()));
+    let (head, body) = text.split_once("\r\n\r\n").map_or_else(
+        || (text.clone(), String::new()),
+        |(h, b)| (h.to_owned(), b.to_owned()),
+    );
     (status, head.to_ascii_lowercase(), body)
 }
 
@@ -304,7 +305,9 @@ fn admin_boot_refusals_blank_admin_token_refuses_to_start() {
 #[test]
 fn admin_boot_refusals_an_unregistered_auth_module_is_refused_with_the_1_5_5_bytes() {
     let cell: serde_json::Value = serde_json::from_str(BOOT_133).expect("the golden cell parses");
-    let golden_status = cell["status"].as_i64().expect("the cell records its exit status");
+    let golden_status = cell["status"]
+        .as_i64()
+        .expect("the cell records its exit status");
     let golden = cell["effects"]["stderr"]
         .as_str()
         .expect("the cell records stderr")
@@ -332,9 +335,7 @@ fn admin_boot_refusals_an_unregistered_auth_module_is_refused_with_the_1_5_5_byt
     let line = out
         .lines()
         .find(|line| line.contains(detail))
-        .unwrap_or_else(|| {
-            panic!("the refusal carries v1.5.5's bytes\n  {detail}\nlog:\n{out}")
-        });
+        .unwrap_or_else(|| panic!("the refusal carries v1.5.5's bytes\n  {detail}\nlog:\n{out}"));
     assert!(
         line.starts_with("[error] "),
         "the refusal is the boot's error line, as in v1.5.5: {line}"
@@ -415,7 +416,12 @@ fn admin_boot_refusals_an_empty_admin_chain_admits_no_one() {
     ];
     for (what, method, path, bearer, body) in probes {
         let (status, head, body) = exchange(admin, method, path, bearer, body);
-        assert_eq!(status, 401, "{what}: 401; body: {body}; log:\n{}", log(&dir));
+        assert_eq!(
+            status,
+            401,
+            "{what}: 401; body: {body}; log:\n{}",
+            log(&dir)
+        );
         assert!(
             head.contains("\r\nwww-authenticate: bearer"),
             "{what}: the Bearer challenge; head:\n{head}"
@@ -432,7 +438,12 @@ fn admin_boot_refusals_an_empty_admin_chain_admits_no_one() {
 
     // The control: the operator's own token reads, and the refused writes minted nothing.
     let (status, _, body) = exchange(admin, "GET", ADMIN_READ, Some(REAL_TOKEN), b"");
-    assert_eq!(status, 200, "the operator reads; body: {body}; log:\n{}", log(&dir));
+    assert_eq!(
+        status,
+        200,
+        "the operator reads; body: {body}; log:\n{}",
+        log(&dir)
+    );
     let (status, _, body) = exchange(admin, "GET", ADMIN_WRITE, Some(REAL_TOKEN), b"");
     assert_eq!(status, 200, "the operator lists keys; body: {body}");
     assert!(

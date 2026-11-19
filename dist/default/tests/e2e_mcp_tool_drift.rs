@@ -623,8 +623,7 @@ async fn a_changed_tool_contract_is_refused_until_a_person_reapproves_it() {
 
     let (status, view) = node.connect().await;
     assert_ne!(
-        view["state"],
-        "approved",
+        view["state"], "approved",
         "the operator's connect adopted the changed contract it fetched ({status}): {view}"
     );
     assert_refused_before_egress(&node, &upstream, &bearer, "after-connect").await;
