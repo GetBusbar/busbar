@@ -844,12 +844,9 @@ impl Registry {
             if marked {
                 insert_marker(&mut v, &marks, s.name)?;
             }
-            entry.described.write_core_values(
-                &mut v,
-                s.public_url,
-                s.caller_upstreams,
-                s.name,
-            )?;
+            entry
+                .described
+                .write_core_values(&mut v, s.public_url, s.caller_upstreams, s.name)?;
             let dests = count_dests(&v);
             if write_urls || !ups.is_empty() || marked {
                 (SecureVec::from(json::to_vec(&v).unwrap_or_default()), dests)

@@ -558,8 +558,7 @@ impl App {
     ) -> Result<(), Vec<String>> {
         if self.pending_selected_policy.is_some() || self.selected_predecessor.is_some() {
             return Err(vec![
-                "a group change applies only to the published App, not a prepared candidate"
-                    .into(),
+                "a group change applies only to the published App, not a prepared candidate".into(),
             ]);
         }
         let cost = Arc::new(self.cost.with_groups(&groups));
