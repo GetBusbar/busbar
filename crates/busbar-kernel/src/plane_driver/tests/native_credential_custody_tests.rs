@@ -332,7 +332,6 @@ trait RendersNothing {
 }
 impl<T> RendersNothing for Renders<T> {}
 impl<T: std::fmt::Debug> Renders<T> {
-    #[allow(dead_code)]
     fn debug_line(&self) -> bool {
         true
     }
@@ -341,6 +340,10 @@ impl<T: std::fmt::Debug> Renders<T> {
 // cut-root/TESTS.tsv:312 (LEDGER S-R13)
 #[tokio::test(start_paused = true)]
 async fn the_per_hop_binding_never_renders_the_secret_in_a_debug_line() {
+    assert!(
+        Renders::<SelectedRouteKey>(std::marker::PhantomData).debug_line(),
+        "the probe's control: the selected row's key (names only) does render"
+    );
     assert!(
         !Renders::<NativeBinding>(std::marker::PhantomData).debug_line(),
         "the binding renders no Debug line"
