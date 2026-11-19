@@ -1048,6 +1048,20 @@ impl NativeConnection {
     // ---------------------------------------------------------------------------------------------------------
     // The driving.
 
+    /// A drive begins (each entry that moves the connection or crosses into the session is one): the last
+    /// drive's reading is not this one's.
+    fn drive(&mut self) {
+        self.reading = None;
+    }
+
+    /// THE DRIVE'S CLOCK (one clock reading per operation; the drive is the operation): [`read_clock`], taken
+    /// the first time the drive needs the time and kept for the rest of it. Every crossing of one drive
+    /// (begin, emit, ingest, timer, credit, close) states that one reading, the race and the framer's WAKE_AT
+    /// are read against it, and a drive that needs no time reads none.
+    fn now(&mut self) -> (Instant, u64) {
+        *self.reading.get_or_insert_with(read_clock)
+    }
+
     /// Move the connection as far as it goes without waiting: the connect, the handshake, the queued bytes,
     /// the socket's bytes into the framer, the framer's timer. `Ok(true)` = something was handed up.
     fn progress(&mut self, cx: &mut Context<'_>) -> Result<bool, NativeFailure> {
