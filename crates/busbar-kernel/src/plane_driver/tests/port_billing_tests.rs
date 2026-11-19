@@ -997,7 +997,10 @@ mod routed {
         );
         b.billing
             .settle(parent_request.unit(), super::super::end_of(200, true));
-        assert_eq!(usage(&b, "k"), (1, FEE), "the parent's own fee only");
+        // The seat names no fee units, so its fee is refunded at settlement
+        // (`FeeRefund::PlaneFeeUnits`): the parent ends with its one request and nothing spent,
+        // and the refused child added neither.
+        assert_eq!(usage(&b, "k"), (1, 0), "the parent's own request only");
     }
 
     /// Row 287 (opened_lane was deleted with the door): a routed unit is never billed under the
@@ -1034,7 +1037,9 @@ mod routed {
     fn money_openers_take_no_default_lane() {
         let b = book(Vec::new());
         let key = team_key(None);
-        let routed = charge(&b, &key, 1, "frontier");
+        // The routed unit's number is outside the billing mint's first keys, as in production,
+        // where every unit number comes from that one mint.
+        let routed = charge(&b, &key, 9_001, "frontier");
         let opened = b
             .billing
             .open(Admit {
