@@ -511,7 +511,7 @@ async fn an_unresolvable_upstream_credential_fails_closed_names_the_member_secre
         .expect("the rows");
         match rows.select("p", "m0", DestinationId::new(1)) {
             Ok(SelectedCredential::Required(selected)) => {
-                assert_eq!(selected.key().member.as_ref(), "m0");
+                assert_eq!(&*selected.key().member, "m0");
                 assert!(
                     selected.credential(cx(), &input()).await.is_err(),
                     "the failing member's row presents nothing"
