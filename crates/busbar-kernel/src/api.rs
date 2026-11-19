@@ -33,7 +33,7 @@ pub struct NamedDefView {
     /// The instance NAME: the map key, and the token every reference site uses.
     pub name: String,
     /// The `module:` backing this plugin instance (a built-in name or signed-plugin name/alias).
-    /// Omitted for definitions that do not instantiate a module, such as remote agents, and for
+    /// Omitted for definitions that do not instantiate a module, such as a remote destination a plane fronts, and for
     /// an unparseable stored definition that has no string-valued module to project.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi-schema", schemars(with = "String"))]
@@ -60,20 +60,24 @@ pub struct NamedDefView {
     /// puts a button on the hosted login page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser_login_configured: Option<bool>,
-    /// `agents` ONLY: which authenticity root this registration is pinned to (`jws_issuer_key` |
-    /// `cert_spki` | `mtls` | `unpinned`). Projected because an operator scanning a registration
-    /// list needs to SEE which entries have no root; a mechanism that could only be discovered by
-    /// reading the config file is a mechanism nobody audits.
+    /// The REGISTRATION PIN: which authenticity root this registration is pinned to, as the
+    /// `mechanism` its plane-declared pin key carries (a word the plane defines; empty when none
+    /// is written). Set for any registration whose plane declares a pin trust key, omitted
+    /// otherwise. Projected because an operator scanning a registration list needs to SEE which
+    /// entries have no root; a mechanism that could only be discovered by reading the config file
+    /// is a mechanism nobody audits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pin_mechanism: Option<String>,
-    /// `agents` ONLY: whether an approved card FINGERPRINT is pinned yet. A registration with a
-    /// root but no fingerprint is the normal state of a fresh entry awaiting approval, and it is
-    /// the state an operator most needs to be able to see.
+    /// Whether an approved FINGERPRINT of the destination is pinned yet, for any registration
+    /// whose plane declares a pin trust key. A registration with a root but no fingerprint is the
+    /// normal state of a fresh entry awaiting approval, and it is the state an operator most needs
+    /// to be able to see.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fingerprint_pinned: Option<bool>,
-    /// `agents` ONLY: the re-verification cadence this registration carries, as written. The
-    /// backend `url:` is deliberately NOT projected here: it is the real remote endpoint and is
-    /// never client-visible.
+    /// The re-verification cadence this registration carries, as written (or its plane-declared
+    /// default), for any registration whose plane declares a re-verify trust key. The backend
+    /// `url:` is deliberately NOT projected here: it is the real remote endpoint and is never
+    /// client-visible.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reverify_ttl: Option<String>,
     /// Set ONLY on an entry that is STORED in the config overlay but could NOT be parsed into this

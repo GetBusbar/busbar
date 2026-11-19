@@ -246,6 +246,46 @@ mod route_credential_header {
         assert_eq!(names["streaming"][&5], Some(vec!["twilio".to_owned()]));
     }
 
+    /// Plane and auth know nothing of each other: a signed-ingress webhook route names no header,
+    /// and only the operator's `routes.<id>.auth_instances` gives it a chain of its own. Unbound,
+    /// it has none, so `signed_admits` finds no verifier and the route is not mounted.
+    #[test]
+    fn a_signed_ingress_route_naming_no_header_is_bound_only_by_core_config() {
+        let webhook = route(5, None);
+        let readers = [
+            Reader {
+                name: "keys",
+                cred_headers: &[],
+            },
+            Reader {
+                name: "openai-webhooks",
+                cred_headers: &[],
+            },
+        ];
+        let unbound = plan_route_names(
+            [("streaming", &webhook)],
+            &readers,
+            &RouteAuthInstances::new(),
+        )
+        .unwrap();
+        assert!(
+            !unbound
+                .get("streaming")
+                .is_some_and(|routes| routes.contains_key(&5)),
+            "no chain of its own without the operator's binding"
+        );
+        let bound = plan_route_names(
+            [("streaming", &webhook)],
+            &readers,
+            &explicit(&["openai-webhooks"]),
+        )
+        .unwrap();
+        assert_eq!(
+            bound["streaming"][&5],
+            Some(vec!["openai-webhooks".to_owned()])
+        );
+    }
+
     #[test]
     fn an_explicit_wrong_name_refuses_naming_the_route() {
         let twilio = route(5, Some(TWILIO));

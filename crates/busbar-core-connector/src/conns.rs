@@ -1506,6 +1506,11 @@ impl DeclaredConns for Connector {
         Self::native_cause(held.native.as_ref()?)
     }
 
+    fn conn_refusal(&self, owner: InstanceId, conn: ConnId) -> Option<NeedRefusal> {
+        let (_, held) = self.slab.get(owner, conn).ok()?;
+        Self::native_refusal(held.native.as_ref()?)
+    }
+
     fn refusal(&self, owner: InstanceId, need: NeedId) -> Option<NeedRefusal> {
         let declared = self.declared.lock().expect("declared needs");
         declared

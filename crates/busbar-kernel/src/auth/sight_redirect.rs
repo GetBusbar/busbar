@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The A2A card fetch's redirect rule (IF §12.14 "the A2A card fetch and its redirects", round 21). In a
+//! The redirect rule for a plane fetching its upstream's published document (IF §12.14, round 21). In a
 //! TGT_SIGHT session, and only there, a GET answered 301, 302, 303, 307 or 308 with a `Location` is followed when
 //! the target has the upstream URL's origin and fewer than [`MAX_REDIRECTS`] were followed in that exchange. A
 //! followed hop is a fresh GET the connector judges like a first dial (W1-C1A). A cross-origin target, or a
 //! fourth redirect, is not followed: no byte goes to it, the 3xx reaches the plane unchanged, and core audits
 //! [`AUDIT_ACTION`] with its own text.
 
-/// Redirects followed per exchange (today's card_trust MAX_REDIRECTS).
+/// Redirects followed per exchange (IF §12.14).
 pub const MAX_REDIRECTS: u32 = 3;
 
 /// The audit action of a redirect core did not follow.

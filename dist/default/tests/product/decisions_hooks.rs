@@ -271,7 +271,12 @@ mod decisions_hooks {
     /// The caller's refusal: the hook's own `status`, stated in the policy words with this error
     /// type.
     fn assert_refused(reply: &Reply, status: u16, error_type: &str) {
-        assert_eq!(reply.status, status, "the hook's own status: {}", reply.text());
+        assert_eq!(
+            reply.status,
+            status,
+            "the hook's own status: {}",
+            reply.text()
+        );
         let body = reply.json();
         assert_eq!(body["detail"]["message"], REFUSED_BY_POLICY, "{body}");
         assert_eq!(body["detail"]["error_type"], error_type, "{body}");
@@ -294,7 +299,12 @@ mod decisions_hooks {
             "the config states its version: {body}"
         );
         let versions = node.operator("GET", "/api/v1/admin/config/versions", None);
-        assert_eq!(versions.status, 200, "the versions read: {}", versions.text());
+        assert_eq!(
+            versions.status,
+            200,
+            "the versions read: {}",
+            versions.text()
+        );
         let hooks = node.operator("GET", "/api/v1/admin/hooks", None);
         assert_eq!(hooks.status, 200, "the hooks read: {}", hooks.text());
         (
