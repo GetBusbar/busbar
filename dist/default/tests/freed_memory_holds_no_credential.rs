@@ -57,8 +57,9 @@ fn request() -> Vec<u8> {
     request
 }
 
+/// A caller's credential is in no block the HTTP image gives back.
 #[test]
-fn a_callers_credential_is_in_no_block_the_http_image_gives_back() {
+fn freed_memory_holds_no_credential() {
     let harness = Harness::admit_linked(&busbar_transport_http::PLUGIN, FakeNeeds::new())
         .expect("the linked http image admits");
     let port = harness
