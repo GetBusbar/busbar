@@ -144,9 +144,7 @@ fn a_refusing_gate_answers_an_unbilled_route_before_anything_is_minted() {
         records.len() <= 1
             && records.iter().all(|record| record["outcome"] == "refused"
                 && record["reason"]["hook"] == "gate"
-                && record["usage"]["classes"]
-                    .as_object()
-                    .is_some_and(|members| members.is_empty())),
+                && record["usage"]["classes"] == json!({})),
         "a route that bills nothing opened a unit: {records:?}"
     );
 }

@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Legacy algorithms for protocol use only: MD5 (Postgres md5 authentication; the pure-Rust `md-5`
-//! crate), and over AWS-LC SHA-1 and HMAC-SHA1 (webhook signatures) and RSA-OAEP with SHA-1 (MySQL RSA
-//! password exchange).
+//! Legacy algorithms for protocol use only: MD5 (challenge-response password authentication; the pure-Rust
+//! `md-5` crate), and over AWS-LC SHA-1 and HMAC-SHA1 (message signatures) and RSA-OAEP with SHA-1
+//! (RSA password exchange).
 
 use aws_lc_rs::rsa::{OaepPublicEncryptingKey, PublicEncryptingKey, OAEP_SHA1_MGF1SHA1};
 use aws_lc_rs::{digest, hmac};
 
 use crate::Error;
 
-/// MD5 (RFC 1321) of `data`, by the pure-Rust `md-5` crate (UNSAFE-MIN Q9a). It runs only in the
-/// Postgres connect handshake, once per connection, never per request. The crate's `zeroize` feature
+/// MD5 (RFC 1321) of `data`, by the pure-Rust `md-5` crate (UNSAFE-MIN Q9a). It runs only in a
+/// legacy connect handshake, once per connection, never per request. The crate's `zeroize` feature
 /// wipes the hasher state on drop.
 pub fn md5(data: &[u8]) -> Result<[u8; 16], Error> {
     use md5::Digest;

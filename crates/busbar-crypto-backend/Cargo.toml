@@ -15,7 +15,7 @@ path = "src/lib.rs"
 
 [dependencies]
 # The one crypto and TLS provider (decision 229).
-# MD5 only (Postgres md5 authentication), pure Rust; `zeroize` wipes the hasher state on drop (UNSAFE-MIN Q9a).
+# MD5 only (legacy protocol use: challenge-response password authentication), pure Rust; `zeroize` wipes the hasher state on drop (UNSAFE-MIN Q9a).
 md-5 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"] }
 # Point decompression only, for `ed25519::validate_public_key` (QE-BOOT-KEYCHECK): input validation of
