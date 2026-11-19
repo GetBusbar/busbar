@@ -53,17 +53,27 @@ struct CompiledRule {
     activated_minute: Option<u64>,
 }
 
+/// Which (instance, resource) the generation's actual targets offer, and whether every target
+/// of it accounts its attempts. Derived once from the targets the generation compiled against
+/// and shared by every policy of that generation: a group-only change (admin group create,
+/// replace, delete, mint auto-provisioning) keeps the same targets, so it re-prepares its rules
+/// against this, never against a guess. Holds no routing, member or credential fact.
+type Availability = BTreeMap<Box<str>, BTreeMap<Box<str>, bool>>;
+
 /// Configuration compiled before the publication gate. It retains only its predecessor's
-/// identity marker, never a policy history, targets map or rate cells.
+/// identity marker and its generation's availability, never a policy history, targets map or
+/// rate cells.
 pub struct PendingSelectedPolicy {
     groups: BTreeMap<String, Box<[CompiledRule]>>,
     cost: Arc<CostModel>,
+    available: Arc<Availability>,
     previous: Option<Arc<()>>,
 }
 
 pub struct SelectedPolicy {
     groups: BTreeMap<String, Box<[CompiledRule]>>,
     cost: Arc<CostModel>,
+    available: Arc<Availability>,
     revision: u64,
     activated_minute: u64,
     identity: Arc<()>,
