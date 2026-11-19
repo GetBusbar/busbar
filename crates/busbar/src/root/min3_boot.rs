@@ -1853,11 +1853,18 @@ fn prepare_serving_owned(
         })?;
     let mut next_need = registrations
         .values()
-        .flat_map(|pool| pool.members.iter().map(|member| member.need.0))
+        .flat_map(|pool| pool.needs().map(|need| need.0))
         .max()
         .map_or(Ok(0), |last| {
             last.checked_add(1).ok_or("catalog Need IDs exhausted")
         })?;
+    let mut allocate_need = || {
+        let need = busbar_contract::conn::NeedId(next_need);
+        next_need = next_need
+            .checked_add(1)
+            .ok_or("catalog Need IDs exhausted")?;
+        Ok::<_, &str>(need)
+    };
     for (name, catalog) in catalogs {
         let registration = registrations
             .get(name)
