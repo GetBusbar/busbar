@@ -42,7 +42,8 @@ const DESCRIPTION: &str = "Returns the label it was given.";
 /// The operator's admin token (its SHA-256 is the admin-tokens settings).
 const ADMIN_TOKEN: &str = "e2e-mcp-grant-admin-token";
 /// The keys' role binding: the server and both of its tools. Each key narrows it at mint.
-const BINDING: &str = "{ allowed_mcp_servers: [probe], allowed_mcp_tools: [probe_ping, probe_pong] }";
+const BINDING: &str =
+    "{ allowed_mcp_servers: [probe], allowed_mcp_tools: [probe_ping, probe_pong] }";
 
 fn published(tool: &str) -> String {
     format!("{SERVER}_{tool}")
@@ -133,7 +134,10 @@ impl Upstream {
         })
         .expect("upstream TLS configuration");
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind the upstream");
-        let port = listener.local_addr().expect("the upstream's address").port();
+        let port = listener
+            .local_addr()
+            .expect("the upstream's address")
+            .port();
         let served = Arc::new(Mutex::new(Served::default()));
         let state = served.clone();
         std::thread::spawn(move || {
@@ -163,7 +167,11 @@ impl Upstream {
     }
 
     fn calls(&self) -> Vec<String> {
-        self.served.lock().expect("the upstream's calls").calls.clone()
+        self.served
+            .lock()
+            .expect("the upstream's calls")
+            .calls
+            .clone()
     }
 }
 
@@ -388,7 +396,10 @@ fn boot(tag: &str, upstream: &Upstream) -> Node {
         if up(node.data) && up(node.admin) {
             return node;
         }
-        assert!(Instant::now() < deadline, "busbar did not listen within 120s");
+        assert!(
+            Instant::now() < deadline,
+            "busbar did not listen within 120s"
+        );
         std::thread::sleep(Duration::from_millis(200));
     }
 }
@@ -422,7 +433,13 @@ async fn mint(node: &Node, name: &str, tools: &[&str]) -> String {
 }
 
 /// One MCP request at the door, as a 2026-07-28 client sends it: the status and the body.
-async fn ask(node: &Node, bearer: &str, method: &str, params: Value, name: Option<&str>) -> (u16, String) {
+async fn ask(
+    node: &Node,
+    bearer: &str,
+    method: &str,
+    params: Value,
+    name: Option<&str>,
+) -> (u16, String) {
     let mut request = client()
         .post(node.door())
         .bearer_auth(bearer)
@@ -434,9 +451,7 @@ async fn ask(node: &Node, bearer: &str, method: &str, params: Value, name: Optio
         request = request.header("Mcp-Name", name);
     }
     let resp = request
-        .body(
-            json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string(),
-        )
+        .body(json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string())
         .send()
         .await
         .unwrap_or_else(|why| panic!("POST {method}: {why}"));
@@ -458,7 +473,7 @@ fn message(body: &str) -> Value {
         .filter_map(|line| line.strip_prefix("data:"))
         .map(str::trim)
         .filter(|data| !data.is_empty())
-        .last()
+        .next_back()
         .unwrap_or(body);
     json::parse_value(payload.as_bytes())
         .unwrap_or_else(|_| panic!("the answer carries one JSON-RPC message: {body}"))
@@ -532,7 +547,10 @@ async fn a_caller_with_no_grant_for_a_tool_never_sees_it_and_cannot_call_it() {
 
     // The second check: the unlisted tool, called by name anyway, is refused before it leaves.
     let (status, refused) = call(&node, &restricted, UNGRANTED).await;
-    assert_ne!(status, 200, "a tool the key is not granted is served: {refused}");
+    assert_ne!(
+        status, 200,
+        "a tool the key is not granted is served: {refused}"
+    );
     let refusal = message(&refused);
     assert!(
         refusal.get("error").is_some() && refusal.get("result").is_none(),
@@ -551,13 +569,19 @@ async fn a_caller_with_no_grant_for_a_tool_never_sees_it_and_cannot_call_it() {
     // The refusal tells the caller nothing a tool that does not exist would not.
     let (absent_status, absent) = call(&node, &restricted, ABSENT).await;
     assert_eq!(
-        (status, refused.replace(&published(UNGRANTED), &published(ABSENT))),
+        (
+            status,
+            refused.replace(&published(UNGRANTED), &published(ABSENT))
+        ),
         (absent_status, absent.clone()),
         "an ungranted tool is answered otherwise than a tool that does not exist"
     );
 
     // The granted tool is still served to the restricted key.
     let (status, body) = call(&node, &restricted, GRANTED).await;
-    assert_eq!(status, 200, "the restricted key's granted tool is served: {body}");
+    assert_eq!(
+        status, 200,
+        "the restricted key's granted tool is served: {body}"
+    );
     assert_eq!(upstream.calls(), [GRANTED, UNGRANTED, GRANTED]);
 }

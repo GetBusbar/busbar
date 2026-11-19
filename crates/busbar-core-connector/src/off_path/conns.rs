@@ -117,8 +117,8 @@ pub(crate) fn bind_auth(
 // (caller: `DeclaredConns::forget`, which the root calls when an instance is unloaded).
 impl crate::Connector {
     /// THE INSTANCE IS GONE: its connections close (a member lease among them ends), then every
-    /// listener it bound, need it declared, anchor, registration, reach, auth binding and
-    /// authority or plaintext grant it held is let go.
+    /// listener it bound, need it declared, anchor, registration, reach, auth binding,
+    /// authority or plaintext grant it held and ABI rule it was flagged for is let go.
     pub(crate) fn retire(&self, owner: InstanceId) {
         use busbar_contract::conn::Conns as _;
 
@@ -157,6 +157,10 @@ impl crate::Connector {
             .lock()
             .expect("plaintext owners")
             .remove(&owner);
+        self.flagged
+            .lock()
+            .expect("flagged")
+            .retain(|(o, _)| *o != owner);
     }
 }
 
