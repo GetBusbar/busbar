@@ -1260,10 +1260,16 @@ fn the_reference_plane_crosses_the_wire_unchanged() {
             route.pattern
         );
     }
-    // The pinned bytes: route 7, walk, a unit, shared callers, kind `pool`.
-    let walk = reference(Admission::Walk);
+    // The pinned bytes: route 7, walk, a unit, shared callers, kind `pool` (the bytes a plane
+    // pins on its side; the reference plane itself states neutral kinds).
+    let walk = stated(
+        RouteClass::Data,
+        Who::PRINCIPAL,
+        Scope::walk("pool"),
+        Money::Unit,
+    );
     assert_eq!(
-        encode_admission(&walk.record.admission_item(7)),
+        encode_admission(&walk.admission_item(7)),
         [
             7, 0, 0, 0, // route
             2, 0, 0, 0, // scope: walk
