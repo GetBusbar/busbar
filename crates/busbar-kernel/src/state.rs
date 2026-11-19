@@ -547,6 +547,33 @@ impl App {
         Ok(())
     }
 
+    /// A group-only change on this unpublished copy of the current App (admin group create,
+    /// replace, delete; mint auto-provisioning): the groups and the CostModel are replaced
+    /// together, and a current selected policy is re-prepared for the new CostModel against its
+    /// unchanged actual targets. AppHandle's publication gate activates it as it activates a
+    /// reload's, so no App is ever published with a policy compiled for another cost model.
+    pub fn replace_groups(
+        &mut self,
+        groups: std::collections::BTreeMap<String, crate::config::GroupCfg>,
+    ) -> Result<(), Vec<String>> {
+        if self.pending_selected_policy.is_some() || self.selected_predecessor.is_some() {
+            return Err(vec![
+                "a group change applies only to the published App, not a prepared candidate"
+                    .into(),
+            ]);
+        }
+        let cost = Arc::new(self.cost.with_groups(&groups));
+        if let Some(current) = self.selected_policy.clone() {
+            let pending = current.regroup(&groups, Arc::clone(&cost))?;
+            self.selected_policy = None;
+            self.selected_predecessor = Some(current);
+            self.pending_selected_policy = Some(Arc::new(std::sync::Mutex::new(Some(pending))));
+        }
+        self.cost = cost;
+        self.groups_registry = groups;
+        Ok(())
+    }
+
     fn check_selected_preparation(&self, prior: &App) -> Result<(), String> {
         match &self.pending_selected_policy {
             Some(pending) => {
