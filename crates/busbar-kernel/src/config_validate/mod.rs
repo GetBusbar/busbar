@@ -1121,7 +1121,10 @@ pub fn validate_hook_timeout(name: &str, timeout_ms: u64) -> Result<(), String> 
     Ok(())
 }
 
-fn check_pool_breaker(
+/// The pools' breaker rule (cooldowns and trip thresholds), each refusal under
+/// CONFIG_POOL_BREAKER_INVALID naming `pool_name`. A plane section pool's breaker block is held to
+/// this same rule at boot.
+pub fn check_pool_breaker(
     pool_name: &str,
     breaker: &crate::config::BreakerCfg,
     errors: &mut Vec<String>,

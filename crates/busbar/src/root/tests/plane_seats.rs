@@ -443,6 +443,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
         },
         &pool,
         Some(&catalog),
+        &BTreeMap::new(),
         0,
     )
     .unwrap();
@@ -749,6 +750,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
         },
         &pool,
         None,
+        &BTreeMap::new(),
         0,
     )
     .expect("the egress composes");
