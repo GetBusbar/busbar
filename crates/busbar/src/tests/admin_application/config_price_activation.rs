@@ -302,7 +302,7 @@ async fn reload_refuses_a_root_yaml_zero_cache_write() {
     std::fs::write(
         &config_path,
         format!(
-            "{}rate_card:\n  test-model:\n    input_utok: 2.5\n    output_utok: 10\n    \
+            "{}\nrate_card:\n  test-model:\n    input_utok: 2.5\n    output_utok: 10\n    \
              cache_write_utok: ${{{ZERO_WRITE_VAR}}}\n",
             busbar_contract::yaml::to_string(&document).unwrap()
         ),
@@ -341,7 +341,8 @@ fn rejected_reloads() -> usize {
         )
         .iter()
         .filter(|row| {
-            row.resource == "config:disk" && row.outcome == busbar_kernel::audit_ring::OUTCOME_REJECTED
+            row.resource == "config:disk"
+                && row.outcome == busbar_kernel::audit_ring::OUTCOME_REJECTED
         })
         .count()
 }
