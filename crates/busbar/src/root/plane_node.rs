@@ -127,6 +127,11 @@ pub(crate) struct Node {
     /// admitted and billed in is the one that reading names.
     clock: Arc<dyn busbar_kernel::Clock>,
 
+    /// Where a native unit pins the rate-card history it is admitted under: the process's one
+    /// history (`ROOT_CARD`), read once at the unit's open. Its record's card entry and policy
+    /// generation are the ones in force at its arrival on that snapshot.
+    cards: CardSource,
+
     book: std::sync::OnceLock<Arc<Mutex<crate::root::durability::Durability>>>,
 
     lane: std::sync::OnceLock<Arc<busbar_kernel::persistence::journal::runtime::RuntimeJournal>>,
