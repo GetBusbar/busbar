@@ -1260,6 +1260,13 @@ impl NativeConnection {
         }
         let bytes = lowered.as_ref().map_or(bytes, |inner| inner.as_slice());
         let mut plain = SecureVec::new();
+        // THE END OF A SECURED STREAM IS THE FAR END'S close_notify, never the carrier's: a carrier that ends
+        // without one may have been cut by anyone on the path, and a framer that reads to the end (a
+        // close-delimited answer) would take the cut for a whole answer. So the framer is told of the end
+        // only once the far end authenticated it; after it, nothing more on the carrier is read
+        // (RFC 8446 section 6.1).
+        let mut authenticated_end = false;
+        let mut cut = false;
         if let Some(tls) = self.tls.as_mut() {
             let mut rest = bytes;
             while !rest.is_empty() {
@@ -1285,11 +1292,17 @@ impl NativeConnection {
                         .read_exact(&mut plain[at..])
                         .map_err(io_failure(stage::SECURITY))?;
                 }
+                authenticated_end = state.peer_has_closed();
             }
             if end {
                 tls.read_tls(&mut io::empty())
                     .map_err(io_failure(stage::SECURITY))?;
+                authenticated_end = tls
+                    .process_new_packets()
+                    .map_err(|error| NativeFailure::at(stage::SECURITY, error.to_string()))?
+                    .peer_has_closed();
             }
+            cut = end && !authenticated_end;
             self.dialling
                 .drain_target(tls, &mut self.out)
                 .map_err(io_failure(stage::SECURITY))?;
@@ -1307,6 +1320,24 @@ impl NativeConnection {
                 .extend(bytes)
                 .map_err(|_| NativeFailure::at(stage::FRAMER, "read buffer"))?;
         }
+        if authenticated_end {
+            // The far end is done: what follows its close_notify is never read.
+            self.eof = true;
+        }
+        if cut && self.cause.is_none() {
+            // What was handed up stands (a reader takes its waiting pieces first); what had not ended fails
+            // with this cause, and the connection is never kept.
+            self.cause = Some(ConnCause {
+                stage: stage::SECURITY,
+                text: CUT.to_owned(),
+                outbound: false,
+            });
+        }
+        let ended = if self.tls.is_some() {
+            authenticated_end
+        } else {
+            end
+        };
         if self.session.is_none() {
             // Bytes before any exchange: nothing asked for them.
             return if plain.is_empty() && end {
@@ -1324,19 +1355,20 @@ impl NativeConnection {
         if !plain.is_empty() {
             self.ingest(plain.as_slice())?;
         }
-        if end {
+        if ended {
             self.ingest(&[])?;
         }
         Ok(self.inbox_pieces() > before)
     }
 
     fn ingest(&mut self, bytes: &[u8]) -> Result<(), NativeFailure> {
+        let at = self.now().0;
         let session = self
             .session
             .as_mut()
             .ok_or_else(|| NativeFailure::at(stage::FRAMER, "no framing session"))?;
         session
-            .ingest(bytes, read_clock().0)
+            .ingest(bytes, at)
             .map_err(|ended| session_failure(&ended))?;
         self.apply_last().map(|_| ())
     }
@@ -1351,9 +1383,10 @@ impl NativeConnection {
         }
         self.wake = None;
         let before = self.inbox_pieces();
+        let at = self.now().0;
         if let Some(session) = self.session.as_mut() {
             session
-                .timer(read_clock().0)
+                .timer(at)
                 .map_err(|ended| session_failure(&ended))?;
             self.apply_last()?;
         }
