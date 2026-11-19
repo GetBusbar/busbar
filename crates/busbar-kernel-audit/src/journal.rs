@@ -222,6 +222,12 @@ fn write_unit_facts(w: &mut Writer, unit: &crate::record::UnitFacts, billing: bo
             billing.visit(w);
         }
     }
+    // The delivery tail, last: its state, its reason (empty when `whole`) and its body bytes.
+    if let Some(delivery) = &unit.delivery {
+        w.text(delivery.state());
+        w.text(delivery.reason().unwrap_or(""));
+        w.num(delivery.body_bytes());
+    }
 }
 
 fn write_source(w: &mut Writer, source: &QuantitySource) {

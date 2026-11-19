@@ -378,6 +378,20 @@ fn verify(port: &dyn AuthPort, headers: &[Pair<'_>]) -> Result<VerifyAnswer, Por
     }
 }
 
+/// One upstream request to the provider, as the kernel hands it to a binding.
+fn upstream<'a>(headers: &'a [Pair<'a>], caller_cred: &'a [Pair<'a>]) -> UpstreamIn<'a> {
+    UpstreamIn {
+        method: "POST",
+        url: "https://provider.example/v1/messages",
+        headers,
+        body_sha256: None,
+        caller_cred,
+        scope: None,
+        caller_grant: None,
+        min_valid_s: 0,
+    }
+}
+
 /// The kernel's own-credential binding over `port` (a per-request style: one mint per call, no cache in
 /// the way of the crossing it makes).
 fn binding(port: Arc<dyn AuthPort>, auth_instance: u64, member: &str) -> NativeBinding {
@@ -548,26 +562,14 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
         name: Str::new("content-type"),
         value: Bytes::new(b"application/json"),
     }];
-    let upstream = |caller_cred: &'static [Pair<'static>]| UpstreamIn {
-        method: "POST",
-        url: "https://provider.example/v1/messages",
-        headers: &upstream_headers,
-        body_sha256: None,
-        caller_cred,
-        scope: None,
-        caller_grant: None,
-        min_valid_s: 0,
-    };
     let header_binding = binding(Arc::clone(&header), 1, "header-member");
     let oidc_binding = binding(Arc::clone(&oidc), 2, "oidc-member");
 
     // The caller's credential offered to an own-credential binding is refused before it crosses.
-    static CALLER_CRED: [Pair<'static>; 1] = [Pair {
-        name: Str::new("authorization"),
-        value: Bytes::new(b"Bearer caller-canary-8d2e6f1a9c3b5074-bearer-token"),
-    }];
-    assert_eq!(CALLER_CRED[0].value.get(), caller.as_slice());
-    let refused = auths.block_on(oidc_binding.credential(cx(), &upstream(&CALLER_CRED)));
+    let caller_cred = [inbound[0]];
+    let refused = auths.block_on(
+        oidc_binding.credential(cx(), &upstream(&upstream_headers, &caller_cred)),
+    );
     assert!(
         matches!(refused, Err(PortError::Refused { .. })),
         "the engine never hands a caller credential to an own-credential binding"
@@ -576,7 +578,9 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
     let mut sealed: Vec<(String, u32)> = Vec::new();
     let mut held: Vec<Vec<u8>> = Vec::new();
     for (name, binding) in [("auth-header", &header_binding), ("auth-oidc", &oidc_binding)] {
-        let credential = match auths.block_on(binding.credential(cx(), &upstream(&[]))) {
+        let credential = match auths.block_on(
+            binding.credential(cx(), &upstream(&upstream_headers, &[])),
+        ) {
             Ok(credential) => credential,
             Err(e) => panic!("{name} mints its upstream credential: {e:?}"),
         };
