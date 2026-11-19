@@ -116,7 +116,7 @@ async fn the_admission_check_reads_the_arrival_window_and_not_the_clock() {
 
     // A native unit arriving now, in today's empty window, is admitted.
     let (now, _now_context, _now_lease) = arriving(2, &cost, today);
-    money
+    let _admitted = money
         .admit_existing(
             now,
             Arc::from([]),
