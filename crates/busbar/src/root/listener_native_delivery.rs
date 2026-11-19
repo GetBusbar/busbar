@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use busbar_contract::caps::{OriginKind, Outcome, ReasonCode, StepName};
+use busbar_contract::kept::Text;
 use busbar_contract::response_delivery::{DeliverySnapshot, ResponseKey, ResponseStop};
 use busbar_core_connector::framed_stream::session::{Feed, Payload, Piece, RegisterResponse};
 use busbar_core_connector::hold::{Hold, Piece as HoldPiece};
@@ -14,6 +16,9 @@ use busbar_kernel::inbound::native::{
     PhysicalAdminExecution, PhysicalPublicExecution, PhysicalRefusal, RequestBinding, StreamOwner,
 };
 use busbar_kernel::plane_driver::request_admission::AdmittedRequest;
+use busbar_kernel_audit::{
+    AuditInputs, Controls, FinishClass, HookApplied, OpClassId, OutcomeFacts, Subject, Usage, What,
+};
 use busbar_plugin_abi::transport::{E_BODY, E_END, E_HEAD, E_TRAILERS, SH_END_STREAM};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -117,6 +122,61 @@ impl ResponseAuthority {
             | Self::Refused(_) => Ok(None),
         }
     }
+}
+
+/// The audit line of a hook's refusal on a route that opens no unit, the sibling of
+/// [`Node::response_line`] for a request that has no admission: its verified principal, a key of
+/// its own (no unit was opened), the time its response was registered (this node's one reading
+/// for it), refused at approval for the hook's veto, every hook that ran, no usage, and, filled at
+/// release, the status the caller was answered.
+fn hook_refusal_line(
+    node: &Node,
+    principal: &str,
+    hooks: Vec<HookApplied>,
+) -> Result<AuditInputs, &'static str> {
+    let registered = node.checked_arrived()?;
+    let card = crate::root::kernel::ROOT_CARD.pin();
+    let (kernel, _) = node.kernel_and_keys();
+    Ok(AuditInputs {
+        subject: Subject::PrincipalId(Text::from(Arc::<str>::from(principal))),
+        what: What {
+            unit_key: node.mint(),
+            incarnation: 0,
+            op_class: OpClassId::new("data"),
+            destination: None,
+            parent: None,
+            pre_hook_head: None,
+            post_hook_head: None,
+        },
+        wall: registered.secs(),
+        mono: registered.mono(),
+        origin: kernel.origin(OriginKind::Client),
+        outcome: OutcomeFacts {
+            unit_end: Outcome::Refused(StepName::Approve, ReasonCode::HookVeto),
+            step: Some(StepName::Approve),
+            finish: FinishClass::Error,
+            hook_failed: false,
+            emission_delta: 0,
+            stale_policy: false,
+        },
+        usage: Usage {
+            lines: Vec::new(),
+            tier_bp: 10_000,
+            fee_count: 0,
+            rate_card_version: card_in_force(card.as_ref(), registered.ms()),
+            bucket_chain_ref: String::new(),
+        },
+        controls: Controls {
+            policy_epoch: policy_in_force(card.as_ref(), registered.ms()),
+            hooks_applied: hooks,
+            ..Controls::default()
+        },
+        correlation_label: None,
+        unit: busbar_kernel_audit::UnitFacts {
+            boot_nonce: busbar_kernel::snapshot::boot_nonce(),
+            ..busbar_kernel_audit::UnitFacts::at(registered.ms())
+        },
+    })
 }
 
 /// A single loan source for terminal billing. Construction is private to the actual response ACK

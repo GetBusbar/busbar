@@ -247,6 +247,26 @@ mod native_exchange {
             .count()
     }
 
+    #[test]
+    fn native_exchange_probe_scratch() {
+        let fixture = fixture();
+        let cases: [&[u8]; 6] = [
+            b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 204 No Content\r\n\r\n",
+            b"HTTP/1.1 204 No Content\r\nx-kept: 1\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok",
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+        ];
+        let mut seen = Vec::new();
+        for case in cases {
+            let far = far_end(&[(Duration::ZERO, case)]);
+            let (handed, ended) = fixture.exchange(far, 20_000);
+            seen.push(format!("{:?} => {ended:?} {handed:?}", String::from_utf8_lossy(case)));
+        }
+        panic!("PROBE\n{}", seen.join("\n"));
+    }
+
     /// An answer's head whose every field is hop-by-hop (dropped before the head is handed up) is still handed up:
     /// one Fields piece, empty, carrying the status, before any body piece; never a second one.
     #[test]
