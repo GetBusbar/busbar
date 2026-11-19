@@ -311,6 +311,7 @@ name = "busbar-artifact-metadata"
 version = "1.6.0"
 dependencies = [
  "busbar-json",
+ "busbar-plugin-abi",
  "serde",
  "time",
 ]
@@ -834,7 +835,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-mcp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=814581512a69dbf5cee0ed81b40c2cc2fe862aee#814581512a69dbf5cee0ed81b40c2cc2fe862aee"
+source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=85f71b1f3f093f36bd54c2dbe19cbd9c017613e2#85f71b1f3f093f36bd54c2dbe19cbd9c017613e2"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
