@@ -868,3 +868,7 @@ impl InputBody {
 #[cfg(test)]
 #[path = "tests/listener_native.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/listener_native_auth.rs"]
+mod auth_tests;
