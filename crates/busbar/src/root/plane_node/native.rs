@@ -462,7 +462,7 @@ impl NativeNodeHandle {
     pub(crate) fn delivered(
         &self,
         snapshot: &DeliverySnapshot,
-        delivery: busbar_kernel_audit::DeliveryFacts,
+        delivery: Option<busbar_kernel_audit::DeliveryFacts>,
         work_ran: bool,
         work_failed: bool,
     ) -> Result<(), InputError> {

@@ -448,11 +448,12 @@ impl NativeConnection {
         let Some(count) = self.reader_took(stream, len) else {
             return Ok(());
         };
+        let at = self.now().0;
         let Some(session) = self.session.as_mut().filter(|session| session.is_live()) else {
             return Ok(());
         };
         session
-            .consumed(stream, count, super::read_clock().0)
+            .consumed(stream, count, at)
             .map_err(|ended| super::session_failure(&ended))?;
         self.apply_outbound().map(|_| ())
     }
@@ -465,11 +466,12 @@ impl NativeConnection {
     /// through the outbound driver like any other.
     pub(super) fn credit_left(&mut self, left: &[(u64, u64)]) -> Result<(), NativeFailure> {
         for &(stream, count) in left {
+            let at = self.now().0;
             let Some(session) = self.session.as_mut().filter(|session| session.is_live()) else {
                 return Ok(());
             };
             session
-                .consumed(stream, count, super::read_clock().0)
+                .consumed(stream, count, at)
                 .map_err(|ended| super::session_failure(&ended))?;
             self.apply_outbound()?;
         }
@@ -672,15 +674,20 @@ impl NativeConnection {
     /// so the connection's window is not left closed behind it. REPLACES the bookkeeping half of
     /// `finish` and `reset` (which keep their `emit(E_RESET)` and their `streams` removal).
     pub(crate) fn stream_over(&mut self, stream: u64, resend: bool) -> Option<Slots> {
+        // An operation of its own: its own drive.
+        self.drive();
+        self.over(stream, resend)
+    }
+
+    /// [`Self::stream_over`] inside a drive already under way (`reset`, `finish`).
+    pub(super) fn over(&mut self, stream: u64, resend: bool) -> Option<Slots> {
         let (slots, credit) = self.wire.over(stream, resend);
         if let Some(count) = credit {
+            let at = self.now().0;
             if let Some(session) = self.session.as_mut().filter(|session| session.is_live()) {
                 // `emit(stream, E_CONSUMED)` with `count` in the call's `credit`: nothing is
                 // written for it but what the transport answers (a window update).
-                if session
-                    .consumed(stream, count, super::read_clock().0)
-                    .is_ok()
-                {
+                if session.consumed(stream, count, at).is_ok() {
                     let _ = self.apply_outbound();
                 }
             }
@@ -702,6 +709,7 @@ impl NativeConnection {
         bytes: &[u8],
         flags: u32,
     ) -> Poll<Result<usize, NativeFailure>> {
+        self.drive();
         if let Err(failure) = self.progress(cx) {
             return Poll::Ready(Err(failure));
         }
@@ -731,6 +739,7 @@ impl NativeConnection {
         cx: &mut Context<'_>,
         stream: u64,
     ) -> Poll<Result<(), NativeFailure>> {
+        self.drive();
         if let Err(failure) = self.progress(cx) {
             return Poll::Ready(Err(failure));
         }
