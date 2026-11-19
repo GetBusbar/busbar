@@ -2361,7 +2361,8 @@ pub(super) async fn finish_with_store(
                 guard_legacy_marks(instance, &described, marked, &answer, &candidate_secrets)
                     .await?;
             }
-            let index = u32::try_from(index).map_err(|_| "CONFIG: too many configured instances")?;
+            let index =
+                u32::try_from(index).map_err(|_| "CONFIG: too many configured instances")?;
             if instance.kind == KindCode::Auth && implicit_auth.contains(&instance.name) {
                 // Core's implicit binding of a provider has no authored block (as at normalization):
                 // only a marked 1.5.5 credential is filed, as that provider's `api_key`, the
