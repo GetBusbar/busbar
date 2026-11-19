@@ -1700,6 +1700,13 @@ impl NativeDataAllocation {
         self.authorization.binding.request()
     }
 
+    /// Honour `on_exhaust: downgrade` on this unit's walk, judged by the governance book that
+    /// will admit it (`RequestAllocation::with_downgrades`).
+    pub fn with_downgrades(mut self, governance: Arc<crate::governance::GovState>) -> Self {
+        self.allocation = self.allocation.with_downgrades(governance);
+        self
+    }
+
     /// Transfer the original allocation's one-shot audit registration to Node custody.
     pub fn take_audit_registration(
         &mut self,

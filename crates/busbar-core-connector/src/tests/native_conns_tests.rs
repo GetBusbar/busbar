@@ -2963,3 +2963,123 @@ mod anchor_seals {
         assert_eq!(far.accepted.load(Ordering::SeqCst), 2);
     }
 }
+
+/// LEDGER S-R16 (`dest_judge_asks_the_deployments_one_guard`, on the native open): a native open is judged by the
+/// deployment's one guard exactly as the boot composes it (`process::dest_judge` over the deployment's
+/// `Destinations`, joined to the dial by `process::judge`). The operator's own `security.blocked_metadata_hosts`
+/// addition is refused as metadata, by its name and before any resolution, and an egress class the guard does not
+/// know is refused as no host, whatever the target: each at the open, naming why, with nothing dialled. The same
+/// connector dials a target its rules admit (the control), so each refusal is the guard's rule and no other's.
+mod the_deployments_one_guard {
+    use super::*;
+
+    use busbar_contract::abi::host::conn::connector::EGRESS_LOOPBACK_ALLOWED;
+    use busbar_contract::services::codes::{DEST_METADATA, DEST_NO_HOST};
+    use busbar_kernel::config::Destinations;
+
+    /// The operator's own addition to the metadata denylist (the deleted root test's host).
+    const BLOCKED: &str = "metadata.corp.example";
+
+    /// An egress class no ABI revision defines (the deleted root test's class).
+    const UNKNOWN_CLASS: u32 = 9;
+
+    /// A connector whose dials are judged by the deployment's one guard: private addresses blocked, `BLOCKED`
+    /// added to the denylist, no listener of its own; its `http` carrier handed over, no idle connection kept,
+    /// and its owner accepting plaintext (the far end is plaintext loopback).
+    fn guarded() -> Connector {
+        let dest = crate::process::dest_judge(&Destinations {
+            block_private_addresses: true,
+            blocked: vec![BLOCKED.to_owned()],
+            ..Destinations::default()
+        })
+        .expect("the deployment's guard builds");
+        let connector = Connector::serving(
+            crate::process::judge(dest, &[]),
+            None,
+            Arc::new(|_, _| {}),
+        )
+        .pooling(PoolPosture::NONE);
+        connector
+            .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+            .expect("the hand-over");
+        DeclaredConns::accept_plaintext(&connector, OWNER);
+        connector
+    }
+
+    /// Whether `listener` is handed a connection within `wait`.
+    fn dialled(listener: &TcpListener, wait: Duration) -> bool {
+        let until = Instant::now() + wait;
+        loop {
+            if listener.accept().is_ok() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_native_open_asks_the_deployments_one_guard() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
+        listener.set_nonblocking(true).expect("non-blocking");
+        let far = format!("http://{}/v1", listener.local_addr().expect("its address"));
+        let connector = guarded();
+        let unknown = NeedId(5);
+        let loopback = NeedId(6);
+        DeclaredConns::declare(&connector, OWNER, NEED, &need(), None, None)
+            .expect("a default-class need");
+        let in_unknown_class = ReadNeed {
+            egress_class: UNKNOWN_CLASS,
+            ..need()
+        };
+        DeclaredConns::declare(&connector, OWNER, unknown, &in_unknown_class, None, None)
+            .expect("the class is judged at the open, not at the declaration");
+        let loopback_allowed = ReadNeed {
+            egress_class: EGRESS_LOOPBACK_ALLOWED,
+            ..need()
+        };
+        DeclaredConns::declare(&connector, OWNER, loopback, &loopback_allowed, None, None)
+            .expect("a loopback-allowed need");
+
+        for target in [
+            format!("http://{BLOCKED}/latest/meta-data/"),
+            format!("http://{}:8080/v1", BLOCKED.to_ascii_uppercase()),
+        ] {
+            assert_eq!(
+                connector.open(OWNER, NEED, &desc(&target)).map(drop),
+                Err(ConnError::Refused),
+                "the operator's own denylist addition is refused at the open: {target}"
+            );
+            assert_eq!(
+                connector.refusal(OWNER, NEED),
+                Some(crate::cold::conns::verdict_reason(DEST_METADATA, false)),
+                "refused as metadata, by its name, before any resolution: {target}"
+            );
+        }
+
+        assert_eq!(
+            connector.open(OWNER, unknown, &desc(&far)).map(drop),
+            Err(ConnError::Refused),
+            "a class the guard does not know dials nothing"
+        );
+        assert_eq!(
+            connector.refusal(OWNER, unknown),
+            Some(crate::cold::conns::verdict_reason(DEST_NO_HOST, false))
+        );
+        assert!(
+            !dialled(&listener, Duration::from_millis(200)),
+            "the open in an unknown class dialled nothing"
+        );
+
+        let conn = connector
+            .open(OWNER, loopback, &desc(&far))
+            .expect("the control: the same far end in a class whose rule admits it");
+        assert!(
+            dialled(&listener, Duration::from_secs(10)),
+            "and it is dialled"
+        );
+        connector.close(OWNER, conn).unwrap();
+    }
+}

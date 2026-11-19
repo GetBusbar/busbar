@@ -219,7 +219,7 @@ fn a_need_over_an_upgrade_framer_spells_the_base_url_in_its_scheme() {
         "voice",
         &upstreams(json!({
             "secure": {"url": "https://secure.test/v1"},
-            "plain": {"url": "http://127.0.0.1:9/v1"},
+            "plain": {"url": "http://plain.test:9/v1"},
             "socket": {"url": "wss://socket.test/live"},
         })),
     )
@@ -247,7 +247,7 @@ fn a_need_over_an_upgrade_framer_spells_the_base_url_in_its_scheme() {
     let plain = route("plain");
     assert_eq!(
         websocket_base(plain).map(|(_, base)| base).as_deref(),
-        Some("ws://127.0.0.1:9/v1"),
+        Some("ws://plain.test:9/v1"),
         "http is spelled ws"
     );
     let socket = route("socket");

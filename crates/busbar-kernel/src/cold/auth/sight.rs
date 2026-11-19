@@ -10,6 +10,7 @@
 pub(crate) fn not_followed_text(from: &str, to: &str, upstream: &str) -> String {
     format!(
         "redirect from {from} to {to} not followed: busbar 1.6 follows only same-origin redirects when \
-         fetching an agent card; set `upstreams.{upstream}.url` to the card's origin"
+         fetching an upstream's published document; set `upstreams.{upstream}.url` to the document's \
+         origin"
     )
 }
