@@ -4654,6 +4654,76 @@ async fn a_shed_followed_by_a_credential_refusal_is_the_walks_answer() {
     }
 }
 
+/// Walks the port path's egress walk ([`EgressWalk`](crate::plane_driver::port_egress::EgressWalk)) over this
+/// rig's production far end to its end: every member picked is sent the exchange and, when that fails, told
+/// the failure the attempt loop tells it. Answers the Retry-After the walk states for the exhausted session
+/// (`Members::retry_after`, the wait core stamps on the P_EXHAUSTED answer's head).
+async fn exhausted_wait_over(hosts: &[(&'static str, Script)]) -> Option<u32> {
+    use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
+    use crate::plane_driver::port_session::UpExchange;
+    use crate::plane_driver::port_upstream::{Failure, Members, UpSend, Wants};
+    use crate::plane_driver::request_admission::RequestPoolReceipt;
+    use busbar_plugin_abi::plane::{ATT_RETRY, FC_SERVER};
+
+    let r = rig(hosts, OnExhausted::Status503, None);
+    let t = token();
+    let make = |_: &Wants, _: Option<&RequestPoolReceipt>| r.egress.unit(route());
+    let targets = |_: &str, _: &str| Some(MemberTarget::bare());
+    let walk = EgressWalk::new(&make, &t, &targets);
+    let (mut members, mut send) = (walk.members(), walk.sender());
+    let unsent = Failure {
+        verdict: ATT_RETRY,
+        class: FC_SERVER,
+        retry_after_s: 0,
+    };
+    let mut picks = 0;
+    while let Some(member) = members.next(&Wants::default()).await {
+        picks += 1;
+        assert!(picks <= 8, "the walk ends");
+        let exchange = UpExchange {
+            method: Some("POST".into()),
+            path: Some("/chat".into()),
+            body: b"{}".to_vec(),
+            ..UpExchange::default()
+        };
+        let sent = send.open(&member, exchange).await.is_ok();
+        assert!(!sent, "no member of these walks serves");
+        members.failed(&member, &unsent);
+    }
+    members.retry_after()
+}
+
+/// v1.5.5 `an_exhausted_walk_whose_last_member_refused_its_credential_fails_credential_unavailable`
+/// (PROOF-093-C row 163, P094 ruling on NEEDS 163): a walk that exhausts because its LAST attempted member
+/// could not present its credential is no overload, and a retry meets the same refusal, so the exhausted
+/// session's answer states no Retry-After, whether that member was the only one, came after a shed, or came
+/// after another credential refusal. A walk whose last member shed keeps its wait (the control).
+#[tokio::test]
+async fn an_exhausted_walk_whose_last_member_refused_its_credential_fails_credential_unavailable() {
+    let refused = || Script::OpenFails(ConnError::AuthRefused);
+    let shed = || Script::Answer(503, None, vec![b"x"]);
+    for hosts in [
+        vec![("a.test", refused())],
+        vec![("a.test", shed()), ("b.test", refused())],
+        vec![
+            ("a.test", refused()),
+            ("b.test", Script::OpenFails(ConnError::AuthFailed)),
+        ],
+    ] {
+        let names: Vec<&str> = hosts.iter().map(|(host, _)| *host).collect();
+        assert_eq!(
+            exhausted_wait_over(&hosts).await,
+            None,
+            "{names:?}: the last member's credential was refused: no Retry-After"
+        );
+    }
+    assert_eq!(
+        exhausted_wait_over(&[("a.test", refused()), ("b.test", shed())]).await,
+        Some(2),
+        "the last member shed: the walk's retryable answer and its wait stand"
+    );
+}
+
 #[path = "auth_fields_copy_tests.rs"]
 mod auth_fields_copy_tests;
 
