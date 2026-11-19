@@ -23,12 +23,13 @@ use serde_json::json;
 
 const INITIALIZE: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}}"#;
 
-/// The MCP plane's section as 1.6 reads it: the `mcp:` instance section holds the documented block
-/// keys (the audience `canonical_uri`, core's word, and the issuer) and the tool server beside them
-/// (plane-mcp `migrate::older`'s flat shape). The top-level `tools:` section is not a 1.6 section.
-const MCP_SECTION: &str = "mcp:\n  canonical_uri: \"http://127.0.0.1:{data_port}/mcp\"\n  \
-     authorization_servers: [\"http://127.0.0.1:{admin_port}\"]\n  \
-     t1: { url: \"https://t.example/rpc\", pin: { mechanism: unpinned } }\n";
+/// The MCP plane's section as the 1.5.5 migrator writes it back (format 2): core's audience word
+/// `canonical_uri` beside the plane's own keys, the issuer under `resource`, and the tool server under
+/// `servers` (core's declared upstream path, so core consumes its url and pin). NEEDS MIN3-REDS 196:
+/// the migrator's own output must restart. The top-level `tools:` section is not a 1.6 section.
+const MCP_SECTION: &str = "mcp:\n  format: 2\n  canonical_uri: \"http://127.0.0.1:{data_port}/mcp\"\n  \
+     resource: { authorization_servers: [\"http://127.0.0.1:{admin_port}\"] }\n  \
+     servers:\n    t1: { url: \"https://t.example/rpc\", pin: { mechanism: unpinned } }\n";
 
 fn boot(tag: &str, upstream: &Scripted) -> Node {
     llm(tag, upstream, None).section(MCP_SECTION).boot()
