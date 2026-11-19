@@ -1159,7 +1159,7 @@ impl NativeConnection {
             .as_mut()
             .ok_or_else(|| NativeFailure::outbound("no framing session"))?;
         session
-            .emit(stream, piece, arg, bytes, Instant::now())
+            .emit(stream, piece, arg, bytes, read_clock().0)
             .map_err(|ended| {
                 let mut failure = session_failure(&ended);
                 failure.cause.outbound = matches!(ended, Ended::Port(_));
@@ -1300,7 +1300,7 @@ impl NativeConnection {
             .as_mut()
             .ok_or_else(|| NativeFailure::at(stage::FRAMER, "no framing session"))?;
         session
-            .ingest(bytes, Instant::now())
+            .ingest(bytes, read_clock().0)
             .map_err(|ended| session_failure(&ended))?;
         self.apply_last().map(|_| ())
     }
@@ -1317,7 +1317,7 @@ impl NativeConnection {
         let before = self.inbox_pieces();
         if let Some(session) = self.session.as_mut() {
             session
-                .timer(Instant::now())
+                .timer(read_clock().0)
                 .map_err(|ended| session_failure(&ended))?;
             self.apply_last()?;
         }

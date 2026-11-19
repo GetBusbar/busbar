@@ -106,7 +106,7 @@ fn request_refused(order: &Order, refusal: fn() -> ClientRefusal) -> Request {
         None,
         move |_receipt| {
             asked.lock().unwrap().push("money".into());
-            Err(out_of_budget())
+            Err(refusal())
         },
     );
     Request {
