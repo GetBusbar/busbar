@@ -254,7 +254,7 @@ impl SelectedPolicy {
         previous: Option<&Self>,
     ) -> Result<PendingSelectedPolicy, Vec<String>> {
         let mut errors = Vec::new();
-        // Temporary validation indexes are dropped before publication; actual target metadata
+        // Temporary validation index, dropped before publication; actual target metadata
         // remains solely in the candidate's existing routing/catalog owners.
         let mut actual = BTreeMap::new();
         let mut available = Availability::new();
