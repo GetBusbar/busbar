@@ -2993,12 +2993,9 @@ mod the_deployments_one_guard {
             ..Destinations::default()
         })
         .expect("the deployment's guard builds");
-        let connector = Connector::serving(
-            crate::process::judge(dest, &[]),
-            None,
-            Arc::new(|_, _| {}),
-        )
-        .pooling(PoolPosture::NONE);
+        let connector =
+            Connector::serving(crate::process::judge(dest, &[]), None, Arc::new(|_, _| {}))
+                .pooling(PoolPosture::NONE);
         connector
             .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
             .expect("the hand-over");

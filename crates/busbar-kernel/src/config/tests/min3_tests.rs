@@ -635,8 +635,9 @@ fn a_secret_pasted_as_its_reference_is_never_echoed_in_the_refusal() {
                 );
             }
             assert!(
-                refused.iter().any(|line| line
-                    .contains(&format!("plane/servers/planner.auth.{key}"))),
+                refused
+                    .iter()
+                    .any(|line| line.contains(&format!("plane/servers/planner.auth.{key}"))),
                 "the refusal for `{key}: {secret}` names the member and the key: {refused:?}"
             );
         }

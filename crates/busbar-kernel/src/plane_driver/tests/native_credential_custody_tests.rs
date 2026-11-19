@@ -172,10 +172,10 @@ impl Report for Reported {
         message: &str,
         fields: &[(&'static str, String)],
     ) {
-        self.lines.lock().unwrap().push(format!(
-            "{} {level} {message} {fields:?}",
-            diag.code
-        ));
+        self.lines
+            .lock()
+            .unwrap()
+            .push(format!("{} {level} {message} {fields:?}", diag.code));
     }
     fn info(&self, message: &str, fields: &[(&'static str, String)]) {
         self.lines
@@ -256,7 +256,11 @@ async fn one_unit(port: Arc<SourcePort>, report: &'static Reported) -> (CallerVi
     let sent = far.send(&t, request()).await;
     let view = (sent, far.unsent(&t), far.credential_refused(&t));
     let dialled = !r.table.opened.lock().unwrap().is_empty();
-    assert_eq!(r.auth.calls.load(Ordering::SeqCst), 0, "no other credential path is asked");
+    assert_eq!(
+        r.auth.calls.load(Ordering::SeqCst),
+        0,
+        "no other credential path is asked"
+    );
     (view, dialled)
 }
 
@@ -277,8 +281,15 @@ async fn a_credential_that_cannot_be_presented_reaches_the_caller_as_a_fixed_cla
         source(&[Source::Outage(OPERATOR_TEXT[1])]),
     ] {
         let (view, dialled) = one_unit(Arc::clone(&port), Reported::leak()).await;
-        assert!(!dialled, "a member whose credential cannot be presented dials nothing");
-        assert_eq!(port.calls.load(Ordering::SeqCst), 1, "its source was asked once");
+        assert!(
+            !dialled,
+            "a member whose credential cannot be presented dials nothing"
+        );
+        assert_eq!(
+            port.calls.load(Ordering::SeqCst),
+            1,
+            "its source was asked once"
+        );
         views.push(view);
     }
     assert_eq!(
@@ -311,13 +322,17 @@ async fn an_unresolvable_credential_fails_closed_and_names_the_member() {
     assert!(!dialled, "fails closed: nothing dialled, nothing presented");
     let lines = report.lines();
     assert!(
-        lines.iter().any(|line| line.contains("(\"member\", \"m0\")")
-            && line.contains("(\"pool\", \"p\")")
-            && line.contains("(\"plane\", \"plane\")")),
+        lines
+            .iter()
+            .any(|line| line.contains("(\"member\", \"m0\")")
+                && line.contains("(\"pool\", \"p\")")
+                && line.contains("(\"plane\", \"plane\")")),
         "the operator's report names the member whose credential failed: {lines:?}"
     );
     assert!(
-        lines.iter().any(|line| line.contains("audit ") && line.contains("member:plane/p/m0")),
+        lines
+            .iter()
+            .any(|line| line.contains("audit ") && line.contains("member:plane/p/m0")),
         "and its audit record names it: {lines:?}"
     );
 }
@@ -364,10 +379,7 @@ async fn the_per_hop_binding_never_renders_the_secret_in_a_debug_line() {
 
     // A failure, then the value, then a recovery: every report the binding writes on the way.
     let report = Reported::leak();
-    let port = source(&[
-        Source::Outage(OPERATOR_TEXT[0]),
-        Source::Value,
-    ]);
+    let port = source(&[Source::Outage(OPERATOR_TEXT[0]), Source::Value]);
     let binding = binding(Arc::clone(&port), report);
     let input = UpstreamIn {
         method: "POST",
@@ -385,7 +397,10 @@ async fn the_per_hop_binding_never_renders_the_secret_in_a_debug_line() {
         stack: Default::default(),
         mono_ns: 0,
     };
-    assert!(binding.credential(cx(), &input).await.is_err(), "the outage");
+    assert!(
+        binding.credential(cx(), &input).await.is_err(),
+        "the outage"
+    );
     tokio::time::advance(Duration::from_millis(1)).await;
     let credential = binding
         .credential(cx(), &input)
@@ -393,17 +408,29 @@ async fn the_per_hop_binding_never_renders_the_secret_in_a_debug_line() {
         .expect("the value after the outage");
     assert_eq!(port.calls.load(Ordering::SeqCst), 2);
     let value = &credential.answer().headers[0].1;
-    assert_eq!(value.as_ref(), format!("Bearer {SECRET}").as_bytes(), "the value is the source's");
+    assert_eq!(
+        value.as_ref(),
+        format!("Bearer {SECRET}").as_bytes(),
+        "the value is the source's"
+    );
     let value_line = format!("{value:?}");
-    assert!(!leaks(&value_line), "the value's buffer rendered it: {value_line}");
+    assert!(
+        !leaks(&value_line),
+        "the value's buffer rendered it: {value_line}"
+    );
 
     let mut head = busbar_contract::conn::OwnedHead::with_capacity(1);
     credential.append_to(&mut head);
     let head_line = format!("{head:?}");
-    assert!(!leaks(&head_line), "the head it rides in rendered it: {head_line}");
     assert!(
-        head.view().into_iter().any(|(name, value)| name == "authorization"
-            && value == format!("Bearer {SECRET}").as_bytes()),
+        !leaks(&head_line),
+        "the head it rides in rendered it: {head_line}"
+    );
+    assert!(
+        head.view()
+            .into_iter()
+            .any(|(name, value)| name == "authorization"
+                && value == format!("Bearer {SECRET}").as_bytes()),
         "the head carries the value (so the renderings above had it to leak)"
     );
 
@@ -414,6 +441,9 @@ async fn the_per_hop_binding_never_renders_the_secret_in_a_debug_line() {
     );
     assert!(lines.len() >= 2, "the failure and the recovery: {lines:?}");
     for line in &lines {
-        assert!(!leaks(line), "a report rendered the secret or its digest: {line}");
+        assert!(
+            !leaks(line),
+            "a report rendered the secret or its digest: {line}"
+        );
     }
 }
