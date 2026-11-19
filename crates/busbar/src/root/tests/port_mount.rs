@@ -663,10 +663,12 @@ mod native_route_plan {
     impl PlanePort for Plane {
         fn route_admission(&self, route: u32) -> Option<(u32, u32, u32, &str)> {
             use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
-            self.routes
-                .iter()
-                .any(|r| r.route == route)
-                .then_some((SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, ""))
+            self.routes.iter().any(|r| r.route == route).then_some((
+                SCOPE_NONE,
+                MONEY_NONE,
+                CALLERS_SHARED,
+                "",
+            ))
         }
         fn routes(&self) -> &[RouteInfo] {
             &self.routes
@@ -970,7 +972,11 @@ mod native_route_plan {
             &busbar_kernel::config::ExportCfg::default(),
             vec![
                 stats("alpha"),
-                seat(&core, "beta", &Plane::admin(&[(3, METHOD_GET, "/beta/stats")])),
+                seat(
+                    &core,
+                    "beta",
+                    &Plane::admin(&[(3, METHOD_GET, "/beta/stats")]),
+                ),
             ],
             busbar_kernel::export::plugin::Exports::default(),
         )
@@ -985,8 +991,11 @@ mod native_route_plan {
     async fn duplicate_plane_routes_fail_with_the_listener_method_and_resolution() {
         let core = Arc::new(KernelServices::new());
         let chat = Plane::data(&[(1, METHOD_POST, "/v1/chat")], ENVELOPE);
-        let refused = mounts(vec![seat(&core, "alpha", &chat), seat(&core, "beta", &chat)])
-            .unwrap_err();
+        let refused = mounts(vec![
+            seat(&core, "alpha", &chat),
+            seat(&core, "beta", &chat),
+        ])
+        .unwrap_err();
         assert!(refused.starts_with("the data listener: "), "{refused}");
         for named in [
             "\"alpha\"",
@@ -1002,7 +1011,11 @@ mod native_route_plan {
             assert_eq!(owner(&own, "POST", "/v1/chat").as_deref(), Some(instance));
         }
         let read = Plane::data(&[(1, METHOD_GET, "/v1/chat")], ENVELOPE);
-        let shared = mounts(vec![seat(&core, "alpha", &chat), seat(&core, "beta", &read)]).unwrap();
+        let shared = mounts(vec![
+            seat(&core, "alpha", &chat),
+            seat(&core, "beta", &read),
+        ])
+        .unwrap();
         assert_eq!(owner(&shared, "POST", "/v1/chat").as_deref(), Some("alpha"));
         assert_eq!(owner(&shared, "GET", "/v1/chat").as_deref(), Some("beta"));
     }
@@ -1022,7 +1035,10 @@ mod native_route_plan {
         .unwrap();
         // The normal spellings reach their mounts.
         assert_eq!(owner(&plan, "POST", "/mcp").as_deref(), Some("tools"));
-        assert_eq!(owner(&plan, "POST", "/mcp/tools/list").as_deref(), Some("tools"));
+        assert_eq!(
+            owner(&plan, "POST", "/mcp/tools/list").as_deref(),
+            Some("tools")
+        );
         assert_eq!(owner(&plan, "POST", "/v1/chat").as_deref(), Some("llm"));
         for unnormal in [
             "/v1/../mcp",
@@ -1061,7 +1077,11 @@ mod native_route_plan {
         ])
         .unwrap();
         for sibling in ["/mcpx", "/mcpx/tools", "/mc", "/xmcp", "/v1/mcp"] {
-            assert_eq!(owner(&plan, "POST", sibling).as_deref(), Some("llm"), "{sibling}");
+            assert_eq!(
+                owner(&plan, "POST", sibling).as_deref(),
+                Some("llm"),
+                "{sibling}"
+            );
         }
         assert_eq!(refusal_at(&plan, "/mcpx").await.1, ENVELOPE);
         assert!(tools.rendered.lock().unwrap().is_empty());
@@ -1079,7 +1099,10 @@ mod native_route_plan {
         ])
         .unwrap();
         assert_eq!(owner(&plan, "POST", "/mcp").as_deref(), Some("tools"));
-        assert_eq!(owner(&plan, "POST", "/mcp/tasks/send").as_deref(), Some("tools"));
+        assert_eq!(
+            owner(&plan, "POST", "/mcp/tasks/send").as_deref(),
+            Some("tools")
+        );
         assert_eq!(owner(&plan, "POST", "/mcp-sibling").as_deref(), Some("llm"));
         assert_eq!(refusal_at(&plan, "/mcp/tasks/send").await.1, JSON_RPC);
         assert_eq!(refusal_at(&plan, "/mcp-sibling").await.1, ENVELOPE);
@@ -1116,7 +1139,8 @@ mod native_route_plan {
         assert_eq!(rpc["jsonrpc"], "2.0");
         assert!(rpc["error"]["code"].is_i64(), "{rpc}");
         assert_ne!(body, OVERSIZED.as_bytes(), "not core's plain refusal text");
-        let refusal = crate::root::native_refusals::client(ReasonCode::BodyTooLarge, 413, OVERSIZED);
+        let refusal =
+            crate::root::native_refusals::client(ReasonCode::BodyTooLarge, 413, OVERSIZED);
         let mut expected = Reply::new();
         assert!(busbar_ports::codec::plane::encode_refusal(
             &mut expected,
