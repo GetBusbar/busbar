@@ -17,16 +17,24 @@ use quote::ToTokens;
 
 use crate::walk;
 
-/// Core's auth, admission and config-validation sources: directories, then single files.
+/// Core's auth, admission and config-validation sources, and (PLANE-NEUTRAL, owner rule "plugin <>
+/// core <> plugin": core verifies a destination against what the operator approved without knowing
+/// what the destination is) core's trust/verify step, the plane registry and boot seam, the
+/// published signing key and the registration read view: directories, then single files.
 const DIRS: &[&str] = &[
     "crates/busbar-kernel/src/auth",
     "crates/busbar-kernel/src/config_validate",
     "crates/busbar-kernel/src/inbound",
+    "crates/busbar-kernel/src/trust",
 ];
 const FILES: &[&str] = &[
     "crates/busbar-kernel/src/inbound.rs",
     "crates/busbar/src/root/min3_auth.rs",
     "crates/busbar/src/root/min3_listener_plan.rs",
+    "crates/busbar-kernel/src/plane_driver/registry.rs",
+    "crates/busbar-kernel/src/boot.rs",
+    "crates/busbar-kernel/src/governance/state.rs",
+    "crates/busbar-kernel/src/api.rs",
 ];
 
 /// The planes and their plane-only section keys (`tools:` is MCP's, `agents:` A2A's). `pools` is
