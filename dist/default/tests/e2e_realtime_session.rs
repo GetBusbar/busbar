@@ -23,7 +23,7 @@ use e2e_support::{
     bearer, realtime, streams_section, Deployment, Key, Node, WAIT, WS_TRANSPORT_IMAGE,
 };
 use futures::{SinkExt, StreamExt};
-use serde_json::{json, Value};
+use busbar_contract::json::{self, json, JsonValueTrait as _, Value};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -66,7 +66,7 @@ fn turn() -> Vec<Step> {
     TURN.lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
-            let row: Value = serde_json::from_str(line).expect("a fixture row is JSON");
+            let row: Value = json::parse_str(line).expect("a fixture row is JSON");
             let side = match row["dir"].as_str() {
                 Some("client") => Side::Client,
                 Some("server") => Side::Server,
@@ -85,7 +85,7 @@ fn event_type(message: &Message) -> Option<String> {
     let Message::Text(text) = message else {
         return None;
     };
-    serde_json::from_str::<Value>(text.as_str()).ok()?["type"]
+    json::parse_str::<Value>(text.as_str()).ok()?["type"]
         .as_str()
         .map(str::to_owned)
 }
@@ -228,7 +228,7 @@ fn runtime() -> tokio::runtime::Runtime {
 
 fn boot(tag: &str, provider: u16) -> Node {
     realtime(Deployment::new(tag), &format!("ws://127.0.0.1:{provider}"))
-        .plugin("transport", WS_TRANSPORT_IMAGE)
+        .staged_image("transport", WS_TRANSPORT_IMAGE)
         // The fake provider is plaintext `ws://` on loopback: only the streaming plane's own
         // audited acceptance admits that dial (configuration.md, "The plaintext rule"; no
         // loopback exemption).

@@ -1189,12 +1189,13 @@ impl NativeConnection {
         arg: u32,
         bytes: &[u8],
     ) -> Result<Option<u64>, NativeFailure> {
+        let at = self.now().0;
         let session = self
             .session
             .as_mut()
             .ok_or_else(|| NativeFailure::outbound("no framing session"))?;
         session
-            .emit(stream, piece, arg, bytes, read_clock().0)
+            .emit(stream, piece, arg, bytes, at)
             .map_err(|ended| {
                 let mut failure = session_failure(&ended);
                 failure.cause.outbound = matches!(ended, Ended::Port(_));

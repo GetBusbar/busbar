@@ -4794,3 +4794,218 @@ mod dial_and_request_bounds {
         assert!(replied.due.lock().unwrap().is_none());
     }
 }
+
+// RESOLUTION FAULTS AND PROXY VERDICTS (P095-36): who failed, as the open answers it and as its reason
+// names it. A name that does not resolve is the path's failure (`Fault`, `Unreached`), never busbar's policy;
+// a guard refusal is a refusal (`Refused`, `Policy`); and on the operator's proxy each keeps its own kind.
+
+/// The answer the next read of `conn` gives, the judgement having answered: ready, the error alone.
+fn answered(connector: &Connector, conn: busbar_contract::conn::ConnId) -> Result<(), ConnError> {
+    match read_now(connector, conn) {
+        std::task::Poll::Ready(read) => read.map(|_| ()),
+        std::task::Poll::Pending => panic!("the open answers once its judgement has"),
+    }
+}
+
+/// A connector judging through `judge`, carrying `http`, with `NEED` declared.
+fn declared_through(judge: &Arc<PendingJudge>, proxy: Option<(&str, u16)>) -> Connector {
+    let connector = judged_by(judge)
+        .proxying(proxy.map(|(host, port)| crate::proxy::test_config(host, port, None, "")));
+    connector
+        .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+        .unwrap();
+    DeclaredConns::declare(&connector, OWNER, NEED, &need(), None, None).unwrap();
+    connector
+}
+
+/// PROOF-093-B:118 (cut/TESTS.tsv:303): an open whose name pends answers, once its judgement does, `Fault` for
+/// a name that did not resolve or resolved to no addresses (`DEST_UNRESOLVABLE` / `DEST_NO_ADDRESSES`) and
+/// `Refused` for a guard refusal, each with the reason of its kind (`conns::pended_verdict`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pended_judgement_keeps_resolution_faults_distinct_from_refusals() {
+    use busbar_contract::abi::host::service::{
+        DEST_INTERNAL, DEST_METADATA, DEST_NO_ADDRESSES, DEST_UNRESOLVABLE,
+    };
+    let judge = Arc::new(PendingJudge::default());
+    let connector = declared_through(&judge, None);
+    for (host, verdict, answer) in [
+        ("unresolvable.test", DEST_UNRESOLVABLE, ConnError::Fault),
+        ("empty.test", DEST_NO_ADDRESSES, ConnError::Fault),
+        ("internal.test", DEST_INTERNAL, ConnError::Refused),
+        ("metadata.test", DEST_METADATA, ConnError::Refused),
+    ] {
+        let conn = connector
+            .open(OWNER, NEED, &desc(&format!("http://{host}/v1")))
+            .expect("the name's judgement pends");
+        assert!(read_now(&connector, conn).is_pending(), "{host}");
+        judge.answer(&format!("{host}:80"), Err(verdict));
+        assert_eq!(answered(&connector, conn), Err(answer), "{host}");
+        let reason = DeclaredConns::conn_refusal(&connector, OWNER, conn);
+        let text = super::verdict_text(verdict);
+        if answer == ConnError::Fault {
+            assert_eq!(reason, Some(NeedRefusal::Unreached(text.to_owned())), "{host}");
+        } else {
+            assert_eq!(reason, Some(NeedRefusal::Policy(text)), "{host}");
+        }
+        connector.close(OWNER, conn).unwrap();
+    }
+}
+
+/// PROOF-093-B:147 (cut/TESTS.tsv:332): the connection table answers a pended name that does not resolve as the
+/// exchange's failure: the read is `Fault`, the reason is the path's (`Unreached`), and nothing about it is a
+/// refusal of busbar's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_that_does_not_resolve_fails_the_exchange_and_is_never_a_refusal() {
+    use busbar_contract::abi::host::service::DEST_UNRESOLVABLE;
+    let judge = Arc::new(PendingJudge::default());
+    let connector = declared_through(&judge, None);
+    let conn = connector
+        .open(OWNER, NEED, &desc("http://nowhere.test/v1"))
+        .expect("the name's judgement pends");
+    assert!(read_now(&connector, conn).is_pending());
+    judge.answer("nowhere.test:80", Err(DEST_UNRESOLVABLE));
+    let failed = answered(&connector, conn);
+    assert_eq!(failed, Err(ConnError::Fault), "the exchange failed");
+    assert_ne!(failed, Err(ConnError::Refused), "never a refusal");
+    match DeclaredConns::conn_refusal(&connector, OWNER, conn) {
+        Some(NeedRefusal::Unreached(text)) => {
+            assert_eq!(text, super::verdict_text(DEST_UNRESOLVABLE));
+        }
+        other => panic!("the path failed, not busbar's policy: {other:?}"),
+    }
+    assert_eq!(
+        answered(&connector, conn),
+        Err(ConnError::Fault),
+        "and answers it again"
+    );
+    connector.close(OWNER, conn).unwrap();
+}
+
+/// PROOF-093-B:24 (cut/TESTS.tsv:209): a refusal names the hop that failed. (a) A target the guard refuses
+/// is busbar's policy on the target. (b) Through the operator's proxy, a proxy whose own host the guard refuses
+/// is the proxy's refusal (`ProxyPolicy`, `Refused`), never folded into "the proxy could not be reached".
+/// (c) With no proxy, a target name that does not resolve is the path's failure (`Unreached`), never busbar's
+/// policy: pended (the read is `Fault`) and answered at once alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_names_the_hop_that_failed() {
+    use busbar_contract::abi::host::service::{DEST_INTERNAL, DEST_METADATA, DEST_UNRESOLVABLE};
+    let far = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = format!("http://{}/v1", far.local_addr().unwrap());
+
+    // (a) The target refused: the target's policy.
+    let judge = Arc::new(PendingJudge::default());
+    let direct = declared_through(&judge, None);
+    let conn = direct
+        .open(OWNER, NEED, &desc("http://internal.test/v1"))
+        .expect("the name's judgement pends");
+    judge.answer("internal.test:80", Err(DEST_INTERNAL));
+    assert_eq!(answered(&direct, conn), Err(ConnError::Refused));
+    assert_eq!(
+        DeclaredConns::conn_refusal(&direct, OWNER, conn),
+        Some(NeedRefusal::Policy(super::verdict_text(DEST_INTERNAL)))
+    );
+    direct.close(OWNER, conn).unwrap();
+
+    // (b) The proxy's own host refused (the stand-in guard refuses a non-loopback literal as a metadata host).
+    let proxied = declared_through(&judge, Some(("10.0.0.9", 3128)));
+    let conn = proxied
+        .open(OWNER, NEED, &desc(&target))
+        .expect("the open waits on the proxy's judgement");
+    assert_eq!(answered(&proxied, conn), Err(ConnError::Refused));
+    assert_eq!(
+        DeclaredConns::conn_refusal(&proxied, OWNER, conn),
+        Some(NeedRefusal::ProxyPolicy(super::verdict_text(DEST_METADATA))),
+        "the proxy's refusal, naming the proxy"
+    );
+    assert_eq!(
+        accepted(&far, Duration::from_millis(200)),
+        0,
+        "the target is never dialled around a refused proxy"
+    );
+    proxied.close(OWNER, conn).unwrap();
+
+    // (c) No proxy, a name that does not resolve: pended, then at once (the loopback stand-in answers every
+    // name it cannot read as a loopback literal `DEST_UNRESOLVABLE` without pending).
+    let conn = direct
+        .open(OWNER, NEED, &desc("http://nowhere.test/v1"))
+        .expect("the name's judgement pends");
+    judge.answer("nowhere.test:80", Err(DEST_UNRESOLVABLE));
+    assert_eq!(answered(&direct, conn), Err(ConnError::Fault));
+    assert_eq!(
+        DeclaredConns::conn_refusal(&direct, OWNER, conn),
+        Some(NeedRefusal::Unreached(
+            super::verdict_text(DEST_UNRESOLVABLE).to_owned()
+        ))
+    );
+    direct.close(OWNER, conn).unwrap();
+    let at_once = connector();
+    at_once
+        .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+        .unwrap();
+    DeclaredConns::declare(&at_once, OWNER, NEED, &need(), None, None).unwrap();
+    assert!(at_once
+        .open(OWNER, NEED, &desc("http://nowhere.test/v1"))
+        .is_err());
+    assert_eq!(
+        at_once.refusal(OWNER, NEED),
+        Some(NeedRefusal::Unreached(
+            super::verdict_text(DEST_UNRESOLVABLE).to_owned()
+        )),
+        "the path's failure, never busbar's policy"
+    );
+}
+
+/// PROOF-093-B:121 (cut/TESTS.tsv:306): the judgement of the operator's proxy keeps its typed answer. A proxy
+/// host the guard refuses answers `Refused` with `ProxyPolicy` and the guard's own words; a proxy host whose name
+/// does not resolve answers `Fault` with `ProxyUnreached`. Neither is ever the target's, and neither reaches the
+/// target. The cause is the proxy's stage either way, so no provider is charged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proxy_judgement_refusal_keeps_its_typed_answer() {
+    use busbar_contract::abi::host::service::{DEST_METADATA, DEST_UNRESOLVABLE};
+    let far = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = format!("http://{}/v1", far.local_addr().unwrap());
+    let judge = Arc::new(PendingJudge::default());
+
+    // Refused at once by the guard.
+    let refused = declared_through(&judge, Some(("10.0.0.9", 3128)));
+    let conn = refused
+        .open(OWNER, NEED, &desc(&target))
+        .expect("the open waits on the proxy's judgement");
+    assert_eq!(answered(&refused, conn), Err(ConnError::Refused));
+    assert_eq!(
+        DeclaredConns::conn_refusal(&refused, OWNER, conn),
+        Some(NeedRefusal::ProxyPolicy(super::verdict_text(DEST_METADATA)))
+    );
+    assert_eq!(
+        refused.failure_cause(OWNER, conn).map(|cause| cause.stage),
+        Some(super::native_dial::stage::PROXY),
+        "the proxy's stage"
+    );
+    refused.close(OWNER, conn).unwrap();
+
+    // A proxy name whose judgement pends and does not resolve.
+    let unreached = declared_through(&judge, Some(("proxy.test", 3128)));
+    let conn = unreached
+        .open(OWNER, NEED, &desc(&target))
+        .expect("the open waits on the proxy's judgement");
+    assert!(read_now(&unreached, conn).is_pending());
+    judge.answer("proxy.test:3128", Err(DEST_UNRESOLVABLE));
+    assert_eq!(answered(&unreached, conn), Err(ConnError::Fault));
+    assert_eq!(
+        DeclaredConns::conn_refusal(&unreached, OWNER, conn),
+        Some(NeedRefusal::ProxyUnreached(
+            super::verdict_text(DEST_UNRESOLVABLE).to_owned()
+        ))
+    );
+    assert_eq!(
+        unreached.failure_cause(OWNER, conn).map(|cause| cause.stage),
+        Some(super::native_dial::stage::PROXY),
+        "the proxy's stage"
+    );
+    unreached.close(OWNER, conn).unwrap();
+    assert_eq!(
+        accepted(&far, Duration::from_millis(200)),
+        0,
+        "the target is never dialled around a proxy that failed"
+    );
+}
