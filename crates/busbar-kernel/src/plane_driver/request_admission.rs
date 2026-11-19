@@ -343,6 +343,9 @@ pub struct RequestAllocation {
     cost: Arc<CostModel>,
     arrived: u64,
     selection: Option<Arc<SelectedResources>>,
+    /// The governance book whose `on_exhaust: downgrade` budgets re-route a forwarded walk
+    /// ([`Self::with_downgrades`]); `None` re-routes nothing.
+    downgrades: Option<Arc<GovState>>,
     armed: bool,
 }
 impl RequestAllocation {
@@ -365,11 +368,18 @@ impl RequestAllocation {
             cost,
             arrived,
             selection: None,
+            downgrades: None,
             armed: true,
         })
     }
     pub fn context(&self) -> &InvocationContext {
         &self.context
+    }
+    /// Honour `on_exhaust: downgrade` on this unit's forwarded walk, judged by `governance` (the
+    /// book that will admit it): see [`Self::downgraded`].
+    pub fn with_downgrades(mut self, governance: Arc<GovState>) -> Self {
+        self.downgrades = Some(governance);
+        self
     }
     /// Bind this native unit's authorized resource selection: its walk grants become the
     /// selected tuples' own targets, and a registration outside them is refused (K2).
