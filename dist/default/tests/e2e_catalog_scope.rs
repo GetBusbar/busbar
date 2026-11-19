@@ -128,171 +128,176 @@ fn chat(model: &str) -> Vec<u8> {
         .into_bytes()
 }
 
-#[test]
-fn an_open_key_sees_every_pool_and_model_so_the_withheld_names_exist() {
-    let upstream = Scripted::start(200, &chat_answer(1, 1));
-    let (node, open, _) = scoped_node("catalog-open", &upstream);
+/// The proofs, named under the target so a run filtered by `e2e_catalog_scope` selects them.
+mod e2e_catalog_scope {
+    use super::*;
 
-    let ids = openai_ids(&listing(&node, "/v1/models", &open.token));
-    for name in [GRANTED_POOL, GRANTED_MODEL, WITHHELD_POOL, WITHHELD_MODEL] {
-        assert!(
-            ids.iter().any(|id| id == name),
-            "an open key's /v1/models lists `{name}`: {ids:?}"
-        );
+    #[test]
+    fn an_open_key_sees_every_pool_and_model_so_the_withheld_names_exist() {
+        let upstream = Scripted::start(200, &chat_answer(1, 1));
+        let (node, open, _) = scoped_node("catalog-open", &upstream);
+
+        let ids = openai_ids(&listing(&node, "/v1/models", &open.token));
+        for name in [GRANTED_POOL, GRANTED_MODEL, WITHHELD_POOL, WITHHELD_MODEL] {
+            assert!(
+                ids.iter().any(|id| id == name),
+                "an open key's /v1/models lists `{name}`: {ids:?}"
+            );
+        }
+        let beta = listing(&node, "/v1beta/models", &open.token).text();
+        for name in [GRANTED_POOL, WITHHELD_POOL] {
+            assert!(
+                beta.contains(name),
+                "an open key's /v1beta/models lists `{name}`: {beta}"
+            );
+        }
+        for name in [GRANTED_POOL, WITHHELD_POOL, WITHHELD_MODEL] {
+            let one = list(&node, &format!("/v1/models/{name}"), &open.token);
+            assert_eq!(
+                one.status,
+                200,
+                "an open key's /v1/models/{name} finds it: {}",
+                one.text()
+            );
+        }
     }
-    let beta = listing(&node, "/v1beta/models", &open.token).text();
-    for name in [GRANTED_POOL, WITHHELD_POOL] {
+
+    #[test]
+    fn a_scoped_key_never_sees_a_pool_or_model_outside_its_grant_on_any_catalog_route() {
+        let upstream = Scripted::start(200, &chat_answer(1, 1));
+        let (node, _, scoped) = scoped_node("catalog-scoped", &upstream);
+
+        let models = listing(&node, "/v1/models", &scoped.token);
+        let ids = openai_ids(&models);
         assert!(
-            beta.contains(name),
-            "an open key's /v1beta/models lists `{name}`: {beta}"
+            ids.iter().any(|id| id == GRANTED_POOL),
+            "the scoped key's /v1/models lists its granted pool: {ids:?}"
         );
-    }
-    for name in [GRANTED_POOL, WITHHELD_POOL, WITHHELD_MODEL] {
-        let one = list(&node, &format!("/v1/models/{name}"), &open.token);
+        assert!(
+            !models.text().contains(WITHHELD),
+            "the scoped key's /v1/models names nothing outside its grant: {}",
+            models.text()
+        );
+
+        let beta = listing(&node, "/v1beta/models", &scoped.token);
+        assert!(
+            beta.text().contains(GRANTED_POOL),
+            "the scoped key's /v1beta/models lists its granted pool: {}",
+            beta.text()
+        );
+        assert!(
+            !beta.text().contains(WITHHELD),
+            "the scoped key's /v1beta/models names nothing outside its grant: {}",
+            beta.text()
+        );
+
+        let granted = list(&node, &format!("/v1/models/{GRANTED_POOL}"), &scoped.token);
         assert_eq!(
-            one.status,
+            granted.status,
             200,
-            "an open key's /v1/models/{name} finds it: {}",
-            one.text()
+            "the scoped key's /v1/models/{GRANTED_POOL} finds its granted pool: {}",
+            granted.text()
         );
+        assert!(
+            granted.text().contains(GRANTED_POOL),
+            "the single-model answer names the granted pool: {}",
+            granted.text()
+        );
+        for name in [WITHHELD_POOL, WITHHELD_MODEL] {
+            let one = list(&node, &format!("/v1/models/{name}"), &scoped.token);
+            assert_eq!(
+                one.status,
+                404,
+                "the scoped key's /v1/models/{name} does not exist for it: {}",
+                one.text()
+            );
+            assert!(
+                !one.text().contains(WITHHELD),
+                "the not-found answer does not echo the withheld name: {}",
+                one.text()
+            );
+        }
     }
-}
 
-#[test]
-fn a_scoped_key_never_sees_a_pool_or_model_outside_its_grant_on_any_catalog_route() {
-    let upstream = Scripted::start(200, &chat_answer(1, 1));
-    let (node, _, scoped) = scoped_node("catalog-scoped", &upstream);
+    #[test]
+    fn every_name_a_scoped_key_is_shown_it_can_call_and_every_withheld_name_is_refused_undialled() {
+        let upstream = Scripted::start(200, &chat_answer(1, 1));
+        let (node, _, scoped) = scoped_node("catalog-callable", &upstream);
 
-    let models = listing(&node, "/v1/models", &scoped.token);
-    let ids = openai_ids(&models);
-    assert!(
-        ids.iter().any(|id| id == GRANTED_POOL),
-        "the scoped key's /v1/models lists its granted pool: {ids:?}"
-    );
-    assert!(
-        !models.text().contains(WITHHELD),
-        "the scoped key's /v1/models names nothing outside its grant: {}",
-        models.text()
-    );
-
-    let beta = listing(&node, "/v1beta/models", &scoped.token);
-    assert!(
-        beta.text().contains(GRANTED_POOL),
-        "the scoped key's /v1beta/models lists its granted pool: {}",
-        beta.text()
-    );
-    assert!(
-        !beta.text().contains(WITHHELD),
-        "the scoped key's /v1beta/models names nothing outside its grant: {}",
-        beta.text()
-    );
-
-    let granted = list(&node, &format!("/v1/models/{GRANTED_POOL}"), &scoped.token);
-    assert_eq!(
-        granted.status,
-        200,
-        "the scoped key's /v1/models/{GRANTED_POOL} finds its granted pool: {}",
-        granted.text()
-    );
-    assert!(
-        granted.text().contains(GRANTED_POOL),
-        "the single-model answer names the granted pool: {}",
-        granted.text()
-    );
-    for name in [WITHHELD_POOL, WITHHELD_MODEL] {
-        let one = list(&node, &format!("/v1/models/{name}"), &scoped.token);
+        let shown = openai_ids(&listing(&node, "/v1/models", &scoped.token));
+        assert!(!shown.is_empty(), "the scoped key is shown its grant");
+        for name in &shown {
+            let reply = post_json(
+                node.data,
+                "/v1/chat/completions",
+                &scoped.token,
+                &chat(name),
+            );
+            assert_eq!(
+                reply.status,
+                200,
+                "`{name}`, listed for the scoped key, is one it can call: {}",
+                reply.text()
+            );
+        }
+        let served = upstream.posts("chat/completions");
         assert_eq!(
-            one.status,
-            404,
-            "the scoped key's /v1/models/{name} does not exist for it: {}",
-            one.text()
+            served,
+            shown.len(),
+            "every listed name was served by the far end once"
         );
-        assert!(
-            !one.text().contains(WITHHELD),
-            "the not-found answer does not echo the withheld name: {}",
-            one.text()
-        );
-    }
-}
 
-#[test]
-fn every_name_a_scoped_key_is_shown_it_can_call_and_every_withheld_name_is_refused_undialled() {
-    let upstream = Scripted::start(200, &chat_answer(1, 1));
-    let (node, _, scoped) = scoped_node("catalog-callable", &upstream);
-
-    let shown = openai_ids(&listing(&node, "/v1/models", &scoped.token));
-    assert!(!shown.is_empty(), "the scoped key is shown its grant");
-    for name in &shown {
-        let reply = post_json(
-            node.data,
-            "/v1/chat/completions",
-            &scoped.token,
-            &chat(name),
-        );
+        for name in [WITHHELD_POOL, WITHHELD_MODEL] {
+            let reply = post_json(
+                node.data,
+                "/v1/chat/completions",
+                &scoped.token,
+                &chat(name),
+            );
+            assert!(
+                !reply.admitted(),
+                "`{name}`, withheld from the scoped key, is refused at admission: {} {}",
+                reply.status,
+                reply.text()
+            );
+            let refused: Value = reply.json();
+            assert!(
+                refused.get("error").is_some(),
+                "the refusal is an error answer: {refused}"
+            );
+        }
         assert_eq!(
-            reply.status,
-            200,
-            "`{name}`, listed for the scoped key, is one it can call: {}",
-            reply.text()
+            upstream.posts("chat/completions"),
+            served,
+            "no withheld name reached the far end"
         );
     }
-    let served = upstream.posts("chat/completions");
-    assert_eq!(
-        served,
-        shown.len(),
-        "every listed name was served by the far end once"
-    );
 
-    for name in [WITHHELD_POOL, WITHHELD_MODEL] {
-        let reply = post_json(
-            node.data,
-            "/v1/chat/completions",
-            &scoped.token,
-            &chat(name),
-        );
-        assert!(
-            !reply.admitted(),
-            "`{name}`, withheld from the scoped key, is refused at admission: {} {}",
-            reply.status,
-            reply.text()
-        );
-        let refused: Value = reply.json();
-        assert!(
-            refused.get("error").is_some(),
-            "the refusal is an error answer: {refused}"
-        );
-    }
-    assert_eq!(
-        upstream.posts("chat/completions"),
-        served,
-        "no withheld name reached the far end"
-    );
-}
+    #[test]
+    fn a_catalog_route_answers_an_unverified_caller_only_the_one_unverified_answer() {
+        let upstream = Scripted::start(200, &chat_answer(1, 1));
+        let (node, _, _) = scoped_node("catalog-unverified", &upstream);
 
-#[test]
-fn a_catalog_route_answers_an_unverified_caller_only_the_one_unverified_answer() {
-    let upstream = Scripted::start(200, &chat_answer(1, 1));
-    let (node, _, _) = scoped_node("catalog-unverified", &upstream);
-
-    for path in [
-        "/v1/models",
-        "/v1beta/models",
-        "/v1/models/granted-pool",
-        "/v1/models/withheld-pool",
-    ] {
-        let none = send(node.data, "GET", path, &[], &[]);
-        assert!(
-            none.is_the_unverified_answer(),
-            "GET {path} without a credential: {} {}",
-            none.status,
-            none.text()
-        );
-        let forged = list(&node, path, "bb_not-a-key-anyone-issued");
-        assert!(
-            forged.is_the_unverified_answer(),
-            "GET {path} with a key nobody issued: {} {}",
-            forged.status,
-            forged.text()
-        );
+        for path in [
+            "/v1/models",
+            "/v1beta/models",
+            "/v1/models/granted-pool",
+            "/v1/models/withheld-pool",
+        ] {
+            let none = send(node.data, "GET", path, &[], &[]);
+            assert!(
+                none.is_the_unverified_answer(),
+                "GET {path} without a credential: {} {}",
+                none.status,
+                none.text()
+            );
+            let forged = list(&node, path, "bb_not-a-key-anyone-issued");
+            assert!(
+                forged.is_the_unverified_answer(),
+                "GET {path} with a key nobody issued: {} {}",
+                forged.status,
+                forged.text()
+            );
+        }
     }
 }

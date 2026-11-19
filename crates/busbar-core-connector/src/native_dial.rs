@@ -699,7 +699,8 @@ impl NativeConnection {
             first_live: true,
             second: None,
             race_timer: None,
-            started: read_clock().0,
+            started,
+            reading: None,
             last_connect_error: None,
             tunnelled: SecureVec::new(),
             handed_back: None,
@@ -717,7 +718,7 @@ impl NativeConnection {
             wake: None,
             eof: false,
             closing: false,
-            open_deadline: Some(sleep_for(open_timeout)),
+            open_deadline: Some(timer_at(started, open_timeout)),
             flushed: 0,
             cause: None,
         })
