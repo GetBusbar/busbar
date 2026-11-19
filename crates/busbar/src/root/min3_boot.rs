@@ -28,7 +28,6 @@ use busbar_kernel::config::{PluginsCfg, RootCfg};
 use busbar_kernel::directory::{KernelDirectory, LogEvents};
 use busbar_kernel::host_services::Standing;
 use busbar_kernel::host_services::{DestJudge, KernelServices};
-use busbar_kernel::trust::plane_book::CoreTrustBook;
 use busbar_kernel::ingress::replay::StoreReplay;
 use busbar_kernel::ingress::signed_ingress::{RouteSecrets, StandardWebhooks};
 use busbar_kernel::persistence::boot_identity::BootIdentity;
@@ -49,6 +48,7 @@ use busbar_kernel::plugin_config::ConfigBinder;
 use busbar_kernel::plugin_records::{PluginRecords, RecordsDenied, StoreRecords};
 use busbar_kernel::push::StorePushQueue;
 use busbar_kernel::retry::Policy as RetryPolicyImpl;
+use busbar_kernel::trust::plane_book::CoreTrustBook;
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller as LoaderCaller};
 use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::admit::Admitted;
@@ -1054,6 +1054,31 @@ impl Steps<'_> {
                 .map(OpenedPort::Plane),
             _ => Err(OpenError::Unknown("bootstrap kind in serving step".into())),
         }
+    }
+
+    /// Admit plane instance `instance` into the seats' trust book: each upstream configured for it a
+    /// counterparty with nothing approved, then every decision and quarantine the durable record keeps for it
+    /// replayed (P059's rule: a decision made while the rows are read is never undone by them). A record that
+    /// cannot be read refuses the generation, which leaves a live one as it was; with no book there is nothing to
+    /// admit and every check answers unknown.
+    async fn admit_trust(&self, instance: &str) -> Result<(), String> {
+        let Some(book) = &self.trust else {
+            return Ok(());
+        };
+        let counterparties = self
+            .seat
+            .upstreams
+            .get(instance)
+            .map(|upstreams| busbar_kernel::trust::plane_book::unapproved(upstreams.names()))
+            .unwrap_or_default();
+        book.admit(instance, counterparties)
+            .await
+            .map_err(|denied| {
+                format!(
+                    "plane `{instance}`: its kept trust decisions could not be read ({denied:?}); \
+                     nothing is served on trust it cannot read"
+                )
+            })
     }
 
     #[cfg(test)]

@@ -13,8 +13,8 @@
 mod common;
 mod e2e_support;
 
-use e2e_support::{Deployment, Node, closed_port, send};
-use serde_json::Value;
+use e2e_support::{Deployment, Node, bearer, closed_port, send};
+use serde_json::{Value, json};
 
 /// The registered agent's name.
 const AGENT: &str = "conformance-agent";
@@ -96,16 +96,35 @@ fn a2a_card_is_served_at_the_well_known_path_with_the_configured_public_url() {
 }
 
 #[test]
-fn a2a_card_unclaimed_well_known_path_is_still_404() {
+fn a2a_card_of_an_unregistered_agent_and_an_unclaimed_path_are_still_404() {
     let node = boot("a2a-card-404", closed_port());
 
+    // The per-agent card route is public: the plane answers it, and never with a card for a name
+    // the deployment does not register (nor an agent's own card, relayed).
+    let reply = send(
+        node.data,
+        "GET",
+        "/agents/nobody/.well-known/agent-card.json",
+        &[],
+        &[],
+    );
+    assert_eq!(
+        reply.status,
+        404,
+        "an unregistered agent's card: {}",
+        reply.text()
+    );
+
+    // A path nobody claims is not found for a verified caller (an unverified one is told only
+    // that it is unverified, whatever it asked for).
+    let key = node.mint(&json!({ "name": "e2e-a2a-card" }));
+    let authorization = bearer(&key.token);
     let reply = send(
         node.data,
         "GET",
         "/.well-known/agent-card.json.bak",
-        &[],
+        &[("Authorization", authorization.as_str())],
         &[],
     );
-
     assert_eq!(reply.status, 404, "an unclaimed path: {}", reply.text());
 }

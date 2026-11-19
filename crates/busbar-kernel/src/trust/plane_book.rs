@@ -112,7 +112,8 @@ fn distrust_code(why: Distrust) -> u32 {
 }
 
 /// One `trust.<plane instance>.<upstream>` value (IF §12.10 CORE_CFG(TRUST_APPROVAL), §12.14): `root` =
-/// `{mechanism, key}` (the authenticity root `verify` checks signatures with, e.g. plane-a2a's `jws_issuer_key`),
+/// `{mechanism, key}` (the registration pin: the authenticity root `verify` checks signatures with; the
+/// mechanism word is the plane's),
 /// `fingerprint` = the catalogue hash the operator approved, `items` = item name → its approved `sha256:` digest.
 /// Every key is optional; any other key, or a digest in another form, is refused with core's text.
 pub fn approval_entry(at: &str, value: &Value) -> Result<TrustEntry, String> {
