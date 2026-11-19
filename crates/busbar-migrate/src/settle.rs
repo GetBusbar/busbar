@@ -281,6 +281,9 @@ fn settle_block(
     }
     let index = answer.index;
     let shown = answer.path.join(".");
+    if answer.placement == BagPlacement::ProviderCredential {
+        return settle_provider_credential(block, answer, &shown, report);
+    }
     // Core authors the bag's key: a binding's `config:` object, else the instance's `settings:`.
     let bag_key = if answer.placement == BagPlacement::Config {
         "config"
