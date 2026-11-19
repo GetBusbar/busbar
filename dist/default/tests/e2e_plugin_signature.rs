@@ -177,7 +177,7 @@ fn refused(case: &str, outcome: Option<(i32, String)>) -> String {
 }
 
 #[test]
-fn a_dropped_in_archive_signed_by_a_key_its_publisher_does_not_hold_is_refused_at_boot() {
+fn e2e_plugin_signature_a_key_its_publisher_does_not_hold_is_refused_at_boot() {
     let output = refused(
         "bad signature",
         boot("bad-signature", Signer::Stranger, Pin::Exact),
@@ -202,7 +202,7 @@ fn a_dropped_in_archive_signed_by_a_key_its_publisher_does_not_hold_is_refused_a
 }
 
 #[test]
-fn a_dropped_in_archive_whose_sha256_pin_names_other_bytes_is_refused_at_boot() {
+fn e2e_plugin_signature_a_sha256_pin_naming_other_bytes_is_refused_at_boot() {
     let output = refused(
         "wrong pin",
         boot("wrong-pin", Signer::Publisher, Pin::Wrong),
