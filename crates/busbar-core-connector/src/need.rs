@@ -338,7 +338,8 @@ pub(crate) fn offered_name_admitted(dest: &str, offered: &str) -> bool {
     let Ok(dialled) = judged_host(host) else {
         return false;
     };
-    !offered.is_empty() && (host_ip(&dialled).is_some() || dialled == offered)
+    rustls::pki_types::ServerName::try_from(offered.as_str()).is_ok()
+        && (host_ip(&dialled).is_some() || dialled == offered)
 }
 
 fn record_err(e: RecordsDenied) -> NeedErr {
