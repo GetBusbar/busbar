@@ -593,7 +593,7 @@ async fn assert_refused_before_egress(node: &Node, upstream: &Upstream, bearer: 
 }
 
 #[test]
-fn the_digest_this_suite_approves_with_is_the_one_busbar_computes() {
+fn e2e_mcp_tool_drift_the_approval_digest_is_the_one_busbar_computes() {
     let got = tool_digest(
         "pin",
         "the cross-language digest pin",
@@ -611,7 +611,7 @@ fn the_digest_this_suite_approves_with_is_the_one_busbar_computes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_changed_tool_contract_is_refused_until_a_person_reapproves_it() {
+async fn e2e_mcp_tool_drift_a_changed_contract_is_refused_until_a_person_reapproves_it() {
     let upstream = Upstream::start();
     let node = boot("reapprove", &upstream).await;
     let bearer = mint_bound_key(&node).await;
@@ -642,7 +642,7 @@ async fn a_changed_tool_contract_is_refused_until_a_person_reapproves_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_reapproval_covers_only_the_contract_it_names() {
+async fn e2e_mcp_tool_drift_a_reapproval_covers_only_the_contract_it_names() {
     let upstream = Upstream::start();
     let node = boot("only-named", &upstream).await;
     let bearer = mint_bound_key(&node).await;

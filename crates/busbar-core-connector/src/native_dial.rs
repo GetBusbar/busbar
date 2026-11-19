@@ -258,6 +258,10 @@ impl Drop for NativeHead {
 /// The words of a `STREAM_BUSY` answer.
 const BUSY: &str = "the connection takes no new stream now";
 
+/// The words of a secured connection whose carrier ended with no TLS close_notify before it.
+const CUT: &str = "the far end's carrier ended without its TLS close_notify: an answer not yet ended may be \
+                   cut short, and is failed";
+
 /// Why a native dial failed: the stage, whether it was core's own outbound head the framer refused (a local
 /// fault: no destination is charged for it), and the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1428,8 +1432,11 @@ impl NativeConnection {
                 | Act::WireEnd { .. }
                 | Act::Close { .. } => {}
                 Act::Wake(at) => {
-                    let after = Duration::from_nanos(at.saturating_sub(read_clock().1));
-                    *wake = Some(sleep_for(after));
+                    // The drive's own reading ([`Self::now`]): the wake is armed against it, never
+                    // before the framer's time (the reading was taken before the crossing that asked).
+                    let (now, mono_now) = *reading.get_or_insert_with(read_clock);
+                    let after = Duration::from_nanos(at.saturating_sub(mono_now));
+                    *wake = Some(timer_at(now, after));
                 }
                 Act::Upgrade { .. } => {
                     return Err(NativeFailure::at(

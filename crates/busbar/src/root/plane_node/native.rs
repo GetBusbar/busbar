@@ -458,9 +458,11 @@ pub(crate) const NATIVE_PULSE_CANDIDATES: usize = 64;
 impl NativeNodeHandle {
     /// Registered output: its genuine terminal reader snapshot is the physical retirement proof.
     /// A successfully delivered stream retires at delivery and receives no carrier notice.
+    /// `delivery` is the same final verdict's record, which the unit's line seals.
     pub(crate) fn delivered(
         &self,
         snapshot: &DeliverySnapshot,
+        delivery: busbar_kernel_audit::DeliveryFacts,
         work_ran: bool,
         work_failed: bool,
     ) -> Result<(), InputError> {
@@ -476,6 +478,8 @@ impl NativeNodeHandle {
         self.with_native(|native| {
             native.freeze_terminal(outcome, snapshot.first_payload_written)?;
             native.delivered = true;
+            // The first verdict stays: one answer has one delivery.
+            native.delivery.get_or_insert(delivery);
             Ok(())
         })
     }
@@ -643,6 +647,7 @@ impl Node {
                 } else {
                     None
                 };
+                let delivery = native.delivery;
                 let facts = native.post.lock(key);
                 let Some(open) = facts.get(&key) else {
                     return false;
@@ -651,7 +656,7 @@ impl Node {
                     (),
                     durability,
                     terminal.pass(),
-                    |_| self.freeze_native_inputs(terminal, open, report.as_ref()),
+                    |_| self.freeze_native_inputs(terminal, open, report.as_ref(), delivery),
                 ) {
                     Ok((frozen, ())) => native.frozen = Some(frozen),
                     Err(refused) => {
