@@ -401,6 +401,700 @@ fn an_idle_set_with_nothing_kept_made_nothing() {
     assert!(idle.cores.get().is_none());
 }
 
+/// POOL POSTURE, RETIREMENT AND OPENS BESIDE A DIAL IN FLIGHT (P095-35): what an instance's retirement and a
+/// recovered pool posture let go of and keep, the pool key's one hashing, and that an open never waits on another
+/// open's dial. Each connection-table test runs on one thread, so every open and close is on one core's set.
+mod pool_posture_and_joins {
+    use std::io::Read as _;
+    use std::net::TcpStream;
+    use std::sync::Mutex;
+    use std::task::{Poll, Waker};
+
+    use busbar_contract::conn::{ConnId, NO_TICKET};
+
+    use super::*;
+
+    const NEIGHBOUR: InstanceId = InstanceId(8);
+
+    /// A connector keeping lines under `posture`, judging loopback literals, carrying `http`, with `NEED`
+    /// declared for each of `owners`.
+    fn pooled(posture: PoolPosture, owners: &[InstanceId]) -> Connector {
+        let c = connector().pooling(posture);
+        c.carry_natively(vec![carrier(CARRIER_HTTP)], storage())
+            .expect("the carriers");
+        for owner in owners {
+            DeclaredConns::declare(&c, *owner, NEED, &need(), None, None).expect("declared");
+        }
+        c
+    }
+
+    /// Drive `owner`'s `conn` until its dial has landed (dialled, nothing queued) or failed.
+    async fn land(c: &Connector, owner: InstanceId, conn: ConnId) -> Result<(), ConnError> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match DeclaredConns::landed(c, owner, conn, NO_TICKET) {
+                Err(ConnError::Pending) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                landed => return landed,
+            }
+        }
+    }
+
+    /// `owner`'s open of `NEED` at `addr`, landed.
+    async fn open_landed(c: &Connector, owner: InstanceId, addr: SocketAddr) -> ConnId {
+        let target = format!("http://{addr}/v1");
+        let conn = c.open(owner, NEED, &desc(&target)).expect("opens");
+        land(c, owner, conn).await.expect("the dial lands");
+        conn
+    }
+
+    /// Whether `owner`'s `conn` rides a kept line (lent from the idle set), not one dialled for it.
+    fn lent(c: &Connector, owner: InstanceId, conn: ConnId) -> bool {
+        let (_, held) = c.slab.get(owner, conn).expect("held");
+        let native = held.native.as_ref().expect("a native entry");
+        let exchange = native.begin(Waker::noop()).expect("the exchange is in");
+        let kept = exchange.kept;
+        native.end(exchange);
+        kept
+    }
+
+    /// `owner`'s `conn` answered whole (what the http session states at its end), then the connection table's
+    /// close, which keeps the line for the next exchange to its key where the posture keeps lines.
+    fn answered_and_closed(c: &Connector, owner: InstanceId, conn: ConnId) {
+        {
+            let (_, held) = c.slab.get(owner, conn).expect("held");
+            let native = held.native.as_ref().expect("a native entry");
+            let mut exchange = native.begin(Waker::noop()).expect("the exchange is in");
+            exchange.ended = true;
+            native.end(exchange);
+        }
+        c.close(owner, conn).expect("closed");
+    }
+
+    /// How many idle lines `owner` has kept, over every core.
+    fn kept_for(c: &Connector, owner: InstanceId) -> usize {
+        c.native_idle.cores.get().map_or(0, |cores| {
+            cores
+                .iter()
+                .map(|core| {
+                    core.map
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(key, _)| key.owner == owner)
+                        .map(|(_, list)| list.len())
+                        .sum::<usize>()
+                })
+                .sum()
+        })
+    }
+
+    /// Whether the far end `far` sees its connection closed by core within `wait` (core sends nothing on
+    /// these lines: no session is begun on them).
+    fn closed_by_core(far: &mut TcpStream, wait: Duration) -> bool {
+        far.set_read_timeout(Some(wait)).unwrap();
+        let mut byte = [0_u8; 1];
+        match far.read(&mut byte) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(error) => !matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_instances_pooled_line_goes_and_a_neighbours_line_is_kept() {
+        let mine = TcpListener::bind("127.0.0.1:0").unwrap();
+        let theirs = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (at_mine, at_theirs) = (mine.local_addr().unwrap(), theirs.local_addr().unwrap());
+        let c = pooled(POSTURE, &[OWNER, NEIGHBOUR]);
+        let conn = open_landed(&c, OWNER, at_mine).await;
+        let (mut my_far, _) = mine.accept().unwrap();
+        answered_and_closed(&c, OWNER, conn);
+        let conn = open_landed(&c, NEIGHBOUR, at_theirs).await;
+        let (mut their_far, _) = theirs.accept().unwrap();
+        answered_and_closed(&c, NEIGHBOUR, conn);
+        assert_eq!(
+            (kept_for(&c, OWNER), kept_for(&c, NEIGHBOUR)),
+            (1, 1),
+            "each instance's completed line is kept idle"
+        );
+
+        DeclaredConns::forget(&c, OWNER);
+        assert_eq!(
+            kept_for(&c, OWNER),
+            0,
+            "the forgotten instance keeps no idle line"
+        );
+        assert!(
+            closed_by_core(&mut my_far, Duration::from_secs(5)),
+            "its idle line is closed, not left open"
+        );
+        assert_eq!(kept_for(&c, NEIGHBOUR), 1, "the neighbour's line stays kept");
+        assert!(
+            !closed_by_core(&mut their_far, Duration::from_millis(200)),
+            "the neighbour's idle line is not closed"
+        );
+        let again = open_landed(&c, NEIGHBOUR, at_theirs).await;
+        assert!(
+            lent(&c, NEIGHBOUR, again),
+            "the neighbour's next open is lent its kept line"
+        );
+        assert_eq!(
+            accepted(&theirs, Duration::from_millis(200)),
+            0,
+            "nothing new was dialled for the neighbour"
+        );
+        c.close(NEIGHBOUR, again).unwrap();
+    }
+
+    /// A hasher that keeps each write it is handed.
+    #[derive(Default)]
+    struct Handed(Vec<Vec<u8>>);
+
+    impl std::hash::Hasher for Handed {
+        fn finish(&self) -> u64 {
+            0
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.push(bytes.to_vec());
+        }
+    }
+
+    /// What hashing `key` hands a map's hasher.
+    fn handed(key: &PoolKey) -> Vec<Vec<u8>> {
+        let mut handed = Handed::default();
+        std::hash::Hash::hash(key, &mut handed);
+        handed.0
+    }
+
+    #[test]
+    fn pool_key_hashed_once() {
+        let pools = crate::pool::Pools::new(PoolPosture::NONE);
+        let key = pools.keyed(unsealed());
+        assert_eq!(
+            handed(&key),
+            vec![key.hash.to_ne_bytes().to_vec()],
+            "a lookup hashes the sealed u64 alone: one write, nothing of the fields"
+        );
+        // The seal is the fields' hash, made once by `keyed`: the same fields seal alike, whatever the key held.
+        assert_eq!(
+            pools
+                .keyed(PoolKey {
+                    hash: 0x5eed,
+                    ..unsealed()
+                })
+                .hash,
+            key.hash,
+            "the seal is of the fields, never of an earlier seal"
+        );
+        // A field that differs after the seal never reaches the map's hash (only `keyed` hashes fields); `Eq`
+        // still tells the two keys apart.
+        let moved = PoolKey {
+            authority: "127.0.0.1:2".into(),
+            ..key.clone()
+        };
+        assert_eq!(handed(&moved), handed(&key));
+        assert_ne!(moved, key);
+        // Every field is in the seal.
+        let trust = || {
+            Some(crate::pool::Same::of(Arc::new(
+                crate::tls::client::build_client_config(
+                    &busbar_contract::transport::trust::EgressTrust::default(),
+                )
+                .expect("a client config"),
+            )))
+        };
+        let sealed = Some(crate::pool::Same::of(Arc::new(
+            crate::tls::client::Sealed::default(),
+        )));
+        let others = [
+            (
+                "owner",
+                PoolKey {
+                    owner: NEIGHBOUR,
+                    ..unsealed()
+                },
+            ),
+            (
+                "need",
+                PoolKey {
+                    need: NeedId(4),
+                    ..unsealed()
+                },
+            ),
+            (
+                "door",
+                PoolKey {
+                    door: 2,
+                    ..unsealed()
+                },
+            ),
+            (
+                "authority",
+                PoolKey {
+                    authority: "127.0.0.1:2".into(),
+                    ..unsealed()
+                },
+            ),
+            (
+                "secure",
+                PoolKey {
+                    secure: true,
+                    ..unsealed()
+                },
+            ),
+            (
+                "name",
+                PoolKey {
+                    name: Some("api.example".into()),
+                    ..unsealed()
+                },
+            ),
+            (
+                "class",
+                PoolKey {
+                    class: (1, 0),
+                    ..unsealed()
+                },
+            ),
+            (
+                "reach",
+                PoolKey {
+                    reach: true,
+                    ..unsealed()
+                },
+            ),
+            (
+                "anchored_as",
+                PoolKey {
+                    anchored_as: Some("member".into()),
+                    ..unsealed()
+                },
+            ),
+            (
+                "trust",
+                PoolKey {
+                    trust: trust(),
+                    ..unsealed()
+                },
+            ),
+            (
+                "sealed",
+                PoolKey {
+                    sealed,
+                    ..unsealed()
+                },
+            ),
+        ];
+        for (field, other) in others {
+            assert_ne!(
+                pools.keyed(other).hash,
+                key.hash,
+                "the {field} is hashed into the seal"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn recovered_pooling_can_enable_reuse_after_bootstrap_disabled_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let c = pooled(PoolPosture::NONE, &[OWNER]);
+        let conn = open_landed(&c, OWNER, addr).await;
+        let (mut bootstrap_far, _) = listener.accept().unwrap();
+        answered_and_closed(&c, OWNER, conn);
+        assert_eq!(kept_for(&c, OWNER), 0, "the bootstrap posture keeps no line");
+        assert!(
+            closed_by_core(&mut bootstrap_far, Duration::from_secs(5)),
+            "with pooling off, a completed exchange's line is closed"
+        );
+
+        c.finalize_boot_metadata(&[], POSTURE);
+        let conn = open_landed(&c, OWNER, addr).await;
+        assert!(!lent(&c, OWNER, conn), "nothing was kept to lend");
+        let (mut far, _) = listener.accept().unwrap();
+        answered_and_closed(&c, OWNER, conn);
+        assert_eq!(
+            kept_for(&c, OWNER),
+            1,
+            "the recovered posture keeps the next completed exchange's line"
+        );
+        assert!(!closed_by_core(&mut far, Duration::from_millis(200)));
+        let again = open_landed(&c, OWNER, addr).await;
+        assert!(lent(&c, OWNER, again), "and lends it to the next open");
+        assert_eq!(
+            accepted(&listener, Duration::from_millis(200)),
+            0,
+            "nothing new was dialled"
+        );
+        c.close(OWNER, again).unwrap();
+    }
+
+    #[tokio::test]
+    async fn recovered_pooling_retires_idle_cache_without_closing_an_active_anchor() {
+        let in_flight = TcpListener::bind("127.0.0.1:0").unwrap();
+        let idling = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (at_flight, at_idle) = (
+            in_flight.local_addr().unwrap(),
+            idling.local_addr().unwrap(),
+        );
+        let c = pooled(POSTURE, &[OWNER]);
+        let active = open_landed(&c, OWNER, at_flight).await;
+        let (mut active_far, _) = in_flight.accept().unwrap();
+        let idle = open_landed(&c, OWNER, at_idle).await;
+        let (mut idle_far, _) = idling.accept().unwrap();
+        answered_and_closed(&c, OWNER, idle);
+        assert_eq!(kept_for(&c, OWNER), 1);
+
+        let recovered = PoolPosture {
+            max_idle_per_host: 4,
+            idle_timeout: Duration::from_secs(30),
+        };
+        c.finalize_boot_metadata(&[], recovered);
+        assert_eq!(
+            kept_for(&c, OWNER),
+            0,
+            "the posture change lets go of every idle line"
+        );
+        assert!(
+            closed_by_core(&mut idle_far, Duration::from_secs(5)),
+            "and closes it"
+        );
+        assert!(
+            !closed_by_core(&mut active_far, Duration::from_millis(200)),
+            "the exchange in flight keeps its connection open"
+        );
+        assert_eq!(
+            DeclaredConns::landed(&c, OWNER, active, NO_TICKET),
+            Ok(()),
+            "and its connection is still landed and live"
+        );
+        answered_and_closed(&c, OWNER, active);
+        assert_eq!(
+            kept_for(&c, OWNER),
+            1,
+            "completed after the change, its line is kept under the recovered posture"
+        );
+        let again = open_landed(&c, OWNER, at_flight).await;
+        assert!(lent(&c, OWNER, again));
+        assert_eq!(accepted(&in_flight, Duration::from_millis(200)), 0);
+        c.close(OWNER, again).unwrap();
+    }
+
+    #[tokio::test]
+    async fn recovered_idle_timeout_applies_to_newly_completed_exchanges() {
+        let brief = PoolPosture {
+            max_idle_per_host: POSTURE.max_idle_per_host,
+            idle_timeout: Duration::from_millis(300),
+        };
+        let past_brief = Duration::from_millis(600);
+
+        // A long bootstrap timeout recovered to a brief one: a line kept after the change lapses on the brief one.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let c = pooled(POSTURE, &[OWNER]);
+        c.finalize_boot_metadata(&[], brief);
+        let conn = open_landed(&c, OWNER, addr).await;
+        let (mut far, _) = listener.accept().unwrap();
+        answered_and_closed(&c, OWNER, conn);
+        assert_eq!(kept_for(&c, OWNER), 1);
+        tokio::time::sleep(past_brief).await;
+        let next = open_landed(&c, OWNER, addr).await;
+        assert!(
+            !lent(&c, OWNER, next),
+            "a line idle past the recovered timeout is not lent"
+        );
+        assert!(
+            closed_by_core(&mut far, Duration::from_secs(5)),
+            "it is closed"
+        );
+        assert_eq!(
+            accepted(&listener, Duration::from_secs(5)),
+            1,
+            "the open dialled anew"
+        );
+        c.close(OWNER, next).unwrap();
+
+        // A brief bootstrap timeout recovered to a long one: a line kept after the change outlives the brief one.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let c = pooled(brief, &[OWNER]);
+        c.finalize_boot_metadata(&[], POSTURE);
+        let conn = open_landed(&c, OWNER, addr).await;
+        let (_far, _) = listener.accept().unwrap();
+        answered_and_closed(&c, OWNER, conn);
+        tokio::time::sleep(past_brief).await;
+        let next = open_landed(&c, OWNER, addr).await;
+        assert!(
+            lent(&c, OWNER, next),
+            "a line kept under the recovered timeout outlives the bootstrap one"
+        );
+        assert_eq!(accepted(&listener, Duration::from_millis(200)), 0);
+        c.close(OWNER, next).unwrap();
+    }
+
+    /// A transport port no session is begun on that, as the last connection holding it lets go of it, notes
+    /// whether every pool lock of its connector was free at that moment.
+    struct Observing {
+        inner: Unbegun,
+        connector: std::sync::Weak<Connector>,
+        free: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl Drop for Observing {
+        fn drop(&mut self) {
+            let Some(c) = self.connector.upgrade() else {
+                return;
+            };
+            let cores_free = c.native_idle.cores.get().is_none_or(|cores| {
+                cores
+                    .iter()
+                    .all(|core| core.map.try_lock().is_ok() && core.in_use.try_lock().is_ok())
+            });
+            let posture_free = c.pools.posture.try_write().is_ok();
+            self.free.lock().unwrap().push(cores_free && posture_free);
+        }
+    }
+
+    impl TransportPort for Observing {
+        fn alpn(&self, role: u32) -> &[Box<str>] {
+            self.inner.alpn(role)
+        }
+        fn defaults(&self, role: u32) -> &[(Box<str>, Box<str>)] {
+            self.inner.defaults(role)
+        }
+        fn protocols(&self) -> &[Box<str>] {
+            self.inner.protocols()
+        }
+        fn listener_slots(&self) -> &[Box<str>] {
+            self.inner.listener_slots()
+        }
+        fn facts(&self) -> u64 {
+            self.inner.facts()
+        }
+        fn begin(
+            &self,
+            conn: &ConnIn<'_>,
+            out: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<TransportSession, PortError> {
+            self.inner.begin(conn, out)
+        }
+        fn ingest(
+            &self,
+            session: &mut TransportSession,
+            bytes: &[u8],
+            out: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            self.inner.ingest(session, bytes, out)
+        }
+        fn emit(
+            &self,
+            session: &mut TransportSession,
+            stream: u64,
+            kind: u32,
+            flags: u32,
+            credit: u64,
+            parts: EmitParts<'_>,
+            out: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            self.inner
+                .emit(session, stream, kind, flags, credit, parts, out)
+        }
+        fn timer(
+            &self,
+            session: &mut TransportSession,
+            out: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            self.inner.timer(session, out)
+        }
+        fn datagram(
+            &self,
+            session: &mut TransportSession,
+            stream: u32,
+            end: bool,
+            bytes: &[u8],
+            out: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            self.inner.datagram(session, stream, end, bytes, out)
+        }
+        fn event(
+            &self,
+            session: &mut TransportSession,
+            event: TransportEvent<'_>,
+            out: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            self.inner.event(session, event, out)
+        }
+    }
+
+    #[tokio::test]
+    async fn retiring_the_bootstrap_pool_closes_connections_outside_every_pool_lock() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let c = Arc::new(pooled(POSTURE, &[OWNER]));
+        let free = Arc::new(Mutex::new(Vec::new()));
+        // The line alone holds its port: the port goes as the line is closed.
+        let observed = NativeCarrier {
+            instance: Arc::from("observing"),
+            port: Arc::new(Observing {
+                inner: Unbegun,
+                connector: Arc::downgrade(&c),
+                free: Arc::clone(&free),
+            }),
+            carrier: CARRIER_HTTP,
+            stall_ms: None,
+        };
+        let mut conn = NativeConnection::dial(
+            observed,
+            NativeDial {
+                located: locate(&format!("http://{addr}/")).unwrap(),
+                addr,
+                also: Vec::new(),
+                tls: None,
+                anchors: None,
+                open_timeout: Duration::from_secs(5),
+                storage: storage(),
+                tunnel: None,
+            },
+        )
+        .expect("the connect begins");
+        std::future::poll_fn(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the connect lands");
+        let (_far, _) = listener.accept().unwrap();
+        // Kept as the connection table's close keeps a completed exchange's line: on the open's core, under the
+        // connector's posture.
+        c.native_idle.put(
+            c.pools.shard(),
+            c.pools.keyed(unsealed()),
+            conn,
+            Instant::now(),
+            c.pools.posture(),
+        );
+        assert_eq!(kept_for(&c, OWNER), 1);
+        assert!(free.lock().unwrap().is_empty(), "nothing is closed yet");
+
+        c.finalize_boot_metadata(&[], PoolPosture::NONE);
+        assert_eq!(kept_for(&c, OWNER), 0, "the posture change lets the line go");
+        assert_eq!(
+            *free.lock().unwrap(),
+            vec![true],
+            "the idle line was closed once, with every pool lock free"
+        );
+    }
+
+    #[tokio::test]
+    async fn leader_refused_followers_bounded() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let judge = Arc::new(PendingJudge::default());
+        let c = pooling_with(&judge);
+        let name = format!("joined.test:{}", addr.port());
+        let target = format!("http://{name}/v1");
+        // Two opens to one key, the second while the first's dial waits on its judgement.
+        let leader = c.open(OWNER, NEED, &desc(&target)).expect("the judgement pends");
+        let follower = c.open(OWNER, NEED, &desc(&target)).expect("the judgement pends");
+        assert_eq!(
+            judge.asked().iter().filter(|asked| **asked == name).count(),
+            2,
+            "each open is judged for itself: none joins another's dial"
+        );
+        judge.answer(&name, Err(busbar_contract::abi::host::service::DEST_METADATA));
+        assert_eq!(
+            read_now(&c, leader).map(|read| read.map(drop)),
+            Poll::Ready(Err(ConnError::Refused)),
+            "the leader's dial is refused"
+        );
+        assert!(
+            read_now(&c, follower).is_pending(),
+            "the follower is not answered by the leader's refusal"
+        );
+        judge.answer(&name, Ok(addr));
+        assert_eq!(
+            land(&c, OWNER, follower).await,
+            Ok(()),
+            "the follower lands on its own dial, within its own bound"
+        );
+        assert_eq!(accepted(&listener, Duration::from_secs(5)), 1);
+        c.close(OWNER, follower).unwrap();
+        c.close(OWNER, leader).unwrap();
+    }
+
+    #[tokio::test]
+    async fn follower_survives_stalled_leader() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let judge = Arc::new(PendingJudge::default());
+        let c = pooling_with(&judge);
+        let target = format!("http://{addr}/v1");
+        // The leader's dial begins at its open (a loopback literal is judged at once) and is never polled again.
+        let leader = c.open(OWNER, NEED, &desc(&target)).expect("dialled");
+        let follower = c.open(OWNER, NEED, &desc(&target)).expect("opens");
+        assert!(
+            !lent(&c, OWNER, follower),
+            "a dial in flight is never lent to another open"
+        );
+        assert_eq!(
+            land(&c, OWNER, follower).await,
+            Ok(()),
+            "the follower lands while the leader is never driven"
+        );
+        assert_eq!(
+            accepted(&listener, Duration::from_secs(5)),
+            2,
+            "two dials: the follower never rode the leader's"
+        );
+        c.close(OWNER, follower).unwrap();
+        c.close(OWNER, leader).unwrap();
+    }
+
+    #[tokio::test]
+    async fn hung_leader_short_timeout_follower() {
+        let judge = Arc::new(PendingJudge::default());
+        let c = pooling_with(&judge);
+        let target = "http://hung.test:9/v1";
+        // The leader's judgement never answers, inside its long bound; the follower's bound is short.
+        let leader = c
+            .open(
+                OWNER,
+                NEED,
+                &OpenDesc {
+                    timeout_ms: 30_000,
+                    ..desc(target)
+                },
+            )
+            .expect("the judgement pends");
+        let follower = c
+            .open(
+                OWNER,
+                NEED,
+                &OpenDesc {
+                    timeout_ms: 300,
+                    ..desc(target)
+                },
+            )
+            .expect("the judgement pends");
+        let mut buf = [0_u8; 64];
+        let read = tokio::time::timeout(
+            Duration::from_secs(5),
+            std::future::poll_fn(|cx| c.poll_read(OWNER, follower, cx, &mut buf)),
+        )
+        .await
+        .expect("the follower's read is answered at its own bound, not the leader's");
+        assert_eq!(read.map(drop), Err(ConnError::Timeout));
+        assert!(
+            read_now(&c, leader).is_pending(),
+            "the leader still waits, inside its own bound"
+        );
+        c.close(OWNER, follower).unwrap();
+        c.close(OWNER, leader).unwrap();
+    }
+}
+
 /// A need whose declaration is refused is not served: a re-declaration refused (here: a target carrying a userinfo)
 /// leaves no earlier native record behind, so an open of that need is refused and nothing is dialled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
