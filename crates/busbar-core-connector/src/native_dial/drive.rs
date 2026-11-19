@@ -468,7 +468,7 @@ impl NativeConnection {
                 return Ok(());
             };
             session
-                .consumed(stream, count, std::time::Instant::now())
+                .consumed(stream, count, super::read_clock().0)
                 .map_err(|ended| super::session_failure(&ended))?;
             self.apply_outbound()?;
         }
