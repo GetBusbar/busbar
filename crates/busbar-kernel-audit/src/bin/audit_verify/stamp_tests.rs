@@ -11,13 +11,13 @@ fn signer() -> AuditSigningKey {
     AuditSigningKey::from_seed(&[42; 32])
 }
 
-/// The link page's content rows: every field but the optional records tail and the link trailer.
+/// The link page's content rows: every field but the optional tails and the link trailer.
 fn content() -> Vec<(&'static str, Kind)> {
-    layout(LINK)
+    tailed_layout(LINK)
         .unwrap()
         .into_iter()
         .filter(|&(name, _, optional)| {
-            !optional && !matches!(name, "linked_ms" | "seq" | "prev_hash")
+            optional.is_none() && !matches!(name, "linked_ms" | "seq" | "prev_hash")
         })
         .map(|(name, kind, _)| (name, kind))
         .collect()
