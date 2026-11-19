@@ -98,56 +98,6 @@ pub(crate) struct PendingDial {
     pub(crate) within: Within,
 }
 
-/// THE DIAL'S ONE BOUND (`PendingDial::open_timeout`, from the open's one clock reading): the judgement's wait, the
-/// connect and the TLS handshake are all spent from it. A judgement that pends is not given a fresh bound when it
-/// answers: the dial gets only what is left, and past it the open is answered `Timeout` (stage DEADLINE) with
-/// nothing dialled. The reader parked on the pended judgement is woken when it passes.
-pub(crate) struct DialBound {
-    /// When it passes; `None` = no instant names it (an unbounded wait).
-    pub(crate) at: Option<Instant>,
-    /// The waiting reader's wake at `at`, made the first time the judgement pends.
-    timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
-}
-
-impl DialBound {
-    /// `whole` from `from` (the operation's one clock reading).
-    pub(crate) fn new(from: Instant, whole: Duration) -> Self {
-        Self {
-            at: from.checked_add(whole),
-            timer: None,
-        }
-    }
-
-    /// Whether it has passed while the judgement pends; `cx`'s waker is woken when it does.
-    fn passed(&mut self, cx: &mut Context<'_>) -> bool {
-        let Some(at) = self.at else {
-            return false;
-        };
-        if self.timer.is_none() {
-            let _entered = crate::io::enter_process_runtime();
-            if tokio::runtime::Handle::try_current().is_err() {
-                // Off any runtime no timer can wake the reader: the bound still holds at every poll.
-                return crate::clock::now() >= at;
-            }
-            self.timer = Some(Box::pin(tokio::time::sleep_until(
-                tokio::time::Instant::from_std(at),
-            )));
-        }
-        self.timer
-            .as_mut()
-            .is_some_and(|timer| std::future::Future::poll(timer.as_mut(), cx).is_ready())
-    }
-
-    /// What is left of it at `now` for the connect and the handshake (`whole` where no instant names its end);
-    /// `None` once it has passed.
-    fn left(&self, whole: Duration, now: Instant) -> Option<Duration> {
-        match self.at {
-            None => Some(whole),
-            Some(at) => at.checked_duration_since(now).filter(|left| !left.is_zero()),
-        }
-    }
-}
-
 /// Where an entry's connection is.
 pub(crate) enum State {
     /// The judge has not answered yet.
