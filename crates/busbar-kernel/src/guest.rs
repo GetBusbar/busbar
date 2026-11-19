@@ -280,6 +280,31 @@ impl GuestList {
     }
 }
 
+/// Whether a request path is in the one spelling a line is matched against (RFC 3986 §6.2.2):
+/// no `.` or `..` segment, a percent-encoded dot counting as a dot (§2.3), and no empty segment
+/// between two slashes. A percent-encoded slash is not a separator and stays inside its segment.
+fn normal_path(path: &str) -> bool {
+    !path.contains("//") && !path.split('/').any(dot_segment)
+}
+
+/// Whether `segment` is `.` or `..`, each dot spelled `.` or `%2e` / `%2E`.
+fn dot_segment(segment: &str) -> bool {
+    let mut rest = segment.as_bytes();
+    let mut dots = 0;
+    while !rest.is_empty() {
+        rest = match rest {
+            [b'.', tail @ ..] => tail,
+            [b'%', b'2', e, tail @ ..] if e.eq_ignore_ascii_case(&b'e') => tail,
+            _ => return false,
+        };
+        dots += 1;
+        if dots > 2 {
+            return false;
+        }
+    }
+    dots > 0
+}
+
 #[cfg(test)]
 #[path = "tests/guest_tests.rs"]
 mod tests;
