@@ -21,10 +21,6 @@ const PLANE_DRIVER: &str =
 
 /// Files not in R131's path list, relative to the repository root, each with why.
 const LEFT_OUT: &[(&str, &str)] = &[
-    (
-        "crates/plugin-loader/tests/streaming_media.rs",
-        "forges a Statement and plane tail to test the loader's Plane::context: needs the statement/kind-tail forging rows (Gaps 3 and 4, not built)",
-    ),
     ("crates/plugin-loader/tests/fixtures/dispatch_test_plugin.rs", HAND_FIXTURE),
     (
         "crates/plugin-loader/tests/fixtures/hook_door_plugin.rs",
