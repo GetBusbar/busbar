@@ -303,13 +303,16 @@ impl SelectedPolicy {
         )
     }
 
+    /// The rules of `groups` against `available`; `target_errors` (the targets' own refusals)
+    /// are reported after the group checks, as one compile always reported them.
     fn compile_groups(
         groups: &BTreeMap<String, GroupCfg>,
         cost: Arc<CostModel>,
         available: Arc<Availability>,
         previous: Option<&Self>,
-        mut errors: Vec<String>,
+        target_errors: Vec<String>,
     ) -> Result<PendingSelectedPolicy, Vec<String>> {
+        let mut errors = Vec::new();
         crate::config::groups::validate_groups(groups, &|_| true, &mut errors);
         if groups.len() != cost.groups().len() {
             errors.push("selected policy and current group model differ".into());
