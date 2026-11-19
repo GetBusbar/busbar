@@ -120,6 +120,23 @@ empty tail is never framed, so each record has one framing.
 | 61 | `labels[].name` | text | records tail |
 | 62 | `labels[].value` | text | records tail |
 
+### The delivery tail
+
+Positions 63 to 65 follow the unit's other facts ONLY when the record seals how
+the unit's answer reached its caller. A record without it has no delivery tail;
+a verifier frames it exactly when the published record carries
+`delivery_state`, whether or not it carries a records tail.
+`delivery_state` is `whole`, `part` or `none`; `delivery_reason` is empty when
+`whole`, else `caller_gone`, `deadline`, `cancelled`, `protocol`,
+`transport_fault` or `shutdown`; `delivery_body_bytes` counts the body bytes
+made for the answer, HTTP framing excluded.
+
+| Position | Field | Kind | Present |
+| --- | --- | --- | --- |
+| 63 | `delivery_state` | text | delivery tail |
+| 64 | `delivery_reason` | text | delivery tail |
+| 65 | `delivery_body_bytes` | number | delivery tail |
+
 ## Key representation and validation
 
 The rate-card key is represented and validated exactly as in V5 and V6:
