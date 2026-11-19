@@ -199,15 +199,18 @@ fn record_digest(record: &Value, default_recipe: &str) -> Result<String> {
             }
         }
     }
-    let layout = layout(recipe(name)?)?;
-    let framed_tail = layout
-        .iter()
-        .find(|(_, _, optional)| *optional)
-        .is_some_and(|(first, _, _)| record.get(*first).is_some());
+    let layout = tailed_layout(recipe(name)?)?;
+    // A tail is framed exactly when the record carries its first field.
+    let framed = |tail: &str| {
+        layout
+            .iter()
+            .find(|(_, _, optional)| *optional == Some(tail))
+            .is_some_and(|(first, _, _)| record.get(*first).is_some())
+    };
     let order: Vec<(&str, Kind)> = layout
-        .into_iter()
-        .filter(|(_, _, optional)| !optional || framed_tail)
-        .map(|(field, kind, _)| (field, kind))
+        .iter()
+        .filter(|(_, _, optional)| optional.is_none_or(|tail| framed(tail)))
+        .map(|&(field, kind, _)| (field, kind))
         .collect();
     let mut digest = Digest::new(Framing::LengthPrefixed);
     let mut index = 0;
