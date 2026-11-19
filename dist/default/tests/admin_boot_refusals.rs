@@ -58,8 +58,9 @@ const BOOT_133: &str = include_str!(
     "../../../testing/shadow-oracle/golden/1.5.5/cells/boot.refusal__BOOT-133__boot.json"
 );
 
-/// The auth block of a closed admin posture: no data chain, the operator credential as the admin chain.
-const OPERATOR_ADMIN: &str = "auth:\n  chain: []\n  admin_auth: [admin-tokens]\n";
+/// The auth block of a closed admin posture: the `keys` verifier as the data chain (1.6.0 refuses an empty
+/// one), the operator credential as the admin chain.
+const OPERATOR_ADMIN: &str = "auth:\n  chain: [keys]\n  admin_auth: [admin-tokens]\n";
 
 fn workdir(tag: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
