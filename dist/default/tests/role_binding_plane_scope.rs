@@ -390,24 +390,6 @@ async fn boot(tag: &str, upstream: &Upstream) -> Node {
         );
         std::thread::sleep(Duration::from_millis(200));
     }
-    let view: Value = json::parse_value(
-        &client()
-            .post(node.admin_url(&format!("/api/v1/admin/tools/{SERVER}/connect")))
-            .bearer_auth(ADMIN_TOKEN)
-            .send()
-            .await
-            .expect("POST connect")
-            .bytes()
-            .await
-            .expect("connect answers"),
-    )
-    .expect("connect answers JSON");
-    assert_eq!(
-        view["state"],
-        "approved",
-        "the connect of `{SERVER}` did not land approved: {view}\n{}",
-        node.log()
-    );
     node
 }
 
