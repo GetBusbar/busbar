@@ -13,8 +13,8 @@
 mod common;
 mod e2e_support;
 
-use e2e_support::{Deployment, Node, bearer, closed_port, send};
-use serde_json::{Value, json};
+use e2e_support::{bearer, closed_port, send, Deployment, Node};
+use serde_json::{json, Value};
 
 /// The registered agent's name.
 const AGENT: &str = "conformance-agent";
