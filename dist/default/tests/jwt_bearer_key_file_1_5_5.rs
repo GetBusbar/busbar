@@ -47,7 +47,12 @@ fn boot_1_5_5(dir: &Path, key_path: &Path) -> common::chat_spend::Gateway {
     let config = dir.join("config.yaml");
     std::fs::write(&config, busbar_contract::yaml::to_string(&doc).unwrap()).unwrap();
     let providers = dir.join("providers.yaml");
-    std::fs::write(&providers, common::chat_spend::providers_yaml(9)).unwrap();
+    // `error_map` is required on a written catalog entry (the llm plane's D_PROVIDER_SCHEMA).
+    std::fs::write(
+        &providers,
+        "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n",
+    )
+    .unwrap();
     let path = key_path.to_str().expect("a UTF-8 test path").to_owned();
     common::chat_spend::Gateway::spawn(dir, &config, &providers, data, admin, &[("SA_PATH", &path)])
 }
