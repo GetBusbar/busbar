@@ -3921,11 +3921,7 @@ mod native_exchange {
             "the caller parks on its ticket"
         );
         assert!(wakes.lock().unwrap().is_empty(), "nothing woke it yet");
-        let refuse = pended
-            .lock()
-            .unwrap()
-            .take()
-            .expect("the judgement pended");
+        let refuse = pended.lock().unwrap().take().expect("the judgement pended");
         refuse(Err(busbar_contract::abi::host::service::DEST_METADATA));
         assert_eq!(
             *wakes.lock().unwrap(),
@@ -3977,10 +3973,7 @@ mod native_exchange {
     async fn a_request_bound_past_the_clock_is_no_bound_of_its_own() {
         let now = Instant::now();
         assert_eq!(due_at(now, 0), None, "0 is no bound of its own");
-        assert_eq!(
-            due_at(now, 300),
-            Some(now + Duration::from_millis(300))
-        );
+        assert_eq!(due_at(now, 300), Some(now + Duration::from_millis(300)));
         let last = last_instant(now);
         assert_eq!(due_at(last, u64::MAX), None, "past the clock: no bound");
         assert_eq!(due_at(last, 1_000), None);
@@ -4056,7 +4049,12 @@ mod native_exchange {
         if c.slab.check_need(owner, NEED).is_ok() {
             held.push("table needs");
         }
-        if c.anchored.lock().unwrap().keys().any(|(o, _, _)| *o == owner) {
+        if c.anchored
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|(o, _, _)| *o == owner)
+        {
             held.push("sealed destinations");
         }
         if c.member_anchored.lock().unwrap().0.contains_key(&owner) {
@@ -4152,7 +4150,11 @@ mod native_exchange {
         let far = format!("http://{}/v1", listener.local_addr().unwrap());
         let config = crate::tls::client::build_client_config(&EgressTrust::default())
             .expect("a client config");
-        let c = Connector::serving(Arc::new(loopback), Some(Arc::new(config)), Arc::new(|_, _| {}));
+        let c = Connector::serving(
+            Arc::new(loopback),
+            Some(Arc::new(config)),
+            Arc::new(|_, _| {}),
+        );
         c.carry_natively(vec![carrier(CARRIER_HTTP)], storage())
             .unwrap();
         let key = rcgen::KeyPair::generate().expect("a key");
@@ -4165,7 +4167,11 @@ mod native_exchange {
 
         let neighbour = hold(&c, OWNER, &far, &pin);
         let mut live = hold(&c, InstanceId(10), &far, &pin);
-        assert_eq!(records_of(&c, live), EVERY, "a live instance holds its records");
+        assert_eq!(
+            records_of(&c, live),
+            EVERY,
+            "a live instance holds its records"
+        );
         let mut gone = Vec::new();
         for cycle in 11..16 {
             let next = hold(&c, InstanceId(cycle), &far, &pin);
