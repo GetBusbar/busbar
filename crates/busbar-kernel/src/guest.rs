@@ -258,8 +258,13 @@ impl GuestList {
         &self.lines
     }
 
+    /// A path that is not in its normal form ([`normal_path`]) matches no line: it never reaches
+    /// the line another spelling of it would name.
     #[must_use]
     pub fn matched(&self, method: &str, path: &str, fields: &[(&str, &[u8])]) -> Matched<'_> {
+        if !normal_path(path) {
+            return Matched::NoRoute;
+        }
         let mut miss = None;
         for line in &self.lines {
             let route = line.route.view();
