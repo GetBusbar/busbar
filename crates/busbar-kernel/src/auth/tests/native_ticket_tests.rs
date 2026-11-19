@@ -757,6 +757,6 @@ fn ticket_cap_expiry_frees_a_slot_and_the_node_is_bounded_across_keys() {
     node.hold("fresh", NOW + 30, NOW)
         .expect("a redeemed ticket frees a node slot");
     assert!(node.hold("fresh", NOW + 30, NOW).is_err());
-    node.hold("fresh", NOW + 90, NOW + 30)
+    node.hold("later", NOW + 90, NOW + 30)
         .expect("every key's expired tickets are let go before the node is called full");
 }
