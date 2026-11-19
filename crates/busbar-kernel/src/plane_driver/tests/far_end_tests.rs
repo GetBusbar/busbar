@@ -709,6 +709,80 @@ fn rig(
     }
 }
 
+/// The write-ahead journal's two writes, counted.
+#[derive(Default)]
+struct Counted {
+    dispatched: AtomicU64,
+    abandoned: AtomicU64,
+}
+impl Journal for Counted {
+    fn dispatched(&self, _: &Dispatched) -> Result<(), DurabilityUnavailable> {
+        self.dispatched.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    fn abandoned(&self, _: &Dispatched) {
+        self.abandoned.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// The rig's walk for a probe round driven from outside this module (`port_probes_tests`
+/// `a_probe_writes_no_dispatch_record`): pool `p`, its member `m0` (destination 1) at `a.test`,
+/// which answers a 200 when `served`, else refuses the open. Its journal counts both writes.
+pub(crate) struct ProbeEgress {
+    pub(crate) egress: Arc<Egress>,
+    table: Arc<Table>,
+    book: Arc<Book>,
+    journal: Arc<Counted>,
+}
+
+impl ProbeEgress {
+    pub(crate) fn new(served: bool) -> Self {
+        let script = if served {
+            Script::Answer(200, None, vec![b""])
+        } else {
+            Script::Refused
+        };
+        let mut r = rig(&[("a.test", script)], OnExhausted::Status503, None);
+        let journal = Arc::new(Counted::default());
+        r.egress.journal = Arc::clone(&journal) as Arc<dyn Journal>;
+        Self {
+            egress: Arc::new(r.egress),
+            table: r.table,
+            book: r.book,
+            journal,
+        }
+    }
+
+    /// How many connections the far end was asked to open.
+    pub(crate) fn opened(&self) -> usize {
+        self.table.opened.lock().unwrap().len()
+    }
+
+    /// The write-ahead journal's (dispatch, abandon) records.
+    pub(crate) fn journal(&self) -> (u64, u64) {
+        (
+            self.journal.dispatched.load(Ordering::SeqCst),
+            self.journal.abandoned.load(Ordering::SeqCst),
+        )
+    }
+
+    /// The member budget the walk spent and refunded.
+    pub(crate) fn budget(&self) -> (u64, u64) {
+        (
+            self.book.spent.load(Ordering::SeqCst),
+            self.book.refunded.load(Ordering::SeqCst),
+        )
+    }
+
+    /// The outcomes the breaker was told as organic traffic, and as probe findings.
+    pub(crate) fn outcomes(&self) -> (Vec<(DestinationId, Outcome)>, Vec<(DestinationId, Outcome)>) {
+        (
+            self.book.observed.lock().unwrap().clone(),
+            self.book.probed.lock().unwrap().clone(),
+        )
+    }
+}
+
 fn token() -> Pass<Route> {
     let kernel = crate::teller::Kernel::new();
     Pass::mint(kernel.seal())
