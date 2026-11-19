@@ -520,15 +520,15 @@ mod routed {
         )]);
         let store = ready(crate::real_store::core());
         let gov = Arc::new(ready(GovState::new_with_core(store, None, None)).unwrap());
-        let cost = Arc::new(
-            CostModel::resolve_parts(None, 0, &groups).with_plane_fees(&BTreeMap::from([(
+        let cost = Arc::new(CostModel::resolve_parts(None, 0, &groups).with_plane_fees(
+            &BTreeMap::from([(
                 "seat".into(),
                 PlaneFees {
                     per_request: FEE,
                     per_session: 0,
                 },
-            )])),
-        );
+            )]),
+        ));
         let money = Arc::new(PlaneMoney::new(Arc::clone(&gov), Arc::new(Posted)));
         let billing = PortBilling::new(
             Arc::clone(&money),
@@ -694,7 +694,11 @@ mod routed {
         let mut held = Vec::new();
         for unit in 1..=2 {
             let c = charge(&b, &key, unit, "frontier");
-            assert_eq!(admitted(&c).pool(), format!("seat{SEP}frontier"), "unit {unit}");
+            assert_eq!(
+                admitted(&c).pool(),
+                format!("seat{SEP}frontier"),
+                "unit {unit}"
+            );
             assert_eq!(c.downgraded, None, "no downgrade while under the cap");
             assert_eq!(c.members, lanes(&["m1"]));
             held.push(c);
@@ -702,7 +706,11 @@ mod routed {
         assert_eq!(usage(&b, &pool_bucket("frontier")), (2, 20));
 
         let c = charge(&b, &key, 3, "frontier");
-        assert_eq!(c.downgraded.as_deref(), Some("value"), "downgraded, not refused");
+        assert_eq!(
+            c.downgraded.as_deref(),
+            Some("value"),
+            "downgraded, not refused"
+        );
         assert_eq!(c.domain, Some(RequestDomain::NamedPool("value".into())));
         assert_eq!(c.pool.as_deref(), Some(&*format!("seat{SEP}value")));
         assert_eq!(
@@ -725,7 +733,11 @@ mod routed {
             (1, FEE),
             "the downgrade pool's bucket carries the request and its fee"
         );
-        assert_eq!(usage(&b, "k"), (3, 30), "the key's own bucket counts all three");
+        assert_eq!(
+            usage(&b, "k"),
+            (3, 30),
+            "the key's own bucket counts all three"
+        );
         assert_eq!(b.money.open_units(), 3);
     }
 
@@ -756,7 +768,10 @@ mod routed {
             "the chain walked first -> second -> third before the revisit guard: {blocked:?}"
         );
         let (_, _, words, _) = crate::ingress::limit_refusal("", blocked);
-        assert!(words.contains("pool 'third'"), "the refusal names the last pool: {words}");
+        assert!(
+            words.contains("pool 'third'"),
+            "the refusal names the last pool: {words}"
+        );
         assert_eq!(b.money.open_units(), 1, "a refused unit opens no money");
         for pool in ["first", "second", "third"] {
             let expected = if pool == "first" { (1, FEE) } else { (0, 0) };
@@ -796,7 +811,11 @@ mod routed {
         );
         assert_eq!(b.money.open_units(), 2);
         assert_eq!(usage(&b, &pool_bucket("frontier")), (2, 20));
-        assert_eq!(usage(&b, "k"), (2, 20), "the refused unit is charged nothing");
+        assert_eq!(
+            usage(&b, "k"),
+            (2, 20),
+            "the refused unit is charged nothing"
+        );
     }
 
     /// Row 285: a downgrade target with no member the key may reach (`crew` is member-granted and
@@ -820,7 +839,10 @@ mod routed {
         }
         let before = (usage(&b, &pool_bucket("frontier")), usage(&b, "k"));
         let c = charge(&b, &key, 3, "frontier");
-        assert_eq!(c.downgraded, None, "never re-pooled into a pool with no member");
+        assert_eq!(
+            c.downgraded, None,
+            "never re-pooled into a pool with no member"
+        );
         assert!(matches!(
             budget_refusal(&c),
             LimitBlocked::Limit { metric: "budget", pool: Some(pool), .. } if pool == "frontier"
@@ -850,7 +872,10 @@ mod routed {
         assert_eq!(on_value.downgraded.as_deref(), Some("value"));
         assert_eq!(admitted(&on_value).pool(), format!("seat{SEP}value"));
         assert_eq!(
-            (usage(&b, &pool_bucket("frontier")), usage(&b, &pool_bucket("value"))),
+            (
+                usage(&b, &pool_bucket("frontier")),
+                usage(&b, &pool_bucket("value"))
+            ),
             ((1, FEE), (1, FEE)),
             "the new route's plan charges the downgrade pool's bucket, not the exhausted one"
         );
@@ -878,7 +903,11 @@ mod routed {
         let key = team_key(None);
         let c = charge(&b, &key, 1, "frontier");
         let request = admitted(&c).clone();
-        assert_eq!(usage(&b, "k"), (1, FEE), "admission counted the request and its fee");
+        assert_eq!(
+            usage(&b, "k"),
+            (1, FEE),
+            "admission counted the request and its fee"
+        );
         let ctx = crate::teller::UnitCtx {
             call: busbar_contract::caps::CallId::UNBOUND,
             key: request.unit(),
@@ -890,7 +919,8 @@ mod routed {
         };
         // Every member answered 503: the far end was dialled, nothing was served or reported.
         b.money.dialled(&ctx);
-        b.billing.settle(request.unit(), super::super::end_of(503, false));
+        b.billing
+            .settle(request.unit(), super::super::end_of(503, false));
         assert_eq!(b.money.open_units(), 0, "the unit is settled");
         for bucket in ["k".to_owned(), pool_bucket("frontier")] {
             assert_eq!(
@@ -898,7 +928,11 @@ mod routed {
                 (1, 0),
                 "{bucket}: the dialled unit counts its request and spends nothing"
             );
-            assert_eq!(rows(&b, &bucket), Vec::<(String, String)>::new(), "{bucket}: no lane row");
+            assert_eq!(
+                rows(&b, &bucket),
+                Vec::<(String, String)>::new(),
+                "{bucket}: no lane row"
+            );
         }
     }
 
@@ -914,7 +948,11 @@ mod routed {
         ]);
         let key = team_key(Some(&["frontier", "crew", "m1"]));
         let empty = charge(&b, &key, 1, "crew");
-        assert_eq!(empty.walked, Err(AdmissionError::Scope), "no member: refused at the walk");
+        assert_eq!(
+            empty.walked,
+            Err(AdmissionError::Scope),
+            "no member: refused at the walk"
+        );
         assert!(matches!(
             crate::plane_driver::port_admission::forward_refused(AdmissionError::Scope),
             crate::plane_driver::port_session::SessionError::AdmissionRefused(refusal)
@@ -946,7 +984,10 @@ mod routed {
         let before = (usage(&b, "k"), rows(&b, "k"));
         let child = charge(&b, &key, 2, "crew");
         assert_eq!(child.walked, Err(AdmissionError::Scope));
-        assert!(child.admitted.is_none(), "no admission was asked for the child");
+        assert!(
+            child.admitted.is_none(),
+            "no admission was asked for the child"
+        );
         assert_eq!(b.money.open_units(), 1, "only the parent is open");
         assert!(parent_request.is_live(), "the parent is untouched");
         assert_eq!(
@@ -966,14 +1007,24 @@ mod routed {
     fn opened_lane_refuses_a_routed_unit_with_no_member() {
         let b = book(Vec::new());
         let key = team_key(Some(&["frontier", "crew", "m1"]));
-        assert_eq!(charge(&b, &key, 1, "crew").walked, Err(AdmissionError::Scope));
-        assert!(b.money.usage(UnitKey::new(1)).is_none(), "no money under any lane");
+        assert_eq!(
+            charge(&b, &key, 1, "crew").walked,
+            Err(AdmissionError::Scope)
+        );
+        assert!(
+            b.money.usage(UnitKey::new(1)).is_none(),
+            "no money under any lane"
+        );
         let routed = charge(&b, &key, 2, "frontier");
         let (lane, _) = b
             .money
             .usage(admitted(&routed).unit())
             .expect("the routed unit is open");
-        assert_eq!(lane, format!("seat{SEP}"), "the seat's own lane, never the empty one");
+        assert_eq!(
+            lane,
+            format!("seat{SEP}"),
+            "the seat's own lane, never the empty one"
+        );
     }
 
     /// Row 288 (a source rule over the deleted door_steps.rs): no defaulted lane reaches a money
