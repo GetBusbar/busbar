@@ -639,7 +639,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-webrequest"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-hook-webrequest?rev=b67d2c8910a418f5171d7ed347177b60aa255f28#b67d2c8910a418f5171d7ed347177b60aa255f28"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-hook-webrequest?rev=f650219250f17d04e60903ac94fd9deb58e1145b#f650219250f17d04e60903ac94fd9deb58e1145b"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
