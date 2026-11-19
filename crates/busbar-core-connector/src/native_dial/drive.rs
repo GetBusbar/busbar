@@ -1113,11 +1113,12 @@ mod tests {
             if std::env::var(CHILD).as_deref() == Ok(name.as_str()) {
                 return true;
             }
-            let output = std::process::Command::new(std::env::current_exe().expect("this test binary"))
-                .args(["--exact", &name, "--nocapture"])
-                .env(CHILD, &name)
-                .output()
-                .expect("run this test in its own process");
+            let output =
+                std::process::Command::new(std::env::current_exe().expect("this test binary"))
+                    .args(["--exact", &name, "--nocapture"])
+                    .env(CHILD, &name)
+                    .output()
+                    .expect("run this test in its own process");
             let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
                 output.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed"),

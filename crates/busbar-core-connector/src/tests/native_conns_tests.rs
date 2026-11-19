@@ -4843,7 +4843,11 @@ async fn a_pended_judgement_keeps_resolution_faults_distinct_from_refusals() {
         let reason = DeclaredConns::conn_refusal(&connector, OWNER, conn);
         let text = super::verdict_text(verdict);
         if answer == ConnError::Fault {
-            assert_eq!(reason, Some(NeedRefusal::Unreached(text.to_owned())), "{host}");
+            assert_eq!(
+                reason,
+                Some(NeedRefusal::Unreached(text.to_owned())),
+                "{host}"
+            );
         } else {
             assert_eq!(reason, Some(NeedRefusal::Policy(text)), "{host}");
         }
@@ -4998,7 +5002,9 @@ async fn a_proxy_judgement_refusal_keeps_its_typed_answer() {
         ))
     );
     assert_eq!(
-        unreached.failure_cause(OWNER, conn).map(|cause| cause.stage),
+        unreached
+            .failure_cause(OWNER, conn)
+            .map(|cause| cause.stage),
         Some(super::native_dial::stage::PROXY),
         "the proxy's stage"
     );
