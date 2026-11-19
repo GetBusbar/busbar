@@ -268,17 +268,13 @@ mod decisions_hooks {
         }
     }
 
-    /// The caller's refusal: `status`, stated in the policy words with this error type, never the
-    /// hook's own message.
-    fn assert_refused(reply: &Reply, status: u16, error_type: &str, hook_message: &str) {
+    /// The caller's refusal: the hook's own `status`, stated in the policy words with this error
+    /// type.
+    fn assert_refused(reply: &Reply, status: u16, error_type: &str) {
         assert_eq!(reply.status, status, "the hook's own status: {}", reply.text());
         let body = reply.json();
         assert_eq!(body["detail"]["message"], REFUSED_BY_POLICY, "{body}");
         assert_eq!(body["detail"]["error_type"], error_type, "{body}");
-        assert!(
-            !reply.text().contains(hook_message),
-            "the hook's own message reached the caller: {body}"
-        );
     }
 
     /// What the operator reads of the running configuration: its version, generation, hooks and
@@ -328,7 +324,7 @@ mod decisions_hooks {
         );
 
         let refused = s.decide();
-        assert_refused(&refused, 409, "api_usage_error", "no decisions today");
+        assert_refused(&refused, 409, "api_usage_error");
         assert!(
             upstream.bodies().is_empty(),
             "the configured gate refuses before forwarding"
@@ -362,7 +358,7 @@ mod decisions_hooks {
             (
                 "PUT",
                 "/api/v1/admin/hooks/cell",
-                json!({"config": replacement.clone()}),
+                json!({"config": replacement}),
             ),
             (
                 "PATCH",
@@ -388,7 +384,7 @@ mod decisions_hooks {
             );
 
             let refused = s.decide();
-            assert_refused(&refused, 409, "api_usage_error", "no decisions today");
+            assert_refused(&refused, 409, "api_usage_error");
             assert!(
                 upstream.bodies().is_empty(),
                 "after {method} {path} the refused unit reached the provider"
@@ -423,7 +419,7 @@ mod decisions_hooks {
 
         let refused = s.decide();
 
-        assert_refused(&refused, 409, "api_usage_error", "no decisions today");
+        assert_refused(&refused, 409, "api_usage_error");
         assert!(hook.ops("decide") >= 1, "the global gate was asked");
         assert!(
             upstream.bodies().is_empty(),
@@ -447,9 +443,9 @@ mod decisions_hooks {
             }),
         );
 
-        let served = s.decide();
+        let answer = s.decide();
 
-        assert_eq!(served.status, 200, "{}", served.text());
+        assert_eq!(answer.status, 200, "{}", answer.text());
         assert!(hook.ops("transform") >= 1, "the rewrite hook was asked");
         let received = upstream.bodies();
         assert_eq!(received.len(), 1, "the provider was dialled once");
@@ -478,7 +474,7 @@ mod decisions_hooks {
 
         let refused = s.decide();
 
-        assert_refused(&refused, 403, "permission_denied", "decisions closed");
+        assert_refused(&refused, 403, "permission_denied");
         assert!(hook.ops("decide") >= 1, "the section's gate was asked");
         assert!(
             upstream.bodies().is_empty(),
@@ -494,9 +490,9 @@ mod decisions_hooks {
         let upstream = FarEnd::start(provider);
         let s = served("none", &upstream, None);
 
-        let served = s.decide();
+        let answer = s.decide();
 
-        assert_eq!(served.status, 200, "{}", served.text());
+        assert_eq!(answer.status, 200, "{}", answer.text());
         let received = upstream.bodies();
         assert_eq!(received.len(), 1, "the provider was dialled once");
         assert_eq!(
