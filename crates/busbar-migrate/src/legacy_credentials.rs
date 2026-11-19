@@ -24,11 +24,12 @@ pub const MIGRATED: &str = "$migrated";
 /// The 1.5.5 style word this pass binds.
 const JWT_BEARER: &str = "jwt-bearer";
 
-/// One slot in the plan's side table: the instance's document path and the pointer, relative to its
-/// `config`, whose value is 1.5.5's.
+/// One slot in the plan's side table: the auth instance and the pointer, relative to its config bag,
+/// whose value is 1.5.5's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
-    /// The instance's path in the document, for example `["auth", "p-outbound"]`.
+    /// The auth instance core opens, for example `["auth", "p-outbound"]` (a provider's implicit
+    /// binding).
     pub instance: Vec<String>,
     /// The RFC 6901 pointer into the instance's `config`.
     pub pointer: String,
