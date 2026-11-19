@@ -579,8 +579,7 @@ fn legacy_identity_selector_does_not_parse_member_tls_bundle() {
     assert!(anchors.client_identity.is_none());
     assert!(anchors.key_pin.is_none());
     assert_eq!(
-        split.visible_bag["members"]["member"]["client_identity"],
-        member["client_identity"],
+        split.visible_bag["members"]["member"]["client_identity"], member["client_identity"],
         "the plane's own identity text is left to the plane"
     );
     assert_eq!(
@@ -641,8 +640,7 @@ fn member_tls_rules_reject_candidate_before_apply_and_ignore_unselected_sections
     .expect("an unselected section is not judged");
     assert_eq!(split.definitions.len(), 0, "it makes no member");
     assert_eq!(
-        split.visible_bag["elsewhere"],
-        unselected["elsewhere"],
+        split.visible_bag["elsewhere"], unselected["elsewhere"],
         "it stays in the plane's bag as written"
     );
 }

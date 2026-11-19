@@ -364,7 +364,10 @@ pub trait Needs: Send + Sync + 'static {
         n: OpenNeed<'_>,
         res: &mut NeedOut<'_>,
     ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send;
-    /// b = open_flag bits, data0 = negotiated ALPN.
+    /// b = open_flag bits, data0 = negotiated ALPN, data1 = the far end's channel binding (RFC 5929
+    /// section 4.1 `tls-server-end-point`: its leaf certificate hashed with the certificate's
+    /// signature hash, SHA-256 for MD5, SHA-1 and SHA-256; 32, 48 or 64 bytes). Additive: a plugin
+    /// reading only data0 is unaffected.
     fn starttls(
         &self,
         cx: &Caller<'_>,
