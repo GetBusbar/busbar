@@ -725,9 +725,9 @@ members = ["."]
 [workspace.dependencies]
 # Test-only (dev-dependency): its admin_application and migration_table_hook root test sources. house/oss-green
 # 4a91545 re-aims them onto the current root fixtures and hook model (the door-era bea7485 named removed root items).
-busbar-hook-webrequest = { git = "https://github.com/GetBusbar/busbar-hook-webrequest", rev = "7b5e7a4b968307e9c67e36c77d32d56b6d860f70" }
-busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "583201564eb16007d28147b8b7d9eb9d25428eb9" }
-busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "fa3f8f6bbd0c8235211e4e5bf1af443e8c24fdd9" }
+busbar-hook-webrequest = { git = "https://github.com/GetBusbar/busbar-hook-webrequest", rev = "5329343a7ac68ee3a30549f6b56fb85676ab8ab2" }
+busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "25a2f9ff5d91f0ce81f8287ec83d2852cdf66bbb" }
+busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "4187f3b3df326ed12262aa98aa0c6dd78d7ffe80" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header.
 busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "a3de8569e94e2356eb86eff7d0fcf95921e59c77" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
@@ -735,8 +735,8 @@ busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-adm
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "15293417eaf9b7a38fbf0dd7bfd31665955b6294" }
 # auth-oidc dev a19d113327 (security item 3, #59 + #62): discovery and the JWKS in open-web, the
 # token exchange in the default class named per request (a private IdP refused unless allowlisted).
-busbar-auth-oidc = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "96efc92556f352c5c1c17b0540a801e038b1ace1" }
-busbar-auth-oidc-plugin = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "96efc92556f352c5c1c17b0540a801e038b1ace1" }
+busbar-auth-oidc = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "30db50471250206ffc2c5bc7beb75371ceca6736" }
+busbar-auth-oidc-plugin = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "30db50471250206ffc2c5bc7beb75371ceca6736" }
 busbar-export-file = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "f5d41134be311a027cfbd8196172b341347f6e7d" }
 busbar-export-file-plugin = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "f5d41134be311a027cfbd8196172b341347f6e7d" }
 busbar-export-otlp = { git = "https://github.com/GetBusbar/busbar-export-otlp", rev = "d587adce8f5cc2d5e11da7136516871eb35655e4" }
@@ -769,7 +769,7 @@ busbar-export-webhook-plugin = { git = "https://github.com/GetBusbar/busbar-expo
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
-busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "641656e12ea246a914be3997e21b46e69625d9a1" }
+busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "696b40232ab175b04a962967e81489df6ace172a" }
 # THE OAUTH MINTING STYLES (kind: auth): the logic crate the root links on its `auths` axis (feature
 # `auth-oauth`; P2 D1: the kernel's own minting copies are deleted). One pin: the lane pin over predev's
 # rev that names the connection table's credential-unavailable cause in its exhaustive maps, plus the
@@ -781,14 +781,14 @@ busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", 
 # STYLE_ENDPOINT_TOKEN_URL rank 4. Its mint needs are in the provider class (security item 3,
 # busbar-auth-oauth #43, dev ce2dbffe28): a private token endpoint is refused unless
 # advanced.allow_destinations names it, as BUSBAR-3025 says.
-busbar-auth-oauth = { git = "https://github.com/GetBusbar/busbar-auth-oauth", rev = "1b8def2f8d7d85d99386dd8a902ce2623ed6c5a7" }
+busbar-auth-oauth = { git = "https://github.com/GetBusbar/busbar-auth-oauth", rev = "5505fca38ea4e61324d1450e48b04ceff3c7b5bf" }
 # THE SIGV4 STYLE (kind: auth): outbound signing and the inbound SigV4 verify, linked on the root's
 # `auths` axis (row `auth-sigv4`; P2 D1: the kernel's own SigV4 copies are deleted). One pin. The
 # pin carries the sealed-Secret port (#1021, Part 2 #54): its signing secret and session token are a
 # private `Held<Zeroizing<String>>` (busbar-auth-sigv4 #20; secret-hygiene check1, #1192).
 # On that pin, the signer logs the region warning 1.5.5 logged on every signature scoped to a
 # region defaulted at seal (`region_unread`), with the host (busbar-auth-sigv4 pin-1809-region-warn, merged onto the dev pin).
-busbar-auth-sigv4 = { git = "https://github.com/GetBusbar/busbar-auth-sigv4", rev = "029a49bd72cb738c41e519d92df65226bd8e18a9" }
+busbar-auth-sigv4 = { git = "https://github.com/GetBusbar/busbar-auth-sigv4", rev = "c2a5841eaae296aadfd2f7bc377b80f7755b892b" }
 # THE WEBHOOK-SIGNATURE STYLE (kind: auth): the inbound verify of a webhook sender's HMAC (variants
 # Twilio and Standard Webhooks), linked on the root's `auths` axis (row `auth-webhook-signature`,
 # default-on, ARCHITECT 2026-10-14: its inbound verify is an auth-chain module, so
@@ -817,7 +817,7 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # (upgrade cell BOOT-W15). d7a62c4 is 5927d5e plus the upsert-by-id fix (492c728, busbar-store-memory fj#44):
 # a parented upserted plane record is keyed on its own id, so get/delete by (kind, id) reach it.
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
-busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "9774ef589b48145c677be1ca07d08567193dd7b6" }
+busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "586efa8e927abd35c172e5633692e7d52a58955c" }
 # Published MIN-3 MCP implementation, linked through its PLUGIN header.
 busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "6a63bd0c7e4fd5cf48350005c182e2cd943226ed" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header.
