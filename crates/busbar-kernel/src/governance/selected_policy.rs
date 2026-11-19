@@ -254,6 +254,62 @@ impl SelectedPolicy {
         previous: Option<&Self>,
     ) -> Result<PendingSelectedPolicy, Vec<String>> {
         let mut errors = Vec::new();
+        // Temporary validation indexes are dropped before publication; actual target metadata
+        // remains solely in the candidate's existing routing/catalog owners.
+        let mut actual = BTreeMap::new();
+        let mut available = Availability::new();
+        for target in targets {
+            if !valid_selected_identifier(target.instance)
+                || target
+                    .resource
+                    .is_some_and(|resource| !valid_selected_identifier(resource))
+                || target.pool.is_empty()
+                || target.member.is_empty()
+            {
+                errors.push("selected target contains an invalid configured identity".into());
+                continue;
+            }
+            let key = (target.instance, target.kind, target.pool, target.member);
+            let value = (target.resource, target.attempt_accounting);
+            if actual.insert(key, value).is_some_and(|old| old != value) {
+                errors.push("one actual selected target has conflicting resource metadata".into());
+            }
+            if let Some(resource) = target.resource {
+                available
+                    .entry(target.instance.into())
+                    .or_default()
+                    .entry(resource.into())
+                    .and_modify(|supported| *supported &= target.attempt_accounting)
+                    .or_insert(target.attempt_accounting);
+            }
+        }
+        Self::compile_groups(groups, cost, Arc::new(available), previous, errors)
+    }
+
+    /// A group-only change: the candidate's groups and its CostModel, against the same actual
+    /// targets this policy was compiled for (their availability is unchanged by a group change).
+    /// Activation keeps each unchanged rule's activation minute, as a reload does.
+    pub fn regroup(
+        &self,
+        groups: &BTreeMap<String, GroupCfg>,
+        cost: Arc<CostModel>,
+    ) -> Result<PendingSelectedPolicy, Vec<String>> {
+        Self::compile_groups(
+            groups,
+            cost,
+            Arc::clone(&self.available),
+            Some(self),
+            Vec::new(),
+        )
+    }
+
+    fn compile_groups(
+        groups: &BTreeMap<String, GroupCfg>,
+        cost: Arc<CostModel>,
+        available: Arc<Availability>,
+        previous: Option<&Self>,
+        mut errors: Vec<String>,
+    ) -> Result<PendingSelectedPolicy, Vec<String>> {
         crate::config::groups::validate_groups(groups, &|_| true, &mut errors);
         if groups.len() != cost.groups().len() {
             errors.push("selected policy and current group model differ".into());
