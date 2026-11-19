@@ -141,6 +141,7 @@ fn a_plane_sections_fees_are_lifted_off_before_the_plane_sees_them() {
 #[test]
 fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
     use crate::config::grammar::{Item, ItemKind, Standing};
+    use busbar_contract::yaml::ValueExt as _;
     use busbar_kernel_ledger::cost::PlaneFees;
     const MOVED: &str = "fee-plane";
     const KEPT: &str = "other-plane";
