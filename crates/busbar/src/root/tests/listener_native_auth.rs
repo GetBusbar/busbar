@@ -492,12 +492,13 @@ impl Rig {
             keys: Arc::clone(&keys),
             core: crate::root::min3_listener_plan::core_lines(app, &lines_served).into(),
         });
-        let first = assemble(&base, &served, &*owners_of);
-        let handle = Arc::new(AppHandle::new(first.app));
+        let transport = crate::root::min3_boot::transports::tests::framer(&["http"]);
+        let first = assemble(&base, &served, &*owners_of, &transport);
+        let handle = Arc::new(AppHandle::new(first));
         let listener = PhysicalListener::new(
             Arc::clone(&handle),
             "listen".into(),
-            TRANSPORT.with(Arc::clone),
+            Arc::clone(&transport),
             AdmissionClass::Data,
             Arc::new(|app, name| {
                 crate::root::serve::native_slot(app, name).map(|slot| slot.prepared().clone())
