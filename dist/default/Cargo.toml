@@ -323,16 +323,17 @@ plane-a2a-door = "busbar-plane-a2a"
 # `secret-doors`: a `kind: secret` plugin's memory-ABI `door`.
 # `export-doors`: a memory-ABI `kind: export` sink's `NAME`, `ALIAS`, `DECLARES` and `door`.
 [package.metadata.busbar.linked-axes]
-export-file = "export-doors"
-export-webhook = "export-doors"
-export-prometheus = "export-doors"
-export-otlp = "export-doors"
+# The four export sinks are images on the one interface: each registers its PLUGIN header (export 4.0).
+export-file = "min3-images"
+export-webhook = "min3-images"
+export-prometheus = "min3-images"
+export-otlp = "min3-images"
 # MIN-3 auth images register their PLUGIN header (the operator credential, oauth, and the header and sigv4 outbound styles).
 auth-admin-tokens = "min3-images"
 auth-header = "min3-images"
 auth-sigv4 = "min3-images"
 auth-oauth = "min3-images"
-auth-webhook-signature = "auths"
+auth-webhook-signature = "min3-images"
 # Every transport row is a door row (`transport-door`): the seal folds it from its door's Statement,
 # every door is opened on the root's one Connector, and no transport names another (on this old path
 # the carrier is the connector's choice from the target's scheme).
@@ -724,36 +725,36 @@ members = ["."]
 [workspace.dependencies]
 # Test-only (dev-dependency): its admin_application and migration_table_hook root test sources. house/oss-green
 # 4a91545 re-aims them onto the current root fixtures and hook model (the door-era bea7485 named removed root items).
-busbar-hook-webrequest = { git = "https://github.com/GetBusbar/busbar-hook-webrequest", rev = "4a91545afab53c8af048b568dd86fc5255f9d4bd" }
+busbar-hook-webrequest = { git = "https://github.com/GetBusbar/busbar-hook-webrequest", rev = "7b5e7a4b968307e9c67e36c77d32d56b6d860f70" }
 busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "0e210bfcca439bbe6826ac6892b2de5d9e13d340" }
 busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "31e37b5b02dedbed51a005fc5b70e55b055279bf" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header.
 busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "f4872ef5c24fed9fb6e9a68f879e22aa8d284239" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
-busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "7dfeb0c499b383ee410229ec22a30a8a2762deeb" }
-busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "7dfeb0c499b383ee410229ec22a30a8a2762deeb" }
+busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "eac51a0a280450ee0666d260e5675f2262c23ecc" }
+busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "eac51a0a280450ee0666d260e5675f2262c23ecc" }
 # auth-oidc dev a19d113327 (security item 3, #59 + #62): discovery and the JWKS in open-web, the
 # token exchange in the default class named per request (a private IdP refused unless allowlisted).
-busbar-auth-oidc = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "e96abbf6103bcefba64e2460ca6872574a0e654c" }
-busbar-auth-oidc-plugin = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "e96abbf6103bcefba64e2460ca6872574a0e654c" }
-busbar-export-file = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "4e388ae20431befd7cc51b28de0ff9fb68b7cd16" }
-busbar-export-file-plugin = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "4e388ae20431befd7cc51b28de0ff9fb68b7cd16" }
-busbar-export-otlp = { git = "https://github.com/GetBusbar/busbar-export-otlp", rev = "6025c90550503efe485f5890491e74eb49733643" }
-busbar-export-otlp-plugin = { git = "https://github.com/GetBusbar/busbar-export-otlp", rev = "6025c90550503efe485f5890491e74eb49733643" }
-busbar-export-prometheus = { git = "https://github.com/GetBusbar/busbar-export-prometheus", rev = "50f855d0ae5175be4b3b0f76726bd8b8ca2158dd" }
-busbar-export-prometheus-plugin = { git = "https://github.com/GetBusbar/busbar-export-prometheus", rev = "50f855d0ae5175be4b3b0f76726bd8b8ca2158dd" }
+busbar-auth-oidc = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "10cc724bb74939e074a5fe92c95d9308bb92c34d" }
+busbar-auth-oidc-plugin = { git = "https://github.com/GetBusbar/busbar-auth-oidc", rev = "10cc724bb74939e074a5fe92c95d9308bb92c34d" }
+busbar-export-file = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "f5d41134be311a027cfbd8196172b341347f6e7d" }
+busbar-export-file-plugin = { git = "https://github.com/GetBusbar/busbar-export-file", rev = "f5d41134be311a027cfbd8196172b341347f6e7d" }
+busbar-export-otlp = { git = "https://github.com/GetBusbar/busbar-export-otlp", rev = "d587adce8f5cc2d5e11da7136516871eb35655e4" }
+busbar-export-otlp-plugin = { git = "https://github.com/GetBusbar/busbar-export-otlp", rev = "d587adce8f5cc2d5e11da7136516871eb35655e4" }
+busbar-export-prometheus = { git = "https://github.com/GetBusbar/busbar-export-prometheus", rev = "8008405122839edb9c9087a3fe46ddbfd4c73641" }
+busbar-export-prometheus-plugin = { git = "https://github.com/GetBusbar/busbar-export-prometheus", rev = "8008405122839edb9c9087a3fe46ddbfd4c73641" }
 # THE SECRET SOURCES (THE DESIGN, "Plugins"; ARCHITECT 2026-10-02 WIRE-SECRET): `busbar` links each logic
 # crate's door on the secret axis; kernel tests answer the axis with the external testkit's
 # double (`busbar_kernel_testkit::test_support::secrets`), naming neither. One rev each.
 # The env source's logic crate is also the door the loader's secret conformance suite links; its cdylib
 # crate (`busbar-secret-env-plugin`, same repo) is NOT a dependency: it is built from this pinned
 # checkout by the build:dlopen-cdylibs step and dlopened.
-busbar-secret-env = { git = "https://github.com/GetBusbar/busbar-secret-env", rev = "474633c00e5e4f9b52c076265fe180ae44ba69a0" }
-busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", rev = "f54e1b191209a5339bc2a3d34d084b9483773019" }
+busbar-secret-env = { git = "https://github.com/GetBusbar/busbar-secret-env", rev = "e356778b0dbbeb41eb2169d65d149a51fb41e186" }
+busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", rev = "65b88ff3f388f9b72c7f6366035fab9d90a3c330" }
 # THE REQUEST-LOG WEBHOOK SINK: the one home of its pinned rev (a rev bump is this one edit). `busbar`
 # links the logic crate; `busbar-plugin-loader`'s conformance test builds the cdylib crate. Same repo,
 # same rev, one resolved copy in Cargo.lock.
-busbar-export-webhook = { git = "https://github.com/GetBusbar/busbar-export-webhook", rev = "501eaaeee76cf97d4317bbcb2872d3e371685d57" }
+busbar-export-webhook = { git = "https://github.com/GetBusbar/busbar-export-webhook", rev = "f6ab83b1ce8058056f26521e287cf5e1fbd8cffd" }
 # THE HTTP TRANSPORT (kind: transport), a MIN-3 image pulled at a pinned rev; the logic crate whose `PLUGIN` header
 # the root admits. The pin is house/boot c3ead54: dev 693464d plus four framing fixes (house/lean 3938603) and the
 # `listen` and `admin_listen` slot declarations (D_LISTENER_SLOT).
@@ -764,11 +765,11 @@ busbar-transport-grpc = { git = "https://github.com/GetBusbar/busbar-transport-g
 # THE WS TRANSPORT: the websocket framer door (kind: transport), pulled at a pinned rev; the logic
 # crate the root links (behind plane-streaming) and the ws-conformance subject drives.
 busbar-transport-ws = { git = "https://github.com/GetBusbar/busbar-transport-ws", rev = "6baaa644ddde3f22b2e5de5e7320c94a38507e4e" }
-busbar-export-webhook-plugin = { git = "https://github.com/GetBusbar/busbar-export-webhook", rev = "501eaaeee76cf97d4317bbcb2872d3e371685d57" }
+busbar-export-webhook-plugin = { git = "https://github.com/GetBusbar/busbar-export-webhook", rev = "f6ab83b1ce8058056f26521e287cf5e1fbd8cffd" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
-busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "35a54c43a9a6ccc9d489afe0b20e2857bfa8ca4e" }
+busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "641656e12ea246a914be3997e21b46e69625d9a1" }
 # THE OAUTH MINTING STYLES (kind: auth): the logic crate the root links on its `auths` axis (feature
 # `auth-oauth`; P2 D1: the kernel's own minting copies are deleted). One pin: the lane pin over predev's
 # rev that names the connection table's credential-unavailable cause in its exhaustive maps, plus the
@@ -792,13 +793,13 @@ busbar-auth-sigv4 = { git = "https://github.com/GetBusbar/busbar-auth-sigv4", re
 # Twilio and Standard Webhooks), linked on the root's `auths` axis (row `auth-webhook-signature`,
 # default-on, ARCHITECT 2026-10-14: its inbound verify is an auth-chain module, so
 # `GET /api/v1/admin/info` `build.auth_modules` lists it, an `additive` accepted difference). One pin.
-busbar-auth-webhook-signature = { git = "https://github.com/GetBusbar/busbar-auth-webhook-signature", rev = "94e78743b7fa61b632fe49836f8149aae925d0e8" }
+busbar-auth-webhook-signature = { git = "https://github.com/GetBusbar/busbar-auth-webhook-signature", rev = "37f5432e1d87bbaabfd0b3e55a7f643c42cedb97" }
 # THE RANKING HOOK (kind: hook), pulled at a pinned rev: the logic crate the root links on its hooks
 # axis (row `hooks-ranking`). The root alone takes it: kernel tests link the external testkit's
 # R-FIX3 double (`busbar_kernel_testkit::test_support::ranking_double`) instead, and the root's
 # `linked_hook_ranking` tests prove the double states what this door states.
-busbar-hook-ranking = { git = "https://github.com/GetBusbar/busbar-hook-ranking", rev = "949f03c7c3ac71e2aa386505d9f7333b6eeaae98" }
-busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "19db0e976bb1604dc105ce18fff805881332da48" }
+busbar-hook-ranking = { git = "https://github.com/GetBusbar/busbar-hook-ranking", rev = "0fc00b2eee015b366b692790d37158c4f92e3490" }
+busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "3556f3b9328e29f3e0f0468f9fbe4724cd728a3a" }
 # THE WEBRTC TRANSPORT (kind: transport), a MIN-3 image in the datagram role (ICE, SRTP, SCTP), pulled at a
 # pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its dev head a9d7912 (house/oss-green
 # merged: the image declares its alias `webrtc` as a former name). Its dropped-in cdylib twin and its gates live in
