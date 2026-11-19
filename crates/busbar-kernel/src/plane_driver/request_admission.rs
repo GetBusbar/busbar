@@ -431,7 +431,13 @@ impl RequestAllocation {
         };
         // Only a forwarded walk is re-routed; the route it asked for stays acceptable to a
         // later FORWARD of the same session (`AdmittedRequest::accepts_route`).
-        let asked: Option<(RequestDomain, String)> = None;
+        let (domain, walk, asked) = match walk {
+            Some((walk, key)) => match self.downgraded(routes, &grants, &domain) {
+                Some((to, to_key)) => (to, Some((walk, to_key)), Some((domain, key))),
+                None => (domain, Some((walk, key)), None),
+            },
+            None => (domain, None, None),
+        };
         let pool = format!("{}{PLANE_LANE_SEP}{}", routes.instance, domain.name());
         self.context.admission_phase().change(RESOLVING, READY)?;
         self.armed = false;
