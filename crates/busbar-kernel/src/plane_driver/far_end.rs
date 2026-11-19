@@ -146,6 +146,26 @@ impl MemberRoute {
             .map_or(&self.anchors, |(_, anchors)| anchors)
     }
 
+    /// Binds `need` as the member's WebSocket ride when its base URL has a WebSocket spelling
+    /// ([`crate::config_validate::schemes::websocket_spelling`]: `https` -> `wss`, `http` -> `ws`, the
+    /// same authority and path), so a `CARRIER_WEBSOCKET` request ([`Self::websocket_ride`]) is dialled
+    /// there. The ride keeps the member's response-head rule, its auth binding and its anchors (it is
+    /// the member's own origin: no [`Self::ride_anchors`] entry). The caller declares `need` and seals
+    /// its anchors on the connection table as it does the member's own. Answers whether it bound one:
+    /// a base URL already in a WebSocket scheme is its own ride, and a need already bound is refused.
+    pub fn ride_websocket(&mut self, need: NeedId) -> bool {
+        if need == self.need || self.rides.iter().any(|(bound, _)| *bound == need) {
+            return false;
+        }
+        let Some(spelled) = crate::config_validate::schemes::websocket_spelling(&self.base_url)
+        else {
+            return false;
+        };
+        self.rides.push((need, self.keep.clone()));
+        self.spelled.push((need, spelled));
+        true
+    }
+
     /// The need a `CARRIER_WEBSOCKET` request rides, as a far request names it (its index plus one; `0` =
     /// the member's own): the bound need whose transport spells the member's base URL `ws://` or `wss://`,
     /// or the member's own when the operator spelled the provider's `base_url` that way. `None` = the
