@@ -53,7 +53,7 @@ impl ResponseAuthority {
             Self::Data(owner) => owner.binding(),
             Self::Admin(owner) => owner.binding(),
             Self::Public(owner) => owner.binding(),
-            Self::Unbilled(owner) => owner.binding(),
+            Self::Unbilled(owner) | Self::UnbilledHookRefused { owner, .. } => owner.binding(),
             Self::CoreKey(owner) => owner.binding(),
             Self::CoreKeyRefused(owner) => owner.binding(),
             Self::Gate(owner) => owner.binding(),
@@ -78,6 +78,18 @@ impl ResponseAuthority {
                 },
                 None => ResponseRecord::Nothing,
             },
+            // A hook's refusal with no unit: the one place its decision is recorded. The line
+            // is committed before the refusal is released, so no caller is refused unrecorded.
+            (Self::UnbilledHookRefused { owner, hooks }, _) => {
+                let key = owner
+                    .authorization()
+                    .ok_or(InputError::Delivery(ResponseStop::Integrity))?
+                    .key();
+                ResponseRecord::Committed(Box::new(
+                    hook_refusal_line(node, key.id.as_str(), hooks.clone())
+                        .map_err(|_| InputError::Capacity)?,
+                ))
+            }
             // The flag is a field of the generation this request was admitted under.
             (Self::Data(owner), Some(admission)) if owner.binding().app().wait_for_commit() => {
                 ResponseRecord::Committed(Box::new(
@@ -98,6 +110,7 @@ impl ResponseAuthority {
             Self::Admin(_)
             | Self::Public(_)
             | Self::Unbilled(_)
+            | Self::UnbilledHookRefused { .. }
             | Self::CoreKey(_)
             | Self::CoreKeyRefused(_)
             | Self::Gate(_)
