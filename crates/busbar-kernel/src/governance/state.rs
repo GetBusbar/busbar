@@ -2190,6 +2190,71 @@ impl GovState {
     }
 }
 
+/// Admission's rule for one bucket: the metric that refuses one more request on it (`cell` is the
+/// bucket's cell, read in `window`; a cell of an older window counts nothing), and whether its
+/// spend could not be derived (`true` refuses on budget and never downgrades). Read under the
+/// write guards by [`GovState::admit_checked`] and under a read guard by
+/// [`GovState::budget_downgrade`], so both judge a bucket alike.
+fn bucket_blocked(
+    bucket: &crate::cost::ChainBucket<'_>,
+    cell: Option<&BudgetCell>,
+    window: u64,
+    cost: &crate::cost::CostModel,
+    fee: i64,
+) -> Option<(&'static str, bool)> {
+    let (requests, tokens, derived) = match cell {
+        Some(cell) if cell.window_start >= window => (
+            cell.correction.as_ref().map_or(cell.requests, |branch| {
+                cell.requests.max(branch.accepted.requests)
+            }),
+            bucket.tokens_cap.map_or(Count::ZERO, |_| {
+                cell.correction.as_ref().map_or_else(
+                    || cell.total_tokens(),
+                    |branch| cell.total_tokens().max(branch.accepted.total_tokens()),
+                )
+            }),
+            bucket.budget_cap.map_or(Ok(0), |_| {
+                let before = cell.spend(cost, true).and_then(Money::minor_i64)?;
+                match &cell.correction {
+                    Some(branch) => branch
+                        .accepted
+                        .spend(cost, true)
+                        .and_then(Money::minor_i64)
+                        .map(|after| before.max(after)),
+                    None => Ok(before),
+                }
+            }),
+        ),
+
+        _ => (0, Count::ZERO, Ok(0)),
+    };
+
+    let (derived, refused) = match derived {
+        Ok(d) => (d, false),
+        Err(_) => (0, true),
+    };
+
+    let metric = if bucket
+        .requests_cap
+        .is_some_and(|cap| requests.saturating_add(1) > cap)
+    {
+        "requests"
+    } else if bucket
+        .tokens_cap
+        .is_some_and(|cap| tokens >= whole_count(cap))
+    {
+        "tokens"
+    } else if bucket
+        .budget_cap
+        .is_some_and(|cap| refused || derived >= cap || derived.saturating_add(fee) > cap)
+    {
+        "budget"
+    } else {
+        return None;
+    };
+    Some((metric, refused))
+}
+
 fn refund_in_place(cell: &mut BudgetCell, lane: Option<(&str, &str)>, era: RawRateEra) {
     cell.mutate(|cell| {
         match lane {
