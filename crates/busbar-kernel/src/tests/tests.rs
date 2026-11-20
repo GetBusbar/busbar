@@ -818,3 +818,72 @@ async fn unknown_ingress_error_envelope_is_core_s_own_and_names_no_dialect() {
     );
     assert_eq!(v["error"]["message"], "everything is on fire");
 }
+
+/// ROOT-TERM-CUT (DESIGN-REFINE G1/G2/G4): the llm plane's root term. Its block holds what 1.5.5
+/// wrote at the root: `models:`, each pool as a top-level entry, `rate_card:` (lanes priced by
+/// `units.<class>`) and `fees: { per_request }`.
+pub(crate) const POOLS: &str = "pools";
+
+/// The llm plane's instance name: the key its section, card and fees are carried under.
+pub(crate) const LLM: &str = "llm";
+
+/// `grammar` with one admitted plane `instance` whose root term is `pools` (G2: a plane's top-level
+/// key is its root term; the instance name stays its identity).
+pub(crate) fn with_pools_plane(
+    grammar: crate::config::Grammar,
+    instance: &str,
+) -> crate::config::Grammar {
+    use crate::config::grammar::{Item, ItemKind, Standing};
+    grammar
+        .with_items(vec![Item {
+            kind: ItemKind::Section,
+            name: instance.to_owned(),
+            module: format!("stub-{instance}"),
+            image: "linked".to_owned(),
+            standing: Standing::Counts,
+        }])
+        .with_section_keys([(POOLS.to_owned(), instance.to_owned())])
+}
+
+/// The grammar of a read that admits only the plane `instance`, keyed `pools:`.
+pub(crate) fn pools_grammar(instance: &str) -> crate::config::Grammar {
+    with_pools_plane(crate::config::Grammar::empty(), instance)
+}
+
+/// The plane `instance` as the provider catalog admits it, keeping its members where plane-llm
+/// declares them in its block (D_UPSTREAM_PATH `/models/*`, D_GROUP_PATH `/*`).
+pub(crate) fn pools_plane(
+    instance: &str,
+    dialects: &[&str],
+) -> crate::plane_driver::provider_catalog::ProviderPlane {
+    crate::plane_driver::provider_catalog::ProviderPlane {
+        instance: instance.to_owned(),
+        image: format!("stub-{instance}"),
+        dialects: dialects.iter().map(|d| (*d).to_owned()).collect(),
+        schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+        member_paths: vec!["/models/*".to_owned()],
+        group_paths: vec!["/*".to_owned()],
+    }
+}
+
+/// The llm plane's block as `deploy` carries it (its section, core's words lifted off).
+pub(crate) fn pools_block(deploy: &crate::config::DeployCfg) -> busbar_contract::yaml::Value {
+    deploy
+        .door_sections()
+        .remove(LLM)
+        .expect("the document writes the llm plane's `pools:` block")
+}
+
+/// The member `name` of the llm plane's block, read with core's member grammar.
+pub(crate) fn pools_model(
+    deploy: &crate::config::DeployCfg,
+    name: &str,
+) -> crate::config::ModelCfg {
+    use busbar_contract::yaml::ValueExt as _;
+    let entry = pools_block(deploy)
+        .get("models")
+        .and_then(|models| models.get(name))
+        .cloned()
+        .unwrap_or_else(|| panic!("`pools.models.{name}` is written"));
+    busbar_contract::yaml::from_value(entry).expect("core's member grammar reads it")
+}
