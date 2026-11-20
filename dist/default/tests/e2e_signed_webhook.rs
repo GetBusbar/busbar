@@ -23,7 +23,9 @@ mod common;
 mod e2e_support;
 
 use base64::Engine as _;
-use e2e_support::{chat_answer, llm_with, send, Node, Reply, Scripted, WEBHOOK_SIGNATURE_IMAGE};
+use e2e_support::{
+    chat_answer, llm, llm_with, send, Node, Reply, Scripted, WEBHOOK_SIGNATURE_IMAGE,
+};
 
 /// The secret the sender and the deployment share: 32 bytes, written as the sender's console
 /// shows it (`whsec_` and its base64).
