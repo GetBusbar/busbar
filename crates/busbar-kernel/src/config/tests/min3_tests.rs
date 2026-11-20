@@ -940,7 +940,10 @@ fn route_audience_is_read_by_plane_and_route_beside_auth_instances_and_refused_w
     .expect("the migrated routes load again");
     for route in [2, 3, 4] {
         assert_eq!(
-            parsed.route_audiences.get(&(Box::from("mcp"), route)).map(|a| &**a),
+            parsed
+                .route_audiences
+                .get(&(Box::from("mcp"), route))
+                .map(|a| &**a),
             Some(AUDIENCE),
             "route {route}"
         );
