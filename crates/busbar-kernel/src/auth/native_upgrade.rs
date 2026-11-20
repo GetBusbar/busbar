@@ -183,8 +183,10 @@ impl NativeUpgradeRoute {
             return Err(DataRefused::Binding);
         }
         // The sender constraint as a data route judges it: its proof names core's public URL
-        // (else the plane's audience). This path hands no token to core's own verifier.
-        let snapshot = judge_sender(
+        // (else the plane's audience). This path hands no token to core's own verifier, and a
+        // credential core's issuer issued is core's alone to judge (`native_data::judge_by_core`):
+        // proven or presented as a bearer, it is refused here, never handed to an instance.
+        let (snapshot, proven) = judge_sender(
             binding.app(),
             snapshot,
             &self.chain,
@@ -193,6 +195,13 @@ impl NativeUpgradeRoute {
             false,
         )
         .await?;
+        if proven.is_some()
+            || super::native_keys::issued(binding.app(), &snapshot, &self.chain, self.cred_header())
+                .await?
+                .is_some()
+        {
+            return Err(DataRefused::Credential);
+        }
         if let Some(audience) = self.audience.as_deref() {
             super::native_data::refuse_foreign_audience(&snapshot, &self.chain, audience)?;
         }

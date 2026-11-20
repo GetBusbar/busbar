@@ -36,12 +36,13 @@ use busbar_contract::abi::host::conn::connector::{
 };
 use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::{
-    ConnId, DeclaredConns, InstanceId, NeedId, OpenDesc, PieceKind, PollConns,
+    ConnId, DeclaredConns, InstanceId, NeedId, OpenDesc, OwnedHead, PieceKind, PollConns,
 };
 use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::services::Caller;
 use busbar_contract::transport::wire::WireStatusClass;
 use busbar_core_connector::child_job::ContainedChild;
+use busbar_kernel::auth_bindings::native::NativeCredential;
 use busbar_kernel::channels::budget::InstanceBudget;
 use busbar_kernel::channels::carrier::{ChannelDriver, Events};
 use busbar_kernel::channels::signals::SignalRegistry;
@@ -428,7 +429,17 @@ pub(crate) struct UpstreamHttp {
     table: ConnTable,
     needs: BTreeMap<Box<str>, NeedId>,
     accept: Accept,
+    /// Each registration's shared auth binding (the one its walked route carries), by its name: the
+    /// destination it is selected under and the binding. A registration whose `auth:` binds a
+    /// credential and has none here is never sent bare.
+    bound: BTreeMap<Box<str>, HeldAuth>,
 }
+
+/// One registration's auth binding on a held request: its destination and the binding itself.
+type HeldAuth = (
+    busbar_kernel_egress::ports::DestinationId,
+    busbar_kernel::plane_driver::AuthBinding,
+);
 
 /// `path` joined onto `base` (one `/` between them).
 fn joined(base: &str, path: &str) -> String {
@@ -447,6 +458,123 @@ fn head_target(url: &str) -> &str {
         Some(at) => &rest[at..],
         None => "/",
     }
+}
+
+impl UpstreamHttp {
+    /// The credential a held request to `upstream` presents, asked of the auth instance its
+    /// registration's `auth:` binds, through the binding's handle, for this request's own
+    /// `target`, exactly as its walked route asks it per attempt; `None` when the registration
+    /// binds none. Fail-closed: a per-caller binding (a held channel carries no caller grant), a
+    /// binding this seat did not open, and a failed credential call are each `Unavailable`, so the
+    /// request is never sent bare.
+    async fn credential(
+        &self,
+        upstream: &UpstreamDef,
+        request: &HeldRequest<'_>,
+        target: &str,
+    ) -> Result<Option<NativeCredential>, RecordsDenied> {
+        use busbar_kernel::auth_bindings::native::SelectedCredential;
+        use busbar_kernel::plane_driver::AuthBinding;
+        use busbar_plugin_abi::types::{Bytes, Pair, Str};
+        let Some(auth) = upstream.auth.as_ref() else {
+            return Ok(None);
+        };
+        let refused = |why: &str| {
+            tracing::warn!(
+                instance = %self.instance,
+                upstream = %upstream.name,
+                "a held upstream request was refused: {why}"
+            );
+            RecordsDenied::Unavailable
+        };
+        if auth.caller {
+            return Err(refused(
+                "its registration presents each caller's own connection, which a held channel does not carry",
+            ));
+        }
+        let Some((destination, AuthBinding::Native(rows))) = self.bound.get(&*upstream.name) else {
+            return Err(refused("its registration's auth binding was not opened"));
+        };
+        let member = format!(
+            "{}{}{}",
+            self.instance,
+            busbar_kernel::governance::PLANE_LANE_SEP,
+            upstream.name
+        );
+        let Ok(SelectedCredential::Required(binding)) =
+            rows.select(&self.instance, &member, *destination)
+        else {
+            return Err(refused(
+                "its registration's auth binding selects no credential",
+            ));
+        };
+        // The one list the binding is lent: the plane's lines, read in place.
+        let mut headers = Vec::with_capacity(request.headers.len());
+        busbar_kernel::auth::upstream_binding::upstream_head(
+            &mut headers,
+            request.headers.iter().map(|(name, value)| Pair {
+                name: Str::new(name),
+                value: Bytes::new(value),
+            }),
+            std::iter::empty(),
+        );
+        // A held request carries no body.
+        let input = busbar_ports::auth::UpstreamIn {
+            method: request.method,
+            url: target,
+            headers: &headers,
+            body_sha256: binding
+                .needs_body_hash()
+                .then(|| busbar_contract::crypto::sha256(&[])),
+            caller_cred: &[],
+            scope: None,
+            caller_grant: None,
+            min_valid_s: 0,
+        };
+        let cx = busbar_ports::CallCx {
+            deadline: std::time::Instant::now() + Duration::from_millis(HELD_OPEN_MS),
+            request_id: 0,
+            stack: Default::default(),
+            mono_ns: 0,
+        };
+        binding
+            .credential(cx, &input)
+            .await
+            .map(Some)
+            .map_err(|_| refused("its registration's credential is unavailable"))
+    }
+}
+
+/// The head a held request opens with: the credential's lines first, then the plane's own lines,
+/// less any the credential names, any line a framer owns (when a credential rides) and any
+/// sealed-fields line the plane wrote; then the credential's names on the one sealed-fields line,
+/// as a walked route's head carries them. Answers whether the head requires a secured connection.
+fn held_head(request: &HeldRequest<'_>, credential: Option<NativeCredential>) -> (OwnedHead, bool) {
+    use busbar_contract::conn::{is_sealed_fields_field, SEALED_FIELDS_FIELD};
+    let mut head = OwnedHead::with_capacity(request.headers.len() + 2);
+    let bound = credential.is_some();
+    let (sealed, require_secure) = credential.as_ref().map_or((Vec::new(), false), |found| {
+        (found.sealed_names(), found.require_secure())
+    });
+    if let Some(found) = credential {
+        found.append_to(&mut head);
+    }
+    for (name, value) in &request.headers {
+        let dropped = is_sealed_fields_field(name.as_bytes())
+            || (bound
+                && (busbar_kernel::auth::upstream_binding::framer_owned(name)
+                    || sealed.iter().any(|own| own.eq_ignore_ascii_case(name))));
+        if !dropped {
+            head.push((*name).to_owned(), value.to_vec());
+        }
+    }
+    if !sealed.is_empty() {
+        head.push(
+            SEALED_FIELDS_FIELD.to_owned(),
+            sealed.join(",").into_bytes(),
+        );
+    }
+    (head, require_secure)
 }
 
 impl HeldHttp for UpstreamHttp {
@@ -476,15 +604,16 @@ impl HeldHttp for UpstreamHttp {
                 );
                 return Err(RecordsDenied::Unavailable);
             }
+            let credential = self.credential(upstream, &request, &target).await?;
+            let (head, require_secure) = held_head(&request, credential);
             let conn = self
                 .table
                 .conns
-                .open(
+                .open_owned(
                     self.owner,
                     need,
                     &OpenDesc {
                         target: &target,
-                        fields: &request.headers,
                         timeout_ms: HELD_OPEN_MS,
                         method: request.method.as_bytes(),
                         head_target: head_target(&target).as_bytes(),
@@ -492,6 +621,9 @@ impl HeldHttp for UpstreamHttp {
                         plaintext_accepted: !names_tls(&target),
                         ..OpenDesc::default()
                     },
+                    head,
+                    require_secure,
+                    None,
                 )
                 .map_err(|_| RecordsDenied::Unavailable)?;
             let mut body = HeldBody {
@@ -1552,6 +1684,15 @@ pub(crate) fn compose(
         }
     }
     let registration = Arc::new(registration);
+    // Held HTTP channels present the same binding the walked route carries.
+    let held_auth: BTreeMap<Box<str>, HeldAuth> = registration
+        .members
+        .iter()
+        .filter_map(|member| {
+            let auth = registration.routes.get(&member.destination)?.auth.clone()?;
+            Some((member.upstream.clone(), (member.destination, auth)))
+        })
+        .collect();
     let catalog = shared.catalogs.get(instance);
     let mut pool = SeatPool {
         pool: registration.pool.clone(),
@@ -1659,6 +1800,7 @@ pub(crate) fn compose(
                 table: table.clone(),
                 needs: registration_needs,
                 accept,
+                bound: held_auth,
             });
             let walk: Arc<dyn PortUpstream> = Arc::new(walk);
             (Some(walk), Some(held), probes)
