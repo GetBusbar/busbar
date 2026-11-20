@@ -582,9 +582,6 @@ impl Fielding for Done {
     }
 }
 impl OutboundAuth for Bearer {
-    fn open_outbound(&self, _: &str, _: &[u8], _: &serde_json::Value) -> Result<u64, String> {
-        Ok(1)
-    }
     fn fields_now(&self, _: u64, r: &FieldsRequest) -> Option<Fields> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.stall.load(Ordering::SeqCst) {
@@ -763,8 +760,33 @@ impl ProbeEgress {
         Self::of(Script::Answer(status, None, vec![b"probe answer"]))
     }
 
+    /// Two members of pool `p`, each answering 200 (`port_egress_tests` operator egress): `m0` at
+    /// `a.test` presenting its own configured credential, and `m1` at `b.test`, whose configured
+    /// binding relays the caller's credential (passthrough).
+    pub(crate) fn pair() -> Self {
+        Self::over(&[
+            ("a.test", Script::Answer(200, None, vec![b"a"])),
+            ("b.test", Script::Answer(200, None, vec![b"b"])),
+        ])
+    }
+
+    /// The URL of every connection the far end was asked to open, in order.
+    pub(crate) fn opened_urls(&self) -> Vec<String> {
+        self.table
+            .opened
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|row| row.0.clone())
+            .collect()
+    }
+
     fn of(script: Script) -> Self {
-        let mut r = rig(&[("a.test", script)], OnExhausted::Status503, None);
+        Self::over(&[("a.test", script)])
+    }
+
+    fn over(hosts: &[(&'static str, Script)]) -> Self {
+        let mut r = rig(hosts, OnExhausted::Status503, None);
         let journal = Arc::new(Counted::default());
         r.egress.journal = Arc::clone(&journal) as Arc<dyn Journal>;
         Self {
@@ -3489,9 +3511,6 @@ struct ByHandle {
 }
 
 impl OutboundAuth for ByHandle {
-    fn open_outbound(&self, _: &str, _: &[u8], _: &serde_json::Value) -> Result<u64, String> {
-        Ok(1)
-    }
     fn fields_now(&self, handle: u64, _: &FieldsRequest) -> Option<Fields> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Some(Fields::Ready(vec![AuthField {
