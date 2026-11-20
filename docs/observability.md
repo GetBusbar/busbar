@@ -304,7 +304,9 @@ a per-call-site literal. The request path's spans, with their names and fields:
 
 The entry is chosen by head fields first (`authorization` with SigV4, then
 `anthropic-version`, `anthropic-beta`, `x-goog-api-key`, `x-api-key`), then the path. A request read
-as Anthropic opens no entry span. The kernel names no dialect: each entry span's name and the
+as Anthropic opens no entry span. An arrival whose credential is refused (`401`/`403`)
+opens no entry span either: as in 1.5.5, where the entry span was the handler's and
+authentication ran before it. The kernel names no dialect: each entry span's name and the
 request shape that opens it are data the plane states as `D_ROUTE_SPAN`: one name per route, the
 route's pattern the shape, its `{placeholder}` names the span's fields, filled from the matched
 path. The kernel builds one callsite per name when it binds the routes
