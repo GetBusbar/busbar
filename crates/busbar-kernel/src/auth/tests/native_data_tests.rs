@@ -2370,6 +2370,11 @@ mod audience_bound;
 #[path = "issued_by_core.rs"]
 mod issued_by_core;
 
+/// Approve before the plane: a key holding no grant of a kind the route names is refused 403 on
+/// every route, before its plane is asked and before its body or upgrade request is judged.
+#[path = "kind_before_plane.rs"]
+mod kind_before_plane;
+
 /// KA-F9/F45 (E02): the challenge an auth instance states (`D_CHALLENGE`) is written for the route:
 /// `{public_url}` is core's public base URL, `{mount}` the route's plane mount below it. A text that
 /// needs a URL nobody configured, or one that would break the header, is not written (the route keeps
