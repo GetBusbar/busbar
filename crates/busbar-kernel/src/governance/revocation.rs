@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 use super::REVOCATION_SYNC_TTL_SECS;
 
+/// The live cuts of each subject, each with its watch id.
+type Watchers = HashMap<Box<str>, Vec<(u64, Weak<RevocationCut>)>>;
+
 pub(crate) struct RevocationSync {
     /// This sync itself, for the refresher's call (it hands `&self`; a refresh needs the `Arc`).
     me: Weak<RevocationSync>,
@@ -39,7 +42,7 @@ pub(crate) struct RevocationSync {
     /// The live connections that carry a request admitted on a subject, by subject: what a
     /// revocation of that subject ends ([`RevocationSync::watch`]). An entry lives as long as the
     /// [`RevocationWatch`] that made it.
-    watchers: Mutex<HashMap<Box<str>, Vec<(u64, Weak<RevocationCut>)>>>,
+    watchers: Mutex<Watchers>,
     next_watch: AtomicU64,
 }
 
