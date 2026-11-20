@@ -473,6 +473,167 @@ fn arch_1_6_moves_a_1_5_5_ledger_round_trips_with_identical_totals() {
     assert_eq!(total("cache_write"), column(|u| u.tokens_cache_write));
 }
 
+// PV-10 / UD-60 (owner YES, 19 Nov 20:09): 1.5.5 sent to a provider whose effective `base_url` (the
+// operator's entry over the catalog it read) is http:// with no setting. 1.6.0 admits plaintext only
+// under the dialling instance's `insecure_transport`, so the upgrade writes that acceptance on the
+// plane that serves the provider, with a reason, one warning line and one audit row per provider. A
+// credential to a host that is not loopback cannot be carried (1.6.0 never sends one in clear) and
+// is reported instead; an https:// provider gets nothing.
+
+/// The 1.5.5 catalog of the plaintext cases: a loopback Ollama, a LAN vLLM and a cloud entry.
+const PLAIN_CATALOG: &str = "\
+ollama:
+  protocol: openai
+  base_url: http://127.0.0.1:11434/v1
+vllm:
+  protocol: openai
+  base_url: http://10.0.0.5:8000/v1
+cloud:
+  protocol: openai
+  base_url: https://api.example.com/v1
+";
+
+/// A 1.5.5 config whose models use `providers` (written under `providers:` as given).
+fn with_providers(providers: &str, models: &str) -> String {
+    format!(
+        "listen: 127.0.0.1:8080\nauth:\n  chain: [keys]\nproviders:\n{providers}models:\n{models}\
+         store:\n  module: memory\n"
+    )
+}
+
+/// [`upgraded_once`] over `text` with [`PLAIN_CATALOG`] beside it.
+fn upgraded_with_catalog(text: &str) -> (Value, Vec<String>) {
+    let dir = Dir::new();
+    let path = dir.deployment(text);
+    std::fs::write(dir.0.join("providers.yaml"), PLAIN_CATALOG).expect("catalog");
+    let facts = declared(&LEGACY);
+    let planned = plan(&Inputs::new(&path, &facts, &accept))
+        .unwrap_or_else(|refusal| panic!("the 1.5.5 config upgrades: {refusal}"));
+    let doc: Value = yaml::from_str(planned.planned()).expect("the planned document parses");
+    std::fs::write(&path, planned.planned()).expect("the planned config.yaml");
+    let again = plan(&Inputs::new(&path, &facts, &accept)).expect_err("a second run is a no-op");
+    assert!(again.to_string().contains("nothing to upgrade"), "{again}");
+    (doc, planned.report().to_vec())
+}
+
+/// The report lines that name `providers.<name>`.
+fn lines_naming<'r>(report: &'r [String], name: &str) -> Vec<&'r String> {
+    let needle = format!("`providers.{name}");
+    report
+        .iter()
+        .filter(|line| line.contains(&needle))
+        .collect()
+}
+
+#[test]
+fn a_1_5_5_http_provider_keeps_answering() {
+    let (doc, report) = upgraded_with_catalog(&with_providers(
+        "  ollama:\n    api_key: none\n  vllm:\n    api_key: none\n",
+        "  llama:\n    provider: ollama\n  qwen:\n    provider: vllm\n",
+    ));
+    let acceptance = at(&doc, &[TERM, "insecure_transport"])
+        .unwrap_or_else(|| panic!("the serving plane carries the acceptance: {doc:?}"));
+    assert_eq!(
+        acceptance.get("accept").and_then(Value::as_str),
+        Some("plaintext")
+    );
+    let reason = acceptance
+        .get("reason")
+        .and_then(Value::as_str)
+        .expect("a reason");
+    assert!(
+        reason.contains("1.5.5") && !reason.trim_start().starts_with("<why"),
+        "{reason}"
+    );
+    for name in ["ollama", "vllm"] {
+        let lines = lines_naming(&report, name);
+        assert_eq!(lines.len(), 1, "one warning line per provider: {report:?}");
+        assert!(
+            lines[0].starts_with("BUSBAR-3162: ")
+                && lines[0].contains(&format!("{TERM}.insecure_transport"))
+                && lines[0].contains("was written by the migration"),
+            "{}",
+            lines[0]
+        );
+    }
+    assert!(
+        lines_naming(&report, "ollama")[0].contains("127.0.0.1:11434")
+            && !lines_naming(&report, "ollama")[0].contains("/v1"),
+        "the host is named, the path is not"
+    );
+    // The provider entries are left as written (M6): nothing renamed, no credential moved.
+    assert_eq!(
+        at(&doc, &["providers", "ollama", "api_key"]).and_then(Value::as_str),
+        Some("none")
+    );
+    assert!(at(&doc, &["providers", "ollama", "insecure_transport"]).is_none());
+}
+
+#[test]
+fn a_credentialed_plaintext_provider_off_loopback_is_reported() {
+    let (doc, report) = upgraded_with_catalog(&with_providers(
+        "  vllm:\n    api_key: { env: VLLM_KEY }\n",
+        "  qwen:\n    provider: vllm\n",
+    ));
+    assert!(
+        at(&doc, &[TERM, "insecure_transport"]).is_none(),
+        "no acceptance carries a credential in clear off loopback: {doc:?}"
+    );
+    let lines = lines_naming(&report, "vllm");
+    assert_eq!(lines.len(), 1, "{report:?}");
+    assert!(
+        lines[0].starts_with("BUSBAR-3160: ")
+            && lines[0].contains("10.0.0.5:8000")
+            && lines[0].contains("api_key: none")
+            && lines[0].contains("https://")
+            && !lines[0].contains("was written by the migration"),
+        "{}",
+        lines[0]
+    );
+    // A credential to a loopback literal is carried: 1.6.0 admits it under the acceptance.
+    let (doc, report) = upgraded_with_catalog(&with_providers(
+        "  ollama:\n    api_key: { env: OLLAMA_KEY }\n",
+        "  llama:\n    provider: ollama\n",
+    ));
+    assert!(at(&doc, &[TERM, "insecure_transport"]).is_some(), "{doc:?}");
+    assert!(lines_naming(&report, "ollama")[0].starts_with("BUSBAR-3162: "));
+}
+
+#[test]
+fn an_https_provider_gets_no_acceptance() {
+    let (doc, report) = upgraded_with_catalog(&with_providers(
+        "  cloud:\n    api_key: { env: CLOUD_KEY }\n  ollama:\n    api_key: none\n    base_url: \
+         https://127.0.0.1:11434/v1\n",
+        "  big:\n    provider: cloud\n  llama:\n    provider: ollama\n",
+    ));
+    assert!(
+        at(&doc, &[TERM, "insecure_transport"]).is_none(),
+        "{doc:?}"
+    );
+    assert!(lines_naming(&report, "cloud").is_empty(), "{report:?}");
+    assert!(
+        lines_naming(&report, "ollama").is_empty(),
+        "the operator's https:// entry wins over the catalog's http://: {report:?}"
+    );
+}
+
+#[test]
+fn an_operator_acceptance_is_kept_and_nothing_is_written() {
+    let source = format!(
+        "{}{TERM}:\n  insecure_transport: {{ accept: plaintext, reason: \"lab box\" }}\n",
+        with_providers(
+            "  ollama:\n    api_key: none\n",
+            "  llama:\n    provider: ollama\n"
+        )
+    );
+    let (doc, report) = upgraded_with_catalog(&source);
+    assert_eq!(
+        at(&doc, &[TERM, "insecure_transport", "reason"]).and_then(Value::as_str),
+        Some("lab box")
+    );
+    assert!(lines_naming(&report, "ollama").is_empty(), "{report:?}");
+}
+
 // R3 (DESIGN-REFINE §1): legacy rows are read only through their table's head, by name and role.
 
 use std::cell::RefCell;
