@@ -13,7 +13,7 @@ const ADMIN_VERBS: [(&str, &str, &str); 6] = [
     ("GET", "/health", "ReadOnly"),
     ("GET", "/tools/{name}/changes", "ReadOnly"),
     ("GET", "/tools/{name}/health", "ReadOnly"),
-    ("POST", "/agents/{name}/approve", "Full"),
+    ("POST", "/{term}/{name}/approve", "Full"),
     ("POST", "/agents/{name}/connect", "Full"),
     ("POST", "/tools/{name}/connect", "Full"),
 ];
