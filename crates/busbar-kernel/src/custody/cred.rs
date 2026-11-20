@@ -62,7 +62,9 @@ pub enum CredGet<'a> {
 ///    stored Failed, retry_after_s = the window's remaining seconds))` without calling the plugin; core audits
 ///    `outbound_credential_backoff` once per window (core text, attributed by §12.20). A successful mint
 ///    resets `streak`. `Refused` is a verdict: never windowed, never cached, returned to the leader and its
-///    waiters only (R_CONNECT_REQUIRED then deletes the grant, §12.12). The owner-signed revocation rule
+///    waiters only (R_CONNECT_REQUIRED then deletes the grant, §12.12), except `R_NOT_FOUND` with no value
+///    held: it opens the window as a failure does (one source read per window, BUSBAR-8026 naming the member;
+///    inside it a caller gets the stored not-found). The owner-signed revocation rule
 ///    (2026-11-12): an `R_NOT_FOUND`/`R_DENIED` answer about a value still held keeps it until a read at least
 ///    [`CONFIRM_AFTER`] later; the same answer then drops it at once (BUSBAR-8027 revoked-at-source). A held
 ///    value that expires after failed or definitive reads with no success since lapses (BUSBAR-8027
