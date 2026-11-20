@@ -1034,12 +1034,18 @@ fn a_first_section_of_an_unloaded_plane_is_refused_whole_and_served_after_a_rest
         planes: Vec::new(),
         start: Some(&first_start),
     };
+    // A first-party artifact is admitted only under a release seal (a bare manifest signature
+    // is refused), so the dropped-in image carries a real release chain rooted at `release`.
+    let lib: &[u8] = b"the dropped-in image";
     std::fs::write(
         dir.join(FILE),
-        test_plugins::signed(
-            &release,
-            test_plugins::manifest("plane", MODULE, "busbar"),
-            b"the dropped-in image",
+        test_plugins::package(
+            &busbar_plugin_loader::sign::seal_test_artifact(
+                &release,
+                test_plugins::manifest("plane", MODULE, "busbar"),
+                lib,
+            ),
+            lib,
         ),
     )
     .unwrap();
