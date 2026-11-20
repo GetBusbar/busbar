@@ -92,22 +92,6 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
             busbar_contract::auth_calls::Verified::Identity(_)
         ));
     }
-    let (verdict, _, _) = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        busbar_kernel::auth::AuthMiddleware::judge_chain_on_request_path_naming(
-            &app.auth,
-            Some(&target_token),
-            &Default::default(),
-            app.governance.clone(),
-            None,
-        ),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        verdict,
-        Ok(busbar_kernel::auth::ChainVerdict::Identified { .. })
-    ));
     let served = prepared.serve(app).await;
     let (addr, serving, _book) = served.into_parts();
     let client = reqwest::Client::new();

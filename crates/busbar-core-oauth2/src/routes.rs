@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 /// The current generation's serving issuer: `None` while it is dormant, and then every path
 /// answers exactly as no route.
 pub(super) fn as_issuer(app: &busbar_kernel::state::App) -> Option<&super::issuer::Issuer> {
-    app.oauth_as_any().and_then(super::issuer::serving)
+    app.issuer().and_then(super::issuer::serving)
 }
 
 pub(crate) async fn forward(

@@ -154,8 +154,8 @@ The thousands digit is the area.
 | [BUSBAR-4002](/docs/1.6/errors/BUSBAR-4002/) | Login plugin offload saturated (permit not acquired; login rejected fail-closed) | 1.6.0 |
 | [BUSBAR-4003](/docs/1.6/errors/BUSBAR-4003/) | Login plugin call panicked (login rejected fail-closed) | 1.6.0 |
 | [BUSBAR-4004](/docs/1.6/errors/BUSBAR-4004/) | auth.chain is empty (open relay) | 1.6.0 |
-| [BUSBAR-4005](/docs/1.6/errors/BUSBAR-4005/) | Auth chain offload saturated (permit not acquired; request denied fail-closed) | 1.6.0 |
-| [BUSBAR-4006](/docs/1.6/errors/BUSBAR-4006/) | Auth chain panicked (request denied fail-closed) | 1.6.0 |
+| [BUSBAR-4005](/docs/1.6/errors/BUSBAR-4005/) | Auth chain offload saturated (permit not acquired; request denied fail-closed) — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-4006](/docs/1.6/errors/BUSBAR-4006/) | Auth chain panicked (request denied fail-closed) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4007](/docs/1.6/errors/BUSBAR-4007/) | admin_auth names a module with no resolved plugin | 1.6.0 |
 | [BUSBAR-4008](/docs/1.6/errors/BUSBAR-4008/) | Admin auth offload saturated (permit not acquired; request denied fail-closed) | 1.6.0 |
 | [BUSBAR-4009](/docs/1.6/errors/BUSBAR-4009/) | Admin auth chain did not complete in time (request denied fail-closed) | 1.6.0 |

@@ -152,6 +152,9 @@ impl NativeListenerPlan {
                     &route_chains,
                     &served_core,
                 )?;
+                // A hook's child_dispatch grant names a plane, route and member this generation
+                // serves, or the generation is refused (DESIGN-REFINE section 23).
+                mounts.data.admit_child_grants(&app.hook_registry)?;
                 let guests = mounts.data.guests.clone();
                 // The projection must not omit a declared route merely because its verbs
                 // are unsupported by the actual HTTP mount. Assembly will check full masks.
@@ -162,7 +165,9 @@ impl NativeListenerPlan {
                             .get(&seat.instance)
                             .and_then(|routes| routes.get(&route.route))
                             .is_some_and(Option::is_none);
-                        if not_served {
+                        // A listing more than one plane declares is served on its first
+                        // declarer's line (`port_mount::guest_lines`).
+                        if not_served || mounts.data.listings.rides(&seat.instance, route.route) {
                             continue;
                         }
                         if !guests.lines().iter().any(|line| {
@@ -359,9 +364,15 @@ pub(crate) fn plan_route_names<'a>(
                 let Some(header) = header else {
                     continue;
                 };
+                // A signed route's chain is its signature verifier: the built-in `keys` verifies
+                // no sender's signature, so it never joins one by reading the header.
+                let signed = super::min3_physical::is_signed_route(route);
                 let chain: Vec<String> = readers
                     .iter()
                     .filter(|reader| reader.reads(header))
+                    .filter(|reader| {
+                        !(signed && reader.name == busbar_kernel::auth::native_chain::KEYS)
+                    })
                     .map(|reader| reader.name.to_owned())
                     .collect();
                 (!chain.is_empty()).then_some(chain)
@@ -459,11 +470,28 @@ fn route_chains(
         .as_ref()
         .and_then(|value| value.downcast_ref::<super::door_steps::DoorConfig>())
         .ok_or("native listener has no actual root configuration projection")?;
+    // AUTH-KEYS-AWS-CHAIN: the data chain's built-in `keys` is a reader too: it reads a core key
+    // from its carriers (`authorization`, as a Bearer, unless the operator names others). A route
+    // stating one of them as its credential header is judged by `keys` beside the instances that
+    // read it, so `auth.chain: [keys, aws]` admits a Bearer key on the Bedrock routes as 1.5.5 did.
+    // Only where the operator named `keys` in the data chain: a chain without it never judges a
+    // core token on any route.
+    let key_carriers: Vec<Box<str>> = owners.auth.key_carriers().names().map(Box::from).collect();
+    let keys = config
+        .data_chain
+        .iter()
+        .any(|name| name == busbar_kernel::auth::native_chain::KEYS)
+        .then_some((
+            busbar_kernel::auth::native_chain::KEYS,
+            key_carriers.as_slice(),
+        ));
     let readers = route_readers(
-        owners
-            .auth
-            .in_opened_order()
-            .map(|(name, instance)| (name, instance.opened.port.cred_headers())),
+        keys.into_iter().chain(
+            owners
+                .auth
+                .in_opened_order()
+                .map(|(name, instance)| (name, instance.opened.port.cred_headers())),
+        ),
         &config.data_chain,
         &app.admin_chain,
         &config.route_auth_instances,
@@ -562,7 +590,14 @@ fn route_chains(
                     tracing::warn!("{line}");
                     None
                 }
-                (None, Some(Some(names))) => Some(chain_points(owners, names)?),
+                (None, Some(Some(names))) => Some(super::port_mount::OwnChain {
+                    entries: chain_points(owners, names)?,
+                    built_in: names
+                        .iter()
+                        .filter(|name| busbar_kernel::auth::native_chain::BuiltIn::is(name))
+                        .cloned()
+                        .collect(),
+                }),
                 (None, _) => continue,
             };
             chains

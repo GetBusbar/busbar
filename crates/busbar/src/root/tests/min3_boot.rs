@@ -183,9 +183,10 @@ fn plane(identity: &str, alias: &str) -> PlaneImage {
     }
 }
 
-/// W2-SW-PLANE: every admitted MIN-3 plane image is one configured plane instance (the operator serves a plane by
-/// serving it, IF §12.23 rule 1), named by its manifest alias (today's plane name, IF §12.10), configured with the
-/// document's section of that name (its 1.5.x bag, which the plane's own `migrate` converts) or `{}`.
+/// W2-SW-PLANE: every admitted MIN-3 plane image whose section the document writes is one configured plane instance
+/// (the operator serves a plane by serving it, IF §12.23 rule 1; LAW 7), named by its manifest alias (today's plane
+/// name, IF §12.10), configured with the document's section of that name (its 1.5.x bag, which the plane's own
+/// `migrate` converts), an empty section as `{}`.
 #[test]
 fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section() {
     let mut sections = std::collections::BTreeMap::new();
@@ -196,6 +197,10 @@ fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section
         )
         .unwrap(),
     );
+    sections.insert(
+        "busbar-plane-x",
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>("{}\n").unwrap(),
+    );
     let planes = plane_instances(
         &[
             plane("busbar-plane-mcp", "mcp"),
@@ -203,6 +208,7 @@ fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section
         ],
         &sections,
         &Default::default(),
+        &busbar_kernel::config::Grammar::empty(),
     )
     .unwrap();
     assert_eq!(planes.len(), 2);
@@ -310,10 +316,45 @@ fn two_plane_images_answering_one_instance_name_are_refused() {
         ],
         &std::collections::BTreeMap::new(),
         &Default::default(),
+        &busbar_kernel::config::Grammar::empty(),
     )
     .err()
     .expect("one instance name, two images");
     assert!(refusal.contains("`dup`"), "{refusal}");
+}
+
+/// P095-44 F:151 (cut-root/TESTS.tsv:420), LAW 7 (DESIGN-REFINE 16): of the five planes a default
+/// build links, only the one whose section the document writes is opened; a native plane image
+/// whose section is absent stays admitted and unopened, at no default and with no `{}` bag.
+#[test]
+fn a_door_plane_whose_section_is_absent_stays_unopened() {
+    let mut sections = std::collections::BTreeMap::new();
+    sections.insert(
+        "llm",
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(
+            "models: { m: { provider: p } }\n",
+        )
+        .unwrap(),
+    );
+    let linked = [
+        plane("busbar-plane-llm", "llm"),
+        plane("busbar-plane-mcp", "mcp"),
+        plane("busbar-plane-a2a", "a2a"),
+        plane("busbar-plane-decisions", "decisions"),
+        plane("busbar-plane-streaming", "streaming"),
+    ];
+    let planes = plane_instances(
+        &linked,
+        &sections,
+        &Default::default(),
+        &busbar_kernel::config::Grammar::empty(),
+    )
+    .unwrap();
+    assert_eq!(
+        planes.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["llm"],
+        "a plane whose section is absent is not opened"
+    );
 }
 
 /// #297, TRANSPORT-SECURITY-POLICY §4 (AGREED 2026-11-16 ~19:05Z): a plane instance's acceptance is its own
@@ -330,6 +371,10 @@ fn a_plane_instance_s_accept_is_its_own_section_s_insecure_transport() {
         )
         .unwrap(),
     );
+    sections.insert(
+        "a2a",
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>("{}\n").unwrap(),
+    );
     let mut accepted = busbar_kernel::config::min3::InsecureTransportMap::new();
     accepted.insert(
         (Box::from("mcp"), Box::from("mcp")),
@@ -345,6 +390,7 @@ fn a_plane_instance_s_accept_is_its_own_section_s_insecure_transport() {
         ],
         &sections,
         &accepted,
+        &busbar_kernel::config::Grammar::empty(),
     )
     .unwrap();
     assert_eq!(planes[0].limits.accept, Accept(Accept::PLAINTEXT));
@@ -1145,7 +1191,13 @@ fn a_first_section_of_an_unloaded_plane_is_refused_whole_and_served_after_a_rest
         MODULE,
         busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>("entry: {}\n").unwrap(),
     );
-    let planes = plane_instances(&[plane(MODULE, "")], &sections, &Default::default()).unwrap();
+    let planes = plane_instances(
+        &[plane(MODULE, "")],
+        &sections,
+        &Default::default(),
+        &busbar_kernel::config::Grammar::empty(),
+    )
+    .unwrap();
     assert_eq!(planes.len(), 1);
     assert_eq!(
         (planes[0].name.as_str(), planes[0].config.as_slice()),
@@ -1205,4 +1257,71 @@ fn a_challenge_naming_protected_resource_metadata_declares_the_resource() {
             "{unreadable}"
         );
     }
+}
+
+/// F:154 at a keyed section (CRED-HANDLE-SECTION): the config read records a `${VAR}` fill at its
+/// document path, under the section's top-level key (`pools:` for the llm plane, `tools:` for mcp),
+/// not the instance name. A credential filled in such a section reaches its plane as a handle on
+/// the admitted fill source, never as the interpolated value. The distribution links the secret
+/// image that declares the fill role.
+#[cfg(distribution_root)]
+#[test]
+fn a_credential_filled_in_a_keyed_section_reaches_its_plane_as_a_handle_never_its_value() {
+    use busbar_contract::plugin_settings::sugar_words::SUGAR_ROLE_FILL;
+    const VAR: &str = "BUSBAR_CRED_HANDLE_SECTION_SECRET";
+    const PLAIN: &str = "sk-cred-handle-section-0001";
+    crate::dist_root_install::install();
+    let sugars = crate::root::native_secrets::linked_for_tests().sugars();
+    let handle = serde_json::to_value(
+        sugars
+            .reference_for_role(SUGAR_ROLE_FILL, VAR)
+            .expect("the admitted source declares the fill role")
+            .authoring(&busbar_kernel::seal::acquire()),
+    )
+    .expect("the handle encodes");
+    std::env::set_var(VAR, PLAIN);
+    let text = busbar_kernel::config::interpolate_env_with(
+        "pools:\n  models:\n    m:\n      provider: p\n      api_key: \"${BUSBAR_CRED_HANDLE_SECTION_SECRET}\"\n\
+         tools:\n  docs:\n    url: https://tools.example/mcp\n    token: \"${BUSBAR_CRED_HANDLE_SECTION_SECRET}\"\n",
+        busbar_kernel::config::EnvSubst::Strict,
+        &mut Vec::new(),
+    )
+    .expect("the document interpolates");
+    let doc: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str(&text).expect("the document parses");
+    let section = |key: &str| {
+        busbar_contract::yaml::ValueExt::get(&doc, key)
+            .cloned()
+            .expect("the section is written")
+    };
+    let sections =
+        std::collections::BTreeMap::from([("llm", section("pools")), ("mcp", section("tools"))]);
+    let planes = plane_instances(
+        &[
+            plane("busbar-plane-llm", "llm"),
+            plane("busbar-plane-mcp", "mcp"),
+        ],
+        &sections,
+        &Default::default(),
+        &busbar_kernel::config::Grammar::empty().with_section_keys([
+            ("pools".to_owned(), "llm".to_owned()),
+            ("tools".to_owned(), "mcp".to_owned()),
+        ]),
+    )
+    .expect("the plane instances");
+    let handed = |name: &str| -> serde_json::Value {
+        let plane = planes
+            .iter()
+            .find(|plane| plane.name == name)
+            .expect("the instance");
+        assert!(
+            !String::from_utf8_lossy(&plane.config).contains(PLAIN),
+            "`{name}` was handed the credential's value"
+        );
+        serde_json::from_slice(&plane.config).expect("the section is JSON")
+    };
+    assert_eq!(handed("llm")["models"]["m"]["api_key"], handle);
+    assert_eq!(handed("llm")["models"]["m"]["provider"], "p");
+    assert_eq!(handed("mcp")["docs"]["token"], handle);
+    assert_eq!(handed("mcp")["docs"]["url"], "https://tools.example/mcp");
 }
