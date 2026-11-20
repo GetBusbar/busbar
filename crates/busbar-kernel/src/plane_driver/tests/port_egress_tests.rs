@@ -1197,11 +1197,11 @@ mod staged_attempt_caps {
     const SCHEMA: &str = r#"{"type":"object","properties":{},"additionalProperties":false}"#;
     /// `patient` states a model cap, `plain` none; `fast` overrides `patient`'s for its member and
     /// states none for `plain`; `slow` states none of its own.
-    const DEPLOY: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\nmodels:\n  patient:\n    provider: p\n    attempt_timeout_ms: 10000\n  plain:\n    provider: p\npools:\n  fast:\n    members:\n      - model: patient\n        attempt_timeout_ms: 50\n      - model: plain\n  slow:\n    members:\n      - model: patient\n";
+    const DEPLOY: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\npools:\n  models:\n    patient:\n      provider: p\n      attempt_timeout_ms: 10000\n    plain:\n      provider: p\n  fast:\n    members:\n      - model: patient\n        attempt_timeout_ms: 50\n      - model: plain\n  slow:\n    members:\n      - model: patient\n";
 
     /// The cap the route `selector` (a pool, or a model named directly) stages for its member `model`.
     fn staged(selector: &str, model: &str) -> Option<u64> {
-        let grammar = crate::config::Grammar::empty();
+        let grammar = crate::tests::pools_grammar("chat");
         let definitions = crate::config::providers::catalog_from_str(CATALOG, &grammar)
             .expect("catalog core grammar");
         let deploy =
@@ -1211,8 +1211,8 @@ mod staged_attempt_caps {
             image: "image-chat".into(),
             dialects: ["wire-a".to_owned()].into(),
             schema: SCHEMA.into(),
-            member_paths: Vec::new(),
-            group_paths: Vec::new(),
+            member_paths: vec!["/models/*".into()],
+            group_paths: vec!["/*".into()],
         }];
         let resolved = crate::config::resolve_with_provider_planes(&deploy, &definitions, &planes)
             .unwrap_or_else(|errors| panic!("{errors:?}"));

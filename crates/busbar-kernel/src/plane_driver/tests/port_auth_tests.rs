@@ -1513,11 +1513,11 @@ mod carriers {
 
     const PROVIDERS: &str = "p:\n  protocol: wire-a\n  base_url: https://upstream.example/api\n  required_option: catalog\n";
     const SCHEMA: &str = r#"{"type":"object","properties":{"required_option":{"type":"string"}},"required":["required_option"],"additionalProperties":false}"#;
-    const MODELS: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\nmodels:\n  m0:\n    provider: p\n    upstream_model: wire-model-a\n  m1:\n    provider: p\n    upstream_model: wire-model-b\n";
+    const MODELS: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\npools:\n  models:\n    m0:\n      provider: p\n      upstream_model: wire-model-a\n    m1:\n      provider: p\n      upstream_model: wire-model-b\n";
 
     /// Each (selector, member) of a deployment's catalog with the credential mode it resolved to.
     fn modes(pools: &str) -> Vec<(&'static str, &'static str, UpstreamCreds)> {
-        let grammar = crate::config::Grammar::empty();
+        let grammar = crate::tests::pools_grammar("chat");
         let definitions = crate::config::providers::catalog_from_str(PROVIDERS, &grammar)
             .expect("catalog core grammar");
         let deploy = crate::config::deploy_from_yaml_str(&format!("{MODELS}{pools}"), &grammar)
@@ -1527,8 +1527,8 @@ mod carriers {
             image: "image-chat".into(),
             dialects: ["wire-a".to_owned()].into(),
             schema: SCHEMA.into(),
-            member_paths: Vec::new(),
-            group_paths: Vec::new(),
+            member_paths: vec!["/models/*".into()],
+            group_paths: vec!["/*".into()],
         }];
         let resolved = crate::config::resolve_with_provider_planes(&deploy, &definitions, &planes)
             .unwrap_or_else(|errors| panic!("{errors:?}"));
@@ -1562,7 +1562,7 @@ mod carriers {
         use UpstreamCreds::{Own, Passthrough};
         assert_eq!(
             modes(
-                "pools:\n  upstream_credentials: passthrough\n  inherits:\n    members: [m0]\n  owns:\n    members: [m1]\n    upstream_credentials: own\n"
+                "  upstream_credentials: passthrough\n  inherits:\n    members: [m0]\n  owns:\n    members: [m1]\n    upstream_credentials: own\n"
             ),
             vec![
                 ("inherits", "m0", Passthrough),
@@ -1574,7 +1574,7 @@ mod carriers {
         );
         assert_eq!(
             modes(
-                "pools:\n  inherits:\n    members: [m0]\n  owns:\n    members: [m1]\n    upstream_credentials: passthrough\n"
+                "  inherits:\n    members: [m0]\n  owns:\n    members: [m1]\n    upstream_credentials: passthrough\n"
             ),
             vec![
                 ("inherits", "m0", Own),

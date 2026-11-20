@@ -1592,16 +1592,16 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
     // wants ("m") is a walk the key may take: the walk resolves, so the money is what refuses.
     let request_walk = RequestWalk::new(&context).unwrap();
     let routes = {
-        use crate::config::{self, providers, Grammar};
+        use crate::config::{self, providers};
         use crate::plane_driver::provider_catalog::ProviderPlane;
-        let grammar = Grammar::empty();
+        let grammar = crate::tests::pools_grammar("seat");
         let definitions = providers::catalog_from_str(
             "provider:\n  protocol: wire\n  base_url: https://upstream.example\n",
             &grammar,
         )
         .unwrap();
         let deployment = config::deploy_from_yaml_str(
-            "providers:\n  provider: {api_key: none}\nmodels:\n  m:\n    provider: provider\n    upstream_model: wire-m\n",
+            "providers:\n  provider: {api_key: none}\npools:\n  models:\n    m:\n      provider: provider\n      upstream_model: wire-m\n",
             &grammar,
         )
         .unwrap();
@@ -1613,8 +1613,8 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
                 image: "image".into(),
                 dialects: ["wire".into()].into(),
                 schema: r#"{"type":"object","additionalProperties":false}"#.into(),
-                member_paths: Vec::new(),
-                group_paths: Vec::new(),
+                member_paths: vec!["/models/*".into()],
+                group_paths: vec!["/*".into()],
             }],
         )
         .unwrap();
