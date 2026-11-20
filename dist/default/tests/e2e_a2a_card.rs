@@ -13,8 +13,8 @@
 mod common;
 mod e2e_support;
 
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{bearer, closed_port, send, Deployment, Node};
-use serde_json::{json, Value};
 
 /// The registered agent's name.
 const AGENT: &str = "conformance-agent";

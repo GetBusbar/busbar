@@ -517,3 +517,283 @@ fn admin_boot_refusals_an_empty_admin_chain_admits_no_one() {
     drop(node);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The retired 1.5 admin credential header (UD-17): never an admin carrier, never forwarded.
+const RETIRED_HEADER: &str = "x-admin-token";
+
+/// The admin audit action a refused retired-header request is recorded under.
+const RETIRED_ACTION: &str = "admin.retired_header";
+
+/// One `rate_card:` entry: the model priced per token, every open class explicit 0, so a call is
+/// never refused for want of a price.
+fn rate_entry(model: &str) -> String {
+    format!(
+        "  {model}: {{ input_utok: 1, output_utok: 1, units: {{ \
+         search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
+         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
+         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
+         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
+         guardrail_sensitive_information_policy_free_units: 0, \
+         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
+         guardrail_word_policy_units: 0 }} }}\n"
+    )
+}
+
+/// An OpenAI far end on loopback: every request is answered one chat completion, and its head is
+/// kept.
+fn chat_far_end() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the far end");
+    let port = listener.local_addr().expect("its address").port();
+    let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = std::sync::Arc::clone(&heads);
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let kept = std::sync::Arc::clone(&kept);
+            std::thread::spawn(move || {
+                let mut conn = conn;
+                let _ = conn.set_read_timeout(Some(Duration::from_secs(20)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let head_end = loop {
+                    if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break at + 4;
+                    }
+                    match conn.read(&mut chunk) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                    }
+                };
+                let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while raw.len() - head_end < length {
+                    match conn.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                kept.lock().expect("the heads").push(head);
+                let answer = serde_json::json!({
+                    "id": "chatcmpl-retired", "object": "chat.completion", "created": 1,
+                    "model": "test-model",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+                                 "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
+                })
+                .to_string();
+                let _ = write!(
+                    conn,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                     connection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+                let _ = conn.flush();
+            });
+        }
+    });
+    (port, heads)
+}
+
+/// UD-17 (owner: "Bearer only + clear refusal"): the admin listener never authenticates from the
+/// retired `x-admin-token` header. A request carrying it with a VALID operator token and no
+/// Authorization credential is a 401 whose message names `Authorization: Bearer`, with the `Bearer`
+/// challenge, and the token's bytes appear nowhere in the answer, the node's log or the admin audit
+/// log, which records that the retired header was presented. A request carrying both is judged on
+/// Authorization alone: a valid Bearer is served.
+#[test]
+fn x_admin_token_is_refused_naming_bearer() {
+    let digest = control_digest();
+    let (node, dir, admin) = Boot {
+        operator: TEMPLATE,
+        idps: "",
+        auth: OPERATOR_ADMIN,
+        env: &digest,
+        far_end: None,
+    }
+    .serving("retired-header");
+
+    for (what, method, path, body) in [
+        ("a read", "GET", ADMIN_READ, &b""[..]),
+        ("a write", "POST", ADMIN_WRITE, &br#"{"name":"retired-header-probe"}"#[..]),
+    ] {
+        let (status, head, answer) =
+            exchange_with(admin, method, path, &[(RETIRED_HEADER, REAL_TOKEN)], body);
+        assert_eq!(
+            status,
+            401,
+            "{what} with only x-admin-token (a valid token) is 401; body: {answer}; log:\n{}",
+            log(&dir)
+        );
+        assert!(
+            head.contains("\r\nwww-authenticate: bearer"),
+            "{what}: the Bearer challenge; head:\n{head}"
+        );
+        assert!(
+            answer.contains(r#""code":"unauthorized""#),
+            "{what}: the admin error envelope's `unauthorized`; body: {answer}"
+        );
+        assert!(
+            answer.contains("x-admin-token") && answer.contains("Authorization: Bearer"),
+            "{what}: the message names the retired header and `Authorization: Bearer`; body: {answer}"
+        );
+        assert!(
+            !head.contains(REAL_TOKEN) && !answer.contains(REAL_TOKEN),
+            "{what}: the token's bytes are never echoed"
+        );
+    }
+
+    // Both headers: judged on Authorization alone. A valid Bearer is served, whatever x-admin-token holds.
+    let bearer = format!("Bearer {REAL_TOKEN}");
+    for retired in [REAL_TOKEN, "not-the-token"] {
+        let (status, _, answer) = exchange_with(
+            admin,
+            "GET",
+            ADMIN_READ,
+            &[("Authorization", &bearer), (RETIRED_HEADER, retired)],
+            b"",
+        );
+        assert_eq!(
+            status,
+            200,
+            "a valid Bearer beside x-admin-token is served; body: {answer}"
+        );
+    }
+    let (status, _, answer) = exchange_with(
+        admin,
+        "GET",
+        ADMIN_READ,
+        &[
+            ("Authorization", "Bearer admin-boot-refusals-wrong-token"),
+            (RETIRED_HEADER, REAL_TOKEN),
+        ],
+        b"",
+    );
+    assert_eq!(
+        status, 401,
+        "a wrong Bearer is refused; x-admin-token never rescues it; body: {answer}"
+    );
+    assert!(
+        !answer.contains(REAL_TOKEN),
+        "the refusal echoes no token; body: {answer}"
+    );
+
+    // The admin audit log says the retired header was presented, and holds no token.
+    let deadline = Instant::now() + DEADLINE;
+    let audit = loop {
+        let (status, _, audit) = exchange(
+            admin,
+            "GET",
+            &format!("/api/v1/admin/audit?action={RETIRED_ACTION}"),
+            Some(REAL_TOKEN),
+            b"",
+        );
+        assert_eq!(status, 200, "the operator reads the audit log; body: {audit}");
+        if audit.contains(RETIRED_ACTION) {
+            break audit;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no {RETIRED_ACTION} row was audited; audit: {audit}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(
+        audit.contains(RETIRED_HEADER),
+        "the audit row names the retired header; audit: {audit}"
+    );
+    assert!(
+        !audit.contains(REAL_TOKEN),
+        "no audit row holds the token; audit: {audit}"
+    );
+
+    let out = log(&dir);
+    assert!(
+        out.contains(RETIRED_HEADER),
+        "the log says the retired header was presented; log:\n{out}"
+    );
+    assert!(!out.contains(REAL_TOKEN), "the log holds no token");
+    drop(node);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// UD-17: core still withholds `x-admin-token` from every forwarded request (an old client may send
+/// its secret there). A served data-plane call carrying it beside its key reaches the far end without
+/// it, and the token's bytes reach no far end; the plane is lent the same withheld head the far end is
+/// dialled from.
+#[cfg(linked_section_pools)]
+#[test]
+fn x_admin_token_is_withheld_from_the_far_end() {
+    let (far_end, heads) = chat_far_end();
+    let digest = control_digest();
+    let (node, dir, admin) = Boot {
+        operator: TEMPLATE,
+        idps: "",
+        auth: OPERATOR_ADMIN,
+        env: &digest,
+        far_end: Some(far_end),
+    }
+    .serving("retired-header-data");
+    let (status, _, minted) = exchange(
+        admin,
+        "POST",
+        ADMIN_WRITE,
+        Some(REAL_TOKEN),
+        br#"{"name":"retired-header-caller"}"#,
+    );
+    assert!(status < 300, "the operator mints a key: {status} {minted}");
+    let minted: serde_json::Value = serde_json::from_str(&minted).expect("the minted key parses");
+    let key = minted["token"]
+        .as_str()
+        .expect("a minted key states its token")
+        .to_owned();
+    let data = std::fs::read_to_string(dir.join("config.yaml"))
+        .expect("the config")
+        .lines()
+        .find_map(|line| line.strip_prefix("listen: \"127.0.0.1:"))
+        .and_then(|rest| rest.trim_end_matches('"').parse::<u16>().ok())
+        .expect("the data port");
+
+    let bearer = format!("Bearer {key}");
+    let (status, _, answer) = exchange_with(
+        data,
+        "POST",
+        "/v1/chat/completions",
+        &[("Authorization", &bearer), (RETIRED_HEADER, REAL_TOKEN)],
+        br#"{"model":"e2e","messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert_eq!(
+        status,
+        200,
+        "the call is served; body: {answer}; log:\n{}",
+        log(&dir)
+    );
+    let heads = heads.lock().expect("the heads").clone();
+    assert!(
+        heads.iter().any(|head| head.starts_with("POST ")),
+        "the call reached the far end: {heads:?}"
+    );
+    for head in &heads {
+        assert!(
+            !head
+                .lines()
+                .any(|line| line.split_once(':').is_some_and(|(name, _)| name
+                    .trim()
+                    .eq_ignore_ascii_case(RETIRED_HEADER))),
+            "no forwarded request carries x-admin-token: {head}"
+        );
+        assert!(
+            !head.contains(REAL_TOKEN) && !head.contains(&key),
+            "no caller credential reaches the far end: {head}"
+        );
+    }
+    drop(node);
+    let _ = std::fs::remove_dir_all(&dir);
+}
