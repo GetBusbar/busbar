@@ -224,6 +224,18 @@ fn core_scan_s6_finds_a_second_chain_runner() {
 // ---- S7-S10: a plugin repository ------------------------------------------------------------------------------------
 
 #[test]
+fn core_scan_s11_finds_core_branching_on_a_linked_image() {
+    let found = core("s11_branch_on_linked", "bad");
+    assert_eq!(
+        at(&found, "(S11 one-arrival)"),
+        ["crates/busbar-kernel/src/admission.rs:5"],
+        "{found:#?}"
+    );
+    // The twin asks the same question inside the loader's signature check, and counts dropped rows.
+    clean(&core("s11_branch_on_linked", "good"));
+}
+
+#[test]
 fn core_scan_s7_finds_a_plane_stating_bearer() {
     let found = plugin("s7_plane_states_bearer", "bad");
     assert_eq!(
