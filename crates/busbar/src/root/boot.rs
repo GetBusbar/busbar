@@ -1942,10 +1942,11 @@ fn locate_provider_destination_with(
     carriers
         .get(located.carrier)
         .map_err(|refused| format!("the destination's carrier: {refused}"))?;
+    let name = located.name().map(str::to_owned);
     Ok(busbar_kernel::config_validate::ProviderDestination {
         authority: located.authority,
         secure: located.secure,
-        name: located.name().map(str::to_owned),
+        name,
     })
 }
 
