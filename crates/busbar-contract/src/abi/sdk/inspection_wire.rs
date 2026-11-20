@@ -251,24 +251,6 @@ pub fn decode_request(bytes: &[u8]) -> Result<InspectionRequest, InspectionError
     Ok(request)
 }
 
-fn matching(request: &InspectionRequest, result: &InspectionResult) -> Result<(), InspectionError> {
-    match (&request.query, result) {
-        (_, Err(_)) | (InspectionQuery::Work { .. }, Ok(InspectionObservation::Work(_))) => Ok(()),
-        (
-            InspectionQuery::CarrierSessions { sessions },
-            Ok(InspectionObservation::CarrierSessions(found)),
-        ) if sessions.len() == found.len()
-            && sessions
-                .iter()
-                .zip(found)
-                .all(|(id, found)| *id == found.session) =>
-        {
-            Ok(())
-        }
-        _ => Err(InspectionError::Correlation),
-    }
-}
-
 fn bounded(bytes: Vec<u8>) -> Result<Vec<u8>, InspectionError> {
     if bytes.len() <= MAX_BYTES {
         Ok(bytes)

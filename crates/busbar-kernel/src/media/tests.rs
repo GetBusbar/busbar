@@ -91,7 +91,7 @@ impl DatagramCarrier for Carrier {
     }
 }
 
-fn media(carrier: Carrier) -> Rendezvous {
+fn media(carrier: Carrier) -> Rendezvous<Carrier> {
     Rendezvous::new(carrier)
 }
 

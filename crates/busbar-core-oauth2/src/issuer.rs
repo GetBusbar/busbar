@@ -169,6 +169,10 @@ impl Carried {
     }
 }
 
+/// Core's custody of a secret at rest: what seals the issuer's generated signing key before it is
+/// kept in the store, and opens it again on any node holding the same at-rest key.
+pub(crate) use busbar_kernel::governance::at_rest::AtRestKeys as KeyCustody;
+
 /// The associated data the signing key is sealed under: names this one row, so an envelope moved
 /// to another row does not open.
 fn signing_key_meta() -> busbar_contract::records::CredentialMeta {
@@ -188,22 +192,16 @@ fn signing_key_meta() -> busbar_contract::records::CredentialMeta {
     }
 }
 
-/// The sealed envelope of `plain`, as it is stored.
-pub(crate) fn seal_signing_key(
-    keys: &busbar_kernel::governance::at_rest::AtRestKeys,
-    plain: &[u8],
-) -> Result<String, String> {
-    keys.seal(&signing_key_meta(), plain)
+/// The sealed envelope of the signing key `plain`, as it is stored.
+pub(crate) fn seal_signing_key(custody: &KeyCustody, plain: &[u8]) -> Result<String, String> {
+    custody.seal(&signing_key_meta(), plain)
 }
 
-/// The plaintext of an envelope [`seal_signing_key`] wrote, or `None` when these keys did not seal
-/// it (another at-rest key, or not an envelope at all).
-pub(crate) fn open_signing_key(
-    keys: &busbar_kernel::governance::at_rest::AtRestKeys,
-    sealed: &str,
-) -> Option<SecureString> {
+/// The plaintext of an envelope [`seal_signing_key`] wrote, or `None` when this custody did not
+/// seal it (another at-rest key, or not an envelope at all).
+pub(crate) fn open_signing_key(custody: &KeyCustody, sealed: &str) -> Option<SecureString> {
     busbar_kernel::governance::at_rest::sealed_kid(sealed)?;
-    busbar_kernel::governance::at_rest::open(Some(keys), &signing_key_meta(), sealed)
+    busbar_kernel::governance::at_rest::open(Some(custody), &signing_key_meta(), sealed)
 }
 
 /// Why the issuer could not be built. Distinct from [`super::config::AsCfgError`] because these are
@@ -276,7 +274,7 @@ impl Issuer {
         identity: AsIdentity,
         admin_origin: Option<String>,
         key_material: Option<&str>,
-        custody: Option<&busbar_kernel::governance::at_rest::AtRestKeys>,
+        custody: Option<&KeyCustody>,
         resources: Vec<String>,
         fetch: Arc<dyn super::cimd::CimdFetch>,
         carried: Arc<Carried>,
@@ -545,7 +543,7 @@ enum Dormant {
 /// configured `signing_key` (or a key a predecessor already holds) can sign.
 pub(crate) async fn generation<C: crate::Connections>(
     build: IssuerBuild,
-    custody: Option<Arc<busbar_kernel::governance::at_rest::AtRestKeys>>,
+    custody: Option<Arc<KeyCustody>>,
 ) -> Generation {
     let IssuerBuild {
         block,
