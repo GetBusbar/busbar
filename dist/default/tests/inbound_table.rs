@@ -294,7 +294,8 @@ fn boot(upstream: &str, with_planes: bool) -> Booted {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:{data_port}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data_port}"
 admin_listen: "127.0.0.1:{admin_port}"
 listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
@@ -317,10 +318,10 @@ providers:
   decide:
     api_key: {{ env: MOCK_KEY }}
     auth: bearer
-models:
-  test-model:
-    provider: mock
 pools:
+  models:
+    test-model:
+      provider: mock
   pool-a:
     members:
       - {{ model: test-model }}
