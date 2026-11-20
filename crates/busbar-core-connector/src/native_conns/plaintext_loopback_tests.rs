@@ -324,7 +324,11 @@ async fn plaintext_loopback_with_the_acceptance_presents_the_credential_and_audi
         .expect("a credential in clear to loopback under the instance's acceptance");
     assert!(dialled(&listener, LANDS), "the loopback far end is dialled");
     let records = audited::naming(&addr.to_string());
-    assert_eq!(records.len(), 1, "one audit record for the dial: {records:?}");
+    assert_eq!(
+        records.len(),
+        1,
+        "one audit record for the dial: {records:?}"
+    );
     assert!(
         records[0].contains(&format!("instance:{}", OWNER.0)),
         "the record names the instance: {records:?}"
@@ -339,7 +343,12 @@ async fn plaintext_loopback_with_the_acceptance_presents_the_credential_and_audi
 async fn plaintext_loopback_refuses_a_private_address_even_with_the_acceptance() {
     let judge = Arc::new(Judge::default());
     let connector = connector(&judge);
-    for address in ["10.0.0.5:8080", "192.168.1.2:8080", "169.254.1.1:8080", "[fe80::1]:8080"] {
+    for address in [
+        "10.0.0.5:8080",
+        "192.168.1.2:8080",
+        "169.254.1.1:8080",
+        "[fe80::1]:8080",
+    ] {
         let target = format!("http://{address}/v1");
         assert_eq!(
             credential_open(&connector, &desc(&target, true)).map(drop),
@@ -376,8 +385,9 @@ async fn plaintext_loopback_without_the_acceptance_is_refused() {
     assert!(!dialled(&listener, SETTLE), "nothing was dialled");
     assert!(audited::naming(&addr.to_string()).is_empty());
 
-    let conn = DeclaredConns::open_request(&connector, OWNER, NEED, &desc(&target, false), false, 5_000)
-        .expect("the same open with no credential, under the owner-wide switch");
+    let conn =
+        DeclaredConns::open_request(&connector, OWNER, NEED, &desc(&target, false), false, 5_000)
+            .expect("the same open with no credential, under the owner-wide switch");
     assert!(dialled(&listener, LANDS));
     assert!(
         audited::naming(&addr.to_string()).is_empty(),

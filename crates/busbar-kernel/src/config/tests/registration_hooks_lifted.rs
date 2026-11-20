@@ -8,7 +8,7 @@
 //! plane whose registrations are `deny_unknown_fields` loads a registration that attaches hooks.
 
 use super::lift_registration_hooks;
-use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_contract::json::{self, JsonValueTrait as _};
 
 /// A plane's registration as a strict plane reads it: no `hooks` field of its own.
 #[derive(Debug, serde::Deserialize)]

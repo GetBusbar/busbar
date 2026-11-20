@@ -608,8 +608,8 @@ impl Inner {
                                 (!std::mem::replace(&mut entry.revoked, true))
                                     .then_some(CredOutcome::Revoked { code: *code })
                             }
-                            pending => {
-                                if pending.is_none_or(|(pending, _)| pending != *code) {
+                            run => {
+                                if run.is_none_or(|(seen, _)| seen != *code) {
                                     entry.pending = Some((*code, now));
                                     entry.revoked = false;
                                 }
