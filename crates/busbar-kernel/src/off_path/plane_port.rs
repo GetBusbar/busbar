@@ -164,7 +164,7 @@ fn site(target: &'static str, name: &str, fields: &[&str]) -> &'static Site {
         return site;
     }
     let leak = |text: &str| -> &'static str { Box::leak(Box::<str>::from(text)) };
-    let names: Vec<&'static str> = fields.iter().map(|field| leak(*field)).collect();
+    let names: Vec<&'static str> = fields.iter().map(|field| leak(field)).collect();
     let names: &'static [&'static str] = names.leak();
     let site: &'static Site = Box::leak(Box::new(Site::unset()));
     let meta = Metadata::new(
