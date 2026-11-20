@@ -306,7 +306,8 @@ fn a_resolution_already_pending_uses_recovered_ports_and_calls_back_without_the_
             assert!(also.is_empty(), "alternate loopback pins are protected too");
         } else {
             assert_eq!(answer, Ok(SocketAddr::from(([127, 0, 0, 1], OWN))));
-            assert_eq!(also, vec![format!("[::1]:{OWN}").parse().unwrap()]);
+            // The other address, on the pinned port {OWN}.
+            assert_eq!(also, vec!["::1".parse::<IpAddr>().unwrap()]);
         }
     }
 }
