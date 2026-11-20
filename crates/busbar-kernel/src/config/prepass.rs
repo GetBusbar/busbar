@@ -29,6 +29,8 @@ pub(crate) struct Lifted {
     plane_fees: super::PlaneFeesMap,
     plane_insecure_transport: super::PlaneInsecureTransport,
     plane_routes: super::PlaneRoutes,
+    /// Each registration's own `hooks:`, taken off at the registration pointers its plane declares.
+    plane_registration_hooks: super::PlaneRegistrationHooks,
     /// Each recognized plane section, by instance name, minus the core words lifted off it.
     instance_sections: std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
     /// The plane sections the document wrote, in document order: what the read used (§3.8).
@@ -42,6 +44,7 @@ impl Lifted {
         deploy.plane_fees = self.plane_fees;
         deploy.plane_insecure_transport = self.plane_insecure_transport;
         deploy.plane_routes = self.plane_routes;
+        deploy.plane_registration_hooks = self.plane_registration_hooks;
         deploy.instance_sections = self.instance_sections;
     }
 }
@@ -51,6 +54,8 @@ struct LiftedSeed<'a> {
     key: &'static str,
     /// The instance the section belongs to: what everything lifted is keyed by.
     instance: &'static str,
+    /// The read's recognizer: where the instance's registrations sit, and every plane instance.
+    names: &'a SectionNames,
     lifted: &'a mut Lifted,
 }
 
@@ -60,7 +65,23 @@ impl<'de> DeserializeSeed<'de> for LiftedSeed<'_> {
     fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
         let (key, instance, lifted) = (self.key, self.instance, self.lifted);
         // The legacy plane registry is not consulted.
-        let section = plane_remainder_in(key, instance, "entry", de, lifted)?;
+        let mut section = plane_remainder_in(key, instance, "entry", de, lifted)?;
+        // A registration's own `hooks:` is core's (DESIGN-REVIEW M4): taken off at the pointers the
+        // plane declares, so the plane never reads the word; `resolve` judges each reference.
+        let paths = self.names.registration_paths(instance);
+        if !paths.is_empty() {
+            let pointers: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let attached = super::min3::lift_registration_hooks(
+                key,
+                &mut section,
+                &pointers,
+                &self.names.instances(),
+            )
+            .map_err(|refused| D::Error::custom(refused.join("; ")))?;
+            if !attached.is_empty() {
+                lifted.plane_registration_hooks.insert(instance, attached);
+            }
+        }
         lifted.instance_sections.insert(instance, section);
         Ok(())
     }
@@ -259,6 +280,7 @@ impl<'de, M: MapAccess<'de>> MapAccess<'de> for LiftingMap<'_, M> {
                     self.inner.next_value_seed(LiftedSeed {
                         key,
                         instance,
+                        names: self.names,
                         lifted: &mut *self.lifted,
                     })?;
                     seed = returned;
