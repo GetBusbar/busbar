@@ -14,6 +14,8 @@ use busbar_plugin_abi::need::egress;
 use busbar_plugin_abi::plane::tag as plane;
 use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
 
+use busbar_ports::binder::TrustAnchor;
+
 use crate::plane_driver::port_fetch::{PlaneFetch, PlaneFetchRequest};
 use crate::retry::PortError;
 
@@ -40,6 +42,17 @@ impl ConnectorPushSink {
         &'a self,
         who: &'a Caller<'_>,
         recs: &'a [u8],
+    ) -> BoxFut<'a, Result<(), PortError>> {
+        self.deliver_pinned(who, recs, None)
+    }
+
+    /// [`Self::deliver`] for a push pinned to an operator CA (`pinned`, what [`super::trust::pinned`] resolved
+    /// when it was queued): the callback's certificate must chain to it, and the public roots are not trusted.
+    pub fn deliver_pinned<'a>(
+        &'a self,
+        who: &'a Caller<'_>,
+        recs: &'a [u8],
+        pinned: Option<&'a TrustAnchor>,
     ) -> BoxFut<'a, Result<(), PortError>> {
         Box::pin(async move {
             let mut records = Records::new(recs);
@@ -89,6 +102,7 @@ impl ConnectorPushSink {
                         // a receipt, so an otherwise successful response is not limited to one byte.
                         max_body: super::MAX_PUSH as u64,
                         egress: egress::OPEN_WEB,
+                        pinned_roots: pinned,
                     },
                 )
                 .await?;
