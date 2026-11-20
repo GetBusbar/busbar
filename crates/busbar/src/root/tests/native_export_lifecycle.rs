@@ -50,6 +50,10 @@ impl NativeExport {
     /// under test. Unset is a failure naming the variable: never a skip, never a profile-directory fallback.
     async fn open(variable: &str, settings: serde_json::Value) -> Self {
         crate::dist_root_install::install();
+        busbar_core_admin::install();
+        // The linked operator credential, published and bound as the production start stage does
+        // (finish builds an App, which refuses BUSBAR-3115 with no operator credential bound).
+        crate::root::test_plugins::bind_operator();
         let name = format!("native-export-{}", busbar_kernel::door::op_id().counter());
         let directory = crate::root::test_plugins::scratch(&name);
         let store_module = stage_image(
