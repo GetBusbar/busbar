@@ -47,6 +47,16 @@ crate::kind! {
             pub id_len: u32,
             pub secret_len: u32,
         }
+        /// 1.6 growth, D_CARRIER head: place = CF_HEADER | CF_QUERY | CF_COOKIE; flags = CF_PROOF?.
+        pub struct CarrierRec {
+            pub place: u32,
+            pub flags: u32,
+        }
+        /// 1.6 growth, D_SERVE_PUBLIC head: methods = the route vocabulary's method bits; flags = SP_WELL_KNOWN?.
+        pub struct ServePublicRec {
+            pub methods: u32,
+            pub flags: u32,
+        }
         }
         tags {
             /// answers: generic ID_SUBJECT, ID_GROUP*, ID_CLAIM* (records.rs; first and contiguous), then STRIP*

@@ -1141,7 +1141,7 @@ async fn create_key_owned(
         );
     }
 
-    if req.issue_aws_credential && !gov.at_rest_enabled() {
+    if issued.is_some() && !gov.at_rest_enabled() {
         return key_err(
             who,
             &AdminError::Conflict(busbar_kernel::governance::at_rest::NO_KEY_REFUSAL.to_string()),
