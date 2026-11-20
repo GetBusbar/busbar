@@ -251,12 +251,7 @@ impl<F: FarEnd> Shared<'_, F> {
     /// The far end refused the send or failed it over before the plane saw it.
     /// Also the walk's failing over from the attempt the plane judged a failure.
     fn attempt_failed(&self, far: &F) {
-        let reason = far.failure(self.token);
-        self.attempt.with(|attempt| {
-            if let Some(attempt) = attempt.as_mut() {
-                attempt.retry(reason);
-            }
-        });
+        failed_over(far, self.token, Some(&self.attempt));
     }
     fn far(&self, wants: &Wants) -> Option<&F> {
         if self.request_walk.is_some() && !self.admitted.get().is_some_and(AdmittedRequest::is_live)
