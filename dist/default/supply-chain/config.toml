@@ -85,10 +85,6 @@ notes = "MattJackson/str0m fork at 36833da (str0m 0.24.1 plus `set_fill`, the Ho
 audit-as-crates-io = true
 notes = "str0m-proto 0.7.0 from the MattJackson/str0m fork at 36833da, the crate that gains `set_fill`; see the str0m exemption."
 
-[policy.stringprep]
-audit-as-crates-io = true
-notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
-
 [policy.tungstenite]
 audit-as-crates-io = true
 
@@ -1026,9 +1022,9 @@ criteria = "safe-to-deploy"
 notes = "str0m-proto 0.7.0 at the allow-listed MattJackson/str0m fork revision, the crate that gains `set_fill`; see the str0m exemption. No self-audit is claimed."
 
 [[exemptions.stringprep]]
-version = "0.1.5@git:e81fc4b8a718e5a80bbdf87e5d183565dd5e66cf"
+version = "0.1.5"
 criteria = "safe-to-run"
-notes = "DEP-5 coordinator exemption: stringprep 0.1.5@git:e81fc4b8a718e5a80bbdf87e5d183565dd5e66cf in the shipped dist/default graph; no imported audit covers this version. Tracking: GetBusbar/busbar#390. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption: stringprep 0.1.5 (crates.io; the MattJackson fork is dropped, PATCH-TRIAGE D9) in the shipped dist/default graph via busbar-store-postgres; no imported audit covers this version (Embark stops at 0.1.2). Tracking: GetBusbar/busbar#390. No self-audit is claimed."
 
 [[exemptions.strum]]
 version = "0.28.0"
