@@ -59,30 +59,35 @@ pub(crate) fn mint_policy_ttl_refusal(requested_ttl_secs: u64, max: u64) -> Stri
     )
 }
 
-/// `mint_policy`: a mint of ALL pools under a pool-capped role ceiling, refused.
+/// `mint_policy`: a mint naming no `allowed_<kind>s` (every grant) under a grant-capped role
+/// ceiling, refused. `allowed` lists each capped kind with its values.
 #[cold]
-pub(crate) fn mint_policy_all_pools_refusal(allowed: &dyn std::fmt::Display) -> String {
+pub(crate) fn mint_policy_all_grants_refusal(allowed: &dyn std::fmt::Display) -> String {
     format!(
-        "the mint requests ALL pools but the caller's role ceiling \
-         (auth.policy.mint_ceilings) allows only [{allowed}]; name an explicit subset"
+        "the mint names no allowed_<kind>s, so it requests every grant, but the caller's role \
+         ceiling (auth.policy.mint_ceilings) allows only {allowed}; name an explicit subset"
     )
 }
 
-/// `mint_policy`: a mint naming a pool outside the role ceiling, refused.
+/// `mint_policy`: a mint granting a scope kind the held role ceilings do not name, refused.
 #[cold]
-pub(crate) fn mint_policy_pool_refusal(pool: &str, allowed: &dyn std::fmt::Display) -> String {
+pub(crate) fn mint_policy_kind_refusal(kind: &str, allowed: &dyn std::fmt::Display) -> String {
     format!(
-        "pool '{pool}' is outside the caller's role mint ceiling \
-         (auth.policy.mint_ceilings allows [{allowed}])"
+        "the mint grants scopes of kind '{kind}', which the caller's role ceiling \
+         (auth.policy.mint_ceilings) does not allow; it allows only {allowed}"
     )
 }
 
-/// `mint_policy`: a mint granting non-pool scopes under a pool-capped role ceiling, refused.
+/// `mint_policy`: a mint naming a value of a kind outside the role ceiling, refused.
 #[cold]
-pub(crate) fn mint_policy_other_kinds_refusal(allowed: &dyn std::fmt::Display) -> String {
+pub(crate) fn mint_policy_value_refusal(
+    kind: &str,
+    value: &str,
+    allowed: &dyn std::fmt::Display,
+) -> String {
     format!(
-        "the mint grants scopes of a kind other than pools, but the caller's role \
-         ceiling (auth.policy.mint_ceilings) allows only the pools [{allowed}]"
+        "{kind} '{value}' is outside the caller's role mint ceiling \
+         (auth.policy.mint_ceilings allows {kind} [{allowed}])"
     )
 }
 
