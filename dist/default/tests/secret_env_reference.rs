@@ -83,7 +83,7 @@ decisions:
     jev-1:
       provider: typesafe
   rate_card:
-    jev-1: {{ units: {{ request: 1 }} }}
+    jev-1: {{ units: {{ decision: 1, input_tokens: 0, output_tokens: 0 }} }}
 "#,
             signing = dir.join("signing.key").display()
         ),
