@@ -126,11 +126,11 @@ impl IdentityProviderCfg {
         seal: &'a busbar_contract::caps::KernelSeal,
     ) -> impl Serialize + 'a {
         #[derive(Serialize)]
-        struct View<'a, F0: Serialize, F2: Serialize> {
+        struct View<'a, F0: Serialize, F1: Serialize, F2: Serialize> {
             module: &'a String,
             max_admin_scope: &'a Option<String>,
             token: F0,
-            browser_login: Option<&'a BrowserLoginCfg>,
+            browser_login: F1,
             settings: F2,
             #[serde(skip_serializing_if = "Option::is_none")]
             insecure_transport: Option<&'a busbar_contract::yaml::Value>,
@@ -143,7 +143,10 @@ impl IdentityProviderCfg {
             module: &self.module,
             max_admin_scope: &self.max_admin_scope,
             token: self.token.as_ref().map(|value| value.authoring(seal)),
-            browser_login: self.browser_login.as_ref(),
+            browser_login: self
+                .browser_login
+                .as_ref()
+                .map(|value| value.authoring(seal)),
             settings: self.settings.authoring(seal),
             insecure_transport: self.insecure_transport.as_ref(),
             provisioning: self.provisioning.as_ref(),
@@ -522,14 +525,17 @@ impl AuthMethodCfg {
         seal: &'a busbar_contract::caps::KernelSeal,
     ) -> impl Serialize + 'a {
         #[derive(Serialize)]
-        struct View<'a, F1: Serialize> {
+        struct View<'a, F0: Serialize, F1: Serialize> {
             module: &'a String,
-            browser_login: Option<&'a BrowserLoginCfg>,
+            browser_login: F0,
             settings: F1,
         }
         View {
             module: &self.module,
-            browser_login: self.browser_login.as_ref(),
+            browser_login: self
+                .browser_login
+                .as_ref()
+                .map(|value| value.authoring(seal)),
             settings: self.settings.authoring(seal),
         }
     }
