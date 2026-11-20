@@ -185,15 +185,6 @@ static OWNER:OnceLock<std::thread::ThreadId> = OnceLock::new();
 /// with whether its bytes were all zero and whether the watched slot was still leased (its record still in the
 /// slot table).
 fn observe(event: PoolEvent<'_>) {
-    DIAG.lock().unwrap_or_else(|e| e.into_inner()).push(format!(
-        "{:?} {:?} {}",
-        std::thread::current().id(),
-        match &event {
-            PoolEvent::Taken { block } => format!("T{block:x}"),
-            PoolEvent::Released { block, .. } => format!("R{block:x}"),
-        },
-        OWNER.get() == Some(&std::thread::current().id())
-    ));
     if OWNER.get() != Some(&std::thread::current().id()) {
         return;
     }
@@ -251,12 +242,15 @@ fn buffers_are_released_zeroed_after_cancel_returns_and_the_lease_last() {
         rt.block_on(async { tokio::time::timeout(Duration::from_millis(200), &mut boot).await });
     assert!(polled.is_err(), "the parked open never finished");
     let parked = fx::trace();
-    let (at_park, slot) = parked
+    // The trace is process-wide: other tests park chains of their own registries into it. This test's chain is
+    // the parked slot leased in this test's own registry, and every block this thread took before this point
+    // was taken by this test's calls (the observer records no other thread's blocks).
+    let at_park = parked.len();
+    let slot = parked[start..]
         .iter()
-        .enumerate()
-        .skip(start)
-        .find_map(|(at, s)| match s {
-            Step::Parked(slot) => Some((at, *slot)),
+        .rev()
+        .find_map(|s| match s {
+            Step::Parked(slot) if registry.scrub_of(*slot).is_some() => Some(*slot),
             _ => None,
         })
         .expect("the open chain parked on its SECRET");
@@ -271,8 +265,7 @@ fn buffers_are_released_zeroed_after_cancel_returns_and_the_lease_last() {
     assert_eq!(
         held.len(),
         4,
-        "req, both OutBufs and results are out of the pool while the chain is parked: {held:x?} DIAG {:#?} me {me:?}", DIAG.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    );
+        "req, both OutBufs and results are out of the pool while the chain is parked: {held:x?}    );
     assert!(
         registry.scrub_of(slot).is_some(),
         "the chain's slot is leased while it is parked"

@@ -82,23 +82,62 @@ fn webhook(id: &str, timestamp: u64, body: &[u8]) -> Webhook {
     }
 }
 
-/// The test's verifier: core's Standard Webhooks check, and a replay book in memory.
-struct Sender {
-    seen: Mutex<HashSet<String>>,
-    calls: AtomicUsize,
+const SUBJECT: &str = "webhook-signature:standard-webhooks";
+const SIGNATURE_HEADER: &str = "webhook-signature";
+
+/// The replay book (and the issued-credential owner) of the route's chain.
+struct Book {
+    seen: Mutex<HashSet<Vec<u8>>>,
+    /// The replay store cannot answer.
     down: AtomicBool,
-    replay_down: AtomicBool,
-    /// A verifier that accepts a signature and states no replay claim for it.
+}
+
+impl IssuedCredentials for Book {
+    fn lookup<'a>(&'a self, _: u64, _: &'a str, _: &'a str) -> BoxFut<'a, SecureVec> {
+        panic!("a signature verifier looks up no issued credential");
+    }
+}
+
+impl ReplayGuard for Book {
+    fn claim_until<'a>(
+        &'a self,
+        _: &'a AbiCaller<'_>,
+        key: &'a [u8],
+        _: u64,
+    ) -> BoxFut<'a, Result<bool, RecordsDenied>> {
+        let answer = if self.down.load(Ordering::SeqCst) {
+            Err(RecordsDenied::Unavailable)
+        } else {
+            Ok(self.seen.lock().unwrap().insert(key.to_vec()))
+        };
+        Box::pin(async move { answer })
+    }
+    fn claim<'a>(
+        &'a self,
+        who: &'a AbiCaller<'_>,
+        key: &'a [u8],
+        ttl_s: u64,
+    ) -> BoxFut<'a, Result<bool, RecordsDenied>> {
+        self.claim_until(who, key, ttl_s)
+    }
+}
+
+/// The route's one auth instance, at the auth port: it reads `webhook-signature`, covers the body
+/// up to [`BOUND`], checks the signature with core's Standard Webhooks check at the request's own
+/// clock reading, and binds each verified signature to a replay claim (unless `unbound`).
+struct Sender {
+    calls: AtomicUsize,
+    /// The instance cannot answer.
+    down: AtomicBool,
+    /// An instance that accepts a signature and states no replay claim for it.
     unbound: bool,
 }
 
 impl Sender {
     fn new() -> Self {
         Self {
-            seen: Mutex::new(HashSet::new()),
             calls: AtomicUsize::new(0),
             down: AtomicBool::new(false),
-            replay_down: AtomicBool::new(false),
             unbound: false,
         }
     }
@@ -107,65 +146,190 @@ impl Sender {
     }
 }
 
-struct Sighting<'a> {
-    sender: &'a Sender,
-    key: String,
+fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
+    Box::pin(async {
+        Err(PortError::Call(
+            busbar_plugin_abi::fail::CallError::NotDeclared,
+        ))
+    })
 }
 
-impl Signed for Sighting<'_> {
-    fn subject(&self) -> &str {
-        "webhook-signature:standard-webhooks"
+impl AuthPort for Sender {
+    fn facts(&self) -> u64 {
+        FB_NEEDS_BODY
     }
-    fn replay_bound(&self) -> bool {
-        !self.sender.unbound
+    fn cred_headers(&self) -> &[Box<str>] {
+        static HEADERS: std::sync::OnceLock<[Box<str>; 1]> = std::sync::OnceLock::new();
+        HEADERS.get_or_init(|| [SIGNATURE_HEADER.into()])
     }
-    fn claim(&self) -> BoxFut<'_, Claim> {
-        Box::pin(async move {
-            if self.sender.replay_down.load(Ordering::SeqCst) {
-                return Claim::Unknown;
-            }
-            if self.sender.seen.lock().unwrap().insert(self.key.clone()) {
-                Claim::Won
-            } else {
-                Claim::Replay
-            }
-        })
+    fn body_max(&self) -> Option<u64> {
+        Some(BOUND)
     }
-}
-
-impl SignatureVerifier<Webhook> for Sender {
-    fn verify<'a>(&'a self, request: &'a Webhook) -> BoxFut<'a, Result<Judged<'a>, VerifierDown>> {
-        Box::pin(async move {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            if self.down.load(Ordering::SeqCst) {
-                return Err(VerifierDown);
-            }
-            let pairs: Vec<Pair<'_>> = request
-                .headers
-                .iter()
-                .map(|(name, value)| Pair {
-                    name: Str::new(name.as_str()),
-                    value: Bytes::new(value.as_slice()),
-                })
-                .collect();
-            if !request
-                .headers
-                .iter()
-                .any(|(name, _)| name == "webhook-signature")
-            {
-                return Ok(Judged::NotSigned);
-            }
-            let Some(verified) = check(SECRET, &pairs, request.raw_body(), request.now_s) else {
-                return Ok(Judged::Rejected);
-            };
+    fn issued_kind(&self) -> Option<&str> {
+        None
+    }
+    fn verify<'a>(&'a self, _: CallCx, req: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.down.load(Ordering::SeqCst) {
+            return Verify::Done(Err(PortError::Call(
+                busbar_plugin_abi::fail::CallError::NotDeclared,
+            )));
+        }
+        if !req
+            .headers
+            .iter()
+            .any(|line| line.name.get().eq_ignore_ascii_case(SIGNATURE_HEADER))
+        {
+            return Verify::Done(Ok(VerifyAnswer::NotMine));
+        }
+        let Some(verified) = check(SECRET, req.headers, req.body, req.now_s) else {
+            return Verify::Done(Ok(VerifyAnswer::Refused {
+                code: busbar_plugin_abi::auth::BAD_CREDENTIAL,
+                text: "signature".into(),
+            }));
+        };
+        let mut records = Reply::new();
+        records.put_text(tag::ID_SUBJECT, SUBJECT).unwrap();
+        if !self.unbound {
             let key = format!("standard-webhooks/{}/{}", verified.timestamp, verified.id);
-            Ok(Judged::Verified(Box::new(Sighting { sender: self, key })))
-        })
+            records
+                .put_pod_tail(
+                    busbar_plugin_abi::auth::tag::REPLAY,
+                    &U64Rec {
+                        value: TOLERANCE_S + 1,
+                    },
+                    key.as_bytes(),
+                )
+                .unwrap();
+        }
+        let VerifyOk::Identity(identity) =
+            decode_verify_ok(Records::new(records.as_bytes())).unwrap()
+        else {
+            panic!("identity")
+        };
+        Verify::Done(Ok(VerifyAnswer::Identity(identity)))
+    }
+    fn login<'a>(
+        &'a self,
+        _: CallCx,
+        _: LoginIn<'a>,
+    ) -> BoxFut<'a, Result<LoginAnswer, PortError>> {
+        unsupported()
+    }
+    fn outbound<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a UpstreamIn<'a>,
+    ) -> BoxFut<'a, Result<OutboundAnswer, PortError>> {
+        unsupported()
+    }
+    fn refresh<'a>(&'a self, _: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
+        unsupported()
+    }
+    fn serve<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a ServeIn<'a>,
+    ) -> BoxFut<'a, Result<ServeOut, PortError>> {
+        unsupported()
     }
 }
 
-fn ingress() -> NativeSignedIngress<Sender> {
-    NativeSignedIngress::new(Sender::new(), BOUND)
+/// The production ingress of one signed route over [`Sender`], with its replay book and the
+/// listener's request budget.
+struct Fixture {
+    ingress: NativeSignedIngress,
+    sender: Arc<Sender>,
+    book: Arc<Book>,
+    budget: Arc<ProcessAdmission>,
+    /// Every admitted request stays live for the whole test, as a listener's would.
+    leases: Mutex<Vec<RequestLease>>,
+}
+
+impl Fixture {
+    fn of(sender: Sender) -> Self {
+        let sender = Arc::new(sender);
+        let book = Arc::new(Book {
+            seen: Mutex::new(HashSet::new()),
+            down: AtomicBool::new(false),
+        });
+        let instance = Arc::new(AuthInstance {
+            opened: OpenedAuth {
+                who: Namespace {
+                    plugin: "busbar-auth-webhook-signature".into(),
+                    name: "webhooks".into(),
+                    instance: 42,
+                    slot: 4,
+                },
+                port: sender.clone(),
+                methods: busbar_plugin_abi::auth::M_VERIFY,
+                out_of_process: false,
+                limits: InstanceLimits::default(),
+            },
+            keys: Arc::new(KeyRefresh::new(Duration::from_secs(30))),
+            holds: Box::default(),
+        });
+        let owners = Arc::new(AuthOwners {
+            issued: book.clone(),
+            replay: book.clone(),
+            cache: Arc::new(Verdicts::new(VerdictPolicy::DEFAULT)),
+        });
+        let chain = Arc::new(NativeChain::data(7, vec![instance], owners).unwrap());
+        Self {
+            ingress: NativeSignedIngress::new(
+                ChainSignature::bind(chain).expect("a chain of one verifier"),
+                BOUND,
+            ),
+            sender,
+            book,
+            budget: ProcessAdmission::with_limits(8, 1 << 20, 1 << 18),
+            leases: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// `webhook` as the listener hands it to the verifier: its charged snapshot, received at the
+    /// webhook's own clock reading.
+    fn request(&self, webhook: &Webhook) -> ChainRequest {
+        let lease = self.budget.try_enter(AdmissionClass::Data).unwrap();
+        let snapshot = ChargedRequestSnapshot::capture(
+            SnapshotInput {
+                method: "POST",
+                path: "/hooks/provider",
+                query: "",
+                query_present: false,
+                authority: "example",
+                headers: webhook
+                    .headers
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_slice())),
+                peer: "peer",
+                tls_peer_cert: &[],
+                body: &webhook.body,
+                now_s: webhook.now_s,
+            },
+            &lease,
+        )
+        .unwrap();
+        self.leases.lock().unwrap().push(lease);
+        ChainRequest {
+            cx: CallCx {
+                deadline: Instant::now() + Duration::from_secs(10),
+                request_id: 1,
+                stack: Default::default(),
+                mono_ns: 0,
+            },
+            snapshot,
+        }
+    }
+
+    async fn admits(&self, webhook: &Webhook) -> bool {
+        let request = self.request(webhook);
+        self.ingress.admit(&request).await.is_ok()
+    }
+}
+
+fn ingress() -> Fixture {
+    Fixture::of(Sender::new())
 }
 
 fn signed_route() -> crate::auth::route_record::RouteRecord {
