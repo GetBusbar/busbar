@@ -765,7 +765,9 @@ fn an_mtls_registration_presents_its_client_identity_and_one_with_none_is_refuse
             cause.contains("CertificateRequired"),
             "the far end's refusal is the cause, in words: {cause}"
         ),
-        other => panic!("a registration presenting no identity is refused by a mutual far end: {other:?}"),
+        other => panic!(
+            "a registration presenting no identity is refused by a mutual far end: {other:?}"
+        ),
     }
     let (completed, presented, bytes) = seen(&rx);
     assert!(!completed, "the far end refused the handshake");
