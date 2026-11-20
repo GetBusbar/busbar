@@ -889,12 +889,12 @@ mod nest_custody {
     }
 
     /// SECURITY, LEDGER S-R11 (cut-root/TESTS.tsv:283; the v1.5.5 case drove the deleted DoorSteps): a
-    /// child carrying a host grant bound to one target of a pooled llm route. The native nest has no
-    /// checked target-binding or spend-cap input (PortUpstream; NEEDS S-R11 part 2), so it cannot narrow
-    /// a pooled walk to the bound target, and it walks nothing: a grant bound to a pool member and one
-    /// bound outside the pool are both refused CONSTRAINTS_UNAVAILABLE before any plane call, money unit,
-    /// input reservation or frame opens. The same parent's child without a grant is served, so the grant
-    /// alone is what refuses.
+    /// child carrying a host grant bound to one target of a pooled llm route, on a seat whose walk
+    /// cannot be confined to that target (it forwards nothing: no `PortUpstream`), walks nothing: a
+    /// grant bound to a pool member and one bound outside the pool are both refused
+    /// CONSTRAINTS_UNAVAILABLE before any plane call, money unit, input reservation or frame opens. The
+    /// same parent's child without a grant is served, so the grant alone is what refuses. The confined
+    /// walk itself: `child_grant_on_a_pooled_target_reaches_exactly_that_member_and_is_billed_once`.
     #[tokio::test]
     async fn child_grant_on_a_pooled_llm_target_walks_only_the_target() {
         use busbar_kernel::hook_child::{Cancellation, Constraints, Grant};

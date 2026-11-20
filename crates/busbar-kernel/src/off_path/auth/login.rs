@@ -49,8 +49,6 @@ impl LoginMethods {
                 return Err(native_login_unserved(name, &mc.module));
             }
             crate::auth::instances::provider_settings(
-                cfg,
-                name,
                 &mc.module,
                 &mc.settings,
                 registry,
@@ -258,14 +256,14 @@ impl TrustedProxies {
                 Ok(net) => nets.push(net),
                 Err(busbar_contract::net::IpNetError::HostBitsSet) => {
                     return Err(format!(
-                    "client_address.trusted_proxies[{i}]: `{entry}` sets address bits past its prefix \
+                        "client_address.trusted_proxies[{i}]: `{entry}` sets address bits past its prefix \
                          length; write the network address"
-                ))
+                    ));
                 }
                 Err(busbar_contract::net::IpNetError::NotNetwork) => {
                     return Err(format!(
                         "client_address.trusted_proxies[{i}]: `{entry}` is not an IP address or a CIDR"
-                    ))
+                    ));
                 }
             }
         }

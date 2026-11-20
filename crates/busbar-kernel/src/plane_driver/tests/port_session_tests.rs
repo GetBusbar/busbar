@@ -1591,3 +1591,67 @@ mod ticks {
         }
     }
 }
+
+/// T_PROTOCOL (E01-NAMES, ARCH-E12): an exchange whose plane names a protocol word rides the carrier of the
+/// transport that declares the word (core's declared table, `config_validate::schemes`), never a word of core's
+/// own. No table is installed here, and the phase-1 bridge names no protocol, so every word is one no assigned
+/// transport declares: the exchange is UNCARRIED, never the default stream it was opened on. A word on an exchange
+/// opened on an explicit carrier, a second word, or a word with no exchange open did not read back.
+#[test]
+fn a_protocol_word_no_transport_declares_is_never_the_default_stream() {
+    use crate::config_validate::schemes::UNCARRIED;
+    use busbar_plugin_abi::plane::{CARRIER_DATAGRAM, CARRIER_DEFAULT};
+
+    let fx = Emitted::default();
+    let run = |items: Vec<PlaneOut<'static>>| {
+        let mut answer = super::Answer::default();
+        let mut once = super::Once::default();
+        for out in items {
+            answer.take(&out, Origin::Upstream, &mut once, &fx);
+        }
+        answer.seal()
+    };
+    let opened = |carrier| PlaneOut::UpCarrier {
+        carrier,
+        outbound: 0,
+    };
+
+    let named = run(vec![
+        opened(CARRIER_DEFAULT),
+        PlaneOut::UpProtocol("x-proto"),
+        PlaneOut::UpMethod("GET"),
+        PlaneOut::UpPath("/session"),
+    ]);
+    assert_eq!(named.violation, None);
+    assert_eq!(named.exchanges.len(), 1);
+    assert_eq!(
+        named.exchanges[0].carrier, UNCARRIED,
+        "a word no transport declares is never dialled as the default stream"
+    );
+    assert_eq!(named.exchanges[0].method.as_deref(), Some("GET"));
+
+    for (what, items) in [
+        (
+            "a word on an explicit carrier",
+            vec![opened(CARRIER_DATAGRAM), PlaneOut::UpProtocol("x-proto")],
+        ),
+        (
+            "a second word",
+            vec![
+                opened(CARRIER_DEFAULT),
+                PlaneOut::UpProtocol("x-proto"),
+                PlaneOut::UpProtocol("x-proto"),
+            ],
+        ),
+        (
+            "a word with no exchange open",
+            vec![PlaneOut::UpProtocol("x-proto")],
+        ),
+    ] {
+        assert_eq!(
+            run(items).violation,
+            Some(Violation::BadRecords),
+            "{what} did not read back"
+        );
+    }
+}
