@@ -56,18 +56,6 @@ pub fn registered<T>(lookup: impl FnOnce() -> Option<T>) -> Result<T, PlaneVerbE
     lookup().ok_or(PlaneVerbError::NotFound)
 }
 
-/// The NEUTRAL two-rung admin scope a route DECLARES, mirroring what core's `required_scope(method,
-/// path)` derives for it. NOT the core authorization `Scope` (which carries the whole authz matrix and
-/// stays wholly core, untouched): this is a route-declaration marker the core adapter asserts against
-/// the enforced `required_scope`, so a spec that drifts from the enforced bar is caught at boot/test.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AdminScope {
-    /// Every read (`GET`/`HEAD`): `read-only`.
-    ReadOnly,
-    /// Every mutation (`connect`/`approve`, and any non-read method): `full`.
-    Full,
-}
-
 pub struct AdminReqCtx {
     pub host: Arc<dyn EngineHost>,
 
