@@ -18,9 +18,7 @@ use busbar_ports::{CallCx, PortError};
 
 use super::OwnedUpstreamIn;
 use crate::audit_ring::{OUTCOME_APPLIED, OUTCOME_DEGRADED, OUTCOME_REJECTED};
-use crate::custody::{
-    CredCache, CredGet, CredKey, CredOutcome, CredentialCache, CONFIRM_AFTER,
-};
+use crate::custody::{CredCache, CredGet, CredKey, CredOutcome, CredentialCache, CONFIRM_AFTER};
 use crate::diagnostics::{UPSTREAM_CREDENTIAL_LAPSED, UPSTREAM_CREDENTIAL_REFRESH_FAILED};
 use crate::refresh::{Report, Throttle, HOST_REPORT};
 

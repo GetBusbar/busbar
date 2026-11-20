@@ -18,9 +18,7 @@ use busbar_ports::PortError;
 use busbar_contract::config::UpstreamCreds;
 use busbar_contract::dest::DestinationId;
 
-use super::{
-    CredCache, CredEvent, CredGet, CredKey, CredOutcome, CredPolicy, CredentialCache,
-};
+use super::{CredCache, CredEvent, CredGet, CredKey, CredOutcome, CredPolicy, CredentialCache};
 use crate::auth_bindings::native::{NativeBindingSpec, NativeReport, SelectedRouteKey};
 use crate::refresh::Report;
 use crate::retry::Retry;

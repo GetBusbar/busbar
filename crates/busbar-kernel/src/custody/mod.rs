@@ -24,8 +24,7 @@ use foldhash::HashMap;
 mod cred;
 
 pub use cred::{
-    CredCache, CredEvent, CredGet, CredOutcome, CredentialCache, CONFIRM_AFTER,
-    REPORT_WINDOW,
+    CredCache, CredEvent, CredGet, CredOutcome, CredentialCache, CONFIRM_AFTER, REPORT_WINDOW,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
