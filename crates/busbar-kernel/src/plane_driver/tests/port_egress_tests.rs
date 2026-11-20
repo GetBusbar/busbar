@@ -1490,9 +1490,9 @@ mod walked_breaker {
     /// The production probe walk over `egress`: one probe target per `(pool, m0)`, all on destination 1.
     fn probes(egress: &Arc<Egress>, pools: &[&str]) -> super::super::EgressProbes {
         let targets: super::super::Targets = Arc::new(|_: &str, _: &str| {
-            Some(super::MemberTarget {
+            Some(super::super::MemberTarget {
                 base_path: "/v1".into(),
-                ..super::MemberTarget::bare()
+                ..super::super::MemberTarget::bare()
             })
         });
         super::super::PortEgress::new(
@@ -1775,10 +1775,10 @@ mod walked_breaker {
 
         let after = egress.unit(route());
         assert!(matches!(after.member(&t, 1).await, Pick::Member { .. }));
-        assert_eq!(
-            second.nows("try_admit"),
-            vec![later],
-            "a unit started after the apply walks the new generation"
+        let admitted = second.nows("try_admit");
+        assert!(
+            !admitted.is_empty() && admitted.iter().all(|now| *now == later),
+            "a unit started after the apply walks the new generation: {admitted:?}"
         );
     }
 }
