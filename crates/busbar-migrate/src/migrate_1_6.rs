@@ -489,8 +489,9 @@ fn keep_pool_reach(root: &mut Pairs, report: &mut Vec<String>) {
 }
 
 /// 1.5.5 admitted a principal of a non-`keys` chain provider with no grant; 1.6.0 refuses one
-/// (401) unless a binding grants it. Each such provider gains an empty `"*"` binding, which keeps
-/// 1.5.5's access, unless it has one.
+/// (401) unless a binding grants it. Each such provider gains a `"*"` binding granting every pool
+/// (`allowed_pools: ["*"]`: a binding that names no grant reaches nothing, ARCH-DECISIONS §7), which
+/// keeps 1.5.5's access, unless it has one.
 fn bind_ungoverned_principals(root: &mut Pairs, report: &mut Vec<String>) {
     let role = busbar_kernel::config::auth::UNGOVERNED_ROLE;
     let Some(auth) = mapping_mut(root, "auth") else {
@@ -520,16 +521,19 @@ fn bind_ungoverned_principals(root: &mut Pairs, report: &mut Vec<String>) {
             continue;
         }
         let had_roles = !table.is_empty();
-        table.insert_key(role, Value::Map(Pairs::new()));
+        let mut every_pool = Pairs::new();
+        every_pool.insert_key(POOL_GRANT, Value::Array(vec![Value::from(EVERY)]));
+        table.insert_key(role, Value::Map(every_pool));
         let who = if had_roles {
             "a principal it identifies that asserts no roles"
         } else {
             "every principal it identifies"
         };
         report.push(format!(
-            "auth.role_bindings.{provider}.\"{role}\": added an empty binding (every pool, no \
-             group, no budget). 1.5.5 admitted {who} with no grant; 1.6.0 refuses such a principal \
-             (401) unless a binding grants it, and this binding keeps 1.5.5's access"
+            "auth.role_bindings.{provider}.\"{role}\": added a binding `{POOL_GRANT}: [\"{EVERY}\"]` \
+             (every pool, no group, no budget). 1.5.5 admitted {who} with no grant; 1.6.0 refuses \
+             such a principal (401) unless a binding grants it, and a binding that names no grant \
+             reaches nothing, so this binding keeps 1.5.5's access"
         ));
         report.push(
             busbar_kernel::diagnostics::coded::migrate_ungoverned_binding_added(
