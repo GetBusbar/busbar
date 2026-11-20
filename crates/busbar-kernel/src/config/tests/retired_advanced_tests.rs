@@ -17,15 +17,13 @@ const REMOVED: [(&str, &str); 1] = [("rate_sweep_interval", "64")];
 
 /// The `advanced` block as a 1.5.5 configuration wrote it (1.5.5's own keys beside the removed one).
 fn v1_5_5(key: &str, value: &str) -> String {
-    format!(
-        "providers: {{}}\nmodels: {{}}\nadvanced:\n  {key}: {value}\n  usage_flush_interval_ms: 100\n"
-    )
+    format!("providers: {{}}\nadvanced:\n  {key}: {value}\n  usage_flush_interval_ms: 100\n")
 }
 
 /// The `advanced` block as a 1.6 development configuration wrote it (keys 1.5.5 never had).
 fn v1_6_dev(key: &str, value: &str) -> String {
     format!(
-        "providers: {{}}\nmodels: {{}}\nadvanced:\n  {key}: {value}\n  block_private_addresses: true\n  trusted_proxies: [10.0.0.0/8]\n"
+        "providers: {{}}\nadvanced:\n  {key}: {value}\n  block_private_addresses: true\n  trusted_proxies: [10.0.0.0/8]\n"
     )
 }
 
@@ -91,7 +89,7 @@ fn a_settings_put_carrying_a_removed_advanced_key_applies_and_drops_it() {
 fn an_admin_document_edit_setting_a_removed_advanced_key_applies_and_drops_it() {
     for (key, value) in REMOVED {
         let edit = document_edit(&format!("{{\"set\": {{\"/advanced/{key}\": {value}}}}}"));
-        for text in ["providers: {}\nmodels: {}\n".to_owned(), v1_5_5(key, value)] {
+        for text in ["providers: {}\n".to_owned(), v1_5_5(key, value)] {
             let edited = edit
                 .parse_deploy_yaml(&text)
                 .unwrap_or_else(|e| panic!("the document edit setting {key} must apply: {e}"));
