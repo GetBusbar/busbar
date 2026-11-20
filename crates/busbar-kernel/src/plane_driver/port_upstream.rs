@@ -24,7 +24,7 @@ use busbar_contract::transport::fields::lines;
 use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
-    P_HEAD, P_TRAILERS, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MODEL, W_STREAM, W_UPSTREAM,
+    P_HEAD, P_TRAILERS, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER, W_MODEL, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
@@ -39,40 +39,51 @@ use super::port_session::{
 use super::HeadFields;
 use crate::retry::{Retry, RetryPolicy, RetrySite};
 
-/// The longest W_AFFINITY text (§8.6 round 13).
-const AFFINITY_MAX: usize = 256;
+/// The longest sticky-routing key (W_STICKY, and the retired W_AFFINITY it replaces; §8.6 round 13).
+const STICKY_MAX: usize = 256;
 
 /// What a FORWARD asked core to choose candidates by (§8.6 wants). A key stated with the wrong shape, and any
-/// key core does not read, is ignored.
+/// key core does not read, is ignored. Core reads names only: what a member is to the plane (a model, a
+/// server, an agent) it never learns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wants {
-    pub model: Option<Box<str>>,
+    /// W_MEMBER: the member, or member group, of the route's walk the request names (the selector the one
+    /// walk resolves). Until the interface retires it, a plane that states the older W_MODEL names the same.
+    pub member: Option<Box<str>>,
     pub stream: bool,
     pub capability: Option<Box<str>>,
     pub max_tokens: Option<u64>,
     /// W_UPSTREAM: the walk tries only this member and never reroutes.
     pub upstream: Option<Box<str>>,
-    /// W_AFFINITY: the sticky-routing key (≤ 256 bytes).
-    pub affinity: Option<Box<str>>,
+    /// W_STICKY (or the older W_AFFINITY): the sticky-routing key (≤ 256 bytes).
+    pub sticky: Option<Box<str>>,
 }
 
 impl Wants {
     #[must_use]
     pub fn from_facts(facts: &[(u32, FactVal)]) -> Self {
         let mut wants = Wants::default();
+        // The older names count only where the plane states no new one, whatever their order.
+        let (mut legacy_member, mut legacy_sticky) = (None, None);
         for (key, value) in facts {
             match (*key, value) {
-                (W_MODEL, FactVal::Text(t)) => wants.model = Some(t.clone()),
+                (W_MEMBER, FactVal::Text(t)) => wants.member = Some(t.clone()),
+                (W_MODEL, FactVal::Text(t)) => legacy_member = Some(t.clone()),
                 (W_STREAM, FactVal::U(n)) => wants.stream = *n != 0,
                 (W_CAPABILITY, FactVal::Text(t)) => wants.capability = Some(t.clone()),
                 (W_MAX_TOKENS, FactVal::U(n)) => wants.max_tokens = Some(*n),
                 (W_UPSTREAM, FactVal::Text(t)) => wants.upstream = Some(t.clone()),
-                (W_AFFINITY, FactVal::Text(t)) if t.len() <= AFFINITY_MAX => {
-                    wants.affinity = Some(t.clone());
+                (W_STICKY, FactVal::Text(t)) if t.len() <= STICKY_MAX => {
+                    wants.sticky = Some(t.clone());
+                }
+                (W_AFFINITY, FactVal::Text(t)) if t.len() <= STICKY_MAX => {
+                    legacy_sticky = Some(t.clone());
                 }
                 _ => {}
             }
         }
+        wants.member = wants.member.or(legacy_member);
+        wants.sticky = wants.sticky.or(legacy_sticky);
         wants
     }
 }
