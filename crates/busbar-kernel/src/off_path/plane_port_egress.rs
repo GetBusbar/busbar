@@ -16,13 +16,34 @@ use crate::plane_driver::port_egress::{
 use crate::plane_driver::{MemberRoute, ResponseKeep};
 
 impl SeatPool {
-    /// The pool `instance` walks over `upstreams`.
+    /// The pool `instance` walks over `upstreams`, each upstream's `tls.client_identity` resolved through the
+    /// process's secret custody (the live secret axis the root installs: by reference, under the core secret
+    /// deadline, exactly as every core secret resolves).
     ///
     /// # Errors
-    /// An upstream states a TLS check this path cannot enforce (more than one `pin_spki`, or a `client_identity`).
+    /// As [`Self::presenting`].
     pub fn of(
         instance: &str,
         upstreams: &crate::upstreams::ConfiguredUpstreams,
+    ) -> Result<Self, String> {
+        let custody = crate::config::secret::SecretResolver::builtins_only()
+            .with_sources(crate::config::secret::admitted_sugars());
+        Self::presenting(instance, upstreams, &custody)
+    }
+
+    /// The pool `instance` walks over `upstreams`, each upstream's `tls.client_identity` (a secret reference to
+    /// one PEM text: the certificate chain, leaf first, and its private key) resolved through `custody` into its
+    /// route's anchors, so the connector presents it when the far end asks for a client certificate.
+    ///
+    /// # Errors
+    /// An upstream states a TLS check this path cannot enforce (more than one `pin_spki`), or a `client_identity`
+    /// that does not resolve or is not a certificate chain and its key: the seat does not compose (an identity is
+    /// never silently dropped). The refusal names the upstream's key, never the reference's source nor any byte of
+    /// what it holds.
+    pub fn presenting(
+        instance: &str,
+        upstreams: &crate::upstreams::ConfiguredUpstreams,
+        custody: &dyn busbar_contract::secret::SecretResolve,
     ) -> Result<Self, String> {
         use crate::upstreams::Upstreams;
         use busbar_contract::abi::host::conn::connector::KEEP_ALL_EXCEPT_DENIED;
@@ -36,12 +57,16 @@ impl SeatPool {
             let Some(url) = def.url.as_deref() else {
                 continue;
             };
-            if def.tls.client_identity.is_some() {
-                return Err(format!(
-                    "`upstreams.{name}.tls.client_identity` is set, and plane `{instance}` cannot present a client \
-                     identity to an upstream yet: remove it or reach the upstream another way"
-                ));
-            }
+            let client_identity = def
+                .tls
+                .client_identity
+                .as_ref()
+                .map(|reference| {
+                    client_identity(custody, reference).map_err(|why| {
+                        format!("`upstreams.{name}.tls.client_identity` of plane `{instance}` {why}")
+                    })
+                })
+                .transpose()?;
             let key_pin = match def.tls.pin_spki.as_slice() {
                 [] => None,
                 [one] => Some(busbar_contract::abi::sdk::digest::tagged(one)),
@@ -79,7 +104,7 @@ impl SeatPool {
                             .map(|anchor| anchor.der.clone())
                             .unwrap_or_default(),
                         key_pin,
-                        client_identity: None,
+                        client_identity,
                         private_reach: def.allow_private,
                     },
                     ride_anchors: Vec::new(),
