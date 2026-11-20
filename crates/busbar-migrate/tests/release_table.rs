@@ -344,7 +344,7 @@ fn walk(path: &mut Vec<Step>, out: &mut Vec<String>) {
             };
             path.pop();
             out.push(format!("{at}: struct, {unknown}"));
-            for field in fields {
+            for &field in fields {
                 path.push(Step::Key(field));
                 walk(path, out);
                 path.pop();
