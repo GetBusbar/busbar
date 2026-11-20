@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+//! THE HOSTED LOGIN: core's generic login custody (`GET /auth/token`, the credential form
+//! `POST /auth/token`). It drives any login-capable auth instance through `begin_login` /
+//! `complete_login`, keeps the login state in a sealed single-use cookie, and issues the caller's
+//! self-serve key. It names no protocol: the instance answers what to redirect to or what to ask.
+
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
-use axum::response::{IntoResponse, Response};
-
+use axum::http::{header, HeaderValue, Request, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
 
 use base64::Engine as _;
 
 use busbar_contract::auth::{BeginLogin, CompleteLogin, LoginOutcome, Principal};
 use busbar_contract::auth_calls::LoginCallback;
 use busbar_contract::json;
-use crate::auth::login::seam::{Answer, FormAnswer, LoginSeam};
+use crate::auth::login::seam::FormAnswer;
 use crate::auth::login::{
     issue_self_key, login_method, login_methods, login_step, remember_login_form, LoginStep,
     SelfKeyIssue,
