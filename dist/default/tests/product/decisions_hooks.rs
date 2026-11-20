@@ -410,7 +410,11 @@ mod decisions_hooks {
                 "the gate is attached to every walk"
             );
         }
-        let key = node.mint(&json!({ "name": format!("decisions-hooks-{tag}") }));
+        // Key access is deny by default: the caller's key is granted the one decisions model.
+        let key = node.mint(&json!({
+            "name": format!("decisions-hooks-{tag}"),
+            "allowed_decisions": ["jev-1"],
+        }));
         Served {
             node,
             token: key.token,
