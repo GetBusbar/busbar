@@ -26,7 +26,7 @@
 
 use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use busbar_contract::abi::host::conn::connector::{EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE};
@@ -101,17 +101,10 @@ impl Canary {
 /// The names this deployment's resolver knows, answered off the caller's thread. `rebound.test` stands for a
 /// public-looking name whose answer is loopback, `inside.test` for one whose answer is an RFC 1918 address.
 /// Anything else does not resolve.
-#[derive(Clone, Default)]
-struct Names {
-    asked: Arc<Mutex<Vec<String>>>,
-}
+struct Names;
 
 impl Resolve for Names {
     fn resolve(&self, host: &str, done: Resolved) {
-        self.asked
-            .lock()
-            .expect("asked names")
-            .push(host.to_owned());
         let answer: Option<std::net::IpAddr> = match host {
             "rebound.test" => Some([127, 0, 0, 1].into()),
             "inside.test" => Some([10, 0, 0, 5].into()),
@@ -370,7 +363,7 @@ impl OidcRig {
             guard: Guard::from_config(destinations)
                 .expect("the deployment's guard")
                 .freeze(),
-            resolver: Arc::new(Names::default()),
+            resolver: Arc::new(Names),
             trust: Arc::new(trust),
             proxy: None,
             resolution: ProxyResolution::Local,
@@ -423,7 +416,7 @@ impl OidcRig {
         (opened, self.observations.drain().facts)
     }
 
-    /// The endpoints the image's `check` declares for `settings`, as (FETCH op, egress class) pairs.
+    /// The endpoints the image's `check` declares for `settings`, as (need op, egress class, destination).
     fn declared(&self, settings: &busbar_contract::json::Value) -> Vec<(u32, u32, String)> {
         let bytes = busbar_contract::json::to_vec(settings).expect("json");
         let spec = InstanceSpec {
@@ -442,7 +435,7 @@ impl OidcRig {
             .into_iter()
             .map(|endpoint| {
                 (
-                    u32::from(endpoint.op),
+                    endpoint.op,
                     (endpoint.flags >> 16) & 0xF,
                     endpoint.dest.to_string(),
                 )

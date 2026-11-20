@@ -516,6 +516,7 @@ pub mod directory;
 // W2-K8P: the CA-5 hold (Holds, HoldSet) and the mass-deprovision guard cell (IF §12.29).
 pub mod holds;
 pub mod issued;
+pub mod issuer;
 pub mod media;
 pub mod path_claims;
 pub mod plane_grants;

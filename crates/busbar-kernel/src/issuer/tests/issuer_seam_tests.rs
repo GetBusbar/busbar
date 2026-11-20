@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::seam::{
-    admission_of, install, judge, IssuerBuild, IssuerHandle, IssuerSeam, IssuerVerdict, Issued,
+    admission_of, install, judge, Issued, IssuerBuild, IssuerHandle, IssuerSeam, IssuerVerdict,
     Presentation,
 };
 use crate::auth::native_data::DataRefused;
@@ -42,8 +42,8 @@ fn owner_judge<'a>(
                 .find(|(n, _)| n.eq_ignore_ascii_case(name))
                 .map(|(_, v)| *v)
         };
-        let proven =
-            field(PROOF_FIELD).is_some_and(|p| p == format!("{} {}", presented.method, presented.url));
+        let proven = field(PROOF_FIELD)
+            .is_some_and(|p| p == format!("{} {}", presented.method, presented.url));
         match field("authorization") {
             Some("Bearer issued-live") => IssuerVerdict::Live(issued(false)),
             Some("Bearer issued-bound") if proven => IssuerVerdict::Live(issued(true)),
