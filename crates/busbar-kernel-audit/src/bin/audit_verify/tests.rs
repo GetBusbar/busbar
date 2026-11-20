@@ -623,6 +623,11 @@ fn v7_records_verify_against_the_published_page() {
             record.unit.delivery =
                 busbar_kernel_audit::DeliveryFacts::new("part", Some("caller_gone"), 42);
             assert!(record.unit.delivery.is_some());
+            // And was admitted on a credential core's issuer minted: the minted-via tail, last.
+            record.unit.minted_via = Some(busbar_kernel_audit::MintedVia {
+                issuer: "oauth_as".into(),
+                client: "client-1".into(),
+            });
         }
         // The second record keeps `records.user` and `records.labels`: the optional tail.
         if seq == 2 {
@@ -728,6 +733,28 @@ fn v7_records_verify_against_the_published_page() {
     assert!(
         verify(&keys(), &stripped, None).is_err(),
         "the delivery tail cannot be dropped"
+    );
+
+    assert_eq!(range["records"][0]["minted_via_issuer"], "oauth_as");
+    assert_eq!(range["records"][0]["minted_via_client"], "client-1");
+    assert!(
+        range["records"][1].get("minted_via_issuer").is_none(),
+        "a record admitted on no issued credential frames no minted-via tail"
+    );
+    let mut tampered = range.clone();
+    tampered["records"][0]["minted_via_client"] = json::json!("client-2");
+    assert!(
+        verify(&keys(), &tampered, None).is_err(),
+        "the client is digested"
+    );
+    let mut stripped = range.clone();
+    let first = stripped["records"][0].as_object_mut().unwrap();
+    for member in ["minted_via_issuer", "minted_via_client"] {
+        first.remove(&member);
+    }
+    assert!(
+        verify(&keys(), &stripped, None).is_err(),
+        "the minted-via tail cannot be dropped"
     );
 
     let mut tampered = range.clone();
