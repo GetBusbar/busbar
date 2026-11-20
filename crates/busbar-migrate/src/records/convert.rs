@@ -429,8 +429,9 @@ const METERING_COLUMNS: [&str; 8] = [
 
 /// The table id an `R0_ROW` or `R0_HEAD` key names (its first key cell), and the key's other cells.
 fn keyed(key: &[u8]) -> Result<(&str, usize), Refusal> {
-    let cells = cells::decode(key.get(1..).unwrap_or_default())
-        .map_err(|_| Refusal::Bounds("a legacy row's key is malformed; nothing imported".to_owned()))?;
+    let cells = cells::decode(key.get(1..).unwrap_or_default()).map_err(|_| {
+        Refusal::Bounds("a legacy row's key is malformed; nothing imported".to_owned())
+    })?;
     match cells.first() {
         Some(Cell::Text(id)) => Ok((id, cells.len() - 1)),
         _ => Err(Refusal::Bounds(
@@ -575,6 +576,9 @@ impl<'a> Named<'a> {
             };
             let at = format!("legacy table {}", self.table);
             let count = scale6(*v).ok_or_else(|| bounds(super::ROW, name, *v, &at))?;
+            if count == 0 {
+                continue;
+            }
             match out.iter_mut().find(|(c, _)| c.as_str() == *class) {
                 Some((_, total)) => {
                     *total = sum(super::ROW, class, &at, *total, count)?;
@@ -702,7 +706,10 @@ fn whole(named: &Named<'_>, name: &str) -> Result<u64, Refusal> {
 }
 
 /// A key table row, by name: [`key_row`]'s reading without a column position.
-fn named_key(named: &Named<'_>, self_id: Option<SelfId<'_>>) -> Result<(VirtualKey, bool), Refusal> {
+fn named_key(
+    named: &Named<'_>,
+    self_id: Option<SelfId<'_>>,
+) -> Result<(VirtualKey, bool), Refusal> {
     let pools = named
         .opt_text("allowed_pools")?
         .map(|json| {

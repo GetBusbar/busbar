@@ -30,11 +30,11 @@ pub mod self_keys;
 pub mod units;
 
 pub use convert::{scale6, MAX_WHOLE_UNITS};
-use units::LegacyColumns;
 pub use evolve::{
     evolve_with, has_step, initial_cursor, published, Manifest, Publication, RecordStep,
     CURSOR_KEY, RECORD_FORMAT, RECORD_STEPS,
 };
+use units::LegacyColumns;
 
 /// The most rows one page (one commit) carries.
 pub const PAGE: u32 = 4096;
