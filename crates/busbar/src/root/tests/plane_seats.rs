@@ -2017,6 +2017,8 @@ fn a_plane_declaring_its_group_path_has_its_groups_read_there() {
     let undeclared = section_pools(&BTreeMap::from([("llm", block)]), &BTreeMap::new())
         .expect("the reserved word reads");
     assert!(undeclared["llm"].is_empty(), "{undeclared:?}");
+}
+
 /// The registration table a plane section of `section` declares.
 fn table_of(section: busbar_contract::json::Value) -> Arc<ConfiguredUpstreams> {
     Arc::new(
