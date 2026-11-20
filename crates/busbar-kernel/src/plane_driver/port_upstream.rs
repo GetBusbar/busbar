@@ -361,6 +361,12 @@ pub trait UpSend: Send {
         member: &'a Candidate,
         exchange: UpExchange,
     ) -> impl Future<Output = Result<UpOpen<Self::Rest<'a>>, SendFailed>> + Send + 'a;
+
+    /// The carrier's own reading of the reply it last opened, by the request path's table: a probe's finding
+    /// where the plane states no reading of the answer ([`probe_member`]). `None` (the default) = it keeps none.
+    fn reading(&self) -> Option<Outcome> {
+        None
+    }
 }
 
 /// How the walk ended.
