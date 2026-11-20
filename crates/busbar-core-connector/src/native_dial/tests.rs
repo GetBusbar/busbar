@@ -1061,6 +1061,64 @@ mod driven {
         far.join().expect("the far end");
     }
 
+    /// The proxy's answer that opens the tunnel is the last thing the far end sends until it hears
+    /// the target's ClientHello: the drive that reads that answer writes the ClientHello itself, for
+    /// no later readiness will come to wake another drive.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_drive_that_opens_the_tunnel_writes_the_client_hello() {
+        let pki = pki();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("the proxy");
+        let proxy = listener.local_addr().expect("its address");
+        let (_target_listener, target) = untouched();
+        let config = pki.server();
+        let far = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().expect("the dial");
+            tcp.set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("a read bound");
+            let connect = read_head(&mut tcp);
+            assert!(
+                connect.starts_with(b"CONNECT "),
+                "the tunnel is asked first"
+            );
+            tcp.write_all(b"HTTP/1.1 200 OK\r\n\r\n")
+                .expect("the tunnel");
+            let mut tls = rustls::ServerConnection::new(config).expect("a session");
+            tls.complete_io(&mut tcp)
+                .expect("the dial's ClientHello arrives with nothing more sent to it")
+        });
+        let start = Instant::now();
+        let mut conn = dial(
+            &format!("https://localhost:{}/", target.port()),
+            proxy,
+            Some(pki.client()),
+            Duration::from_secs(4),
+            Some(tunnel(proxy, target)),
+        );
+        let noop = &mut Context::from_waker(Waker::noop());
+        while conn.phase != Phase::Handshaking {
+            assert!(
+                conn.poll_flushed(noop).is_pending(),
+                "nothing opens before the tunnel"
+            );
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "the proxy answered the CONNECT at once"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            conn.out.is_empty(),
+            "the ClientHello queued when the tunnel opened went to the socket in that same drive \
+             ({} bytes left queued)",
+            conn.out.len()
+        );
+        until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the target's handshake ends inside the tunnel");
+        assert_eq!(conn.cause(), None);
+        far.join().expect("the far end");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unanswered_connect_still_has_its_own_bound() {
         const OPEN: Duration = Duration::from_secs(1);
