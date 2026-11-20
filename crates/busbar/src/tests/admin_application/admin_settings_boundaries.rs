@@ -440,7 +440,8 @@ async fn test_admin_v1_config_settings_unknown_field_400() {
     assert_eq!(body["error"]["code"], "invalid_request");
 
     // The root card and fee are no root settings: the LLM plane's block owns them
-    // (`pools.rate_card`, `pools.fees`), so a settings PUT naming either is an unknown field.
+    // (`pools.rate_card`, `pools.fees`), so a settings PUT naming either is refused, the remedy
+    // naming where they are edited now; nothing reaches the overlay.
     for retired in [
         json::json!({ "per_request_fee": 1 }),
         json::json!({ "rate_card": { "m0": { "units": { "input": 1 } } } }),
@@ -460,6 +461,10 @@ async fn test_admin_v1_config_settings_unknown_field_400() {
         assert_eq!(
             body["error"]["code"], "invalid_request",
             "{retired}: {body}"
+        );
+        assert!(
+            body.to_string().contains("pools.rate_card"),
+            "the refusal names where the card is edited now: {body}"
         );
     }
 
