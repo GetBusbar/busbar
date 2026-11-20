@@ -1385,6 +1385,22 @@ pub struct Connection {
     pub plane: busbar_contract::json::Map,
 }
 
+/// Names only: the entry and the keys present, never a URL, host or secret reference.
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use busbar_contract::json::JsonContainerTrait as _;
+        let keys = |m: &busbar_contract::json::Map| {
+            m.iter().map(|(k, _)| k.to_owned()).collect::<Vec<_>>()
+        };
+        f.debug_struct("Connection")
+            .field("provider", &self.provider)
+            .field("core", &keys(&self.core))
+            .field("allow_metadata_hosts", &self.allow_metadata_hosts.len())
+            .field("plane", &keys(&self.plane))
+            .finish()
+    }
+}
+
 /// Resolve the connection a registration at `at` writes: `{provider: <name>, <plane keys>...}` names the library
 /// entry `library[<name>]`, else the written core fields are an unnamed entry. Plane-owned keys are judged by the
 /// referencing plane's `schema` (its whole-entry table); a plane that states no schema takes no plane key.
