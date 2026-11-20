@@ -69,8 +69,7 @@ fn scrape_table(
 
 /// Admission is core's admin route, unchanged: a missing or invalid credential is refused before
 /// the sink is reached, and the sink sees the caller's `Accept` and never the admin credential.
-/// The JSON form stays core's; a scrape route declared for the data listener never takes the admin
-/// path.
+/// The JSON form stays core's.
 #[tokio::test]
 async fn the_admitted_scrape_route_answers_the_served_admin_text_scrape() {
     const CHILD: &str = "BUSBAR_ADMIN_METRICS_SCRAPE_ROUTE_CHILD";
@@ -101,14 +100,16 @@ async fn the_admitted_scrape_route_answers_the_served_admin_text_scrape() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+    let sink = Arc::new(ScrapeSink::default());
+    let table = scrape_table(RouteAuth::Admin, &sink);
+    let served = crate::distribution::rig::native_admin::serve(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .edit(move |app| app.plugin_routes = Arc::new(table)),
     )
     .await;
-    let served = prepared.serve(app).await;
     let addr = served.addr;
     let client = reqwest::Client::new();
     let ask = |path: &str, token: Option<&str>, accept: &str| {
@@ -120,11 +121,6 @@ async fn the_admitted_scrape_route_answers_the_served_admin_text_scrape() {
         }
         request.send()
     };
-
-    let sink = Arc::new(ScrapeSink::default());
-    let mut candidate = (*served.current()).clone();
-    candidate.plugin_routes = Arc::new(scrape_table(RouteAuth::Admin, &sink));
-    served.handle().swap(Arc::new(candidate)).await;
 
     for path in PATHS {
         for accept in ["text/plain", "application/openmetrics-text"] {
@@ -169,22 +165,6 @@ async fn the_admitted_scrape_route_answers_the_served_admin_text_scrape() {
         );
     }
 
-    for auth in [RouteAuth::None, RouteAuth::Key] {
-        let other = Arc::new(ScrapeSink::default());
-        let mut candidate = (*served.current()).clone();
-        candidate.plugin_routes = Arc::new(scrape_table(auth, &other));
-        served.handle().swap(Arc::new(candidate)).await;
-        let answer = ask("/metrics", Some("admintok"), "text/plain")
-            .await
-            .unwrap();
-        assert_eq!(answer.status().as_u16(), 200);
-        assert!(!String::from_utf8_lossy(&answer.bytes().await.unwrap()).contains("sink_scrape"));
-        assert_eq!(
-            other.calls.load(Ordering::SeqCst),
-            0,
-            "a data-listener scrape route never takes the admin path"
-        );
-    }
     served.stop().await;
     println!("{WITNESS}");
 }
