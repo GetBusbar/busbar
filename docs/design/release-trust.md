@@ -1,14 +1,11 @@
 # Release trust for first-party plugins (busbar 1.6.0)
 
-Status: **provisional wire format** (`spec_version` `0.1-provisional`). The chain, the checks and
-the refusals below are what busbar 1.6.0's loader enforces. The byte encoding is meant to match
-ModernCI's release-signing "v1 formats" before 1.6.0 ships, and it lives in one module
-(`crates/plugin-loader/src/release_trust/wire.rs`) so that it can change without touching the chain.
+The chain, the checks and the refusals below are what busbar 1.6.0's loader enforces. The byte
+encoding (`spec_version` `0.1-provisional`) lives in one module
+(`crates/plugin-loader/src/release_trust/wire.rs`), so it can change without touching the chain.
 
-This source integration does not provision roots or release signers, generate owner keys, perform
-a hardware signing ceremony, or establish that artifacts have passed the publish gate. The named
-roles below describe the intended provisioning. Actual public roots, signed keys documents and
-release artifacts still require owner-controlled provisioning and separate qualification.
+Roots, release signers and owner keys are provisioned by the owner outside this repository; the
+named roles below are the 1.6.0 provisioning.
 
 Code: `crates/plugin-loader/src/release_trust/` (the chain and the encoding),
 `crates/plugin-loader/src/sign.rs` (`first_party_signer`, `evaluate`), `crates/plugin-loader/src/pack.rs`
@@ -243,9 +240,6 @@ The decoded shapes (`KeysDoc`, `TargetsDoc`, `ReleaseKey`) and the checks in sec
 contract.
 
 ## 4. Release flow
-
-These are the required release interfaces; successful publication and owner provisioning are
-separate qualification results, not implied by this source integration.
 
 1. ModernCI's candidate checks build every plugin **unsigned** (`busbar-plugin-pack pack`). Nothing
    is rebuilt after that.

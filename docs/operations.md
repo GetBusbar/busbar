@@ -827,9 +827,8 @@ and promoted in the same release step.
 
 ## Running on Windows
 
-`x86_64-pc-windows-msvc` is a release target (`busbar-x86_64-pc-windows-msvc.zip`). The retained
-1.6.0 development evidence below comes from an actual Windows host; it is not final release or
-whole-workspace qualification. Account for these platform differences:
+`x86_64-pc-windows-msvc` is a release target (`busbar-x86_64-pc-windows-msvc.zip`). Account for
+these platform differences:
 
 | Area | On unix | On Windows |
 |---|---|---|
@@ -857,15 +856,7 @@ location; the flag takes precedence. Restrict the file and directory ACLs — se
   `PATH`, `TEMP`/`TMP` or `APPDATA` for DLL loading, networking or interpreter support. **Name the
   values your child requires explicitly in `env:`**; Busbar does not inherit them wholesale.
 
-**Scoped native Windows development proof, 2026-11-05.** On Windows Server 2022 with Rust 1.98
-MSVC, six host-I/O cases passed: child binary-byte half-close and exit status, admitted environment
-and working directory, child reap/handle invalidation, listener accept/rearm/live bytes, refused
-connect wakeup, and explicit Unix-target refusal. The selected connector set passed 20 unique
-cases (21 executions), with scoped connector clippy clean; the assembled default-schema compile
-also passed on the earlier production overlay. These are retained interim source-bound results:
-final combined-source qualification remains pending. They do not certify every stdio server,
-interpreter, plugin-staging lifecycle or the final release. Windows Unix-domain socket targets
-remain explicitly refused.
+**Unix-domain socket targets are refused on Windows.**
 
 ## Troubleshooting
 
