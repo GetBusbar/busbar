@@ -48,7 +48,7 @@ impl CoreAnswer {
 }
 
 /// The word a refusal carries in the body's `error.code`. It names the row's meaning, never which
-/// check found it: a missing and a wrong credential share one word, as they share every byte.
+/// check found it: a missing and a wrong credential share one word, as they share the body.
 pub const fn word(refusal: Refusal) -> &'static str {
     match refusal {
         Refusal::GatewayFull
@@ -123,6 +123,43 @@ pub fn allow_value(methods: u32) -> Vec<u8> {
     out
 }
 
+/// The RFC 6750 §3.1 auth-param of a Bearer challenge to a request whose presented credential was
+/// rejected. One code for every rejection, so it never says which check failed.
+const INVALID_TOKEN: &[u8] = b"error=\"invalid_token\"";
+
+/// Whether `refusal` answers a credential that was presented and rejected (RFC 6750 §3.1
+/// `invalid_token`), as opposed to a request that presented none (no `error` at all).
+const fn rejected(refusal: Refusal) -> bool {
+    matches!(
+        refusal,
+        Refusal::Unverified { presented: true } | Refusal::DigestMismatch
+    )
+}
+
+/// The `WWW-Authenticate` value of a 401: the declared challenge (core's generic one where the
+/// route declares none). Where a presented credential was rejected and the challenge's scheme is
+/// Bearer, `error="invalid_token"` is written as that challenge's first auth-param, ahead of the
+/// declared ones (`resource_metadata`), so it belongs to the Bearer challenge however many the
+/// text holds. A declared challenge never states a check itself (`route_record` refuses one that
+/// does), so the parameter is never doubled. The `error` is the Bearer scheme's alone (RFC 6750
+/// §3): a challenge in any other scheme is sent as declared.
+fn challenge_value(declared: &str, rejected: bool) -> Vec<u8> {
+    let (scheme, params) = declared.split_once(' ').unwrap_or((declared, ""));
+    if !rejected || !scheme.eq_ignore_ascii_case("Bearer") {
+        return declared.as_bytes().to_vec();
+    }
+    let params = params.trim_start_matches(' ');
+    let mut out = Vec::with_capacity(declared.len() + INVALID_TOKEN.len() + 3);
+    out.extend_from_slice(scheme.as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(INVALID_TOKEN);
+    if !params.is_empty() {
+        out.extend_from_slice(b", ");
+        out.extend_from_slice(params.as_bytes());
+    }
+    out
+}
+
 /// Core's answer to `refusal`. `text`: the row's own text when it has one, else the text built
 /// where the row was decided (the group and window of a limit). `challenge`: the route's declared
 /// challenge; used only by a row that sends one.
@@ -132,7 +169,7 @@ pub fn answer(refusal: Refusal, row: &Row, text: &str, challenge: Option<&str>) 
     if row.challenge {
         fields.push((
             WWW_AUTHENTICATE.to_vec(),
-            challenge.unwrap_or(GENERIC_CHALLENGE).as_bytes().to_vec(),
+            challenge_value(challenge.unwrap_or(GENERIC_CHALLENGE), rejected(refusal)),
         ));
     }
     if let Some(seconds) = row.retry_after_s {
