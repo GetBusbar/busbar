@@ -600,34 +600,11 @@ pub struct Instance<K: Kind> {
     _k: PhantomData<fn() -> K>,
 }
 
-/// What the crossing recorder is shown: the kind code, the table position (`usize::MAX` for a header
-/// entry) and the whole call, before it crosses (interface revision G.1 item 7). Test builds only.
-#[cfg(feature = "test-support")]
-pub type Recorder = fn(u32, usize, &Call<'_>);
-
-#[cfg(feature = "test-support")]
-static RECORDER: std::sync::OnceLock<Recorder> = std::sync::OnceLock::new();
-
-/// Install the one crossing recorder of this process (first caller wins; false: one is installed).
-#[cfg(feature = "test-support")]
-pub fn set_recorder(recorder: Recorder) -> bool {
-    RECORDER.set(recorder).is_ok()
-}
-
-#[cfg(feature = "test-support")]
-fn record(kind: u32, slot: usize, call: &Call<'_>) {
-    if let Some(recorder) = RECORDER.get() {
-        recorder(kind, slot, call);
-    }
-}
-
 /// The one crossing toward a plugin's kind table: entry `slot` of `inst`'s image, with `call`.
 fn invoke<K: Kind>(inst: &Instance<K>, slot: usize, call: &Call<'_>, out: &mut RawOut) -> Status {
     let Some(entry) = inst.image.entry(slot) else {
         return Status::FAULT;
     };
-    #[cfg(feature = "test-support")]
-    record(K::CODE as u32, slot, call);
     // SAFETY: `entry` comes from `inst`'s own image's table, so it is a shim of the image whose INSTANCE
     // `inst` holds; that instance is alive (borrowed here, and `close` runs only in `Instance::drop`);
     // `call` and `out` are borrowed for the call. A live session or chain token reaches a call only

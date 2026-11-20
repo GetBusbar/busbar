@@ -2648,3 +2648,94 @@ async fn the_foreign_view_refuses_this_node() {
         .await
         .is_err());
 }
+
+/// WHO: the settlement flusher taking each finished request's money custody through Intent,
+/// Applied and Settled.
+/// DOES: (SPEED-USAGECUST) an own original read back by its carried evidence is never decoded
+/// again: the candidate this process staged into it is its decoding, so the walks that verify each
+/// next revision take it from there. And settling a round of operations computes the same number
+/// of event fingerprints however many operations this sink settled before it.
+/// WHY: every revision re-walked its chain, decoding each original's JSON byte arrays and
+/// re-hashing each event several times; settlement fell behind the requests it settles, every
+/// finished request kept its admission until settled, and after about 8,160 requests (the data
+/// listeners' share of max_inbound_concurrent 8192) each new request was refused 503 "at
+/// capacity".
+#[tokio::test]
+async fn settling_reads_own_originals_without_decoding_and_costs_the_same_each_round() {
+    let backend = Arc::new(Backend::default());
+    let recovery = sink(Arc::new(attach_wide(backend.clone(), 1).await), 7).await;
+    let mut fingerprints = Vec::new();
+    for round in 0..3u8 {
+        let intents: Vec<RecoveryEvent> =
+            (1..=8u8).map(|n| numbered_intent(round * 8 + n)).collect();
+        let decoded = own_decodes_on_this_thread();
+        let hashed = crate::governance::recovery::fingerprints_on_this_thread();
+        let mut events = intents;
+        for state in [RecoveryState::Applied, RecoveryState::Settled] {
+            for result in recovery.persist_batch(&events).await {
+                result.unwrap();
+            }
+            events = events
+                .iter()
+                .map(|event| transition(event, state))
+                .collect();
+        }
+        for result in recovery.persist_batch(&events).await {
+            result.unwrap();
+        }
+        for event in &events {
+            recovery.confirm_owned_checkpoint(event).await.unwrap();
+            recovery.release(event.operation_id);
+        }
+        assert_eq!(
+            own_decodes_on_this_thread() - decoded,
+            0,
+            "round {round}: an own original read back by its carried evidence was decoded again"
+        );
+        fingerprints.push(crate::governance::recovery::fingerprints_on_this_thread() - hashed);
+    }
+    assert!(
+        fingerprints.iter().all(|count| *count == fingerprints[0]),
+        "event fingerprints per round grew with the operations settled before it: {fingerprints:?}"
+    );
+}
+
+/// WHO: every reader of a stored recovery event (selection, origin and successor proofs).
+/// DOES: (SPEED-USAGECUST) the event fingerprint, now written whole into one buffer and hashed in
+/// one update, is the digest the streaming writer produced (one digest update per write), for an
+/// empty and a large payload, with and without a predecessor and a first-send time.
+/// WHY: every selected head and successor names its predecessor by this digest; a different
+/// digest would orphan every chain already written.
+#[test]
+fn a_buffered_event_fingerprint_is_the_streamed_one() {
+    struct Streamed<'a>(&'a mut crate::hashing::Sha256);
+    impl std::io::Write for Streamed<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let large = RecoveryEvent {
+        payload: (0..=u8::MAX).cycle().take(5000).collect(),
+        first_sent_at_ms: None,
+        revision: u64::MAX,
+        ..intent()
+    };
+    for event in [
+        intent(),
+        transition(&intent(), RecoveryState::Applied),
+        RecoveryEvent {
+            payload: Vec::new(),
+            ..intent()
+        },
+        large,
+    ] {
+        let mut digest = crate::hashing::Sha256::new();
+        digest.update(b"busbar.usage-recovery.event.v1\0");
+        json::to_writer(Streamed(&mut digest), &event).unwrap();
+        assert_eq!(event.fingerprint().unwrap(), digest.finalize());
+    }
+}
