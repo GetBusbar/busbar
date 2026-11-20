@@ -19,8 +19,10 @@
 //!   planned tree puts before it (so a top-level key a pass adds lands at the schema's position,
 //!   [`schema_insert`]);
 //! - an entry whose value changes kind: the entry re-emitted in place;
-//! - a key renamed in place (the planned mapping holds a new key at its position): the key's span
-//!   replaced, so a block sequence item's first key (`- model: x`) keeps its line;
+//! - a key renamed in place (the planned mapping holds a new key at its position, with the same
+//!   value, or the key is a block sequence item's first key): the key's span replaced, so a block
+//!   sequence item's first key (`- model: x`) keeps its line; any other removed key beside a new
+//!   one at its position is a removal and an addition;
 //! - any edit inside a flow collection, including a flow item of a block sequence
 //!   (`- {model: x}`): that collection re-emitted in flow style, every unchanged scalar and key
 //!   copied from its source slice.
@@ -588,7 +590,16 @@ impl Writer<'_> {
                 // A key renamed in place (the planned tree holds a new key at its position): the
                 // key's text is replaced where it is written, so a renamed first key of a block
                 // sequence item (`- model: x`) keeps its line, and its value is edited as kept.
-                None if now.get(i).is_some_and(|(new, _)| !was.contains_key(new)) => {
+                // Only a key that keeps its value, or one that starts no line of its own (a block
+                // sequence item's first key, which cannot be removed alone), is renamed: a key the
+                // chain removes while it adds another with a different value at the same position
+                // (root `models:` moved into a plane block, `tools.authorization_servers` moved
+                // under `tools.resource`) is a removal and an addition, each placed on its lines.
+                None if now.get(i).is_some_and(|(new, new_value)| {
+                    !was.contains_key(new)
+                        && (yaml::same_tree(value, new_value) || !self.line_leading(starts[i]))
+                }) =>
+                {
                     let (new_key, new_value) = &now[i];
                     let start = offset(key_node).ok_or_else(|| self.fail(path))?;
                     let old = self.slice(key_node).ok_or_else(|| self.fail(path))?;
