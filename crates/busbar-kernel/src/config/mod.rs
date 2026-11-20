@@ -1119,7 +1119,7 @@ pub type TrustApprovals = std::collections::BTreeMap<
 
 /// Reads `trust:`: a mapping of admitted plane instance to a mapping of upstream to one approval, each judged
 /// by the one reader of an approval ([`crate::trust::plane_book::approval_entry`]), its refusal verbatim. A name
-/// that is not an admitted plane instance of this read is refused.
+/// that is not an admitted plane's section key in this read is refused.
 fn trust_approvals<'de, D: serde::Deserializer<'de>>(de: D) -> Result<TrustApprovals, D::Error> {
     use busbar_contract::yaml::Value;
     use serde::de::Error as _;
@@ -1137,9 +1137,15 @@ fn trust_approvals<'de, D: serde::Deserializer<'de>>(de: D) -> Result<TrustAppro
     for (instance, approvals) in mapping(busbar_contract::yaml::untyped(de)?, "trust")? {
         let instance = key(instance, "trust")?;
         if names.recognize(&instance).is_none() {
+            // Keyed like the plane's own section: by its section key (root term), never its
+            // instance name.
+            let hint = names
+                .key_of_instance(&instance)
+                .map(|key| format!("; write it as `trust.{key}`"))
+                .unwrap_or_default();
             return Err(D::Error::custom(format!(
-                "`trust.{instance}`: `{instance}` is not an admitted plane instance; a trust approval \
-                 belongs to a plane instance's configured upstream"
+                "`trust.{instance}`: `{instance}` is not an admitted plane's section key{hint}; a \
+                 trust approval belongs to a plane section's configured upstream"
             )));
         }
         let at = format!("trust.{instance}");
