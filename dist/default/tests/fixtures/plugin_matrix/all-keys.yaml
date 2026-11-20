@@ -49,7 +49,7 @@ decisions:
     jev-1:
       provider: decide
   rate_card:
-    jev-1: { units: { decision: 1, input_tokens: 0, output_tokens: 0 } }
+    jev-1: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }
 streams:
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
   session:
