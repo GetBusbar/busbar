@@ -566,11 +566,15 @@ pub(crate) struct PlaneImage {
 /// `migrate` converts (IF §12.10 item 2). The config grammar has no `planes.<name>` block, so a plane runs at the
 /// kind's default limits; its `accept` is its own section's `insecure_transport` (TRANSPORT-SECURITY-POLICY §4,
 /// AGREED 2026-11-16), which the config read lifted off the section into `accepted` (keyed (instance, instance)), so
-/// the bag never carries it. Two images answering one name are refused, whether or not the document writes it.
+/// the bag never carries it. Two images answering one name are refused, whether or not the document writes it. A
+/// section's `${VAR}` fills are bound at the document path the config read recorded them under: the section's
+/// top-level key as `grammar` records it (`pools:` for `llm`), never the instance name, so a filled credential is
+/// handed as its handle (F:154).
 pub(super) fn plane_instances(
     images: &[PlaneImage],
     sections: &std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
     accepted: &busbar_kernel::config::min3::InsecureTransportMap,
+    grammar: &busbar_kernel::config::Grammar,
 ) -> Result<Vec<Configured>, String> {
     let mut named: Vec<(&str, &str)> = Vec::with_capacity(images.len());
     let mut out: Vec<Configured> = Vec::with_capacity(images.len());
@@ -592,8 +596,10 @@ pub(super) fn plane_instances(
         // `canonical_uri` included (core also reads the audience off it, [`plane_audiences`]).
         // A credential `${VAR}` fill is bound back to its reference (`filled::plane_bound`), so
         // the plane is handed a handle at a position it declared and never the bytes (F:154).
+        // The fill is recorded under the section's document key, which is the instance name
+        // only when the grammar records no other key for it.
         let config = busbar_kernel::config::filled::plane_bound_bytes(
-            &[name],
+            &[grammar.section_key_of(name)],
             &super::plane_seats::plane_section(section),
         )
         .map_err(|error| format!("{name}: {error}"))?;
@@ -698,6 +704,7 @@ fn configured_after_store(
         planes,
         &cfg.instance_sections(),
         &cfg.min3.insecure_transport,
+        cfg.grammar().map_err(|error| error.0)?,
     )?);
     out.extend(hooks::configured(cfg)?);
     let mut providers = cfg.identity_providers.iter().collect::<Vec<_>>();
@@ -3243,10 +3250,15 @@ impl ValidateOpened {
             .cloned()
             .map(|(identity, alias)| PlaneImage { identity, alias })
             .collect();
+        let grammar = match cfg.grammar() {
+            Ok(grammar) => grammar,
+            Err(refused) => return vec![refused.0],
+        };
         let mut instances = match plane_instances(
             &planes,
             &cfg.instance_sections(),
             &cfg.min3.insecure_transport,
+            grammar,
         ) {
             Ok(instances) => instances,
             Err(refused) => return vec![refused],
@@ -3255,11 +3267,7 @@ impl ValidateOpened {
             Ok(declared) => declared,
             Err(refused) => return vec![refused],
         };
-        let section_of = |name: &'_ str| -> String {
-            cfg.grammar()
-                .map_or(name, |grammar| grammar.section_key_of(name))
-                .to_owned()
-        };
+        let section_of = |name: &'_ str| -> String { grammar.section_key_of(name).to_owned() };
         let mut refusals = Vec::new();
         // The `trust:` approvals judged as admit judges them ([`Steps::admit_trust`]): one for an upstream its
         // plane does not configure refuses here as it refuses the boot.
