@@ -604,13 +604,14 @@ async fn a_repeated_key_post_keys_replays_the_first_response_byte_for_byte() {
 }
 
 #[tokio::test]
-async fn test_create_key_with_aws_credential_returns_secret_once_and_hides_on_reads() {
+async fn a_mint_refuses_the_retired_aws_flag_and_an_undeclared_issued_kind_and_reads_carry_no_secret(
+) {
     const CHILD: &str = "BUSBAR_ADMIN_BOOT_F7E3EDC8E09B";
-    const WITNESS: &str = "actual root case test_create_key_with_aws_credential_returns_secret_once_and_hides_on_reads completed";
+    const WITNESS: &str = "actual root case a_mint_refuses_the_retired_aws_flag_and_an_undeclared_issued_kind_and_reads_carry_no_secret completed";
     isolated!(CHILD, WITNESS);
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (module, directory, settings) = crate::distribution::rig::actual_store(
-        "test_create_key_with_aws_credential_returns_secret_once_and_hides_on_reads-actual-store",
+        "a_mint_refuses_the_retired_aws_flag_and_an_undeclared_issued_kind_and_reads_carry_no_secret-actual-store",
     );
     assert!(
         settings.is_object(),
@@ -637,24 +638,31 @@ async fn test_create_key_with_aws_credential_returns_secret_once_and_hides_on_re
         crate::distribution::rig::actual_root(document, &directory, &module).await;
     let client = reqwest::Client::new();
 
-    let created = client
+    // The 1.5.5 flag is gone: the closed mint body refuses it, and writes nothing.
+    let retired = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
         .header("authorization", "Bearer admintok")
         .json(&json::json!({"name": "acme-key", "issue_aws_credential": true}))
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201);
+    assert_eq!(retired.status().as_u16(), 400);
+
+    // The kind-generic mint names an issued kind; none is admitted here (`auth.chain` is empty),
+    // so it is refused too. The issued secret's own shape is proved against the sigv4 image in
+    // dist/default/tests/sigv4_both_ways.rs.
+    let created = client
+        .post(format!("http://{addr}/api/v1/admin/keys"))
+        .header("authorization", "Bearer admintok")
+        .json(&json::json!({"name": "acme-key", "issue": ["sigv4"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status().as_u16(), 400);
     let body = json::parse_value(&created.bytes().await.unwrap()).unwrap();
-    let akid = body["aws_access_key_id"].as_str().unwrap().to_string();
-    let aws_secret = body["aws_secret_access_key"].as_str().unwrap().to_string();
-    assert!(akid.starts_with("AKIA"), "akid shape: {akid}");
-    assert_eq!(aws_secret.len(), 40, "aws secret is 40 chars");
     assert!(
-        body["token"]
-            .as_str()
-            .is_some_and(|t| t.starts_with("bbk_")),
-        "the signed token is returned once too"
+        body["issued"].is_null() && body["token"].is_null(),
+        "{body}"
     );
 
     let plain = json::parse_value(
@@ -689,14 +697,11 @@ async fn test_create_key_with_aws_credential_returns_secret_once_and_hides_on_re
     .unwrap();
     let listed_str = listed.to_string();
     assert!(
-        !listed_str.contains(&aws_secret),
+        !listed_str.contains("secret\":"),
         "the AWS secret access key must NEVER appear in a read response: {listed_str}"
     );
     for k in listed["items"].as_array().unwrap() {
-        assert!(
-            k["aws_secret_access_key"].is_null(),
-            "list must not leak the AWS secret"
-        );
+        assert!(k["issued"].is_null(), "list must not leak the AWS secret");
         assert!(
             k["generation_hash"].is_null(),
             "list must not leak generation_hash"
