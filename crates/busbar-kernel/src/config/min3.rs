@@ -1089,10 +1089,15 @@ pub fn lift_registration_hooks(
                 }
             }
             let key = format!("{term}/{member}");
-            if attached.contains_key(&key) {
-                refused.push(format!("{at}: `{member}` is registered twice in `{term}`"));
-            } else if ok && !names.is_empty() {
-                attached.insert(key, names);
+            match attached.entry(key) {
+                std::collections::btree_map::Entry::Occupied(_) => {
+                    refused.push(format!("{at}: `{member}` is registered twice in `{term}`"));
+                }
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    if ok && !names.is_empty() {
+                        slot.insert(names);
+                    }
+                }
             }
         }
     }
