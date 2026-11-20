@@ -408,13 +408,13 @@ fn the_report_gives_the_remedy_for_each_plaintext_root_listener() {
     assert!(lines.is_empty(), "{lines:?}");
 }
 
-/// The planned document of `source` (a 1.5.5 config.yaml), parsed, and the plan's report.
-fn planned_plaintext(source: &str) -> (busbar_contract::yaml::Value, Vec<String>) {
+/// The planned text of `source` (a 1.5.5 config.yaml), that text parsed, and the plan's report.
+fn planned_plaintext(source: &str) -> (String, busbar_contract::yaml::Value, Vec<String>) {
     let scratch = Scratch::new();
     let path = scratch.deployment(source);
     let plan = plan(&Inputs::new(&path, &facts(), &accept)).expect("planned");
     let doc = patch::document(plan.planned()).expect("the planned document parses");
-    (doc, plan.report().to_vec())
+    (plan.planned().to_owned(), doc, plan.report().to_vec())
 }
 
 /// The BUSBAR-3172 report lines of a plan.
