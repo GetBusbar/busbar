@@ -268,6 +268,13 @@ fn linked_images() -> &'static [busbar_kernel::preflight::LinkedImage] {
                     identity: admitted.identity().to_owned(),
                     alias: row.alias.to_owned(),
                     kind: crate::root::loader::admit::kind_word(admitted.kind()),
+                    former_names: admitted
+                        .plugin()
+                        .former_names()
+                        .split(',')
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
                 })
             })
             .collect()
