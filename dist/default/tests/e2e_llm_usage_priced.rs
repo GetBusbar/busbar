@@ -34,7 +34,7 @@ const COMPLETION_TOKENS: u64 = 3;
 const CALLS: usize = 5;
 
 /// The rate card the Console's live engine runs (kit `vm/live-engine.sh`): the model priced per
-/// token, every open class explicit 0, no flat fee (keys of the `pools:` block).
+/// token, every declared class priced, no flat fee (keys of the `pools:` block).
 fn rate_card() -> String {
     format!(
         "  rate_card:\n{}  fees: {{ per_request: 0 }}\n",
@@ -42,20 +42,10 @@ fn rate_card() -> String {
     )
 }
 
-/// One `pools.rate_card:` entry: the model priced per token (an unwritten write tier at the input
-/// rate, as 1.5.5 billed it), every open class explicit 0.
+/// One `pools.rate_card:` entry: the model priced per token, every declared class at the figure
+/// 1.5.5 billed it at (`common::llm_card`).
 fn rate_entry(model: &str, input_utok: u128, output_utok: u128) -> String {
-    format!(
-        "    {model}: {{ units: {{ input: {input_utok}, output: {output_utok}, cache_read: 0, \
-         cache_write: {input_utok}, search_units: 0, classifications: 0, web_fetch_requests: 0, \
-         unitemized_tokens: 0, \
-         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }}\n"
-    )
+    common::llm_card::lane(model, input_utok, output_utok)
 }
 
 /// A decimal integer written as a JSON number or as a string.
@@ -78,8 +68,9 @@ fn priced_llm_calls_after_an_admin_key_mint_are_metered_under_the_model_lane_at_
         ))
         .boot();
 
-    // The operator's admin change, as the Console makes it before traffic: the key is minted.
-    let key = node.mint(&json!({ "name": "usage-priced" }));
+    // The operator's admin change, as the Console makes it before traffic: the key is minted,
+    // granted every pool (key access is deny by default: a mint naming no grant reaches nothing).
+    let key = node.mint(&json!({ "name": "usage-priced", "allowed_pools": ["*"] }));
 
     let chat =
         json!({ "model": MODEL, "messages": [{ "role": "user", "content": "ping" }] }).to_string();
@@ -191,7 +182,8 @@ fn priced_llm_failover_is_billed_at_the_serving_members_exact_price() {
             rate_entry(SERVING, INPUT_UTOK, OUTPUT_UTOK)
         ))
         .boot();
-    let key = node.mint(&json!({ "name": "usage-failover" }));
+    // Granted the one pool it calls (key access is deny by default).
+    let key = node.mint(&json!({ "name": "usage-failover", "allowed_pools": ["priced"] }));
 
     let chat = json!({ "model": "priced", "messages": [{ "role": "user", "content": "ping" }] })
         .to_string();

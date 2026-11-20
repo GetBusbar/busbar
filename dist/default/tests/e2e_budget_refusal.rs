@@ -67,7 +67,7 @@ fn assert_call_price() {
 }
 
 /// The deployment every test here boots: one keyless OpenAI provider at `upstream`, the model
-/// priced per token (every open class explicit 0, no flat fee), the group `capped` holding the one
+/// priced per token (every declared class priced, no flat fee), the group `capped` holding the one
 /// cap under test, and no limit on any other key.
 fn capped(tag: &str, upstream_url: &str, cap: &str) -> Node {
     Deployment::new(tag)
@@ -76,15 +76,8 @@ fn capped(tag: &str, upstream_url: &str, cap: &str) -> Node {
             "pools:\n  models:\n    {MODEL}:\n      provider: mock\n  \
              {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
              insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
-             rate_card:\n    {MODEL}: {{ units: {{ input: {UTOK}, output: {UTOK}, cache_read: 0, \
-             cache_write: {UTOK}, search_units: 0, classifications: 0, web_fetch_requests: 0, \
-             unitemized_tokens: 0, \
-             images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-             guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-             guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-             guardrail_sensitive_information_policy_free_units: 0, \
-             guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-             guardrail_word_policy_units: 0 }} }}\n  fees: {{ per_request: 0 }}\n"
+             rate_card:\n{}  fees: {{ per_request: 0 }}\n",
+            common::llm_card::lane(MODEL, UTOK, UTOK)
         ))
         .section(&format!("groups:\n  capped:\n    limits:\n      - {cap}\n"))
         .boot()
