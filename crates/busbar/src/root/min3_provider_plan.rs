@@ -496,4 +496,91 @@ mod tests {
         assert!(schema_keys("not json").is_empty());
         assert!(schema_keys(r#"{"type":"object"}"#).is_empty());
     }
+
+    /// `providers.p` as config.yaml writes it with `extra` keys and `insecure_transport`, resolved against a
+    /// catalog entry stating no `token_url`.
+    fn accepting_provider(extra: &str) -> RootCfg {
+        let grammar = busbar_kernel::config::Grammar::empty();
+        let deploy = busbar_kernel::config::deploy_from_yaml_str(
+            &format!(
+                "providers:\n  p:\n    api_key: none\n{extra}    insecure_transport: \
+                 {{ accept: plaintext, reason: \"lab\" }}\n"
+            ),
+            &grammar,
+        )
+        .unwrap_or_else(|e| panic!("the config parses: {e}"));
+        let catalog = busbar_kernel::config::providers::catalog_from_str(
+            "p:\n  protocol: openai\n  base_url: \"https://api.example.com\"\n",
+            &grammar,
+        )
+        .expect("the catalog parses");
+        busbar_kernel::config::resolve(&deploy, &catalog).expect("resolves")
+    }
+
+    /// PV2-SEC-IMPLICIT-ACCEPT: the limits the catalog-styled `<p>-outbound` login binding opens with. The
+    /// provider's acceptance reaches it only toward the provider's own `token_url`, which config load judged
+    /// loopback; with no `token_url` the style dials an endpoint no config states (jwt-bearer posts its signed
+    /// assertion to the service-account JSON's `token_uri`), so the binding opens with verified TLS only.
+    #[test]
+    fn the_login_binding_opens_with_the_providers_acceptance_only_toward_a_loopback_token_url() {
+        use busbar_plugin_abi::host_side::caller::Accept;
+        let login_accept = |cfg: &RootCfg| {
+            let entry = cfg.providers.get("p").expect("the entry resolves");
+            let providers = [ProviderView {
+                name: "p",
+                protocol: "openai",
+                base_url: Some(&entry.base_url),
+                auth: auth_bindings::ProviderAuth::Style("jwt-bearer"),
+                has_api_key: true,
+                token_url: entry.token_url.as_deref(),
+                scope: None,
+                subject: None,
+            }];
+            let members = [auth_bindings::MemberView {
+                member: "m",
+                plane: "llm",
+                image: "llm",
+                provider: "p",
+                dialect: None,
+            }];
+            let styles = [("oauth", vec!["jwt-bearer"])];
+            let bindings = auth_bindings::bind_providers(&auth_bindings::ProviderPlan {
+                members: &members,
+                providers: &providers,
+                rows: &[],
+                styles: &styles,
+                operator: &[],
+            })
+            .unwrap_or_else(|errors| panic!("binds: {errors:?}"));
+            let login = bindings
+                .implicit
+                .iter()
+                .find(|one| &*one.name == "p-outbound")
+                .expect("core opens the login binding");
+            implicit_limits(cfg, login).accept
+        };
+        let no_token_url = accepting_provider("");
+        assert_eq!(
+            busbar_kernel::appbuild::instance_limits(
+                &no_token_url,
+                busbar_kernel::config::min3::PROVIDERS_SECTION,
+                "p"
+            )
+            .accept,
+            Accept(Accept::PLAINTEXT),
+            "the connection's own acceptance stands for its data dials (PV-2)"
+        );
+        assert_eq!(
+            login_accept(&no_token_url),
+            Accept::default(),
+            "no token_url: the login binding opens with verified TLS only"
+        );
+        assert_eq!(
+            login_accept(&accepting_provider(
+                "    token_url: \"http://127.0.0.1:9/token\"\n"
+            )),
+            Accept(Accept::PLAINTEXT),
+            "a loopback token_url: the login binding takes the provider's acceptance"
+        );
+    }
 }

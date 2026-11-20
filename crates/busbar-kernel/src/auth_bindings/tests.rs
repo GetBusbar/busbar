@@ -514,3 +514,33 @@ fn an_unknown_deployment_auth_word_is_not_made_a_style() {
         ["no-such-style"]
     );
 }
+
+/// PV2-SEC-IMPLICIT-ACCEPT: the catalog-styled `<p>-outbound` login binding takes
+/// `providers.<p>.insecure_transport` only when it is handed the provider's `token_url`, the one endpoint config
+/// load judged loopback for that acceptance. With no `token_url` the style dials an endpoint no config states
+/// (e.g. jwt-bearer's service-account `token_uri`), so the binding gets no acceptance: verified TLS only.
+#[test]
+fn a_styled_login_binding_takes_the_providers_acceptance_only_with_a_token_url() {
+    let (rows, styles) = (rows(), styles());
+    let members = [member("llm1", "p")];
+    let acceptance = |token_url: Option<&'static str>| {
+        let mut p = provider("p", "openai");
+        p.auth = ProviderAuth::Style("oauth-connection");
+        p.token_url = token_url;
+        let providers = [p];
+        let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();
+        assert_eq!(got.implicit.len(), 1);
+        assert_eq!(&*got.implicit[0].name, "p-outbound");
+        got.implicit[0].provider_acceptance.clone()
+    };
+    assert_eq!(
+        acceptance(None),
+        None,
+        "no token_url: the login binding never takes the provider's acceptance"
+    );
+    assert_eq!(
+        acceptance(Some("http://127.0.0.1:9/token")).as_deref(),
+        Some("p"),
+        "a token_url (judged loopback at load) takes it"
+    );
+}
