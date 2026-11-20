@@ -534,6 +534,7 @@ impl PlaneMoney {
         let mut removed = None;
         let result = {
             let mut all = self.shard(key);
+            let open_count = all.open.clone();
             if let std::collections::hash_map::Entry::Vacant(vacant) = all.entry(key) {
                 let (money, grant) = pending.facts();
                 let account = Arc::new(FeeAccount {
@@ -558,6 +559,7 @@ impl PlaneMoney {
                     },
                     checkpoint_audit,
                 );
+                open_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 match activate(vacant.insert(open)) {
                     Ok(receipt) => {
                         pending.commit();

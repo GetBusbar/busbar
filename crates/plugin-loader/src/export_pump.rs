@@ -365,8 +365,7 @@ impl Shared {
     /// Delivers one line set until every line is accepted, refused or out of attempts.
     fn deliver_set(&self, stream: u8, lines: &[Line]) {
         // The set's views, made once: each attempt lends the tail not yet accepted. Released with the set.
-        let mut views: Vec<&[u8]> = Vec::with_capacity(lines.len());
-        views.extend(lines.iter().map(|l| l.bytes.as_slice()));
+        let views: Vec<&[u8]> = lines.iter().map(|l| l.bytes.as_slice()).collect();
         let mut delivery = mint_delivery();
         let mut attempt = 1u32;
         let mut start = 0usize;
@@ -488,6 +487,8 @@ pub struct PortDoor {
     routes: Vec<Route>,
     public_routes: Vec<String>,
     pump: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// What the exporter's render handed over, gathered here: kept from one scrape to the next.
+    rendered: Mutex<Vec<u8>>,
 }
 
 impl std::fmt::Debug for PortDoor {
@@ -622,6 +623,7 @@ impl PortDoor {
             routes,
             public_routes,
             pump: Mutex::new(None),
+            rendered: Mutex::new(Vec::new()),
         })
     }
 
@@ -718,7 +720,8 @@ impl PortDoor {
         scope: u32,
         families: &[Family],
     ) -> Result<Vec<u8>, String> {
-        let mut body = Vec::new();
+        let mut body = self.rendered.lock().unwrap_or_else(|p| p.into_inner());
+        body.clear();
         with_snapshot(families, |snapshot| {
             binding
                 .port
@@ -727,7 +730,7 @@ impl PortDoor {
                 })
         })
         .map_err(|e| crate::cold::export_pump::render_failed(&self.shared.label, &e))?;
-        Ok(body)
+        Ok(body.to_vec())
     }
 }
 
@@ -968,38 +971,41 @@ fn with_snapshot<R>(families: &[Family], f: impl FnOnce(&[FamilyIn<'_>]) -> R) -
             .iter()
             .flat_map(|fam| fam.samples.iter().map(move |s| (fam, s)))
     };
-    let mut labels: Vec<(&str, &str)> =
-        Vec::with_capacity(all().map(|(_, s)| s.labels.len()).sum());
-    for (fam, s) in all() {
-        let (_, _, drop) = sample_shape(fam, &s.name, &s.labels);
-        labels.extend(kept(&s.labels, drop));
-    }
-    let mut samples: Vec<SampleIn<'_>> = Vec::with_capacity(all().count());
-    let mut at = 0usize;
-    for (fam, s) in all() {
-        let (role, bound, drop) = sample_shape(fam, &s.name, &s.labels);
-        let end = at + kept(&s.labels, drop).count();
-        samples.push(SampleIn {
-            value: number(&s.value),
-            bound,
-            ts_ms: 0,
-            role,
-            labels: &labels[at..end],
-        });
-        at = end;
-    }
-    let mut snapshot: Vec<FamilyIn<'_>> = Vec::with_capacity(families.len());
-    let mut at = 0usize;
-    for fam in families {
-        let end = at + fam.samples.len();
-        snapshot.push(FamilyIn {
-            kind: family_kind(fam.kind),
-            name: &fam.name,
-            help: fam.help.as_deref().unwrap_or(""),
-            samples: &samples[at..end],
-        });
-        at = end;
-    }
+    let labels: Vec<(&str, &str)> = all()
+        .flat_map(|(fam, s)| {
+            let (_, _, drop) = sample_shape(fam, &s.name, &s.labels);
+            kept(&s.labels, drop)
+        })
+        .collect();
+    let samples: Vec<SampleIn<'_>> = all()
+        .scan(0usize, |at, (fam, s)| {
+            let (role, bound, drop) = sample_shape(fam, &s.name, &s.labels);
+            let end = *at + kept(&s.labels, drop).count();
+            let sample = SampleIn {
+                value: number(&s.value),
+                bound,
+                ts_ms: 0,
+                role,
+                labels: &labels[*at..end],
+            };
+            *at = end;
+            Some(sample)
+        })
+        .collect();
+    let snapshot: Vec<FamilyIn<'_>> = families
+        .iter()
+        .scan(0usize, |at, fam| {
+            let end = *at + fam.samples.len();
+            let family = FamilyIn {
+                kind: family_kind(fam.kind),
+                name: &fam.name,
+                help: fam.help.as_deref().unwrap_or(""),
+                samples: &samples[*at..end],
+            };
+            *at = end;
+            Some(family)
+        })
+        .collect();
     f(&snapshot)
 }
 

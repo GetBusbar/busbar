@@ -178,43 +178,44 @@ pub fn price_at_card(
     posting: &Posting,
 ) -> Result<Priced, Unpriceable> {
     let pricing = card.lane_pricing(&posting.lane);
-    let mut lines: Vec<PricedLine> = Vec::with_capacity(posting.quantities.len() + 1);
-
-    for quantity in &posting.quantities {
-        let class = quantity.class;
-
-        let (unit_price_nanos, priced) = match pricing.class_price(class) {
-            ClassPrice::FeeMinor(fee_minor) => (
-                u128::try_from(fee_minor)
-                    .unwrap_or(0)
-                    .saturating_mul(crate::cost::NANOS_PER_CENT),
-                true,
-            ),
-            ClassPrice::Nanos(nanos) => (u128::from(nanos), true),
-            ClassPrice::Unpriced => (0u128, false),
-        };
-        let amount_nanos = u128::try_from(quantity.amount.micros())
-            .map_err(|_| Unpriceable::Overflow)?
-            .checked_mul(unit_price_nanos)
-            .ok_or(Unpriceable::Overflow)?
-            / 1_000_000;
-        lines.push(PricedLine {
-            class,
-            quantity: quantity.amount,
-            unit_price_nanos,
-            amount_nanos,
-            unpriced: !priced,
-        });
-    }
-
     let fee_unit_price_nanos = pricing.card.fee_unit_price_nanos();
-    lines.push(PricedLine {
-        class: FEE_CLASS,
-        quantity: posting.fee_count.into(),
-        unit_price_nanos: fee_unit_price_nanos,
-        amount_nanos: u128::from(posting.fee_count).saturating_mul(fee_unit_price_nanos),
-        unpriced: false,
-    });
+    let lines = posting
+        .quantities
+        .iter()
+        .map(|quantity| -> Result<PricedLine, Unpriceable> {
+            let class = quantity.class;
+
+            let (unit_price_nanos, priced) = match pricing.class_price(class) {
+                ClassPrice::FeeMinor(fee_minor) => (
+                    u128::try_from(fee_minor)
+                        .unwrap_or(0)
+                        .saturating_mul(crate::cost::NANOS_PER_CENT),
+                    true,
+                ),
+                ClassPrice::Nanos(nanos) => (u128::from(nanos), true),
+                ClassPrice::Unpriced => (0u128, false),
+            };
+            let amount_nanos = u128::try_from(quantity.amount.micros())
+                .map_err(|_| Unpriceable::Overflow)?
+                .checked_mul(unit_price_nanos)
+                .ok_or(Unpriceable::Overflow)?
+                / 1_000_000;
+            Ok(PricedLine {
+                class,
+                quantity: quantity.amount,
+                unit_price_nanos,
+                amount_nanos,
+                unpriced: !priced,
+            })
+        })
+        .chain(std::iter::once(Ok(PricedLine {
+            class: FEE_CLASS,
+            quantity: posting.fee_count.into(),
+            unit_price_nanos: fee_unit_price_nanos,
+            amount_nanos: u128::from(posting.fee_count).saturating_mul(fee_unit_price_nanos),
+            unpriced: false,
+        })))
+        .collect::<Result<Vec<PricedLine>, Unpriceable>>()?;
 
     let mut tally = crate::cost::Tally::at_card_seq(card_seq, card);
     let tallied = if pricing.lane_named() {

@@ -21,8 +21,11 @@ fn a_member_carries_the_capacities_its_tags_state_and_reads_no_other_tag() {
     ])
     .unwrap();
     assert_eq!(
-        &*m.capacity,
-        [(Box::from("window"), 128_000), (Box::from("depth.max"), 3)]
+        *m.capacity,
+        std::collections::BTreeMap::from([
+            (Box::from("window"), 128_000),
+            (Box::from("depth.max"), 3)
+        ])
     );
     assert!(m.carries("window", 128_000), "at the capacity is enough");
     assert!(m.carries("window", 0));

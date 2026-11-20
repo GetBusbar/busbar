@@ -98,21 +98,40 @@ fn stated_length(head: &[u8]) -> usize {
         .unwrap_or(0)
 }
 
-/// One whole request off `stream` (`carry` holds bytes read past the last one). `None` = the far
-/// side closed first.
-fn read_request(stream: &mut TcpStream, carry: &mut Vec<u8>) -> Option<Vec<u8>> {
-    let mut chunk = [0_u8; 4096];
-    loop {
-        if let Some(end) = head_end(carry) {
-            let whole = end + stated_length(&carry[..end]);
-            if carry.len() >= whole {
-                let rest = carry.split_off(whole);
-                return Some(std::mem::replace(carry, rest));
-            }
+/// One accepted connection and the bytes read off it past the last whole request.
+struct Far {
+    stream: TcpStream,
+    carry: Vec<u8>,
+}
+
+impl Far {
+    fn new(stream: TcpStream) -> Self {
+        Self {
+            stream,
+            carry: Vec::new(),
         }
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return None,
-            Ok(n) => carry.extend_from_slice(&chunk[..n]),
+    }
+
+    /// One whole request off the connection (`carry` holds bytes read past the last one). `None` =
+    /// the far side closed first. Reads land in `carry`'s own tail.
+    fn request(&mut self) -> Option<Vec<u8>> {
+        loop {
+            if let Some(end) = head_end(&self.carry) {
+                let whole = end + stated_length(&self.carry[..end]);
+                if self.carry.len() >= whole {
+                    let rest = self.carry.split_off(whole);
+                    return Some(std::mem::replace(&mut self.carry, rest));
+                }
+            }
+            let filled = self.carry.len();
+            self.carry.resize(filled + 4096, 0);
+            match self.stream.read(&mut self.carry[filled..]) {
+                Ok(0) | Err(_) => {
+                    self.carry.truncate(filled);
+                    return None;
+                }
+                Ok(n) => self.carry.truncate(filled + n),
+            }
         }
     }
 }
@@ -145,7 +164,7 @@ impl Provider {
         let (all_seen, all_script) = (Arc::clone(&seen), script);
         thread::spawn(move || {
             for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { break };
+                let Ok(stream) = stream else { break };
                 all_seen.lock().expect("seen").connections += 1;
                 let (seen, script, served) = (
                     Arc::clone(&all_seen),
@@ -153,10 +172,10 @@ impl Provider {
                     Arc::clone(&served),
                 );
                 thread::spawn(move || {
-                    let mut carry = Vec::new();
+                    let mut far = Far::new(stream);
                     loop {
-                        let Some(request) = read_request(&mut stream, &mut carry) else {
-                            if !carry.is_empty() {
+                        let Some(request) = far.request() else {
+                            if !far.carry.is_empty() {
                                 seen.lock().expect("seen").cut += 1;
                             }
                             return;
@@ -172,33 +191,34 @@ impl Provider {
                                 status,
                                 lines,
                                 body,
-                            } => answer(&mut stream, *status, lines, body),
+                            } => answer(&mut far.stream, *status, lines, body),
                             Behaviour::AnswerThenClose { status, body } => {
-                                answer(&mut stream, *status, &[], body);
-                                let _ = stream.shutdown(Shutdown::Both);
+                                answer(&mut far.stream, *status, &[], body);
+                                let _ = far.stream.shutdown(Shutdown::Both);
                                 return;
                             }
                             Behaviour::Silent => {
                                 // Held open until the far side gives up.
                                 let mut sink = [0_u8; 64];
-                                while matches!(stream.read(&mut sink), Ok(n) if n > 0) {}
+                                while matches!(far.stream.read(&mut sink), Ok(n) if n > 0) {}
                                 return;
                             }
                             Behaviour::CloseOnRequest => {
-                                let _ = stream.shutdown(Shutdown::Both);
+                                let _ = far.stream.shutdown(Shutdown::Both);
                                 return;
                             }
                             Behaviour::BreakAfterFirstPiece(piece) => {
                                 let head = "HTTP/1.1 200 X\r\ntransfer-encoding: chunked\r\n\r\n";
-                                let _ = stream.write_all(head.as_bytes());
-                                let _ =
-                                    stream.write_all(format!("{:x}\r\n", piece.len()).as_bytes());
-                                let _ = stream.write_all(piece);
-                                let _ = stream.write_all(b"\r\n");
-                                let _ = stream.flush();
+                                let _ = far.stream.write_all(head.as_bytes());
+                                let _ = far
+                                    .stream
+                                    .write_all(format!("{:x}\r\n", piece.len()).as_bytes());
+                                let _ = far.stream.write_all(piece);
+                                let _ = far.stream.write_all(b"\r\n");
+                                let _ = far.stream.flush();
                                 // Long enough for the piece to be read before the cut.
                                 thread::sleep(Duration::from_millis(50));
-                                let _ = stream.shutdown(Shutdown::Both);
+                                let _ = far.stream.shutdown(Shutdown::Both);
                                 return;
                             }
                         }
@@ -246,12 +266,7 @@ pub struct Proxy {
 }
 
 fn relay(mut from: TcpStream, mut to: TcpStream) {
-    let mut chunk = [0_u8; 16 * 1024];
-    while let Ok(n) = from.read(&mut chunk) {
-        if n == 0 || to.write_all(&chunk[..n]).is_err() {
-            break;
-        }
-    }
+    let _ = std::io::copy(&mut from, &mut to);
     let _ = to.shutdown(Shutdown::Write);
 }
 
@@ -270,12 +285,12 @@ impl Proxy {
         let all_seen = Arc::clone(&seen);
         thread::spawn(move || {
             for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { break };
+                let Ok(stream) = stream else { break };
                 all_seen.lock().expect("seen").connections += 1;
                 let seen = Arc::clone(&all_seen);
                 thread::spawn(move || {
-                    let mut carry = Vec::new();
-                    let Some(head) = read_request(&mut stream, &mut carry) else {
+                    let mut far = Far::new(stream);
+                    let Some(head) = far.request() else {
                         seen.lock().expect("seen").cut += 1;
                         return;
                     };
@@ -285,21 +300,26 @@ impl Proxy {
                         .map(str::to_owned);
                     seen.lock().expect("seen").requests.push(head);
                     if let Some(status) = refuse_with {
-                        let _ = stream.write_all(format!("HTTP/1.1 {status} X\r\n\r\n").as_bytes());
+                        let _ = far
+                            .stream
+                            .write_all(format!("HTTP/1.1 {status} X\r\n\r\n").as_bytes());
                         return;
                     }
                     let Some(upstream) = target.and_then(|at| TcpStream::connect(at).ok()) else {
-                        let _ = stream.write_all(b"HTTP/1.1 502 X\r\n\r\n");
+                        let _ = far.stream.write_all(b"HTTP/1.1 502 X\r\n\r\n");
                         return;
                     };
-                    let _ = stream.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
-                    let (Ok(down), Ok(mut up)) = (stream.try_clone(), upstream.try_clone()) else {
+                    let _ = far
+                        .stream
+                        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
+                    let (Ok(down), Ok(mut up)) = (far.stream.try_clone(), upstream.try_clone())
+                    else {
                         return;
                     };
                     // Bytes the client sent with its CONNECT belong to the tunnel.
-                    let _ = up.write_all(&carry);
+                    let _ = up.write_all(&far.carry);
                     thread::spawn(move || relay(upstream, down));
-                    relay(stream, up);
+                    relay(far.stream, up);
                 });
             }
         });
@@ -335,14 +355,18 @@ mod tests {
     fn exchange(stream: &mut TcpStream, request: &[u8]) -> Vec<u8> {
         stream.write_all(request).unwrap();
         let mut got = Vec::new();
-        let mut chunk = [0_u8; 1024];
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         while head_end(&got).is_none_or(|end| got.len() < end + stated_length(&got[..end])) {
-            match stream.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => got.extend_from_slice(&chunk[..n]),
+            let filled = got.len();
+            got.resize(filled + 1024, 0);
+            match stream.read(&mut got[filled..]) {
+                Ok(0) | Err(_) => {
+                    got.truncate(filled);
+                    break;
+                }
+                Ok(n) => got.truncate(filled + n),
             }
         }
         got

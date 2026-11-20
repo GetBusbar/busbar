@@ -148,8 +148,20 @@ pub struct Issuers {
 #[derive(Default)]
 struct Unredeemed {
     by_key: HashMap<Box<str>, BTreeMap<u64, usize>>,
+    /// The same tickets across every key, by expiry: its first entry is the node's earliest.
+    by_expiry: BTreeMap<u64, usize>,
     total: usize,
     caps: TicketCaps,
+}
+
+/// `count` tickets expiring at `at` are no longer held in `by_expiry`.
+fn forget_expiry(by_expiry: &mut BTreeMap<u64, usize>, at: u64, count: usize) {
+    if let Some(left) = by_expiry.get_mut(&at) {
+        *left = left.saturating_sub(count);
+        if *left == 0 {
+            by_expiry.remove(&at);
+        }
+    }
 }
 
 impl Unredeemed {
@@ -159,8 +171,13 @@ impl Unredeemed {
             return;
         };
         let live = held.split_off(&now_s.saturating_add(1));
-        let expired: usize = std::mem::replace(held, live).values().sum();
-        self.total -= expired;
+        let expired = std::mem::replace(held, live);
+        let mut gone = 0;
+        for (&at, &count) in &expired {
+            forget_expiry(&mut self.by_expiry, at, count);
+            gone += count;
+        }
+        self.total -= gone;
         if held.is_empty() {
             self.by_key.remove(key);
         }
@@ -183,12 +200,7 @@ impl Unredeemed {
                 self.prune_key(each, now_s);
             }
             if self.total >= self.caps.per_node {
-                let earliest = self
-                    .by_key
-                    .values()
-                    .filter_map(|held| held.keys().next().copied())
-                    .min()
-                    .unwrap_or(now_s);
+                let earliest = self.by_expiry.keys().next().copied().unwrap_or(now_s);
                 return Err(MintRefusal::NodeSaturated {
                     retry_after_secs: retry_after(earliest, now_s),
                 });
@@ -200,6 +212,7 @@ impl Unredeemed {
             .or_default()
             .entry(expires_at)
             .or_insert(0) += 1;
+        *self.by_expiry.entry(expires_at).or_insert(0) += 1;
         self.total += 1;
         Ok(())
     }
@@ -216,6 +229,7 @@ impl Unredeemed {
         if *count == 0 {
             held.remove(&expires_at);
         }
+        forget_expiry(&mut self.by_expiry, expires_at, 1);
         self.total -= 1;
         if held.is_empty() {
             self.by_key.remove(key);
@@ -376,17 +390,19 @@ impl Binding {
         {
             return None;
         }
-        let mut row = Vec::with_capacity(
-            BINDING_MARK.len() + 8 + 2 + door.len() + 4 + key.len() + plane_record.len(),
-        );
-        row.extend_from_slice(BINDING_MARK);
-        row.extend_from_slice(&self.expires_at.to_be_bytes());
-        row.extend_from_slice(&u16::try_from(door.len()).ok()?.to_be_bytes());
-        row.extend_from_slice(door);
-        row.extend_from_slice(&u32::try_from(key.len()).ok()?.to_be_bytes());
-        row.extend_from_slice(&key);
-        row.extend_from_slice(plane_record);
-        Some(row)
+        let expires_at = self.expires_at.to_be_bytes();
+        let door_len = u16::try_from(door.len()).ok()?.to_be_bytes();
+        let key_len = u32::try_from(key.len()).ok()?.to_be_bytes();
+        let parts: [&[u8]; 7] = [
+            BINDING_MARK,
+            &expires_at,
+            &door_len,
+            door,
+            &key_len,
+            &key,
+            plane_record,
+        ];
+        Some(parts.concat())
     }
 
     /// The binding of `row` and the plane's record after it; `None` for a row no bound mint wrote.

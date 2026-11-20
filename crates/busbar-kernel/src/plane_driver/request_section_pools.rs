@@ -58,13 +58,15 @@ impl RequestRoutes {
         }
         // A consuming builder cannot preserve a seal that was previously minted from this object.
         self.identity = Arc::new(());
-        self.section_lanes = pools
+        let section_lanes: Vec<WalkLanes> = pools
             .iter()
             .map(|(name, pool)| {
                 let members = pool.members.iter().map(String::as_str);
                 (shared(name), lanes_of(&self.instance, members))
             })
             .collect();
+        self.section_walks_member = section_lanes.iter().any(|(_, lanes)| !lanes.is_empty());
+        self.section_lanes = section_lanes;
         self.section_pools = pools;
         Ok(self)
     }
@@ -345,47 +347,47 @@ fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup,
         .get(POOL_MEMBERS_KEY)
         .and_then(Value::as_sequence)
         .ok_or_else(|| format!("`{POOL_MEMBERS_KEY}:` is no list of member names"))?;
-    let mut members = Vec::with_capacity(list.len());
-    let mut written = Vec::with_capacity(list.len());
-    for (at, member) in list.iter().enumerate() {
-        if let Some(name) = member.as_str() {
-            members.push(name.to_owned());
-            written.push(None);
-            continue;
-        }
-        let name = member
-            .get(POOL_MEMBER_NAME_KEY)
-            .or_else(|| member.get(POOL_MEMBER_MODEL_KEY))
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                format!("member {at} names no entry (expected `{POOL_MEMBER_NAME_KEY}`)")
-            })?;
-        let tier = match member.get(POOL_MEMBER_TIER_KEY) {
-            None => None,
-            // A word is the member's label for hooks (docs/configuration.md, `tier`: the 1.5.5
-            // meaning), never a rung of the walk and never a refusal (ROOT-TERM-CUT G5).
-            Some(tier) if tier.is_string() => None,
-            Some(tier) => Some(
-                tier.as_u64()
-                    .and_then(|tier| u32::try_from(tier).ok())
-                    .ok_or_else(|| {
-                        format!(
+    let parsed = list
+        .iter()
+        .enumerate()
+        .map(|(at, member)| -> Result<(String, Option<u32>), String> {
+            if let Some(name) = member.as_str() {
+                return Ok((name.to_owned(), None));
+            }
+            let name = member
+                .get(POOL_MEMBER_NAME_KEY)
+                .or_else(|| member.get(POOL_MEMBER_MODEL_KEY))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    format!("member {at} names no entry (expected `{POOL_MEMBER_NAME_KEY}`)")
+                })?;
+            let tier = match member.get(POOL_MEMBER_TIER_KEY) {
+                None => None,
+                // A word is the member's label for hooks (docs/configuration.md, `tier`: the 1.5.5
+                // meaning), never a rung of the walk and never a refusal (ROOT-TERM-CUT G5).
+                Some(tier) if tier.is_string() => None,
+                Some(tier) => Some(
+                    tier.as_u64()
+                        .and_then(|tier| u32::try_from(tier).ok())
+                        .ok_or_else(|| {
+                            format!(
                             "member `{name}` has `{POOL_MEMBER_TIER_KEY}: {tier:?}`, which is no \
                              unsigned integer that fits u32"
                         )
-                    })?,
-            ),
-        };
-        members.push(name.to_owned());
-        written.push(tier);
-    }
+                        })?,
+                ),
+            };
+            Ok((name.to_owned(), tier))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     // As written when any member writes a tier (one that writes none is at tier 0), else the
     // written order: a group that states no tier is walked first member first.
-    let tiers = if written.iter().any(Option::is_some) {
-        written.into_iter().map(|tier| tier.unwrap_or(0)).collect()
+    let tiers = if parsed.iter().any(|(_, tier)| tier.is_some()) {
+        parsed.iter().map(|(_, tier)| tier.unwrap_or(0)).collect()
     } else {
-        (0..).zip(&written).map(|(at, _)| at).collect()
+        (0..).zip(&parsed).map(|(at, _)| at).collect()
     };
+    let members = parsed.into_iter().map(|(name, _)| name).collect();
     let fallback = entry
         .get(ON_EXHAUSTED_KEY)
         .and_then(|on| on.get(FALLBACK_KEY))
@@ -412,19 +414,19 @@ fn pointer_parent(pointer: &str) -> Option<Vec<String>> {
         .strip_prefix('/')?
         .split('/')
         .map(|token| {
-            let mut decoded = String::with_capacity(token.len());
             let mut chars = token.chars();
-            while let Some(c) = chars.next() {
-                decoded.push(match c {
-                    '~' => match chars.next()? {
-                        '0' => '~',
-                        '1' => '/',
-                        _ => return None,
+            std::iter::from_fn(|| {
+                let c = chars.next()?;
+                Some(match c {
+                    '~' => match chars.next() {
+                        Some('0') => Some('~'),
+                        Some('1') => Some('/'),
+                        _ => None,
                     },
-                    c => c,
-                });
-            }
-            Some(decoded)
+                    c => Some(c),
+                })
+            })
+            .collect::<Option<String>>()
         })
         .collect::<Option<Vec<_>>>()?;
     (tokens.pop()? == "*" && !tokens.iter().any(|token| token == "*")).then_some(tokens)

@@ -481,9 +481,13 @@ fn fixture_of(
     // Assemble only candidate configuration here. Every request proof below uses the public
     // physical factory, real charged selection, concrete verifier, publication and replay.
     let admission = crate::auth::admission_table::admission_of(&record);
+    let withheld = withheld_carriers(&chain, None);
     let route = Arc::new(NativeDataRoute {
         ticket: None,
-        withheld: withheld_carriers(&chain, None),
+        withheld_names: crate::auth::native_chain::HeaderNames::of(
+            withheld.iter().map(|carrier| &**carrier),
+        ),
+        withheld,
         audience: None,
         public_url: None,
         challenge: None,

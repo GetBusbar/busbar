@@ -43,7 +43,7 @@ pub(crate) struct Shared {
     /// its core's set (and so closed) once it has idled past the deployment's idle timeout.
     idle_since: Mutex<Option<std::time::Instant>>,
     /// The waker of each stream's reader that found nothing, by stream.
-    readers: Mutex<Vec<(u64, Waker)>>,
+    readers: Mutex<std::collections::BTreeMap<u64, Waker>>,
 }
 
 impl Shared {
@@ -51,7 +51,7 @@ impl Shared {
     pub(crate) fn new(conn: NativeConnection) -> Arc<Self> {
         Arc::new(Self {
             conn: Mutex::new(conn),
-            readers: Mutex::new(Vec::new()),
+            readers: Mutex::new(std::collections::BTreeMap::new()),
             idle_since: Mutex::new(None),
         })
     }
@@ -93,7 +93,7 @@ impl Shared {
     /// Wake the readers of the streams that now have a piece waiting (or everyone, when the
     /// connection failed or ended), other than `driver`. Called with no lock held by the caller.
     fn wake_others(&self, driver: u64) {
-        let ready: Vec<Waker> = {
+        let ready: std::collections::BTreeMap<u64, Waker> = {
             let conn = self
                 .conn
                 .lock()
@@ -103,18 +103,13 @@ impl Shared {
                 .readers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut woken = Vec::new();
-            readers.retain(|(stream, waker)| {
-                if *stream != driver && (over || conn.has_piece(*stream)) {
-                    woken.push(waker.clone());
-                    false
-                } else {
-                    true
-                }
-            });
+            let (woken, kept) = std::mem::take(&mut *readers)
+                .into_iter()
+                .partition(|(stream, _)| *stream != driver && (over || conn.has_piece(*stream)));
+            *readers = kept;
             woken
         };
-        for waker in ready {
+        for waker in ready.into_values() {
             waker.wake();
         }
     }
@@ -124,10 +119,12 @@ impl Shared {
             .readers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match readers.iter_mut().find(|(id, _)| *id == stream) {
-            Some((_, kept)) if kept.will_wake(waker) => {}
-            Some((_, kept)) => kept.clone_from(waker),
-            None => readers.push((stream, waker.clone())),
+        match readers.get_mut(&stream) {
+            Some(kept) if kept.will_wake(waker) => {}
+            Some(kept) => kept.clone_from(waker),
+            None => {
+                readers.insert(stream, waker.clone());
+            }
         }
     }
 
@@ -135,7 +132,7 @@ impl Shared {
         self.readers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|(id, _)| *id != stream);
+            .remove(&stream);
     }
 
     /// Open one exchange on the connection (`NativeConnection::poll_send_head`). On a session
@@ -208,7 +205,7 @@ impl Shared {
             .readers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .first()
+            .first_key_value()
             .map(|(_, waker)| waker.clone());
         if let Some(waker) = next {
             waker.wake();

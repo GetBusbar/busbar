@@ -77,9 +77,12 @@ const SOURCES: [u32; 3] = [SRC_REPORTED, SRC_ESTIMATED, SRC_FLOOR];
 #[derive(Debug, Clone, Default)]
 pub struct SessionUsage {
     last: Vec<Reported>,
-    /// The usage classes the plane declared at describe (ARCH-DECISIONS 2), shared, never copied:
-    /// the only classes this session keeps.
-    declared: Arc<[UsageClass]>,
+    /// The usage classes the plane declared at describe (ARCH-DECISIONS 2), each with its place in
+    /// the declared list, shared, never copied: the only classes this session keeps.
+    declared: Arc<foldhash::HashMap<Box<str>, usize>>,
+    /// Where the kept value of each (declared class, source) sits in `last`: one cell per declared
+    /// class and source, so the one kept for a USAGE is found by key, not by a scan.
+    slots: Vec<Option<usize>>,
     /// The first class this session refused as undeclared, as its audit row names it
     /// ([`audited_class`]): kept once, never replaced, so a flood of classes costs one row.
     undeclared: Option<Box<str>>,
@@ -107,9 +110,14 @@ impl SessionUsage {
     /// set is sized once at open (one value per declared class and source) and never grows.
     #[must_use]
     pub fn declared(classes: Arc<[UsageClass]>) -> Self {
+        let mut declared = foldhash::HashMap::<Box<str>, usize>::default();
+        for (at, class) in classes.iter().enumerate() {
+            declared.entry(class.class.clone()).or_insert(at);
+        }
         Self {
             last: Vec::with_capacity(classes.len() * SOURCES.len()),
-            declared: classes,
+            slots: vec![None; classes.len() * SOURCES.len()],
+            declared: Arc::new(declared),
             undeclared: None,
             revision: 0,
         }
@@ -134,9 +142,7 @@ impl SessionUsage {
     /// Whether this session keeps `class`: only a class its plane declared.
     #[must_use]
     pub fn declares(&self, class: &str) -> bool {
-        self.declared
-            .iter()
-            .any(|declared| &*declared.class == class)
+        self.declared.contains_key(class)
     }
 
     /// The first class this session refused as undeclared, cut for its audit row; `None` when it
@@ -158,32 +164,32 @@ impl SessionUsage {
     /// previous value, never adds to it. A class the plane did not declare (a malformed class never
     /// is) is refused first, whatever the rest of the report, and not kept.
     pub fn answer(&mut self, class: &str, rec: UsageRec) -> Result<(), UsageInvalid> {
-        if class.is_empty()
-            || class.len() > MAX_CLASS
-            || !class
+        let spelled = !class.is_empty()
+            && class.len() <= MAX_CLASS
+            && class
                 .bytes()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b':'))
-            || !self.declares(class)
-        {
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b':'));
+        let Some(declared_at) = self.declared.get(class).copied().filter(|_| spelled) else {
             return Err(UsageInvalid::Class);
-        }
+        };
         if rec.scale > MAX_SCALE {
             return Err(UsageInvalid::Scale);
         }
-        if !SOURCES.contains(&rec.source) {
+        let Some(source_at) = SOURCES.iter().position(|source| *source == rec.source) else {
             return Err(UsageInvalid::Source);
-        }
-        if let Some(kept) = self
-            .last
-            .iter_mut()
-            .find(|r| r.source == rec.source && &*r.class == class)
-        {
+        };
+        let slot = declared_at * SOURCES.len() + source_at;
+        let held = self.slots.get(slot).copied().flatten();
+        if let Some(kept) = held.and_then(|at| self.last.get_mut(at)) {
             if kept.amount == rec.amount && kept.scale == rec.scale {
                 return Ok(());
             }
             kept.amount = rec.amount;
             kept.scale = rec.scale;
         } else {
+            if let Some(cell) = self.slots.get_mut(slot) {
+                *cell = Some(self.last.len());
+            }
             self.last.push(Reported {
                 class: class.into(),
                 source: rec.source,
@@ -379,6 +385,8 @@ pub struct DeclaredClass {
 #[derive(Debug, Clone, Default)]
 pub struct DeclaredClasses {
     classes: Vec<DeclaredClass>,
+    /// Each class name with the place of its first declaration in `classes`.
+    by_name: foldhash::HashMap<String, usize>,
 }
 
 /// The mapped lines of one bill, with what the caller audits.
@@ -394,12 +402,18 @@ pub struct Mapped {
 impl DeclaredClasses {
     #[must_use]
     pub fn new(classes: Vec<DeclaredClass>) -> Self {
-        Self { classes }
+        let mut by_name = foldhash::HashMap::<String, usize>::default();
+        for (at, declared) in classes.iter().enumerate() {
+            by_name
+                .entry(declared.class.as_str().to_owned())
+                .or_insert(at);
+        }
+        Self { classes, by_name }
     }
 
     #[must_use]
     pub fn get(&self, class: &str) -> Option<&DeclaredClass> {
-        self.classes.iter().find(|d| d.class.as_str() == class)
+        self.by_name.get(class).and_then(|&at| self.classes.get(at))
     }
 
     #[must_use]

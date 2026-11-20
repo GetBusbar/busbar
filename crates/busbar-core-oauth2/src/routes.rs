@@ -377,13 +377,7 @@ fn form_decoded(s: &str) -> Cow<'_, str> {
     if !s.contains(['+', '%']) {
         return Cow::Borrowed(s);
     }
-    let mut out = Vec::with_capacity(s.len());
-    for (i, piece) in s.split('+').enumerate() {
-        if i > 0 {
-            out.push(b' ');
-        }
-        out.extend(percent_encoding::percent_decode_str(piece));
-    }
+    let out: Vec<u8> = percent_encoding::percent_decode_str(&s.replace('+', " ")).collect();
     Cow::Owned(match String::from_utf8(out) {
         Ok(text) => text,
         Err(invalid) => super::cold::lossy_form_component(invalid.as_bytes()),
