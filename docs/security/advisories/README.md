@@ -21,7 +21,7 @@ re-reading the prose. Copy [TEMPLATE.md](TEMPLATE.md).
 | `ghsa` | when issued | the GitHub Security Advisory id (`GHSA-xxxx-xxxx-xxxx`) |
 | `cve` | yes | a list of CVE ids; `[]` until one is assigned, or when none was requested |
 | `published` | yes | the publication date, `YYYY-MM-DD` |
-| `severity` | yes | `critical`, `high`, `medium` or `low` (SECURITY.md's scale) |
+| `severity` | yes | `critical`, `high`, `medium` or `low` (the CVSS qualitative rating) |
 | `cvss` | when scored | the CVSS v3.1 or v4.0 vector string |
 | `cwe` | yes | a list of CWE ids (`CWE-79`) |
 | `affected` | yes | per component: the product (`busbar`, or a plugin's repository name), its CPE when one exists, and the affected version range |
