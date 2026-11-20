@@ -646,6 +646,24 @@ async fn drive_task<K: Calls + ?Sized, M: Members, S: UpSend>(
     drive_answers(task, answers, req, drive).await
 }
 
+/// What the walk states of its end once no member is left ([`Members::retry_after`], [`Members::unsent`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct WalkEnd {
+    /// The Retry-After the exhausted answer carries.
+    wait: Option<u32>,
+    /// Why the last attempt sent no request (a `FACT_UNSENT` value), named on the exhausted piece.
+    unsent: Option<u32>,
+}
+
+impl WalkEnd {
+    fn of<M: Members + ?Sized>(members: &M) -> Self {
+        Self {
+            wait: members.retry_after(),
+            unsent: members.unsent(),
+        }
+    }
+}
+
 /// The walk of a FORWARD over `members` (recording each pick in the carrier's map when the session has one).
 async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
     task: &mut Task<'_, K>,
@@ -654,17 +672,17 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
     members: &mut M,
     send: &mut S,
     (carrier, dialect, effects): (Option<&CarrierSession>, &str, &dyn Effects),
-) -> Result<(Attempted, Option<u32>), SessionError> {
+) -> Result<(Attempted, WalkEnd), SessionError> {
     match carrier {
         Some(carrier) => {
             let mut mapped = Mapped::new(members, &carrier.map);
             let walked =
                 run_attempts(task, wants, dialect, model, &mut mapped, send, effects).await?;
-            Ok((walked, mapped.retry_after()))
+            Ok((walked, WalkEnd::of(&mapped)))
         }
         None => {
             let walked = run_attempts(task, wants, dialect, model, members, send, effects).await?;
-            Ok((walked, members.retry_after()))
+            Ok((walked, WalkEnd::of(members)))
         }
     }
 }

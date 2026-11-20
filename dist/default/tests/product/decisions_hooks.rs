@@ -255,7 +255,7 @@ mod decisions_hooks {
              description: \"Busbar Decisions hook test fixture (not a provider model)\"\n      \
              release_date: \"2026-11-09\"\n  \
              models:\n    jev-1:\n      provider: typesafe\n  \
-             rate_card:\n    jev-1: {{ units: {{ decision: 1, input_tokens: 0, output_tokens: 0 }} }}\n\
+             rate_card:\n    jev-1: {{ units: {{ decision: 1, request: 0, input_tokens: 0, output_tokens: 0 }} }}\n\
              {section_hooks}"
         ));
         let node = deployment.boot();

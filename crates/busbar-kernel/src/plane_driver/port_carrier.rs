@@ -154,6 +154,10 @@ impl<M: Members + ?Sized> Members for Mapped<'_, M> {
     fn retry_after(&self) -> Option<u32> {
         self.inner.retry_after()
     }
+
+    fn unsent(&self) -> Option<u32> {
+        self.inner.unsent()
+    }
 }
 
 /// What a plane instance's sessions need of the carrier: its channels, the configured upstreams, the signal registry

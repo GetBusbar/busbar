@@ -255,6 +255,10 @@ pub mod fact {
     pub const FACT_TLS_PIN: u32 = 3;
     /// Core-written into an upstream P_HEAD: 1 = core offered the configured client identity (mTLS) to the peer.
     pub const FACT_TLS_CLIENT_ID: u32 = 4;
+    /// Core-written into a P_EXHAUSTED piece after its REFUSAL (§12.3): the walk's last attempt sent no request,
+    /// and this is why, one of [`super::unsent`]. Absent = the attempt left (or no attempt was made). A plane
+    /// tells a hop that never left from one that left and failed over; it never states this fact itself.
+    pub const FACT_UNSENT: u32 = 5;
     /// Request projection (plane `request` answer when RQ_PROJECT is set; copied by core, unchanged, into the
     /// hook view). Text keys are FACT_TEXT, the rest FACT. Replaces plane-llm `HookView` (exchange/project.rs).
     pub const PJ_MODEL: u32 = 0x10; // text: the model the client asked for
@@ -266,6 +270,27 @@ pub mod fact {
     pub const PJ_MAX_TOKENS: u32 = 0x16; // client output cap, saturated
     pub const PJ_END_USER: u32 = 0x17; // text: end user as the dialect spells it
     pub const PJ_TEXT_COMPLETE: u32 = 0x18; // 1 = every prompt item was plain text (CONVERSATION is lossless)
+}
+
+/// The values of [`fact::FACT_UNSENT`]: the pre-byte class that kept a walk's last attempt from sending its
+/// request. The numbers are the wire refusal codes of the same classes (append-only, never reused).
+pub mod unsent {
+    /// The attempt had no member in hand when its request was to go out.
+    pub const UN_NO_ATTEMPT: u32 = 46;
+    /// The member has no route on this node.
+    pub const UN_NO_ROUTE: u32 = 47;
+    /// The request named a need its member has no binding for.
+    pub const UN_NEED_UNBOUND: u32 = 48;
+    /// The request's target is not a path.
+    pub const UN_TARGET_NOT_PATH: u32 = 49;
+    /// A field of the request is named by no RFC 9110 token.
+    pub const UN_FIELD_NAME: u32 = 50;
+    /// The dispatch could not be recorded before the dial.
+    pub const UN_UNRECORDED: u32 = 51;
+    /// The member's credential could not be presented.
+    pub const UN_AUTH_FAILED: u32 = 52;
+    /// The connection table refused to open the attempt.
+    pub const UN_OPEN_REFUSED: u32 = 53;
 }
 
 /// What a proxy call returns instead of an answer. REFUSED and FAILED are answers, not CallErrors.
