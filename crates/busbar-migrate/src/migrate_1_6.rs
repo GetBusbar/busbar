@@ -171,7 +171,8 @@ fn move_login_client_to_settings(
         if def.get_key("settings").is_some_and(Value::is_null) {
             def.insert_key("settings", Value::Map(Pairs::new()));
         }
-        let Value::Map(settings) = def.entry_or_insert_with("settings", || Value::Map(Pairs::new()))
+        let Value::Map(settings) =
+            def.entry_or_insert_with("settings", || Value::Map(Pairs::new()))
         else {
             continue;
         };
