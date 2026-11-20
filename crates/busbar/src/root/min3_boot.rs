@@ -1558,14 +1558,31 @@ fn with_route_audiences(
 /// (`NativeDataRoute::admits`).
 pub(crate) fn seat_audience(
     written: Option<&str>,
-    _mount: Option<&str>,
+    mount: Option<&str>,
     routes: &busbar_kernel::plane_driver::port_routes::PortRoutes,
     public_url: Option<&str>,
 ) -> Result<Option<String>, String> {
     if let Some(written) = written {
         return Ok(Some(written.to_owned()));
     }
-    declared_audience(routes, public_url)
+    let declared = declared_audience(routes, public_url)?;
+    let (Some(mount), Some(public_url)) = (mount, public_url) else {
+        return Ok(declared);
+    };
+    let resource = format!("{}{mount}", public_url.trim_end_matches('/'));
+    if !resource_indicator(&resource) {
+        return Err(format!(
+            "its mount `{mount}` under `public_url` names `{resource}`, which is not an absolute \
+             http(s) URI naming a host with no fragment (RFC 8707 section 2)"
+        ));
+    }
+    match declared {
+        Some(challenged) if challenged != resource => Err(format!(
+            "it states the mount `{mount}`, the protected resource `{resource}`, and a route \
+             challenge naming `{challenged}`: one plane instance is bound to one audience"
+        )),
+        _ => Ok(Some(resource)),
+    }
 }
 
 /// RFC 9728 §3.1: the well-known path segment a protected resource's metadata document is published
