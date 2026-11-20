@@ -2018,11 +2018,14 @@ fn an_operator_sighting_fetch_reaches_a_member_the_book_holds_unapproved_as_a_si
     let got = finish(members.next(&operator_wants(true)))
         .expect("the operator's sighting fetch reaches the member it names");
     assert_eq!(&*got.upstream, "a");
+    // The record states 2 (TGT_CALLER_OWNED), which core alone sets and this pick does not
+    // (DESIGN-REFINE section 13): the candidate states the sighting and nothing else.
     assert_eq!(
         got.flags,
-        2 | TGT_SIGHT,
+        crate::plane_driver::port_upstream::target_flags(2, false) | TGT_SIGHT,
         "a sighting, beside the member's own flags"
     );
+    assert_eq!(got.flags, TGT_SIGHT);
     assert_eq!(members.refusal(), None, "nothing was refused");
 }
 
