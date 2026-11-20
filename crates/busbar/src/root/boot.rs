@@ -1025,13 +1025,12 @@ fn scanned_registry(plugins: &PluginsCfg) -> Result<PluginRegistry, String> {
                 filename: target.filename,
             };
             // The pinned branch answers from the installed bytes alone when they match the pin;
-            // only a mismatch reaches the download, which process start never makes.
+            // only a mismatch reaches the download, which the scan never makes.
             let not_fetched = |_: &str| -> Result<Vec<u8>, String> {
                 Err(
-                    "the installed archive is not the one its sha256 pin names, and process \
-                     start fetches nothing: remove it so plugins.fetch downloads the pinned \
-                     archive, or install the intended signed archive and update its sha256 pin \
-                     together"
+                    "the installed archive is not the one its sha256 pin names, and the scan \
+                     fetches nothing: remove it so plugins.fetch downloads the pinned archive, \
+                     or install the intended signed archive and update its sha256 pin together"
                         .to_owned(),
                 )
             };
@@ -1047,7 +1046,7 @@ fn scanned_registry(plugins: &PluginsCfg) -> Result<PluginRegistry, String> {
         }
         if !refused.is_empty() {
             return Err(format!(
-                "plugins.fetch failed at process start: an archive in plugins.dir is not the one \
+                "plugins.fetch failed before plugins.dir was scanned: an archive is not the one \
                  its sha256 pin names, so it is refused before its signature is checked and \
                  nothing of it is read further:\n  - {}",
                 refused.join("\n  - ")
@@ -1079,8 +1078,8 @@ fn scanned_registry(plugins: &PluginsCfg) -> Result<PluginRegistry, String> {
         )
         .map_err(|refusal| {
             format!(
-                "plugins.fetch failed at process start: \"{}\" changed after its sha256 pin was \
-                 checked, so it is refused: {refusal}",
+                "plugins.fetch failed after plugins.dir was scanned: \"{}\" changed after its \
+                 sha256 pin was checked, so it is refused: {refusal}",
                 row.file.escape_debug()
             )
         })?;
