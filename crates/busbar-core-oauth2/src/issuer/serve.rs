@@ -186,7 +186,7 @@ impl Issuer {
     /// 3. its sender constraint: a token bound to a key is live only under the `DPoP` scheme with a
     ///    whole proof for this method and URL ([`Self::proof_checks`]) whose `jti` is claimed once
     ///    and last, so a presentation refused above spends nothing; an unbound token presented
-    ///    under `DPoP`, and a certificate-bound one (core hands no certificate here), are dead;
+    ///    under `DPoP`, is dead;
     /// 4. `Live` with the token's own facts: subject, client, scopes, audience and expiry.
     ///
     /// No server nonce is issued or expected (RFC 9449 s8): this server has never issued one.
