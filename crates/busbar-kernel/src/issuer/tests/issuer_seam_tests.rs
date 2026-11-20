@@ -68,6 +68,12 @@ fn same(router: CoreRouter) -> CoreRouter {
     router
 }
 
+/// The test owner's challenge: it names the resource, so a test can see which route it was written
+/// for.
+pub(crate) fn owner_challenge(audience: &str) -> Option<String> {
+    Some(format!("Bearer resource=\"{audience}\""))
+}
+
 static OWNER: std::sync::Once = std::sync::Once::new();
 
 /// The kernel's one test owner, installed once per process (the seam is process-wide), and a
@@ -81,6 +87,7 @@ pub(crate) fn owner() -> IssuerHandle {
             mount: same,
             mount_operator: same,
             judge: owner_judge,
+            challenge: owner_challenge,
         });
     });
     Arc::new(())

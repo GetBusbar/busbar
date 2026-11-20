@@ -630,6 +630,14 @@ pub trait ClientSink: Send + Sync {
     fn messages(&self) -> Option<&dyn super::port_duplex::ClientMessages> {
         None
     }
+
+    /// THE ROUTE STEP, as the walk takes it (ONE-PATH Route; UD-34): told `None` when the
+    /// session's walk begins and again when an attempt fails, and `Some(member)` (the member's
+    /// operator name, never its address or credential) just before an attempt's answer is fed to
+    /// the plane, so a head written after it is that member's answer. A request that never reaches
+    /// the walk (refused at admission, or answered by its plane alone) tells nothing. Default: not
+    /// kept.
+    fn routed(&self, _member: Option<&str>) {}
 }
 
 /// A running session goes on only while its unit is within budget: once the money cut the unit at its spend

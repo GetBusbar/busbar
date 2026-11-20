@@ -1205,7 +1205,7 @@ pub(crate) async fn child_answer(
             };
             let settled = Arc::clone(&slot);
             let max_output = grant.max_output_bytes;
-            parent.route.nest(
+            parent.route.nest_child(
                 nest,
                 Box::new(move |reply| {
                     settled.settle(hook_child::outcome(reply, max_output));
