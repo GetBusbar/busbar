@@ -83,6 +83,11 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
                 .map(str::to_owned)
                 .collect(),
             schema: schema.to_owned(),
+            member_paths: described.member_paths().map(str::to_owned).collect(),
+            group_paths: described
+                .paths(busbar_plugin_abi::plane::tag::D_GROUP_PATH)
+                .map(str::to_owned)
+                .collect(),
         });
     }
     Ok(out)
