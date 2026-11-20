@@ -9,14 +9,18 @@
 //!   `D_ROUTE_CALLER` of `CALLER_SIGNED`) only once `routes.<id>.auth_instances` binds it, so the
 //!   upgrade binds that door to exactly that instance: never unauthenticated, never another one.
 //!
-//! These cases need the LLM and streaming planes linked (the distribution root links both).
+//! - r27 (ARCH-X01 precedent): core keeps `limits.request_body_max_bytes` as its inbound body cap;
+//!   the upgrade COPIES a 1.5.5 value into the LLM plane block's `pools.limits.request_body_max_bytes`
+//!   (never moves it, never overwrites one already there).
+//!
+//! These cases need the LLM plane linked; the r14 case also needs the streaming plane.
 
-#![cfg(all(linked_section_pools, linked_section_streams))]
+#![cfg(linked_section_pools)]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use busbar_contract::yaml::{self, Value};
+use busbar_contract::yaml::{self, Value, ValueExt};
 use busbar_migrate::Inputs;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -83,16 +87,20 @@ const SIGNED_1_5_5: &str =
 
 /// The streaming plane's root term and its telephony door, as the plane declares them
 /// (`D_ROOT_TERM`, the `D_ROUTE_CALLER` of `CALLER_SIGNED`).
+#[cfg(linked_section_streams)]
 const STREAMS: &str = "streams";
+#[cfg(linked_section_streams)]
 const TELEPHONY_ROUTE: &str = "5";
 
 /// The auth instances the planned document binds the telephony door to.
+#[cfg(linked_section_streams)]
 fn bound(doc: &Value) -> Option<Vec<&str>> {
     at(doc, &[STREAMS, "routes", TELEPHONY_ROUTE, "auth_instances"])
         .and_then(Value::as_sequence)
         .map(|names| names.iter().filter_map(Value::as_str).collect())
 }
 
+#[cfg(linked_section_streams)]
 #[test]
 fn a_1_5_5_signed_twilio_route_stays_bound_to_its_instance_after_migrate() {
     let (doc, text, report) = planned(SIGNED_1_5_5);
@@ -139,4 +147,49 @@ fn a_1_5_5_signed_twilio_route_stays_bound_to_its_instance_after_migrate() {
         Some(vec!["edge-signer"]),
         "the operator's binding is kept:\n{text}"
     );
+}
+
+/// The LLM plane's root term, as it declares it (`D_ROOT_TERM`).
+const POOLS: &str = "pools";
+
+fn body_cap(doc: &Value, section: &[&str]) -> Option<u64> {
+    at(doc, section).and_then(ValueExt::as_u64)
+}
+
+#[test]
+fn a_1_5_5_request_body_cap_is_copied_into_the_llm_plane_limits_and_kept_at_the_root() {
+    let base = "listen: \"127.0.0.1:0\"\nstore: { module: memory }\nproviders:\n  mock:\n    api_key: { env: MOCK_KEY }\nmodels:\n  test-model:\n    provider: mock\n";
+    let root_cap = ["limits", "request_body_max_bytes"];
+    let plane_cap = [POOLS, "limits", "request_body_max_bytes"];
+
+    // Set in 1.5.5: copied into the plane's block, and core's own cap stays.
+    let (doc, text, report) = planned(&format!(
+        "{base}limits:\n  request_body_max_bytes: 123456\n"
+    ));
+    assert_eq!(
+        body_cap(&doc, &plane_cap),
+        Some(123_456),
+        "copied into the plane block:\n{text}\n{report}"
+    );
+    assert_eq!(
+        body_cap(&doc, &root_cap),
+        Some(123_456),
+        "core's inbound cap is unchanged:\n{text}"
+    );
+
+    // Not set in 1.5.5: nothing is invented.
+    let (doc, text, _) = planned(base);
+    assert_eq!(body_cap(&doc, &plane_cap), None, "nothing copied:\n{text}");
+    assert_eq!(body_cap(&doc, &root_cap), None, "{text}");
+
+    // Already under pools.limits: the operator's value is never overwritten.
+    let (doc, text, _) = planned(&format!(
+        "{base}limits:\n  request_body_max_bytes: 123456\npools:\n  limits:\n    request_body_max_bytes: 777\n"
+    ));
+    assert_eq!(
+        body_cap(&doc, &plane_cap),
+        Some(777),
+        "the plane block's own value is kept:\n{text}"
+    );
+    assert_eq!(body_cap(&doc, &root_cap), Some(123_456), "{text}");
 }
