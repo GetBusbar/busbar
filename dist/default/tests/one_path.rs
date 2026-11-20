@@ -191,13 +191,10 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
             host = d.host,
             port = d.port
         ));
-        let pin = d.pin.as_ref().map_or_else(String::new, |pin| {
-            format!("      pin_spki: [\"{}\"]\n", pin.spki)
-        });
         keyed.push_str(&format!(
-            "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n    tls:\n{pin}      trust: {ca}\n",
+            "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n{tls}",
             name = d.name,
-            ca = yaml_text(&d.ca_pem),
+            tls = tls_block("    ", d),
         ));
         models.push_str(&format!(
             "  {name}-model:\n    provider: {name}\n",
