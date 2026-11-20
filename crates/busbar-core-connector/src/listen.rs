@@ -264,11 +264,28 @@ impl Listening {
             }
             match std::task::ready!(self.sock.poll_accept(cx)) {
                 Ok((stream, peer)) => {
-                    self.backoff.reset();
                     let Some(slot) = Slot::take(&self.live, self.max_conns) else {
+                        // Past the cap: closed unanswered, never in silence. The listener backs off
+                        // as for a failing accept (its AcceptBackoff, 5 ms doubling to 250 ms, reset
+                        // only by a connection it admits), so what arrives meanwhile waits in the
+                        // backlog for a freed slot instead of being closed too, and each connection
+                        // closed here is said: one line per backoff window.
                         drop(stream);
+                        let full = std::io::Error::other("the listener holds its connection cap");
+                        if let Some(d) = self.next_delay(&full) {
+                            tracing::warn!(
+                                listen = %self.local,
+                                %peer,
+                                max_conns = self.max_conns,
+                                backoff_ms = u64::try_from(d.as_millis()).unwrap_or(u64::MAX),
+                                "listen: a connection past the listener's cap was closed \
+                                 unanswered; accepting again after the backoff"
+                            );
+                            self.sleep = Some(Box::pin(tokio::time::sleep(d)));
+                        }
                         continue;
                     };
+                    self.backoff.reset();
                     // TCP_NODELAY on every accepted connection, as 1.5.5 set it: an answer that leaves in
                     // more than one segment is never held behind the peer's delayed ACK. A socket that
                     // refuses it is served anyway, as 1.5.5 served it.
