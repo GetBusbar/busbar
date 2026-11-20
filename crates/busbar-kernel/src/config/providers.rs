@@ -1473,7 +1473,7 @@ pub const LIBRARY_REFERENCE_KEY: &str = "provider";
 pub const LIBRARY_PROTOCOL_KEY: &str = "protocol";
 
 /// The key stating a connection's destination as a local command instead of a URL.
-pub const LIBRARY_COMMAND_KEY: &str = "command";
+const LIBRARY_COMMAND_KEY: &str = "command";
 
 /// The second spelling of `url` a library entry may use.
 const URL_ALIAS: &str = "base_url";
