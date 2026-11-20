@@ -18,6 +18,9 @@ the upgrade.
 
 ## Before you start
 
+- Leaving 1.4.x or older? Upgrade to 1.5.5 first ([Upgrade to 1.5.5](upgrade-to-1.5.5.md)), then start
+  1.6.0 on the result. A pre-1.5 config started directly on 1.6.0 is refused with an error that names
+  that path.
 - Get 1.6.0 builds of every external kind implementation you use: stores, authentication,
   secret sources, hooks, exports, planes and transports. A native library built for 1.5.5
   cannot be reused. Third-party authors must rebuild against the
