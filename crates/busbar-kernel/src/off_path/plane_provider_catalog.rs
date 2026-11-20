@@ -161,8 +161,20 @@ fn omit_optional_nulls(value: &mut Value, schema: &Value) {
 #[derive(Default)]
 struct Own {
     models: BTreeMap<String, ModelCfg>,
+    /// Where each member is written, as its config key path (`<instance>.<path>.<name>`).
+    written_at: BTreeMap<String, String>,
     pools: BTreeMap<String, PoolCfg>,
     credentials: Option<busbar_contract::config::UpstreamCreds>,
+}
+
+/// The config key path of a member written at `pointer` (RFC 6901) in `instance`'s block.
+fn key_path(instance: &str, pointer: &str) -> String {
+    pointer
+        .split('/')
+        .filter(|token| !token.is_empty())
+        .fold(instance.to_owned(), |path, token| {
+            format!("{path}.{}", token.replace("~1", "/").replace("~0", "~"))
+        })
 }
 
 /// [`Own`] of `plane`, read from its block in `deploy` (its instance's section). A plane that
