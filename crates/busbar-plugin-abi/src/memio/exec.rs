@@ -29,6 +29,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A pipe that holds no block takes one of exactly the `len` bytes it is about to be given: a conn carries
+/// one small message at a time, and the block goes once the bytes are read or written out, so nothing is
+/// zeroed or held past them. A pipe that already holds a block grows as a `SecureVec` does. Were the
+/// exact block refused, the append makes its own (and fails as it always has).
+fn fit(pipe: &mut crate::secure::SecureVec, len: usize) {
+    if pipe.capacity() == 0 {
+        if let Ok(block) = crate::secure::SecureVec::with_capacity(len) {
+            *pipe = block;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Pipes {
     /// The far end's bytes not yet read: wiped as they are read and when the conn is released.
@@ -172,6 +184,7 @@ impl MemIo {
             if bytes.is_empty() {
                 p.eof = true;
             } else {
+                fit(&mut p.read, bytes.len());
                 p.read.extend_from_slice(bytes);
             }
             p.reader.take()
@@ -526,6 +539,7 @@ impl hyper::rt::Write for MemStream {
             }
         }
         let _ = cx;
+        fit(&mut p.write, buf.len());
         p.write.extend_from_slice(buf);
 
         Poll::Ready(Ok(buf.len()))
@@ -784,6 +798,26 @@ mod tests {
         assert!(matches!(got[2], Rec::Part(p, b"\r\n") if p.class == WIRE_CONTROL));
         assert!(matches!(got[3], Rec::Part(p, b"abc") if p.class == WIRE_PAYLOAD));
         assert!(matches!(got[4], Rec::End(e) if e.stream == 1));
+    }
+
+    /// A pipe that holds no block takes one of exactly the bytes it is given: a small message has nothing
+    /// zeroed or held past it, in either direction (SPEED-INGRESS).
+    #[test]
+    fn a_pipe_with_no_block_takes_one_the_size_of_its_message() {
+        const REQUEST: &[u8] = b"GET /healthz HTTP/1.1\r\nhost: busbar.test\r\n\r\n";
+        const HEAD: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n";
+        let mut m = MemIo::new();
+        m.feed(REQUEST);
+        assert_eq!(lock(&m.shared.pipes).read.capacity(), REQUEST.len());
+        let labels = m.labels();
+        labels.span(1, false, HEAD.len());
+        write(&mut m, HEAD);
+        assert_eq!(lock(&m.shared.pipes).write.capacity(), HEAD.len());
+        // A second message while the first is still held grows the block as before.
+        labels.span(1, true, 2);
+        write(&mut m, b"ok");
+        let p = lock(&m.shared.pipes);
+        assert_eq!(p.write.as_slice(), [HEAD, &b"ok"[..]].concat().as_slice());
     }
 
     #[test]
