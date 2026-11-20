@@ -139,6 +139,31 @@ crate::kind! {
             /// `verify`). Neither bit = head only: auth runs on the head, and the body is read only for a
             /// verified caller.
             D_BODY_MAX = 0x0185;
+            /// 1.6 growth, describe: the `WWW-Authenticate` value (TEXT, 1..=256 bytes) core sends on a 401 for a
+            /// route this instance is bound to; core substitutes `{public_url}` and `{mount}` at mount. At most one.
+            D_CHALLENGE = 0x0186;
+            /// 1.6 growth, describe or `open` answer: CarrierRec + nested DC_FIELD, DC_SCHEME?: one credential
+            /// carrier this instance reads (CF_* place, CF_PROOF flag). Core strips every declared carrier of every
+            /// admitted instance from upstream requests and hands the presented ones to verify. At most 16.
+            D_CARRIER = 0x0187;
+            /// Nested in D_CARRIER: TEXT field name, lowercase `[a-z0-9_-]{1,128}`.
+            DC_FIELD = 0x0188;
+            /// Nested in D_CARRIER: TEXT scheme word (`[A-Za-z0-9._-]{1,32}`) a header value starts with.
+            DC_SCHEME = 0x0189;
+            /// 1.6 growth, describe: ServePublicRec + TEXT path pattern: a public route core mounts for this
+            /// instance and serves through `serve`, with no caller authentication (core rate-limits and caps the
+            /// body). SP_WELL_KNOWN: under `/.well-known/`, else under the instance's public mount. Requires
+            /// M_SERVE. At most 16.
+            D_SERVE_PUBLIC = 0x018A;
+            /// 1.6 growth, describe: nested TEXT style word (one of D_OUTBOUND_STYLE), TEXT JSON Schema of that
+            /// style's binding settings. At most one per style.
+            D_STYLE_SCHEMA = 0x018B;
+            /// 1.6 growth, verify input in record form: V_METHOD (TEXT), V_URL (TEXT, the absolute URL as the
+            /// client addressed it), V_FIELD* (pair shape: each presented carrier this instance declared, proof
+            /// fields included, and nothing else).
+            V_METHOD = 0x0119;
+            V_URL = 0x011A;
+            V_FIELD = 0x011B;
         }
         consts {
             REQUIRED: u64 = 0;

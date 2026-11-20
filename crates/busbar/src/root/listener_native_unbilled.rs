@@ -107,8 +107,8 @@ pub(super) async fn prepare_verified(
         Err(failed) => return refused(request, failed, &route, &seat),
     };
     // Step 5 on a catalog: core builds the list of what this key may see; the plane only
-    // renders it. A restricted key sees its own pools' names and no others.
-    let models = if route.route_admission() == Admission::Catalog {
+    // renders it. A restricted key sees only the members its grant names and no others.
+    let members = if route.route_admission() == Admission::Catalog {
         busbar_kernel::endpoints::catalog_names(
             binding.app(),
             &busbar_kernel::governance::GovCtx {
@@ -132,7 +132,7 @@ pub(super) async fn prepare_verified(
         .map(Arc::new);
     let owner = Arc::new(request.complete_unbilled(authorization)?);
     serve(
-        owner, seat, route_id, snapshot, withheld, principal, models, hooked,
+        owner, seat, route_id, snapshot, withheld, principal, members, hooked,
     )
     .await
 }
@@ -213,7 +213,7 @@ async fn serve(
     snapshot: Arc<busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot>,
     withheld: Arc<[Box<str>]>,
     principal: Principal,
-    models: Vec<String>,
+    members: Vec<String>,
     hooked: Option<Arc<UnbilledInvocation>>,
 ) -> Result<UnbilledResponse, InputError> {
     let binding = owner.binding().clone();
@@ -267,7 +267,7 @@ async fn serve(
                     client: Some(producer.sink()),
                     carrier: seat.carrier.clone(),
                     intents: seat.intents.clone(),
-                    models,
+                    models: members,
                 })
                 .await
         } else {
