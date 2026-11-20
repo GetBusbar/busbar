@@ -1,5 +1,5 @@
 {
-  "sdk": "a869258e05a0ace9ed08201f8e6ba7cdbc0b35a9",
+  "sdk": "62ff750c1549c311316c03cf7069c071e45b1ced",
   "products": [
     {
       "repo": "busbar-auth-admin-tokens",
@@ -128,24 +128,24 @@
     {
       "repo": "busbar-store-memory",
       "url": "https://github.com/GetBusbar/busbar-store-memory",
-      "commit": "586efa8e927abd35c172e5633692e7d52a58955c",
+      "commit": "d3b87b2aaab54b4dcf3c8857f47e04bb1169fee3",
       "package": "busbar-store-memory-plugin",
       "kind": "store",
       "alias": "memory",
       "image": "libbusbar_store_memory_plugin.so",
       "declares": "store-memory/declares.json",
-      "lock_sha256": "f5ff9b85fbe2c7e36575a49970c6d11c8e652c8fb0128a145e9de3da7d9f0a4b"
+      "lock_sha256": "329125e7149f79e20bea91a5dc9fbff91ed1a45e90382b941968bcb3f69cf3a7"
     },
     {
       "repo": "busbar-store-sqlite",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite",
-      "commit": "2ca84cce797d58f4b9464f1cea203a4bdf4f8a82",
+      "commit": "08d0e8d320a50e9ef5215e4d970ea320382974bc",
       "package": "busbar-store-sqlite-plugin",
       "kind": "store",
       "alias": "sqlite",
       "image": "libbusbar_store_sqlite_plugin.so",
       "declares": "store-sqlite/declares.json",
-      "lock_sha256": "9212fb84fe3353790064ccb4a0bc80cf046fc70f9017aab1f2c25fe59b4fbc67",
+      "lock_sha256": "e2c3c1f6e3925ffc2e88579af6c022e51aac5afddca15610ebb2e5525fdb34da",
       "former_names": [
         "busbar-store-sqlite-plugin"
       ]
@@ -258,13 +258,13 @@
     {
       "repo": "busbar-hook-webrequest",
       "url": "https://github.com/GetBusbar/busbar-hook-webrequest",
-      "commit": "b67d2c8910a418f5171d7ed347177b60aa255f28",
+      "commit": "089dce92c88b6ecc883ce2e2c0010ecd04e84e6d",
       "package": "busbar-hook-webrequest-plugin",
       "kind": "hook",
       "alias": "webrequest",
       "image": "libbusbar_hook_webrequest_plugin.so",
       "declares": "hook-webrequest/declares.json",
-      "lock_sha256": "1663680487f800d6d39fc1902f4bf5ea5e8c74fe48d5db96da7d0ed26da51fe3",
+      "lock_sha256": "075dd683d860b6919fae5bbfe3617700cc4a4670c6abe596f97983a1e3f3f007",
       "former_names": [
         "busbar-webrequest"
       ]
@@ -330,13 +330,13 @@
     {
       "repo": "busbar-store-mysql",
       "url": "https://github.com/GetBusbar/busbar-store-mysql",
-      "commit": "c8078373b7c9fba292044994de2191ef9fcfa916",
+      "commit": "828458222f78244720a8cdca58bdd8412dd1a1d6",
       "package": "busbar-store-mysql-plugin",
       "kind": "store",
       "alias": "mysql",
       "image": "libbusbar_store_mysql_plugin.so",
       "declares": "store-mysql/declares.json",
-      "lock_sha256": "ec41fd5819b970251932f049f666b54bd3bc56d9611b0641ee52d40058412693",
+      "lock_sha256": "9064ecada5b50ffa2276e5c8933c1ab5435deae24c75147729f9c66fa5a8cf8c",
       "former_names": [
         "busbar-store-mysql-plugin"
       ]
@@ -358,13 +358,13 @@
     {
       "repo": "busbar-store-valkey",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-valkey",
-      "commit": "1fe9d287f5dff7a1e05939d26b4cfe5be07b205a",
+      "commit": "48c6ab8afa391781f62c2d477c03a8ed0c0720d5",
       "package": "busbar-store-valkey-plugin",
       "kind": "store",
       "alias": "valkey",
       "image": "libbusbar_store_valkey_plugin.so",
       "declares": "store-valkey/declares.json",
-      "lock_sha256": "803a35a3cbe669eae99298211f7fb9976fb9185be70540a8c9a29f796956b3f7",
+      "lock_sha256": "519949bb04d468fb6749f92116c85246d255d09b0111e8733400dcd6e411b32a",
       "former_names": [
         "busbar-store-valkey-plugin"
       ]

@@ -579,14 +579,14 @@ members = ["."]
 # Test-only (dev-dependency): its admin_application and migration_table_hook root test sources. house/oss-green
 # 4a91545 re-aims them onto the current root fixtures and hook model (the door-era bea7485 named removed root items);
 # line/all 5d10b41 ports admin_application onto the native path (the hook as the MIN-3 image test-libs builds).
-busbar-hook-webrequest = { git = "https://git.getbusbar.dev/GetBusbar/busbar-hook-webrequest", rev = "5d10b410048341bc5b9c887d9c98ff391d750ee4" }
+busbar-hook-webrequest = { git = "https://git.getbusbar.dev/GetBusbar/busbar-hook-webrequest", rev = "089dce92c88b6ecc883ce2e2c0010ecd04e84e6d" }
 busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite", rev = "2ca84cce797d58f4b9464f1cea203a4bdf4f8a82" }
 busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "3d4c38d7a0c7f7386eebc51bbee643bc5dc61ded" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header.
 busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "1f90d74f5959acd8d565a64cdc9d723dcee17394" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
-busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "efdb4a3faa83b7570a2fdb4fa78a6f3f1d718fff" }
-busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "efdb4a3faa83b7570a2fdb4fa78a6f3f1d718fff" }
+busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ff9a94762a27210a8547d987107d13a28fe46c71" }
+busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ff9a94762a27210a8547d987107d13a28fe46c71" }
 # THE SECRET SOURCES (THE DESIGN, "Plugins"; ARCHITECT 2026-10-02 WIRE-SECRET): `busbar` links each logic
 # crate's door on the secret axis; kernel tests answer the axis with the external testkit's
 # double (`busbar_kernel_testkit::test_support::secrets`), naming neither. One rev each.
@@ -602,7 +602,7 @@ busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-h
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
-busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "522f8c9e76f83df513136049cbdc2902f276a420" }
+busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "fa06b26ca1cc43eb583eef7741c40500dfa2f470" }
 # THE OAUTH MINTING STYLES (kind: auth): the logic crate the root links on its `auths` axis (feature
 # `auth-oauth`; P2 D1: the kernel's own minting copies are deleted). One pin: the lane pin over predev's
 # rev that names the connection table's credential-unavailable cause in its exhaustive maps, plus the
@@ -623,13 +623,13 @@ busbar-auth-oauth = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-oau
 # private `Held<Zeroizing<String>>` (busbar-auth-sigv4 #20; secret-hygiene check1, #1192).
 # On that pin, the signer logs the region warning 1.5.5 logged on every signature scoped to a
 # region defaulted at seal (`region_unread`), with the host (busbar-auth-sigv4 pin-1809-region-warn, merged onto the dev pin).
-busbar-auth-sigv4 = { git = "https://github.com/GetBusbar/busbar-auth-sigv4", rev = "18d26cf892ed21cb66bb4d6327066c8b2e944aaf" }
+busbar-auth-sigv4 = { git = "https://github.com/GetBusbar/busbar-auth-sigv4", rev = "ed9bde0b2f8745dee2219dc869feac52adc16a84" }
 # THE RANKING HOOK (kind: hook), pulled at a pinned rev: the logic crate the root links on its hooks
 # axis (row `hooks-ranking`). The root alone takes it: kernel tests link the external testkit's
 # R-FIX3 double (`busbar_kernel_testkit::test_support::ranking_double`) instead, and the root's
 # `linked_hook_ranking` tests prove the double states what this door states.
-busbar-hook-ranking = { git = "https://github.com/GetBusbar/busbar-hook-ranking", rev = "24a7d57016a297ad630a060f82b3bbc84a1d1a6d" }
-busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "88f4509f93b0418645348be90e7d2ccf76551309" }
+busbar-hook-ranking = { git = "https://github.com/GetBusbar/busbar-hook-ranking", rev = "0d7c58db34e91c3bc9d15047c8fbb30f4b73620e" }
+busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "ed2415e8b09328497c79303c79ec101573d04376" }
 # THE WEBRTC TRANSPORT (kind: transport), a MIN-3 image in the datagram role (ICE, SRTP, SCTP), pulled at a
 # pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its transport 2.0 head 64816df (line/all;
 # the image declares its alias `webrtc` as a former name). Its dropped-in cdylib twin and its gates live in
@@ -649,9 +649,9 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "01db3f64708d576305fe623188766d0d99fd2314" }
 # Published MIN-3 MCP implementation, linked through its PLUGIN header.
-busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "f5d4a7d34762086a398f7d9cc06e0a91c5083138" }
+busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "47ebc2c818ae52f0dddf98cc9035f74b35cf8d7f" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header.
-busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "2fe40cf77af7a11a81908811c01ec6696e5713e2" }
+busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "b2d5ebd8359f9f9ccf73fa7fbd9a6ff0ffb8c58b" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header.
 busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "bb5284323cce6f405ce7f74c90c32bf4a290a917" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact.

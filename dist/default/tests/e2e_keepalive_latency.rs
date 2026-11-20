@@ -147,8 +147,9 @@ fn median_after_first(trips: &[Duration]) -> Duration {
 fn report(wire: &str, trips: &[Duration], median: Duration) {
     let _ = writeln!(
         std::io::stderr(),
-        "e2e_keepalive_latency {wire}: first {:?}, median of requests 2..{REQUESTS} {median:?}",
-        trips[0]
+        "e2e_keepalive_latency {wire}: first {:?}, median of requests 2..{} {median:?}",
+        trips[0],
+        trips.len()
     );
 }
 

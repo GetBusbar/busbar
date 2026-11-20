@@ -170,19 +170,19 @@ impl Unredeemed {
     fn hold(&mut self, key: &str, expires_at: u64, now_s: u64) -> Result<(), MintRefusal> {
         self.prune_key(key, now_s);
         if let Some(held) = self.by_key.get(key) {
-            if held.values().sum::<usize>() >= TICKETS_PER_KEY_MAX {
+            if held.values().sum::<usize>() >= self.caps.per_key {
                 let earliest = held.keys().next().copied().unwrap_or(now_s);
                 return Err(MintRefusal::KeySaturated {
                     retry_after_secs: retry_after(earliest, now_s),
                 });
             }
         }
-        if self.total >= TICKETS_PER_NODE_MAX {
+        if self.total >= self.caps.per_node {
             let keys: Vec<Box<str>> = self.by_key.keys().cloned().collect();
             for each in &keys {
                 self.prune_key(each, now_s);
             }
-            if self.total >= TICKETS_PER_NODE_MAX {
+            if self.total >= self.caps.per_node {
                 let earliest = self
                     .by_key
                     .values()

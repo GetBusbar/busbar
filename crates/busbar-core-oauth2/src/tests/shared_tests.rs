@@ -141,16 +141,17 @@ async fn native_records_exceed_the_plane_bound_and_survive_reopen() {
 #[tokio::test]
 async fn signing_key_is_shared_between_fresh_owners() {
     let store = crate::testkit::memory_store().await;
+    let custody = crate::testkit::custody();
     assert_eq!(
         shared(store.clone())
-            .signing_key(|| Ok(vec![1, 2, 3]))
+            .signing_key(|| Ok(vec![1, 2, 3]), &custody)
             .await
             .unwrap(),
         vec![1, 2, 3]
     );
     assert_eq!(
         shared(store)
-            .signing_key(|| panic!("existing key must be read"))
+            .signing_key(|| panic!("existing key must be read"), &custody)
             .await
             .unwrap(),
         vec![1, 2, 3]
