@@ -4044,7 +4044,8 @@ impl KernelServices {
         }
     }
 
-    fn unit_nest(&self, _caller: &Caller, _unit: Option<u64>, _ask: NestAsk, _later: Later) -> Ran {
+    /// `unit.nest`: run `ask` as a nested unit, a child of `unit`.
+    pub fn unit_nest(&self, _caller: &Caller, _unit: Option<u64>, _ask: NestAsk, _later: Later) -> Ran {
         // The legacy crossing has no invocation authority. MIN-3 dispatch uses
         // InvocationContext; numeric request IDs cannot recover that authority.
         Ran::Now(Stored::refused(NEST_NO_UNIT))
