@@ -332,6 +332,7 @@ fn e2e_health_after_apply_is_200_and_503_only_while_the_upstream_is_down() {
         (200, "ok"),
         "the booted node is healthy"
     );
+    assert_ready_on_both(data, admin, 200, "ok", "the booted node serves");
 
     // The operator applies the unchanged configuration, as the Console does (proof_control).
     let current = operator(admin, "GET", "/api/v1/admin/config", &[], b"");
@@ -367,12 +368,20 @@ fn e2e_health_after_apply_is_200_and_503_only_while_the_upstream_is_down() {
         (200, "ok"),
         "/healthz right after the apply, upstream reachable"
     );
+    assert_ready_on_both(data, admin, 200, "ok", "right after the apply, upstream reachable");
     std::thread::sleep(interval);
     let after_probe = healthz(data);
     assert_eq!(
         (after_probe.status, after_probe.text().as_str()),
         (200, "ok"),
         "/healthz one probe interval after the apply, upstream reachable"
+    );
+    assert_ready_on_both(
+        data,
+        admin,
+        200,
+        "ok",
+        "one probe interval after the apply, upstream reachable",
     );
 
     // The documented outage answer stays: the upstream down, the probes see it.
