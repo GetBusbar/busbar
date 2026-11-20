@@ -4,9 +4,24 @@
 //! Usage and lane-metering recorders that only tests call. Each reads the price era from the clock
 //! (or takes it from the test); the request path never runs them: it records through
 //! `record_counts_served_on` and `record_lane_counts_in_era`, which take the unit's era. They live
-//! here, compiled only for tests and the `test-support` feature, so they are not in the shipped build.
+//! here, compiled only for tests and the `test-support` feature, so they are not in the shipped
+//! build, and off the request path (`crate::off_path::governance`).
 
-use super::*;
+use busbar_contract::count::Count;
+use busbar_kernel_ledger::cost::RawRateEra;
+
+use crate::governance::{GovState, VirtualKey};
+
+/// A legacy whole-unit count map converted to exact counts (the whole-unit test and embedder entry
+/// points; the served path carries exact counts).
+pub(crate) fn whole_counts(
+    units: &std::collections::BTreeMap<String, u64>,
+) -> std::collections::BTreeMap<String, Count> {
+    units
+        .iter()
+        .map(|(k, v)| (k.clone(), crate::governance::whole_count(*v)))
+        .collect()
+}
 
 impl GovState {
     pub fn record_usage(

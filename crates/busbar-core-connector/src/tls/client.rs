@@ -257,11 +257,51 @@ pub fn peer_key_pin(leaf_der: &[u8]) -> Option<String> {
 /// certificate hashed with the hash its `signatureAlgorithm` names (RSASSA-PSS through its
 /// `hashAlgorithm`); SHA-256 when that is MD5, SHA-1, SHA-256 or a hash this does not read.
 #[must_use]
-pub fn end_point_binding(cert_der: &[u8]) -> Box<[u8]> {
+pub fn end_point_binding(cert_der: &[u8]) -> EndPointBinding {
     match signature_hash(cert_der) {
-        Some(EndPointHash::Sha384) => Box::from(&busbar_contract::crypto::sha384(cert_der)[..]),
-        Some(EndPointHash::Sha512) => Box::from(&busbar_contract::crypto::sha512(cert_der)[..]),
-        None => Box::from(&busbar_contract::crypto::sha256(cert_der)[..]),
+        Some(EndPointHash::Sha384) => {
+            EndPointBinding::of(&busbar_contract::crypto::sha384(cert_der))
+        }
+        Some(EndPointHash::Sha512) => {
+            EndPointBinding::of(&busbar_contract::crypto::sha512(cert_der))
+        }
+        None => EndPointBinding::of(&busbar_contract::crypto::sha256(cert_der)),
+    }
+}
+
+/// A certificate's channel binding ([`end_point_binding`]): its 32, 48 or 64 digest bytes, held
+/// inline (no heap copy per connection); empty in the clear. It reads as the digest's bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndPointBinding {
+    digest: [u8; 64],
+    len: usize,
+}
+
+impl EndPointBinding {
+    /// The binding holding `digest` (at most 64 bytes: the longest hash it is made with).
+    fn of(digest: &[u8]) -> Self {
+        let mut held = Self::default();
+        held.digest[..digest.len()].copy_from_slice(digest);
+        held.len = digest.len();
+        held
+    }
+}
+
+impl Default for EndPointBinding {
+    /// No binding (a connection in the clear).
+    fn default() -> Self {
+        Self {
+            digest: [0; 64],
+            len: 0,
+        }
+    }
+}
+
+impl std::ops::Deref for EndPointBinding {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.digest[..self.len]
     }
 }
 
