@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The realtime client secret (`POST /v1/realtime/client_secrets`) is minted only for a key granted
-//! the session's model. The streaming plane asks core whether the caller holds `pool:<model>`
-//! before it asks for the ticket; core answers from the caller's own grants, as request admission
-//! judges them:
+//! the session's model. The streaming plane asks core whether the caller holds `streams:<model>`
+//! (its `allowed_streams` grant) before it asks for the ticket; core answers from the caller's own
+//! grants, as request admission judges them:
 //!
 //! 1. a key granted the session's model is answered 200 and a client secret;
 //! 2. a key granted only another model is answered 403 `not_granted`, and no secret;
@@ -55,9 +55,10 @@ fn boot(tag: &str, provider: &Scripted) -> Node {
         .boot()
 }
 
-/// A key granted exactly `model`.
+/// A key granted exactly `model` under the streaming plane's one grant, `allowed_streams` (its
+/// root term): the grant the mint's ENTITLE asks as `streams:<model>`.
 fn key_for(node: &Node, name: &str, model: &str) -> String {
-    node.mint(&json!({ "name": name, "allowed_pools": [model] }))
+    node.mint(&json!({ "name": name, "allowed_streams": [model] }))
         .token
 }
 
