@@ -1167,14 +1167,31 @@ fn test_validate_chain_tokens_module_removed_message() {
             &[legacy],
             busbar_kernel::auth::UpstreamCreds::Own,
         ));
-        let errs = validate(&cfg)
-            .unwrap_err_or_default(format!("chain module '{legacy}' must fail validation"));
+        // The semantic pass treats the name as plugin-shaped; the refusal is plugin resolution's.
+        validate(&cfg).unwrap_or_else(|errs| {
+            panic!("chain module '{legacy}' passes the semantic pass; got: {errs:?}")
+        });
+        let directory = crate::root::test_plugins::scratch("chain-legacy-module-disabled");
+        let disabled = busbar_kernel::config::PluginsCfg {
+            enabled: false,
+            dir: directory.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let refusal = busbar_kernel::plugins_preflight(
+            None,
+            cfg.auth.as_ref(),
+            &Default::default(),
+            &Default::default(),
+            &disabled,
+            &Default::default(),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("chain module '{legacy}' must be refused with plugins disabled"));
+        let _ = std::fs::remove_dir_all(&directory);
         assert!(
-            errs.iter().any(|e| e.contains(&format!("'{legacy}'"))
-                && e.contains("REMOVED")
-                && e.contains("1.5.0")
-                && e.contains("keys")),
-            "expected the REMOVED-in-1.5.0 message for '{legacy}' naming `keys`; got: {errs:?}"
+            refusal.contains(&format!("auth.chain names plugin module(s) [{legacy}]"))
+                && refusal.contains("plugins.enabled"),
+            "expected the plugin-resolution refusal naming '{legacy}'; got: {refusal}"
         );
     }
 }
@@ -4600,7 +4617,7 @@ fn a_listener_acceptance_is_file_only_and_an_overlay_tls_makes_it_inert() {
 
 /// #358 (PRD-5: refuse rather than default open): a configuration with no `auth:` block is refused
 /// with an explained, coded error that names both ways forward. Only the explicit
-/// `auth: { chain: [] }` boots the open posture, and it does so deliberately.
+/// `auth: { chain: [anonymous] }` serves callers with no credential, and it does so deliberately.
 #[test]
 fn a_config_without_an_auth_block_refuses_rather_than_booting_an_open_relay() {
     let (providers, models, pools) = valid_maps();
@@ -4615,7 +4632,8 @@ fn a_config_without_an_auth_block_refuses_rather_than_booting_an_open_relay() {
         errors.iter().any(|error| error.contains(&code)
             && error.contains("no `auth:` block")
             && error.contains("chain: [keys]")
-            && error.contains("add `auth: { chain: [] }` explicitly to run an open relay")
+            && error.contains(busbar_kernel::config_validate::OPEN_RELAY_REMEDY)
+            && error.contains("add `auth: { chain: [anonymous] }` explicitly")
             && error.contains("or configure a chain")),
         "the refusal is coded and gives the one-line remedy: the explicit, audited open relay or a \
          configured chain: {errors:?}"

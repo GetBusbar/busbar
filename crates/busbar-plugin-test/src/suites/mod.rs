@@ -141,6 +141,15 @@ pub enum Expect<'a> {
     /// Raw one-call KEYS_STALE; host refresh is tested in kernel.
     KeysStale,
     Subject(&'a str),
+    /// An identity whose subject matches AND whose verify answer carries the REPLAY record (IF auth REPLAY): the
+    /// exact claim `key` bytes and the `ttl_s` core would enforce (the value after core's clamp to 1..=86_400).
+    /// An answer with no REPLAY record, another key or another ttl fails. `Subject` asserts nothing about replay,
+    /// so every existing suite is unchanged.
+    SubjectReplay {
+        subject: &'a str,
+        key: &'a [u8],
+        ttl_s: u64,
+    },
     NotMine,
     Rejected(u32),
 }

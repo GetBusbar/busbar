@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use busbar_contract::secure::SecureVec;
@@ -15,9 +15,14 @@ use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_ports::auth::OutboundAnswer;
 use busbar_ports::PortError;
 
+use busbar_contract::config::UpstreamCreds;
+use busbar_contract::dest::DestinationId;
+
 use super::{
-    CredCache, CredEvent, CredGet, CredKey, CredObserver, CredOutcome, CredPolicy, CredentialCache,
+    CredCache, CredEvent, CredGet, CredKey, CredOutcome, CredPolicy, CredentialCache,
 };
+use crate::auth_bindings::native::{NativeBindingSpec, NativeReport, SelectedRouteKey};
+use crate::refresh::Report;
 use crate::retry::Retry;
 
 type Minted = Result<OutboundAnswer, PortError>;
@@ -597,28 +602,97 @@ fn the_policy_ranges_are_core_text_refusals() {
     }
 }
 
-/// Every outcome the cache hands to the key's binding.
+/// Every outcome the cache hands to the key's binding, read back from what the binding's report
+/// ([`NativeReport`]) wrote: each outcome is exactly one coded line (or, for a recovery, one
+/// uncoded INFO line), whose fields carry every value of the outcome.
 #[derive(Default)]
-struct Outcomes(Mutex<Vec<CredOutcome>>);
+struct Reported(Mutex<Vec<CredOutcome>>);
 
-impl CredObserver for Outcomes {
-    fn observe(&self, outcome: CredOutcome, _: Instant, _: &crate::refresh::Throttle) {
+fn field<'f>(fields: &'f [(&'static str, String)], name: &str) -> &'f str {
+    fields
+        .iter()
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value.as_str())
+        .unwrap_or_else(|| panic!("the report names {name}: {fields:?}"))
+}
+
+fn number(fields: &[(&'static str, String)], name: &str) -> u64 {
+    field(fields, name).parse().expect("a number")
+}
+
+impl Report for Reported {
+    fn diag(
+        &self,
+        _: &'static crate::diagnostics::Diagnostic,
+        _: tracing::Level,
+        _: &str,
+        fields: &[(&'static str, String)],
+    ) {
+        let code = u32::try_from(number(fields, "error_kind")).expect("a refusal code");
+        let outcome = match field(fields, "cause") {
+            "revoked-at-source" => CredOutcome::Revoked { code },
+            "lease-expired" => CredOutcome::Lapsed,
+            "resolve" if fields.iter().any(|(key, _)| *key == "answer") => {
+                CredOutcome::Confirming { code }
+            }
+            "resolve" => CredOutcome::Failed {
+                streak: u32::try_from(number(fields, "failures")).expect("a streak"),
+                code,
+                retry_in: Duration::from_millis(number(fields, "retry_in_ms")),
+                expires_in: match number(fields, "expires_in_ms") {
+                    0 => None,
+                    ms => Some(Duration::from_millis(ms)),
+                },
+            },
+            other => panic!("an outcome the report does not write: {other}"),
+        };
         self.0.lock().expect("outcomes").push(outcome);
     }
+    fn info(&self, _: &str, _: &[(&'static str, String)]) {
+        self.0
+            .lock()
+            .expect("outcomes")
+            .push(CredOutcome::Recovered);
+    }
+    fn audit(&self, _: &str, _: &str, _: &'static str) {}
+}
+
+/// The report of `key(_)`'s binding (auth instance 7, upstream 1), registered with the cache.
+struct Outcomes {
+    reported: &'static Reported,
+    /// The cache holds the report weakly; the binding owns it.
+    _binding: Arc<NativeReport>,
 }
 
 impl Outcomes {
     fn seen(&self) -> Vec<CredOutcome> {
-        self.0.lock().expect("outcomes").clone()
+        self.reported.0.lock().expect("outcomes").clone()
     }
 }
 
-/// Register an observer for `key(_)`'s binding (auth instance 7, upstream 1).
-fn observed(fx: &Fixture) -> Arc<Outcomes> {
-    let outcomes = Arc::new(Outcomes::default());
-    let weak: Weak<dyn CredObserver> = Arc::downgrade(&outcomes) as Weak<dyn CredObserver>;
-    fx.cache.observe(7, 1, weak);
-    outcomes
+/// Register the report of `key(_)`'s binding (auth instance 7, upstream 1).
+fn observed(fx: &Fixture) -> Outcomes {
+    let reported: &'static Reported = Box::leak(Box::default());
+    let spec = NativeBindingSpec {
+        key: SelectedRouteKey {
+            plane: "plane".into(),
+            pool: "p".into(),
+            member: "m0".into(),
+        },
+        destination: DestinationId::new(1),
+        upstream: "upstream".into(),
+        auth_instance: 7,
+        credential_namespace: 1,
+        style_flags: 0,
+        mode: UpstreamCreds::Own,
+        cache_max_s: None,
+    };
+    let binding = Arc::new(NativeReport::of(&spec, reported));
+    fx.cache.observe(7, 1, Arc::downgrade(&binding));
+    Outcomes {
+        reported,
+        _binding: binding,
+    }
 }
 
 /// The caller's answer: a refusal with `code` and core's text, never the source's.

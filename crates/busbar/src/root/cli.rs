@@ -92,7 +92,8 @@ ENVIRONMENT:
     RUST_LOG            log level: error|warn|info|debug|trace  (default: info)
 
 Flags:
-    --ignore-overlay    boot on base config.yaml alone (the Store overlay is left untouched)
+    --config-only       boot from the config file alone: the admin overlay is not read at boot
+                        (the Store overlay is left untouched)
 ";
 
 const HELP_ENDPOINTS_HEAD: &str = "
@@ -272,6 +273,9 @@ pub(crate) fn early_cli_flags_of(argv: &Argv) -> Option<i32> {
 
 /// The command line's shape. `Err` is the usage status, already reported; `Ok(true)` means a
 /// maintenance mode owns the whole command line and boot runs it once the Store is open.
+/// Flags 1.6 removed in favour of `--config-only`; each is a usage error that names it.
+const REMOVED_FLAGS: [&str; 2] = ["--safe-mode", "--ignore-overlay"];
+
 fn usage(argv: &Argv) -> Result<bool, i32> {
     match super::principal_transition::command(argv) {
         Ok(Some(_)) => return Ok(true),
@@ -293,10 +297,11 @@ fn usage(argv: &Argv) -> Result<bool, i32> {
         );
         return Err(EXIT_USAGE);
     }
-    const REMOVED_SAFE_MODE: &str = "--safe-mode";
-    if argv.words.iter().any(|a| a == REMOVED_SAFE_MODE) {
-        eprintln!("busbar: unrecognized argument '{REMOVED_SAFE_MODE}'. Try 'busbar --help'.");
-        return Err(EXIT_USAGE);
+    for removed in REMOVED_FLAGS {
+        if argv.words.iter().any(|a| a == removed) {
+            eprintln!("busbar: the flag '{removed}' is removed, use --config-only. Try 'busbar --help'.");
+            return Err(EXIT_USAGE);
+        }
     }
     Ok(false)
 }

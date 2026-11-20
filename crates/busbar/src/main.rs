@@ -654,7 +654,7 @@ async fn run(
         let mut deploy = deploy;
         let mut defs = defs;
         let mut providers_path = providers_path;
-        // Even --ignore-overlay must observe a pending transition in the anchor namespace before
+        // Even --config-only must observe a pending transition in the anchor namespace before
         // overlay recovery or application construction can open another effective Store.
         if principal_transition.is_none() {
             busbar_kernel::governance::principal_transition::pending_guard_native(anchor_store.clone())
