@@ -235,7 +235,6 @@ allow-git = [
     # tungstenite 893a21f1f98011a2665840231330c473836c9a0a (1014 fix plus streaming diagnostic formatting).
     "https://github.com/MattJackson/tungstenite-rs",
     "https://github.com/MattJackson/jobserver-rs",
-    "https://github.com/MattJackson/rust-stringprep",
     "https://github.com/MattJackson/dunce",
     # YAML: busbar's opt-in serde_yaml-compatibility patches, offered upstream; exact revisions in
     # the root/dist [patch.crates-io] rows and locks.

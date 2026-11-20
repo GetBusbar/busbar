@@ -344,13 +344,13 @@
     {
       "repo": "busbar-store-postgres",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres",
-      "commit": "99ce11cd9877983fcbf9ebe1c97fd9ffcea2c62c",
+      "commit": "af810f4ab8152068aedfc4608f5207aaa826d618",
       "package": "busbar-store-postgres-plugin",
       "kind": "store",
       "alias": "postgres",
       "image": "libbusbar_store_postgres_plugin.so",
       "declares": "store-postgres/declares.json",
-      "lock_sha256": "bbc4ae79f5723b2e661455489eab730791eb8c442e945303d88015ca7908d858",
+      "lock_sha256": "da2f407e3d9a1d8001da1a34fbea1c03793216c903c44e531d0125fd39b72e08",
       "former_names": [
         "busbar-store-postgres-plugin"
       ]
