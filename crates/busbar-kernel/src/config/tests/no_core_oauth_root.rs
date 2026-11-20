@@ -26,7 +26,9 @@ fn a_top_level_oauth_as_root_is_not_a_core_key() {
     let yaml = "oauth_as:\n  issuer: https://as.example\n  signing_key: { env: AS_KEY }\n";
     let err = match busbar_contract::yaml::from_str::<DeployCfg>(yaml).map_err(augment_config_error)
     {
-        Ok(_) => panic!("a top-level `oauth_as:` must be refused: it is migrated into an auth instance"),
+        Ok(_) => {
+            panic!("a top-level `oauth_as:` must be refused: it is migrated into an auth instance")
+        }
         Err(err) => err,
     };
     assert!(err.contains("oauth_as"), "{err}");

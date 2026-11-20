@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::*;
-use crate::trust::book::{Ruling, TrustBook};
+use crate::trust::book::{Effect, Ruling, Sight, TrustBook};
 use crate::trust::reverify::Policy;
 use crate::trust::section::{DeclaredPin, TrustEntry};
 use crate::upstreams::{UpstreamDef, UpstreamTls, Upstreams};

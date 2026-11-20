@@ -180,6 +180,9 @@ struct Shared<'a, F: FarEnd> {
     names: Owned<(Text, Text)>,
     /// The Retry-After the walk stated when it found no member left.
     exhausted_wait: Owned<Option<u32>>,
+    /// The unit the walk's attempts are recorded under, and the request's deadline.
+    unit: Option<u64>,
+    deadline: Option<std::time::Instant>,
 }
 
 impl<F: FarEnd> Shared<'_, F> {
@@ -338,8 +341,24 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
                 preparations: Owned::new(0),
                 names: Owned::new((Text::EMPTY, Text::EMPTY)),
                 exhausted_wait: Owned::new(None),
+                unit: None,
+                deadline: None,
             },
         }
+    }
+
+    /// The unit this walk's attempts are recorded under.
+    #[must_use]
+    pub fn unit(mut self, unit: u64) -> Self {
+        self.shared.unit = Some(unit);
+        self
+    }
+
+    /// The request's deadline: an attempt the walk drops unfinished at or past it was cancelled by it.
+    #[must_use]
+    pub fn deadline(mut self, deadline: Option<std::time::Instant>) -> Self {
+        self.shared.deadline = deadline;
+        self
     }
 
     pub(crate) fn pending(
