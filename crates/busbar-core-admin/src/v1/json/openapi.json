@@ -38896,7 +38896,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: invalid config; nothing changed",
+            "description": "`invalid_request`: invalid config; nothing changed, a plugin refused the request in its own words (its text and condition are in `details`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
