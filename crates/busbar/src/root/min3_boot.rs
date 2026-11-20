@@ -1463,8 +1463,12 @@ async fn core_secrets_of(cfg: &RootCfg, secrets: &BootSecrets) -> Result<CoreSec
     };
     let mut out = CoreSecrets::default();
     if let Some(auth) = &cfg.auth {
-        if let Some(reference) = auth.operator_token_ref() {
-            out.operator_token = Some(resolve("the admin token", reference).await?);
+        if let Some((instance, reference)) = auth.operator_token() {
+            out.operator_token = Some(
+                resolve("the admin token", reference)
+                    .await
+                    .map_err(|why| format!("`identity-providers.{instance}`: {why}"))?,
+            );
         }
         if let Some(reference) = &auth.signing_key {
             out.signing_key = Some(resolve("the signing key", reference).await?);
