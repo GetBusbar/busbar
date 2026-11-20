@@ -172,7 +172,7 @@ pools:
 - **Bound, core verifies before the plane sees a byte.** The named instances verify the signature
   over the exact body received. A missing or wrong signature, a body changed after signing, or a
   message delivered a second time (each message id is admitted once) gets the one `401`, and the
-  plane is not called. A signed delivery opens no unit and is never billed.
+  plane is not called. Whether a signed route opens a unit is the route's own stated admission; a delivery route that states none is never billed.
 - Each name must be an instance defined under `identity-providers:`; an empty list, an unknown name
   or a route id the plane instance does not serve refuses the configuration, naming the route.
 
@@ -730,7 +730,7 @@ store:
 
 | `module` | Source | `settings` |
 |---|---|---|
-| `memory` | compiled in, no plugin | none |
+| `memory` | a plugin, compiled in | none |
 | a `kind: store` plugin alias | signed plugin tarball in `plugins.dir` | the plugin's own keys; see the plugin's documentation |
 
 `settings` is the store module's OWN opaque configuration, passed through verbatim. A non-`memory` store requires `plugins.enabled: true` and the store's tarball in `plugins.dir`, or Busbar refuses to boot naming the flag/plugin. Which durable stores exist, what each one's `settings` take, and whether a store is single-node or cluster-shared are the store plugin's own documentation, not core's.

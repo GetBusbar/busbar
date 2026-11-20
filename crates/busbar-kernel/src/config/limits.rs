@@ -354,7 +354,7 @@ impl Default for RoutingCfg {
 /// straight through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExportLimits {
-    /// Max per-key gauge series emitted per `/metrics` scrape: the `prometheus` instance's setting,
+    /// Max per-key gauge series emitted per `/metrics` scrape: the metrics export instance's `key_gauge_limit` setting,
     /// or the historical default with no instance configured.
     pub key_gauge_limit: usize,
 }
