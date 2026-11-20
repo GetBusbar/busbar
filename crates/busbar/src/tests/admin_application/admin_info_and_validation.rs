@@ -322,13 +322,15 @@ async fn info_is_node_identity_and_nodes_are_a_process_view() {
             "config_generation",
             "crypto",
             "deployment_id",
+            "engine_identity",
             "incarnation",
             "node_id",
             "started_at_ms",
             "version",
             "warnings",
         ],
-        "/info is node identity, the API revision and the build proof: {info:?}"
+        "/info is node identity, its proof under the configured signing key, the API revision \
+         and the build proof: {info:?}"
     );
     assert_eq!(
         info["api_revision"].as_u64(),
