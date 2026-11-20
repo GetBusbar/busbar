@@ -1271,6 +1271,7 @@ impl Steps<'_> {
             kernel: Arc::clone(&self.seat.kernel),
             table: self.seat.table.clone(),
             section_pools: self.seat.section_pools.clone(),
+            sugars: self.seat.sugars.clone(),
         };
         let wiring = compose_seat(
             &seat,
@@ -2071,8 +2072,12 @@ fn prepare_serving_owned(
     let registrations = declared
         .iter()
         .map(|(name, split)| {
-            busbar_kernel::plane_driver::port_egress::SeatPool::of(name, &split.definitions)
-                .map(|pool| (name.clone(), pool))
+            busbar_kernel::plane_driver::port_egress::SeatPool::of(
+                name,
+                &split.definitions,
+                &sugars,
+            )
+            .map(|pool| (name.clone(), pool))
         })
         .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
     let selected_policy = (!converting)
@@ -2457,6 +2462,7 @@ pub(super) async fn finish_with_store(
         kernel: Arc::new(Kernel::new()),
         table: ConnTable::installed(),
         section_pools,
+        sugars: built.sugars.clone(),
     };
     // One trust book for every seat of this generation: the serving kernel's own judge over its durable
     // decision record, so the admin trust verbs and the planes' SIGHT/TRUST_* read and write the same book.
