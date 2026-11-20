@@ -147,6 +147,8 @@ pub(crate) mod min3_physical;
 pub(crate) mod min3_provider_catalog;
 pub(crate) mod min3_provider_plan;
 pub(crate) mod min3_selected_policy;
+/// A plane instance's counterparties with the operator's `trust.<instance>.<upstream>` approvals (IF §12.14).
+pub(crate) mod min3_trust;
 /// K9: each MIN-3 plane seat's egress walk and channel carrier, composed at boot from the configured upstreams.
 pub(crate) mod plane_seats;
 /// The HTTP mount of the MIN-3 plane instances: their data routes onto `PortDriver::serve`.

@@ -566,7 +566,7 @@ impl SocketTargets {
         cx: &Caller<'_>,
         id: u64,
         tls: TlsMode<'_>,
-    ) -> Result<(u64, Vec<u8>), NeedErr> {
+    ) -> Result<(u64, Vec<u8>, Box<[u8]>), NeedErr> {
         let deadline = self.deadline(cx, self.limits.connect)?;
         let mut lease = self.take(cx, id)?;
         let conn = lease.conn.take().ok_or(NeedErr::Closed)?;

@@ -103,7 +103,7 @@ async fn a_cut_settled_during_shutdown_allows_exit_zero() {
     let clock = DrainClock::new(ROOMY);
     let (fixture, gate) = fixture_with_running_cut(clock.clone()).await;
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
-    let (post, _) = fixture.post(false, None, &shutdown_tx, None);
+    let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
     let drain = ShutdownDrain::new(clock.clone());
     clock.arm(tokio::time::Instant::now() + clock.budget());
     let mut finishing = std::pin::pin!(finish(post, &drain));
