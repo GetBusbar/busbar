@@ -131,6 +131,18 @@ pub struct Durability {
 }
 
 impl Durability {
+    /// Test probe (RSS-PER-CALL): what the book keeps in RAM.
+    #[cfg(test)]
+    pub(crate) fn census(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("book.audit_ring", self.audit_ring.as_slice().len()),
+            ("book.audit_findings", self.audit_findings.len()),
+            ("book.restart_findings", self.restart_findings.len()),
+            ("book.voided_claims", self.voided_claims.len()),
+            ("book.boot_records", self.boot_records.len()),
+        ]
+    }
+
     /// The retained audit ring: the newest <= `AUDIT_RING` sealed records, oldest first.
     #[must_use]
     pub(crate) fn audit_records(&self) -> &[AuditRecord] {

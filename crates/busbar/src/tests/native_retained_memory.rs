@@ -231,7 +231,19 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
         tokio::runtime::Handle::current().metrics().num_alive_tasks(),
         UPSTREAM_ACCEPTED.load(std::sync::atomic::Ordering::Relaxed),
         UPSTREAM_OPEN.load(std::sync::atomic::Ordering::Relaxed),
-        governance.retained_census(),
+        {
+            let mut held = governance.retained_census();
+            held.extend(fixture.book.runtime_journal.census());
+            held.extend(
+                fixture
+                    .book
+                    .durability
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .census(),
+            );
+            held
+        },
         fixture.book.runtime_journal.next_seq(),
     );
     // The node's own pulses after the last settlement (audit queue, notary) run once more.
