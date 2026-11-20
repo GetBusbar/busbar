@@ -58,10 +58,7 @@ impl RequestRoutes {
         let registered = |member: &str| {
             self.registration.as_ref().is_some_and(|registration| {
                 selected_pool == registration.pool
-                    && registration
-                        .members
-                        .iter()
-                        .any(|m| &*m.upstream == member)
+                    && registration.members.iter().any(|m| &*m.upstream == member)
             })
         };
         let (initial, pool) = match self.held(name) {

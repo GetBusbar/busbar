@@ -384,7 +384,10 @@ impl RequestRoutes {
         };
         let walk = match self.held(name).ok_or(AdmissionError::Route)? {
             Held::Catalog(walk, pool) => {
-                return Ok((RequestDomain::Named(catalog_name(&pool.kind).into()), walk.into()));
+                return Ok((
+                    RequestDomain::Named(catalog_name(&pool.kind).into()),
+                    walk.into(),
+                ));
             }
             Held::Section => name,
             Held::Registration | Held::Member(_) => self
