@@ -3086,7 +3086,8 @@ impl KernelServices {
         self.record_transaction(caller, unit, candidate, acked)
     }
 
-    fn inspect(
+    /// Negotiated generic host observations (work handles, carrier sessions) of `caller`.
+    pub fn inspect(
         &self,
         caller: &Caller,
         unit: Option<u64>,
