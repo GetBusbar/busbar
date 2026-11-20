@@ -1271,7 +1271,7 @@ impl Steps<'_> {
             kernel: Arc::clone(&self.seat.kernel),
             table: self.seat.table.clone(),
             section_pools: self.seat.section_pools.clone(),
-            sugars: self.seat.sugars.clone(),
+            trust: self.seat.trust.clone(),
         };
         let wiring = compose_seat(
             &seat,
@@ -2072,12 +2072,8 @@ fn prepare_serving_owned(
     let registrations = declared
         .iter()
         .map(|(name, split)| {
-            busbar_kernel::plane_driver::port_egress::SeatPool::of(
-                name,
-                &split.definitions,
-                &sugars,
-            )
-            .map(|pool| (name.clone(), pool))
+            busbar_kernel::plane_driver::port_egress::SeatPool::of(name, &split.definitions)
+                .map(|pool| (name.clone(), pool))
         })
         .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
     let selected_policy = (!converting)
@@ -2449,6 +2445,18 @@ pub(super) async fn finish_with_store(
         work_binder,
         auth_policy.ticket_caps,
     ));
+    // One trust book for every seat of this generation: the serving kernel's own judge over its durable
+    // decision record, so the admin trust verbs and the planes' SIGHT/TRUST_* read and write the same book.
+    let trust = services
+        .as_ref()
+        .and_then(|kernel| kernel.plane_trust_book())
+        .map(Arc::new);
+    if trust.is_none() {
+        tracing::warn!(
+            "no durable trust decision record is attached: every native plane trust check answers unknown \
+             (nothing a plane sights is served on trust)"
+        );
+    }
     let seat = SeatShared {
         upstreams: declared
             .iter()
@@ -2462,20 +2470,9 @@ pub(super) async fn finish_with_store(
         kernel: Arc::new(Kernel::new()),
         table: ConnTable::installed(),
         section_pools,
-        sugars: built.sugars.clone(),
+        // Every seat's walk verifies its members against the same judge (ONE-PATH step 2).
+        trust: trust.as_ref().map(|book| Arc::clone(book.judge())),
     };
-    // One trust book for every seat of this generation: the serving kernel's own judge over its durable
-    // decision record, so the admin trust verbs and the planes' SIGHT/TRUST_* read and write the same book.
-    let trust = services
-        .as_ref()
-        .and_then(|kernel| kernel.plane_trust_book())
-        .map(Arc::new);
-    if trust.is_none() {
-        tracing::warn!(
-            "no durable trust decision record is attached: every native plane trust check answers unknown \
-             (nothing a plane sights is served on trust)"
-        );
-    }
     let mut steps = Steps {
         images: &images,
         registry: &built.registry,

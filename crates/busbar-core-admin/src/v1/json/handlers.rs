@@ -1184,6 +1184,7 @@ pub(crate) async fn put_group(
     let resource = format!("group:{name}");
     let cfg = req.config;
     let txn_name = name.clone();
+    let origin = format!("group.replace by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         if !current.groups_registry.contains_key(&txn_name) {
@@ -1195,13 +1196,14 @@ pub(crate) async fn put_group(
         if let Some(e) = stale_if_match(expected, current.config_version) {
             return Err(e);
         }
-        let installed = Arc::new(build_with_group(current, &txn_name, cfg)?);
-
-        let p = installed.clone();
-        Ok(txn.commit_async(
-            installed.clone(),
-            async move { persist_group(&p, &txn_name).await },
-            installed,
+        let groups = build_with_group(current, &txn_name, cfg)?.groups_registry;
+        Ok(group_generation(
+            current.clone(),
+            groups,
+            "group.replace",
+            origin,
+            move |p| async move { persist_group(&p, &txn_name).await },
+            |installed| installed,
         ))
     })
     .await;
@@ -1243,6 +1245,7 @@ pub(crate) async fn patch_group(
     };
     let resource = format!("group:{name}");
     let txn_name = name.clone();
+    let origin = format!("group.patch by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         let Some(existing) = current.groups_registry.get(&txn_name) else {
@@ -1256,13 +1259,14 @@ pub(crate) async fn patch_group(
         }
 
         let merged = req.apply(existing.clone())?;
-        let installed = Arc::new(build_with_group(current, &txn_name, merged)?);
-
-        let p = installed.clone();
-        Ok(txn.commit_async(
-            installed.clone(),
-            async move { persist_group(&p, &txn_name).await },
-            installed,
+        let groups = build_with_group(current, &txn_name, merged)?.groups_registry;
+        Ok(group_generation(
+            current.clone(),
+            groups,
+            "group.patch",
+            origin,
+            move |p| async move { persist_group(&p, &txn_name).await },
+            |installed| installed,
         ))
     })
     .await;
