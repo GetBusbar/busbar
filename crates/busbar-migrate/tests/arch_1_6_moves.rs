@@ -810,9 +810,16 @@ fn planned_bindings() -> (Value, Vec<String>) {
 #[test]
 fn scoped_binding_keeps_1_5_5_reach() {
     let (doc, _) = planned_bindings();
-    assert_eq!(grant_members(&doc, "dev"), ["allowed_pools"], "no kind widened");
     assert_eq!(
-        at(&doc, &["auth", "role_bindings", "sso", "dev", "allowed_pools"]),
+        grant_members(&doc, "dev"),
+        ["allowed_pools"],
+        "no kind widened"
+    );
+    assert_eq!(
+        at(
+            &doc,
+            &["auth", "role_bindings", "sso", "dev", "allowed_pools"]
+        ),
         Some(&yaml::from_str::<Value>("[fast]").unwrap())
     );
 }
@@ -823,7 +830,10 @@ fn unscoped_binding_keeps_every_pool() {
     let (doc, report) = planned_bindings();
     assert_eq!(grant_members(&doc, "ops"), ["allowed_pools"], "pools only");
     assert_eq!(
-        at(&doc, &["auth", "role_bindings", "sso", "ops", "allowed_pools"]),
+        at(
+            &doc,
+            &["auth", "role_bindings", "sso", "ops", "allowed_pools"]
+        ),
         Some(&yaml::from_str::<Value>("['*']").unwrap())
     );
     let warned: Vec<&String> = report
