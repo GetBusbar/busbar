@@ -8,7 +8,7 @@
 //! not, through the same core path; never the admin API. A plane that keeps state per caller (MCP
 //! sessions, A2A tasks) keys the anonymous caller's state by the server-issued handle: a session is
 //! reached only by presenting its id, and a foreign or guessed id is not found. A binding may grant
-//! the scope kinds the loaded plane images state (`allowed_agents`, `allowed_mcp_servers`) before
+//! the scope kinds the loaded plane images state (`allowed_agents`, `allowed_tools`) before
 //! any plane mounts, and a kind no loaded plane states stays refused.
 
 #![cfg(unix)]
@@ -44,7 +44,7 @@ const ADMIN_TOKEN_SHA256: &str = "d321b271cf1b9bdf54eb40c5011b7168a5e8ccb42cb18a
 /// the node also registers `other`, not granted). The two plane kinds are stated by the a2a and
 /// mcp images' routes (`agent`, `mcp_server`).
 const BINDING: &str =
-    "{ allowed_pools: [e2e], allowed_agents: [conformance-agent], allowed_mcp_servers: [probe] }";
+    "{ allowed_pools: [e2e], allowed_agents: [conformance-agent], allowed_tools: [probe] }";
 
 /// The MCP session revision the tests open, and the tool both registrations serve.
 const REVISION: &str = "2025-06-18";
@@ -771,10 +771,11 @@ fn anonymous_profile_binding_of_a_kind_no_loaded_plane_states_is_refused() {
         "a binding of kinds the loaded planes state is not refused:\n{text}"
     );
 
-    // `allowed_tools` grants the kind `tool`, which no loaded plane states: refused, naming it.
+    // `allowed_tool` is no loaded plane's grant (the tool plane's is `allowed_tools`, its root
+    // term): refused, naming it.
     let (code, text) = validate(
         "undeclared",
-        "{ allowed_pools: [e2e], allowed_tools: [search] }",
+        "{ allowed_pools: [e2e], allowed_tool: [search] }",
     );
     assert_ne!(
         code,
@@ -782,7 +783,7 @@ fn anonymous_profile_binding_of_a_kind_no_loaded_plane_states_is_refused() {
         "a kind no loaded plane states is refused:\n{text}"
     );
     assert!(
-        text.contains("allowed_tools") && text.contains("BUSBAR-3114"),
+        text.contains("allowed_tool") && text.contains("BUSBAR-3114"),
         "the refusal names the field and its code:\n{text}"
     );
 }

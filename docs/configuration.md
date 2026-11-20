@@ -547,7 +547,7 @@ still hold independent grants.
 | Field | Notes |
 |---|---|
 | `allowed_pools` | DATA-PLANE grant: pools this role may target. See the grant rule below: `["*"]` = every pool, `[]` = none, a list = those pools. |
-| `allowed_<kind>s` | PLANE grant: the names of a plane kind's items this role may use (the key is `allowed_` plus the plane's kind plus `s`; `allowed_pools` is the same key for kind `pool`). A list = those items, `["*"]` = every item of that kind, `[]` = none. The plane's own documentation names its kinds. |
+| `allowed_<root term>` | PLANE grant: the names of a plane's items this role may use. The key is `allowed_` plus the plane's root term exactly as the plane declares it, never with an `s` appended: `allowed_pools`, `allowed_tools`, `allowed_agents`, `allowed_decisions`, `allowed_streams`. Any other spelling (`allowed_streamss`, `allowed_mcp_servers`, `allowed_tool`) is refused. A list = those items, `["*"]` = every item of that kind, `[]` = none. The plane's own documentation names its kinds. |
 | `group` | The `groups:` bucket this role's principals charge through. Absent = no group (authed + unlimited). With several bound groups the first in role order wins. |
 | `admin_scope` | The admin authority this role grants: `read-only` \| `full` (see [admin-api.md](admin-api.md#authentication--scopes)). Absent = none. A principal holds the highest scope its bound roles grant, then the asserting provider's `max_admin_scope` ceiling caps it (a `read-only` ceiling, which is the default and the recommended posture for an external IdP, reduces a `full` grant to `read-only`). Omitting `admin_scope` here is how a role gets no admin authority at all. |
 | *the role `"*"`* | 1.6.0. Binds the principals 1.5.5 admitted with no grant: a principal that asserts no roles, and, when the provider's table binds no other role, every principal the provider identifies. It grants what its fields state, like any role. A principal whose roles a named binding grants is judged by those alone; one asserting only roles the table does not name is still refused. 1.6.0 refuses a signed-in principal no binding grants (401), so the 1.6.0 upgrade writes `"*": {}` (every pool, no budget) for each data-plane provider whose users 1.5.5 admitted that way, with a warning: it keeps 1.5.5's access and is yours to tighten or remove. Every migrated key and binding keeps `allowed_pools` as it had it, or gets `["*"]` when it had none (see the grant rule below). |
@@ -555,12 +555,12 @@ still hold independent grants.
 
 **The grant rule (deny by default: one judgement for every plane and every kind, applied to keys and role bindings alike).**
 
-1. A key or role binding reaches only what it is granted. Each plane kind has its own `allowed_<kind>s` (the names come from the plane's declared kind; `allowed_pools` is the same key for kind `pool`): a list names those items, `["*"]` is every item of that kind, and `[]` or an absent key is none.
+1. A key or role binding reaches only what it is granted. Each plane has one grant, `allowed_<root term>` (the plane's root term exactly as it declares it, never pluralised: `allowed_pools`, `allowed_tools`, `allowed_agents`, `allowed_decisions`, `allowed_streams`; any other spelling is refused): a list names those items, `["*"]` is every item of that kind, and `[]` or an absent key is none.
 2. A key or binding that states no `allowed_*` reaches nothing. Restricting or granting one kind never opens another.
 3. `"*"` is legal only as the sole member of a list, and no item of any kind may be named `*` (the configuration is refused).
 4. Roles union per kind: a role adds only the kinds it states.
 5. A plane installed later is reachable by no existing key until a grant names it.
-6. When a plane needs two kinds for one action (a tool call needs both the server and the tool), the grant must state both.
+6. When a plane needs two kinds for one action (a tool call needs both the server and the tool), its one list must name both (`allowed_tools: [github, github_search_code]`).
 
 To give a key a whole kind, write it: `allowed_pools: [fast]` with `allowed_agents: ["*"]`.
 

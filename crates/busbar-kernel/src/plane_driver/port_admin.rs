@@ -29,6 +29,28 @@ pub fn matching<'a>(routes: &'a [Mounted], method: &str, path: &str) -> Option<&
         .find(|m| m.methods & bit != 0 && path_matches(PATH_PATTERN, &m.pattern, path))
 }
 
+/// The mutation budget class the seated plane whose admin route `method` `path` names DECLARES for it
+/// ([`super::port_routes::AdminRate`], read from its fragment when the route was mounted), or `None`
+/// when no seated plane's route answers it or that route declares none for `method`. The seat is
+/// the one [`answer`] serves: the first in seat order. `path` is relative to the admin mount.
+#[must_use]
+pub fn declared_class(
+    seats: &[PortSeat],
+    method: &str,
+    path: &str,
+) -> Option<crate::ratelimit::MutationClass> {
+    let bit = method_bit(method);
+    let (routes, route) = seats.iter().find_map(|seat| {
+        let routes = seat.driver.routes();
+        matching(&routes.admin, method, path).map(|m| (routes, m.route))
+    })?;
+    routes
+        .admin_rates
+        .iter()
+        .find(|rate| rate.route == route && rate.methods & bit != 0)
+        .map(|rate| rate.class)
+}
+
 /// Two seated planes whose admin routes one operator request could name at an equal precedence
 /// (CG-62, the data listener's rule): [`answer`] serves the first plane in seat order, so the
 /// other's route would be shadowed without a word. The candidate holding both is refused before
