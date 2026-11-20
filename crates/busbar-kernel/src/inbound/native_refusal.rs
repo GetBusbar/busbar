@@ -51,7 +51,9 @@ impl DataPreparation {
         if *phase != Phase::Completing {
             return Err(ArrivalRefusal::Cancelled);
         }
-        if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.binding.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         let mut preparation = self
@@ -208,7 +210,9 @@ impl CompletingPhysicalRequest {
         if *phase != Phase::Completing {
             return Err(ArrivalRefusal::Cancelled);
         }
-        if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.binding.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         let mut preparation = self
@@ -324,7 +328,9 @@ impl CompletingPhysicalRequest {
             {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Executing {
@@ -399,7 +405,9 @@ impl CompletingPhysicalRequest {
         if *phase != Phase::Completing {
             return Err(ArrivalRefusal::Cancelled);
         }
-        if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.binding.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         if expected.is_some_and(|expected| {
@@ -459,7 +467,9 @@ impl PhysicalExecutionOwner {
             if *phase != Phase::Admitted {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Refusing;
