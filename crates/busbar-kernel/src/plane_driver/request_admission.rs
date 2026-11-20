@@ -125,9 +125,7 @@ fn shared(name: &str) -> Text {
 
 /// `members` of `instance` by their qualified names, in order: made once, as the routes are built.
 fn lanes_of<'m>(instance: &str, members: impl Iterator<Item = &'m str>) -> Arc<[Text]> {
-    members
-        .map(|member| shared(&format!("{instance}{PLANE_LANE_SEP}{member}")))
-        .collect()
+    crate::cold::plane_driver::qualified_lanes(instance, members)
 }
 
 /// `lanes` less the ones `keep` drops, in order. When none is dropped it is the routes' own
@@ -206,13 +204,7 @@ impl RequestRoutes {
             }
         }
         let catalog_lanes = catalog.as_ref().map_or_else(Vec::new, |plan| {
-            plan.pools()
-                .iter()
-                .map(|(walk, pool)| {
-                    let members = pool.config.members.iter().map(|member| member.name());
-                    (shared(walk), lanes_of(instance, members))
-                })
-                .collect()
+            crate::cold::plane_driver::catalog_lanes(instance, plan)
         });
         let registration_lanes = registration.as_ref().map(|seat| {
             let members = seat.members.iter().map(|member| &*member.upstream);
@@ -221,7 +213,7 @@ impl RequestRoutes {
         let member_lanes = registration_lanes
             .as_ref()
             .map_or_else(Vec::new, |(_, lanes)| {
-                lanes.iter().map(|lane| Arc::from([lane.clone()])).collect()
+                crate::cold::plane_driver::member_lanes(lanes)
             });
         Ok(Self {
             identity: Arc::new(()),
@@ -561,32 +553,39 @@ impl RequestAllocation {
     ) -> Option<(RequestDomain, String)> {
         let governance = self.downgrades.as_ref()?;
         let selection = self.selection.as_deref();
-        let mut walked = vec![asked.name().to_owned()];
-        let mut moved: Option<(RequestDomain, String)> = None;
+        // The hops taken, in order: the chain has walked the asked pool and each of theirs, and
+        // the last is where the unit moves. Each pool's qualified name is spelled in one buffer.
+        let mut hops = smallvec::SmallVec::<[(RequestDomain, String); 4]>::new();
+        let mut pool = String::new();
         loop {
-            let at = moved.as_ref().map_or(asked, |(domain, _)| domain);
-            let pool = format!("{}{PLANE_LANE_SEP}{}", routes.instance, at.name());
+            let at = hops.last().map_or(asked, |(domain, _)| domain);
+            pool.clear();
+            pool.push_str(&routes.instance);
+            pool.push(PLANE_LANE_SEP);
+            pool.push_str(at.name());
             let Some(to) = governance.budget_downgrade(&self.cost, &self.key, &pool, self.arrived)
             else {
                 break;
             };
-            if walked.contains(&to) {
+            let walked = |name: &str| {
+                asked.name() == name || hops.iter().any(|(domain, _)| domain.name() == name)
+            };
+            if walked(&to) {
                 break;
             }
             let Ok((next, next_walk)) = routes.resolve(Some(&to)) else {
                 break;
             };
-            if walked.iter().any(|name| name == next.name())
+            if walked(next.name())
                 || !routes
                     .walk_grants(&self.key, selection, &next)
                     .contains_key(next_walk.as_str())
             {
                 break;
             }
-            walked.push(next.name().to_owned());
-            moved = Some((next, next_walk));
+            hops.push((next, next_walk));
         }
-        moved
+        hops.pop()
     }
 }
 impl Drop for RequestAllocation {
