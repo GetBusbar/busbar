@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 
-use crate::scratch::{accept, facts, Scratch};
+use crate::scratch::{accept, facts, Scratch, CARRIED_LISTEN};
 use crate::{plan, write, Facts, Inputs, Refusal, Written, UPGRADE_FIRST};
 
 /// Plan and write `config` (beside an empty providers.yaml) with `facts`; the written config.yaml
