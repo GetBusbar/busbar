@@ -230,7 +230,7 @@ async fn unfunded_targets_refuse_before_any_mutation() {
 async fn absorbing_owner() -> (
     Arc<super::super::GovState>,
     super::super::recovery::RecoveryEvent,
-    super::super::raw_recovery::DurableUsageFlight,
+    crate::off_path::governance::raw_recovery::DurableUsageFlight,
 ) {
     use super::super::recovery::RecoveryState;
     let gov = governance().await;
