@@ -255,8 +255,14 @@ async fn a_key_replay_answers_the_first_answers_exact_bytes() {
         Probe::Reserved(r) => r,
         _ => panic!("first sighting must reserve"),
     };
+    let answer = crate::keys::secret_key_answer(
+        &serde_json::json!({"id": "vk_1", "expires_at": 7}),
+        "bb_live_once_shown",
+        None,
+    )
+    .expect("an answer");
     let first =
-        crate::keys::commit_key_answer(Some(reservation), axum::http::StatusCode::CREATED, &body);
+        crate::keys::commit_key_answer(Some(reservation), axum::http::StatusCode::CREATED, answer);
     let held = match cache.probe(k, 1_001) {
         Probe::Replay(held) => held,
         _ => panic!("a committed answer replays"),
