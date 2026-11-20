@@ -268,20 +268,32 @@ fn route_audiences_bind_the_seat_and_one_instance_keeps_one_audience() {
     };
     let bound = with_route_audiences(
         Default::default(),
-        &routes(&[(2, "https://tools.example/mcp"), (3, "https://tools.example/mcp")]),
+        &routes(&[
+            (2, "https://tools.example/mcp"),
+            (3, "https://tools.example/mcp"),
+        ]),
     )
     .expect("one audience on every route");
-    assert_eq!(bound.get("mcp").map(String::as_str), Some("https://tools.example/mcp"));
+    assert_eq!(
+        bound.get("mcp").map(String::as_str),
+        Some("https://tools.example/mcp")
+    );
     let written = std::collections::BTreeMap::from([(
         "mcp".to_owned(),
         "https://tools.example/mcp".to_owned(),
     )]);
     assert_eq!(
-        with_route_audiences(written.clone(), &routes(&[(2, "https://tools.example/mcp")])),
+        with_route_audiences(
+            written.clone(),
+            &routes(&[(2, "https://tools.example/mcp")])
+        ),
         Ok(written.clone())
     );
     for clash in [
-        routes(&[(2, "https://tools.example/mcp"), (3, "https://other.example/mcp")]),
+        routes(&[
+            (2, "https://tools.example/mcp"),
+            (3, "https://other.example/mcp"),
+        ]),
         routes(&[(2, "https://other.example/mcp")]),
     ] {
         let refused = with_route_audiences(written.clone(), &clash).expect_err("two audiences");
