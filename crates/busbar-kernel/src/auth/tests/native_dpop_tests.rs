@@ -205,7 +205,7 @@ fn only_a_proven_verdict_is_an_admission() {
         bound,
         live_until_s: 4_102_444_800,
     };
-    assert_eq!(verdict(IssuerVerdict::Live(issued(true))), Ok(()));
+    assert_eq!(verdict(IssuerVerdict::Live(issued(true))), Ok(issued(true)));
     for refused in [
         IssuerVerdict::Dead,
         IssuerVerdict::NotMine,

@@ -297,8 +297,6 @@ pub(crate) struct Exchange {
     pub(crate) sealed: Option<crate::outbound::seal::Slots>,
     /// What is recorded of each attempt, in order.
     pub(crate) evidence: smallvec::SmallVec<[crate::outbound::redial::Recorded; 2]>,
-    /// The final failure charges the provider's breaker.
-    pub(crate) charge: bool,
     /// A message-framing upstream's states; `None` for an HTTP exchange.
     pub(crate) upgraded: Option<crate::outbound::upgraded::Upstream>,
     /// A message-framing upstream only: the kind of the message the body piece last read belongs to
@@ -1334,7 +1332,6 @@ impl super::Connector {
                 resend: false,
                 sealed: None,
                 evidence: smallvec::SmallVec::new(),
-                charge: false,
                 upgraded: upgraded.then(crate::outbound::upgraded::Upstream::new),
                 last_text: None,
                 closed_with: None,

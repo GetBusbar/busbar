@@ -1979,19 +1979,22 @@ where
     })
 }
 
-/// Feeds serialized bytes straight into a running digest, so a fingerprint hashes the encoding
-/// without first collecting it into a buffer.
-pub(crate) struct DigestWriter<'a>(pub(crate) &'a mut crate::hashing::Sha256);
-
-impl std::io::Write for DigestWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
+/// The SHA-256 of `tag` followed by `value`'s JSON. The JSON is written whole into one buffer
+/// (`capacity` is the caller's estimate of its length) and hashed in one update. The bytes hashed
+/// are exactly those the streaming writer produces (the same serializer and formatter, only the
+/// sink differs): a byte array is written element by element, and feeding each element to the
+/// digest as an update of its own cost more than the hashing itself (SPEED-USAGECUST).
+pub(crate) fn json_digest<T: serde::Serialize + ?Sized>(
+    tag: &[u8],
+    value: &T,
+    capacity: usize,
+) -> Result<[u8; 32], busbar_contract::json::Error> {
+    let mut text = Vec::with_capacity(tag.len().saturating_add(capacity));
+    text.extend_from_slice(tag);
+    busbar_contract::json::to_writer(&mut text, value)?;
+    let mut digest = crate::hashing::Sha256::new();
+    digest.update(&text);
+    Ok(digest.finalize())
 }
 
 /// [`rendered_error`] into the store's error type: `.map_err(store_error)`.

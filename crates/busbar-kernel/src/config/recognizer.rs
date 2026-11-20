@@ -43,17 +43,22 @@ pub fn section_key<'a>(root_term: Option<&'a str>, instance: &'a str) -> &'a str
 }
 
 /// The admitted plane sections one read recognizes: each top-level key, with the instance it is
-/// the section of.
+/// the section of; and each instance's declared registration pointers ([`Grammar::registration_paths_of`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct SectionNames(BTreeMap<&'static str, &'static str>);
+pub(crate) struct SectionNames(
+    BTreeMap<&'static str, &'static str>,
+    BTreeMap<&'static str, Vec<String>>,
+);
 
 impl SectionNames {
     pub(crate) fn of(grammar: &Grammar) -> Self {
+        let sections = grammar
+            .items
+            .iter()
+            .filter(|item| item.kind == ItemKind::Section);
         Self(
-            grammar
-                .items
-                .iter()
-                .filter(|item| item.kind == ItemKind::Section)
+            sections
+                .clone()
                 .map(|item| {
                     (
                         intern(grammar.section_key_of(&item.name)),
@@ -61,7 +66,27 @@ impl SectionNames {
                     )
                 })
                 .collect(),
+            sections
+                .map(|item| {
+                    let paths = grammar.registration_paths_of(&item.name).to_vec();
+                    (intern(&item.name), paths)
+                })
+                .filter(|(_, paths)| !paths.is_empty())
+                .collect(),
         )
+    }
+
+    /// The registration pointers plane instance `instance` declares; none when it declares none.
+    pub(crate) fn registration_paths(&self, instance: &str) -> &[String] {
+        self.1.get(instance).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every recognized plane instance's name.
+    pub(crate) fn instances(&self) -> Vec<&'static str> {
+        let mut names: Vec<_> = self.0.values().copied().collect();
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
     /// The interned `(key, instance)` when `key` is an admitted plane's section key that no core
@@ -197,7 +222,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn oauth_as_protected_resources_match_the_http_instances_routes() {
+    fn the_issuer_resources_are_the_http_instances_route_audiences() {
         let sections = std::collections::BTreeMap::from([
             (
                 "decisions",

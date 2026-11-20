@@ -273,6 +273,12 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
         for publisher in &mut plugins_cfg.trust.publishers {
             publisher.plugins.retain(|name| *name != target_name);
         }
+        // A publisher vouching for nothing is not a valid trust entry (the anchor case stages no
+        // fixture-published archive).
+        plugins_cfg
+            .trust
+            .publishers
+            .retain(|publisher| !publisher.plugins.is_empty());
         plugins_cfg
             .trust
             .publishers
