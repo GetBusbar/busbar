@@ -245,8 +245,12 @@ impl ChildSlot {
             let settled = self.settled.notified();
             tokio::pin!(settled);
             settled.as_mut().enable();
-            if let SlotState::Done(outcome) = &*self.lock() {
-                return outcome.clone();
+            let done = match &*self.lock() {
+                SlotState::Done(outcome) => Some(outcome.clone()),
+                SlotState::Idle | SlotState::Running(_) => None,
+            };
+            if let Some(outcome) = done {
+                return outcome;
             }
             settled.await;
         }
