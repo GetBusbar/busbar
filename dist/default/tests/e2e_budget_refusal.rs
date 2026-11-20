@@ -31,6 +31,8 @@ use serde_json::{json, Value};
 
 /// The model every call names, the one lane the rate card prices.
 const MODEL: &str = "budget-model";
+/// The pool every call names, over [`MODEL`] alone: the one pool every key here is granted.
+const POOL: &str = "budget";
 /// What the scripted provider reports for every call.
 const PROMPT_TOKENS: u64 = 3;
 const COMPLETION_TOKENS: u64 = 2;
