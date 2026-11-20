@@ -200,6 +200,15 @@ pub enum Intent {
         prefix: Option<Span>,
         record: Option<Span>,
     },
+    /// I_ISSUE_FOR_RESOURCE: issue a credential for the verified caller, good only for `resource`
+    /// (`<kind>:<value>`); `flags` = ISSUE_ONCE?, `record` = IR_RECORD. Answered by I_ISSUED (P_ISSUED).
+    Issue {
+        check: u32,
+        flags: u32,
+        ttl_s: u64,
+        resource: Span,
+        record: Option<Span>,
+    },
     /// SIGN: sign `payload` with the host's key (§12.11); `flags` = SIGN_JWS_COMPACT or SIGN_JWS_DETACHED.
     Sign {
         check: u32,
