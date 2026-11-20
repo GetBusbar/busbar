@@ -213,7 +213,8 @@ impl Kept {
     /// its plugin directory, its plugin admission), on the same native listeners, and return it.
     ///
     /// The generation is the one an admin apply of the served documents builds: the boot's
-    /// document resolved again under the document's own plugin policy, built over the serving App
+    /// document read again under the document's own plugin policy through the serving App's root
+    /// rules (an admitted read, whose image owner the candidate factory opens from), built over the serving App
     /// (`build_app_from_config` with it as prior) through the deployment's native candidate
     /// factory, so it carries native owners of its own (its dormant workers, its listener slots,
     /// its admin authority bound to its own reserved epoch), and published through the
@@ -227,7 +228,8 @@ impl Kept {
     ) -> Arc<busbar_kernel::state::App> {
         let current = self.app.load();
         let (mut next, rotation, limits) = Box::pin(busbar_kernel::build_app_from_config(
-            self.resolution.resolve().0,
+            self.resolution
+                .resolve_admitted(&self.plugins, &*current.root_rules),
             self.plugins.clone(),
             current.overlay_path.clone(),
             current.base_hook_names.clone(),
@@ -322,12 +324,45 @@ pub(crate) struct Prepared {
 /// The deployment's one document as boot read it, its provider catalog and the admitted planes'
 /// provider descriptions: the boot and every later generation resolve their configuration here.
 struct Resolution {
+    /// The document as written (an admin apply reads it again under its own admission).
+    document: busbar_contract::json::Value,
     deploy: busbar_kernel::config::DeployCfg,
     defs: std::collections::HashMap<String, busbar_kernel::config::ProviderDef>,
     provider_planes: Vec<busbar_kernel::plane_driver::provider_catalog::ProviderPlane>,
 }
 
 impl Resolution {
+    /// The document read again as an admin apply reads its body (`read_apply_body`): phase 1 over
+    /// `plugins` through the serving generation's root `rules` (the admitted images checked against
+    /// the boot's and retained as the read's owner), the typed parse under that read's grammar, the
+    /// read attached to the parse, then resolved. The native candidate factory opens the next
+    /// generation's instances from exactly that retained read; a merely bound grammar carries none.
+    fn resolve_admitted(
+        &self,
+        plugins: &busbar_kernel::config::PluginsCfg,
+        rules: &dyn busbar_kernel::appbuild::RootRules,
+    ) -> busbar_kernel::config::RootCfg {
+        let read = Arc::new(
+            busbar_kernel::config::grammar::prepare_read_for(
+                &busbar_kernel::config::grammar::PhaseOneIn::of(plugins),
+                rules,
+            )
+            .expect("the serving generation's rules admit the document's plugins again"),
+        );
+        let mut deploy =
+            busbar_kernel::config::deploy_from_deserializer(&self.document, read.grammar())
+                .expect("the served admin deployment parses under its admitted read");
+        read.attach(&mut deploy)
+            .expect("the read attaches to the document parsed under it");
+        let resolved = busbar_kernel::config::resolve_with_provider_planes(
+            &deploy,
+            &self.defs,
+            read.provider_planes(),
+        )
+        .expect("the served admin deployment resolves under its admitted read");
+        crate::root::test_plugins::plaintext_listeners(resolved.config)
+    }
+
     fn resolve(
         &self,
     ) -> (
@@ -421,6 +456,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             .expect("the empty provider catalog parses"),
     };
     let resolution = Resolution {
+        document: document.clone(),
         deploy,
         defs,
         provider_planes: crate::root::min3_provider_plan::descriptors(&images)
