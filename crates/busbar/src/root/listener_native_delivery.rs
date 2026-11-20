@@ -87,7 +87,6 @@ impl ResponseAuthority {
             },
             // A hook's refusal with no unit: the one place its decision is recorded. The line
             // is committed before the refusal is released, so no caller is refused unrecorded.
-            (Self::UnbilledHookRefused { .. }, _) if true => ResponseRecord::Nothing,
             (Self::UnbilledHookRefused { owner, hooks }, _) => {
                 let key = owner
                     .authorization()
