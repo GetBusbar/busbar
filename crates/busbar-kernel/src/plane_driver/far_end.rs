@@ -916,9 +916,41 @@ impl EgressFarEnd<'_> {
         self.facts_of(member).map_or(&[], |f| f.tags.as_slice())
     }
 
-    /// The members are lent: with no constraint the same list goes back and no member is copied.
+    /// Whether the unit's grants or binding narrow the members of a pool.
+    fn narrows(&self) -> bool {
+        self.route.native_member_grants.is_some()
+            || self.route.member_grants.is_some()
+            || self.route.allowed_member.is_some()
+    }
+
+    /// Whether `m` survives the unit's grants and binding on `pool`: every one present admits it.
+    fn grants_member(&self, pool: &str, m: &Member) -> bool {
+        self.route
+            .native_member_grants
+            .as_ref()
+            .is_none_or(|grants| {
+                grants
+                    .get(pool)
+                    .is_some_and(|allowed| allowed.contains(&m.name))
+            })
+            && self.route.member_grants.as_ref().is_none_or(|grants| {
+                grants.get(pool).is_some_and(|allowed| {
+                    allowed.iter().any(|name| {
+                        super::route::operator_name(m.name.as_bytes()) == name.as_bytes()
+                    })
+                })
+            })
+            && self.route.allowed_member.as_ref().is_none_or(|allowed| {
+                super::route::operator_name(m.name.as_bytes()) == allowed.as_bytes()
+            })
+    }
+
+    /// The members are lent: with no constraint, grant or binding the same list goes back and no
+    /// member is copied. A grant or a binding narrows the list in the same pass that copies it
+    /// (each member copied once, only when kept), and an order then names only kept members.
     fn constrained<'m>(
         &self,
+        pool: &str,
         members: &'m [Member],
         primary: bool,
     ) -> Result<(Cow<'m, [Member]>, Vec<DestinationId>), ()> {
@@ -927,61 +959,78 @@ impl EgressFarEnd<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let narrows = self.narrows();
         let Some(c) = constraint else {
-            return Ok((Cow::Borrowed(members), Vec::new()));
+            if !narrows {
+                return Ok((Cow::Borrowed(members), Vec::new()));
+            }
+            let mut kept = Vec::with_capacity(members.len());
+            kept.extend(
+                members
+                    .iter()
+                    .filter(|m| self.grants_member(pool, m))
+                    .cloned(),
+            );
+            return Ok((Cow::Owned(kept), Vec::new()));
         };
         if primary {
             // The preferred set is a group, never a ranking. Encode its lexicographic priority
             // ahead of the configured tiers so the existing picker still applies ordinary rank
-            // or SWRR inside each group, plus its normal affinity and admission rules.
-            let tiers: Vec<(bool, u32)> =
-                c.prioritize.as_ref().map_or_else(Vec::new, |preferred| {
-                    let mut tiers: Vec<_> = members
-                        .iter()
-                        .enumerate()
-                        .map(|(i, m)| (!preferred.contains(&i), m.tier))
-                        .collect();
-                    tiers.sort();
-                    tiers.dedup();
-                    tiers
-                });
-            let kept: Vec<Member> = members
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| c.keep.as_ref().is_none_or(|k| k.contains(i)))
-                .map(|(i, m)| {
-                    let mut member = m.clone();
-                    if let Some(preferred) = &c.prioritize {
-                        member.tier = tiers
-                            .binary_search(&(!preferred.contains(&i), m.tier))
-                            .expect("every member's tier was collected")
-                            as u32;
-                    }
-                    member
-                })
-                .collect();
-            let order: Vec<DestinationId> = c
-                .order
-                .iter()
-                .flatten()
-                .filter_map(|i| members.get(*i))
-                .map(|m| m.destination)
-                .collect();
+            // or SWRR inside each group, plus its normal affinity and admission rules. Each
+            // distinct (preferred, tier) key gets its dense rank among them, in key order, read
+            // over every member before any is narrowed away.
+            let mut ranks: std::collections::BTreeMap<(bool, u32), u32> =
+                std::collections::BTreeMap::new();
+            if let Some(preferred) = &c.prioritize {
+                for (i, m) in members.iter().enumerate() {
+                    ranks.insert((!preferred.contains(&i), m.tier), 0);
+                }
+                for (rank, slot) in (0u32..).zip(ranks.values_mut()) {
+                    *slot = rank;
+                }
+            }
+            let mut kept: Vec<Member> = Vec::with_capacity(members.len());
+            kept.extend(
+                members
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| c.keep.as_ref().is_none_or(|k| k.contains(i)))
+                    .filter(|(_, m)| self.grants_member(pool, m))
+                    .map(|(i, m)| {
+                        let mut member = m.clone();
+                        if let Some(preferred) = &c.prioritize {
+                            member.tier = *ranks
+                                .get(&(!preferred.contains(&i), m.tier))
+                                .expect("every member's tier was ranked");
+                        }
+                        member
+                    }),
+            );
+            let mut order: Vec<DestinationId> = Vec::new();
+            order.extend(
+                c.order
+                    .iter()
+                    .flatten()
+                    .filter_map(|i| members.get(*i))
+                    .map(|m| m.destination)
+                    .filter(|id| !narrows || kept.iter().any(|m| m.destination == *id)),
+            );
             return Ok((Cow::Owned(kept), order));
         }
         let tagged = members
             .iter()
             .enumerate()
             .map(|(i, m)| (i, self.tags_of(m)));
-        let kept = c.enforce(tagged).map_err(|_| ())?;
-        Ok((
-            Cow::Owned(
-                kept.into_iter()
-                    .filter_map(|i| members.get(i).cloned())
-                    .collect(),
-            ),
-            Vec::new(),
-        ))
+        let enforced = c.enforce(tagged).map_err(|_| ())?;
+        let mut kept = Vec::with_capacity(enforced.len());
+        kept.extend(
+            enforced
+                .into_iter()
+                .filter_map(|i| members.get(i))
+                .filter(|m| self.grants_member(pool, m))
+                .cloned(),
+        );
+        Ok((Cow::Owned(kept), Vec::new()))
     }
 }
 
@@ -992,34 +1041,9 @@ impl Shape for EgressFarEnd<'_> {
         members: &'m [Member],
         primary: bool,
     ) -> Option<(Cow<'m, [Member]>, Vec<DestinationId>)> {
-        let (mut members, mut order) = self.constrained(members, primary).ok()?;
-        // A grant or a binding narrows the list: the narrowed list is the unit's own (`to_mut`
-        // copies the lent one once, only then).
-        if let Some(grants) = &self.route.native_member_grants {
-            members.to_mut().retain(|m| {
-                grants
-                    .get(pool)
-                    .is_some_and(|allowed| allowed.contains(&m.name))
-            });
-            order.retain(|id| members.iter().any(|m| m.destination == *id));
-        }
-        if let Some(grants) = &self.route.member_grants {
-            members.to_mut().retain(|m| {
-                grants.get(pool).is_some_and(|allowed| {
-                    allowed.iter().any(|name| {
-                        super::route::operator_name(m.name.as_bytes()) == name.as_bytes()
-                    })
-                })
-            });
-            order.retain(|id| members.iter().any(|m| m.destination == *id));
-        }
-        if let Some(allowed) = &self.route.allowed_member {
-            members
-                .to_mut()
-                .retain(|m| super::route::operator_name(m.name.as_bytes()) == allowed.as_bytes());
-            order.retain(|id| members.iter().any(|m| m.destination == *id));
-        }
-        Some((members, order))
+        // A grant or a binding narrows the list: the narrowed list is the unit's own, copied
+        // from the lent one once, member by kept member, only then.
+        self.constrained(pool, members, primary).ok()
     }
 }
 
@@ -1078,7 +1102,12 @@ fn join_into(out: &mut String, base: &str, target: &[u8]) {
     } else {
         out.push_str(base.trim_end_matches('/'));
     }
-    for chunk in target.utf8_chunks() {
+    push_lossy(out, target);
+}
+
+/// `bytes` as text onto `out`: each invalid UTF-8 sequence one U+FFFD, as `from_utf8_lossy` reads it.
+fn push_lossy(out: &mut String, bytes: &[u8]) {
+    for chunk in bytes.utf8_chunks() {
         out.push_str(chunk.valid());
         if !chunk.invalid().is_empty() {
             out.push(char::REPLACEMENT_CHARACTER);
@@ -1133,7 +1162,15 @@ pub(crate) const INSECURE_TRANSPORT_REFUSED: &str = "egress.insecure_transport_r
 /// A transport default's name as the outbound head carries it: the name's own bytes, moved, when
 /// they are UTF-8 (a framer's lines always are); otherwise read with replacement, as before.
 fn head_name(name: Vec<u8>) -> String {
-    String::from_utf8(name).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    String::from_utf8(name).unwrap_or_else(|e| lossy(e.as_bytes()))
+}
+
+/// `bytes` as an owned name, read as `from_utf8_lossy` reads it, written straight into the `String`
+/// the head keeps.
+fn lossy(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    push_lossy(&mut text, bytes);
+    text
 }
 
 fn split(url: &str) -> (&str, &str) {
@@ -1756,7 +1793,9 @@ impl EgressFarEnd<'_> {
             timestamp: now.secs,
 
             headers: if binding.style_flags & STYLE_NEEDS_HEADERS != 0 {
-                request.fields.iter().chain(defaults).cloned().collect()
+                let mut headers = Vec::with_capacity(request.fields.len() + defaults.len());
+                headers.extend(request.fields.iter().chain(defaults).cloned());
+                headers
             } else {
                 Vec::new()
             },
@@ -2102,12 +2141,11 @@ impl EgressFarEnd<'_> {
         if let Some(fields) = native {
             fields.append_to(&mut head);
         }
-        head.extend(auth.iter().filter(|f| !f.query).map(|f| {
-            (
-                String::from_utf8_lossy(&f.name).into_owned(),
-                f.value.expose(&crate::seal::lend()).clone(),
-            )
-        }));
+        head.extend(
+            auth.iter()
+                .filter(|f| !f.query)
+                .map(|f| (lossy(&f.name), f.value.expose(&crate::seal::lend()).clone())),
+        );
         head.extend(auth.iter().filter(|f| f.query).map(|f| {
             (
                 busbar_contract::conn::SEALED_QUERY_FIELD.to_owned(),
@@ -2503,24 +2541,27 @@ impl EgressFarEnd<'_> {
         let keep = ride
             .and_then(|(destination, need)| self.egress.routes.get(&destination)?.ride(need))
             .map_or(&no_keep, |ride| ride.keep);
-        let nominated: Vec<&[u8]> = lines(block)
-            .filter(|(n, _)| n.eq_ignore_ascii_case(b"connection"))
-            .map(|(_, v)| v)
-            .collect();
+        // The `connection` lines' values, read lazily from the block each time a field is judged.
+        let nominated = || {
+            lines(block)
+                .filter(|(n, _)| n.eq_ignore_ascii_case(b"connection"))
+                .map(|(_, v)| v)
+        };
         // A failing answer's `location` names a destination the remote side chose after the guard judged
         // this one (a redirect's target): it never reaches the plane, whatever the walk does with the
         // answer (docs/security.md, "Redirects are refused, never followed").
         let failing = !matches!(piece.status, Some(WireStatusClass::Success) | None);
-        let head: Vec<(Vec<u8>, Vec<u8>)> = lines(block)
-            .filter_map(|(n, v)| {
-                let name = String::from_utf8_lossy(n).to_ascii_lowercase();
-                let names_elsewhere = failing && name == "location";
-                (!names_elsewhere && keep.keeps(&name, nominated.iter().copied()))
-                    .then(|| (name.into_bytes(), v.to_vec()))
-            })
-            .collect();
         let mut answer = self.first_piece(token, piece, Vec::new(), at);
+        // The head is read only for an answer that keeps it.
         if !answer.fail_over {
+            let mut head: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+            head.extend(lines(block).filter_map(|(n, v)| {
+                let mut name = lossy(n);
+                name.make_ascii_lowercase();
+                let names_elsewhere = failing && name == "location";
+                (!names_elsewhere && keep.keeps(&name, nominated()))
+                    .then(|| (name.into_bytes(), v.to_vec()))
+            }));
             answer.head = head;
         }
         answer
@@ -3140,35 +3181,12 @@ impl FarEnd for EgressFarEnd<'_> {
     fn candidates(&self, _token: &Pass<Route>) -> Option<Candidates> {
         let pool = self.egress.pools.get(&self.route.pool)?;
         let members = pool.admissible_members();
-        Some(Candidates {
-            pool: pool.name.as_str().to_owned(),
-            members: members
+        let mut kept = Vec::with_capacity(members.len());
+        kept.extend(
+            members
                 .iter()
                 .enumerate()
-                .filter(|(_, m)| {
-                    self.route
-                        .native_member_grants
-                        .as_ref()
-                        .is_none_or(|grants| {
-                            grants
-                                .get(pool.name.as_str())
-                                .is_some_and(|allowed| allowed.contains(&m.name))
-                        })
-                })
-                .filter(|(_, m)| {
-                    self.route.member_grants.as_ref().is_none_or(|grants| {
-                        grants.get(pool.name.as_str()).is_some_and(|allowed| {
-                            allowed.iter().any(|name| {
-                                super::route::operator_name(m.name.as_bytes()) == name.as_bytes()
-                            })
-                        })
-                    })
-                })
-                .filter(|(_, m)| {
-                    self.route.allowed_member.as_ref().is_none_or(|allowed| {
-                        super::route::operator_name(m.name.as_bytes()) == allowed.as_bytes()
-                    })
-                })
+                .filter(|(_, m)| self.grants_member(pool.name.as_str(), m))
                 .map(|(idx, m)| {
                     let facts = self.facts_of(m);
                     let standing = self
@@ -3200,8 +3218,11 @@ impl FarEnd for EgressFarEnd<'_> {
                         error_rate: standing.error_rate,
                         latency_p95_ms: standing.latency_p95_ms,
                     }
-                })
-                .collect(),
+                }),
+        );
+        Some(Candidates {
+            pool: pool.name.as_str().to_owned(),
+            members: kept,
         })
     }
 
@@ -3213,21 +3234,14 @@ impl FarEnd for EgressFarEnd<'_> {
         })
     }
 
-    fn candidate_lane(&self, token: &Pass<Route>, index: usize) -> Option<String> {
-        // Indexes are stable positions in this exact admissible pool, including filtered gaps.
-        let candidates = self.candidates(token)?;
-        if !candidates
-            .members
-            .iter()
-            .any(|candidate| candidate.idx == index)
-        {
-            return None;
-        }
-        self.egress
-            .pools
-            .get(&self.route.pool)?
-            .admissible_members()
+    fn candidate_lane(&self, _token: &Pass<Route>, index: usize) -> Option<String> {
+        // Indexes are stable positions in this exact admissible pool, including filtered gaps:
+        // `index` names a candidate when it is a member the unit's grants and binding admit
+        // (what [`Self::candidates`] lists), judged here without building the candidates.
+        let pool = self.egress.pools.get(&self.route.pool)?;
+        pool.admissible_members()
             .get(index)
+            .filter(|member| self.grants_member(pool.name.as_str(), member))
             .map(|member| member.name.as_str().to_owned())
     }
 
