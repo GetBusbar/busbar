@@ -412,7 +412,7 @@ async fn a_valid_webhook_is_admitted_and_its_body_is_parsed_only_after_verificat
     );
     assert_eq!(parse(verified.body())["type"], "response.completed");
     assert_eq!(parsed.load(Ordering::SeqCst), 1);
-    assert_eq!(verified.subject(), "webhook-signature:standard-webhooks");
+    assert_eq!(verified.subject(), SUBJECT);
 
     let record = signed_route();
     assert_eq!(
@@ -467,9 +467,8 @@ async fn a_stale_timestamp_is_the_one_401() {
     for timestamp in [NOW - TOLERANCE_S, NOW + TOLERANCE_S] {
         assert!(
             ingress
-                .admit(&webhook(&format!("msg_{timestamp}"), timestamp, BODY))
-                .await
-                .is_ok(),
+                .admits(&webhook(&format!("msg_{timestamp}"), timestamp, BODY))
+                .await,
             "the edge of the tolerance is inside it"
         );
     }

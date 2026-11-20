@@ -925,8 +925,11 @@ fn scoped_key_row_keeps_1_5_5_reach() {
 // R33 (DESIGN-REFINE §17): a plane's migrate answer may state an audience on a route the operator left
 // without one (stricter), in the RFC 8707 form core checks; it never changes or removes an audience
 // and never writes `auth_instances` or any other route key. The rest of a route block stays core's.
-
+// In a module of the file's name, so the file's `arch_1_6_moves` filter runs them.
+mod arch_1_6_moves {
+use super::{at, no_env, Dir, TERM};
 use busbar_contract::secure::SecureString;
+use busbar_contract::yaml::{self, Value, ValueExt};
 use busbar_migrate::{apply_settled, BagPlacement, Refusal, Settled};
 
 const AUDIENCE: &str = "https://gw.example.com/mcp";
