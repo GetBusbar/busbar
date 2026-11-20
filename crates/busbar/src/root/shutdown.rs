@@ -288,6 +288,8 @@ struct ProgressSources {
 /// The drain's shared counts: the bounded waits write them, the progress line reads them.
 struct Progress {
     clock: Arc<DrainClock>,
+    /// The node whose cores and native seams this drain closes.
+    node: Arc<super::plane_node::Node>,
     phase: AtomicU8,
     detached: AtomicU64,
     /// Request joins detached at C1 that have not finished yet.
