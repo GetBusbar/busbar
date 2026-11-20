@@ -280,7 +280,10 @@ mod nest_custody {
     };
     use busbar_kernel::plane_driver::port::{PortDriver, PortSeat, Unit};
     use busbar_kernel::plane_driver::port_billing::Admit;
+    use busbar_kernel::plane_driver::port_egress::{PortUpstream, SessionFacts};
     use busbar_kernel::plane_driver::port_intents::{IntentHost, Looked, Namespace};
+    use busbar_kernel::plane_driver::port_serve::{Ran, SessionRun};
+    use busbar_kernel::plane_driver::port_session::SessionError;
     use busbar_kernel::plane_driver::{CoreAudit, EndPost, PlaneMoney};
     use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
     use busbar_plugin_abi::fail::FaultReason;
@@ -540,6 +543,14 @@ mod nest_custody {
 
     /// The rig, its nests posting to `node`.
     async fn seat_rig_on(node: Arc<crate::root::plane_node::Node>) -> Rig {
+        seat_rig_walking(node, None).await
+    }
+
+    /// The rig, its nests posting to `node`, its seat walking `upstream` (`None`: it forwards nothing).
+    async fn seat_rig_walking(
+        node: Arc<crate::root::plane_node::Node>,
+        upstream: Option<Arc<dyn PortUpstream>>,
+    ) -> Rig {
         // Two requests at most, one of them Data: a second Data request is refused while one
         // admitted request is held by anything.
         let budget = ProcessAdmission::with_limits(2, 32, 8);
@@ -602,7 +613,7 @@ mod nest_custody {
                 instance: 1,
                 slot: 1,
             },
-            upstream: None,
+            upstream,
             carrier: None,
         };
         let gov = Arc::new(
@@ -932,6 +943,161 @@ mod nest_custody {
             rig.plane.calls.load(Ordering::SeqCst),
             1,
             "the same parent's child without a grant reaches its plane"
+        );
+    }
+
+    /// One walk as [`Pooled`] noted it: the member it was confined to (`None`: the whole pool), the money
+    /// units open then, and whether the walked unit's spend was capped already.
+    type PoolWalk = (Option<String>, usize, bool);
+
+    /// A pooled walk over the operator member names `members`: it reaches exactly them
+    /// ([`PortUpstream::reaches_member`]). Every walk, bound or not, notes what [`PoolWalk`] says and runs
+    /// the session with no member.
+    struct Pooled {
+        members: &'static [&'static str],
+        money: std::sync::OnceLock<Arc<PlaneMoney>>,
+        walks: Mutex<Vec<PoolWalk>>,
+    }
+
+    impl Pooled {
+        fn new(members: &'static [&'static str]) -> Arc<Self> {
+            Arc::new(Self {
+                members,
+                money: std::sync::OnceLock::new(),
+                walks: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn note(&self, member: Option<&str>, unit: UnitKey) {
+            let money = self.money.get().expect("the rig's money is bound");
+            // A unit whose spend is capped already refuses a second cap (`limit_unit_spend`).
+            let capped = money.limit_unit_spend(unit, 1).is_err();
+            self.walks.lock().unwrap().push((
+                member.map(str::to_owned),
+                money.open_units(),
+                capped,
+            ));
+        }
+    }
+
+    impl PortUpstream for Pooled {
+        fn reaches_member(&self, member: &str) -> bool {
+            self.members.iter().any(|m| *m == member)
+        }
+        fn walk<'a>(
+            &'a self,
+            facts: SessionFacts,
+            run: SessionRun<'a>,
+        ) -> BoxFut<'a, Result<Ran, SessionError>> {
+            self.note(None, facts.unit);
+            Box::pin(run.alone())
+        }
+        fn bound_walk<'a>(
+            &'a self,
+            member: &'a str,
+            facts: SessionFacts,
+            run: SessionRun<'a>,
+        ) -> BoxFut<'a, Result<Ran, SessionError>> {
+            self.note(Some(member), facts.unit);
+            Box::pin(run.alone())
+        }
+    }
+
+    /// A nest of `parent`'s on `key`, carrying a well formed host grant bound to `binding`.
+    fn granted(parent: u64, key: &Arc<VirtualKey>, binding: &str) -> Nest {
+        use busbar_kernel::hook_child::{Cancellation, Constraints, Grant};
+        let mut child = nest(parent, Some(Arc::clone(key)));
+        child.constraints = Some(Constraints {
+            grant: Arc::new(Grant {
+                revision: 1,
+                plane: "seat".to_string(),
+                operation: "op".to_string(),
+                target: "/call/local".to_string(),
+                target_binding: binding.to_string(),
+                max_input_bytes: 1024,
+                max_output_bytes: 1024,
+                max_children: 1,
+                timeout_ms: 1_000,
+                max_budget_micros: 1_000_000,
+            }),
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            cancellation: Arc::new(Cancellation::default()),
+        });
+        child
+    }
+
+    /// SECURITY + MONEY, LEDGER S-R11 part 2 (NEEDS 176, P068; PM ruling 19 Nov 20:27: the v1.5.5
+    /// behaviour): a child carrying a host grant bound to one member of its seat's pooled walk is served on
+    /// that walk confined to exactly that member ([`PortUpstream::bound_walk`]), never on the whole pool. It
+    /// is billed once: one child money unit opened on its parent's admission, its spend capped at the
+    /// grant's `max_budget_micros` before anything is walked, and settled when the child ends. A grant
+    /// bound to a member outside the pool is refused CONSTRAINTS_UNAVAILABLE before anything opens.
+    #[tokio::test]
+    async fn child_grant_on_a_pooled_target_reaches_exactly_that_member_and_is_billed_once() {
+        let key = payer();
+        let pooled = Pooled::new(&["m-anthropic", "m-openai"]);
+        let rig = seat_rig_walking(
+            crate::root::plane_node::node(),
+            Some(Arc::clone(&pooled) as Arc<dyn PortUpstream>),
+        )
+        .await;
+        assert!(pooled.money.set(Arc::clone(&rig.money)).is_ok());
+        let parent = rig.parent(Some(&key));
+        let served = NativeNests::run(
+            Arc::clone(&rig.snapshot),
+            &parent.context,
+            &granted(parent.id, &key, "m-anthropic"),
+            0,
+            ROUTE,
+        )
+        .await;
+        assert_ne!(
+            served,
+            NestReply::Unserved(CONSTRAINTS_UNAVAILABLE),
+            "a child granted a member of the pool is served"
+        );
+        assert_eq!(
+            *pooled.walks.lock().unwrap(),
+            [(Some("m-anthropic".to_owned()), 2, true)],
+            "one walk, confined to the granted member alone, under the parent's unit and one capped child unit"
+        );
+        assert_eq!(
+            rig.plane.calls.load(Ordering::SeqCst),
+            1,
+            "the child reached its plane once"
+        );
+        assert_eq!(
+            rig.money.open_units(),
+            1,
+            "the child's one unit is settled; only the parent's stays open"
+        );
+        assert_eq!(rig.frames(), [parent.id], "the child's frame is cleaned up");
+        assert_eq!(rig.budget.used(), (0, 0), "the child's input is released");
+
+        let pooled = Pooled::new(&["m-anthropic", "m-openai"]);
+        let rig = seat_rig_walking(
+            crate::root::plane_node::node(),
+            Some(Arc::clone(&pooled) as Arc<dyn PortUpstream>),
+        )
+        .await;
+        assert!(pooled.money.set(Arc::clone(&rig.money)).is_ok());
+        let parent = rig.parent(Some(&key));
+        assert_eq!(
+            NativeNests::run(
+                Arc::clone(&rig.snapshot),
+                &parent.context,
+                &granted(parent.id, &key, "m-other"),
+                0,
+                ROUTE,
+            )
+            .await,
+            NestReply::Unserved(CONSTRAINTS_UNAVAILABLE),
+            "a grant bound outside the pool is refused"
+        );
+        rig.nothing_ran_or_charged(1, &[parent.id], "outside the pool");
+        assert!(
+            pooled.walks.lock().unwrap().is_empty(),
+            "nothing is walked for it"
         );
     }
 

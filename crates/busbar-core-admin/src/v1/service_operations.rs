@@ -1325,7 +1325,7 @@ impl AdminService {
 
             rate_card_version: None,
             total: UsageBreakdown::default(),
-            by_model: Vec::new(),
+            by_member: Vec::new(),
             by_key: Vec::new(),
             by_key_truncated: false,
             others: None,
@@ -1532,7 +1532,7 @@ pub(super) fn project_usage_rows_with_observations(
     }
 
     let mut total = UsageRollup::default();
-    let mut by_model: std::collections::BTreeMap<(String, String), UsageRollup> =
+    let mut by_member: std::collections::BTreeMap<(String, String), UsageRollup> =
         std::collections::BTreeMap::new();
     let mut by_key: std::collections::BTreeMap<String, UsageRollup> =
         std::collections::BTreeMap::new();
@@ -1542,7 +1542,7 @@ pub(super) fn project_usage_rows_with_observations(
         let row = priced_row.rollup;
         for aggregate in [
             &mut total,
-            by_model
+            by_member
                 .entry((r.model.clone(), r.provider.clone()))
                 .or_default(),
             by_key.entry(r.key_id.clone()).or_default(),
@@ -1559,7 +1559,7 @@ pub(super) fn project_usage_rows_with_observations(
         let rated_subject = observation_subject(&record.rated_subject);
         for aggregate in [
             &mut total,
-            by_model
+            by_member
                 .entry((rated_subject.to_string(), record.destination.clone()))
                 .or_default(),
             by_key.entry(record.principal.clone()).or_default(),
@@ -1591,11 +1591,11 @@ pub(super) fn project_usage_rows_with_observations(
             },
         });
     }
-    let by_model = by_model
+    let by_member = by_member
         .into_iter()
-        .map(|((model, provider), usage)| {
-            Ok(ModelUsageView {
-                model,
+        .map(|((member, provider), usage)| {
+            Ok(MemberUsageView {
+                member,
                 upstream: provider,
                 usage: usage.project()?,
             })
@@ -1636,7 +1636,7 @@ pub(super) fn project_usage_rows_with_observations(
         currency: (),
         rate_card_version: priced_by.map(|key| key.hex()),
         total: total.project()?,
-        by_model,
+        by_member,
         by_key,
         by_key_truncated,
         others,
@@ -1650,7 +1650,7 @@ pub(crate) enum UsageDim {
     Bucket,
     Key,
     Group,
-    Model,
+    Member,
     Provider,
     Kind,
     Instance,
@@ -1662,7 +1662,7 @@ impl UsageDim {
             "bucket" => Self::Bucket,
             "key" => Self::Key,
             "group" => Self::Group,
-            "model" => Self::Model,
+            "member" => Self::Member,
             "provider" => Self::Provider,
             "kind" => Self::Kind,
             "instance" => Self::Instance,
@@ -1703,17 +1703,17 @@ fn row_instance(provider: &str) -> String {
 struct DimValues {
     key: String,
     group: String,
-    model: String,
+    member: String,
     provider: String,
     instance: String,
 }
 
 impl DimValues {
-    fn of(key: &str, group: &str, model: &str, provider: &str, instance: String) -> Self {
+    fn of(key: &str, group: &str, member: &str, provider: &str, instance: String) -> Self {
         Self {
             key: key.to_string(),
             group: group.to_string(),
-            model: model.to_string(),
+            member: member.to_string(),
             provider: provider.to_string(),
             instance,
         }
@@ -1724,7 +1724,7 @@ impl DimValues {
             UsageDim::Bucket => true,
             UsageDim::Key => &self.key == want,
             UsageDim::Group => &self.group == want,
-            UsageDim::Model => &self.model == want,
+            UsageDim::Member => &self.member == want,
             UsageDim::Provider => &self.provider == want,
             UsageDim::Kind => want == SERIES_INSTANCE_KIND,
             UsageDim::Instance => &self.instance == want,
@@ -1754,7 +1754,7 @@ fn fold_series(
             UsageDim::Bucket => format!("{bucket:020}"),
             UsageDim::Key => dims.key.clone(),
             UsageDim::Group => dims.group.clone(),
-            UsageDim::Model => dims.model.clone(),
+            UsageDim::Member => dims.member.clone(),
             UsageDim::Provider => dims.provider.clone(),
             UsageDim::Kind => SERIES_INSTANCE_KIND.to_string(),
             UsageDim::Instance => dims.instance.clone(),
@@ -1850,7 +1850,7 @@ pub(super) fn project_usage_series(
                 bucket_start: has(UsageDim::Bucket).then_some(cell.bucket),
                 key: has(UsageDim::Key).then(|| cell.dims.key.clone()),
                 group: has(UsageDim::Group).then(|| cell.dims.group.clone()),
-                model: has(UsageDim::Model).then(|| cell.dims.model.clone()),
+                member: has(UsageDim::Member).then(|| cell.dims.member.clone()),
                 provider: has(UsageDim::Provider).then(|| cell.dims.provider.clone()),
                 kind: has(UsageDim::Kind).then(|| SERIES_INSTANCE_KIND.to_string()),
                 instance: has(UsageDim::Instance).then(|| cell.dims.instance.clone()),
@@ -1966,38 +1966,41 @@ fn price_metering_row(
         }
     };
     row.exact = price(&row.usage, &classes)?;
+    // Every raw class is served with its own cost, priced alone in the form the row priced it in:
+    // a stored class through the class map, a legacy ledger column through its column.
     for (class, count) in &classes {
-        if !busbar_contract::records::RESERVED_UNITS.contains(&class.as_str()) {
-            let one = std::collections::BTreeMap::from([(class.clone(), *count)]);
-            row.class_exact
-                .insert(class.clone(), price(&UsageBreakdown::default(), &one)?);
-            row.usage.classes.insert(
-                class.clone(),
-                ClassUsage {
-                    count: *count,
-                    cost: 0,
-                },
-            );
+        let one = std::collections::BTreeMap::from([(class.clone(), *count)]);
+        row.class_exact
+            .insert(class.clone(), price(&UsageBreakdown::default(), &one)?);
+        row.usage.classes.insert(
+            class.clone(),
+            ClassUsage {
+                count: *count,
+                cost: 0,
+            },
+        );
+    }
+    for (class, column) in column_counts(&row.usage) {
+        if column.is_zero() || classes.contains_key(class) {
+            continue;
         }
+        let alone = column_alone(&row.usage, class);
+        row.class_exact.insert(
+            class.to_string(),
+            price(&alone, &std::collections::BTreeMap::new())?,
+        );
+        row.usage.classes.insert(
+            class.to_string(),
+            ClassUsage {
+                count: column,
+                cost: 0,
+            },
+        );
     }
     // Price the disjoint stored classes first. Reserved usage columns are reporting
     // views only; their declared descendants must not be charged again as parent usage.
     let mut raw = classes.clone();
-    for (class, count) in [
-        (busbar_contract::records::UNIT_INPUT, row.usage.tokens_input),
-        (
-            busbar_contract::records::UNIT_OUTPUT,
-            row.usage.tokens_output,
-        ),
-        (
-            busbar_contract::records::UNIT_CACHE_READ,
-            row.usage.tokens_cache_read,
-        ),
-        (
-            busbar_contract::records::UNIT_CACHE_WRITE,
-            row.usage.tokens_cache_creation,
-        ),
-    ] {
+    for (class, count) in column_counts(&row.usage) {
         // Named planes carry all raw classes in usage_units; fallback lanes use columns.
         raw.entry(class.to_string()).or_insert(count);
     }
@@ -2043,15 +2046,13 @@ fn price_selected_metering_row(
     rollup.usage.requests = r.requests;
     project_reserved_counts(&lane, &classes, &mut rollup.usage)?;
     for (class, count) in &classes {
-        if !busbar_contract::records::RESERVED_UNITS.contains(&class.as_str()) {
-            rollup.usage.classes.insert(
-                class.clone(),
-                ClassUsage {
-                    count: *count,
-                    cost: 0,
-                },
-            );
-        }
+        rollup.usage.classes.insert(
+            class.clone(),
+            ClassUsage {
+                count: *count,
+                cost: 0,
+            },
+        );
     }
     // Request counters carry no fee; a resolved refund carries no monetary term.
     if matches!(
@@ -2123,21 +2124,19 @@ fn price_selected_metering_row(
     }
     if matches!(pricing, Pricing::SelectedUsage) {
         for (class, count) in &classes {
-            if !busbar_contract::records::RESERVED_UNITS.contains(&class.as_str()) {
-                let mut term = Tally::at_card_seq(key, card);
-                term.row(
-                    &lane,
-                    0,
-                    STANDARD_TIER_BP,
-                    [(class.as_str(), *count)],
-                    Count::ZERO,
-                )
-                .map_err(|e| usage_refusal("usage.price", &e))?;
-                rollup.class_exact.insert(
-                    class.clone(),
-                    term.exact().map_err(|e| usage_refusal("usage.price", &e))?,
-                );
-            }
+            let mut term = Tally::at_card_seq(key, card);
+            term.row(
+                &lane,
+                0,
+                STANDARD_TIER_BP,
+                [(class.as_str(), *count)],
+                Count::ZERO,
+            )
+            .map_err(|e| usage_refusal("usage.price", &e))?;
+            rollup.class_exact.insert(
+                class.clone(),
+                term.exact().map_err(|e| usage_refusal("usage.price", &e))?,
+            );
         }
     }
     Ok(PricedRow {
@@ -2250,6 +2249,54 @@ mod selected_meter_pricing_tests {
     }
 }
 
+/// The four legacy ledger columns of a row, by the unit word each counts.
+fn column_counts(usage: &UsageBreakdown) -> [(&'static str, Count); 4] {
+    [
+        (busbar_contract::records::UNIT_INPUT, usage.tokens_input),
+        (busbar_contract::records::UNIT_OUTPUT, usage.tokens_output),
+        (
+            busbar_contract::records::UNIT_CACHE_READ,
+            usage.tokens_cache_read,
+        ),
+        (
+            busbar_contract::records::UNIT_CACHE_WRITE,
+            usage.tokens_cache_creation,
+        ),
+    ]
+}
+
+/// A row holding only `usage`'s legacy column of unit `keep`, every other count zero.
+fn column_alone(usage: &UsageBreakdown, keep: &str) -> UsageBreakdown {
+    let mut alone = UsageBreakdown::default();
+    for (class, into, from) in [
+        (
+            busbar_contract::records::UNIT_INPUT,
+            &mut alone.tokens_input,
+            usage.tokens_input,
+        ),
+        (
+            busbar_contract::records::UNIT_OUTPUT,
+            &mut alone.tokens_output,
+            usage.tokens_output,
+        ),
+        (
+            busbar_contract::records::UNIT_CACHE_READ,
+            &mut alone.tokens_cache_read,
+            usage.tokens_cache_read,
+        ),
+        (
+            busbar_contract::records::UNIT_CACHE_WRITE,
+            &mut alone.tokens_cache_creation,
+            usage.tokens_cache_creation,
+        ),
+    ] {
+        if class == keep {
+            *into = from;
+        }
+    }
+    alone
+}
+
 fn project_reserved_counts(
     lane: &str,
     raw: &std::collections::BTreeMap<String, Count>,
@@ -2309,20 +2356,18 @@ fn observation_rollup(
         if count.is_negative() || raw.insert(class.clone(), *count).is_some() {
             return Err(rollup_refused("invalid observation class counts"));
         }
-        if !busbar_contract::records::RESERVED_UNITS.contains(&class.as_str()) {
-            let exact = count
-                .micros()
-                .checked_mul(i128::from(*rate))
-                .ok_or_else(|| rollup_refused("the observation class price left the range"))?;
-            row.class_exact.insert(class.clone(), exact);
-            row.usage.classes.insert(
-                class.clone(),
-                ClassUsage {
-                    count: *count,
-                    cost: 0,
-                },
-            );
-        }
+        let exact = count
+            .micros()
+            .checked_mul(i128::from(*rate))
+            .ok_or_else(|| rollup_refused("the observation class price left the range"))?;
+        row.class_exact.insert(class.clone(), exact);
+        row.usage.classes.insert(
+            class.clone(),
+            ClassUsage {
+                count: *count,
+                cost: 0,
+            },
+        );
     }
     project_reserved_counts(&record.serving_subject, &raw, &mut row.usage)?;
     Ok((row, raw))

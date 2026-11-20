@@ -1108,3 +1108,55 @@ fn a_first_section_of_an_unloaded_plane_is_refused_whole_and_served_after_a_rest
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A route's RFC 9728 challenge declares the protected resource its plane is bound to:
+/// `{public_url}/.well-known/oauth-protected-resource<path>` is the resource `<public_url><path>`
+/// (RFC 9728 §3.1, §3.3), whatever the plane is called.
+#[test]
+fn a_challenge_naming_protected_resource_metadata_declares_the_resource() {
+    let challenge =
+        "Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource/a2a\"";
+    for public_url in ["https://gw.example", "https://gw.example/"] {
+        assert_eq!(
+            challenge_resource(challenge, Some(public_url)).unwrap(),
+            Some("https://gw.example/a2a".to_owned()),
+            "{public_url}"
+        );
+    }
+    // No public URL configured: nothing to bind (the route is not mounted where a credential is read).
+    assert_eq!(challenge_resource(challenge, None).unwrap(), None);
+    // A written metadata URL: its origin and the path after the well-known segment.
+    assert_eq!(
+        challenge_resource(
+            "Bearer realm=\"x\", resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"",
+            None
+        )
+        .unwrap(),
+        Some("https://gw.example/mcp".to_owned())
+    );
+    // A challenge naming no metadata declares nothing.
+    assert_eq!(
+        challenge_resource("Bearer", Some("https://gw.example")).unwrap(),
+        None
+    );
+    assert_eq!(
+        challenge_resource(
+            "Bearer x_resource_metadata=\"{public_url}/other\"",
+            Some("https://gw.example")
+        )
+        .unwrap(),
+        None
+    );
+    // Metadata no resource can be read from refuses the plane: it is never served unbound.
+    for unreadable in [
+        "Bearer resource_metadata=\"{public_url}/metadata\"",
+        "Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resourcex\"",
+        "Bearer resource_metadata=\"https://gw.example/metadata\"",
+        "Bearer resource_metadata=\"\"",
+    ] {
+        assert!(
+            challenge_resource(unreadable, Some("https://gw.example")).is_err(),
+            "{unreadable}"
+        );
+    }
+}

@@ -3,6 +3,10 @@
 
 //! The shared distribution test rig (CORE-ARCHITECTURE-DIET W0.4).
 
+/// The shared native admin serving fixture (ADMIN-SERVED-HARNESS).
+#[path = "native_admin_fixture.rs"]
+pub(crate) mod native_admin;
+
 /// Re-run the calling test alone in a child process and return its verdict.
 ///
 /// The parent (no `$child` in the environment) re-executes this test binary with `--exact` on
@@ -131,12 +135,12 @@ pub(super) fn actual_store(
 type Served = (
     std::net::SocketAddr,
     tokio::task::JoinHandle<()>,
-    super::native_admin::Kept,
+    native_admin::Kept,
 );
 
 /// Boot the real root over the actual Store staged in `directory` (module `module`) from
 /// `document` in the production order, and serve it on its native listeners
-/// ([`super::native_admin::serve`]): every admin request is judged by the native admin authority.
+/// ([`native_admin::serve`]): every admin request is judged by the native admin authority.
 pub(super) async fn actual_root(
     document: busbar_contract::json::Value,
     directory: &std::path::Path,
@@ -148,7 +152,7 @@ pub(super) async fn actual_root(
         Some(module),
         "the document configures the Store staged for it"
     );
-    super::native_admin::serve(super::native_admin::AdminServing::new(
+    native_admin::serve(native_admin::AdminServing::new(
         document,
         crate::root::test_plugins::trusted_config(directory),
     ))

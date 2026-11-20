@@ -57,6 +57,15 @@ struct RouteKeys {
     auth_instances: Vec<String>,
 }
 
+/// The top-level key plane instance `instance`'s section is written under (its root term, DESIGN-REFINE
+/// G2): what a refusal's path names.
+fn section_key<'a>(deploy: &'a DeployCfg, instance: &'a str) -> &'a str {
+    deploy
+        .grammar
+        .get()
+        .map_or(instance, |grammar| grammar.section_key_of(instance))
+}
+
 /// Parses every plane section's lifted `routes` ([`super::DeployCfg::plane_routes`]): a map of route id
 /// (a decimal route number) to `{ auth_instances: [<auth instance name>, ...] }`, at least one name, no
 /// repeats. Whether each name is an opened auth instance that reads the route's credential header is
@@ -65,31 +74,33 @@ fn parse_route_auth_instances(deploy: &DeployCfg) -> Result<RouteAuthInstances, 
     let mut out = RouteAuthInstances::new();
     let mut refused = Vec::new();
     for (plane, written) in &deploy.plane_routes {
+        // A refusal names the path the operator wrote: the plane's section key.
+        let key = section_key(deploy, plane);
         let routes: BTreeMap<String, RouteKeys> =
             match busbar_contract::yaml::from_value(written.clone()) {
                 Ok(routes) => routes,
                 Err(error) => {
-                    refused.push(format!("{plane}.routes: {error}"));
+                    refused.push(format!("{key}.routes: {error}"));
                     continue;
                 }
             };
         for (id, keys) in routes {
             let Ok(route) = id.parse::<u32>() else {
-                refused.push(format!("{plane}.routes.{id}: a route id is a route number"));
+                refused.push(format!("{key}.routes.{id}: a route id is a route number"));
                 continue;
             };
             let mut names: Vec<Box<str>> = Vec::with_capacity(keys.auth_instances.len());
             for name in keys.auth_instances {
                 if names.iter().any(|known| **known == *name) {
                     refused.push(format!(
-                        "{plane}.routes.{id}.auth_instances names '{name}' twice"
+                        "{key}.routes.{id}.auth_instances names '{name}' twice"
                     ));
                 }
                 names.push(name.into_boxed_str());
             }
             if names.is_empty() {
                 refused.push(format!(
-                    "{plane}.routes.{id}.auth_instances must name at least one auth instance"
+                    "{key}.routes.{id}.auth_instances must name at least one auth instance"
                 ));
             }
             out.insert((plane.as_str().into(), route), names);
@@ -359,7 +370,7 @@ fn blocks(deploy: &DeployCfg) -> Vec<Block<'_>> {
         out.push(Block {
             section: name.as_str(),
             name: name.as_str(),
-            path: name.clone(),
+            path: section_key(deploy, name).to_owned(),
             insecure_transport: Some(written),
         });
     }

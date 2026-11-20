@@ -268,44 +268,6 @@ fn deferred_targets_never_call_the_locator_and_userinfo_is_refused_first() {
     assert!(!errors[0].contains("secret"));
 }
 
-/// SEC-2 (#297 model A): a service-account token_uri is https only; no private or loopback host is
-/// exempt, so 1.5.5's private/loopback plaintext admission is refused with a clear error.
-#[test]
-fn vet_token_uri_takes_https_only_and_exempts_no_private_or_loopback_host() {
-    for uri in [
-        "https://oauth2.googleapis.com/token",
-        "https://\x310.0.0.5/token",
-        "https://127.0.0.1:9000/token",
-    ] {
-        assert_eq!(
-            vet_token_uri(uri, &MetadataPosture::default()),
-            Ok(()),
-            "token_uri {uri} must be accepted"
-        );
-    }
-    for uri in [
-        "http://oauth2.example.com/token",
-        "http://\x310.0.0.5/token",
-        "http://\x3192.168.1.20/token",
-        "http://127.0.0.1:9000/token",
-        "http://[::1]/token",
-        "http://localhost/token",
-    ] {
-        assert_eq!(
-            vet_token_uri(uri, &MetadataPosture::default()),
-            Err(format!(
-                "service-account token_uri must use https (got '{uri}'); it receives the signed JWT assertion, and no private or loopback host is exempt"
-            )),
-            "an http token_uri must be refused whatever its host"
-        );
-    }
-    let imds = vet_token_uri("http://169.254.169.254/token", &MetadataPosture::default());
-    assert!(
-        imds.as_ref().is_err_and(|e| e.contains("cloud-metadata")),
-        "a token_uri at the metadata host must be refused as cloud-metadata; got: {imds:?}"
-    );
-}
-
 #[test]
 fn test_the_boot_count_shows_eleven_and_the_printed_list_every_enforced_entry() {
     let counted = crate::config_validate::metadata_denylist_entries();
@@ -2209,23 +2171,6 @@ fn a_fee_unit_declared_as_a_class_is_neither_owed_nor_priced_by_the_card() {
 }
 
 #[test]
-fn service_account_endpoint_requires_resolved_json() {
-    let inline =
-        r#"{"client_email":"a@b","private_key":"k","token_uri":"https://issuer.example/token"}"#;
-    assert_eq!(
-        super::service_account_token_uri(inline).unwrap(),
-        "https://issuer.example/token"
-    );
-    for path in [
-        "/keys/secret-name.json",
-        "key.json",
-        "file:/keys/secret-name.json",
-    ] {
-        assert!(super::service_account_token_uri(path).is_err());
-    }
-}
-
-#[test]
 fn test_reserved_admin_name_boundaries() {
     for name in ["apix", "api-pool", "api_portal", "adminx"] {
         assert!(
@@ -2295,5 +2240,40 @@ fn fixture_plaintext() -> crate::config::min3::InsecureTransport {
     crate::config::min3::InsecureTransport {
         accept: Accept(Accept::PLAINTEXT),
         reason: "test fixture listener".into(),
+    }
+}
+
+/// GRANT-SCOPE (ARCH-DECISIONS 7, NEEDS 576): `["*"]` is all of a kind only as the list's sole entry; a
+/// wildcard beside names, or inside a name, is refused at validation for role bindings, never read as
+/// "all".
+#[test]
+fn grant_scope_a_wildcard_is_the_sole_entry_or_refused() {
+    let judged = |binding: &str| {
+        let yaml = format!(
+            "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {binding}\n"
+        );
+        let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+        cfg.auth = Some(parse_auth(&yaml));
+        validate(&cfg)
+    };
+    let wildcard_refused = |binding: &str| {
+        judged(binding).err().into_iter().flatten().any(|e| {
+            e.contains("role_bindings.anonymous.*.allowed_pools")
+                && e.contains("must be the list's only entry")
+        })
+    };
+    for mixed in [
+        "{ allowed_pools: [\"*\", chat] }",
+        "{ allowed_pools: [chat, \"*\"] }",
+        "{ allowed_pools: [\"chat*\"] }",
+    ] {
+        assert!(wildcard_refused(mixed), "{mixed}: {:?}", judged(mixed));
+    }
+    for fine in [
+        "{ allowed_pools: [\"*\"] }",
+        "{ allowed_pools: [chat] }",
+        "{ allowed_pools: [] }",
+    ] {
+        assert!(!wildcard_refused(fine), "{fine}: {:?}", judged(fine));
     }
 }

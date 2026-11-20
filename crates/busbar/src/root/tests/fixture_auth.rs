@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The actual admitted auth arm of the existing native Store fixture: every configured
+//! `identity-providers` instance opened as serving opens it (`prepare_serving`), held in the
+//! candidate's native auth set (`min3_auth::AuthSet`) whose data chains the listener slots bind.
+
+use super::*;
+
+/// Retain this owner for as long as a chain of [`AuthFixture::set`] verifies.
+pub(crate) struct AuthFixture {
+    /// The candidate's native auth set over the opened instances.
+    pub(crate) set: Arc<crate::root::min3_auth::AuthSet>,
+    _owners: Arc<Owners>,
+    _needs: Arc<Needs>,
+}
+
+impl ServingFixture {
+    /// Open every auth instance `cfg` configures, through the images this fixture's bootstrap
+    /// admitted, under the serving Needs over the same native CoreStore and secret prefix, and
+    /// hold them in the auth set with `app`'s credential and replay owners, as serving does.
+    pub(crate) async fn auth(
+        &self,
+        cfg: &RootCfg,
+        app: &busbar_kernel::state::App,
+    ) -> Result<AuthFixture, String> {
+        self.owners.instances.check(cfg)?;
+        let built = &self.owners.built;
+        let configured: Vec<Configured> = configured_after_store(cfg, &[], Vec::new())?
+            .into_iter()
+            .filter(|instance| instance.kind == KindCode::Auth)
+            .collect();
+        let specs = specifications(&configured, cfg.public_url.as_deref(), false);
+        let provisioning = crate::root::provisioning::prepare(
+            Arc::clone(&self.core),
+            Arc::new(LogEvents),
+            Vec::new(),
+        )
+        .await?;
+        let records = Arc::new(StoreRecords::new(Arc::clone(&self.core)));
+        let needs = built.needs_for(
+            Arc::clone(&self.owners.prefix),
+            Arc::clone(&records),
+            Arc::clone(&provisioning.directory),
+        );
+        let refs = self.owners.prefix.refs();
+        let mut opened = Vec::with_capacity(specs.len());
+        for (_, spec) in &specs {
+            let prepared = built
+                .registry
+                .reserve(spec)
+                .map_err(|error| format!("{error:?}"))?;
+            let who = Namespace {
+                plugin: Arc::from(prepared.identity()),
+                name: Arc::from(prepared.name()),
+                instance: prepared.id(),
+                slot: prepared.slot(),
+            };
+            let opening = built
+                .registry
+                .open_auth_reserved_with_metadata(prepared, &needs, &refs)
+                .await
+                .map_err(|error| format!("identity-providers.{}: {error:?}", who.name))?;
+            opened.push(crate::root::min3_auth::OpenedAuth {
+                who,
+                port: opening.port,
+                methods: opening.methods,
+                limits: opening.limits,
+                out_of_process: false,
+            });
+        }
+        let owners = crate::root::min3_admin_auth::owners(app, &cfg.min3, &opened, records)?;
+        let set = crate::root::min3_auth::AuthSet::new(
+            opened,
+            &provisioning.holds,
+            owners,
+            Duration::from_secs(cfg.min3.unknown_key_refresh_s),
+        )?;
+        Ok(AuthFixture {
+            set: Arc::new(set),
+            _owners: Arc::clone(&self.owners),
+            _needs: needs,
+        })
+    }
+}

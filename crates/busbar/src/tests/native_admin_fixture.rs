@@ -260,8 +260,19 @@ pub(crate) struct Prepared {
     core: Arc<busbar_kernel::persistence::facade::CoreStore>,
     rules: Arc<crate::root::door_steps::Rules>,
     book: Option<crate::root::durability::NodeBook>,
-    limits: busbar_kernel::InstalledLimits,
+    /// The limits still to confirm: only when the test binds the rate-card history itself.
+    limits: Option<busbar_kernel::InstalledLimits>,
     wrap_admin: Option<Box<dyn FnOnce(axum::Router) -> axum::Router>>,
+}
+
+/// The process's start stage over the staged `plugins` (the linked AND dropped-in images' words,
+/// hook facts, scope kinds, operator claims and native auth images: a dropped-in auth image answers
+/// its module word), then the operator's binding; returns the operator's provider key. Once per
+/// process, as at boot: a test that names the operator in its document calls this before it
+/// writes the document, and [`prepare`] calls it otherwise; a later call returns the same key.
+pub(crate) fn bind_operator(plugins: &busbar_kernel::config::PluginsCfg) -> &'static str {
+    static BOUND: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    BOUND.get_or_init(|| crate::root::test_plugins::bind_operator_with_plugins(plugins))
 }
 
 /// Boot `serving` in the production order and serve it on its native listeners.
@@ -291,8 +302,9 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     }
     crate::dist_root_install::install();
     busbar_core_admin::install();
-    // The operator credential's binding, installed as the production boot installs it.
-    crate::root::test_plugins::bind_operator();
+    // The start stage over the staged plugins and the operator credential's binding, as the
+    // production boot runs them before any configuration is read.
+    bind_operator(&plugins);
     crate::root::connector::install_io_reactor();
 
     // The start stage's images: every linked image of this build and the staged plugins.
@@ -378,14 +390,19 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         "an initial boot prepares no credential rotation"
     );
     limits.stage_boot();
-    let book = if book {
-        Some(
-            crate::root::boot::book(&app, &module)
-                .await
-                .expect("the application Store binds the money book before activation"),
-        )
+    // With the book bound the limits are confirmed now, as at boot; a test that binds the
+    // rate-card history itself has them confirmed by [`Prepared::serve`], after its binding.
+    let (book, limits) = if book {
+        let book = crate::root::boot::book(&app, &module)
+            .await
+            .expect("the application Store binds the money book before activation");
+        limits
+            .keep()
+            .await
+            .expect("confirm the deployment's limits");
+        (Some(book), None)
     } else {
-        None
+        (None, Some(limits))
     };
     for edit in edits {
         edit(&mut app);
@@ -409,6 +426,16 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
 }
 
 impl Prepared {
+    /// The admitted application Store the App is built over.
+    pub(crate) fn core(&self) -> Arc<busbar_kernel::persistence::facade::CoreStore> {
+        Arc::clone(&self.core)
+    }
+
+    /// The deployment document as boot read it.
+    pub(crate) fn deploy(&self) -> &busbar_kernel::config::DeployCfg {
+        &self.deploy
+    }
+
     /// Serve the admin router wrapped by `wrap` (a layer a test observes its requests through).
     #[must_use]
     pub(crate) fn wrap_admin(
@@ -435,12 +462,12 @@ impl Prepared {
             limits,
             wrap_admin,
         } = self;
-        // The limits are confirmed once the rate-card history is bound (by the book, or by the
-        // test that binds its own), as at boot.
-        limits
-            .keep()
-            .await
-            .expect("confirm the deployment's limits");
+        if let Some(limits) = limits {
+            limits
+                .keep()
+                .await
+                .expect("confirm the limits once the test bound the rate-card history");
+        }
         // Startup restoration on the exact App that serves, as the boot completes it.
         let app = Arc::new(app);
         busbar_kernel::admin::seam::record_boot(&app);

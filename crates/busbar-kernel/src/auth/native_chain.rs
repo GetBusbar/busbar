@@ -711,6 +711,11 @@ impl PreparedNativeIdentity {
                 .identity
                 .expires_at_s()
                 .is_some_and(|until| now_s >= until)
+            // VF_LIVE_UNTIL (KA-F7): the verifying instance's stated standing has ended.
+            || self
+                .identity
+                .live_until_s()
+                .is_some_and(|until| now_s >= until)
             || self.cutoff.is_some_and(|until| now_s >= until)
             || std::time::Instant::now() >= self.cx.deadline
             || self.instance.as_ref().is_some_and(|instance| {

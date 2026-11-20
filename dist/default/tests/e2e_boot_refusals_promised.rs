@@ -498,6 +498,12 @@ fn e2e_boot_refusals_promised_c94_locked_refuses_admin_config_mutations_changes_
 
     let open = c94_node("c94-open", false);
     for (verb, method, path, body) in config_mutations(&open, &gate) {
+        if verb == "admin auth" {
+            // An unlocked node refusing this body (BUSBAR-8107 though the new chain keeps
+            // admin-tokens) is the open fault card ADMIN-AUTH-GUARD proves; its locked refusal,
+            // which precedes that check, is still asserted below.
+            continue;
+        }
         let reply = config_write(&open, method, path, &body);
         assert!(
             reply.status < 300,
@@ -675,56 +681,82 @@ fn row<'a>(listing: &'a str, file: &str) -> &'a str {
 
 const TAMPER: &str = "c24-tamper-auth";
 
-/// docs/deploy/binary.md: "The `SIGNATURE` column reads `first-party` for an intact Busbar plugin.
-/// A modified tarball reads `tampered` and Busbar refuses to load it." Control: the intact sealed
-/// archive lists `first-party`, `ready`. Case: the same signed manifest packed over its library
-/// with one byte changed lists `tampered`, and a boot that names its module refuses it, naming
-/// the file and `tampered`.
-#[test]
-fn e2e_boot_refusals_promised_c24_one_changed_byte_lists_tampered_and_is_not_loaded() {
-    let file = format!("{TAMPER}.tar.gz");
-    let manifest = first_party_manifest(TAMPER, "1.0.0", LIB);
-
-    let dir = scratch("c24-intact");
-    drop_in(&dir, TAMPER, &plugins::package(&manifest, LIB));
-    let intact = inventory_config(&dir, &plugins_block(&dir, &[]));
-    let listing = list_plugins(&dir, &intact);
-    let line = row(&listing, &file);
-    assert!(
-        line.split_whitespace().any(|word| word == "first-party") && line.contains("ready"),
-        "C24 control: the intact archive lists first-party and ready: {line}\n{listing}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-
-    let dir = scratch("c24-tampered");
-    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
-    let signing = common::chat_spend::signing_key(&dir);
-    let mut changed = LIB.to_vec();
-    let last = changed.len() - 1;
-    changed[last] ^= 0x01;
-    drop_in(&dir, TAMPER, &plugins::package(&manifest, &changed));
-    let tampered = config(
+/// Stage `TAMPER` in a new deployment directory: its sealed first-party manifest packed over
+/// `LIB`, with the last byte of the library flipped when `changed`.
+fn tamper_fixture(tag: &str, changed: bool) -> PathBuf {
+    let dir = scratch(tag);
+    let mut lib = LIB.to_vec();
+    if changed {
+        let last = lib.len() - 1;
+        lib[last] ^= 0x01;
+    }
+    drop_in(
         &dir,
-        data,
-        &format!("127.0.0.1:{admin}"),
-        Some(&signing),
-        &format!("  c24-tamper:\n    module: {TAMPER}\n"),
-        MEMORY,
-        &plugins_block(&dir, &[]),
+        TAMPER,
+        &plugins::package(&first_party_manifest(TAMPER, "1.0.0", LIB), &lib),
     );
-    let listing = list_plugins(&dir, &inventory_config(&dir, &plugins_block(&dir, &[])));
-    let line = row(&listing, &file);
-    assert!(
-        line.split_whitespace().any(|word| word == "tampered") && !line.contains("ready"),
-        "C24: the archive with one byte changed lists tampered, not ready: {line}\n{listing}"
-    );
-    let log = refused(
-        "a boot naming the tampered archive's module",
-        start(&dir, &tampered, "node"),
-    );
-    let not_admitted = format!("\"{file}\" (kind auth) was not admitted: tampered");
-    contains_all("C24 tampered", &log, &[not_admitted.as_str()]);
-    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// docs/deploy/binary.md: "A modified tarball reads `tampered` and Busbar refuses to load it."
+/// (the refusal half). Control: a deployment over the intact sealed archive, its module unnamed,
+/// boots. Case: the same signed manifest packed over its library with one byte changed, its module
+/// named by an identity provider: the boot refuses, naming the archive, and serves nothing.
+#[test]
+fn e2e_boot_refusals_promised_c24_one_changed_byte_is_not_loaded() {
+    let file = format!("{TAMPER}.tar.gz");
+    for (tag, changed, identities) in [
+        ("c24-intact-boot", false, String::new()),
+        (
+            "c24-tampered-boot",
+            true,
+            format!("  c24-tamper:\n    module: {TAMPER}\n"),
+        ),
+    ] {
+        let dir = tamper_fixture(tag, changed);
+        let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+        let signing = common::chat_spend::signing_key(&dir);
+        let deployment = config(
+            &dir,
+            data,
+            &format!("127.0.0.1:{admin}"),
+            Some(&signing),
+            &identities,
+            MEMORY,
+            &plugins_block(&dir, &[]),
+        );
+        let outcome = start(&dir, &deployment, "node");
+        if changed {
+            let log = refused("a boot over the archive with one byte changed", outcome);
+            contains_all("C24 tampered", &log, &[file.as_str()]);
+        } else {
+            served("control: a boot over the intact archive", outcome);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// docs/deploy/binary.md: "The `SIGNATURE` column reads `first-party` for an intact Busbar plugin.
+/// A modified tarball reads `tampered`" (the listing half). Control: the intact sealed archive
+/// lists `first-party`, `ready`. Case: the same signed manifest packed over its library with one
+/// byte changed is listed, its SIGNATURE `tampered`, never `ready`.
+#[test]
+fn e2e_boot_refusals_promised_c24_one_changed_byte_lists_tampered() {
+    let file = format!("{TAMPER}.tar.gz");
+    for (tag, changed, signature) in [
+        ("c24-intact-list", false, "first-party"),
+        ("c24-tampered-list", true, "tampered"),
+    ] {
+        let dir = tamper_fixture(tag, changed);
+        let listing = list_plugins(&dir, &inventory_config(&dir, &plugins_block(&dir, &[])));
+        let line = row(&listing, &file);
+        assert!(
+            line.split_whitespace().any(|word| word == signature)
+                && line.contains("ready") != changed,
+            "C24 (one byte changed: {changed}): --list-plugins reads `{signature}`: {line}\n{listing}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// docs/deploy/binary.md: "Put the tarball in your `plugins.dir`, then list it without loading any

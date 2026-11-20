@@ -142,14 +142,14 @@ fn priced_llm_calls_after_an_admin_key_mint_are_metered_under_the_model_lane_at_
         Some(want),
         "the key's spend is the rate card's exact price: {usage}"
     );
-    let models = usage["by_model"].as_array().expect("by_model rows");
+    let models = usage["by_member"].as_array().expect("by_member rows");
     assert_eq!(
         models.len(),
         1,
         "every call is filed under the one model lane: {usage}"
     );
     let model_row = &models[0];
-    assert_eq!(model_row["model"], MODEL, "the lane is the model: {usage}");
+    assert_eq!(model_row["member"], MODEL, "the lane is the model: {usage}");
     assert_eq!(
         exact(&model_row["requests"]),
         Some(CALLS as u128),
@@ -241,10 +241,10 @@ fn priced_llm_failover_is_billed_at_the_serving_members_exact_price() {
         Some(want),
         "the spend is the serving member's exact price: {usage}"
     );
-    let rows = usage["by_model"].as_array().expect("by_model rows");
+    let rows = usage["by_member"].as_array().expect("by_member rows");
     let serving_row = rows
         .iter()
-        .find(|row| row["model"] == SERVING)
+        .find(|row| row["member"] == SERVING)
         .unwrap_or_else(|| panic!("the serving member's lane has a row: {usage}"));
     assert_eq!(
         exact(&serving_row["requests"]),
@@ -254,7 +254,7 @@ fn priced_llm_failover_is_billed_at_the_serving_members_exact_price() {
     assert_eq!(exact(&serving_row["spend_micros"]), Some(want), "{usage}");
     assert!(
         rows.iter()
-            .filter(|row| row["model"] != SERVING)
+            .filter(|row| row["member"] != SERVING)
             .all(|row| exact(&row["spend_micros"]) == Some(0)),
         "nothing is billed on a lane that did not serve: {usage}"
     );

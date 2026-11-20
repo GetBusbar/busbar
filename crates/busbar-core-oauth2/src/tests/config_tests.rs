@@ -392,6 +392,9 @@ async fn a_non_loopback_admin_listener_publishes_no_approval_address() {
         "10.0.0.5:8081",
         "gw.example.com:8081",
         "127.0.0.1:0",
+        // ADMIN-LOOPBACK-LITERAL: a name (localhost too) is resolved at bind time, so only a
+        // literal loopback address is loopback.
+        "localhost:8081",
     ] {
         let unknown = busbar_kernel::issuer::seam::admin_origin(admin_listen, false)
             .expect_err("no address busbar can know");
@@ -414,7 +417,7 @@ async fn a_non_loopback_admin_listener_publishes_no_approval_address() {
         let issuer = crate::testkit::serving_of(&handle);
         assert_eq!(issuer.consent_url(), None, "{admin_listen}");
     }
-    for admin_listen in ["127.0.0.1:8081", "localhost:8081", "[::1]:8081"] {
+    for admin_listen in ["127.0.0.1:8081", "[::1]:8081"] {
         assert!(
             busbar_kernel::issuer::seam::admin_origin(admin_listen, false).is_ok(),
             "{admin_listen} is loopback, so its address is published"
