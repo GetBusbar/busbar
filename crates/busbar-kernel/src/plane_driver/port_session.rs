@@ -1556,7 +1556,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // The request answer's label facts, onto the session's `forward` span.
         super::timing::record_labels(calls.fact_keys(), &answer.facts);
         // The same facts, kept for the unit's records (`port_serve::Ran::labels`).
-        let labels = super::port_serve::labels_of(&[], &answer.facts);
+        let labels = super::port_serve::labels_of(calls.fact_keys(), &answer.facts);
         let mut task = Self {
             command_called: false,
             active_attempt: None,
