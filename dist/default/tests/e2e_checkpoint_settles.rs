@@ -29,8 +29,9 @@ mod e2e_support;
 
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
-use e2e_support::{chat_answer, post_json, send, Deployment, Key, Node, Scripted, WAIT};
+use e2e_support::{
+    bearer, chat_answer, post_json, send, Deployment, Key, Node, Scripted, ADMIN_TOKEN, WAIT,
+};
 
 /// The fixture's own `advanced.usage_flush_interval_ms`: the unit checkpoint flusher's tick.
 const FLUSH_MS: u64 = 100;
@@ -65,30 +66,59 @@ fn rate_entry(model: &str) -> String {
 }
 
 fn chat(pool: &str) -> Vec<u8> {
-    json!({ "model": pool, "messages": [{ "role": "user", "content": "hi" }] })
-        .to_string()
-        .into_bytes()
+    format!(r#"{{"model":"{pool}","messages":[{{"role":"user","content":"hi"}}]}}"#).into_bytes()
 }
 
-/// A decimal integer written as a JSON number or as a string.
-fn exact(value: &Value) -> Option<u64> {
-    value
-        .as_u64()
-        .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+/// A decimal integer written as a JSON number or as a string, read from its JSON text.
+fn exact(value: &impl std::fmt::Display) -> Option<u64> {
+    value.to_string().trim_matches('"').parse().ok()
+}
+
+/// The operator mints a key from this JSON body; its `id` and `token` are read from the answer.
+fn mint(node: &Node, body: &str) -> Key {
+    let authorization = bearer(ADMIN_TOKEN);
+    let reply = send(
+        node.admin,
+        "POST",
+        "/api/v1/admin/keys",
+        &[
+            ("Authorization", authorization.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        body.as_bytes(),
+    );
+    assert!(
+        reply.status < 300,
+        "the operator mints a key: {} {}",
+        reply.status,
+        reply.text()
+    );
+    let text = reply.text();
+    let field = |name: &str| {
+        text.split(&format!("\"{name}\":\""))
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or_else(|| panic!("a minted key states its `{name}`: {text}"))
+            .to_owned()
+    };
+    Key {
+        id: field("id"),
+        token: field("token"),
+    }
 }
 
 fn flush_intervals(n: u64) {
     std::thread::sleep(Duration::from_millis(FLUSH_MS * n));
 }
 
-/// The key's records once it has `count` of them, waited for: a unit's record is sealed after its
-/// answer. A unit that never seals its record fails here, naming its class.
-fn sealed(node: &Node, key: &Key, count: usize, class: &str) -> Vec<Value> {
+/// Waits until the key has `count` records: a unit's record is sealed after its answer. A unit
+/// that never seals its record fails here, naming its class.
+fn sealed(node: &Node, key: &Key, count: usize, class: &str) {
     let deadline = Instant::now() + WAIT;
     loop {
         let records = node.records_of(key);
         if records.len() >= count {
-            return records;
+            return;
         }
         assert!(
             Instant::now() < deadline,

@@ -118,19 +118,10 @@ enum Claim {
     Unknown,
 }
 
-/// A signature its verifier accepted, before its replay claim.
-pub trait Signed: Send + Sync {
-    /// Who the sender is recorded as.
-    fn subject(&self) -> &str;
-    /// The verifier bound this signature to a replay claim.
-    fn replay_bound(&self) -> bool;
-    /// Claim it. Called once.
-    fn claim(&self) -> BoxFut<'_, Claim>;
-}
-
-/// What a verifier made of a request.
-pub enum Judged<'a> {
-    Verified(Box<dyn Signed + 'a>),
+/// What the route's verifier made of a request.
+enum Judged {
+    /// A signature the verifier accepted, before its replay claim.
+    Verified(ChainSigned),
     /// No signature this verifier reads is on the head.
     NotSigned,
     /// A signature was presented and refused. The verifier logs why; nothing of it is carried.
@@ -139,12 +130,7 @@ pub enum Judged<'a> {
 
 /// The verifier could not answer (its instance is down, the call timed out). Not a denial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct VerifierDown;
-
-/// A signature verifier over requests of type `R`.
-pub trait SignatureVerifier<R: ?Sized>: Send + Sync {
-    fn verify<'a>(&'a self, request: &'a R) -> BoxFut<'a, Result<Judged<'a>, VerifierDown>>;
-}
+struct VerifierDown;
 
 /// Why a signed request was not admitted. The caller is told none of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,15 +221,15 @@ impl std::fmt::Debug for SignedIngressVerified<'_> {
 }
 
 /// The signed-ingress verifier of one route: its signature verifier and the bound it reads under.
-pub struct NativeSignedIngress<V> {
-    verifier: V,
+pub struct NativeSignedIngress {
+    verifier: ChainSignature,
     /// The most body bytes read before verifying ([`coverage`]).
     bound: u64,
 }
 
-impl<V> NativeSignedIngress<V> {
+impl NativeSignedIngress {
     /// `bound`: what [`coverage`] answered for the instances behind `verifier`.
-    pub fn new(verifier: V, bound: u64) -> Self {
+    pub fn new(verifier: ChainSignature, bound: u64) -> Self {
         Self { verifier, bound }
     }
 
@@ -259,14 +245,10 @@ impl<V> NativeSignedIngress<V> {
     }
 
     /// Verify `request` and claim its replay key. `Ok` is the only way to its body.
-    pub async fn admit<'a, R>(
+    pub async fn admit<'a>(
         &'a self,
-        request: &'a R,
-    ) -> Result<SignedIngressVerified<'a>, SignedRefused>
-    where
-        R: Received + ?Sized,
-        V: SignatureVerifier<R>,
-    {
+        request: &'a ChainRequest,
+    ) -> Result<SignedIngressVerified<'a>, SignedRefused> {
         let body = request.raw_body();
         let result = self.judge(request, body).await;
         match &result {
@@ -280,15 +262,11 @@ impl<V> NativeSignedIngress<V> {
         result
     }
 
-    async fn judge<'a, R>(
+    async fn judge<'a>(
         &'a self,
-        request: &'a R,
+        request: &'a ChainRequest,
         body: &'a [u8],
-    ) -> Result<SignedIngressVerified<'a>, SignedRefused>
-    where
-        R: Received + ?Sized,
-        V: SignatureVerifier<R>,
-    {
+    ) -> Result<SignedIngressVerified<'a>, SignedRefused> {
         // Step 4, bounded: no verifier is handed more than it said its signature covers.
         if u64::try_from(body.len()).map_or(true, |len| len > self.bound) {
             return Err(SignedRefused::TooLarge);
