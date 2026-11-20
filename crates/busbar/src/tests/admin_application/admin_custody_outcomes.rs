@@ -320,7 +320,9 @@ async fn app() -> (
         .publishers
         .push(busbar_kernel::config::PluginPublisher {
             name: "third-party".into(),
-            plugins: vec![module.clone()],
+            // The key signs both dropped-in images (install_auth_plugin, third party), so the
+            // operator authorizes this publisher for each by name.
+            plugins: vec![module.clone(), oidc_module.clone()],
             keys: vec![busbar_kernel::config::PluginPublisherKey {
                 public_key: hex::encode(plugins::key(0x33).verifying_key().as_bytes()),
                 revoked: false,
