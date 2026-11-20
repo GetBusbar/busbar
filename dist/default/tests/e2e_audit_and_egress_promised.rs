@@ -1066,7 +1066,8 @@ mod e2e_audit_and_egress_promised {
         let granted = FarEnd::start(abstain);
         let node = Deployment::new("c32-hook-payload")
         .keyless_provider("mock", "openai", &upstream.url(""))
-        // Keyed, over plaintext: its credential is resolved and held, never presented.
+        // Keyed, over loopback plaintext under the `llm:` acceptance: its credential is resolved and,
+        // as docs/configuration.md:2124 admits, presented in clear only under that acceptance.
         .provider("shut", "openai", &upstream.url(""))
         .env("MOCK_KEY", PROVIDER_CREDENTIAL)
         .section(
@@ -1097,16 +1098,20 @@ mod e2e_audit_and_egress_promised {
             &chat(POOL, PROMPT_WITNESS),
         );
         assert_eq!(served.status, 200, "the served call: {}", served.text());
-        // The keyed member's unit: whatever it is answered, every payload its hooks were sent is read.
+        // The keyed member's unit, so a provider credential is resolved while its hooks are asked.
+        // docs/configuration.md:2124: "A credential sent in clear to a loopback address is admitted
+        // only under that acceptance (`accept: plaintext`)": this deployment carries it, so it serves.
         let locked = post_json(
             node.data,
             "/v1/chat/completions",
             &key.token,
             &chat("locked", PROMPT_WITNESS),
         );
-        assert_ne!(
-            locked.status, 200,
-            "a keyed member over plaintext is never served"
+        assert_eq!(
+            locked.status,
+            200,
+            "a keyed loopback member under `accept: plaintext` is admitted: {}",
+            locked.text()
         );
 
         let (open_sent, granted_sent) = (open.requests(), granted.requests());

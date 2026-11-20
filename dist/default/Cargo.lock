@@ -1000,7 +1000,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=6080d2fc7c6f13940e892033b658bd591ec44996#6080d2fc7c6f13940e892033b658bd591ec44996"
+source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=01876b3f85023ca0f36263f85b5fc666db935e50#01876b3f85023ca0f36263f85b5fc666db935e50"
 dependencies = [
  "busbar-plugin-abi",
  "bytes",
