@@ -4,13 +4,12 @@
 //! Hook: `on` (plain) and `on_io` (async); head `point`, `blobs[0]` = the view.
 
 use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::answer::Answer;
+use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
 use busbar_plugin_abi::host_side::pool::PooledOut;
 use zerocopy::{Immutable, IntoBytes};
 
-use super::Chained;
 use crate::call::{self, Frame, Mono};
 
 pub const ON: u8 = 0;
@@ -50,7 +49,7 @@ impl Proxy {
         at: Mono,
         view: PooledOut,
         point: u32,
-    ) -> impl Chained<'a> {
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, ON_IO, at, PointHead { point }, view, true)
     }
 }

@@ -196,7 +196,7 @@ async fn flusher_resumes_not_landed_with_current_cost(drain: bool) {
         admin_chain: Default::default(),
         admin_modules,
         public_url: Default::default(),
-        oauth_as: Default::default(),
+        issuer: Default::default(),
         demotion_record: Default::default(),
         amendments: Arc::clone(gov.amendments()),
         planes: Default::default(),
