@@ -241,19 +241,15 @@ pub async fn readyz_route(
     readyz(current, probes).await
 }
 
-/// A side-effect-free snapshot of this process's current admission eligibility.
+/// A side-effect-free snapshot of this process's current admission eligibility. Its plane part is
+/// `/healthz`'s: a configured plane is unready only when its door slot did not open; a plane served
+/// through its port seats alone has no door slot and is judged by its seats (NEEDS 893).
 pub async fn readyz(
     crate::state::CurrentApp(app): crate::state::CurrentApp,
     probes: Option<axum::Extension<std::sync::Arc<ProbeState>>>,
 ) -> Response {
     let ready = probes.is_some_and(|axum::Extension(probes)| probes.permits(&app))
-        && crate::plane_driver::registry::plane_decls()
-            .iter()
-            .filter(|decl| !decl.fallback && app.plane_configured(decl))
-            .all(|decl| {
-                app.plane_slot(decl.key)
-                    .is_some_and(|slot| crate::plane_driver::door::opened(slot.as_ref()))
-            })
+        && first_unopened_plane(&app).is_none()
         && seats_usable(&app, now()) != Some(false);
     if ready {
         (StatusCode::OK, "ok").into_response()

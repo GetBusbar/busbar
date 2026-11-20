@@ -1264,3 +1264,136 @@ mod nest_custody {
         drop(child);
     }
 }
+
+/// DESIGN-REFINE section 23 at the generation's boot gate: a hook's `child_dispatch` grant is
+/// judged against the serving planes this generation publishes, through the same nest table the
+/// CHILD step is routed by. Its `plane` is a serving plane's root term, its operation and target
+/// select exactly one route and that route is the plane's own, and its `target_binding` is a member
+/// that route's walk reaches; anything else refuses the generation, naming the hook.
+mod child_grants {
+    use super::*;
+    use busbar_kernel::hook_child::Grant;
+
+    /// A walk that reaches exactly its named members and is never driven here.
+    struct Reaches(&'static [&'static str]);
+
+    impl PortUpstream for Reaches {
+        fn reaches_member(&self, member: &str) -> bool {
+            self.0.iter().any(|m| *m == member)
+        }
+        fn walk<'a>(
+            &'a self,
+            _facts: SessionFacts,
+            _run: SessionRun<'a>,
+        ) -> BoxFut<'a, Result<Ran, SessionError>> {
+            Box::pin(async { Err(SessionError::NotDriven) })
+        }
+    }
+
+    fn grant() -> Grant {
+        Grant {
+            revision: 1,
+            plane: "decisions".into(),
+            operation: "POST".into(),
+            target: "/classify".into(),
+            target_binding: "classifier".into(),
+            max_input_bytes: 16384,
+            max_output_bytes: 65536,
+            max_children: 1,
+            timeout_ms: 1000,
+            max_budget_micros: 1_000_000,
+        }
+    }
+
+    /// Two serving planes: `decisions` (POST /classify, walking classifier and small) and `llm`
+    /// (POST /v1/chat/completions, walking large), in seat order.
+    fn judged(grant: &Grant, decisions_walk: Option<&dyn PortUpstream>) -> Result<(), String> {
+        let decisions = routes(&[(3, "/classify", METHOD_POST)]);
+        let llm = routes(&[(2, "/v1/chat/completions", METHOD_POST)]);
+        let nests = NativeNests::seal(
+            Vec::new(),
+            &[("decisions", &decisions), ("llm", &llm)],
+            |_, _| true,
+        )
+        .unwrap();
+        let large = Reaches(&["large"]);
+        let seats = [
+            GrantSeat {
+                term: "decisions",
+                walk: decisions_walk,
+            },
+            GrantSeat {
+                term: "llm",
+                walk: Some(&large),
+            },
+        ];
+        nests.admit_child_grants([("complexity", grant)], &seats)
+    }
+
+    const WALK: Reaches = Reaches(&["classifier", "small"]);
+
+    #[test]
+    fn a_grant_on_the_planes_own_route_and_member_is_admitted() {
+        judged(&grant(), Some(&WALK)).expect("admitted");
+        // A hook with no grant asks for nothing: there is nothing to judge.
+        let decisions = routes(&[(3, "/classify", METHOD_POST)]);
+        let nests =
+            NativeNests::seal(Vec::new(), &[("decisions", &decisions)], |_, _| true).unwrap();
+        nests
+            .admit_child_grants(std::iter::empty::<(&str, &Grant)>(), &[])
+            .expect("no grant, nothing refused");
+    }
+
+    #[test]
+    fn a_grant_naming_no_serving_plane_term_refuses_the_generation() {
+        let bad = Grant {
+            plane: "classifier".into(),
+            ..grant()
+        };
+        let err = judged(&bad, Some(&WALK)).expect_err("refused");
+        assert!(err.contains("hooks.complexity.child_dispatch"), "{err}");
+    }
+
+    #[test]
+    fn a_target_no_route_serves_refuses_the_generation() {
+        let bad = Grant {
+            target: "/rank".into(),
+            ..grant()
+        };
+        let err = judged(&bad, Some(&WALK)).expect_err("refused");
+        assert!(err.contains("selects 0 routes"), "{err}");
+    }
+
+    #[test]
+    fn a_target_another_planes_route_serves_refuses_the_generation() {
+        // The CHILD step is routed by target alone: a grant whose target is another plane's route
+        // would run there, so it is refused, never admitted under the plane it names.
+        let bad = Grant {
+            target: "/v1/chat/completions".into(),
+            target_binding: "large".into(),
+            ..grant()
+        };
+        let err = judged(&bad, Some(&WALK)).expect_err("refused");
+        assert!(err.contains("hooks.complexity.child_dispatch"), "{err}");
+        assert!(err.contains("selects 0 routes"), "{err}");
+    }
+
+    #[test]
+    fn a_binding_the_routes_walk_cannot_reach_refuses_the_generation() {
+        let bad = Grant {
+            target_binding: "large".into(),
+            ..grant()
+        };
+        let err = judged(&bad, Some(&WALK)).expect_err("refused");
+        assert!(
+            err.contains("hooks.complexity.child_dispatch.target_binding"),
+            "{err}"
+        );
+        // A seat that forwards nothing reaches no member.
+        let err = judged(&grant(), None).expect_err("refused");
+        assert!(
+            err.contains("hooks.complexity.child_dispatch.target_binding"),
+            "{err}"
+        );
+    }
+}

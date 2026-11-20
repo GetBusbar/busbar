@@ -297,7 +297,6 @@ impl Pending {
             .unwrap()
             .take()
             .ok_or_else(|| unresolved("the allocation was already taken"))?;
-        let mut members = members;
         let receipt = match wants {
             Some(wants)
                 if wants
@@ -317,9 +316,8 @@ impl Pending {
                     .map_err(|_| unresolved("the command registration did not resolve"))?
             }
             Some(wants) => {
-                let members = members
-                    .as_deref_mut()
-                    .ok_or_else(|| unresolved("a FORWARD on a seat with no walk"))?;
+                let members =
+                    members.ok_or_else(|| unresolved("a FORWARD on a seat with no walk"))?;
                 let walk = members
                     .request_walk()
                     .ok_or_else(|| unresolved("the seat's members state no walk"))?;
@@ -443,9 +441,9 @@ impl Books for Pending {
     fn running(&self, usage: &super::usage::SessionUsage) -> Option<super::Checkpoint> {
         self.ordinary_books()?.running(usage)
     }
-    fn refused(&self, why: super::usage::UsageInvalid) {
+    fn refused(&self, why: super::usage::UsageInvalid, usage: &super::usage::SessionUsage) {
         if let Some(books) = self.ordinary_books() {
-            books.refused(why);
+            books.refused(why, usage);
         }
     }
     fn dialled(&self) {
