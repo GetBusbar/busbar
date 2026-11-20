@@ -239,7 +239,7 @@ async fn install_catalog_remove_roundtrip() {
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
+        "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -478,7 +478,7 @@ async fn catalog_repeat_gets_reuse_the_cached_scan() {
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
+        "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -1847,7 +1847,7 @@ async fn install_filesystem_failures_are_internal_errors() {
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
+        "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
         "store": { "module": module, "settings": settings },
         "advanced": {  },
