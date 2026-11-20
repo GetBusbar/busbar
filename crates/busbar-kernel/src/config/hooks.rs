@@ -275,9 +275,8 @@ pub const FROZEN_HOOK_NAME_WORD_SPACE: &[&str] = &[
 pub type HookRegistry = std::collections::HashMap<String, HookCfg>;
 
 /// A named entry in the top-level `hooks:` registry — a single hook (tap or gate) and the `kind: hook`
-/// PLUGIN that backs it. A hook is now a dlopen plugin under the hybrid ABI (the 1.5.0 retirement of
-/// the out-of-process socket/webhook transport): exactly ONE `plugin:` reference names the signed
-/// plugin (by manifest name/alias), loaded like a store/auth plugin. Shared runtime knobs carry over
+/// PLUGIN that backs it. A hook is a plugin behind the plugin ABI: exactly ONE `plugin:`
+/// reference names the signed plugin (by manifest name/alias), loaded like a store/auth plugin. Shared runtime knobs carry over
 /// from the 1.2.1 policy block. A pool references a GATE by name via its `hook:` key; global taps/gates
 /// via `global_hooks:` (or inline `global: true`).
 #[derive(Debug, Deserialize, Clone)]
@@ -287,17 +286,15 @@ pub struct HookCfg {
     pub kind: HookKind,
 
     /// The `kind: hook` PLUGIN backing this hook, by signed-manifest name or alias — resolved against
-    /// the same validated plugin registry that store/auth plugins load through (fail-closed: an
-    /// unresolvable or wrong-kind reference refuses to boot). This REPLACES the retired
-    /// `socket`/`webhook` out-of-process transports: a hook now runs in-process behind the frozen
-    /// plugin ABI. Required and non-empty.
+    /// the same validated plugin registry every plugin kind loads through (fail-closed: an
+    /// unresolvable or wrong-kind reference refuses to boot). Required and non-empty.
     ///
     /// Serialized as `module`, matching the other plugin-backed configuration sections.
     #[serde(rename = "module")]
     pub plugin: String,
 
     /// Hard wall-clock deadline for a gate decision, in milliseconds (default 1). An in-process gate
-    /// is microseconds; RAISE it for a hook plugin that does real work (a DB/network/model call).
+    /// is microseconds; RAISE it for a hook plugin that does real work (a store, network or upstream call).
     /// On timeout the decision is coerced to `on_error` and the request proceeds.
     #[serde(default = "default_policy_timeout_ms")]
     pub timeout_ms: u64,
@@ -307,7 +304,7 @@ pub struct HookCfg {
     /// verdict; the posture for non-routing gates like compressors) | `weighted` (same behavior,
     /// named as the ordering floor) | `reject` (fail closed — security gates set this) | `first`.
     /// Any other name is a
-    /// fallback HOOK (a built-in ranking strategy or another gate) fired when this one fails; its
+    /// fallback HOOK (another gate, or a word an admitted hook image declares) fired when this one fails; its
     /// own `on_error` chains further, and boot validation proves every chain terminates (unknown
     /// names, taps, and cycles are boot errors).
     #[serde(default = "default_on_error")]

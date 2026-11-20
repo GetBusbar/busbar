@@ -13,8 +13,8 @@ use std::task::{Context, Poll, Waker};
 
 use busbar_plugin_abi::plane::{
     ATT_RETRY, CARRIER_WEBSOCKET, FC_SERVER, FROM_CLIENT, FROM_CORE, FROM_UPSTREAM, MSG_BINARY,
-    MSG_FIN, MSG_TEXT, P_BINARY, P_BODY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT, P_TIMER,
-    SRC_REPORTED,
+    MSG_FIN, MSG_TEXT, P_BINARY, P_BODY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT,
+    P_TIMER, SRC_REPORTED,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
@@ -395,7 +395,13 @@ struct Rest {
 impl UpChunks for Rest {
     async fn next(&mut self) -> Result<Option<Chunk>, SendFailed> {
         self.wire.reads.fetch_add(1, Ordering::SeqCst);
-        Ok(self.wire.chunks.lock().unwrap().pop_front().map(Chunk::Body))
+        Ok(self
+            .wire
+            .chunks
+            .lock()
+            .unwrap()
+            .pop_front()
+            .map(Chunk::Body))
     }
 
     async fn next_message(&mut self) -> Result<Option<UpMessage>, SendFailed> {
