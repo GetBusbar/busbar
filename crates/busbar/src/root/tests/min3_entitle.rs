@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! ENTITLE judges a grant the way request admission does (ONE-PATH step 3, ARCH-DECISIONS 7): deny
+//! by default, and a grant the data path admits is the grant ENTITLE answers yes to. `pool` is the
+//! kind every build declares, so these run without a plane loaded.
+
+use std::time::Instant;
+
+use busbar_contract::records::ScopeRef;
+use busbar_kernel::plane_grants::grant::approves;
+use busbar_plugin_abi::host_side::caller::CallStack;
+use busbar_plugin_abi::records::{Reply, Writer};
+use busbar_plugin_abi::types::KindCode;
+
+use super::*;
+
+const SUBJECT: &str = "vk_entitle";
+
+fn plane() -> Caller<'static> {
+    Caller {
+        plugin: "fixture",
+        kind: KindCode::Plane,
+        name: "plane",
+        instance: 1,
+        slot: 0,
+        chain: 0,
+        deadline: Instant::now(),
+        stack: CallStack::default(),
+        out_of_process: false,
+        limits: Default::default(),
+    }
+}
+
+/// Identity records naming `subject`.
+fn identity(subject: &str) -> Reply {
+    let mut records = Reply::new();
+    records.put_text(tag::ID_SUBJECT, subject).unwrap();
+    records
+}
+
+/// A registry holding `key` under [`SUBJECT`], and nothing else.
+fn grants_of(key: VirtualKey) -> CoreGrants {
+    let key = Arc::new(VirtualKey {
+        id: SUBJECT.to_owned(),
+        ..key
+    });
+    CoreGrants::new(
+        Arc::new(move |asked: &Arc<VirtualKey>, _now: u64| {
+            (asked.id == key.id).then(|| Arc::clone(&key))
+        }),
+        || 0,
+    )
+}
+
+fn scoped(scopes: &[(&str, &str)]) -> VirtualKey {
+    VirtualKey {
+        allowed_scopes: Some(
+            scopes
+                .iter()
+                .map(|(kind, value)| ScopeRef {
+                    kind: (*kind).to_owned(),
+                    value: (*value).to_owned(),
+                })
+                .collect(),
+        ),
+        ..VirtualKey::default()
+    }
+}
+
+fn entitled(key: VirtualKey, grant: &str) -> bool {
+    grants_of(key).check(&plane(), identity(SUBJECT).as_bytes(), grant)
+}
+
+#[test]
+fn a_key_stating_no_grant_list_is_entitled_to_nothing() {
+    let key = VirtualKey {
+        allowed_scopes: None,
+        ..VirtualKey::default()
+    };
+    assert!(
+        !entitled(key, "pool:gpt-x"),
+        "key access is deny by default: a key with no grant list reaches nothing"
+    );
+}
+
+#[test]
+fn a_sole_star_entitles_every_item_of_its_kind_and_no_other_kind() {
+    assert!(entitled(scoped(&[("pool", "*")]), "pool:gpt-x"));
+    assert!(!entitled(scoped(&[("stream", "*")]), "pool:gpt-x"));
+}
+
+#[test]
+fn a_star_beside_names_entitles_nothing_of_its_kind() {
+    let mixed = [("pool", "*"), ("pool", "gpt-x")];
+    assert!(!entitled(scoped(&mixed), "pool:gpt-x"));
+    assert!(!entitled(scoped(&mixed), "pool:gpt-y"));
+}
+
+#[test]
+fn a_listed_item_is_entitled_and_another_is_not() {
+    assert!(entitled(scoped(&[("pool", "gpt-x")]), "pool:gpt-x"));
+    assert!(!entitled(scoped(&[("pool", "gpt-x")]), "pool:gpt-y"));
+    assert!(!entitled(scoped(&[]), "pool:gpt-x"));
+}
+
+#[test]
+fn entitle_answers_what_request_admission_admits() {
+    let keys = [
+        None,
+        Some(vec![]),
+        Some(vec![("pool", "gpt-x")]),
+        Some(vec![("pool", "*")]),
+        Some(vec![("pool", "*"), ("pool", "gpt-x")]),
+        Some(vec![("stream", "gpt-x")]),
+    ];
+    for stated in keys {
+        let key = match &stated {
+            None => VirtualKey::default(),
+            Some(scopes) => scoped(scopes),
+        };
+        for item in ["gpt-x", "gpt-y", "*"] {
+            let admitted = approves(&key, Some("pool"), item);
+            assert_eq!(
+                entitled(key.clone(), &format!("pool:{item}")),
+                admitted,
+                "ENTITLE pool:{item} for {stated:?} disagrees with admission ({admitted})"
+            );
+        }
+    }
+}
+
+#[test]
+fn no_principal_an_admin_key_or_a_malformed_question_is_entitled() {
+    let open = || scoped(&[("pool", "*")]);
+    let grants = grants_of(open());
+    assert!(!grants.check(&plane(), identity("vk_nobody").as_bytes(), "pool:gpt-x"));
+    assert!(!grants.check(&plane(), &[], "pool:gpt-x"));
+    assert!(!grants.check(
+        &plane(),
+        identity(busbar_kernel::auth::native_chain::ANONYMOUS).as_bytes(),
+        "pool:gpt-x"
+    ));
+    assert!(!entitled(open(), "pool"));
+    assert!(!entitled(open(), "pool:"));
+    assert!(!entitled(open(), ":gpt-x"));
+    assert!(!entitled(open(), "no-plane-declares-this:gpt-x"));
+    let admin = VirtualKey {
+        admin: Some(busbar_contract::records::AdminGrant {
+            scope: "full".to_owned(),
+            verbs: Vec::new(),
+        }),
+        ..open()
+    };
+    assert!(!entitled(admin, "pool:gpt-x"));
+}
