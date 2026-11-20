@@ -476,9 +476,7 @@ impl NativeDataRoute {
             .chain
             .challenge()
             .filter(|_| !open)
-            .and_then(|text| {
-                instance_challenge(text, app.public_url.as_deref(), seat.public_url())
-            })
+            .and_then(|text| instance_challenge(text, app.public_url.as_deref(), seat.public_url()))
             .or(plane_challenge);
         if !seat.driver.caller().same_incarnation(target.caller())
             || !Arc::ptr_eq(seat.driver.core(), owners.generation.core())

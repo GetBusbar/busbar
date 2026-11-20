@@ -2353,3 +2353,44 @@ mod client_credentials_never_forwarded;
 /// An audience-bound plane on the native data path: its own token admitted, every other refused.
 #[path = "native_data_audience_bound_tests.rs"]
 mod audience_bound;
+
+/// KA-F9/F45 (E02): the challenge an auth instance states (`D_CHALLENGE`) is written for the route:
+/// `{public_url}` is core's public base URL, `{mount}` the route's plane mount below it. A text that
+/// needs a URL nobody configured, or one that would break the header, is not written (the route keeps
+/// its plane's own challenge).
+#[test]
+fn an_instance_challenge_is_written_for_its_route() {
+    const TEXT: &str =
+        "Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource{mount}\"";
+    assert_eq!(
+        super::instance_challenge(
+            TEXT,
+            Some("https://gw.example.com/"),
+            Some("https://gw.example.com/mcp")
+        )
+        .as_deref(),
+        Some("Bearer resource_metadata=\"https://gw.example.com/.well-known/oauth-protected-resource/mcp\"")
+    );
+    assert_eq!(
+        super::instance_challenge(TEXT, Some("https://gw.example.com"), None).as_deref(),
+        Some("Bearer resource_metadata=\"https://gw.example.com/.well-known/oauth-protected-resource\"")
+    );
+    assert_eq!(
+        super::instance_challenge("Bearer realm=\"busbar\"", None, None).as_deref(),
+        Some("Bearer realm=\"busbar\"")
+    );
+    assert_eq!(super::instance_challenge(TEXT, None, None), None);
+    assert_eq!(
+        super::instance_challenge(
+            TEXT,
+            Some("https://gw.example.com"),
+            Some("https://other.example.com/mcp")
+        ),
+        None,
+        "a seat outside core's base names no mount"
+    );
+    assert_eq!(
+        super::instance_challenge(TEXT, Some("https://gw.example.com/\"x"), None),
+        None
+    );
+}
