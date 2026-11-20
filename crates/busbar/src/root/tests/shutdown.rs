@@ -651,7 +651,7 @@ async fn the_drain_flushes_the_journal_lane_before_it_retires() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_line_handed_to_a_core_just_before_shutdown_is_committed() {
     let fixture = Fixture::new(16).await;
-    let node = crate::root::plane_node::node();
+    let node = Arc::clone(&fixture.seen.node);
     node.bind_book(Arc::clone(&fixture.book.durability));
     let core = node.core_audit();
     let ticket = core
