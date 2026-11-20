@@ -55,7 +55,8 @@ pub(crate) struct CreateKeyReq {
     /// is absent (a key with no group has nothing to provision).
     #[serde(default)]
     parent: Option<String>,
-    /// Pools this key may target. OMITTED = ALL pools; an explicit `[]` = NO pools.
+    /// Pools this key may target: a list = those pools, `["*"]` = every pool, `[]` = none. Deny by
+    /// default: a mint that states no `allowed_*` member at all reaches nothing.
     #[serde(default)]
     allowed_pools: Option<Vec<String>>,
     /// Optional mint-time labels echoed onto this key's metric series; never interpreted by
