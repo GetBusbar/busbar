@@ -854,7 +854,7 @@ fn grant_items(plane: &str) -> &'static str {
 fn root_terms(node: &Node) -> Vec<(&'static str, String)> {
     let reply = node.operator("GET", "/api/v1/admin/kinds?category=plane");
     assert_eq!(reply.status, 200, "the kinds: {}", reply.text());
-    let page: Value = serde_json::from_str(&reply.text()).expect("the kinds are JSON");
+    let page: Value = busbar_contract::json::parse_value(reply.text().as_bytes()).expect("the kinds are JSON");
     let rows = page["items"].as_array().cloned().unwrap_or_default();
     PLANES
         .iter()

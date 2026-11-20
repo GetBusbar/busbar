@@ -494,7 +494,8 @@ fn root_terms(rt: &tokio::runtime::Runtime, booted: &Booted) -> Vec<String> {
     );
     let text = String::from_utf8_lossy(&kinds.body).into_owned();
     assert_eq!(kinds.status, 200, "the kinds: {text}");
-    let page: serde_json::Value = serde_json::from_str(&text).expect("the kinds are JSON");
+    use busbar_contract::json::JsonValueTrait as _;
+    let page = busbar_contract::json::parse_value(text.as_bytes()).expect("the kinds are JSON");
     let terms: Vec<String> = page["items"]
         .as_array()
         .map(|rows| {
