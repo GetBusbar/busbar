@@ -145,6 +145,43 @@ fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// UD-66 (UD-22): a 1.5.5 config whose data listener 1.5.5 served to the network in plaintext is
+/// judged as boot upgrades it, with the reasoned plaintext acceptance the upgrade writes for that
+/// listener, so `--validate` does not refuse BUSBAR-3172 a config that boots. Nothing is written.
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_judges_a_1_5_5_network_listener_with_the_acceptance_boot_writes() {
+    let dir = fixture_dir("validate-migrates-1-5-5-listener");
+    std::fs::write(
+        dir.join("providers.yaml"),
+        "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
+    )
+    .unwrap();
+    let authored = "listen: \"0.0.0.0:0\"\nproviders:\n  mock:\n    api_key: { env: MOCK_KEY }\n\
+                    models:\n  test-model:\n    provider: mock\n";
+    std::fs::write(dir.join("config.yaml"), authored).unwrap();
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_eq!(
+        code, 0,
+        "a 1.5.5 network listener boot carries validates: stdout={stdout} stderr={stderr}"
+    );
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
+    assert!(
+        stdout.contains("migration: ") && stdout.contains("listen_insecure_transport"),
+        "the carried acceptance is said: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
+        authored,
+        "--validate writes nothing"
+    );
+    assert!(
+        !dir.join("config.yaml.1.5.5").exists(),
+        "no backup is kept by --validate"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 use common::plugins;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -796,6 +833,51 @@ fn list_plugins_reports_statuses_without_loading() {
     assert!(stdout.contains("acme-store-dynamo"), "{stdout}");
     assert!(stdout.contains("ready"), "{stdout}");
     assert!(stdout.contains("INVALID"), "the junk row: {stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// UD-66: old settings are migrated, never refused. `--list-plugins` inventories an unstamped 1.5.5
+/// config.yaml as boot runs it, the document boot's migration plans in memory: 1.5.5's
+/// `plugins.trust.allow_unsigned` / `allow_third_party` (both true) is `allow_untrusted: true` there,
+/// so the unsigned store archive the config selects is ready and LOADS. Nothing is written: no stamp,
+/// no backup.
+#[test]
+fn list_plugins_inventories_an_unstamped_1_5_5_config_as_boot_migrates_it() {
+    let dir = fixture_dir("list-migrates-1-5-5");
+    write_tarball(
+        &dir,
+        "docstore.tar.gz",
+        "busbar-store-docstore",
+        "docstore",
+        b"d",
+    );
+    write_configs(
+        &dir,
+        &format!(
+            "plugins:\n  enabled: true\n  dir: '{}'\n  trust:\n    allow_unsigned: true\n    \
+             allow_third_party: true\nstore:\n  module: docstore\n",
+            dir.join("plugins").display()
+        ),
+    );
+    let authored = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+    let (code, stdout, stderr) = run_busbar(&dir, &["--list-plugins"]);
+    assert_eq!(
+        code, 0,
+        "a 1.5.5 config boot migrates is inventoried: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("LOADS (store.module: docstore)"),
+        "the selected store row, under the migrated trust policy: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
+        authored,
+        "--list-plugins writes nothing"
+    );
+    assert!(
+        !dir.join("config.yaml.1.5.5").exists(),
+        "no backup is kept by --list-plugins"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

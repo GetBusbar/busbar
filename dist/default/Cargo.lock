@@ -543,7 +543,6 @@ dependencies = [
  "busbar-core-oauth2",
  "busbar-hook-complexity",
  "busbar-hook-ranking",
- "busbar-hook-webrequest",
  "busbar-kernel",
  "busbar-kernel-audit",
  "busbar-kernel-breaker",
@@ -635,19 +634,6 @@ dependencies = [
  "busbar-plugin-abi",
  "serde",
  "sonic-rs",
-]
-
-[[package]]
-name = "busbar-hook-webrequest"
-version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-webrequest?rev=5346d94875392ef82ad0ccf67c1871b82ed3bb81#5346d94875392ef82ad0ccf67c1871b82ed3bb81"
-dependencies = [
- "base64 0.22.1",
- "busbar-plugin-abi",
- "percent-encoding",
- "ryu",
- "sonic-rs",
- "url",
 ]
 
 [[package]]
@@ -806,7 +792,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=289425dede4de2810ff82296e5087a7dcc074eb1#289425dede4de2810ff82296e5087a7dcc074eb1"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=e3d5f672310b6377f10e6abf3e4ff36805f90a91#e3d5f672310b6377f10e6abf3e4ff36805f90a91"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
