@@ -1901,38 +1901,10 @@ where
         flow => return finished(flow, conn, io),
     }
 
-    // PROBE (SPEED-ONEWRITE, temporary): read, handed to core, feed attached, E_HEAD, E_END.
-    let mut probe: [Option<Instant>; 5] = [None; 5];
     loop {
         // THE WAKE'S CLOCK: one reading per pass of the loop (a pass is one wake), taken the first
         // time the pass needs it. Before the wait only the close below reads it, and it returns.
         let mut clock = None;
-        if let (Some(read), Some(_)) = (probe[0], probe[4]) {
-            if io.ledger().reads_socket() && task.pending.is_empty() && !eof {
-                let armed = Instant::now();
-                let us = |at: Option<Instant>| {
-                    at.map_or(-1, |at| at.duration_since(read).as_micros() as i64)
-                };
-                let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
-                let ticks: u64 = stat
-                    .rsplit_once(')')
-                    .map(|(_, rest)| {
-                        rest.split_whitespace()
-                            .skip(11)
-                            .take(2)
-                            .filter_map(|f| f.parse::<u64>().ok())
-                            .sum()
-                    })
-                    .unwrap_or(0);
-                tracing::info!(
-                    "PROBE us from read: handed {} fed {} head {} first_write {} last_write {} end {} armed {} writes {} cpu_ticks {}",
-                    us(probe[1]), us(probe[2]), us(probe[3]), us(io.probe.first), us(io.probe.last),
-                    us(probe[4]), us(Some(armed)), io.probe.writes, ticks
-                );
-                probe = [None; 5];
-                io.probe = delivery::WriteProbe::default();
-            }
-        }
         if eof && task.idle() {
             while let Ok(feed) = wiring.feeds.try_recv() {
                 attach(&mut task.slots, feed);
@@ -1997,9 +1969,6 @@ where
             permit = wiring.inbound.reserve(), if !task.pending.is_empty() => match permit {
                 Ok(permit) => match task.pending.pop_front() {
                     Some(item) => {
-                        if matches!(item, Inbound::Head { .. }) {
-                            probe[1] = Some(Instant::now());
-                        }
                         let took = match &item {
                             Inbound::Body { stream, bytes, .. } => Some((*stream, bytes.len() as u64)),
                             _ => None,
@@ -2013,7 +1982,6 @@ where
             },
             feed = wiring.feeds.recv(), if feeds_open => match feed {
                 Some(feed) => {
-                    probe[2] = Some(Instant::now());
                     attach(&mut task.slots, feed);
                     Step::Again
                 }
@@ -2107,14 +2075,6 @@ where
             // Ingested in the read itself, the bytes already wiped (EOF ingested as no bytes).
             Step::Read(Ok(ingested)) => {
                 eof |= ingested.eof;
-                if conn
-                    .actions()
-                    .iter()
-                    .any(|act| matches!(act, Act::Head { .. }))
-                {
-                    probe = [Some(now), None, None, None, None];
-                    io.probe = delivery::WriteProbe::default();
-                }
                 ingested.answered
             }
             Step::Read(Err(error)) => {
@@ -2122,9 +2082,6 @@ where
                 return Outcome::Lost(error);
             }
             Step::Feed(Next::Piece(stream, Some(piece))) => {
-                if piece.piece == wire::E_HEAD {
-                    probe[3] = Some(now);
-                }
                 if io.ledger().takes_pieces(stream) {
                     // The piece and every piece of the stream already queued behind it: one turn,
                     // one write.
@@ -2150,9 +2107,6 @@ where
                         }
                         flow => flow,
                     };
-                    if !task.slots.by_stream.contains_key(&stream) {
-                        probe[4] = Some(Instant::now());
-                    }
                     match flow {
                         Flow::Go => continue,
                         flow => return finished(flow, conn, io),

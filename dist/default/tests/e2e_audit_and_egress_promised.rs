@@ -777,8 +777,9 @@ mod e2e_audit_and_egress_promised {
         let keys = verifier::published_keys(&admin_json(&node, "/api/v1/admin/audit/keys"))
             .unwrap_or_else(|why| panic!("the published keys: {why}"));
 
-        // A line is vouched for once a page stamp covers it; the node stamps on its own cadence, so
-        // the reads are repeated until every line up to the tip verifies, or the wait runs out.
+        // A unit's line is sealed after its answer, and a line is vouched for once a page stamp
+        // covers it; the node stamps on its own cadence, so the reads are repeated until every line
+        // up to the tip verifies and the served unit's line is among them, or the wait runs out.
         let deadline = Instant::now() + WAIT;
         let (tip, window, lines) = loop {
             let head = admin_json(&node, "/api/v1/admin/audit/head");
@@ -786,8 +787,19 @@ mod e2e_audit_and_egress_promised {
                 None => Err(format!("the chain has no tip yet: {head}")),
                 Some(tip) => {
                     let window = read_window(&node, 1, tip);
-                    verifier::verify(&fields, &keys, &window, 1, tip)
-                        .map(|lines| (head, window, lines))
+                    verifier::verify(&fields, &keys, &window, 1, tip).and_then(|lines| {
+                        // The served unit is on the verified chain (ONE-PATH step 6).
+                        if lines.values().any(|line| {
+                            line["recipe"] == verifier::LINK_V1 && line["status"] == "200"
+                        }) {
+                            Ok((head, window, lines))
+                        } else {
+                            Err(format!(
+                                "the chain verifies but the served unit's line is not on it: {:?}",
+                                lines.values().collect::<Vec<_>>()
+                            ))
+                        }
+                    })
                 }
             };
             match attempt {
@@ -813,15 +825,6 @@ mod e2e_audit_and_egress_promised {
             lines[&tip_seq]["hash"], tip["head"]["hash"],
             "the head read's tip is the chain's last line"
         );
-        // The served unit is on the verified chain (ONE-PATH step 6).
-        assert!(
-            lines
-                .values()
-                .any(|line| line["recipe"] == verifier::LINK_V1 && line["status"] == "200"),
-            "the served unit's line is on the verified chain: {:?}",
-            lines.values().collect::<Vec<_>>()
-        );
-
         // ONE BYTE CHANGED IN A RECORD fails: the fingerprint no longer recomputes.
         let mut tampered = window.clone();
         let at = tampered
@@ -966,21 +969,23 @@ mod e2e_audit_and_egress_promised {
             !provider.requests().is_empty(),
             "the provider was dialled and answered the redirect"
         );
+        assert_eq!(
+            target.connections(),
+            0,
+            "the redirect target was dialled: the redirect was followed"
+        );
+        // "treat the response as a failure": the caller is answered a failure, not the redirect.
         assert!(
             reply.status >= 400,
-            "a provider's redirect is a failure, never a served answer: {} {}",
+            "a provider's redirect is a failure, never relayed as the answer: {} (location: {:?}) {}",
             reply.status,
+            reply.header("location"),
             reply.text()
         );
         assert_eq!(
             reply.header("location"),
             None,
             "the redirect target is not handed to the caller either"
-        );
-        assert_eq!(
-            target.connections(),
-            0,
-            "the redirect target was dialled: the redirect was followed"
         );
     }
 
