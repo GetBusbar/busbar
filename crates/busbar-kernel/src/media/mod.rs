@@ -12,36 +12,12 @@ mod opening;
 
 pub use opening::{resolve, DialOpening, Lines};
 
-/// The names `plane_driver::port_services` still reads (until it names the datagram ones: NEEDS row, ARCH-E12).
-pub use self::{DatagramBridge as MediaBridge, DatagramRendezvous as MediaRendezvous};
+/// The name `plane_driver::port_services` still reads (until it names the datagram one: NEEDS row, ARCH-E12).
+pub use self::DatagramBridge as MediaBridge;
 
 use busbar_plugin_abi::host_side::caller::BoxFut;
 
 use crate::plugin_records::RecordsDenied;
-
-/// RENDEZVOUS(RV_ACCEPT), a datagram UP_NEW and RENDEZVOUS(RV_REMOTE). Core picks the datagram listener (the
-/// route's core config, CORE_CFG(ROUTE_MEDIA), §12.10), the admitted datagram transport (by the protocol word
-/// the route names), and the session; it never tells the plane which transport or listener served it, nor the
-/// transport which plane asked.
-pub trait DatagramRendezvous: Send + Sync + 'static {
-    /// A client's offer: bind/choose the listener, `TransportPort::begin(ROLE_DATAGRAM, CONN_ACCEPT)`,
-    /// `event(Rendezvous(offer))`, return the transport's RENDEZVOUS text and a bridge that carries the datagram
-    /// session's streams to the plane session as exchange `exchange` (FROM_CLIENT pieces, EX_MSG back).
-    fn accept<'a>(
-        &'a self,
-        route: u32,
-        offer: &'a str,
-    ) -> BoxFut<'a, Result<(Box<str>, DatagramBridge), RecordsDenied>>;
-    /// An upstream dial (round 27: with its opening): `begin(ROLE_DATAGRAM, CONN_DIAL)` with `ConnInfo.head` =
-    /// `opening` (nested PAIR* records, `media` = <kind> lines then `channel` = <label> lines, ≥ 1; empty or any
-    /// other name = `Invalid`, never dialled); returns the local offer and the bridge (FROM_UPSTREAM). The bridge
-    /// keeps `opening` and refuses, in `remote`, an answered leg that does not mirror it.
-    fn dial<'a>(
-        &'a self,
-        route: u32,
-        opening: &'a [u8],
-    ) -> BoxFut<'a, Result<(Box<str>, DatagramBridge), RecordsDenied>>;
-}
 
 /// One datagram session's leg as the connector's session task holds it (today's `Pairing` and its `Bridge`).
 /// Dropping it drops the TransportSession.
@@ -82,7 +58,11 @@ pub trait DatagramCarrier: Send + Sync + 'static {
 }
 
 /// Core's rendezvous over a connector's carriers: the only way a [`DatagramBridge`] is made.
-pub struct Rendezvous<C> {
+/// RENDEZVOUS(RV_ACCEPT), a datagram UP_NEW and RENDEZVOUS(RV_REMOTE). Core picks the datagram listener (the
+/// route's core config, CORE_CFG(ROUTE_MEDIA), §12.10), the admitted datagram transport (by the protocol word
+/// the route names), and the session; it never tells the plane which transport or listener served it, nor the
+/// transport which plane asked. The services hold it as `Rendezvous<dyn DatagramCarrier>`.
+pub struct Rendezvous<C: ?Sized> {
     carrier: C,
 }
 
@@ -92,8 +72,11 @@ impl<C: DatagramCarrier> Rendezvous<C> {
     }
 }
 
-impl<C: DatagramCarrier> DatagramRendezvous for Rendezvous<C> {
-    fn accept<'a>(
+impl<C: DatagramCarrier + ?Sized> Rendezvous<C> {
+    /// A client's offer: bind/choose the listener, `TransportPort::begin(ROLE_DATAGRAM, CONN_ACCEPT)`,
+    /// `event(Rendezvous(offer))`, return the transport's RENDEZVOUS text and a bridge that carries the datagram
+    /// session's streams to the plane session as exchange `exchange` (FROM_CLIENT pieces, EX_MSG back).
+    pub fn accept<'a>(
         &'a self,
         route: u32,
         offer: &'a str,
@@ -111,7 +94,11 @@ impl<C: DatagramCarrier> DatagramRendezvous for Rendezvous<C> {
         })
     }
 
-    fn dial<'a>(
+    /// An upstream dial (round 27: with its opening): `begin(ROLE_DATAGRAM, CONN_DIAL)` with `ConnInfo.head` =
+    /// `opening` (nested PAIR* records, `media` = <kind> lines then `channel` = <label> lines, ≥ 1; empty or any
+    /// other name = `Invalid`, never dialled); returns the local offer and the bridge (FROM_UPSTREAM). The bridge
+    /// keeps `opening` and refuses, in `remote`, an answered leg that does not mirror it.
+    pub fn dial<'a>(
         &'a self,
         route: u32,
         opening: &'a [u8],

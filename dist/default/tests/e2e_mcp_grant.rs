@@ -304,11 +304,15 @@ tools:
       mechanism: cert_spki
     tools_allow:
       {GRANTED}:
-        schema_hash: "{granted}"
         description: "{DESCRIPTION}"
       {UNGRANTED}:
-        schema_hash: "{ungranted}"
         description: "{DESCRIPTION}"
+trust:
+  tools:
+    {SERVER}:
+      items:
+        {GRANTED}: "{granted}"
+        {UNGRANTED}: "{ungranted}"
 "#,
             key = key_file.display(),
             admin_sha256 = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes()),
