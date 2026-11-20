@@ -27,6 +27,8 @@
 //! Every refusal is `R_NOT_TRUSTED`, the same answer for every plane, and is audited
 //! [`AUDIT_DESTINATION_UNVERIFIED`].
 
+use std::sync::Arc;
+
 use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
 use busbar_plugin_abi::plane::{
     DISTRUST_CHANGED, DISTRUST_NOT_APPROVED, DISTRUST_QUARANTINED, DISTRUST_UNKNOWN,
@@ -106,9 +108,29 @@ pub fn verify(
     subject: &str,
     flags: u32,
 ) -> Result<Origin, Unverified> {
-    let verdict = match book.verify_destination(plane, subject) {
+    judged(
+        book.verify_destination(plane, subject),
+        || upstreams.get(subject).is_some(),
+        audit,
+        plane,
+        subject,
+        flags,
+    )
+}
+
+/// The one judgement: `held` is the trust book's answer for the subject, `configured` whether core
+/// config names it. A refusal is audited.
+fn judged(
+    held: Result<(), Distrust>,
+    configured: impl FnOnce() -> bool,
+    audit: &TrustAudit,
+    plane: &str,
+    subject: &str,
+    flags: u32,
+) -> Result<Origin, Unverified> {
+    let verdict = match held {
         Ok(()) => Ok(Origin::Approved),
-        Err(Distrust::Unknown) if upstreams.get(subject).is_some() => Ok(Origin::Config),
+        Err(Distrust::Unknown) if configured() => Ok(Origin::Config),
         Err(Distrust::Unknown) => Err(Unverified::Unregistered),
         Err(_) if flags & TGT_SIGHT != 0 => Ok(Origin::Sighting),
         Err(why) => Err(Unverified::Distrusted(why)),
@@ -117,6 +139,44 @@ pub fn verify(
         audit.record(AUDIT_DESTINATION_UNVERIFIED, plane, subject, why.word());
     }
     verdict
+}
+
+/// ONE PLANE INSTANCE'S VERIFY, as its seat's member walk runs it on every member it has in hand,
+/// before any byte of the request is sent to it. The walk holds only members its seat composed
+/// from the operator's config (its registrations, and the members of its groups or of its
+/// provider catalog): a member in hand is a destination core config names. So origin config
+/// approves it unless the trust book holds the subject, and then the book decides, as [`verify`]
+/// does. A member the book does not hold (every member of a plane that declares no trust keys) is
+/// never refused by this step.
+#[derive(Clone)]
+pub struct SeatVerify {
+    /// The kernel's trust judge. `None` = no durable trust record is attached: no book holds a
+    /// subject, so none is decided by one.
+    book: Option<Arc<TrustBook>>,
+    audit: Arc<TrustAudit>,
+    plane: Arc<str>,
+}
+
+impl SeatVerify {
+    /// The Verify of plane instance `plane` over the kernel's trust judge `book`.
+    #[must_use]
+    pub fn new(book: Option<Arc<TrustBook>>, plane: &str) -> Self {
+        Self {
+            book,
+            audit: Arc::new(TrustAudit::tracing()),
+            plane: Arc::from(plane),
+        }
+    }
+
+    /// THE VERIFY STEP for `subject`, a member the seat composed from config, attempted with the
+    /// target's TGT_* `flags`.
+    pub fn member(&self, subject: &str, flags: u32) -> Result<Origin, Unverified> {
+        let held = self.book.as_deref().map_or(Err(Distrust::Unknown), |book| {
+            book.verify_destination(&self.plane, subject)
+        });
+        // The walk reached the subject through the seat's composed targets: config names it.
+        judged(held, || true, &self.audit, &self.plane, subject, flags)
+    }
 }
 
 #[cfg(test)]

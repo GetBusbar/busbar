@@ -104,12 +104,13 @@ impl Drop for Upstream {
     }
 }
 
-/// The rate card entry pricing [`MODEL`] per token, every open class explicit 0.
+/// The rate card entry pricing [`MODEL`] per token (an unwritten write tier at the input rate, as
+/// 1.5.5 billed it), every open class explicit 0.
 fn rate_card() -> Value {
     json!({
         MODEL: {
-            "input_utok": 2000, "output_utok": 8000,
             "units": {
+                "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000,
                 "search_units": 0, "classifications": 0, "web_fetch_requests": 0,
                 "unitemized_tokens": 0, "images": 0, "audio_ms": 0,
                 "guardrail_automated_reasoning_policies": 0,
@@ -154,13 +155,13 @@ fn deployment(dir: &Path, data: u16, admin: u16, upstream: &Upstream) -> (Value,
                 "health": { "mode": "active", "interval_secs": 1, "timeout_secs": 1 }
             }
         },
-        "models": { MODEL: { "provider": "mock" } },
-        "pools": { "priced": { "members": [{ "model": MODEL }] } },
-        "llm": {
-            "insecure_transport": { "accept": "plaintext", "reason": "loopback scripted upstream" }
-        },
-        "rate_card": rate_card(),
-        "per_request_fee": 0
+        "pools": {
+            "models": { MODEL: { "provider": "mock" } },
+            "priced": { "members": [{ "model": MODEL }] },
+            "insecure_transport": { "accept": "plaintext", "reason": "loopback scripted upstream" },
+            "rate_card": rate_card(),
+            "fees": { "per_request": 0 }
+        }
     });
     let providers = json!({
         "mock": { "protocol": "openai", "base_url": upstream.base_url(), "error_map": {} }

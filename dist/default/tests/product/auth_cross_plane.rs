@@ -35,7 +35,6 @@ async fn test_open_door_regardless_of_upstream_creds() {
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             serde_json::json!({
                 "providers": {},
-                "models": {},
                 "auth": { "chain": [] },
                 "store": { "module": module, "settings": settings },
                 "advanced": {  },

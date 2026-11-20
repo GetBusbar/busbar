@@ -1384,8 +1384,9 @@ pub struct Connection {
     /// The entry's credential reference (`api_key`), for the binding only; never a plane's.
     pub credential: Option<busbar_contract::json::Value>,
     /// The keys the bound auth style declares in its settings schema (D_STYLE_SCHEMA), handed to that auth image
-    /// as the binding's settings. Never a plane's.
-    pub auth_settings: busbar_contract::json::Map,
+    /// as the binding's settings, as an opaque settings carrier (names only in `Debug`, wiped on drop). Never a
+    /// plane's.
+    pub auth_settings: busbar_contract::plugin_settings::Settings,
     /// The keys the referencing plane owns, as its schema accepted them. Never holds a core key.
     pub plane: busbar_contract::json::Map,
 }
@@ -1402,7 +1403,7 @@ impl std::fmt::Debug for Connection {
             .field("core", &keys(&self.core))
             .field("allow_metadata_hosts", &self.allow_metadata_hosts.len())
             .field("credential", &self.credential.is_some())
-            .field("auth_settings", &keys(&self.auth_settings))
+            .field("auth_settings", &self.auth_settings.key_names())
             .field("plane", &keys(&self.plane))
             .finish()
     }
@@ -1527,17 +1528,26 @@ pub fn resolve_connection(
         }
     }
 
-    if refused.is_empty() {
-        Ok(Connection {
+    // The binding's settings leave as the opaque settings carrier the auth image is handed.
+    let auth_settings = busbar_contract::json::from_value::<
+        busbar_contract::plugin_settings::Settings,
+    >(&busbar_contract::json::Value::from(auth_settings));
+    match auth_settings {
+        Ok(auth_settings) if refused.is_empty() => Ok(Connection {
             provider,
             core,
             allow_metadata_hosts,
             credential,
             auth_settings,
             plane,
-        })
-    } else {
-        Err(refused)
+        }),
+        Ok(_) => Err(refused),
+        Err(_) => {
+            refused.push(format!(
+                "`{entry_at}` (referenced by `{at}`): the keys its auth style declares are not a settings object"
+            ));
+            Err(refused)
+        }
     }
 }
 

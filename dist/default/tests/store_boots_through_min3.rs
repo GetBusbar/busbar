@@ -52,7 +52,7 @@ fn write_config(dir: &Path, data: u16, admin: u16, store: &json::Value) {
              admin_require_mtls: false\nplugins: {plugins}\nstore: {store}\n\
              identity-providers:\n  admin-tokens:\n    module: admin-tokens\n    settings:\n      \
              token: {{ env: BUSBAR_ADMIN_TOKEN }}\n\
-             auth:\n  chain: []\n  admin_auth: [admin-tokens]\nproviders: {{}}\nmodels: {{}}\n",
+             auth:\n  chain: []\n  admin_auth: [admin-tokens]\nproviders: {{}}\n",
             plugins = common::plugins::trusted_config_document(&dir.join("plugins")),
         ),
     )

@@ -2159,47 +2159,6 @@ pub(crate) use undeclared_secret_refs::undeclared_secret_refs;
 mod check;
 pub use check::{check, check_with, no_root_rules, Check, Refusal};
 
-fn validate_token_endpoint_fields(
-    provider_name: &str,
-    provider_cfg: &crate::config::providers::ResolvedProvider,
-    _style: &str,
-    style_flags: u32,
-    cfg: &RootCfg,
-    unset_env_vars: &[String],
-    errors: &mut Vec<String>,
-) {
-    if style_flags & busbar_contract::abi::auth::STYLE_ENDPOINT_TOKEN_URL == 0 {
-        return;
-    }
-    let Some(target) = provider_cfg.token_url.as_deref() else {
-        return;
-    };
-    if !target.contains("://")
-        && unset_env_vars
-            .iter()
-            .any(|v| !v.is_empty() && target.contains(v))
-    {
-        return;
-    }
-    let posture = MetadataPosture::global(cfg).for_provider(provider_cfg);
-    // The metadata matcher accepts HTTP URLs or bare authorities. Read other declared endpoint
-    // families with the shared parser first; their spelling must not bypass the host policy.
-    let authority = busbar_contract::net::target_host(target).map(|host| {
-        if host.contains(':') {
-            format!("[{host}]")
-        } else {
-            host
-        }
-    });
-    if let Some(host) = metadata_blocked(
-        authority.as_deref().unwrap_or(target),
-        &posture.blocked_hosts,
-    ) {
-        let target = busbar_kernel_egress::trust::net::redact_userinfo(target);
-        errors.push(coded::config_provider_destination_blocked(format!("provider '{provider_name}' token_url '{target}' targets a blocked cloud-metadata host '{host}' (the client secret is POSTed there; cloud-metadata/IMDS endpoints are denied and no configuration admits them)")).into());
-    }
-}
-
 fn validate_providers_with(
     _known: &[&str],
     cfg: &RootCfg,
@@ -2306,33 +2265,10 @@ fn validate_providers_with(
             }
         }
 
-        validate_token_endpoint_fields(
-            provider_name,
-            provider_cfg,
-            style,
-            style_flags,
-            cfg,
-            unset_env_vars,
-            errors,
-        );
-        if style_flags & busbar_contract::abi::auth::STYLE_ENDPOINT_TOKEN_URL != 0 {
-            let settings_concrete = !provider_cfg
-                .token_url
-                .as_deref()
-                .is_some_and(is_env_placeholder);
-            let plaintext = provider_cfg
-                .token_url
-                .as_deref()
-                .filter(|_| settings_concrete)
-                .and_then(token_url_plaintext_refusal);
-            if let Some(refusal) = plaintext {
-                errors.push(format!("provider '{provider_name}' {refusal}"));
-            }
-        }
-
-        // KA-F34: core never reads the credential's contents. Its format (and any endpoint inside it)
-        // is the declaring auth image's: the image states the endpoint it dials in `check`, which core
-        // judges at open (BUSBAR-3160) and again at every FETCH (TLS and the metadata guard).
+        // KA-F34: core reads neither the credential's contents nor the style's settings (a token
+        // endpoint included). The declaring auth image states every endpoint it dials in `check`;
+        // the loader refuses a plaintext one (BUSBAR-3160) and a cloud-metadata one (BUSBAR-3132)
+        // when the instance opens, and the FETCH guard judges each dial again.
         if style_flags & busbar_contract::abi::auth::STYLE_ENDPOINT_FROM_CREDENTIAL != 0
             && provider_cfg.api_key.is_none()
         {
@@ -2385,19 +2321,6 @@ fn grant_list_refusal(at: &str, list: &[String]) -> Option<String> {
         format!(
             "{at}: \"{GRANT_ALL}\" grants every member of the kind and must be the list's only entry \
              (`[\"{GRANT_ALL}\"]`); it is not part of a name and does not combine with names"
-        )
-    })
-}
-
-/// THE HOST'S TRANSPORT RULE FOR A TOKEN ENDPOINT: the client secret is POSTed there, so plaintext
-/// http is refused for every host. SEC-2 (#297 model A): no private or loopback host is exempt. The
-/// endpoint's own syntax (and any other scheme) stays the auth owner's to judge.
-fn token_url_plaintext_refusal(token_url: &str) -> Option<String> {
-    use busbar_contract::net::scheme_is;
-    scheme_is(token_url, http::uri::Scheme::HTTP.as_str()).then(|| {
-        let token_url = busbar_kernel_egress::trust::net::redact_userinfo(token_url);
-        format!(
-            "token_url must use https (got '{token_url}'); it carries the client secret, and no private or loopback host is exempt"
         )
     })
 }

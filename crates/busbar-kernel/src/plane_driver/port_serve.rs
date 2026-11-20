@@ -654,6 +654,8 @@ struct WalkEnd {
     wait: Option<u32>,
     /// Why the last attempt sent no request (a `FACT_UNSENT` value), named on the exhausted piece.
     unsent: Option<u32>,
+    /// The refusal the walk's own judgement gives the unit ([`Members::refusal`]).
+    refusal: Option<u32>,
 }
 
 impl WalkEnd {
@@ -661,6 +663,7 @@ impl WalkEnd {
         Self {
             wait: members.retry_after(),
             unsent: members.unsent(),
+            refusal: members.refusal(),
         }
     }
 }
@@ -890,11 +893,15 @@ async fn exhausted<K: Calls + ?Sized>(
     end: WalkEnd,
     local_quota: bool,
 ) -> Result<(), SessionError> {
-    let WalkEnd { wait, unsent } = end;
+    let WalkEnd {
+        wait,
+        unsent,
+        refusal,
+    } = end;
     let code = if local_quota {
         busbar_plugin_abi::fail::refused::R_RATE_LIMITED
     } else {
-        R_NO_ROUTE
+        refusal.unwrap_or(R_NO_ROUTE)
     };
     let refusal = drive.refusals.for_core(req.route, code);
     let before = ran.client.len();
