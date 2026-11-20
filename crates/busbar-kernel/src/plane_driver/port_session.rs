@@ -1395,32 +1395,70 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     ) -> Result<(Self, Answer), SessionError> {
         let data = effects.data().cloned();
         if let Some(data) = &data {
-            let withheld = data.withheld();
-            let lent = |name: &str| !withheld.iter().any(|w| w.eq_ignore_ascii_case(name));
-            if !data.is_live()
-                || data.route() != req.route
+            // Each refusal names the check that failed: a static why, never a value of the request.
+            let not_driven = |why: &'static str| {
+                tracing::warn!(why, "a DATA plane input is not its admitted request");
+                SessionError::NotDriven
+            };
+            if !data.is_live() {
+                return Err(not_driven("the admitted request is no longer live"));
+            }
+            if data.route() != req.route
                 || data
                     .selected()
                     .is_some_and(|selected| selected.request().route() != req.route)
-                || req.request_id != data.binding().invocation().request_id().get()
-                || req.auth != busbar_plugin_abi::plane::AUTH_PRINCIPAL
-                || req.identity != data.identity().identity_records()
-                || req.method != data.snapshot().method()
+            {
+                return Err(not_driven("the plane input names another route"));
+            }
+            if req.request_id != data.binding().invocation().request_id().get() {
+                return Err(not_driven("the plane input names another request"));
+            }
+            if req.auth != busbar_plugin_abi::plane::AUTH_PRINCIPAL {
+                return Err(not_driven("the plane input is not a principal's"));
+            }
+            if req.identity != data.identity().identity_records() {
+                return Err(not_driven("the plane input carries another identity"));
+            }
+            if req.method != data.snapshot().method()
                 || req.path != data.snapshot().path()
                 || req.query != data.snapshot().query()
-                || body != data.snapshot().body()
-                || !req
-                    .headers
-                    .iter()
-                    .map(|field| (field.name.get(), field.value.get()))
-                    // The plane is lent the snapshot's fields minus the withheld carriers.
-                    .eq(data.snapshot().headers().filter(|(name, _)| lent(name)))
-                || !effects
-                    .invocation()
-                    .is_some_and(|context| context.same_unit(data.context()))
-                || calls.resource_scoped(req.route) != data.selected().is_some()
             {
-                return Err(SessionError::NotDriven);
+                return Err(not_driven("the plane input names another method or target"));
+            }
+            if body != data.snapshot().body() {
+                return Err(not_driven("the plane input carries another body"));
+            }
+            // The plane is lent the snapshot's fields by the one rule that lends them (`HttpIn::each_header`):
+            // never a client credential field nor a declared carrier, whatever the route's chain read, and never
+            // the route's withheld carriers. No credential is ever lent to make the two heads equal.
+            let mut admitted = super::port::HttpIn::new(
+                super::port::HttpHead::Snapshot(Arc::clone(data.snapshot())),
+                bytes::Bytes::new(),
+                req.request_id,
+            );
+            admitted.withhold(Arc::clone(data.withheld()));
+            let mut lent = req.headers.iter();
+            let mut same = true;
+            admitted.each_header(|name, value| {
+                same &= lent
+                    .next()
+                    .is_some_and(|field| field.name.get() == name && field.value.get() == value);
+            });
+            if !same || lent.next().is_some() {
+                return Err(not_driven(
+                    "the plane input's header fields are not the admitted request's lent fields",
+                ));
+            }
+            if !effects
+                .invocation()
+                .is_some_and(|context| context.same_unit(data.context()))
+            {
+                return Err(not_driven("the plane input runs under another unit"));
+            }
+            if calls.resource_scoped(req.route) != data.selected().is_some() {
+                return Err(not_driven(
+                    "the route's resource selection is not the admission's",
+                ));
             }
         } else if calls.resource_scoped(req.route) {
             // Factual resource selection alone never grants preparatory plugin dispatch.
