@@ -2479,6 +2479,7 @@ fn gate_hook(plugin: &str, timeout_ms: u64) -> config::HookCfg {
         signals: Vec::new(),
         groups: Vec::new(),
         phase: Vec::new(),
+        child_dispatch: None,
     }
 }
 
