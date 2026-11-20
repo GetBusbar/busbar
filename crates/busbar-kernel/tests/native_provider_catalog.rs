@@ -270,16 +270,20 @@ fn same_provider_gets_each_reached_images_projection_and_unrelated_images_cannot
     );
 }
 
+/// DESIGN-REFINE PROVIDERS: an entry belongs to the plane declaring its protocol, and that plane judges it at load
+/// whether or not a member references it. There is no "reached" rule.
 #[test]
-fn deployment_plane_property_without_reach_refuses_even_when_an_image_admits_it() {
+fn an_unreferenced_deployed_entry_is_judged_by_the_plane_declaring_its_protocol() {
     let deployment = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: key}}\n    required_option: authored\n";
-    let error = refused(
-        CATALOG,
-        deployment,
-        &[plane("chat", &["wire-a", "wire-b"], SCHEMA)],
+    let planes = [plane("chat", &["wire-a", "wire-b"], SCHEMA)];
+    resolved(CATALOG, deployment, &planes);
+    let stray = deployment.replace(
+        "required_option: authored",
+        "required_option: authored\n    stray_option: x",
     );
+    let error = refused(CATALOG, &stray, &planes);
     assert!(
-        error.contains("config.yaml providers.p.required_option: provider is not reached"),
+        error.contains("config.yaml providers.p.stray_option: the plane declaring protocol `wire-a` owns no such provider key"),
         "{error}"
     );
 }
@@ -429,7 +433,7 @@ fn declared_pattern_properties_own_header_options_without_core_header_knowledge(
     let wrong = catalog.replace("X-Option", "X-Unknown");
     assert!(
         refused(&wrong, deploy, &[plane("chat", &["wire-a"], schema)])
-            .contains("no reached image owns")
+            .contains("owns no such provider key")
     );
 }
 
