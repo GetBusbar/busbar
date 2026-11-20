@@ -524,7 +524,7 @@ enum Fixed {
 }
 
 /// THE IDENTITY a unit was admitted under, first-hand: the provider (the line's auth name) and
-/// who it identified, without its credential (held apart, [`Inbound::with_credential`]).
+/// who it identified, without its credential (held apart).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Admitted {
     /// The provider name.
@@ -2013,15 +2013,6 @@ impl Inbound {
         };
         unit.claimed = true;
         Ok(admission)
-    }
-
-    /// The unit's credential while it waits for its claim. The claim moves it into the claimed
-    /// request (SP-AU6), so a claimed unit lends nothing here.
-    fn with_credential<R>(&self, unit: u64, f: impl FnOnce(&Secret<String>) -> R) -> Option<R> {
-        self.units()
-            .get(&unit)
-            .and_then(|u| u.credential.as_ref())
-            .map(f)
     }
 
     pub fn exit(&self, unit: u64) {

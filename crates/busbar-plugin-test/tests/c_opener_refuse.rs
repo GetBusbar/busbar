@@ -215,7 +215,7 @@ pub(crate) mod fixture {
     }
 
     /// The `select_resources` variant (`PlaneReq::route`) that asks a host service during the pure call.
-    const ASK_HOST: u32 = 5;
+    pub(super) const ASK_HOST: u32 = 5;
 
     pub fn pieces() -> usize {
         PIECES.replace(0)

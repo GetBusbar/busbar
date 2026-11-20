@@ -13,12 +13,11 @@
 //! | it hands a message for the stream to hyper | [`Output::handed`] |
 //! | HTTP/2 dial: it hands a request to hyper, in order | [`Output::submit`]; hyper's `Labels::request(wire)` -> [`Output::assigned`] |
 //! | the engine's BODY piece | [`Output::given`] |
-//! | the engine's END piece (or REFUSE) | [`Output::engine_end`] |
-//! | the engine's RESET piece | [`Output::engine_reset`] |
+//! | the engine's END piece (or REFUSE) | `Output::engine_end` |
+//! | the engine's RESET piece | `Output::engine_reset` |
 //! | hyper's `Labels::end` for a label | [`Output::finished`] (before passing the label on to `MemLabels`) |
 //! | hyper drops the stream's outbound body unfinished | [`Output::dropped`], and when it answers a label, `MemLabels::end(label, Ended::Failed(0))` |
-//! | the engine's CLOSE piece | [`Output::fail_open`] |
-//! | every answer | `MemIo::flush(out, &mut output)`, then [`Output::drain_ends`] |
+//! | every answer | `MemIo::flush(out, &mut output)`, then `Output::drain_ends` |
 //!
 //! A stream leaves the table when its end mark is written; a label that names no stream in the table (never
 //! announced, or ended) leaves as the connection's: stream 0, control.
@@ -143,6 +142,7 @@ impl Output {
         }
     }
 
+    #[cfg(test)]
     /// The engine's END piece (`refusal`: its REFUSE piece). An end hyper reached first is stated now.
     fn engine_end(&mut self, stream: u64, refusal: bool) {
         let Some(w) = self.streams.get_mut(&stream) else {
@@ -156,6 +156,7 @@ impl Output {
         }
     }
 
+    #[cfg(test)]
     /// The engine's RESET piece. A message that never reached hyper, or that hyper already finished, fails
     /// here; one hyper is still writing fails when hyper gives it up (its body is dropped, or RST_STREAM).
     fn engine_reset(&mut self, stream: u64) {
@@ -201,14 +202,7 @@ impl Output {
             .map(|(wire, _)| u64::from(*wire))
     }
 
-    /// The engine ends the session: every stream still open ends failed.
-    fn fail_open(&mut self) {
-        let open: Vec<u64> = self.streams.keys().copied().collect();
-        for stream in open {
-            self.close(stream, END_FAILED, 0);
-        }
-    }
-
+    #[cfg(test)]
     /// Writes the end marks this session states itself. `false`: the answer is full; call again.
     fn drain_ends<W: RecordPut>(&mut self, out: &mut W) -> bool {
         while let Some(end) = self.ends.pop() {
