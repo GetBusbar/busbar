@@ -1094,3 +1094,86 @@ async fn unknown_trust_write_without_proof_stays_503() {
     assert_eq!(approved_at(&restarted), None);
     assert_eq!(ran.load(Ordering::SeqCst), 1, "nothing is decided again");
 }
+
+/// Issue #469 F1 (DES-345 §1): an Idempotency-Key's held answer expires on the store's clock, the
+/// one every node shares, never on the clock of the node a request lands on. A node whose clock runs
+/// past the replay window (`IDEMPOTENCY_TTL_SECS`) against the store still replays the held answer;
+/// were it to judge on its own clock it would run the unit adjust again: a second ledger effect.
+#[tokio::test]
+async fn a_node_clock_ahead_replays_a_held_answer_and_never_adjusts_again() {
+    use crate::root::units_admin::{AdminRequest, TestAdminRequest};
+    use busbar_core_admin::idempotency::{durable, IDEMPOTENCY_TTL_SECS};
+    use busbar_core_admin::KernelVerb;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const STORE_S: u64 = 1_000_000_000;
+    let backend = Arc::new(busbar_kernel::persistence::test_backend::Backend::default());
+    backend.now.store(STORE_S, Ordering::SeqCst);
+    let core =
+        Arc::new(busbar_kernel::persistence::test_backend::attach(Arc::clone(&backend)).await);
+    let store = Arc::new(durable::scoped_store(core).unwrap());
+    let replay_store: super::ReplayStore = Arc::new(move || Some(Arc::clone(&store)));
+    let ran = AtomicUsize::new(0);
+    let request = |at: u64| {
+        AdminRequest::test_fixture(TestAdminRequest {
+            method: "POST".into(),
+            path: "/api/v1/admin/units/adjust".into(),
+            credential: None,
+            headers: vec![("idempotency-key".into(), "adjust-once".into())],
+            body: br#"{"subject":"team-a","units":5}"#.to_vec(),
+            at,
+            unit: 1,
+        })
+    };
+    let ask = async |cache: &super::ReplayCache, request: &AdminRequest| {
+        super::replayable(
+            cache,
+            Some(&replay_store),
+            super::ReplayScope {
+                verb: KernelVerb::Adjust,
+                actor: "op",
+            },
+            request,
+            request.body(),
+            None,
+            super::ReplayContext::None,
+            || async {
+                ran.fetch_add(1, Ordering::SeqCst);
+                Ok(super::EffectAnswer::applied(AdminAnswer {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: br#"{"adjusted":5}"#.to_vec(),
+                }))
+            },
+        )
+        .await
+        .expect("the adjust answers")
+    };
+
+    // The first node is in step with the store.
+    let first = ask(&super::ReplayCache::new(), &request(STORE_S)).await;
+    assert_eq!(first.status, 200);
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+
+    // A second node (its own cache) whose clock runs a whole replay window ahead of the store.
+    let skewed = request(STORE_S + IDEMPOTENCY_TTL_SECS + 100);
+    let again = ask(&super::ReplayCache::new(), &skewed).await;
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        1,
+        "the held answer is live on the store's clock: the adjust must not run twice"
+    );
+    assert_eq!(again, as_replayed(&first));
+
+    // Past the window on the store's clock the key is free again.
+    backend
+        .now
+        .store(STORE_S + IDEMPOTENCY_TTL_SECS + 1, Ordering::SeqCst);
+    let later = ask(&super::ReplayCache::new(), &request(STORE_S)).await;
+    assert_eq!(later.status, 200);
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        2,
+        "the window is the store's: a node behind it does not hold the key past it"
+    );
+}
