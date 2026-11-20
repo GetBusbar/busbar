@@ -67,3 +67,30 @@ fn a_key_answer_sent_as_a_response_leaves_no_copy_once_the_response_is_dropped()
     }
     proof.assert_absent("the key answer's response body");
 }
+
+/// The answer reads as the view with the secrets beside it, whatever bytes they hold.
+#[test]
+fn a_key_answer_is_the_view_with_its_secrets_escaped() {
+    let view = view();
+    let issued = IssuedAnswer {
+        kind: "aws-sigv4",
+        public_id: "AKIA0000",
+        secret: "s/e\"c\\r\u{1}t",
+    };
+    let answer = secret_key_answer(&view, "tok\"en\n", Some(issued)).expect("an answer");
+    let read = busbar_contract::json::parse_value(answer.as_slice()).expect("JSON");
+    let want = json!({
+        "id": "vk_wipe",
+        "name": "wipe-proof",
+        "state": "active",
+        "expires_at": 1_900_000_000_u64,
+        "group_provisioned": false,
+        "credentials": [],
+        "token": "tok\"en\n",
+        "issued": [{"kind": "aws-sigv4", "public_id": "AKIA0000", "secret": "s/e\"c\\r\u{1}t"}]
+    });
+    assert_eq!(read, want);
+    let bare = secret_key_answer(&json!({}), "t", None).expect("an answer");
+    assert_eq!(bare.as_slice(), br#"{"token":"t"}"#);
+    assert!(secret_key_answer(&json!([]), "t", None).is_none());
+}

@@ -151,7 +151,9 @@ pub trait ConfigBinder: Send + Sync + 'static {
     /// value is never written back: one found anywhere else => NotAReference naming the pointer (core text; the
     /// write-back is skipped, logged and audited, the instance keeps serving). An n that was not bound =>
     /// NotAReference (the plugin invented one).
-    fn unbind_refs(&self, instance: u64, bound: &[u8]) -> Result<Vec<u8>, BindError>;
+    /// The answer is wiped custody: a 1.x literal left at a secret position travels in it, and the work is done on
+    /// the bytes, never in a JSON tree (#436).
+    fn unbind_refs(&self, instance: u64, bound: &[u8]) -> Result<SecureVec, BindError>;
     /// Custody's lookup. None for an unknown instance or an out-of-range handle.
     fn secret(&self, instance: u64, handle: u32) -> Option<busbar_contract::secret_ref::SecretRef>;
     /// The connector's lookup for OPEN/STARTTLS/FETCH `trust`.

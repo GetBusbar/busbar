@@ -101,3 +101,63 @@ fn unbinding_a_settled_bag_leaves_no_copy_of_the_resolved_value() {
     }
     proof.assert_absent("unbind_refs: the settled bag's resolved value");
 }
+
+/// The byte walk keeps what a tree would: markers back to their text, a resolved value back to its
+/// reference at its own pointer or a moved D_REF_PATH one, everything else as written; and it refuses what
+/// the tree refused.
+#[test]
+fn unbinding_on_the_bytes_restores_markers_and_values_and_refuses_the_rest() {
+    let b = binder();
+    let cfg = br#"{"token":{"env":"T"},"db":{"env":"DB"},"list":[1,-2.5e3,true,null,"x\"y"]}"#;
+    let bound = b
+        .bind(5, cfg, &["/token"], &[], &[], &["/db", "/moved"])
+        .expect("binds");
+    let resolved = run(b.resolve_refs(5, 0, bound, &Holding(SecureVec::from(&b"va\"l\\ue"[..]))))
+        .expect("resolves");
+    let read: Value = busbar_contract::json::parse_value(&resolved).expect("json");
+    assert_eq!(
+        busbar_contract::json::pointer(&read, "/db"),
+        Some(&json!("va\"l\\ue"))
+    );
+    assert_eq!(
+        busbar_contract::json::pointer(&read, "/token"),
+        Some(&json!({"$secret": 1}))
+    );
+
+    let settled = [
+        r#" { "token" : {"$secret":1}, "moved":"va\"l"#,
+        "\x5cu005cue\x22",
+        r#", "list":[1,-2.5e3,true,null,"x\"y"], "n":{} } "#,
+    ]
+    .concat();
+    let back: Value =
+        busbar_contract::json::parse_value(&b.unbind_refs(5, settled.as_bytes()).expect("unbinds"))
+            .expect("json");
+    assert_eq!(
+        back,
+        busbar_contract::json::parse_value(
+            br#"{"token":{"env":"T"},"moved":{"env":"DB"},"list":[1,-2.5e3,true,null,"x\"y"],"n":{}}"#
+        )
+        .expect("json")
+    );
+
+    let cases: [(&[u8], Option<&str>); 7] = [
+        (br#"{"elsewhere":"va\"l\\ue"}"#, Some("/elsewhere")),
+        (br#"{"a":{"$secret":9}}"#, Some("/a")),
+        (br#"{"a":{"$secret":1,"b":2}}"#, Some("/a")),
+        (br#"{"a":{"$secret":01}}"#, None),
+        (br#"{"a":[1,]}"#, None),
+        (br#"{"a":tru}"#, None),
+        (br#"{"a":1} x"#, None),
+    ];
+    for (bad, at) in cases {
+        assert!(
+            matches!(
+                b.unbind_refs(5, bad),
+                Err(super::BindError::NotAReference { pointer }) if at.is_none_or(|at| *pointer == *at)
+            ),
+            "{}",
+            String::from_utf8_lossy(bad)
+        );
+    }
+}

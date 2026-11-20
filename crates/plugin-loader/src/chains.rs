@@ -1251,11 +1251,10 @@ impl Registry {
             return Ok(());
         };
         let unmarked = strip_marker(out.config, s.name)?;
-        let config_json = SecureVec::from(
-            self.binder
-                .unbind_refs(id, unmarked.as_deref().unwrap_or(out.config))
-                .map_err(|e| bind_error(s.name, e))?,
-        );
+        let config_json = self
+            .binder
+            .unbind_refs(id, unmarked.as_deref().unwrap_or(out.config))
+            .map_err(|e| bind_error(s.name, e))?;
         json::parse_value(config_json.as_slice())
             .map_err(|_| plan_error(format!("{}: open CONFIG is not valid JSON", s.name)))?;
         let mut core_cfg = Vec::new();
@@ -1270,7 +1269,7 @@ impl Registry {
                 Ok(value_json) => core_cfg.push(CoreCfg {
                     section: head.section,
                     name: String::from_utf8_lossy(name).into(),
-                    value_json: SecureVec::from(value_json),
+                    value_json,
                 }),
                 Err(e) => {
                     return Err(bind_error(s.name, e));

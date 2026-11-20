@@ -16,7 +16,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use busbar_contract::json::SchemaCheck;
 use busbar_contract::secret_ref::{context, SecretRef, Sugars};
-use busbar_contract::secure::SecureVec;
+use busbar_contract::secure::{decode_json_string, push_json_string, SecureVec};
+use busbar_contract::spans::{self, MAX_JSON_DEPTH};
 use serde_json::{Map, Value};
 
 use super::{pem, pointer, BindError, BoxFut, ConfigBinder, DestDef, TrustAnchor};
@@ -441,20 +442,33 @@ fn replace(doc: &mut Value, at: &str, key: &str, handle: usize) {
     }
 }
 
-/// `{"$secret": n}` (or `$trust`/`$dest`) as the binder writes it: one key, a positive integer.
-fn read_marker(map: &Map<String, Value>) -> Option<(&'static str, usize)> {
-    if map.len() != 1 {
-        return None;
+/// The marker word a key is, if it is one.
+fn marker_word(key: &str) -> Option<&'static str> {
+    match key {
+        SECRET => Some(SECRET),
+        TRUST => Some(TRUST),
+        DEST => Some(DEST),
+        _ => None,
     }
-    let (key, value) = map.iter().next()?;
-    let key = match key.as_str() {
-        SECRET => SECRET,
-        TRUST => TRUST,
-        DEST => DEST,
-        _ => return None,
-    };
-    let n = usize::try_from(value.as_u64()?).ok()?;
-    Some((key, n))
+}
+
+/// `{"$secret": n}` (or `$trust`/`$dest`) as the binder writes it, read off the located object: one key (a
+/// repeated key counts once, the last value read, as a last-wins reader does), a non-negative integer written
+/// in digits. `Some(None)` = the object names a marker word but is not a marker; `None` = it names none.
+fn read_marker(b: &[u8], obj: &spans::Object) -> Option<Option<(&'static str, usize)>> {
+    let first = obj.members.iter().find_map(|m| marker_word(&m.key))?;
+    if obj.members.iter().any(|m| m.key != first) {
+        return Some(None);
+    }
+    let value = obj
+        .last(first)
+        .and_then(|m| b.get(m.value_start..m.value_end));
+    let n = value
+        .filter(|v| is_json_number(v) && v.iter().all(u8::is_ascii_digit))
+        .and_then(|v| std::str::from_utf8(v).ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .and_then(|n| usize::try_from(n).ok());
+    Some(n.map(|n| (first, n)))
 }
 
 /// Round 7: `{path, rotate_mb?, keep?}`; `path` passes today's destination admission (a non-empty path with no
@@ -489,81 +503,231 @@ fn dest_def(node: &Value) -> Option<DestDef> {
     })
 }
 
-/// Every marker back to its original text, and every resolved D_REF_PATH value back to its reference.
-fn restore(node: &mut Value, at: &mut String, entry: &Entry) -> Result<(), BindError> {
-    let mark = at.len();
-    match node {
-        Value::Object(map) => {
-            if let Some((key, n)) = read_marker(map) {
+/// A refusal at `at`.
+fn not_a_reference(at: &str) -> BindError {
+    BindError::NotAReference { pointer: at.into() }
+}
+
+/// `v` is one JSON number as the grammar spells it: `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`.
+fn is_json_number(v: &[u8]) -> bool {
+    let digits = |from: usize| {
+        v.iter()
+            .skip(from)
+            .take_while(|c| c.is_ascii_digit())
+            .count()
+    };
+    let mut i = usize::from(v.first() == Some(&b'-'));
+    match v.get(i) {
+        Some(b'0') => i += 1,
+        Some(b'1'..=b'9') => i += digits(i),
+        _ => return false,
+    }
+    if v.get(i) == Some(&b'.') {
+        let n = digits(i + 1);
+        if n == 0 {
+            return false;
+        }
+        i += 1 + n;
+    }
+    if matches!(v.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(v.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        let n = digits(i);
+        if n == 0 {
+            return false;
+        }
+        i += n;
+    }
+    i == v.len()
+}
+
+/// The JSON whitespace at `i` skipped.
+fn past_ws(b: &[u8], mut i: usize) -> usize {
+    while matches!(b.get(i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+        i += 1;
+    }
+    i
+}
+
+/// One stored text (an operator reference, PEM or dest object; never a resolved value) written into `out`.
+fn write_text(out: &mut SecureVec, text: &Value, at: &str) -> Result<(), BindError> {
+    serde_json::to_writer(&mut *out, text).map_err(|_| not_a_reference(at))
+}
+
+/// UNBIND ON THE BYTES (#436): the bag a plugin settled carries resolved plaintext at its D_REF_PATH positions,
+/// so it is never read into a tree, whose strings would be freed unwiped. The walk copies the bag's own spans
+/// into `out` (wiped custody, grown by copy-and-wipe), writes each marker's and each matched value's original
+/// text in its place, and decodes a string only into `scratch` (custody, wiped after each string) to digest it.
+struct Restore<'a> {
+    b: &'a [u8],
+    entry: &'a Entry,
+    out: SecureVec,
+    scratch: SecureVec,
+    at: String,
+}
+
+impl<'a> Restore<'a> {
+    /// The value at `i` (whitespace before it allowed), restored into `out`; returns one past its end.
+    fn value(&mut self, i: usize, depth: usize) -> Result<usize, BindError> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(not_a_reference(&self.at));
+        }
+        let i = past_ws(self.b, i);
+        match self.b.get(i) {
+            Some(b'{') => self.object(i, depth),
+            Some(b'[') => self.array(i, depth),
+            Some(b'"') => self.string(i),
+            Some(_) => {
+                let end = spans::value_end(self.b, i).ok_or_else(|| not_a_reference(&self.at))?;
+                let raw = &self.b[i..end];
+                if !(matches!(raw, b"true" | b"false" | b"null") || is_json_number(raw)) {
+                    return Err(not_a_reference(&self.at));
+                }
+                self.out.extend_from_slice(raw);
+                Ok(end)
+            }
+            None => Err(not_a_reference(&self.at)),
+        }
+    }
+
+    fn object(&mut self, i: usize, depth: usize) -> Result<usize, BindError> {
+        let obj = spans::members(self.b, i).ok_or_else(|| not_a_reference(&self.at))?;
+        match read_marker(self.b, &obj) {
+            Some(Some((key, n))) => {
+                let entry = self.entry;
                 let texts = match key {
                     SECRET => &entry.secret_text,
                     TRUST => &entry.trust_text,
                     _ => &entry.dest_text,
                 };
-                let text = n.checked_sub(1).and_then(|i| texts.get(i)).ok_or_else(|| {
-                    BindError::NotAReference {
-                        pointer: at.as_str().into(),
-                    }
-                })?;
-                *node = text.clone();
-                return Ok(());
+                let text = n
+                    .checked_sub(1)
+                    .and_then(|i| texts.get(i))
+                    .ok_or_else(|| not_a_reference(&self.at))?;
+                write_text(&mut self.out, text, &self.at)?;
+                return Ok(obj.close + 1);
             }
-            if is_marker(map) {
-                return Err(BindError::NotAReference {
-                    pointer: at.as_str().into(),
-                });
-            }
-            for (key, child) in map.iter_mut() {
-                at.push('/');
-                pointer::escape_into(at, key);
-                restore(child, at, entry)?;
-                at.truncate(mark);
-            }
+            Some(None) => return Err(not_a_reference(&self.at)),
+            None => {}
         }
-        Value::Array(items) => {
-            for (i, child) in items.iter_mut().enumerate() {
-                use std::fmt::Write as _;
-                let _ = write!(at, "/{i}");
-                restore(child, at, entry)?;
-                at.truncate(mark);
+        let mark = self.at.len();
+        self.out.extend_from_slice(b"{");
+        for (n, m) in obj.members.iter().enumerate() {
+            if n > 0 {
+                self.out.extend_from_slice(b",");
             }
-        }
-        Value::String(s) => {
-            if entry.refs.is_empty() {
-                return Ok(());
+            let key_end =
+                spans::string_end(self.b, m.key_start).ok_or_else(|| not_a_reference(&self.at))?;
+            self.out.extend_from_slice(&self.b[m.key_start..key_end]);
+            self.out.extend_from_slice(b":");
+            self.at.push('/');
+            pointer::escape_into(&mut self.at, &m.key);
+            let end = self.value(m.value_start, depth + 1)?;
+            if end != m.value_end {
+                return Err(not_a_reference(&self.at));
             }
-            let digest = busbar_contract::crypto::sha256(s.as_bytes());
-            let mut equal = entry.refs.iter().filter(|r| {
-                *r.resolved
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    == Some(digest)
-            });
-            let Some(first) = equal.next() else {
-                return Ok(());
-            };
-            let here = std::iter::once(first)
-                .chain(equal)
-                .find(|r| &*r.pointer == at.as_str());
-            let movable = entry
-                .ref_paths
-                .iter()
-                .any(|p| pointer::matches(p, at.as_str()));
-            let chosen = match (here, movable) {
-                (Some(r), _) => r,
-                (None, true) => first,
-                // A resolved plain value is never written back.
-                (None, false) => {
-                    return Err(BindError::NotAReference {
-                        pointer: at.as_str().into(),
-                    })
-                }
-            };
-            *node = chosen.text.clone();
+            self.at.truncate(mark);
         }
-        _ => {}
+        self.out.extend_from_slice(b"}");
+        Ok(obj.close + 1)
     }
-    Ok(())
+
+    fn array(&mut self, open: usize, depth: usize) -> Result<usize, BindError> {
+        let mark = self.at.len();
+        self.out.extend_from_slice(b"[");
+        let mut i = past_ws(self.b, open + 1);
+        if self.b.get(i) == Some(&b']') {
+            self.out.extend_from_slice(b"]");
+            return Ok(i + 1);
+        }
+        let mut n = 0usize;
+        loop {
+            if n > 0 {
+                self.out.extend_from_slice(b",");
+            }
+            {
+                use std::fmt::Write as _;
+                let _ = write!(self.at, "/{n}");
+            }
+            let end = self.value(i, depth + 1)?;
+            self.at.truncate(mark);
+            i = past_ws(self.b, end);
+            match self.b.get(i) {
+                Some(b',') => i += 1,
+                Some(b']') => break,
+                _ => return Err(not_a_reference(&self.at)),
+            }
+            n += 1;
+        }
+        self.out.extend_from_slice(b"]");
+        Ok(i + 1)
+    }
+
+    /// A string: kept as written, unless it is a resolved D_REF_PATH value, which goes back to its reference
+    /// text (at its recorded pointer, or at any D_REF_PATH pointer of the describe). A resolved value anywhere
+    /// else is never written back.
+    fn string(&mut self, i: usize) -> Result<usize, BindError> {
+        let end = spans::string_end(self.b, i).ok_or_else(|| not_a_reference(&self.at))?;
+        let raw = &self.b[i..end];
+        self.scratch.clear();
+        decode_json_string(raw, &mut self.scratch).ok_or_else(|| not_a_reference(&self.at))?;
+        let chosen = if self.entry.refs.is_empty() {
+            None
+        } else {
+            self.resolved_here()?
+        };
+        self.scratch.clear();
+        match chosen {
+            Some(r) => write_text(&mut self.out, &r.text, &self.at)?,
+            None => self.out.extend_from_slice(raw),
+        }
+        Ok(end)
+    }
+
+    /// The reference the decoded string in `scratch` goes back to, if it is a resolved value.
+    fn resolved_here(&self) -> Result<Option<&'a RefEntry>, BindError> {
+        let entry: &'a Entry = self.entry;
+        let digest = busbar_contract::crypto::sha256(self.scratch.as_slice());
+        let mut equal = entry.refs.iter().filter(|r| {
+            *r.resolved
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                == Some(digest)
+        });
+        let Some(first) = equal.next() else {
+            return Ok(None);
+        };
+        let at = self.at.as_str();
+        let here = std::iter::once(first)
+            .chain(equal)
+            .find(|r| &*r.pointer == at);
+        let movable = entry.ref_paths.iter().any(|p| pointer::matches(p, at));
+        match (here, movable) {
+            (Some(r), _) => Ok(Some(r)),
+            (None, true) => Ok(Some(first)),
+            (None, false) => Err(not_a_reference(at)),
+        }
+    }
+}
+
+/// Every marker back to its original text, and every resolved D_REF_PATH value back to its reference, on the
+/// bytes ([`Restore`]).
+fn restore(bound: &[u8], entry: &Entry) -> Result<SecureVec, BindError> {
+    std::str::from_utf8(bound).map_err(|_| not_a_reference(""))?;
+    let mut walk = Restore {
+        b: bound,
+        entry,
+        out: SecureVec::new(),
+        scratch: SecureVec::new(),
+        at: String::new(),
+    };
+    let end = walk.value(0, 0)?;
+    if past_ws(bound, end) != bound.len() {
+        return Err(not_a_reference(""));
+    }
+    Ok(walk.out)
 }
 
 impl ConfigBinder for Binder {
@@ -639,10 +803,11 @@ impl ConfigBinder for Binder {
             let Some(entry) = self.entry(instance).filter(|e| !e.refs.is_empty()) else {
                 return Ok(SecureVec::from(bound));
             };
-            let mut doc: Value = crate::json::parse(&bound)
-                .map_err(|_| BindError::NotAReference { pointer: "".into() })?;
-            let mut written: Vec<&str> = Vec::with_capacity(entry.refs.len());
-            let mut result = Ok(());
+            // RESOLVE INTO CUSTODY (#436): `bound` holds references only, so it is located, never copied into a
+            // tree; each resolved value is escaped straight into wiped custody (no encoder stages it) and the
+            // answer is spliced together in custody.
+            crate::json::parse::<serde::de::IgnoredAny>(&bound).map_err(|_| not_a_reference(""))?;
+            let mut values: Vec<(spans::Span, SecureVec)> = Vec::with_capacity(entry.refs.len());
             for (binding, r) in entry.refs.iter().enumerate() {
                 let refused = |why: &str| {
                     let mut text = String::new();
@@ -659,41 +824,39 @@ impl ConfigBinder for Binder {
                         text: text.into(),
                     }
                 };
-                let Ok(binding) = u32::try_from(binding) else {
-                    result = Err(BindError::TooMany);
-                    break;
-                };
+                let binding = u32::try_from(binding).map_err(|_| BindError::TooMany)?;
                 let Some(value) = source.resolve(instance, slot, binding, &r.reference).await
                 else {
-                    result = Err(refused("could not be resolved"));
-                    break;
+                    return Err(refused("could not be resolved"));
                 };
                 let Ok(text) = std::str::from_utf8(value.as_slice()) else {
-                    result = Err(refused("resolved to a value that is not UTF-8 text"));
-                    break;
+                    return Err(refused("resolved to a value that is not UTF-8 text"));
                 };
                 *r.resolved
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
                     Some(busbar_contract::crypto::sha256(text.as_bytes()));
-                if let Some(slot) = doc.pointer_mut(&r.pointer) {
-                    *slot = Value::String(text.into());
-                    written.push(&r.pointer);
+                if let spans::Resolved::Found(span) = spans::resolve_pointer(&bound, &r.pointer) {
+                    let mut escaped = SecureVec::new();
+                    push_json_string(&mut escaped, text)
+                        .map_err(|_| not_a_reference(&r.pointer))?;
+                    values.push((span, escaped));
                 }
             }
-            let out = match result {
-                Ok(()) => serde_json::to_vec(&doc)
-                    .map(SecureVec::from)
-                    .map_err(|_| BindError::NotAReference { pointer: "".into() }),
-                Err(refused) => Err(refused),
-            };
-            // The plain values leave only in the returned buffer.
-            for at in written {
-                if let Some(Value::String(s)) = doc.pointer_mut(at) {
-                    zeroize::Zeroize::zeroize(s);
-                }
+            values.sort_by_key(|(span, _)| span.start);
+            let mut out = SecureVec::new();
+            let mut at = 0;
+            for (span, escaped) in &values {
+                let before = bound
+                    .get(at..span.start)
+                    .ok_or_else(|| not_a_reference(""))?;
+                out.extend(before).map_err(|_| not_a_reference(""))?;
+                out.extend(escaped).map_err(|_| not_a_reference(""))?;
+                at = span.end;
             }
-            out
+            out.extend(bound.get(at..).unwrap_or_default())
+                .map_err(|_| not_a_reference(""))?;
+            Ok(out)
         })
     }
 
@@ -738,15 +901,9 @@ impl ConfigBinder for Binder {
         self.bind_mode(instance, config, paths, true)
     }
 
-    fn unbind_refs(&self, instance: u64, bound: &[u8]) -> Result<Vec<u8>, BindError> {
-        let entry = self
-            .entry(instance)
-            .ok_or_else(|| BindError::NotAReference { pointer: "".into() })?;
-        let mut doc: Value = crate::json::parse(bound)
-            .map_err(|_| BindError::NotAReference { pointer: "".into() })?;
-        let mut at = String::new();
-        restore(&mut doc, &mut at, &entry)?;
-        serde_json::to_vec(&doc).map_err(|_| BindError::NotAReference { pointer: "".into() })
+    fn unbind_refs(&self, instance: u64, bound: &[u8]) -> Result<SecureVec, BindError> {
+        let entry = self.entry(instance).ok_or_else(|| not_a_reference(""))?;
+        restore(bound, &entry)
     }
 
     fn secret(&self, instance: u64, handle: u32) -> Option<SecretRef> {
