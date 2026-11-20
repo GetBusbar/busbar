@@ -232,6 +232,19 @@ crate::kind! {
             M_OUTBOUND: u64 = 1 << 2;
             M_REFRESH: u64 = 1 << 3;
             M_SERVE: u64 = 1 << 4;
+        /// 1.6 growth, verdict facts of a `verify` answer. VF_AUDIENCE (FACT_TEXT ≤ 512 bytes): the opaque
+        /// audience the credential is bound to; core compares it with the route's configured audience.
+        /// VF_BOUND (FACT 1): the credential is sender-constrained and its proof (a CF_PROOF carrier) verified.
+        /// VF_LIVE_UNTIL (FACT, seconds since the epoch): the verdict stands until then.
+            VF_AUDIENCE: u32 = 0x105;
+            VF_BOUND: u32 = 0x106;
+            VF_LIVE_UNTIL: u32 = 0x107;
+        /// 1.6 growth, CarrierRec.place and flags; ServePublicRec.flags.
+            CF_HEADER: u32 = 1;
+            CF_QUERY: u32 = 2;
+            CF_COOKIE: u32 = 3;
+            CF_PROOF: u32 = 1;
+            SP_WELL_KNOWN: u32 = 1;
         }
         retired { 0x0100, 0x0101, 0x0102, 0x0113, 0x0114, 0x0116, 0x0117
         }

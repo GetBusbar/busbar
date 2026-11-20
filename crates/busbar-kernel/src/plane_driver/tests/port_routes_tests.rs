@@ -34,8 +34,8 @@ fn none(_: u32) -> Option<u32> {
     None
 }
 
-/// The admission the test port states for `r`: a catalog walks core's pools, a route that names
-/// resource kinds selects them, every other route states scope none; no money, shared callers.
+/// The admission the test port states for `r`: a catalog walks the plane's kind `pool`, a route
+/// that names resource kinds selects them, every other route states scope none; no money, shared callers.
 /// (The rows below test where a route mounts; the record's own rules are in `auth::inbound_table`.)
 fn stated(r: &RouteInfo) -> (u32, u32, u32, &'static str) {
     use busbar_plugin_abi::plane::{
@@ -118,7 +118,8 @@ fn a_mounted_route_carries_the_record_its_plane_stated() {
 /// COMPLIANCE X4: a restricted key of a plane's own kind (MCP `mcp_tool`, A2A `agent`) can be
 /// granted only once a kind is declared, and a MIN-3 plane declares its kinds in its route
 /// records, nowhere else. A kind a mounted route states is a declared kind, added for the process;
-/// a plane refused at mount declares nothing, and core's `pool` is never a plane's.
+/// a plane refused at mount declares nothing. No kind is core's: `pool` is declared by the plane
+/// whose route walks it, like any other kind.
 #[test]
 fn restricted_key_kinds_are_the_kinds_mounted_route_records_state() {
     use crate::governance::plane_declares_kind;
@@ -149,14 +150,17 @@ fn restricted_key_kinds_are_the_kinds_mounted_route_records_state() {
     );
     assert!(!plane_declares_kind("x4_refused_agent"));
 
-    // A catalog walks core's `pool`: mounting it never makes `pool` a plane's kind.
+    // A catalog walking `pool` declares `pool` as it declares any kind: no kind is privileged.
     plan(
         &[route(2, ROUTE_CATALOG, AUTH_PRINCIPAL, "/v1/models")],
         None,
         &none,
     )
     .unwrap();
-    assert!(!plane_declares_kind("pool"));
+    assert!(
+        super::kind_stated("pool"),
+        "a walk kind `pool` is stated by the plane that walks it, like any other kind"
+    );
 }
 
 /// MCP-TOOLKIND: the kinds a plane checks grants under that no route states (`D_CHECKED_KIND`)

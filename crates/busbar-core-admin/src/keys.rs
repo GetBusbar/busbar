@@ -1099,6 +1099,18 @@ async fn create_key_owned(
         );
     }
 
+    // The issued credential this mint asks for: the kind and shape an admitted auth plugin declares.
+    let admitted_issued = app.auth.issued_credential();
+    let issued = match req.issued_kind(admitted_issued.as_ref().map(|(kind, _)| kind.as_str())) {
+        Ok(None) => None,
+        Ok(Some(_)) => admitted_issued,
+        Err(message) => {
+            return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
+        }
+    };
+    // Which answer spelling the mint asked in: 1.5.5's own field names, or the generic `issued` list.
+    let legacy_issue = req.issue_aws_credential;
+
     let admin_grant = match req.admin_grant(plane_scopes.as_ref().is_some_and(|p| !p.is_empty())) {
         Ok(grant) => grant,
         Err(message) => {
