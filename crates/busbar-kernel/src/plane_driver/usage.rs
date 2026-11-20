@@ -48,7 +48,8 @@ pub const fn source_bills(source: u32) -> bool {
 /// A USAGE the session may not keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageInvalid {
-    /// The class text is empty, longer than 64 bytes or outside `[a-z0-9_.:]`.
+    /// The class text is empty, longer than 64 bytes or outside `[a-z0-9_.:]`, or names a class the
+    /// plane did not declare ([`SessionUsage::declares`] tells the two apart).
     Class,
     /// `scale` > 9.
     Scale,
@@ -122,6 +123,9 @@ impl SessionUsage {
         }
         if !SOURCES.contains(&rec.source) {
             return Err(UsageInvalid::Source);
+        }
+        if !self.declares(class) {
+            return Err(UsageInvalid::Class);
         }
         if let Some(kept) = self
             .last
