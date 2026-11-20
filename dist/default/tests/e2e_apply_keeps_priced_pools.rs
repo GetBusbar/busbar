@@ -67,6 +67,52 @@ fn exact(value: &Value) -> Option<u128> {
         .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
 }
 
+/// An answer's JSON body, read here (the support module's own JSON type is not this file's concern).
+fn body(reply: &Reply) -> Value {
+    serde_json::from_slice(&reply.body)
+        .unwrap_or_else(|_| panic!("the answer is JSON: {} {}", reply.status, reply.text()))
+}
+
+/// One operator request on the admin listener carrying these extra headers.
+fn operator(node: &Node, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Reply {
+    let authorization = bearer(ADMIN_TOKEN);
+    let mut all = vec![
+        ("Authorization", authorization.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+    all.extend_from_slice(headers);
+    send(node.admin, method, path, &all, body)
+}
+
+/// The key the operator mints through the admin API, as the Console does before traffic: its
+/// `/keys` id and the token a caller presents.
+struct Key {
+    id: String,
+    token: String,
+}
+
+fn mint(node: &Node, name: &str) -> Key {
+    let spec = serde_json::json!({ "name": name }).to_string();
+    let reply = operator(node, "POST", "/api/v1/admin/keys", &[], spec.as_bytes());
+    assert!(
+        reply.status < 300,
+        "the operator mints a key: {} {}",
+        reply.status,
+        reply.text()
+    );
+    let minted = body(&reply);
+    let field = |name: &str| {
+        minted[name]
+            .as_str()
+            .unwrap_or_else(|| panic!("a minted key states its `{name}`: {minted}"))
+            .to_owned()
+    };
+    Key {
+        id: field("id"),
+        token: field("token"),
+    }
+}
+
 /// Every `busbar: N models, M pools` line the node has logged, oldest first.
 fn count_lines(node: &Node) -> Vec<String> {
     node.log()
