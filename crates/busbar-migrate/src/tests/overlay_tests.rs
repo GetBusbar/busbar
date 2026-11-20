@@ -92,6 +92,9 @@ const OVERLAY_G: &str = r#"{"version":1,"groups":{"G":{"enabled":true}},"deleted
 const FOLDED_G: &str = "\
 config_version: 1
 listen: 0.0.0.0:8080
+listen_insecure_transport:
+  accept: [plaintext]
+  reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade
 store:
   module: sqlite
   settings:

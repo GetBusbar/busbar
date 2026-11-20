@@ -30,7 +30,8 @@ fn upgrade(config: &str, facts: &Facts) -> (String, Vec<String>) {
 /// the patch writer. The store-less default install gains `store: {module: memory}`, the block
 /// 1.5.5 implied (AGREED QM2); the fleet config loses its overlay selector, its zero cache-write
 /// rate and its hostless metadata entry, gains the open unit at 0 and the ungoverned binding, and
-/// keeps every comment, quote and blank line, its store module word as written.
+/// keeps every comment, quote and blank line, its store module word as written. Both served
+/// `listen: 0.0.0.0:8080` without TLS, so both gain its carried plaintext acceptance (UD-22).
 #[test]
 fn the_1_5_5_goldens_are_rewritten_byte_for_byte() {
     let fleet = Facts {
