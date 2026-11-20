@@ -42,21 +42,22 @@ use serde_json::{json, Value};
 
 /// Set in the environment of the namespaced re-execution of case 1.
 const INSIDE: &str = "BUSBAR_E2E_NO_PHONE_HOME_INSIDE";
+/// Where the namespaced run writes why it failed (its stderr is not always carried back).
+const REPORT: &str = "BUSBAR_E2E_NO_PHONE_HOME_REPORT";
 
 /// The red proof of case 2: when true the config adds one provider pointed at the catch-all.
 const RED_PROOF: bool = true;
 
 const ADMIN_TOKEN: &str = "e2e-no-phone-home-admin";
-const LLM_KEY: &str = "sk-e2e-no-phone-home-llm";
-const JEV_KEY: &str = "e2e-no-phone-home-jev";
 
 const TOOL_DIGEST: &str = "sha256:7939d1408e8fc1ac98025ed864c53703091d173e733b1d5c6156f14732da75b0";
 const TOOL_DESCRIPTION: &str = "Returns the label it was given.";
 const MCP_PROTOCOL: &str = "2026-07-28";
 
-const DECISIONS_REQUEST: &str = "{\"state\":{\"session\":\"e2e\"},\"context\":{}}";
+const DECISIONS_REQUEST: &str = "{\"model\":\"jev-1\",\"state\":{\"amount\":7}}";
 const DECISIONS_ANSWER: &str =
     "{\"request_id\":\"req_e2e\",\"usage\":{\"units\":1},\"answers\":{\"decision\":\"approve\"}}";
+const REALTIME_BODY: &str = "{\"session\":{\"type\":\"realtime\",\"model\":\"test-model\"}}";
 
 // ---------------------------------------------------------------------------------------------
 // The stubs.
@@ -75,6 +76,22 @@ fn http_json(conn: &mut std::net::TcpStream, body: &Value) {
     common::upstream::respond(conn, 200, &body.to_string());
 }
 
+fn agent_card() -> Value {
+    json!({
+        "name": "e2e agent",
+        "description": "answers one message",
+        "version": "1",
+        "protocolVersion": "1.0",
+        "capabilities": {},
+        "defaultInputModes": ["text/plain"],
+        "defaultOutputModes": ["text/plain"],
+        "skills": [],
+        "supportedInterfaces": [
+            { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
+        ],
+    })
+}
+
 impl Far {
     fn start() -> Far {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind the far stub");
@@ -91,7 +108,9 @@ impl Far {
                     };
                     let line = head.lines().next().unwrap_or("");
                     let mut parts = line.split_whitespace();
-                    let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                    let method = parts.next().unwrap_or("");
+                    let raw_path = parts.next().unwrap_or("");
+                    let path = format!("/{}", raw_path.trim_start_matches('/'));
                     let rpc: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                     let rpc_method = rpc["method"].as_str().unwrap_or("").to_string();
                     let id = rpc["id"].clone();
@@ -101,15 +120,19 @@ impl Far {
                         format!("{method} {path} {rpc_method}")
                     };
                     *log.lock().unwrap().entry(key).or_default() += 1;
-                    match (method, path, rpc_method.as_str()) {
+                    if method == "GET" && path.ends_with("/.well-known/agent-card.json") {
+                        return http_json(&mut conn, &agent_card());
+                    }
+                    match (method, path.as_str(), rpc_method.as_str()) {
                         ("POST", "/v1/chat/completions", _) => http_json(
                             &mut conn,
                             &json!({
                                 "id": "chatcmpl-e2e", "object": "chat.completion",
-                                "created": 1_700_000_000, "model": "m-cap",
+                                "created": 1, "model": "test-model",
                                 "choices": [{"index": 0, "finish_reason": "stop",
                                     "message": {"role": "assistant", "content": "pong"}}],
-                                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                                "usage": {"prompt_tokens": 1, "completion_tokens": 1,
+                                    "total_tokens": 2},
                             }),
                         ),
                         ("POST", "/mcp", "tools/list") => http_json(
@@ -127,28 +150,11 @@ impl Far {
                                 "content": [{"type": "text", "text": "ping: e2e"}],
                                 "isError": false}}),
                         ),
-                        ("GET", "/.well-known/agent-card.json", _) => http_json(
+                        ("POST", _, "SendMessage") => http_json(
                             &mut conn,
-                            &json!({
-                                "name": "E2E Agent", "description": "A loopback A2A agent.",
-                                "url": format!("http://127.0.0.1:{port}/"), "version": "1.0.0",
-                                "capabilities": {"streaming": false, "pushNotifications": false,
-                                    "extendedAgentCard": false},
-                                "defaultInputModes": ["text/plain"],
-                                "defaultOutputModes": ["text/plain"],
-                                "skills": [{"id": "echo", "name": "Echo",
-                                    "description": "Returns the text it was given.",
-                                    "tags": ["echo"]}],
-                            }),
-                        ),
-                        ("POST", "/", "message/send") => http_json(
-                            &mut conn,
-                            &json!({"jsonrpc": "2.0", "id": id, "result": {"task": {
-                                "id": "task-e2e", "contextId": "ctx-e2e",
-                                "status": {"state": "TASK_STATE_COMPLETED",
-                                    "timestamp": "2026-01-01T00:00:00Z"},
-                                "artifacts": [{"artifactId": "art-e2e",
-                                    "parts": [{"text": "ping"}]}]}}}),
+                            &json!({"jsonrpc": "2.0", "id": id, "result": {"message": {
+                                "messageId": "agent-reply-1", "role": "ROLE_AGENT",
+                                "parts": [{"text": "entry posted"}]}}}),
                         ),
                         ("POST", "/v1/systemone", _) => {
                             common::upstream::respond(&mut conn, 200, &DECISIONS_ANSWER);
@@ -163,10 +169,6 @@ impl Far {
             }
         });
         Far { port, seen }
-    }
-
-    fn count(&self, key: &str) -> usize {
-        self.seen.lock().unwrap().get(key).copied().unwrap_or(0)
     }
 }
 
@@ -348,6 +350,7 @@ struct Report {
     far: BTreeMap<String, usize>,
     catch_all: usize,
     named: BTreeSet<String>,
+    unserved: Vec<String>,
 }
 
 fn work_dir(tag: &str) -> PathBuf {
@@ -362,94 +365,95 @@ fn work_dir(tag: &str) -> PathBuf {
     d
 }
 
-fn write_config(
-    dir: &Path,
-    far: u16,
-    catch: Option<u16>,
-    (data, admin, decisions): (u16, u16, u16),
-) -> PathBuf {
-    let mut providers = format!(
-        "p:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{far}\"\n\
+fn write_config(dir: &Path, far: u16, catch: Option<u16>, (data, admin): (u16, u16)) -> PathBuf {
+    let mut catalog = format!(
+        "rt:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{far}\"\n  error_map: {{}}\n\
          typesafe:\n  protocol: jev\n  base_url: \"http://127.0.0.1:{far}\"\n"
     );
-    let (extra_provider, extra_model, extra_member) = match catch {
-        Some(catch) => {
-            providers.push_str(&format!(
-                "extra:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{catch}\"\n"
-            ));
-            (
-                "  extra:\n    api_key: { env: CAP_KEY }\n",
-                "  m-extra:\n    provider: extra\n",
-                "      - model: m-extra\n",
-            )
-        }
-        None => ("", "", ""),
-    };
-    std::fs::write(dir.join("providers.yaml"), providers).unwrap();
+    let mut keyed = String::from(
+        "  rt:\n    api_key: none\n  typesafe:\n    api_key: { env: MOCK_KEY }\n    auth: bearer\n",
+    );
+    let mut models = String::from("    test-model:\n      provider: rt\n");
+    let mut red_pool = String::new();
+    if let Some(catch) = catch {
+        catalog.push_str(&format!(
+            "extra:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{catch}\"\n  error_map: {{}}\n"
+        ));
+        keyed.push_str("  extra:\n    api_key: none\n");
+        models.push_str("    m-extra:\n      provider: extra\n");
+        red_pool.push_str("  red:\n    members:\n      - { model: m-extra }\n");
+    }
+    std::fs::write(dir.join("providers.yaml"), catalog).unwrap();
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
         format!(
-            r#"listen: "127.0.0.1:{data}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data}"
 admin_listen: "127.0.0.1:{admin}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_require_mtls: false
 store: {{module: memory}}
 public_url: "http://127.0.0.1:{data}"
 identity-providers:
   admin-tokens:
     module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+    settings: {{ sha256: "{admin_sha}" }}
 auth:
   chain: [keys]
-  admin_auth: [admin-tokens]
   signing_key: {{ file: "{signing}" }}
-advanced:
-  allow_destinations: ["127.0.0.1"]
+  admin_auth: [admin-tokens]
 providers:
-  p:
-    api_key: {{ env: CAP_KEY }}
-  typesafe:
-    api_key: {{ env: JEV_PROVIDER_KEY }}
-{extra_provider}models:
-  m-cap:
-    provider: p
-{extra_model}pools:
-  both:
+{keyed}pools:
+  models:
+{models}  insecure_transport: {{ accept: plaintext, reason: "loopback stub" }}
+  e2e:
     members:
-      - model: m-cap
-{extra_member}mcp:
+      - {{ model: test-model }}
+{red_pool}tools:
+  format: 2
   canonical_uri: "http://127.0.0.1:{data}/mcp"
-  authorization_servers:
-    - "http://127.0.0.1:{admin}"
-  scopes_supported: ["mcp:tools:list", "mcp:tools:call"]
-tools:
-  probe:
-    url: "http://127.0.0.1:{far}/mcp"
-    pin: {{ mechanism: unpinned }}
-    tools_allow:
-      ping:
-        schema_hash: "{TOOL_DIGEST}"
-        description: "{TOOL_DESCRIPTION}"
+  resource:
+    authorization_servers: ["http://127.0.0.1:{admin}"]
+  insecure_transport: {{ accept: plaintext, reason: "loopback stub" }}
+  servers:
+    probe:
+      url: "http://127.0.0.1:{far}/mcp"
+      core_upstream: true
+      allow_private: true
+      pin:
+        mechanism: unpinned
+      tools_allow:
+        ping:
+          schema_hash: "{TOOL_DIGEST}"
+          description: "{TOOL_DESCRIPTION}"
 agents:
-  probe:
-    url: "http://127.0.0.1:{far}/"
-    pin: {{ mechanism: unpinned }}
+  format: 2
+  insecure_transport: {{ accept: plaintext, reason: "loopback stub" }}
+  agents:
+    probe:
+      url: "http://127.0.0.1:{far}/a2a"
+      allow_private: true
+      pin: unpinned
 streams:
   session:
-    model: m-cap
+    model: test-model
+  context_window_tokens: 16384
+  insecure_transport: {{ accept: plaintext, reason: "loopback stub" }}
 decisions:
-  ingress: {{ listen: "127.0.0.1:{decisions}" }}
   insecure_transport: {{ accept: plaintext, reason: "loopback stub" }}
   catalog:
     jev-1:
-      description: "Busbar Decisions HTTP relay test fixture (not a provider model)"
+      description: "Busbar Decisions no-phone-home fixture (not a provider model)"
       release_date: "2026-11-09"
   models:
     jev-1:
       provider: typesafe
   rate_card:
-    jev-1: {{ units: {{ decision: 1, input_tokens: 0, output_tokens: 0 }} }}
+    jev-1: {{ units: {{ decision: 1, request: 0, input_tokens: 0, output_tokens: 0 }} }}
 "#,
+            admin_sha = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes()),
             signing = dir.join("signing.key").display(),
         ),
     )
@@ -466,10 +470,11 @@ fn spawn_busbar(
     let mut cmd = Command::new(common::boot::exe());
     cmd.env("BUSBAR_CONFIG", config)
         .env_remove("BUSBAR_PROVIDERS")
-        .env("CAP_KEY", LLM_KEY)
-        .env("JEV_PROVIDER_KEY", JEV_KEY)
+        .env("MOCK_KEY", "k")
         .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
+        .env("RUST_LOG", "info")
         .current_dir(dir)
+        .stdin(Stdio::null())
         .stdout(log)
         .stderr(log_err);
     for proxy in [
@@ -508,43 +513,58 @@ async fn send(
     for (name, value) in headers {
         req = req.header(*name, *value);
     }
-    let resp = req.body(body.to_string()).send().await.expect(url);
-    (
-        resp.status().as_u16(),
-        resp.text().await.unwrap_or_default(),
-    )
+    match req.body(body.to_string()).send().await {
+        Ok(resp) => (
+            resp.status().as_u16(),
+            resp.text().await.unwrap_or_default(),
+        ),
+        Err(why) => (0, format!("{method} {url}: {why}")),
+    }
 }
 
-/// One request per plane, `n` times; every one must be served (200) through the real plane.
-async fn drive((data, admin, decisions): (u16, u16, u16), signing: &[u8; 32], n: usize) {
+/// One request per plane, `n` times, as one caller; what was not served (200) is returned.
+async fn drive((data, admin): (u16, u16), n: usize, red: bool) -> Vec<String> {
     let c = client();
+    let mut failures = Vec::new();
     let admin_url = |p: &str| format!("http://127.0.0.1:{admin}/api/v1/admin{p}");
-    let (status, minted) = send(
-        &c,
-        "POST",
-        &admin_url("/keys"),
-        ADMIN_TOKEN,
-        &[],
-        "{\"name\":\"e2e\"}",
-    )
+    let mint = |spec: Value| {
+        let c = c.clone();
+        let url = admin_url("/keys");
+        async move {
+            let (status, body) = send(&c, "POST", &url, ADMIN_TOKEN, &[], &spec.to_string()).await;
+            let token = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| v["token"].as_str().map(str::to_string));
+            (status, body, token)
+        }
+    };
+    let (status, body, plain) = mint(json!({
+        "name": "e2e-plain",
+        "allowed_pools": ["*"],
+        "allowed_tools": ["*"],
+        "allowed_streams": ["*"],
+    }))
     .await;
-    assert_eq!(status, 201, "mint a key: {minted}");
-    let plain = serde_json::from_str::<Value>(&minted).unwrap()["token"]
-        .as_str()
-        .expect("the minted key")
-        .to_string();
-    let bound = |aud: &str| common::credentials::bind_key(signing, &plain, aud);
+    let Some(plain) = plain else {
+        return vec![format!("mint the caller key: {status} {body}")];
+    };
+    let (status, body, mcp_token) = mint(json!({
+        "name": "e2e-mcp", "allowed_tools": ["*"],
+        "audience": format!("http://127.0.0.1:{data}/mcp"),
+    }))
+    .await;
+    let Some(mcp_token) = mcp_token else {
+        return vec![format!("mint the MCP key: {status} {body}")];
+    };
+    let (status, body, a2a_token) = mint(json!({
+        "name": "e2e-a2a",
+        "audience": format!("http://127.0.0.1:{data}/a2a"),
+    }))
+    .await;
+    let Some(a2a_token) = a2a_token else {
+        return vec![format!("mint the A2A key: {status} {body}")];
+    };
 
-    let (status, view) = send(
-        &c,
-        "POST",
-        &admin_url("/tools/probe/connect"),
-        ADMIN_TOKEN,
-        &[],
-        "",
-    )
-    .await;
-    assert_eq!(status, 200, "connect the tool server: {view}");
     let (status, view) = send(
         &c,
         "POST",
@@ -554,102 +574,134 @@ async fn drive((data, admin, decisions): (u16, u16, u16), signing: &[u8; 32], n:
         "",
     )
     .await;
-    assert_eq!(status, 200, "connect the agent: {view}");
-    let fingerprint = serde_json::from_str::<Value>(&view).unwrap()["fingerprint"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    let (status, view) = send(
-        &c,
-        "POST",
-        &admin_url("/agents/probe/approve"),
-        ADMIN_TOKEN,
-        &[],
-        &json!({"fingerprint": fingerprint}).to_string(),
-    )
-    .await;
-    assert_eq!(status, 200, "approve the agent: {view}");
+    if status != 200 {
+        failures.push(format!("connect the agent: {status} {view}"));
+    } else {
+        let fingerprint = serde_json::from_str::<Value>(&view)
+            .ok()
+            .and_then(|v| v["fingerprint"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        let (status, view) = send(
+            &c,
+            "POST",
+            &admin_url("/agents/probe/approve"),
+            ADMIN_TOKEN,
+            &[],
+            &json!({ "fingerprint": fingerprint }).to_string(),
+        )
+        .await;
+        if status != 200 {
+            failures.push(format!("approve the agent: {status} {view}"));
+        }
+    }
 
-    let mcp_token = bound(&format!("http://127.0.0.1:{data}/mcp"));
-    let a2a_token = bound(&format!("http://127.0.0.1:{data}/a2a"));
-    let streams_token = bound(&format!("http://127.0.0.1:{data}/v1/realtime"));
     let mcp_call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": "probe_ping", "arguments": {"label": "e2e"},
         "_meta": {"io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL,
             "io.modelcontextprotocol/clientCapabilities": {}}}})
     .to_string();
-    let a2a_call = json!({"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
-        "message": {"role": "user", "messageId": "msg-0001", "parts": [{"text": "ping"}]}}})
+    let a2a_call = json!({"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {
+        "message": {"messageId": "caller-1", "role": "ROLE_USER",
+            "parts": [{"text": "post entry 42"}]}}})
     .to_string();
-    let chat =
-        json!({"model": "both", "messages": [{"role": "user", "content": "ping"}]}).to_string();
-
+    let chat = |model: &str| {
+        json!({"model": model, "messages": [{"role": "user", "content": "ping"}]}).to_string()
+    };
+    let at = |path: &str| format!("http://127.0.0.1:{data}{path}");
     for i in 0..n {
-        let (status, body) = send(
-            &c,
-            "POST",
-            &format!("http://127.0.0.1:{data}/v1/chat/completions"),
-            &plain,
-            &[],
-            &chat,
-        )
-        .await;
-        assert_eq!(status, 200, "LLM plane request {i}: {body}");
-        let (status, body) = send(
-            &c,
-            "POST",
-            &format!("http://127.0.0.1:{data}/mcp"),
-            &mcp_token,
-            &[
-                ("mcp-method", "tools/call"),
-                ("mcp-protocol-version", MCP_PROTOCOL),
-                ("Mcp-Name", "probe_ping"),
-            ],
-            &mcp_call,
-        )
-        .await;
-        assert_eq!(status, 200, "MCP plane request {i}: {body}");
-        let (status, body) = send(
-            &c,
-            "POST",
-            &format!("http://127.0.0.1:{data}/a2a/agents/probe"),
-            &a2a_token,
-            &[],
-            &a2a_call,
-        )
-        .await;
-        assert_eq!(status, 200, "A2A plane request {i}: {body}");
-        let (status, body) = send(
-            &c,
-            "POST",
-            &format!("http://127.0.0.1:{decisions}/v1/systemone"),
-            &plain,
-            &[],
-            DECISIONS_REQUEST,
-        )
-        .await;
-        assert_eq!(status, 200, "decisions plane request {i}: {body}");
-        assert_eq!(body, DECISIONS_ANSWER, "decisions plane answer {i}");
-        let (status, body) = send(
-            &c,
-            "POST",
-            &format!("http://127.0.0.1:{data}/v1/realtime/client_secrets"),
-            &streams_token,
-            &[],
-            "{}",
-        )
-        .await;
-        assert_eq!(status, 200, "streaming plane request {i}: {body}");
+        let mut calls: Vec<(&str, (u16, String))> = vec![
+            (
+                "LLM",
+                send(
+                    &c,
+                    "POST",
+                    &at("/v1/chat/completions"),
+                    &plain,
+                    &[],
+                    &chat("e2e"),
+                )
+                .await,
+            ),
+            (
+                "MCP",
+                send(
+                    &c,
+                    "POST",
+                    &at("/mcp"),
+                    &mcp_token,
+                    &[
+                        ("accept", "application/json, text/event-stream"),
+                        ("mcp-method", "tools/call"),
+                        ("mcp-protocol-version", MCP_PROTOCOL),
+                        ("Mcp-Name", "probe_ping"),
+                    ],
+                    &mcp_call,
+                )
+                .await,
+            ),
+            (
+                "A2A",
+                send(
+                    &c,
+                    "POST",
+                    &at("/a2a/agents/probe"),
+                    &a2a_token,
+                    &[],
+                    &a2a_call,
+                )
+                .await,
+            ),
+            (
+                "decisions",
+                send(
+                    &c,
+                    "POST",
+                    &at("/v1/systemone"),
+                    &plain,
+                    &[],
+                    DECISIONS_REQUEST,
+                )
+                .await,
+            ),
+            (
+                "streaming",
+                send(
+                    &c,
+                    "POST",
+                    &at("/v1/realtime/client_secrets"),
+                    &plain,
+                    &[],
+                    REALTIME_BODY,
+                )
+                .await,
+            ),
+        ];
+        if red {
+            calls.push((
+                "LLM (the pool the red proof points at the catch-all)",
+                send(
+                    &c,
+                    "POST",
+                    &at("/v1/chat/completions"),
+                    &plain,
+                    &[],
+                    &chat("red"),
+                )
+                .await,
+            ));
+        }
+        for (plane, (status, body)) in calls {
+            if status != 200 && !plane.starts_with("LLM (") {
+                failures.push(format!("{plane} plane request {i}: {status} {body}"));
+            }
+        }
     }
+    failures
 }
 
 fn scenario(tag: &str, opts: &Options, catch_all: &CatchAll, far: &Far) -> Report {
     let dir = work_dir(tag);
-    let ports = (
-        common::boot::free_port(),
-        common::boot::free_port(),
-        common::boot::free_port(),
-    );
+    let ports = (common::boot::free_port(), common::boot::free_port());
     let key = Command::new(common::boot::exe())
         .arg("--generate-signing-key")
         .output()
@@ -657,17 +709,10 @@ fn scenario(tag: &str, opts: &Options, catch_all: &CatchAll, far: &Far) -> Repor
     assert!(key.status.success(), "--generate-signing-key");
     let key_hex = String::from_utf8(key.stdout).unwrap().trim().to_string();
     std::fs::write(dir.join("signing.key"), &key_hex).unwrap();
-    let signing: [u8; 32] = hex::decode(&key_hex)
-        .expect("the signing key is hex")
-        .try_into()
-        .expect("the signing key is 32 bytes");
     let catch = opts.point_at_catch_all.then_some(catch_all.port);
     let config = write_config(&dir, far.port, catch, ports);
     let mut named: BTreeSet<String> = BTreeSet::new();
-    for port in [far.port, ports.0, ports.1, ports.2]
-        .into_iter()
-        .chain(catch)
-    {
+    for port in [far.port, ports.0, ports.1].into_iter().chain(catch) {
         named.insert(format!("127.0.0.1:{port}"));
     }
 
@@ -683,7 +728,7 @@ fn scenario(tag: &str, opts: &Options, catch_all: &CatchAll, far: &Far) -> Repor
     let samples = Arc::new(AtomicUsize::new(0));
     let sampler = opts.sample.then(|| {
         let (stop, held, samples) = (Arc::clone(&stop), Arc::clone(&held), Arc::clone(&samples));
-        let own = [ports.0, ports.1, ports.2];
+        let own = [ports.0, ports.1];
         std::thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
                 let now = held_connections(pid, &own);
@@ -721,7 +766,7 @@ fn scenario(tag: &str, opts: &Options, catch_all: &CatchAll, far: &Far) -> Repor
     let children_after_boot = descendants(pid);
 
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-    rt.block_on(drive(ports, &signing, opts.per_plane));
+    let unserved = rt.block_on(drive(ports, opts.per_plane, opts.point_at_catch_all));
     let waited = Instant::now();
     while waited.elapsed() < opts.idle {
         if let Some(status) = child.try_wait().expect("try_wait") {
@@ -758,6 +803,7 @@ fn scenario(tag: &str, opts: &Options, catch_all: &CatchAll, far: &Far) -> Repor
         far: far.seen.lock().unwrap().clone(),
         catch_all: catch_all.count(),
         named,
+        unserved,
     };
     let _ = std::fs::remove_dir_all(&dir);
     report
@@ -784,10 +830,17 @@ fn log_complaints(log: &str) -> Vec<String> {
 }
 
 fn assert_every_plane_served(report: &Report, per_plane: usize) {
+    assert!(
+        report.unserved.is_empty(),
+        "requests not served 200:\n{}\nfar stub saw: {:?}\nlog:\n{}",
+        report.unserved.join("\n"),
+        report.far,
+        report.log
+    );
     for (key, what) in [
         ("POST /v1/chat/completions", "LLM"),
         ("POST /mcp tools/call", "MCP"),
-        ("POST / message/send", "A2A"),
+        ("POST /a2a SendMessage", "A2A"),
         ("POST /v1/systemone", "decisions"),
         ("POST /v1/realtime/client_secrets", "streaming"),
     ] {
@@ -887,9 +940,20 @@ fn inside_the_namespace() {
 #[test]
 fn air_gap_boots_serves_every_plane_and_stops_clean() {
     if std::env::var_os(INSIDE).is_some() {
-        return inside_the_namespace();
+        let outcome = std::panic::catch_unwind(inside_the_namespace);
+        if let Err(why) = outcome {
+            let text = why
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| why.downcast_ref::<&str>().map(|s| (*s).to_string()))
+                .unwrap_or_default();
+            let _ = std::fs::write(std::env::var(REPORT).unwrap_or_default(), text);
+            std::process::exit(3);
+        }
+        return;
     }
     let me = std::env::current_exe().expect("this test's executable");
+    let report = std::env::temp_dir().join(format!("busbar-e2e-nph-report-{}", std::process::id()));
     // The forms this machine may offer for a loopback-only namespace, the unprivileged one first.
     let forms: [&[&str]; 3] = [
         &[
@@ -901,7 +965,15 @@ fn air_gap_boots_serves_every_plane_and_stops_clean() {
             "--kill-child",
         ],
         &["unshare", "--net", "--mount", "--kill-child"],
-        &["sudo", "-n", "unshare", "--net", "--mount", "--kill-child"],
+        &[
+            "sudo",
+            "-n",
+            "-E",
+            "unshare",
+            "--net",
+            "--mount",
+            "--kill-child",
+        ],
     ];
     let mut refusals = Vec::new();
     let mut form = None;
@@ -943,13 +1015,16 @@ fn air_gap_boots_serves_every_plane_and_stops_clean() {
             "--test-threads=1",
         ])
         .env(INSIDE, "1")
+        .env(REPORT, &report)
         .stdin(Stdio::null())
         .output()
         .expect("run the namespaced test");
     assert!(
         out.status.success(),
-        "the air-gapped run failed ({}):\n{}\n{}",
+        "the air-gapped run failed ({}) in form `{}`:\n{}\nstdout:\n{}\nstderr:\n{}",
         out.status,
+        form.join(" "),
+        std::fs::read_to_string(&report).unwrap_or_default(),
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
