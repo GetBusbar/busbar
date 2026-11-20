@@ -336,7 +336,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-admin-tokens"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens?rev=ff9a94762a27210a8547d987107d13a28fe46c71#ff9a94762a27210a8547d987107d13a28fe46c71"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens?rev=3dc8c0273635da919d556c7be620b563e07c71ff#3dc8c0273635da919d556c7be620b563e07c71ff"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -346,7 +346,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-header"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=fa06b26ca1cc43eb583eef7741c40500dfa2f470#fa06b26ca1cc43eb583eef7741c40500dfa2f470"
+source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=3b86ef1718ea3ef25c7032b343ca2b7ecf3355c1#3b86ef1718ea3ef25c7032b343ca2b7ecf3355c1"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -368,7 +368,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-sigv4"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=ed9bde0b2f8745dee2219dc869feac52adc16a84#ed9bde0b2f8745dee2219dc869feac52adc16a84"
+source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=5f628445b886962a02d4159f27ea0393b6e7473b#5f628445b886962a02d4159f27ea0393b6e7473b"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -620,7 +620,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-complexity"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-complexity?rev=ed2415e8b09328497c79303c79ec101573d04376#ed2415e8b09328497c79303c79ec101573d04376"
+source = "git+https://github.com/GetBusbar/busbar-hook-complexity?rev=36bb72ce1bc309976dbee6843af3d5dcdb4ddff7#36bb72ce1bc309976dbee6843af3d5dcdb4ddff7"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -630,7 +630,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-ranking"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-ranking?rev=0d7c58db34e91c3bc9d15047c8fbb30f4b73620e#0d7c58db34e91c3bc9d15047c8fbb30f4b73620e"
+source = "git+https://github.com/GetBusbar/busbar-hook-ranking?rev=90e4d5f85910ee0728607b83b3e51c69fe75044f#90e4d5f85910ee0728607b83b3e51c69fe75044f"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -640,7 +640,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-webrequest"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-hook-webrequest?rev=089dce92c88b6ecc883ce2e2c0010ecd04e84e6d#089dce92c88b6ecc883ce2e2c0010ecd04e84e6d"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-hook-webrequest?rev=b3bcbf1ca1a373a16c07dba696addab51e30671c#b3bcbf1ca1a373a16c07dba696addab51e30671c"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
@@ -779,7 +779,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-a2a"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a?rev=bb5284323cce6f405ce7f74c90c32bf4a290a917#bb5284323cce6f405ce7f74c90c32bf4a290a917"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a?rev=9020f752e852b834f02ae652b944ce6e091b5964#9020f752e852b834f02ae652b944ce6e091b5964"
 dependencies = [
  "busbar-plugin-abi",
  "pbjson",
@@ -794,7 +794,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions?rev=b2d5ebd8359f9f9ccf73fa7fbd9a6ff0ffb8c58b#b2d5ebd8359f9f9ccf73fa7fbd9a6ff0ffb8c58b"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions?rev=99f0bc2e0942cdefcb2169dad2c45069cc83ff23#99f0bc2e0942cdefcb2169dad2c45069cc83ff23"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
@@ -844,7 +844,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming?rev=2d7454a0c243bc74fcb9b2b5abe7bd575448e6a3#2d7454a0c243bc74fcb9b2b5abe7bd575448e6a3"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming?rev=4c3efb376aeab8a0ae71376ca86c0bec20a5af2f#4c3efb376aeab8a0ae71376ca86c0bec20a5af2f"
 dependencies = [
  "bumpalo",
  "busbar-contract",
