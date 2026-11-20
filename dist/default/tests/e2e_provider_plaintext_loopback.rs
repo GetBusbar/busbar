@@ -16,7 +16,7 @@ mod e2e_support;
 
 use std::time::Instant;
 
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{chat_answer, post_json, Deployment, Node, Reply, Scripted, WAIT};
 
 /// The accepting entry's acceptance, as the operator writes it in config.yaml.
