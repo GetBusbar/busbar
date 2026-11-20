@@ -13,7 +13,7 @@ use axum::{
 use crate::diagnostics::{
     diag_debug, diag_error, diag_warn, ADMIN_AUTH_CHAIN_EMPTY, ADMIN_CHAIN_STALLED,
     ADMIN_FORBIDDEN_SUPPRESSED, ADMIN_MODULE_UNRESOLVED, ADMIN_OFFLOAD_SATURATED,
-    AUTH_CHAIN_PANICKED, AUTH_OFFLOAD_SATURATED, KEYS_IN_CHAIN_PASSTHROUGH_CONFLICT,
+    KEYS_IN_CHAIN_PASSTHROUGH_CONFLICT,
 };
 use crate::state::App;
 use busbar_contract::auth_calls::{
@@ -361,21 +361,6 @@ async fn claim_won(pending: Option<&PendingClaim>) -> bool {
     }
 }
 
-/// The data door's completion of a verified identity: the key it earns through the role bindings
-/// first, and only then, for an admitted identity, its replay claim. A refused identity never burns
-/// its replay key.
-async fn admit_verified_session(
-    bindings: &crate::config::RoleBindings,
-    verdict: ChainVerdict,
-    claim: Option<&PendingClaim>,
-) -> Result<(AuthPrincipal, crate::governance::PlaneRequestCtx), IdentityRefusal> {
-    let admitted = resolve_identity_from_bindings(bindings, verdict)?;
-    match claim {
-        Some(claim) if !claim.win().await => Err(IdentityRefusal::Denied),
-        _ => Ok(admitted),
-    }
-}
-
 #[cfg(test)]
 async fn signed_replay_claimed(
     gov: Option<&crate::governance::GovState>,
@@ -459,12 +444,7 @@ pub(crate) fn without_query_text_where(
     Some(kept)
 }
 
-const AUTH_ADMISSION_MAX_INFLIGHT: usize = 64;
-
 const AUTH_ADMISSION_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-static AUTH_ADMISSION_PERMITS: std::sync::LazyLock<tokio::sync::Semaphore> =
-    std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(AUTH_ADMISSION_MAX_INFLIGHT));
 
 const ADMIN_ADMISSION_MAX_INFLIGHT: usize = 16;
 
@@ -485,10 +465,6 @@ pub fn admin_call_context(id: crate::state::InvocationId) -> busbar_ports::CallC
 static ADMIN_ADMISSION_PERMITS: std::sync::LazyLock<tokio::sync::Semaphore> =
     std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(ADMIN_ADMISSION_MAX_INFLIGHT));
 
-static AUTH_SATURATED_WARNED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-static AUTH_FAULTED_WARNED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 static ADMIN_SATURATED_WARNED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static ADMIN_STALLED_WARNED: std::sync::atomic::AtomicBool =
@@ -501,41 +477,6 @@ fn tripped(latch: &std::sync::atomic::AtomicBool) -> bool {
 
 fn cleared(latch: &std::sync::atomic::AtomicBool) {
     latch.store(false, std::sync::atomic::Ordering::Relaxed);
-}
-
-fn auth_saturated() {
-    auth_saturated_on(&AUTH_SATURATED_WARNED);
-}
-
-fn auth_saturated_on(latch: &std::sync::atomic::AtomicBool) {
-    if tripped(latch) {
-        diag_warn!(
-            AUTH_OFFLOAD_SATURATED,
-            "auth chain offload could not be started within {AUTH_ADMISSION_WAIT:?} \
-             ({AUTH_ADMISSION_MAX_INFLIGHT} already in flight); an auth plugin is not \
-             returning. Denying (fail-closed) rather than admitting unverified."
-        );
-    } else {
-        diag_debug!(
-            AUTH_OFFLOAD_SATURATED,
-            "auth chain offload could not be started within {AUTH_ADMISSION_WAIT:?} \
-             ({AUTH_ADMISSION_MAX_INFLIGHT} already in flight); an auth plugin is not \
-             returning. Denying (fail-closed) rather than admitting unverified."
-        );
-    }
-}
-
-fn auth_faulted() {
-    auth_faulted_on(&AUTH_FAULTED_WARNED);
-}
-
-fn auth_faulted_on(latch: &std::sync::atomic::AtomicBool) {
-    let error = "the auth plugin faulted";
-    if tripped(latch) {
-        diag_warn!(AUTH_CHAIN_PANICKED, error = %error, "auth chain panicked; denying (fail-closed)");
-    } else {
-        diag_debug!(AUTH_CHAIN_PANICKED, error = %error, "auth chain panicked; denying (fail-closed)");
-    }
 }
 
 fn admin_saturated() {
@@ -580,43 +521,6 @@ fn admin_stalled_on(latch: &std::sync::atomic::AtomicBool) {
     }
 }
 
-fn data_verdict_of(
-    provider: &str,
-    answer: VerifyAnswer,
-    faulted: bool,
-) -> Result<Judgement, VerifierUnavailable> {
-    if faulted {
-        auth_faulted();
-        verify_without_verdict("data", provider, "fault");
-        return Err(VerifierUnavailable::NoVerdict);
-    }
-    cleared(&AUTH_FAULTED_WARNED);
-    if matches!(answer.verified, Verified::Overloaded) {
-        return Err(VerifierUnavailable::Overloaded);
-    }
-    cleared(&AUTH_SATURATED_WARNED);
-    if matches!(answer.verified, Verified::Failed) {
-        verify_without_verdict("data", provider, "failed");
-        return Err(VerifierUnavailable::NoVerdict);
-    }
-    cleared(&NO_VERDICT_WARNED);
-    Ok(chain_verdict_of(answer))
-}
-
-fn signed_verdict_of(answer: VerifyAnswer, faulted: bool) -> (Verified, Vec<Strip>) {
-    let VerifyAnswer {
-        verified,
-        strips: named,
-        ..
-    } = answer;
-    if faulted {
-        auth_faulted();
-        return (Verified::Failed, named);
-    }
-    cleared(&AUTH_FAULTED_WARNED);
-    (verified, named)
-}
-
 fn admin_verdict_of(answer: VerifyAnswer, faulted: bool) -> Judgement {
     if faulted {
         admin_stalled();
@@ -631,9 +535,9 @@ fn admin_verdict_of(answer: VerifyAnswer, faulted: bool) -> Judgement {
     chain_verdict_of(answer)
 }
 
-/// A data-plane chain position whose `verify` judged nothing. The chain stops there, the request is
-/// refused (fail-closed), and the data plane answers it 503 with `Retry-After` rather than 1.5.5's
-/// 401 — the caller's credential was never judged.
+/// A chain position whose `verify` judged nothing. The chain stops there, the request is refused
+/// (fail-closed), and it is answered 503 with `Retry-After` rather than 1.5.5's 401: the caller's
+/// credential was never judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifierUnavailable {
     /// Its instance's `max_inflight` was full and the call was not queued.
@@ -643,101 +547,6 @@ pub enum VerifierUnavailable {
     /// unavailable), a FAULT, or a timeout. HTTP callers report 503 for this module failure,
     /// never 401.
     NoVerdict,
-}
-
-/// How a chain run reaches each position's verifier.
-#[derive(Debug, Clone, Copy)]
-enum Reach {
-    /// On the caller's own thread, for a SYNC caller (`run_chain`, `run_chain_with`): each position
-    /// on the spot, and a door that must wait awaited where the caller polls.
-    Inline,
-    /// On the request path: each position's `verify` admitted on the data-plane budget, submitted
-    /// and awaited.
-    RequestPath,
-}
-
-/// THE REQUEST'S HEAD as the data-plane chain lends it to each position's `verify` at the `Head`
-/// point (THE DESIGN, "Auth points and guest lists"): the method, the authority off the `host`
-/// line, the path and query as received, and the field lines as presented (lower-cased names, in
-/// order). The chain adds the candidate credential and the clock per call. Empty (`default`) where
-/// the caller holds no request head (the stdio identity bind): the candidate alone is lent.
-///
-/// A VIEW of the request, never a copy of it: a chain with no plugin position (the `keys` arm
-/// alone) reads nothing from it, and each plugin position's `verify` is handed its own owned
-/// request, built from the view once ([`ChainHead::request`]): the one copy the call needs, since
-/// the call owns what the plugin is lent until it answers.
-#[derive(Clone, Copy, Default)]
-pub struct ChainHead<'a> {
-    method: &'a str,
-    /// The path and query as received (`path` or `path?query`).
-    target: &'a str,
-    headers: Option<&'a HeaderMap>,
-}
-
-impl fmt::Debug for ChainHead<'_> {
-    /// The method only: the field lines may carry a credential and are never printed.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ChainHead")
-            .field("method", &self.method)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<'a> ChainHead<'a> {
-    pub fn of(req: &'a Request<Body>) -> Self {
-        Self::of_parts(
-            req.method().as_str(),
-            req.uri()
-                .path_and_query()
-                .map_or_else(|| req.uri().path(), |pq| pq.as_str()),
-            req.headers(),
-        )
-    }
-
-    pub fn of_parts(method: &'a str, target: &'a str, headers: &'a HeaderMap) -> Self {
-        Self {
-            method,
-            target,
-            headers: Some(headers),
-        }
-    }
-
-    /// One position's own request: the head's lines, method, authority, path and query, copied
-    /// once here for the call that will own them, with the candidate credential and the clock.
-    fn request(&self, candidate: Option<&str>, now: u64) -> VerifyRequest {
-        let (path, query) = match self.target.split_once('?') {
-            Some((path, query)) => (path, Some(query.to_string())),
-            None => (self.target, None),
-        };
-        let authority = self
-            .headers
-            .and_then(|headers| headers.get(axum::http::header::HOST))
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
-        VerifyRequest {
-            point: busbar_contract::route::AuthPoint::Head,
-            credential: candidate
-                .map(|c| busbar_contract::redacted::Secret::new(c.as_bytes().to_vec())),
-            lines: self
-                .headers
-                .into_iter()
-                .flatten()
-                .map(|(n, v)| {
-                    let value = busbar_contract::redacted::Secret::new(v.as_bytes().to_vec());
-                    (n.as_str().to_string(), value)
-                })
-                .collect(),
-            method: self.method.to_string(),
-            authority: authority.to_string(),
-            path: path.to_string(),
-            query,
-            timestamp: now,
-            conn: 0,
-            unit: 0,
-            peer: None,
-            body: None,
-        }
-    }
 }
 
 pub struct AdminAuthChain {
@@ -800,109 +609,6 @@ impl AuthMiddleware {
         self.chain.is_empty() && !self.keys_in_chain
     }
 
-    pub fn run_chain(&self, candidate: Option<&str>) -> ChainVerdict {
-        self.run_chain_with(candidate, None, busbar_kernel::store::now(), None)
-    }
-
-    pub fn run_chain_with(
-        &self,
-        candidate: Option<&str>,
-        gov: Option<&crate::governance::GovState>,
-        now: u64,
-        expected_aud: Option<&str>,
-    ) -> ChainVerdict {
-        futures::executor::block_on(async {
-            let mut claim = None;
-            let verdict = self
-                .walk(
-                    &ChainHead::default(),
-                    candidate,
-                    gov,
-                    now,
-                    expected_aud,
-                    Reach::Inline,
-                    &mut None,
-                    &mut claim,
-                )
-                .await
-                .unwrap_or(ChainVerdict::Denied);
-
-            match claim {
-                Some(claim) if !claim.win(gov).await => ChainVerdict::Denied,
-                _ => verdict,
-            }
-        })
-    }
-
-    async fn walk(
-        &self,
-        head: &ChainHead<'_>,
-        candidate: Option<&str>,
-        gov: Option<&crate::governance::GovState>,
-        now: u64,
-        expected_aud: Option<&str>,
-        reach: Reach,
-        strips: &mut Option<Vec<Strip>>,
-        claim: &mut Option<ReplayClaim>,
-    ) -> Result<ChainVerdict, VerifierUnavailable> {
-        if self.chain.is_empty() && !self.keys_in_chain {
-            return Ok(ChainVerdict::Open);
-        }
-        for entry in &self.chain {
-            let judged = judge(entry, head.request(candidate, now), reach).await?;
-            // The first stripping position's lines move in whole; only a later one appends.
-            match strips {
-                Some(held) => held.extend(judged.strips),
-                None if judged.strips.is_empty() => {}
-                None => *strips = Some(judged.strips),
-            }
-            if let Some(verdict) = chain_position_verdict(&entry.provider, judged.verdict) {
-                if matches!(verdict, ChainVerdict::Identified { .. }) {
-                    *claim = ReplayClaim::of(&entry.provider, judged.replay, now);
-                }
-                return Ok(complete_chain(Some(verdict)));
-            }
-        }
-
-        if self.keys_in_chain {
-            return Ok(keys_arm_verdict(gov, candidate, now, expected_aud));
-        }
-        Ok(complete_chain(None))
-    }
-
-    pub async fn judge_chain_on_request_path_naming(
-        auth: &std::sync::Arc<AuthMiddleware>,
-        candidate: Option<&str>,
-        head: &ChainHead<'_>,
-        gov: Option<std::sync::Arc<crate::governance::GovState>>,
-        expected_aud: Option<&str>,
-    ) -> (
-        Result<ChainVerdict, VerifierUnavailable>,
-        Vec<Strip>,
-        Option<PendingClaim>,
-    ) {
-        let now = busbar_kernel::store::now();
-        let mut strips = None;
-        let mut claim = None;
-        let verdict = auth
-            .walk(
-                head,
-                candidate,
-                gov.as_deref(),
-                now,
-                expected_aud,
-                Reach::RequestPath,
-                &mut strips,
-                &mut claim,
-            )
-            .await;
-        (
-            verdict,
-            strips.unwrap_or_default(),
-            PendingClaim::of(claim, gov),
-        )
-    }
-
     pub fn constant_time_eq(a: &str, b: &str) -> bool {
         busbar_contract::redacted::constant_time_eq(a, b)
     }
@@ -929,20 +635,6 @@ impl AuthMiddleware {
     pub(crate) fn carriers(&self) -> &[HeaderName] {
         &self.carriers
     }
-
-    pub fn validate_token(&self, token: Option<&str>) -> bool {
-        !matches!(self.run_chain(token), ChainVerdict::Denied)
-    }
-}
-
-async fn auth_admission_permit() -> Result<tokio::sync::SemaphorePermit<'static>, Box<Judgement>> {
-    match tokio::time::timeout(AUTH_ADMISSION_WAIT, AUTH_ADMISSION_PERMITS.acquire()).await {
-        Ok(Ok(permit)) => Ok(permit),
-        _ => {
-            auth_saturated();
-            Err(Box::new(Judgement::of(AuthVerdict::Reject)))
-        }
-    }
 }
 
 async fn admin_admission_permit() -> Result<tokio::sync::SemaphorePermit<'static>, Box<Judgement>> {
@@ -958,34 +650,6 @@ async fn admin_admission_permit() -> Result<tokio::sync::SemaphorePermit<'static
 fn admin_verification_timed_out(_: tokio::time::error::Elapsed) -> Judgement {
     admin_stalled();
     Judgement::without_verdict(Vec::new())
-}
-
-async fn judge(
-    entry: &ChainEntry,
-    request: VerifyRequest,
-    reach: Reach,
-) -> Result<Judgement, VerifierUnavailable> {
-    match reach {
-        Reach::Inline => match entry.calls.verify_now(&request) {
-            Some(answer) => data_verdict_of(&entry.provider, answer, false),
-            None => {
-                let mut call = entry.calls.verify(request);
-                let answer = (&mut call).await;
-                data_verdict_of(&entry.provider, answer, call.faulted())
-            }
-        },
-
-        Reach::RequestPath => {
-            let permit = match auth_admission_permit().await {
-                Ok(permit) => permit,
-                Err(refusal) => return Ok(*refusal),
-            };
-            let mut call = entry.calls.verify(request);
-            let answer = (&mut call).await;
-            drop(permit);
-            data_verdict_of(&entry.provider, answer, call.faulted())
-        }
-    }
 }
 
 pub(crate) fn keys_arm_verdict(
@@ -1228,7 +892,8 @@ async fn run_admin_chain(
                 carried.denial = Some(reason);
                 return (ChainVerdict::Denied, None);
             }
-            KeysAdmin::Identified(verdict, core) => {
+            KeysAdmin::Identified(identified) => {
+                let (verdict, core) = *identified;
                 if admin_sender_constraint::downgraded(app, crate::config::KEYS_MODULE, headers) {
                     return (ChainVerdict::Denied, None);
                 }
@@ -1384,7 +1049,7 @@ pub(crate) enum KeysAdmin {
     Refused(&'static str),
     /// A live key holding an `admin` grant: identified as `key:<id>`, the key riding along, with
     /// the verified token's evidence a native admin request is prepared from.
-    Identified(ChainVerdict, native_keys::CoreKey),
+    Identified(Box<(ChainVerdict, native_keys::CoreKey)>),
 }
 
 async fn external_admin_module(
@@ -2077,14 +1742,6 @@ pub(crate) fn scoped_unauthorized_with_completion_taps(
 
 pub(crate) fn verifier_unavailable_response() -> Response {
     crate::limits::admission::inbound_overloaded_response()
-}
-
-fn data_verifier_error_response(error: VerifierUnavailable) -> Response {
-    match error {
-        VerifierUnavailable::Overloaded | VerifierUnavailable::NoVerdict => {
-            verifier_unavailable_response()
-        }
-    }
 }
 
 fn identity_refusal_response(
@@ -2911,111 +2568,24 @@ async fn auth_middleware_held(
         });
     }
 
-    let ingress_signed = core_routes.signed_ingress(path);
-
-    // The lines to strip: the admission's, then the signed reader's, then the chain's.
-    let admitted_strips = inbound
-        .as_ref()
-        .map_or(&[][..], |admission| admission.inner.strips.as_slice());
-    let mut signed_strips = Vec::new();
-    let mut chain_strips = Vec::new();
-
-    let reader =
-        (inbound.is_none() && admission.is_none() && app.auth.keys_in_chain && ingress_signed)
-            .then(|| app.auth.carrying_reader(req.headers()))
-            .flatten();
-
-    let mut pending: Option<PendingClaim> = None;
-    let signed = match reader {
-        None => inbound
-            .as_ref()
-            .filter(|admission| admission.inner.signed)
-            .map(|admission| admission.verdict()),
-        Some(reader) => {
-            let (parts, body) = req.into_parts();
-            let Ok(body_bytes) = axum::body::to_bytes(
-                body,
-                busbar_kernel_egress::upstream::max_translate_body_bytes(),
-            )
-            .await
-            else {
-                return Err(unauthorized_response(
-                    &app,
-                    path,
-                    door(&parts.method).as_ref(),
-                ));
-            };
-            let request = signed_request(&parts, &body_bytes);
-            req = Request::from_parts(parts, Body::from(body_bytes));
-            let mut call = reader.calls.verify(request);
-            let answer = (&mut call).await;
-            let (verified, named) = signed_verdict_of(answer, call.faulted());
-            signed_strips = named;
-            match verified {
-                Verified::Pass => None,
-                Verified::Identity(id) => {
-                    let key = app.governance.as_deref().and_then(|gov| {
-                        reader.kinds.iter().find_map(|kind| {
-                            let (key, cred) = gov.lookup_credential(kind, &id.subject)?;
-                            (key.enabled
-                                && !crate::governance::key_row_expired(&key, now)
-                                && cred.meta.is_live(now)
-                                && !gov.is_revoked(&key.id))
-                            .then(|| (*key).clone())
-                        })
-                    });
-
-                    pending = PendingClaim::of(
-                        ReplayClaim::of(
-                            &busbar_contract::kept::Text::from(std::sync::Arc::clone(&reader.name)),
-                            id.replay,
-                            now,
-                        ),
-                        app.governance.clone(),
-                    );
-                    match key {
-                        Some(key) => Some(ChainVerdict::Identified {
-                            module: busbar_contract::kept::Text::fixed(crate::config::KEYS_MODULE),
-                            principal: principal_from_vkey(&key),
-                            resolved: Some(std::sync::Arc::new(key)),
-                            signed_authority: None,
-                        }),
-                        None => {
-                            return Err(unauthorized_response(
-                                &app,
-                                path,
-                                door(req.method()).as_ref(),
-                            ))
-                        }
-                    }
-                }
-
-                Verified::Reject => {
-                    return Err(unauthorized_response(
-                        &app,
-                        path,
-                        door(req.method()).as_ref(),
-                    ))
-                }
-
-                Verified::Failed => {
-                    verify_without_verdict("data", &reader.name, "no verdict");
-                    return Err(verifier_unavailable_response());
-                }
-
-                Verified::Overloaded => return Err(verifier_unavailable_response()),
-            }
-        }
+    // BA-F-9: a request that is not an admin request is admitted by the native data chain
+    // (`NativeChain`) alone, before this router sees it. One reaching this layer with no native
+    // admission was admitted by nobody: it is refused, and no chain runs here for it.
+    let Some(inbound) = inbound.as_ref() else {
+        return Err(unauthorized_response(
+            &app,
+            path,
+            door(req.method()).as_ref(),
+        ));
     };
 
+    let signed = inbound.inner.signed.then(|| inbound.verdict());
     let ticketed = match claimed_ticket_verdict(
         PresentedTicket {
             signed: signed.is_some(),
             keys_in_chain: app.auth.keys_in_chain,
             prefix: core_routes.door_ticket(path, req.method()),
-            carried: inbound
-                .as_ref()
-                .and_then(crate::inbound::RequestAdmission::carried_ticket),
+            carried: inbound.carried_ticket(),
         },
         client_token,
         app.governance.as_ref(),
@@ -3065,27 +2635,7 @@ async fn auth_middleware_held(
                 }
             }
         }
-        let (judged, named, claim) = if let Some(admission) = &inbound {
-            (Ok(admission.verdict()), Vec::new(), None)
-        } else {
-            AuthMiddleware::judge_chain_on_request_path_naming(
-                &app.auth,
-                client_token,
-                &ChainHead::of(&req),
-                app.governance.clone(),
-                admission.as_ref().map(|a| a.audience.as_str()),
-            )
-            .await
-        };
-        match judged {
-            Ok(verdict) => {
-                chain_strips = named;
-                pending = claim;
-                verdict
-            }
-
-            Err(error) => return Err(data_verifier_error_response(error)),
-        }
+        inbound.verdict()
     };
 
     let signed_authority = match &verdict {
@@ -3094,13 +2644,10 @@ async fn auth_middleware_held(
         } => signed_authority.clone(),
         _ => None,
     };
-    let resolved = match &inbound {
-        Some(admission) => match resolve_identity_from_bindings(&app.role_bindings, verdict) {
-            Ok(admitted) if admission.claim_replay().await => Ok(admitted),
-            Ok(_) => Err(IdentityRefusal::Denied),
-            Err(refused) => Err(refused),
-        },
-        None => admit_verified_session(&app.role_bindings, verdict, pending.as_ref()).await,
+    let resolved = match resolve_identity_from_bindings(&app.role_bindings, verdict) {
+        Ok(admitted) if inbound.claim_replay().await => Ok(admitted),
+        Ok(_) => Err(IdentityRefusal::Denied),
+        Err(refused) => Err(refused),
     };
     match resolved {
         Ok((principal, gov)) => {
@@ -3109,14 +2656,8 @@ async fn auth_middleware_held(
             if let Some(authority) = signed_authority {
                 req.extensions_mut().insert(authority);
             }
-            strike_named(
-                &mut req,
-                &mut consumed,
-                admitted_strips
-                    .iter()
-                    .chain(&signed_strips)
-                    .chain(&chain_strips),
-            );
+            // The lines to strip are the admission's: the native chain named them.
+            strike_named(&mut req, &mut consumed, inbound.inner.strips.iter());
             req.extensions_mut().insert(consumed);
         }
         Err(refusal) => {
@@ -3191,44 +2732,6 @@ fn admits_ungoverned_under(
     !refuse_every && (principal.roles.is_empty() || !role_bindings.contains_key(module))
 }
 
-fn signed_request(parts: &axum::http::request::Parts, body: &[u8]) -> VerifyRequest {
-    use busbar_contract::redacted::Secret;
-    VerifyRequest {
-        point: busbar_contract::route::AuthPoint::HeadBody,
-        lines: parts
-            .headers
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_string(),
-                    Secret::new(value.as_bytes().to_vec()),
-                )
-            })
-            .collect(),
-        body: Some(body.to_vec()),
-        method: parts.method.as_str().to_string(),
-        authority: parts
-            .uri
-            .authority()
-            .map(|a| a.as_str().to_string())
-            .or_else(|| {
-                parts
-                    .headers
-                    .get(axum::http::header::HOST)
-                    .and_then(|h| h.to_str().ok())
-                    .map(str::to_string)
-            })
-            .unwrap_or_default(),
-        path: parts.uri.path().to_string(),
-        query: parts.uri.query().map(str::to_string),
-        timestamp: busbar_kernel::store::now(),
-        conn: 0,
-        unit: 0,
-        credential: None,
-        peer: None,
-    }
-}
-
 pub mod admit;
 
 pub mod caller_credential;
@@ -3295,6 +2798,10 @@ mod verified_caller_policy;
 #[cfg(test)]
 #[path = "tests/caller_custody_tests.rs"]
 mod caller_custody_tests;
+
+#[cfg(test)]
+#[path = "tests/one_authn_tests.rs"]
+mod one_authn_tests;
 
 // Script only the plugin boundary; the regression runs the ordinary inbound host.
 #[cfg(test)]
