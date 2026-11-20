@@ -272,13 +272,19 @@ pub(crate) fn admin_keys_arm(app: &crate::state::App, headers: &HeaderMap, now: 
     let Some(gov) = app.governance.as_deref() else {
         return KeysAdmin::Refused("credential_invalid");
     };
-    match gov.verify_token(token, now, None) {
-        Some(key) if key.admin.is_some() => KeysAdmin::Identified(ChainVerdict::Identified {
-            module: busbar_contract::kept::Text::fixed(crate::config::KEYS_MODULE),
-            principal: admin_key_principal(&key),
-            resolved: Some(key),
-            signed_authority: None,
-        }),
+    match gov.verify_token_authority(token, now, None) {
+        Some(authority) if authority.original_key().admin.is_some() => {
+            let key = std::sync::Arc::clone(authority.original_key());
+            KeysAdmin::Identified(
+                ChainVerdict::Identified {
+                    module: busbar_contract::kept::Text::fixed(crate::config::KEYS_MODULE),
+                    principal: admin_key_principal(&key),
+                    resolved: Some(key),
+                    signed_authority: None,
+                },
+                crate::auth::native_keys::CoreKey::admin(authority),
+            )
+        }
         Some(_) => KeysAdmin::Refused("credential_invalid"),
         None => KeysAdmin::Refused(gov.token_refusal(token, now, None)),
     }
