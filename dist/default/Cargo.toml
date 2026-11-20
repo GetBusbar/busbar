@@ -664,13 +664,15 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # a parented upserted plane record is keyed on its own id, so get/delete by (kind, id) reach it.
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "9325a2fda51411ff2773af17fb89c8981fc0fc6e" }
-# Published MIN-3 MCP implementation, linked through its PLUGIN header.
-busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "045e4714e271626f39d85d602f06a2dcd10ca523" }
+# Published MIN-3 MCP implementation, linked through its PLUGIN header. 06a5dde (card/A2A-CONNECT-SIGHT on
+# 045e471) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the server's tools/list.
+busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "06a5ddee28130de57871b6979004f46af7a2f7d6" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "cdac0da081687340e258c055cee9ffdc1ab00df1" }
-# Published MIN-3 A2A implementation, linked through its PLUGIN header.
-busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "51d391a5f9155d2ab28f0f9835ba4558a792b946" }
+# Published MIN-3 A2A implementation, linked through its PLUGIN header. 1cf5f98 (card/A2A-CONNECT-SIGHT on
+# 51d391a) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the agent's card.
+busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "1cf5f9894f42f0f539d869238add3d29d36aea1c" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact.
 busbar-plane-streaming = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "0d0bdbf0ff384b22ff4d72eeec3d83d847d8b434" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
