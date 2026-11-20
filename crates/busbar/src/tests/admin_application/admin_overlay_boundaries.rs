@@ -554,6 +554,8 @@ async fn test_admin_v1_config_settings_survives_a_real_store_reload() {
         .unwrap();
     assert_eq!(put.status().as_u16(), 200, "{:?}", put.text().await);
 
+    // The served generation's own rules read the disk, as a reload reads it.
+    let rules = _book.current().root_rules.clone();
     let loaded = busbar_kernel::load_config_from_disk_with_store(
         &config_path,
         Some(&providers_path),
