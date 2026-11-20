@@ -261,12 +261,12 @@ pub fn group_entries<'b>(
                 continue;
             }
             let at = format!("{}/{}", pointer_text(parent), escaped(name));
-            let group = declared_group(entry).map_err(|why| format!("{at}: {why}"))?;
-            if groups.insert(name.to_owned(), group).is_some() {
+            if groups.iter().any(|(held, _, _)| held == name) {
                 return Err(format!(
                     "{at}: group `{name}` is held by two of the plane's group paths"
                 ));
             }
+            groups.push((name.to_owned(), at, entry));
         }
     }
     Ok(groups)
