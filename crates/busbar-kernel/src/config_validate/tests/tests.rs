@@ -2151,7 +2151,7 @@ fn grant_scope_a_wildcard_is_the_sole_entry_or_refused() {
         let yaml = format!(
             "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {binding}\n"
         );
-        let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+        let mut cfg = make_root_cfg(HashMap::new());
         cfg.auth = Some(parse_auth(&yaml));
         validate(&cfg)
     };
