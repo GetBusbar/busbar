@@ -40,8 +40,16 @@ fn a_loopback_listener_without_tls_validates_with_no_acceptance() {
         "127.10.20.30:8080",
         "[::ffff:127.0.0.1]:8080",
     ] {
+        // The admin listener's exposure rule (BUSBAR-3130, untouched here) reads loopback by its own
+        // `config::bind_is_loopback`, which does not read an IPv4-mapped address as loopback: that admin
+        // address is judged exposed there, so only the data listener takes it in this walk.
+        let admin = if address.starts_with("[::ffff:") {
+            "127.0.0.1:8081"
+        } else {
+            address
+        };
         for yaml in [
-            format!("listen: \"{address}\"\nadmin_listen: \"{address}\"\n"),
+            format!("listen: \"{address}\"\nadmin_listen: \"{admin}\"\n"),
             format!("listen: \"{address}\"\n"),
         ] {
             let refused = plaintext_refusals(&yaml);

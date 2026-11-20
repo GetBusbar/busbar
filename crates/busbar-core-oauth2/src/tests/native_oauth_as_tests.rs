@@ -184,7 +184,7 @@ async fn native_oauth_as_serves_metadata_registration_and_the_token_endpoint() {
         "OAuth 2.1 s4.1.1: PKCE S256 is the one method advertised"
     );
     assert!(
-        metadata["registration_endpoint"].is_string(),
+        metadata["registration_endpoint"].is_str(),
         "RFC 7591 registration is advertised: {metadata}"
     );
 

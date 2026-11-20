@@ -6,10 +6,15 @@
 //! (perf-bar `hold`, 2,000 connections) and held 2,000 idle TLS connections (9,467 bytes each).
 //!
 //! The real binary, read from the outside: the node's resident size (`VmRSS` of `/proc/<pid>/status`)
-//! before and after 500 plain kept-alive connections each made one `GET /healthz` and were left idle.
-//! What they added, per connection, is at most one page (4,096 bytes, about twice v1.5.5's figure).
-//! Then 2,000 idle TLS connections, each handshaken and left idle for 2 s: every one is still open and
-//! answers one request.
+//! before and after 500 plain kept-alive connections were accepted, and again after each made one
+//! `GET /healthz` and was left idle past the housekeeping tick that takes back idle storage. Each
+//! reading, per connection, is at most v1.5.5's measured 1,986 bytes plus [`MARGIN`]: a connection that
+//! served a request and went idle holds no more than one that never did. Then 2,000 idle TLS
+//! connections, each handshaken and left idle for 2 s: every one is still open and answers one
+//! request, and idle they add at most v1.5.5's measured 9,467 bytes each plus [`MARGIN`].
+//!
+//! The v1.5.5 figures are perf-bar `hold` on the perf machine (`pass1/EARLY-PERF.tsv`, rows "memory
+//! per idle connection" and "memory per idle TLS connection").
 //!
 //! Each case runs in a child of this test binary under a raised open-files limit (the node is that
 //! child's child and inherits it), as `cap_perf_streams_2000` does.
@@ -31,9 +36,26 @@ const PLAIN_CONNECTIONS: u64 = 500;
 /// Idle TLS connections held (perf-bar's `hold` count).
 const TLS_CONNECTIONS: usize = 2000;
 
-/// What one idle connection may add to the node's resident size: one page, about twice v1.5.5's
-/// measured 1,986 bytes.
-const PER_IDLE_CONNECTION_BOUND: u64 = 4096;
+/// v1.5.5's resident bytes per idle plain connection (perf-bar `hold`, 2,000 connections).
+const V155_PLAIN_IDLE: u64 = 1986;
+
+/// v1.5.5's resident bytes per idle TLS connection (perf-bar `hold` over TLS, 2,000 connections).
+const V155_TLS_IDLE: u64 = 9467;
+
+/// What a reading may exceed v1.5.5's figure by, per connection: a quarter page, for reading the
+/// resident size of this test's debug build where v1.5.5's figure is perf-bar's release build.
+const MARGIN: u64 = 1024;
+
+/// What one idle plain connection may add to the node's resident size.
+const PER_IDLE_CONNECTION_BOUND: u64 = V155_PLAIN_IDLE + MARGIN;
+
+/// What one idle TLS connection may add to the node's resident size.
+const PER_IDLE_TLS_CONNECTION_BOUND: u64 = V155_TLS_IDLE + MARGIN;
+
+/// How long the plain connections are left idle after their request before the reading: two of the
+/// housekeeping tick's longest period (`advanced.usage_flush_interval_ms` is clamped to 1,000 ms; idle
+/// storage goes one to two ticks after its connection goes quiet), and the second the reading had.
+const PLAIN_IDLE: Duration = Duration::from_secs(3);
 
 /// How long the TLS connections are left idle before each is asked once.
 const TLS_IDLE: Duration = Duration::from_secs(2);
@@ -57,9 +79,9 @@ const ADMIN_TOKEN_SHA256: &str = "fedf2a2125e6a9e22b46439590e96f5d7cfc26d513b398
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
 #[test]
-fn e2e_idle_connection_memory_plain_idle_connection_holds_at_most_one_page() {
+fn e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held() {
     in_child(
-        "e2e_idle_connection_memory_plain_idle_connection_holds_at_most_one_page",
+        "e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held",
         plain_idle_connections,
     );
 }
@@ -109,8 +131,9 @@ fn in_child(name: &str, body: fn()) {
     );
 }
 
-/// 500 plain kept-alive connections, one `GET /healthz` each, left idle: what they add to the node's
-/// resident size, per connection, is at most one page.
+/// 500 plain kept-alive connections, accepted, then one `GET /healthz` each and left idle: what they
+/// add to the node's resident size, per connection, at both readings, is at most v1.5.5's figure plus
+/// [`MARGIN`].
 fn plain_idle_connections() {
     let node = Node::boot(false);
     node.warm();
@@ -128,7 +151,7 @@ fn plain_idle_connections() {
         let status = answer(conn);
         assert_eq!(status, 200, "connection {n} is answered 200");
     }
-    std::thread::sleep(Duration::from_secs(1));
+    std::thread::sleep(PLAIN_IDLE);
     let after = node.resident();
     let per_accepted = accepted.saturating_sub(before) / PLAIN_CONNECTIONS;
     let per_idle = after.saturating_sub(before) / PLAIN_CONNECTIONS;
@@ -136,20 +159,26 @@ fn plain_idle_connections() {
         std::io::stderr(),
         "e2e_idle_connection_memory plain: resident before {before} B, after accepting \
          {PLAIN_CONNECTIONS} connections {accepted} B ({per_accepted} B per connection), after one \
-         request on each, idle, {after} B ({per_idle} B per idle connection; bound \
-         {PER_IDLE_CONNECTION_BOUND} B, v1.5.5 1986 B)"
+         request on each, idle {PLAIN_IDLE:?}, {after} B ({per_idle} B per idle connection; bound \
+         {PER_IDLE_CONNECTION_BOUND} B, v1.5.5 {V155_PLAIN_IDLE} B)"
+    );
+    assert!(
+        per_accepted <= PER_IDLE_CONNECTION_BOUND,
+        "an accepted connection with no request adds {per_accepted} B to the node's resident size, \
+         over {PER_IDLE_CONNECTION_BOUND} B (v1.5.5: {V155_PLAIN_IDLE} B): it reserves storage at \
+         accept"
     );
     assert!(
         per_idle <= PER_IDLE_CONNECTION_BOUND,
         "an idle kept-alive connection adds {per_idle} B to the node's resident size, over \
-         {PER_IDLE_CONNECTION_BOUND} B (v1.5.5: 1986 B): it keeps request or answer storage while idle \
-         (at accept, before any request: {per_accepted} B)"
+         {PER_IDLE_CONNECTION_BOUND} B (v1.5.5: {V155_PLAIN_IDLE} B): it keeps request or answer \
+         storage while idle (at accept, before any request: {per_accepted} B)"
     );
     drop(held);
 }
 
 /// 2,000 TLS connections, handshaken and left idle for 2 s: every one is still open and answers one
-/// `GET /healthz` 200.
+/// `GET /healthz` 200, and idle each added at most v1.5.5's figure plus [`MARGIN`].
 fn tls_idle_connections() {
     let node = Node::boot(true);
     let config = node
@@ -199,7 +228,8 @@ fn tls_idle_connections() {
         std::io::stderr(),
         "e2e_idle_connection_memory tls: {TLS_CONNECTIONS} connections, {} handshaken, {} refused \
          at the handshake, {answered} answered 200 after {TLS_IDLE:?} idle; resident before {before} \
-         B, idle {idle} B ({per_idle} B per idle connection; v1.5.5 9467 B)\nfirst refusals: \
+         B, idle {idle} B ({per_idle} B per idle connection; bound {PER_IDLE_TLS_CONNECTION_BOUND} B, \
+         v1.5.5 {V155_TLS_IDLE} B)\nfirst refusals: \
          {:?}\nfirst unanswered: {:?}\nthe node's warning lines ({} in all, the first 20):\n{}",
         held.len(),
         refused.len(),
@@ -214,6 +244,11 @@ fn tls_idle_connections() {
          answer after {TLS_IDLE:?} idle (v1.5.5 holds all of them)",
         refused.len(),
         unanswered.len()
+    );
+    assert!(
+        per_idle <= PER_IDLE_TLS_CONNECTION_BOUND,
+        "an idle TLS connection adds {per_idle} B to the node's resident size, over \
+         {PER_IDLE_TLS_CONNECTION_BOUND} B (v1.5.5: {V155_TLS_IDLE} B)"
     );
 }
 

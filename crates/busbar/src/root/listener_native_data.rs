@@ -66,8 +66,10 @@ impl DataSettlement {
     }
 
     /// Elect the original terminal intent in the Node-owned slot, then attempt its one
-    /// transfer. A failed transfer retains the intent and Open; the Node pulse retries it.
-    /// Neither step is a receipt: the Node entry stays until the checkpoint R confirms.
+    /// transfer and seal the unit's one audit line with it, under the Node entry, so its
+    /// checkpoint is never judged before the line exists (MONEY-CKPT-SEAL). A failed transfer or
+    /// stage retains the intent and Open; the Node pulse retries it. Neither step is a receipt:
+    /// the Node entry stays until the checkpoint R confirms.
     fn ordinary_terminal(
         &self,
         request: &busbar_kernel::plane_driver::request_admission::AdmittedRequest,
@@ -76,7 +78,9 @@ impl DataSettlement {
         self.ordinary
             .request_terminal(request, end)
             .map_err(|_| InputError::Invalid)?;
-        let _ = self.billing.drive_ordinary_terminal(&self.ordinary);
+        if !self.node.seal_ended() {
+            let _ = self.billing.drive_ordinary_terminal(&self.ordinary);
+        }
         Ok(())
     }
 
@@ -940,7 +944,10 @@ pub(super) async fn prepare_for(
                 ordinary
                     .request_terminal(&admitted.request, end_of(502, ran))
                     .map_err(|_| InputError::Invalid)?;
-                let _ = billing.drive_ordinary_terminal(&ordinary);
+                // Transferred and sealed together: the checkpoint never waits on its line.
+                if !native_node.seal_ended() {
+                    let _ = billing.drive_ordinary_terminal(&ordinary);
+                }
             }
             return Err(InputError::Invalid);
         };

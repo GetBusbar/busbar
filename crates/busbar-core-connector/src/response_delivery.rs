@@ -28,7 +28,7 @@
 //! NO ANSWER BYTE IS HELD HERE (OPEN-3 16, money): the session already holds each answer's bytes in
 //! its own output buffer, charged to the connection's storage account. The ledger checks the answer
 //! and places its run ([`Wire::check`]) without copying a byte; the connection is given
-//! [`DeliveryLedger::give`] straight from the session's buffer, which is cleared only after the write.
+//! [`DeliveryLedger::give_runs`] straight from the session's buffer, which is cleared only after the write.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -591,7 +591,7 @@ impl DeliveryLedger {
     /// ONE ANSWER of the transport, as the driver reads it: checked whole, then its parts placed for
     /// the connection as one run, after every run before it. `tail(i)` = the bytes of the
     /// `WIRE_PART` at index `i`, where the session holds them. Nothing is copied: the caller gives
-    /// the connection [`Self::give`] of the returned [`Checked`] from those same bytes, in order,
+    /// the connection [`Self::give_runs`] of the returned [`Checked`] from those same bytes, in order,
     /// before it answers again, and keeps them (charged) until the connection took them.
     ///
     /// # Errors
@@ -674,25 +674,12 @@ impl DeliveryLedger {
         Ok(checked)
     }
 
-    /// The bytes of a [`Checked`] answer to give the connection, in order, read where the session
-    /// holds them (`tail`, the same as given to [`Self::answer`]): no byte is copied. The writer
-    /// counts each write the connection took into the returned [`Giving`] as it goes, so the count
-    /// stands however the write ends.
-    pub(crate) fn give<'s, 'a: 's>(
-        &'s mut self,
-        checked: &Checked,
-        tail: impl Fn(usize) -> &'a [u8],
-    ) -> Giving<'s> {
-        Giving {
-            pieces: self.wire.written(checked, tail),
-            written: &mut self.written,
-            queued: self.queued,
-        }
-    }
-
-    /// [`Self::give`] for every run of one turn ([`Self::answer`], then [`Self::answer_next`]), in
-    /// the order they were placed: the connection is given them in one write. `tail(run, i)` = the
-    /// bytes of the `WIRE_PART` at index `i` of that run's answer. No byte is copied.
+    /// The bytes of one turn's [`Checked`] answers ([`Self::answer`], then [`Self::answer_next`])
+    /// to give the connection in one write, in the order they were placed, read where the session
+    /// holds them (`tail(run, i)` = the bytes of the `WIRE_PART` at index `i` of that run's answer,
+    /// as given when it was checked): no byte is copied. The writer counts each write the
+    /// connection took into the returned [`Giving`] as it goes, so the count stands however the
+    /// write ends.
     pub(crate) fn give_runs<'s, 'a: 's>(
         &'s mut self,
         runs: &[&Checked],
@@ -846,7 +833,7 @@ impl DeliveryLedger {
     }
 }
 
-/// One checked answer being given to the connection ([`DeliveryLedger::give`]): its pieces, borrowed
+/// One checked answer being given to the connection ([`DeliveryLedger::give_runs`]): its pieces, borrowed
 /// from the session's charged buffer (and a sealed value's slot), and the ledger's count of what the
 /// connection took, kept as each write returns.
 pub(crate) struct Giving<'s> {

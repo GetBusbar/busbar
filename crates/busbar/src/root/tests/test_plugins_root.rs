@@ -192,17 +192,48 @@ pub(crate) async fn provision_fresh_application_store_with_backend(
     })
 }
 
-/// Provision and initialize a genuinely new SQLite fixture before normal app startup.
-/// Call only for the first open in a new scratch directory; retained fixtures reopen normally.
+/// Provision and initialize a genuinely new SQLite fixture before normal app startup, for a
+/// deployment that admits no marked auth image (no `x-busbar-principal-format`, whatever the
+/// image's arrival). Call only for the first open in a new scratch directory; retained fixtures
+/// reopen normally. A deployment that admits a marked image uses `initialize_principal_format`.
 pub(crate) async fn bootstrap_fresh_application_store(
     cfg: &busbar_kernel::config::RootCfg,
     plugins: &busbar_kernel::config::PluginsCfg,
     directory: &Path,
 ) -> Result<crate::root::min3_boot::fixture::Admitted, String> {
-    provision_fresh_application_store(cfg, plugins, directory)
-        .await?
-        .initialize_principal_format(cfg, plugins)
-        .await
+    bootstrap_fresh_unmarked(cfg, plugins, directory).await
+}
+
+/// DESIGN-REFINE R17 (option b): the new namespace of a deployment whose admitted auth images
+/// declare no principal format. It writes the creation witness only, and asserts that no
+/// requirement names a format: a marked image here would need the continuity receipt the marked
+/// initializer writes, never this one.
+pub(crate) async fn bootstrap_fresh_unmarked(
+    cfg: &busbar_kernel::config::RootCfg,
+    plugins: &busbar_kernel::config::PluginsCfg,
+    directory: &Path,
+) -> Result<crate::root::min3_boot::fixture::Admitted, String> {
+    use busbar_kernel::governance::principal_transition as transition;
+    let fresh = provision_fresh_application_store(cfg, plugins, directory).await?;
+    let registry = busbar_kernel::plugins_preflight(
+        cfg.store.as_ref(),
+        cfg.auth.as_ref(),
+        &cfg.identity_providers,
+        &cfg.hooks,
+        plugins,
+        &cfg.export,
+    )?;
+    let requirements = transition::requirements(cfg, registry.as_ref())?;
+    assert!(
+        requirements.iter().all(|r| r.format.is_empty()),
+        "this deployment admits a marked auth image: initialize it with its continuity receipt \
+         (`initialize_principal_format`)"
+    );
+    fresh.commit_creation_witness().await?;
+    Ok(crate::root::min3_boot::fixture::Admitted {
+        core: fresh.opened,
+        rules: fresh.rules,
+    })
 }
 
 /// The identity of the store this build links: a MIN-3 image on `LINKED.images` (WP3: the door `stores` axis is
