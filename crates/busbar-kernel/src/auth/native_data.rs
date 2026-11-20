@@ -465,11 +465,21 @@ impl NativeDataRoute {
         // The challenge of this route's 401, with the plane instance's public URL written in:
         // once, here, where the route is mounted on its listener. `admits` above already refused
         // a challenge that cannot be resolved, except on a chain that never answers 401.
-        let challenge = match record.mounted_challenge(seat.public_url()) {
+        let plane_challenge = match record.mounted_challenge(seat.public_url()) {
             Ok(challenge) => challenge,
             Err(_) if open => None,
             Err(_) => return Err(DataRefused::Unsupported),
         };
+        // KA-F9/F45: a chain instance that states its own challenge (D_CHALLENGE) answers the
+        // route's 401 with it; the plane's route challenge stays only where none does.
+        let challenge = owners
+            .chain
+            .challenge()
+            .filter(|_| !open)
+            .and_then(|text| {
+                instance_challenge(text, app.public_url.as_deref(), seat.public_url())
+            })
+            .or(plane_challenge);
         if !seat.driver.caller().same_incarnation(target.caller())
             || !Arc::ptr_eq(seat.driver.core(), owners.generation.core())
             || !seat
