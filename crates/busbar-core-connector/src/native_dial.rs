@@ -1825,6 +1825,11 @@ fn class_of(status: u32) -> WireStatusClass {
 }
 
 /// Core's breaker reading of an HTTP status: the table the HTTP transport stated on the old path, now core's.
+///
+/// A redirect (3xx) is the destination's failure, never the caller's: it names a fresh destination the
+/// remote side chose after the guard judged this one, so it is never followed and never relayed as the
+/// answer (docs/security.md, "Redirects are refused, never followed"). Read as the caller's, it would be
+/// relayed to the plane with its `location`.
 fn fault_of(status: u32) -> Option<WireFault> {
     match status {
         401 | 403 => Some(WireFault::Hard),
