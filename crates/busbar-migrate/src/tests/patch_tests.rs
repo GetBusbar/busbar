@@ -229,6 +229,70 @@ pools:
     assert!(yaml::same_tree(&reread, &planned.unwrap()), "proof one");
 }
 
+/// RULES A6 (migrate, never refuse; UPG-TRIAGE2, upgrade-1-6 job 71248: every baseline boot refused
+/// VERIFY at `pools.oracle-unused.members.0`): a block mapping written as an item of a block
+/// sequence (`- model: m`, the 1.5.5 member spelling) whose key the chain renames in place has that
+/// key's text replaced where it is written; its value, its other keys, comments and every other
+/// line keep their bytes.
+#[test]
+fn a_block_item_key_renamed_in_place_keeps_its_text() {
+    let source = "\
+pools:
+  oracle-unused:
+    members:
+      - model: m-openai-chat
+  pool-a:   # the one pool
+    members:
+      - model: other   # first
+        weight: 'w 2'
+      - tier: 1
+        model: third
+";
+    let mut planned = None;
+    let out = patched(source, |root| {
+        let Some(Value::Map(pools)) = root.get_key_mut("pools") else {
+            panic!("pools")
+        };
+        for (_, pool) in pools.iter_mut() {
+            let Value::Map(pool) = pool else {
+                panic!("pool")
+            };
+            let Some(Value::Array(members)) = pool.get_key_mut("members") else {
+                panic!("members")
+            };
+            for member in members.iter_mut() {
+                let Some(fields) = member.as_mapping_mut() else {
+                    continue;
+                };
+                for (key, _) in fields.iter_mut() {
+                    if key.as_str() == Some("model") {
+                        *key = Value::from("member");
+                    }
+                }
+            }
+        }
+        planned = Some(Value::Map(root.clone()));
+    })
+    .unwrap();
+    assert_eq!(
+        out,
+        "\
+pools:
+  oracle-unused:
+    members:
+      - member: m-openai-chat
+  pool-a:   # the one pool
+    members:
+      - member: other   # first
+        weight: 'w 2'
+      - tier: 1
+        member: third
+"
+    );
+    let reread: Value = yaml::from_str(&out).unwrap();
+    assert!(yaml::same_tree(&reread, &planned.unwrap()), "proof one");
+}
+
 // ---- rewrite: the operator's text edited to a planned tree --------------------------------------
 
 fn tree_of(text: &str) -> yaml::Value {
