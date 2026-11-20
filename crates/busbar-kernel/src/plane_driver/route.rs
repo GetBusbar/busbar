@@ -233,6 +233,13 @@ pub trait FarEnd: Sync {
         let _ = (token, constraint);
     }
 
+    /// The needs (W_NEEDS) the walk's next picks are made under: from now on only a member whose
+    /// capacity meets every one is taken, and the hooks are shown only those. A far end that walks no
+    /// capacities (the default) takes none.
+    fn need(&self, token: &Pass<Route>, needs: &[super::port_upstream::Need]) {
+        let _ = (token, needs);
+    }
+
     fn attempt_span(&self, token: &Pass<Route>) -> tracing::Span {
         let _ = token;
         super::timing::attempt_span()
