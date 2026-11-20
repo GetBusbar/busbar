@@ -279,26 +279,8 @@ pub(crate) fn capture(
             limits: implicit_limits(cfg, implicit),
         });
     }
-    // A provider acceptance no binding reads would sit unused: refused, as the loader refuses an
-    // acceptance none of an instance's declared endpoints needs (BUSBAR-3163).
-    for (section, provider) in cfg.min3.insecure_transport.keys() {
-        if &**section != busbar_kernel::config::min3::PROVIDERS_SECTION
-            || !selections.contains_key(&**provider)
-        {
-            continue;
-        }
-        if !bindings
-            .implicit
-            .iter()
-            .any(|one| one.provider_acceptance.as_deref() == Some(&**provider))
-        {
-            return Err(format!(
-                "BUSBAR-3163: providers.{provider}.insecure_transport is set, but the provider's auth is \
-                 no outbound style core binds for it (its own `auth:` style with a token_url), so nothing \
-                 reads the acceptance. Remove it, or set insecure_transport on the auth instance it names"
-            ));
-        }
-    }
+    // A provider's acceptance is its connection's own (PV-2): the provider's data dials read it (its catalog
+    // route's `accept`) whether or not an outbound binding toward a token endpoint does too.
     Ok(Plan {
         bindings,
         styles: admitted,
