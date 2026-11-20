@@ -312,8 +312,12 @@ fn style_keys(
         _ => return None,
     };
     let owner = busbar_contract::config::outbound_owner(styles, word).ok()?;
-    let schema = files.images.style_schema(owner, word)?;
-    let keys = json::parse_value(schema)
+    files.images.style_schema(owner, word).map(schema_keys)
+}
+
+/// The property names of one D_STYLE_SCHEMA (its top-level `properties`); none when it does not read as JSON.
+fn schema_keys(schema: &str) -> Vec<String> {
+    json::parse_value(schema)
         .ok()
         .and_then(|schema| {
             schema
@@ -326,8 +330,7 @@ fn style_keys(
                         .collect::<Vec<_>>()
                 })
         })
-        .unwrap_or_default();
-    Some(keys)
+        .unwrap_or_default()
 }
 
 /// One forwarded entry key: its value when `keys` (the style's declared settings keys) names it, or when the
@@ -449,5 +452,26 @@ mod tests {
             &ProviderAuthSelection::Instance("shared".into())
         )
         .is_err());
+    }
+
+    /// NEEDS 375(2): a catalog-styled binding takes only the entry keys its style's own D_STYLE_SCHEMA names
+    /// (a header style naming no `token_url` is never handed one); a style with no schema takes the entry's
+    /// keys as 1.5.5 wrote them.
+    #[test]
+    fn style_settings_keys_come_from_the_style_schema() {
+        let keys = schema_keys(
+            r#"{"type":"object","properties":{"scope":{"type":"string"},"subject":{"type":"string"}}}"#,
+        );
+        assert_eq!(keys, vec!["scope".to_owned(), "subject".to_owned()]);
+        let url = Some("https://idp.example/token".to_owned());
+        let scope = Some("read".to_owned());
+        assert_eq!(forwarded(Some(&keys), "token_url", &url), None);
+        assert_eq!(forwarded(Some(&keys), "scope", &scope), Some("read"));
+        assert_eq!(
+            forwarded(None, "token_url", &url),
+            Some("https://idp.example/token")
+        );
+        assert!(schema_keys("not json").is_empty());
+        assert!(schema_keys(r#"{"type":"object"}"#).is_empty());
     }
 }

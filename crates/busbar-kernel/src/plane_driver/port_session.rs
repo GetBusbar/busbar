@@ -1903,7 +1903,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             // A write is resolved only after the unit is admitted: the pending admission's screen
             // holds it (`port_serve`), and the resolver scopes it to the DATA identity's subject,
             // or the anonymous caller's handle (`port::serve_inner`'s principal).
-            } else if answer.intents.iter().any(|intent| {
+            } else if let Some(intent) = answer.intents.iter().find(|intent| {
                 !matches!(
                     intent,
                     Intent::Lookup { .. }
@@ -1913,6 +1913,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 ) && !super::port_intents::verifies_destination(intent)
                     && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
             }) {
+                // The intent's own shape (its op and flags; its key and value stay in the lent bytes).
+                tracing::warn!(?intent, "a DATA unit's plane answer states this intent");
                 Some("the answer states an intent a DATA unit does not drive")
             } else {
                 None
