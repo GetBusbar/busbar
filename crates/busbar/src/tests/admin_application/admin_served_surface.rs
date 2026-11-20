@@ -174,6 +174,11 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         "groups": { "team": { "limits": [] } },
         "identity-providers": {},
     });
+    // The fixture's listeners serve plaintext deliberately; the files state that acceptance, so a
+    // generation built on them is judged as the serving one was (BUSBAR-3172 otherwise).
+    let plaintext = json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
+    document["listen_insecure_transport"] = plaintext.clone();
+    document["admin_listen_insecure_transport"] = plaintext;
     document["identity-providers"][operator] = json::json!({
         "module": operator,
         "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
@@ -218,8 +223,11 @@ async fn serve(tag: &str, shape: Shape) -> Served {
     Served {
         addr,
         handle,
+        // One connection per request: a refusal answered before its request body is read closes
+        // that connection, and a pooled client could send the next case on it as it closes.
         client: reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(20))
+            .pool_max_idle_per_host(0)
             .build()
             .expect("the bounded client builds"),
         _kept: kept,
