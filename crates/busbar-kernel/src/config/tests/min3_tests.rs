@@ -1111,16 +1111,15 @@ fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_u
         )),
         "{errors:?}"
     );
-    let cfg = crate::config::resolve(
-        &deploy(
-            "providers:\n  p:\n    api_key: none\n    token_url: \"http://127.0.0.1:9/token\"\n",
-        ),
-        &catalog("  insecure_transport: { accept: plaintext, reason: \"catalog\" }\n"),
-    )
-    .expect("resolves");
-    assert_eq!(
-        crate::appbuild::instance_limits(&cfg, PROVIDERS_SECTION, "p").accept,
-        Accept::default(),
-        "a catalog entry never grants the acceptance: it is the operator's, in config.yaml"
+    // A catalog entry never grants the acceptance: it is the operator's, in config.yaml. The catalog reader
+    // refuses the key outright (PV-1), so it never reaches a resolve.
+    assert!(
+        crate::config::providers::catalog_from_str(
+            "p:\n  protocol: openai\n  base_url: \"https://api.example.com\"\n  \
+             insecure_transport: { accept: plaintext, reason: \"catalog\" }\n",
+            &crate::config::Grammar::empty(),
+        )
+        .is_err(),
+        "a catalog entry stating insecure_transport is refused"
     );
 }
