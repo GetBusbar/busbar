@@ -149,8 +149,7 @@ where
             let (opener, template) = (Arc::clone(&opener), Arc::clone(&template));
             Box::pin(async move {
                 let config = template.config(&dataset, &instance);
-                opener
-                    .open(&instance, config)
+                opener(&instance, config)
                     .await
                     .unwrap_or_else(|refusal| panic!("{} {refusal}", store_kit::MARK))
             })
