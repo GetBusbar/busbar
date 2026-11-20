@@ -540,8 +540,8 @@ the shared principal: a session or task is reached only by presenting its id, a 
 and nothing lists state across anonymous callers.
 
 **Bedrock ingress.** Native Bedrock SDK clients authenticate with AWS SigV4. Mint a key with
-`"issue_aws_credential": true`; the response includes `aws_access_key_id` +
-`aws_secret_access_key` (shown once). Busbar verifies the inbound SigV4 signature natively
+`"issue": ["sigv4"]` (the issued kind the SigV4 auth plugin declares); the answer carries
+`issued: [{"kind": "sigv4", "public_id": <AccessKeyId>, "secret": <secret access key>}]` (shown once). Busbar verifies the inbound SigV4 signature natively
 (including body-hash integrity), then applies the key's group limits and pool ACL.
 
 #### `auth.role_bindings`: provider-scoped role policy
@@ -1275,8 +1275,8 @@ unlimited (access only).
 - `allowed_pools` absent or `[]` = NO pools, `["*"]` = ALL pools (an empty list is the
   empty set). The intent is stored exactly as given.
 - `expires_in` / `expires_at` are mutually exclusive; the default lifetime is 90 days.
-- `"issue_aws_credential": true` additionally returns `aws_access_key_id` +
-  `aws_secret_access_key` for Bedrock-SDK (SigV4) clients: both shown once.
+- `"issue": ["sigv4"]` additionally returns `issued: [{kind, public_id, secret}]` (the AccessKeyId and
+  secret access key) for Bedrock-SDK (SigV4) clients: shown once.
 - The signed token is returned ONCE and never stored (the store holds the binding, ledger, and
   denylist, not the token).
 - `limits.max_keys_per_principal`: when set to a positive integer, caps how many keys may be
@@ -1294,7 +1294,7 @@ group exists, and boot re-checks every stored key.
 
 | Route | Method | Description |
 |---|---|---|
-| `/api/v1/admin/keys` | `POST` | Mint a key. Returns the signed token once (`"issue_aws_credential": true` adds the AWS pair, also shown once). |
+| `/api/v1/admin/keys` | `POST` | Mint a key. Returns the signed token once (`"issue": ["sigv4"]` adds the SigV4 pair as `issued`, also shown once). |
 | `/api/v1/admin/keys` | `GET` | List key metadata: `{id, name, allowed_pools, group, enabled, created_at, labels}` (never a secret). |
 | `/api/v1/admin/keys/{id}` | `PATCH` | `{enabled?, group??}`: freeze/unfreeze the binding, or rebind/unbind the group (three-state: absent = unchanged, `null` = unbind, value = rebind to an existing group). `enabled: true` on a revoked key is refused `409` with `BUSBAR-4044`: revoked is permanent. |
 | `/api/v1/admin/keys/{id}/usage` | `GET` | The key's all-time attribution counters (derived spend, tokens, requests) plus chain-derived `rate_headroom`. |
