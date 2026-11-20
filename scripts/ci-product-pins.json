@@ -40,7 +40,7 @@
     {
       "repo": "busbar-auth-sigv4",
       "url": "https://github.com/GetBusbar/busbar-auth-sigv4",
-      "commit": "5f7e9d91d8f0286f64cdc9f2a310c19fb62fea69",
+      "commit": "193737cd922c98245e6ef34ef209630715b1c6f5",
       "package": "busbar-auth-sigv4-plugin",
       "kind": "auth",
       "alias": "sigv4",
@@ -211,7 +211,7 @@
     {
       "repo": "busbar-auth-oauth",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth",
-      "commit": "ad6fb4fa9dfce06b901f778661913d56b4fbc56d",
+      "commit": "feda080bd65b54593444692ec6a1772758a10a88",
       "package": "busbar-auth-oauth-plugin",
       "kind": "auth",
       "alias": "oauth",

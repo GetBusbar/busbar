@@ -23,6 +23,8 @@
 # the three MIN-3 images the default distribution does not link (separate plugins, not built-ins): ws,
 # webhook-signature, webrequest. The token-verifying auth tests (root and dist/default,
 # `token_verifier_cdylib_path`) drop in the OIDC product's MIN-3 image: oidc.
+# The native listener's AWS4 proof (listener_native_auth.rs G:178) drops in the sigv4 MIN-3 image, and its outbound-need
+# proof (G:180) the oauth MIN-3 image (its token-endpoint mint need): rows sigv4 and oauth.
 TEST_LIBS_TABLE='
 sqlite             BUSBAR_TEST_SQLITE_CDYLIB                    busbar-store-sqlite
 mysql              BUSBAR_TEST_MYSQL_CDYLIB                     busbar-store-mysql
@@ -30,6 +32,8 @@ ws                 BUSBAR_TEST_TRANSPORT_WS_CDYLIB              busbar-transport
 webhook-signature  BUSBAR_TEST_AUTH_WEBHOOK_SIGNATURE_CDYLIB    busbar-auth-webhook-signature
 webrequest         BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB           busbar-hook-webrequest
 oidc               BUSBAR_TEST_AUTH_OIDC_CDYLIB                 busbar-auth-oidc
+sigv4              BUSBAR_TEST_AUTH_SIGV4_CDYLIB                busbar-auth-sigv4
+oauth              BUSBAR_TEST_AUTH_OAUTH_CDYLIB                busbar-auth-oauth
 export-prometheus  BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB          busbar-export-prometheus
 export-webhook     BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB            busbar-export-webhook
 export-file        BUSBAR_TEST_EXPORT_FILE_CDYLIB               busbar-export-file
