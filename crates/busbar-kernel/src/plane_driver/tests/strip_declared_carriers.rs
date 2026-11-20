@@ -191,6 +191,57 @@ fn strip_declared_carriers_withholds_every_header_carrier_an_admitted_image_stat
     );
 }
 
+fn with_query(query: &str) -> HttpIn {
+    HttpIn::new(
+        HttpHead::Text {
+            method: "GET".into(),
+            path: "/v1/anything".into(),
+            query: query.into(),
+            headers: vec![("accept".to_owned(), b"application/json".to_vec())],
+        },
+        bytes::Bytes::new(),
+        1,
+    )
+}
+
+/// C18: a `CF_QUERY` carrier an admitted image states is the caller's credential on every route,
+/// as a header carrier is (`DeclaredCarrier`: core strips every declared carrier of every admitted
+/// instance from upstream requests). The plane builds the upstream target from the query it is
+/// lent, so it is never lent that parameter, raw or form-encoded, on a route whose chain never read
+/// it as on one that did; every other parameter is lent as it arrived.
+#[test]
+fn strip_declared_carriers_withholds_a_query_carrier_an_admitted_image_states_from_the_lent_query()
+{
+    let port = CarrierOnly {
+        carriers: Box::new([carrier(CarrierPlace::Query, "x_strip_query_token", false)]),
+    };
+    let query = "page=2&x_strip_query_token=raw-secret&q=a%20b&x%5Fstrip_query_token=coded-secret";
+    assert_eq!(
+        &*with_query(query).query(),
+        query,
+        "nothing is withheld before an instance declares it"
+    );
+
+    // The instance is admitted (root `AuthSet::new`).
+    declare_auth_carriers(&port);
+
+    assert_eq!(
+        &*with_query(query).query(),
+        "page=2&q=a%20b",
+        "the plane is lent no query carrier an admitted image states"
+    );
+    assert_eq!(&*with_query("x_strip_query_token=only").query(), "");
+    assert_eq!(
+        &*with_query("page=2&q=x").query(),
+        "page=2&q=x",
+        "a query holding no carrier is lent as it arrived"
+    );
+    assert!(
+        !is_client_credential("x_strip_query_token"),
+        "a query carrier is not a head field"
+    );
+}
+
 #[test]
 fn strip_declared_carriers_never_withholds_a_field_nobody_declared() {
     declare_carriers(["x-strip-declared-other"]);
