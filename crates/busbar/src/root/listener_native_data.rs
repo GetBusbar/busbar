@@ -1026,13 +1026,7 @@ pub(super) async fn prepare_for(
                         let wait = *retry_after
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if let Some(value) = wait
-                            .and_then(|seconds| HeaderValue::from_str(&seconds.to_string()).ok())
-                        {
-                            response
-                                .headers_mut()
-                                .insert(axum::http::header::RETRY_AFTER, value);
-                        }
+                        crate::root::port_mount::retry_header(&mut response, wait);
                         let status = response.status().as_u16();
                         let physical = retirement.refuse().map_err(|_| InputError::Invalid)?;
                         output_authority = Some(DataAuthority::Refused(physical));

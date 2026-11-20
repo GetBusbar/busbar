@@ -724,17 +724,30 @@ pub fn delivery(record: &Value) -> (String, Option<String>, u64) {
 /// `test-model`, the pool `e2e` over it, and (with `gate`) one gate hook on every pool whose
 /// decisions the far end at `gate` makes.
 pub fn llm(tag: &str, upstream: &Scripted, gate: Option<&Scripted>) -> Deployment {
-    let deployment = Deployment::new(tag)
-        .provider("mock", "openai", &upstream.url(""))
-        .section("models:\n  test-model:\n    provider: mock\n");
+    llm_with(tag, upstream, gate, "")
+}
+
+/// [`llm`] with `block` (more keys of the llm plane's `pools:` block, indented two spaces) written
+/// inside that one block.
+pub fn llm_with(
+    tag: &str,
+    upstream: &Scripted,
+    gate: Option<&Scripted>,
+    block: &str,
+) -> Deployment {
+    let deployment = Deployment::new(tag).provider("mock", "openai", &upstream.url(""));
+    let models = "pools:\n  models:\n    test-model:\n      provider: mock\n";
     match gate {
-        None => deployment.section("pools:\n  e2e:\n    members:\n      - { model: test-model }\n"),
+        None => deployment.section(&format!(
+            "{models}  e2e:\n    members:\n      - {{ model: test-model }}\n{block}"
+        )),
         Some(gate) => deployment
             .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
             .section(&gate_hook(gate))
-            .section(
-                "pools:\n  hooks: [gate]\n  e2e:\n    members:\n      - { model: test-model }\n",
-            ),
+            .section(&format!(
+                "{models}  hooks: [gate]\n  e2e:\n    members:\n      - {{ model: test-model }}\n\
+                 {block}"
+            )),
     }
 }
 
@@ -764,7 +777,7 @@ pub fn reject(status: u16, message: &str) -> Value {
 pub fn realtime(deployment: Deployment, base_url: &str) -> Deployment {
     deployment
         .provider("rt", "openai", base_url)
-        .section("models:\n  test-model:\n    provider: rt\n")
+        .section("pools:\n  models:\n    test-model:\n      provider: rt\n")
 }
 
 /// The streaming plane's section the realtime tests share; `extra` is appended inside it. A 1.6

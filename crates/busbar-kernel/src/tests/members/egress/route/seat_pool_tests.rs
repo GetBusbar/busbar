@@ -160,6 +160,7 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         pool.pool.clone(),
         Accept::default(),
         upstream_targets("mcp", three()),
+        crate::plane_driver::verify_step::SeatVerify::new(None, "mcp"),
     );
     let exchange = UpExchange {
         method: Some("POST".into()),

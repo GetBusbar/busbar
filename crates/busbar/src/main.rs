@@ -652,7 +652,9 @@ async fn run(
         ))
     });
     let file_plugins = raw.plugins_block().unwrap_or_else(|error| die(error));
-    let file_images = root::boot::images::prepare(
+    // The start stage already prepared these images when both reads hold the same `plugins:` block and
+    // scan no directory (the linked images alone): they are taken, not verified and described again.
+    let file_images = root::boot::images::prepare_boot(
         &plugin_process,
         &config::grammar::PhaseOneIn::of(&file_plugins),
     )

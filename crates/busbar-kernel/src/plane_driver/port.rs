@@ -81,6 +81,23 @@ struct ServeEffects<'a> {
     client: Option<Arc<dyn ClientSink>>,
     invocation: Option<crate::host_services::InvocationContext>,
     hooks: Option<super::port_hooks::Invocation>,
+    /// The deadline the route layer stated ([`ServeIn::deadline`]), whatever admitted the request.
+    deadline: Option<std::time::Instant>,
+}
+
+impl ServeEffects<'_> {
+    /// The request's own deadline (LEDGER S-C7): the earlier of a DATA binding's and the one the route
+    /// layer stated, so a non-DATA admission is bounded too. `None`: neither states one.
+    fn request_deadline(&self) -> Option<std::time::Instant> {
+        let bound = self
+            .data
+            .as_ref()
+            .and_then(|data| data.binding().deadline());
+        match (bound, self.deadline) {
+            (Some(bound), Some(stated)) => Some(bound.min(stated)),
+            (bound, stated) => bound.or(stated),
+        }
+    }
 }
 
 impl Effects for ServeEffects<'_> {
@@ -555,6 +572,7 @@ impl PortDriver {
             models,
             invocation,
             admission: pending_admission,
+            deadline,
             ..
         } = input;
         // Who the request is served as: a DATA request's verified identity, else the credentials' verified subject.
@@ -593,6 +611,7 @@ impl PortDriver {
                 hook_binder,
                 classes: Arc::clone(&self.classes),
                 now_s: arrived,
+                deadline,
             },
         );
         futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(session))
@@ -866,6 +885,7 @@ impl Seated<'_> {
             client: None,
             invocation: None,
             hooks: None,
+            deadline: None,
         }
     }
 
@@ -1449,6 +1469,8 @@ struct Serving {
     hook_binder: Option<Arc<super::native_hook_bindings::Bindings>>,
     classes: Arc<[busbar_ports::plane::UsageClass]>,
     now_s: u64,
+    /// [`ServeIn::deadline`].
+    deadline: Option<std::time::Instant>,
 }
 
 async fn serve_session(
@@ -1474,6 +1496,7 @@ async fn serve_session(
         hook_binder,
         classes,
         now_s,
+        deadline,
     } = serving;
     // A catalog renders core's list and runs no session: no hook is bound to a listing, so it
     // needs none of what a hook runs under (`NativeDataRoute::hooks_run`).
@@ -1534,6 +1557,7 @@ async fn serve_session(
         lines,
         client,
         invocation,
+        deadline,
     };
     let headers = lent_headers(&http);
     // `records.user`: a node that keeps the end user asks the plane for its projection (PJ_END_USER).
@@ -1658,13 +1682,8 @@ async fn drive_session(
     }
     .with_route(route)
     .with_admission(effects.admission.as_deref())
-    // A LOOKUP never waits past the request's own deadline (a DATA request's binding states it).
-    .with_deadline(
-        effects
-            .data
-            .as_ref()
-            .and_then(|data| data.binding().deadline()),
-    );
+    // A LOOKUP never waits past the request's own deadline, whatever admitted it.
+    .with_deadline(effects.request_deadline());
     let session = carrier.map(|carrier| {
         carrier
             .session_with_budget(
@@ -1720,10 +1739,7 @@ async fn drive_session(
                         })
                         .unwrap_or(busbar_contract::UnitKey::new(0)),
                     pending: effects.admission.clone(),
-                    deadline: effects
-                        .data
-                        .as_ref()
-                        .and_then(|data| data.binding().deadline()),
+                    deadline: effects.request_deadline(),
                 };
                 upstream.walk(facts, run).instrument(forward.clone()).await
             }
