@@ -315,8 +315,12 @@ fn a_member_that_cannot_be_reached_refuses_the_load_naming_it() {
         let providers = [ProviderView {
             name: "p",
             protocol,
+            base_url: None,
             auth: ProviderAuth::None,
             has_api_key: true,
+            token_url: None,
+            scope: None,
+            subject: None,
         }];
         bind_providers(&ProviderPlan {
             members: &members,
