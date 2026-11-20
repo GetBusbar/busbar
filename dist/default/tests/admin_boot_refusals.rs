@@ -541,6 +541,7 @@ fn rate_entry(model: &str) -> String {
 
 /// An OpenAI far end on loopback: every request is answered one chat completion, and its head is
 /// kept.
+#[cfg(linked_section_pools)]
 fn chat_far_end() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the far end");
     let port = listener.local_addr().expect("its address").port();
