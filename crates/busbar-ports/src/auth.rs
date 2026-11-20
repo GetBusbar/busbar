@@ -631,6 +631,82 @@ mod tests {
     }
 
     #[test]
+    fn the_verdict_facts_of_a_verify_answer_are_accepted_and_read() {
+        // E01 (NEEDS ARCH-E02 309): a plugin stating VF_AUDIENCE / VF_BOUND / VF_LIVE_UNTIL is not a FAULT.
+        let mut w = Reply::new();
+        w.put_text(tag::ID_SUBJECT, "ada").unwrap();
+        w.put_text(t::STRIP, "authorization").unwrap();
+        w.put_fact_text(abi::VF_AUDIENCE, "https://mcp.example.com/tools")
+            .unwrap();
+        w.put_fact(abi::VF_BOUND, 1).unwrap();
+        w.put_fact(abi::VF_LIVE_UNTIL, 1_700_000_900).unwrap();
+        w.put_fact(abi::F_CACHE_S, 60).unwrap();
+        let id = identity(&w);
+        assert_eq!(id.audience(), Some("https://mcp.example.com/tools"));
+        assert!(id.bound());
+        assert_eq!(id.live_until_s(), Some(1_700_000_900));
+        assert_eq!(id.strip().collect::<Vec<_>>(), ["authorization"]);
+        assert_eq!(id.cache_s(), Some(60));
+        // The facts stay out of the identity prefix planes and hooks receive.
+        let tags: Vec<u16> = Records::new(id.identity_records())
+            .map(|r| r.unwrap().tag)
+            .collect();
+        assert_eq!(tags, [tag::ID_SUBJECT]);
+
+        // An answer stating none is bound to no audience, not sender-constrained, with no stated standing.
+        let mut w = Reply::new();
+        w.put_text(tag::ID_SUBJECT, "ada").unwrap();
+        let id = identity(&w);
+        assert_eq!(id.audience(), None);
+        assert!(!id.bound());
+        assert_eq!(id.live_until_s(), None);
+        assert_eq!(
+            Identity::of_subject("ada").audience(),
+            None,
+            "a core-built identity states no audience"
+        );
+    }
+
+    #[test]
+    fn a_malformed_verdict_fact_is_a_fault() {
+        let subject = || {
+            let mut w = Reply::new();
+            w.put_text(tag::ID_SUBJECT, "ada").unwrap();
+            w
+        };
+        // VF_BOUND is FACT 1, nothing else.
+        let mut w = subject();
+        w.put_fact(abi::VF_BOUND, 0).unwrap();
+        assert_eq!(err(&w), RecErr::Size);
+        // Each fact at most once.
+        let mut w = subject();
+        w.put_fact(abi::VF_LIVE_UNTIL, 1).unwrap();
+        w.put_fact(abi::VF_LIVE_UNTIL, 2).unwrap();
+        assert_eq!(err(&w), RecErr::Size);
+        let mut w = subject();
+        w.put_fact_text(abi::VF_AUDIENCE, "a").unwrap();
+        w.put_fact_text(abi::VF_AUDIENCE, "b").unwrap();
+        assert_eq!(err(&w), RecErr::Size);
+        // The audience is 1..=512 bytes of text.
+        let mut w = subject();
+        w.put_fact_text(abi::VF_AUDIENCE, "").unwrap();
+        assert_eq!(err(&w), RecErr::Size);
+        let mut w = subject();
+        w.put_fact_text(abi::VF_AUDIENCE, &"a".repeat(VF_AUDIENCE_MAX + 1))
+            .unwrap();
+        assert_eq!(err(&w), RecErr::Size);
+        // A text fact key the verify answer does not carry.
+        let mut w = subject();
+        w.put_fact_text(abi::F_CACHE_S, "60").unwrap();
+        assert_eq!(err(&w), RecErr::Size);
+        // Facts follow the subject.
+        let mut w = Reply::new();
+        w.put_fact_text(abi::VF_AUDIENCE, "a").unwrap();
+        w.put_text(tag::ID_SUBJECT, "ada").unwrap();
+        assert_eq!(err(&w), RecErr::Unknown(tag::FACT_TEXT));
+    }
+
+    #[test]
     fn a_replay_answer_is_never_cached_and_its_claim_is_bounded() {
         let mut w = Reply::new();
         w.put_text(tag::ID_SUBJECT, "hook").unwrap();

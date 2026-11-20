@@ -433,12 +433,16 @@ pub fn deploy_from_deserializer<'de, D: Deserializer<'de>>(
         bound = grammar
             .bind_secret_instances(&secrets)
             .map_err(D::Error::custom)?;
+        // The typed pass over the read tree tracks its own path, so a refusal names its node as
+        // the read of the text does (`identity-providers.<name>: ...`).
         let parsed = super::recognizer::scoped(SectionNames::of(&bound), || {
-            busbar_contract::secret_ref::context::deserialize_recording::<SplitDocument, _>(
-                busbar_contract::yaml::deserializer(document),
-                &bound.sugars,
-                &words,
-            )
+            busbar_contract::yaml::with_value_deserializer(document, |de| {
+                busbar_contract::secret_ref::context::deserialize_recording::<SplitDocument, _>(
+                    de,
+                    &bound.sugars,
+                    &words,
+                )
+            })
         })
         .map_err(D::Error::custom)?;
         (parsed, &bound)
