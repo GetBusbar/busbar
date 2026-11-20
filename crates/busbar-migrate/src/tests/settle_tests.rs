@@ -448,10 +448,10 @@ fn a_settled_plane_bag_that_rewrites_a_core_word_is_refused() {
     assert_eq!(refused.word(), "CONFIG");
 }
 
-/// The settled LIMITS, TRUST_APPROVAL and ROUTE_MEDIA answers are never filed into config.yaml: the grammar has no
-/// `limits`, `trust` or `routes` key, so writing one would break the next boot. The document comes out as it went in.
+/// The settled LIMITS and ROUTE_MEDIA answers are never filed into config.yaml: the grammar has no `limits` or
+/// `routes` key, so writing one would break the next boot. The document comes out as it went in.
 #[test]
-fn settled_limits_trust_and_route_media_are_not_written_to_the_config() {
+fn settled_limits_and_route_media_are_not_written_to_the_config() {
     let text = "config_version: 1\nstore: {module: m, settings: {url: old}}\n";
     let frags = vec![
         cfg(
@@ -459,7 +459,6 @@ fn settled_limits_trust_and_route_media_are_not_written_to_the_config() {
             "",
             r#"{"timeout_ms": 3000, "max_inflight": 8}"#,
         ),
-        cfg(section::TRUST_APPROVAL, "up1", r#"{"root": "r"}"#),
         cfg(section::ROUTE_MEDIA, "12", r#"{"inline": true}"#),
     ];
     let applied = apply(text, &[store(0, None, frags)], false).unwrap();
@@ -468,6 +467,118 @@ fn settled_limits_trust_and_route_media_are_not_written_to_the_config() {
         assert!(!written.contains(key), "`{key}` was filed:\n{written}");
     }
     assert_eq!(written, text, "nothing else moved");
+}
+
+/// An Ed25519 SubjectPublicKeyInfo in standard base64: public material, the approval's out-of-band root.
+const ROOT_KEY: &str = "MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=";
+
+fn approval(key: &str) -> String {
+    format!(r#"{{"root": {{"mechanism": "jws_issuer_key", "key": "{key}"}}, "fingerprint": "sha256:{}"}}"#, "ab".repeat(32))
+}
+
+fn plane_approving(frags: Vec<CoreCfg>) -> Settled {
+    let mut answer = plane_block(r#"{"format":2}"#);
+    answer.core_cfg = frags;
+    answer
+}
+
+/// A plane's settled TRUST_APPROVAL (IF §12.10, §12.14) lands at core's `trust.<plane instance>.<upstream>`,
+/// verbatim, the operator's other sections untouched; the report names where, never the key.
+#[test]
+fn a_settled_trust_approval_is_filed_at_trust_instance_upstream() {
+    let text = "plane:\n  old: true\nstore: {module: m}\n";
+    let value = approval(ROOT_KEY);
+    let applied = apply(
+        text,
+        &[plane_approving(vec![cfg(
+            section::TRUST_APPROVAL,
+            "billing",
+            &value,
+        )])],
+        false,
+    )
+    .unwrap();
+    let doc = tree(&applied);
+    assert!(
+        yaml::same_tree(doc.at("trust").at("plane").at("billing"), &json(&value)),
+        "the approval is filed verbatim:\n{}",
+        applied.text()
+    );
+    assert_eq!(doc.at("store").at("module").as_str(), Some("m"));
+    assert!(applied
+        .report()
+        .iter()
+        .any(|line| line.contains("trust.plane.billing")));
+    assert!(
+        applied.report().iter().all(|line| !line.contains(ROOT_KEY)),
+        "the report never carries the approval"
+    );
+}
+
+/// An approval the operator already holds is never overwritten by a settled one that differs: refused, nothing
+/// written. The same approval again moves nothing.
+#[test]
+fn a_settled_trust_approval_never_overwrites_the_operators() {
+    let held = format!(
+        "plane:\n  old: true\nstore: {{module: m}}\ntrust:\n  plane:\n    billing: {}\n",
+        approval(ROOT_KEY)
+    );
+    let other = approval("MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=");
+    let refused = apply(
+        &held,
+        &[plane_approving(vec![cfg(
+            section::TRUST_APPROVAL,
+            "billing",
+            &other,
+        )])],
+        false,
+    )
+    .expect_err("another approval for the same upstream is refused");
+    assert_eq!(refused.word(), "CONFIG");
+    let same = apply(
+        &held,
+        &[plane_approving(vec![cfg(
+            section::TRUST_APPROVAL,
+            "billing",
+            &approval(ROOT_KEY),
+        )])],
+        false,
+    )
+    .unwrap();
+    let doc = tree(&same);
+    assert!(yaml::same_tree(
+        doc.at("trust").at("plane").at("billing"),
+        &json(&approval(ROOT_KEY))
+    ));
+}
+
+/// Only a plane instance has counterparties: a TRUST_APPROVAL from any other instance, or one naming no upstream,
+/// refuses CONFIG and nothing is written.
+#[test]
+fn a_trust_approval_from_a_non_plane_or_naming_no_upstream_is_refused() {
+    let text = "config_version: 1\nstore: {module: m, settings: {url: old}}\n";
+    let refused = apply(
+        text,
+        &[store(
+            0,
+            None,
+            vec![cfg(section::TRUST_APPROVAL, "up1", &approval(ROOT_KEY))],
+        )],
+        false,
+    )
+    .expect_err("a store has no counterparties");
+    assert_eq!(refused.word(), "CONFIG");
+    let refused = apply(
+        "plane:\n  old: true\nstore: {module: m}\n",
+        &[plane_approving(vec![cfg(
+            section::TRUST_APPROVAL,
+            " ",
+            &approval(ROOT_KEY),
+        )])],
+        false,
+    )
+    .expect_err("an approval names its upstream");
+    assert_eq!(refused.word(), "CONFIG");
 }
 
 fn ldap(settings: &str, lifts: &[&str], known: &[&str]) -> Settled {

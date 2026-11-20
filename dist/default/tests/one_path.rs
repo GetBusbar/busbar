@@ -117,12 +117,21 @@ fn fixture_dir(tag: &str) -> PathBuf {
 /// the TLS identity written with it (the key pin and the CA it chains to).
 struct Destination {
     name: &'static str,
+    /// The host the URL is written with (the far end's certificate names `127.0.0.1`).
+    host: &'static str,
     port: u16,
+    /// The key pin written with it, `None` for an entry anchored only by its CA. Always the
+    /// operator's configured pin, never a leaf the node observed.
+    pin: Option<Pin>,
+    ca_pem: String,
+}
+
+#[derive(Clone)]
+struct Pin {
     /// The registration pin (`cert_spki`): `sha256/<base64>` of the SubjectPublicKeyInfo.
-    pin: String,
+    tagged: String,
     /// The same key as core's `tls.pin_spki` writes it: `sha256:<64 hex>`.
     spki: String,
-    ca_pem: String,
 }
 
 /// What one deployment writes: the chain, the anonymous caller's grant, and the destinations of
@@ -146,13 +155,18 @@ fn yaml_text(text: &str) -> String {
 /// The registration body every plane's destination is written with: the URL, the key pin and the
 /// CA, the same core fields for every plane (ARCH-PLAN D2, D2a).
 fn registration(indent: &str, d: &Destination, path: &str) -> String {
+    let pin = d.pin.as_ref().map_or_else(String::new, |pin| {
+        format!(
+            "{indent}  pin: {{ mechanism: cert_spki, key: \"{}\" }}\n",
+            pin.tagged
+        )
+    });
     format!(
-        "{indent}{name}:\n{indent}  url: \"https://127.0.0.1:{port}{path}\"\n\
-         {indent}  pin: {{ mechanism: cert_spki, key: \"{pin}\" }}\n\
+        "{indent}{name}:\n{indent}  url: \"https://{host}:{port}{path}\"\n{pin}\
          {indent}  tls: {{ ca_cert_pem: {ca} }}\n",
         name = d.name,
+        host = d.host,
         port = d.port,
-        pin = d.pin,
         ca = yaml_text(&d.ca_pem),
     )
 }
@@ -167,14 +181,17 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
     let mut pools = "  e2e:\n    members:\n      - { model: test-model }\n  other:\n    members:\n      - { model: test-model }\n".to_owned();
     for d in shape.providers {
         catalog.push_str(&format!(
-            "{name}:\n  protocol: openai\n  base_url: \"https://127.0.0.1:{port}\"\n  error_map: {{}}\n",
+            "{name}:\n  protocol: openai\n  base_url: \"https://{host}:{port}\"\n  error_map: {{}}\n",
             name = d.name,
+            host = d.host,
             port = d.port
         ));
+        let pin = d.pin.as_ref().map_or_else(String::new, |pin| {
+            format!("      pin_spki: [\"{}\"]\n", pin.spki)
+        });
         keyed.push_str(&format!(
-            "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n    tls:\n      pin_spki: [\"{pin}\"]\n      trust: {ca}\n",
+            "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n    tls:\n{pin}      trust: {ca}\n",
             name = d.name,
-            pin = d.spki,
             ca = yaml_text(&d.ca_pem),
         ));
         models.push_str(&format!(
@@ -300,9 +317,10 @@ fn boot(tag: &str, base: &Scripted, shape: &Shape<'_>) -> Result<Node, String> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    for d in shape.tools {
+    for d in shape.tools.iter().filter(|d| d.name != UNAPPROVED) {
         // A registration whose identity does not verify cannot be approved; what it answers is
-        // the Verify case's to judge, through the data path.
+        // the Verify case's to judge, through the data path. `UNAPPROVED` is left as the operator
+        // found it: configured, never approved.
         let _ = node.operator("POST", &format!("/api/v1/admin/tools/{}/connect", d.name));
     }
     Ok(node)
@@ -509,12 +527,24 @@ impl TlsServer {
         self.seen.lock().expect("the requests").clone()
     }
 
+    /// This far end written as `name`, pinned to `pinned`'s key.
     fn destination(&self, name: &'static str, pinned: &Leaf, ca: &Ca) -> Destination {
         Destination {
+            pin: Some(Pin {
+                tagged: pinned.pin.clone(),
+                spki: pinned.spki.clone(),
+            }),
+            ..self.anchored(name, "127.0.0.1", ca)
+        }
+    }
+
+    /// This far end written as `name` at `host`, anchored only by the CA (no key pin).
+    fn anchored(&self, name: &'static str, host: &'static str, ca: &Ca) -> Destination {
+        Destination {
             name,
+            host,
             port: self.port,
-            pin: pinned.pin.clone(),
-            spki: pinned.spki.clone(),
+            pin: None,
             ca_pem: ca.pem.clone(),
         }
     }
@@ -547,11 +577,16 @@ fn answer(
     if conn.read_exact(&mut body).is_err() {
         return;
     }
-    seen.lock().expect("the requests").push(
-        line.rsplit_once(' ')
-            .map_or(line.clone(), |(l, _)| l.to_owned()),
-    );
     let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let request_line = line
+        .rsplit_once(' ')
+        .map_or(line.clone(), |(l, _)| l.to_owned());
+    seen.lock()
+        .expect("the requests")
+        .push(match req.get("method").and_then(Value::as_str) {
+            Some(rpc) => format!("{request_line} {rpc}"),
+            None => request_line,
+        });
     let id = req.get("id").cloned().unwrap_or_default();
     let answer = match req.get("method").and_then(Value::as_str) {
         Some("tools/list") => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [{
@@ -613,7 +648,10 @@ fn tool_digest(name: &str, description: &str, schema: &Value) -> String {
 
 /// The grant naming every target the cases use, by the kind each plane declares.
 const FULL_BINDING: &str =
-    "{ allowed_pools: [e2e, good, moved], allowed_agents: [conformance-agent, good, moved], allowed_mcp_servers: [probe, good, moved] }";
+    "{ allowed_pools: [e2e, good, renewed, moved, elsewhere], allowed_agents: [conformance-agent, good, renewed, moved, elsewhere, unapproved], allowed_mcp_servers: [probe, good, renewed, moved, elsewhere, unapproved] }";
+
+/// The registration of a checked-kind plane the operator never approves (Verify case).
+const UNAPPROVED: &str = "unapproved";
 
 /// The node every case but Verify boots: the base provider, and one MCP registration `probe` at a
 /// TLS far end that presents the identity written with it.
@@ -680,28 +718,48 @@ fn auth_anonymous_every_plane() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// VERIFY: on every plane, a destination presenting the TLS identity written with it is served,
-/// and a destination whose identity moved (another key under the same CA) is refused like every
-/// other plane's, `R_NOT_TRUSTED`, before any request byte reaches it. One node per plane, so one
-/// plane's grammar cannot hide another's answer.
+/// VERIFY: on every plane, the destination is verified against the identity the operator
+/// CONFIGURED (its host and its anchor or pin), never a leaf the node observed: a destination
+/// pinned to the key it presents is served, and so is one anchored by its CA presenting a renewed
+/// leaf; one whose key moved from its pin, or written at a host its certificate does not name, is
+/// refused like every other plane's (`R_NOT_TRUSTED`) before any request byte reaches it. On a
+/// plane that declares a checked kind, a configured registration is approved as a destination
+/// only: its items still need the operator's approval, so one never approved is refused. One node
+/// per plane, so one plane's grammar cannot hide another's answer (DESIGN-REVIEW E11-C1).
 #[test]
 fn verify_every_plane() {
     let base = Scripted::start(200, &chat_answer(1, 1));
     let mut failures = Vec::new();
     for plane in PLANES {
         let ca = Ca::new();
-        let (approved, moved_to) = (Leaf::new(), Leaf::new());
+        let (approved, renewed_to, moved_to) = (Leaf::new(), Leaf::new(), Leaf::new());
         let good = TlsServer::start(&ca, &approved);
+        let renewed = TlsServer::start(&ca, &renewed_to);
         let moved = TlsServer::start(&ca, &moved_to);
-        let destinations = [
+        let elsewhere = TlsServer::start(&ca, &approved);
+        let unapproved = TlsServer::start(&ca, &approved);
+        let checked = matches!(plane, "mcp" | "a2a");
+        let mut destinations = vec![
+            // Pinned to the key it presents.
             good.destination("good", &approved, &ca),
+            // Anchored by the CA only, presenting a renewed leaf: the identity is the configured
+            // anchor, never a leaf observed earlier.
+            renewed.anchored("renewed", "127.0.0.1", &ca),
+            // Pinned to a key it no longer presents.
             moved.destination("moved", &approved, &ca),
+            // Written at a host its certificate does not name.
+            elsewhere.anchored("elsewhere", "localhost", &ca),
         ];
+        if checked {
+            // A plane that declares a checked kind: configured, identity right, never approved.
+            destinations.push(unapproved.destination(UNAPPROVED, &approved, &ca));
+        }
+        let destinations = destinations.as_slice();
         let (providers, tools, agents): (&[Destination], &[Destination], &[Destination]) =
             match plane {
-                "mcp" => (&[], &destinations, &[]),
-                "a2a" => (&[], &[], &destinations),
-                _ => (&destinations, &[], &[]),
+                "mcp" => (&[], destinations, &[]),
+                "a2a" => (&[], &[], destinations),
+                _ => (destinations, &[], &[]),
             };
         let shape = Shape {
             chain: "[anonymous]",
@@ -719,36 +777,73 @@ fn verify_every_plane() {
                 continue;
             }
         };
-        let served = request(&node, plane, "good");
-        if admission_refused(&served) || good.seen().is_empty() {
-            failures.push(format!(
-                "{plane}: the verified destination is not served: {} {} (it saw {:?})",
-                served.status,
-                served.text(),
-                good.seen()
-            ));
+        for (name, far, why) in [
+            ("good", &good, "pinned to the key it presents"),
+            (
+                "renewed",
+                &renewed,
+                "presenting a renewed leaf under its configured anchor",
+            ),
+        ] {
+            let served = request(&node, plane, name);
+            if admission_refused(&served) || far.seen().is_empty() {
+                failures.push(format!(
+                    "{plane}: a destination {why} is not served: {} {} (it saw {:?})",
+                    served.status,
+                    served.text(),
+                    far.seen()
+                ));
+            }
         }
-        let refused = request(&node, plane, "moved");
-        if !moved.seen().is_empty() {
-            failures.push(format!(
-                "{plane}: a destination whose identity moved was sent {:?}",
-                moved.seen()
-            ));
+        for (name, far, why) in [
+            ("moved", &moved, "whose key moved from its pin"),
+            (
+                "elsewhere",
+                &elsewhere,
+                "at a host its certificate does not name",
+            ),
+        ] {
+            let refused = request(&node, plane, name);
+            if !far.seen().is_empty() {
+                failures.push(format!(
+                    "{plane}: a destination {why} was sent {:?}",
+                    far.seen()
+                ));
+            }
+            if succeeded(&refused) {
+                failures.push(format!(
+                    "{plane}: a destination {why} is served: {} {}",
+                    refused.status,
+                    refused.text()
+                ));
+            }
+            if !checked && refused.status != NOT_TRUSTED {
+                failures.push(format!(
+                    "{plane}: a destination {why} is not refused {NOT_TRUSTED} as an untrusted \
+                     counterparty: {} {}",
+                    refused.status,
+                    refused.text()
+                ));
+            }
         }
-        if succeeded(&refused) {
-            failures.push(format!(
-                "{plane}: a destination whose identity moved is served: {} {}",
-                refused.status,
-                refused.text()
-            ));
-        }
-        if matches!(plane, "llm" | "decisions" | "streaming") && refused.status != NOT_TRUSTED {
-            failures.push(format!(
-                "{plane}: a destination whose identity moved is not refused {NOT_TRUSTED} as an \
-                 untrusted counterparty: {} {}",
-                refused.status,
-                refused.text()
-            ));
+        if checked {
+            // Origin config approves the destination only; the plane's items still need the
+            // operator's approval in the trust book (DISTRUST_UNSIGHTED until then). A sighting
+            // may fetch the published listing; no caller's call reaches it.
+            let refused = request(&node, plane, UNAPPROVED);
+            let calls: Vec<String> = unapproved
+                .seen()
+                .into_iter()
+                .filter(|seen| seen.ends_with("tools/call") || seen.ends_with("message/send"))
+                .collect();
+            if succeeded(&refused) || !calls.is_empty() {
+                failures.push(format!(
+                    "{plane}: a configured registration the operator never approved is served: \
+                     {} {} (it was sent {calls:?})",
+                    refused.status,
+                    refused.text()
+                ));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

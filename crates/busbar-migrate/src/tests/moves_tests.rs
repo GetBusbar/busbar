@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The boundary moves on the tree: each moves exactly what an installed plugin declares, and refuses
-//! rather than overwrite.
+//! The boundary moves on the tree: each moves exactly what an installed plane declares, refuses
+//! rather than overwrite, and prices only by the plane's legacy map.
 
 use busbar_contract::yaml::{self, Value, ValueExt};
 
@@ -15,11 +15,7 @@ fn doc(text: &str) -> Value {
 fn moved(source: &str, moves: &Moves) -> Result<(Value, Vec<String>), Refusal> {
     let mut after = doc(source);
     let mut report = Vec::new();
-    run(
-        after.as_mapping_mut().expect("a mapping"),
-        moves,
-        &mut report,
-    )?;
+    run(after.as_mapping_mut().expect("a mapping"), moves, &mut report)?;
     Ok((after, report))
 }
 
@@ -27,12 +23,24 @@ fn at<'v>(value: &'v Value, path: &[&str]) -> Option<&'v Value> {
     path.iter().try_fold(value, |value, key| value.get(*key))
 }
 
-fn block(from: &[&str], term: &str) -> Adopted {
+fn adopted(from: &[&str], term: &str, into: &[&str]) -> Adopted {
     Adopted {
         from: from.iter().map(|s| (*s).to_owned()).collect(),
-        to: Target::Block {
-            term: term.to_owned(),
-        },
+        term: term.to_owned(),
+        into: into.iter().map(|s| (*s).to_owned()).collect(),
+    }
+}
+
+/// A plane `xyz` whose legacy names map to its classes `a` and `b`.
+fn legacy() -> LegacyPlane {
+    LegacyPlane {
+        term: "xyz".to_owned(),
+        classes: vec![
+            ("a_utok".to_owned(), "a".to_owned()),
+            ("b_utok".to_owned(), "b".to_owned()),
+            ("input_utok".to_owned(), "in".to_owned()),
+            ("cache_write_utok".to_owned(), "w".to_owned()),
+        ],
     }
 }
 
@@ -46,16 +54,16 @@ fn nothing_declared_moves_nothing() {
 }
 
 #[test]
-fn an_adopted_root_moves_into_the_plane_block_and_an_emptied_parent_goes() {
+fn an_adopted_root_moves_to_its_declared_place_and_an_emptied_parent_goes() {
     let moves = Moves {
         adopted: vec![
-            block(&["models"], "xyz"),
-            block(&["limits", "reasoning_effort_budgets"], "xyz"),
+            adopted(&["models"], "xyz", &["models"]),
+            adopted(&["limits", "budgets"], "xyz", &["limits", "effort"]),
         ],
         ..Moves::default()
     };
     let (after, report) = moved(
-        "models: {m: {provider: p}}\nlimits: {reasoning_effort_budgets: {low: 1}}\nxyz: {other: 1}\n",
+        "models: {m: {provider: p}}\nlimits: {budgets: {low: 1}}\nxyz: {other: 1}\n",
         &moves,
     )
     .unwrap();
@@ -65,11 +73,7 @@ fn an_adopted_root_moves_into_the_plane_block_and_an_emptied_parent_goes() {
         Some("p")
     );
     assert_eq!(
-        at(
-            &after,
-            &["xyz", "limits", "reasoning_effort_budgets", "low"]
-        )
-        .and_then(ValueExt::as_u64),
+        at(&after, &["xyz", "limits", "effort", "low"]).and_then(ValueExt::as_u64),
         Some(1)
     );
     assert_eq!(
@@ -82,7 +86,7 @@ fn an_adopted_root_moves_into_the_plane_block_and_an_emptied_parent_goes() {
 #[test]
 fn an_occupied_destination_refuses_and_names_it() {
     let moves = Moves {
-        adopted: vec![block(&["models"], "xyz")],
+        adopted: vec![adopted(&["models"], "xyz", &["models"])],
         ..Moves::default()
     };
     let refusal = moved("models: {m: {}}\nxyz: {models: {members: [a]}}\n", &moves).unwrap_err();
@@ -91,133 +95,54 @@ fn an_occupied_destination_refuses_and_names_it() {
 }
 
 #[test]
-fn an_adopted_block_becomes_an_auth_instance_bound_to_a_route_and_the_chain() {
+fn the_card_moves_by_the_declared_map_with_every_class_explicit_and_exact() {
     let moves = Moves {
-        adopted: vec![Adopted {
-            from: vec!["signing".to_owned()],
-            to: Target::Instance(Instance {
-                name: "sig".to_owned(),
-                module: "sig-module".to_owned(),
-                key: Some("secret".to_owned()),
-                chain: false,
-                routes: vec![("xyz".to_owned(), "hook".to_owned())],
-            }),
-        }],
-        ..Moves::default()
-    };
-    let (after, _) = moved("signing: {env: SECRET}\nauth: {chain: [keys]}\n", &moves).unwrap();
-    assert!(after.get("signing").is_none());
-    assert_eq!(
-        at(&after, &["identity-providers", "sig", "module"]).and_then(Value::as_str),
-        Some("sig-module")
-    );
-    assert_eq!(
-        at(
-            &after,
-            &["identity-providers", "sig", "settings", "secret", "env"]
-        )
-        .and_then(Value::as_str),
-        Some("SECRET")
-    );
-    let bound: Vec<&str> = at(&after, &["xyz", "routes", "hook", "auth_instances"])
-        .and_then(ValueExt::as_sequence)
-        .map(|names| names.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    assert_eq!(bound, ["sig"]);
-    let chain: Vec<&str> = at(&after, &["auth", "chain"])
-        .and_then(ValueExt::as_sequence)
-        .map(|names| names.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    assert_eq!(chain, ["keys"], "not chained unless declared");
-}
-
-#[test]
-fn a_whole_block_instance_refuses_when_the_instance_exists() {
-    let moves = Moves {
-        adopted: vec![Adopted {
-            from: vec!["oauth_as".to_owned()],
-            to: Target::Instance(Instance {
-                name: "as".to_owned(),
-                module: "as".to_owned(),
-                key: None,
-                chain: true,
-                routes: Vec::new(),
-            }),
-        }],
-        ..Moves::default()
-    };
-    let refusal = moved(
-        "oauth_as: {issuer: x}\nidentity-providers: {as: {module: other}}\n",
-        &moves,
-    )
-    .unwrap_err();
-    assert!(
-        refusal.to_string().contains("`identity-providers.as`"),
-        "{refusal}"
-    );
-}
-
-#[test]
-fn the_card_moves_with_every_tier_explicit_and_exact() {
-    let moves = Moves {
-        card_term: Some("xyz".to_owned()),
+        legacy: Some(legacy()),
         ..Moves::default()
     };
     let (after, report) = moved(
-        "rate_card:\n  m: {input_utok: 3, output_utok: 15, units: {web_search: 2}}\n  \
-         n: {input_utok: 2, cache_write_utok: 4}\nper_request_fee: 7\n",
+        "rate_card:\n  m: {a_utok: 3, input_utok: 2, units: {open: 2}}\n  \
+         n: {b_utok: 4, cache_write_utok: 5}\nper_request_fee: 7\n",
         &moves,
     )
     .unwrap();
     assert!(after.get("rate_card").is_none() && after.get("per_request_fee").is_none());
+    let exact = |n: i32| crate::migrate_1_6::exact_rate(&Value::from(n)).map(|(v, _)| v);
     let m = at(&after, &["xyz", "rate_card", "m", "units"]).expect("m");
-    let rate = |units: &Value, class: &str| units.get(class).cloned();
+    assert_eq!(m.get("a").cloned(), exact(3));
+    assert_eq!(m.get("in").cloned(), exact(2));
     assert_eq!(
-        rate(m, "input"),
-        crate::migrate_1_6::exact_rate(&Value::from(3)).map(|(v, _)| v)
+        m.get("w").cloned(),
+        exact(2),
+        "an omitted write rate prices at input, as on 1.5.5"
     );
-    assert_eq!(
-        rate(m, "output"),
-        crate::migrate_1_6::exact_rate(&Value::from(15)).map(|(v, _)| v)
-    );
-    assert_eq!(rate(m, "cache_read"), Some(Value::from(0)));
-    assert_eq!(
-        rate(m, "cache_write"),
-        rate(m, "input"),
-        "omitted write prices at input"
-    );
-    assert_eq!(
-        rate(m, "web_search"),
-        Some(Value::from(2)),
-        "open classes kept"
-    );
-    assert!(at(&after, &["xyz", "rate_card", "m", "input_utok"]).is_none());
+    assert_eq!(m.get("b").cloned(), Some(Value::from(0)), "omitted at 0");
+    assert_eq!(m.get("open").cloned(), Some(Value::from(2)), "open classes kept");
+    assert!(at(&after, &["xyz", "rate_card", "m", "a_utok"]).is_none());
     let n = at(&after, &["xyz", "rate_card", "n", "units"]).expect("n");
-    assert_eq!(
-        rate(n, "cache_write"),
-        crate::migrate_1_6::exact_rate(&Value::from(4)).map(|(v, _)| v)
-    );
-    assert_eq!(rate(n, "output"), Some(Value::from(0)));
+    assert_eq!(n.get("w").cloned(), exact(5));
+    assert_eq!(n.get("in").cloned(), Some(Value::from(0)));
     assert_eq!(
         at(&after, &["xyz", "fees", "per_request"]).and_then(ValueExt::as_u64),
         Some(7)
     );
-    assert_eq!(report.len(), 2, "{report:?}");
+    assert_eq!(report.len(), 3, "{report:?}");
 }
 
 #[test]
-fn a_class_priced_twice_or_a_templated_rate_refuses() {
+fn an_undeclared_card_field_a_class_priced_twice_or_a_templated_rate_refuses() {
     let moves = Moves {
-        card_term: Some("xyz".to_owned()),
+        legacy: Some(legacy()),
         ..Moves::default()
     };
-    let twice = moved(
-        "rate_card: {m: {input_utok: 3, units: {input: 3}}}\n",
-        &moves,
-    )
-    .unwrap_err();
+    let undeclared = moved("rate_card: {m: {c_utok: 3}}\n", &moves).unwrap_err();
+    assert!(
+        undeclared.to_string().contains("`rate_card.m.c_utok`"),
+        "{undeclared}"
+    );
+    let twice = moved("rate_card: {m: {a_utok: 3, units: {a: 3}}}\n", &moves).unwrap_err();
     assert!(twice.to_string().contains("twice"), "{twice}");
-    let templated = moved("rate_card: {m: {input_utok: \"${RATE}\"}}\n", &moves).unwrap_err();
+    let templated = moved("rate_card: {m: {a_utok: \"${RATE}\"}}\n", &moves).unwrap_err();
     assert_eq!(templated.word(), "CONFIG", "{templated}");
 }
 
@@ -237,11 +162,7 @@ fn a_bare_declared_word_becomes_a_structured_strategy_unless_it_names_a_hook() {
         .and_then(ValueExt::as_sequence)
         .unwrap();
     assert_eq!(hooks[0], doc("{strategy: cheapest}"));
-    assert_eq!(
-        hooks[1].as_str(),
-        Some("mine"),
-        "a defined hook keeps its name"
-    );
+    assert_eq!(hooks[1].as_str(), Some("mine"), "a defined hook keeps its name");
     assert_eq!(hooks[2].as_str(), Some("g"));
     assert_eq!(
         at(&after, &["xyz", "hooks"]),
@@ -263,10 +184,7 @@ fn the_chained_keys_instance_gains_its_carriers() {
     };
     let (after, _) = moved("auth: {chain: [keys]}\n", &moves).unwrap();
     assert_eq!(
-        at(
-            &after,
-            &["identity-providers", "keys", "settings", "carriers"]
-        ),
+        at(&after, &["identity-providers", "keys", "settings", "carriers"]),
         Some(&doc("[authorization, x-corp-key]"))
     );
     let (unchained, report) = moved("auth: {chain: [sso]}\n", &moves).unwrap();

@@ -92,9 +92,10 @@ fn core_scan_vocabulary_comes_from_the_registry_and_leaves_core_words_alone() {
         assert!(vocab.branch.contains(word), "{word}");
     }
     assert!(vocab.concept.contains_key("busbarplanellm"));
-    // `pools` is core's member group (D5) even where a plane declares it; a plugin alias that is a
-    // generic word (`header`) is no concept word unless the plugin declares it.
-    assert!(!vocab.concept.contains_key("pools"));
+    // `pool(s)` is the declaring plane's word, never exempt (E18-C1); `provider(s)` is core's library (D2);
+    // a plugin alias that is a generic word (`header`) is no concept word unless the plugin declares it.
+    assert!(vocab.concept.contains_key("pool") && vocab.concept.contains_key("pools"));
+    assert!(!vocab.concept.contains_key("provider"));
     assert!(!vocab.concept.contains_key("header"));
     assert_eq!(
         vocab.planes.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -113,6 +114,18 @@ fn core_scan_s1_scans_the_root_crate() {
         "{found:#?}"
     );
     clean(&core("s1_root_names_plugin", "good"));
+}
+
+#[test]
+fn core_scan_s1_scans_a_path_no_crate_list_names() {
+    // MGR-C1: the scope is the whole tree but `dist/` and test code, so an unowned file is scanned.
+    let found = core("s1_unowned_path", "bad");
+    assert_eq!(
+        at(&found, "(S1, §15 rule 8)"),
+        ["tools/probe/src/main.rs:5"],
+        "{found:#?}"
+    );
+    clean(&core("s1_unowned_path", "good"));
 }
 
 #[test]
@@ -136,6 +149,17 @@ fn core_scan_s2_finds_a_model_in_an_identifier() {
         "{found:#?}"
     );
     clean(&core("s2_ident_names_model", "good"));
+}
+
+#[test]
+fn core_scan_s2_finds_pools_even_as_a_reserved_key() {
+    let found = core("s2_pool_as_reserved_key", "bad");
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        ["crates/busbar-contract/src/section.rs:4"],
+        "{found:#?}"
+    );
+    clean(&core("s2_pool_as_reserved_key", "good"));
 }
 
 #[test]

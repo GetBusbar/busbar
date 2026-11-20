@@ -307,6 +307,28 @@ pub(crate) fn escape_control(text: &str) -> String {
         .collect()
 }
 
+/// 1.5.5's card priced an omitted `cache_write_utok` at the lane's `input_utok` (docs/configuration.md
+/// `rate_card`). Before the card moves to a plane's own card, where an unpriced class is not
+/// defaulted, that rate is written out on every lane that omits it, the input's value as written
+/// (a reference stays a reference), so no figure changes. One line per lane.
+pub(crate) fn spell_write_rate(card: &mut Pairs, report: &mut Vec<String>) {
+    for (lane, entry) in card.iter_mut() {
+        let Value::Map(fields) = entry else { continue };
+        if fields.contains_key("cache_write_utok") {
+            continue;
+        }
+        let Some(input) = fields.get_key("input_utok").cloned() else {
+            continue;
+        };
+        fields.insert_key("cache_write_utok", input);
+        report.push(format!(
+            "rate_card.{}.cache_write_utok: written at input_utok, the rate 1.5.5 billed cache \
+             writes at when the lane named none",
+            escape_control(lane.as_str().unwrap_or_default())
+        ));
+    }
+}
+
 /// A write tier's rate key and, when exact, the rate value and its rendering.
 type WriteRate = (&'static str, Option<(Value, String)>);
 

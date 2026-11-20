@@ -39,8 +39,7 @@ pub(crate) const STEPS: [Step; 1] = [v0];
 /// edit, checked by proof one), so core's passes read the folded document as template and
 /// interpolation alike; 1d runs core's own passes, the boundary moves the installed plugins declare
 /// ([`crate::moves`]), writes the store 1.5.5 implied and reports a missing `auth:` block without
-/// writing one (#358); 1k plans the providers catalog; the provider entries' outbound credentials
-/// become auth instances when the build binds them so ([`crate::provider_bindings`]). The result is
+/// writing one (#358); 1k plans the providers catalog. The result is
 /// the patch writer's, over the operator's text, checked by proof one (in the writer) and proof two
 /// (interpolation parity); the boot's strict parse (proof three) judges it after the stamp. A
 /// document that is not a mapping passes as written, and the stamp and the strict parse refuse it
@@ -82,21 +81,14 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         work.facts,
         work.report,
     )?;
-    match &work.facts.moves.outbound_styles {
-        Some(styles) => {
-            crate::provider_bindings::split(root, styles, work.report, &mut work.marks)?;
-        }
-        None => {
-            let listed = catalog::resolved(work.path, template.resolved(), work.facts)?;
-            legacy_credentials::bind_jwt_bearer(
-                root,
-                template.resolved(),
-                &listed,
-                work.report,
-                &mut work.marks,
-            )?;
-        }
-    }
+    let listed = catalog::resolved(work.path, template.resolved(), work.facts)?;
+    legacy_credentials::bind_jwt_bearer(
+        root,
+        template.resolved(),
+        &listed,
+        work.report,
+        &mut work.marks,
+    )?;
     let patched = patch::rewrite(text, template.tree(), &after, "config.yaml")?;
     if patched != text {
         template.parity(&patched, &after, work.facts.env, "config.yaml")?;

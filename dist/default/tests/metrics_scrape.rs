@@ -15,7 +15,7 @@ mod common;
 mod e2e_support;
 
 use e2e_support::{bearer, chat_answer, llm, send, Reply, Scripted, WAIT};
-use serde_json::json;
+use busbar_contract::json::json;
 use std::time::Instant;
 
 /// The variable a runner names the dropped-in prometheus export image by (the

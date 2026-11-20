@@ -866,3 +866,7 @@ impl InsecureTransport {
 #[cfg(test)]
 #[path = "tests/min3_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/registration_hooks_lifted.rs"]
+mod registration_hooks_lifted;

@@ -149,6 +149,16 @@ pub enum Settings {
         /// The signing service.
         service: Box<str>,
     },
+    /// A catalog style word's binding: the forwarded keys of the resolved provider entry (§8.6 item 2). The
+    /// entry's format is unchanged (ARCH DESIGN-REVIEW E06-C1); the declaring auth image reads these keys.
+    Forwarded {
+        /// The provider's token endpoint.
+        token_url: Option<Box<str>>,
+        /// The provider's scope.
+        scope: Option<Box<str>>,
+        /// The provider's subject token type.
+        subject: Option<Box<str>>,
+    },
     /// `upstreams.<n>.auth: {bearer: ..}`: no settings.
     Empty,
     /// `upstreams.<n>.auth: {api_key: {header, ..}}`.
@@ -189,6 +199,7 @@ impl core::fmt::Debug for Settings {
         let variant = match self {
             Settings::Header { .. } => "Header",
             Settings::Sign { .. } => "Sign",
+            Settings::Forwarded { .. } => "Forwarded",
             Settings::Empty => "Empty",
             Settings::ApiKey { .. } => "ApiKey",
             Settings::TokenExchange { .. } => "TokenExchange",
@@ -274,6 +285,15 @@ impl Settings {
                 out.push(("protocol", quote(protocol)));
             }
             Settings::Sign { service } => out.push(("service", quote(service))),
+            Settings::Forwarded {
+                token_url,
+                scope,
+                subject,
+            } => {
+                opt(&mut out, "token_url", token_url);
+                opt(&mut out, "scope", scope);
+                opt(&mut out, "subject", subject);
+            }
             Settings::Empty => {}
             Settings::ApiKey { header } => out.push(("header", quote(header))),
             Settings::TokenExchange {

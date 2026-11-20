@@ -163,12 +163,15 @@ crate::kind! {
             COST_UNPRICED: u32 = 1;
             M_ON: u64 = 1 << 0;
             M_ON_IO: u64 = 1 << 1;
-        /// 1.6 growth, view keys (FACT_TEXT): the plane's content type, the attempt's member at a stage tap,
-        /// the member group the request walks, and the plane's root term.
+        /// 1.6 growth, view keys (FACT_TEXT): the content type of the view's CONTENT, the attempt's member at a
+        /// stage tap, and the member group the request walks. A hook reads content by its type, never by the
+        /// plane it came from.
             S_CONTENT_TYPE: u32 = 0x116;
             S_STAGE_MEMBER: u32 = 0x117;
             S_GROUP: u32 = 0x118;
-            S_PLANE: u32 = 0x119;
+        /// Signal keys this kind once named and never will again (D9): 0x119 was the plane's root term,
+        /// withdrawn before it shipped (a hook knows no plane).
+            RETIRED_VALUES: &[(&str, u32)] = &[("S_PLANE", 0x119)];
         }
         /// In-process opinion. Answer: VERDICT + its data, plus METRIC* (generic, any point). At POINT_NOTIFY
         /// only METRIC is read. Core clamps reject_status to 400..=499 (else 403), drops out-of-range ORDER

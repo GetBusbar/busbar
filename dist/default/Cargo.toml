@@ -204,6 +204,8 @@ tikv-jemallocator = { workspace = true, features = ["disable_initial_exec_tls"] 
 test-harness = ["busbar-kernel/store-kit"]
 openapi-schema = ["busbar-kernel/openapi-schema", "busbar-core-admin/openapi-schema"]
 loom-model = ["busbar-kernel/loom-model"]
+# The secret-crossing canary's witness (tests/abi_crossings.rs): the loader records every credential crossing. Off by default; it must NEVER be in a release build.
+crossing-witness = ["busbar-plugin-loader/crossing-witness"]
 
 [package.metadata.busbar.always-on]
 transport-webrtc = "busbar-transport-webrtc"

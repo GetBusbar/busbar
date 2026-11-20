@@ -137,7 +137,7 @@ telemetry:
 
 ### Plane sections and `oauth_as`
 
-A plane owns its own top-level section (`tools:`, `agents:`, `streams:`, `decisions:`, `mcp:`, and
+A plane owns its own top-level section (`pools:`, `tools:`, `agents:`, `streams:`, `decisions:`, and
 any other registered plane), parsed by that plane and documented in that plane's own documentation:
 [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md), [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) and
 [voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md). Core reserves only the words listed under [Reserved names](#reserved-names) inside
@@ -160,13 +160,13 @@ identity-providers:
       variant: standard-webhooks
       signing_secret: { env: OPENAI_WEBHOOK_SECRET }   # whsec_...
 
-llm:
+pools:
   routes:
     "11": { auth_instances: [openai-webhooks] }        # POST /v1/llm/webhooks/openai
 ```
 
 - **Signed-ingress routes are not served until bound.** A route whose caller is a signed sender
-  (a webhook such as `POST /v1/llm/webhooks/openai`, route `11` of the llm plane) has no verifier
+  (a webhook such as `POST /v1/llm/webhooks/openai`, route `11` of the plane rooted at `pools:`) has no verifier
   until an entry here names one. Unbound, it is not mounted: a request to it is answered exactly as a
   request to no route, and the boot log says `route '<plane>/<id>' ... is not served`.
 - **Bound, core verifies before the plane sees a byte.** The named instances verify the signature
