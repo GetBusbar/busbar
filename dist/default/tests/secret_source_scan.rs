@@ -37,8 +37,8 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use busbar_contract::crypto::ed25519::SigningKey;
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use e2e_support::{post_json, Deployment, Node, Reply};
-use serde_json::{json, Value};
 
 include!(concat!(env!("OUT_DIR"), "/source_scan_needles.rs"));
 
@@ -50,7 +50,7 @@ fn needles(extra: &[&str]) -> Vec<String> {
     let mut all: Vec<String> = SOURCE_SCAN_NEEDLES
         .iter()
         .flat_map(|json| {
-            let words: Vec<String> = serde_json::from_str(json)
+            let words: Vec<String> = busbar_contract::json::parse_str(json)
                 .expect("a source owner's scan needles are a JSON list of strings");
             assert!(
                 !words.is_empty() && words.iter().all(|word| !word.trim().is_empty()),

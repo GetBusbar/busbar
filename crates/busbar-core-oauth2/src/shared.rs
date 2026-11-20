@@ -1325,43 +1325,90 @@ impl Shared {
             .await?)
     }
 
-    async fn stored_key(&self) -> Result<Option<Vec<u8>>, StorageError> {
-        let Some(body) = self.get_body("key", "signing").await? else {
-            return Ok(None);
-        };
-        use base64::Engine as _;
-        base64::engine::general_purpose::STANDARD
-            .decode(&body)
-            .map(Some)
-            .map_err(|_| StorageError::new("oauth_as store: the kept signing key did not decode"))
+    /// The kept signing key row exactly as stored: what a reader of the store sees.
+    #[cfg(test)]
+    pub(crate) async fn kept_signing_row(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        self.get_body("key", "signing").await
     }
 
+    /// The kept signing key (PKCS#8 DER), opened from its row. A row written before the key was
+    /// sealed (plain base64) is read once and sealed in place.
+    async fn stored_key(
+        &self,
+        custody: &dyn crate::issuer::KeyCustody,
+    ) -> Result<Option<Vec<u8>>, String> {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let Some(body) = self.get_body("key", "signing").await.map_err(|e| e.0)? else {
+            return Ok(None);
+        };
+        let text = std::str::from_utf8(&body)
+            .map_err(|_| "oauth_as store: the kept signing key is not text".to_string())?;
+        if let Some(opened) = custody.open(text) {
+            return b64.decode(opened.as_str()).map(Some).map_err(|_| {
+                "oauth_as store: the kept signing key did not decode".to_string()
+            });
+        }
+        if busbar_kernel::governance::at_rest::sealed_kid(text).is_some() {
+            return Err(
+                "oauth_as store: the kept signing key is sealed under an at-rest key core no \
+                 longer holds (auth.signing_key was rotated). Set oauth_as.signing_key, or \
+                 restore the previous auth.signing_key."
+                    .to_string(),
+            );
+        }
+        // Written in the clear by an earlier build: seal it where it lies. Whoever wins the swap,
+        // the row ends sealed and holds this same key.
+        let der = b64
+            .decode(&body)
+            .map_err(|_| "oauth_as store: the kept signing key did not decode".to_string())?;
+        let sealed = custody.seal(text.as_bytes())?;
+        self.submit(Self::candidate(
+            &atomic_schema("key"),
+            "signing",
+            Some(body),
+            sealed.into_bytes(),
+        ))
+        .await
+        .map_err(|e| e.0)?;
+        Ok(Some(der))
+    }
+
+    /// The deployment's one generated signing key: read from the store when a node already
+    /// generated it, else minted by `mint` and kept, SEALED by `custody`, never in the clear. Two
+    /// nodes minting at once keep one: the loser reads the winner's.
     pub(crate) async fn signing_key(
         &self,
         mint: impl FnOnce() -> Result<Vec<u8>, String>,
+        custody: &dyn crate::issuer::KeyCustody,
     ) -> Result<Vec<u8>, String> {
-        let read = || async { self.stored_key().await.map_err(|e| e.0) };
-        if let Some(held) = read().await? {
+        if let Some(held) = self.stored_key(custody).await? {
             return Ok(held);
         }
         let der = mint()?;
         use base64::Engine as _;
-        let body = base64::engine::general_purpose::STANDARD.encode(&der);
+        let sealed = {
+            let plain = busbar_contract::secure::SecureString::from(
+                base64::engine::general_purpose::STANDARD.encode(&der),
+            );
+            custody.seal(plain.as_str().as_bytes())?
+        };
 
         match self
             .submit(Self::candidate(
                 &atomic_schema("key"),
                 "signing",
                 None,
-                body.into_bytes(),
+                sealed.into_bytes(),
             ))
             .await
             .map_err(|e| e.0)?
         {
             Decision::Applied => Ok(der),
-            Decision::ConditionConflict => {
-                read().await?.ok_or_else(super::cold::signing_key_not_kept)
-            }
+            Decision::ConditionConflict => self
+                .stored_key(custody)
+                .await?
+                .ok_or_else(super::cold::signing_key_not_kept),
         }
     }
 }
