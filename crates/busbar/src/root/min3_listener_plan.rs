@@ -385,6 +385,33 @@ pub(crate) fn signed_unbound(
             .is_some_and(|names| !names.is_empty())
 }
 
+/// DESIGN-REFINE R11 (money): a bound CALLER_SIGNED route is admitted exactly as its admission states; when it
+/// states a money unit its unit is charged to the verdict principal's group, which comes from
+/// `auth.role_bindings.<instance>`. A billed signed route whose bound instances do not each bind a role with a
+/// `group` would admit a sender billed to nobody: it is not served.
+pub(crate) fn signed_billed_ungrouped(
+    caller: Option<u32>,
+    billed: bool,
+    bound: &[Box<str>],
+    bindings: &busbar_kernel::config::RoleBindings,
+) -> bool {
+    caller == Some(busbar_plugin_abi::plane::CALLER_SIGNED)
+        && billed
+        && !bound.iter().all(|instance| {
+            bindings
+                .get(&**instance)
+                .is_some_and(|roles| roles.values().any(|role| role.group.is_some()))
+        })
+}
+
+/// The one line logged, at boot and on every apply, for a billed signed route whose verifier binds no group.
+pub(crate) fn signed_ungrouped_line(instance: &str, route: u32, pattern: &str) -> String {
+    format!(
+        "route '{instance}/{route}' ({pattern}) is not served: it bills each signed delivery, and an auth \
+         instance it is bound to has no `auth.role_bindings.<instance>` role with a `group` to charge"
+    )
+}
+
 /// The one line logged, at boot and on every apply, for a signed route no configuration binds.
 pub(crate) fn signed_unbound_line(instance: &str, route: u32, pattern: &str) -> String {
     format!(
