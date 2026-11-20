@@ -2288,7 +2288,10 @@ async fn native_data_request_verifies_its_destination_before_admission() {
         matches!(begun, Ok(5)),
         "a destination's verification is taken with the grant: {begun:?}"
     );
-    assert!(pending.execution().is_none(), "nothing ran before admission");
+    assert!(
+        pending.execution().is_none(),
+        "nothing ran before admission"
+    );
     drop(audit);
 }
 
