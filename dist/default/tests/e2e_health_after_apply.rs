@@ -242,22 +242,45 @@ fn operator(admin: u16, method: &str, path: &str, headers: &[(&str, &str)], body
     send(admin, method, path, &all, body)
 }
 
-/// `/healthz` until it answers `status` with `body`, within [`WAIT`]; the last answer otherwise.
-fn healthz_becomes(data: u16, status: u16, body: &str, why: &str) {
+fn readyz(port: u16) -> Reply {
+    send(port, "GET", "/readyz", &[], b"")
+}
+
+/// `/readyz` on the data and the admin listener: a node that serves reports ready on both
+/// (docs/observability.md "/livez and /readyz"; docs/operations.md: "200 ok" or "503 not ready").
+fn assert_ready_on_both(data: u16, admin: u16, status: u16, body: &str, why: &str) {
+    for (listener, port) in [("data", data), ("admin", admin)] {
+        let reply = readyz(port);
+        assert_eq!(
+            (reply.status, reply.text().as_str()),
+            (status, body),
+            "{why}: /readyz on the {listener} listener"
+        );
+    }
+}
+
+/// `path` on `port` until it answers `status` with `body`, within [`WAIT`]; the last answer
+/// otherwise.
+fn probe_becomes(port: u16, path: &str, status: u16, body: &str, why: &str) {
     let deadline = Instant::now() + WAIT;
     loop {
-        let reply = healthz(data);
+        let reply = send(port, "GET", path, &[], b"");
         if reply.status == status && reply.text() == body {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "{why}: /healthz answered {} {:?}, not {status} {body:?}",
+            "{why}: {path} answered {} {:?}, not {status} {body:?}",
             reply.status,
             reply.text()
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// `/healthz` until it answers `status` with `body`, within [`WAIT`]; the last answer otherwise.
+fn healthz_becomes(data: u16, status: u16, body: &str, why: &str) {
+    probe_becomes(data, "/healthz", status, body, why);
 }
 
 #[test]
