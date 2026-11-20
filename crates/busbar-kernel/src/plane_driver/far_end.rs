@@ -1348,6 +1348,13 @@ impl EgressFarEnd<'_> {
             return;
         }
         let stated = plane.and_then(|(_, f)| WireFault::from_code(f));
+        // A caller-owned attempt (TGT_CALLER_OWNED: it presented the caller's own credential): the plane's
+        // hard verdict is the caller's own failure, ATT_RELAY for the breaker, whatever the breaker's table
+        // would read it as, so no plane's reading lets one caller bench a member every tenant shares
+        // (DESIGN-REFINE section 13).
+        if read.passthrough && stated == Some(WireFault::Hard) {
+            return;
+        }
         read.reason = read.reason.take().filter(|_| stated.is_some());
         let classified = match stated {
             Some(fault) => self.breaker().classify(

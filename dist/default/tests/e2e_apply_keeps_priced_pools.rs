@@ -18,9 +18,9 @@ mod e2e_support;
 
 use std::time::{Duration, Instant};
 
+use busbar_contract::json::{self, JsonValueMutTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Node, Reply, Scripted};
 use e2e_support::{ADMIN_TOKEN, WAIT};
-use serde_json::Value;
 
 /// The model the rate card prices: the only lane any call here may be billed under.
 const MODEL: &str = "apply-priced-model";
@@ -64,7 +64,7 @@ fn exact(value: &Value) -> Option<u128> {
 
 /// An answer's JSON body, read here (the support module's own JSON type is not this file's concern).
 fn body(reply: &Reply) -> Value {
-    serde_json::from_slice(&reply.body)
+    json::parse_value(&reply.body)
         .unwrap_or_else(|_| panic!("the answer is JSON: {} {}", reply.status, reply.text()))
 }
 
@@ -88,7 +88,7 @@ struct Key {
 
 fn mint(node: &Node, name: &str) -> Key {
     // Key access is deny by default (ARCH-DECISIONS section 7): the key is granted every pool.
-    let spec = serde_json::json!({ "name": name, "allowed_pools": ["*"] }).to_string();
+    let spec = json::json!({ "name": name, "allowed_pools": ["*"] }).to_string();
     let reply = operator(node, "POST", "/api/v1/admin/keys", &[], spec.as_bytes());
     assert!(
         reply.status < 300,
@@ -148,7 +148,7 @@ fn topology(node: &Node) -> (String, String) {
 /// Console sends (it reads the engine's own files and replaces `groups`).
 fn booted_documents(node: &Node, groups: &[&str]) -> Vec<u8> {
     let config_path = node.config_path();
-    let read = |path: &std::path::Path| -> serde_json::Value {
+    let read = |path: &std::path::Path| -> Value {
         let text = std::fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("the node's own {} reads: {e}", path.display()));
         busbar_contract::yaml::from_str(&text)
@@ -156,20 +156,18 @@ fn booted_documents(node: &Node, groups: &[&str]) -> Vec<u8> {
     };
     let mut config = read(&config_path);
     let providers = read(&config_path.with_file_name("providers.yaml"));
-    let table: serde_json::Map<String, serde_json::Value> = groups
-        .iter()
-        .map(|group| {
-            (
-                (*group).to_owned(),
-                serde_json::json!({ "limits": [ { "budget": 100_000_000, "per": "day" } ] }),
-            )
-        })
-        .collect();
+    let mut table = json::Map::new();
+    for group in groups {
+        table.insert(
+            group,
+            json::json!({ "limits": [ { "budget": 100_000_000, "per": "day" } ] }),
+        );
+    }
     config
         .as_object_mut()
         .expect("the booted config is a mapping")
-        .insert("groups".to_owned(), serde_json::Value::Object(table));
-    serde_json::to_vec(&serde_json::json!({ "config": config, "providers": providers }))
+        .insert(&"groups", Value::from(table));
+    json::to_vec(&json::json!({ "config": config, "providers": providers }))
         .expect("the apply body")
 }
 
