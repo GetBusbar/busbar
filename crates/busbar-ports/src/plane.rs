@@ -63,6 +63,15 @@ pub enum PlaneOut<'o> {
     },
     Fact(u32, FactRef<'o>),
     Conversation(&'o [u8]),
+    /// 1.6 growth, PROJECT_FIELD (`request` answer under RQ_PROJECT): one hook projection field, named by a key
+    /// the plane declared (D_PROJECT_KEY), its text value.
+    ProjectField(&'o str, &'o str),
+    /// 1.6 growth, CONTENT (`request` answer under RQ_PROJECT): the plane's content document, of the type it
+    /// declared (D_CONTENT_TYPE, `content_type`).
+    Content {
+        content_type: &'o str,
+        bytes: &'o [u8],
+    },
     /// Selected exchange-zero correlation; host authority is retained separately.
     SelectedResource(busbar_plugin_abi::fallback_usage::SelectedResource<'o>),
     PreparedEstimates(busbar_plugin_abi::fallback_usage::PreparedEstimates<'o>),

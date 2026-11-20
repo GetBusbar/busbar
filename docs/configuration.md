@@ -503,7 +503,7 @@ auth:
 | `settings` | map | no | `{}` | The module's own opaque config, pushed verbatim (SecretRef-typed values resolve first). |
 | `max_admin_scope` | string | no | `read-only` | This provider's ADMIN ceiling, regardless of what `role_bindings` grants. The accepted tokens are exactly `read-only` \| `full`; any other value (including `none`) is an unknown scope token and fails `--validate`/boot. OMIT the key to get the MOST RESTRICTIVE default (`read-only`). There is no lower ceiling to write. The built-in `admin-tokens` operator credential is exempt (full by definition). `full` from an external IdP is always an explicit opt-in. To give a provider NO admin authority at all, leave this omitted and grant no `admin_scope` under its `role_bindings`. |
 | `token` | secret reference | no | none | The operator ADMIN credential, only meaningful on a provider whose `module` is the built-in `admin-tokens`; anywhere else it is a boot error. |
-| `browser_login` | map | no | none | `{ client_id?, client_secret? }`. PRESENCE puts a button on the hosted login page; a provider without it is headless-only (still usable via `POST /auth/token`). Failed credential sign-ins are limited by fixed engine constants (see [Login attempt limits](#login-attempt-limits)). <!-- docs-truth: depends on !2696 (unmerged; deletes `browser_login.failure_window`, `auth.login_limits.*`) and the owner ruling fixing `browser_login.max_failures` at 3 (no MR yet) --> |
+| `browser_login` | map | no | none | `{ max_failures?, failure_window? }`; it holds no credential (the login client's `client_id`/`client_secret` are the plugin's own `settings:`, a `client_secret` there being a secret reference; `client_id`/`client_secret` under `browser_login` are refused, and the 1.5.5 upgrade moves them into `settings`). PRESENCE puts a button on the hosted login page; a provider without it is headless-only (still usable via `POST /auth/token`). Failed credential sign-ins are limited by fixed engine constants (see [Login attempt limits](#login-attempt-limits)). <!-- docs-truth: depends on !2696 (unmerged; deletes `browser_login.failure_window`, `auth.login_limits.*`) and the owner ruling fixing `browser_login.max_failures` at 3 (no MR yet) --> |
 
 **Where did `auth.upstream_credentials` go?** To `pools.upstream_credentials`: whose credential reaches the provider is a ROUTING property, not an inbound-auth one. See [`pools`](#pools).
 
@@ -602,9 +602,9 @@ identity-providers:
   <operator-auth>: { module: <operator-auth-module>, token: { env: BUSBAR_ADMIN_TOKEN } }   # mints the keys
   sso:                                          # the provider NAME
     module: <auth-plugin>                       # the `kind: auth` plugin
-    settings: { }                               # the plugin's own settings
-    browser_login:
-      client_secret: { env: SSO_CLIENT_SECRET }
+    settings:                                   # the plugin's own settings
+      client_secret: { env: SSO_CLIENT_SECRET }   # the IdP app's secret, a reference
+    browser_login: {}                           # presence = a hosted-login button
     # max_admin_scope omitted ⇒ read-only, the most restrictive ceiling; with no
     # `admin_scope` in the role_bindings below, SSO grants no admin authority at all.
 auth:
