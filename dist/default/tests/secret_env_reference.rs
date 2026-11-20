@@ -138,11 +138,29 @@ fn boot(dir: &Path, data: u16) -> Result<String, (Option<i32>, String)> {
         }
         assert!(
             Instant::now() < deadline,
-            "busbar neither answered /healthz nor exited in 30s; log:\n{}",
+            "busbar neither answered /healthz nor exited in 30s; /healthz said {:?}; log:\n{}",
+            healthz_said(data),
             read()
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The data listener's whole `/healthz` answer (status line and body), for the timeout message.
+fn healthz_said(port: u16) -> String {
+    use std::io::{Read, Write};
+    let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
+        return "no connection".to_owned();
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    if s.write_all(b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return "write failed".to_owned();
+    }
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    buf
 }
 
 fn ports() -> (u16, u16, u16) {
