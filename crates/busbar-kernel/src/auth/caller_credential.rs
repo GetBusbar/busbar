@@ -72,34 +72,6 @@ impl ConsumedCredentials {
             consumed.strip(headers);
         }
     }
-
-    /// Strip consumed carriers without imposing HTTP field syntax on the remaining head. One pass
-    /// over the request's own field lines, kept lines in order; a consumed value is wiped (its
-    /// whole allocation, through `busbar_contract::secure`) before it drops.
-    pub(crate) fn strip_neutral(&self, head: &mut crate::inbound::Head) {
-        let fields = &mut head.fields;
-        let mut kept = 0;
-        for read in 0..fields.len() {
-            if self.carries(&fields[read].0) {
-                let value = std::mem::take(&mut fields[read].1);
-                drop(busbar_contract::secure::SecureVec::from(value));
-            } else {
-                fields.swap(kept, read);
-                kept += 1;
-            }
-        }
-        fields.truncate(kept);
-    }
-
-    /// Whether `name` is one of the consumed carriers (ASCII case-insensitive).
-    fn carries(&self, name: &str) -> bool {
-        for carrier in &self.names {
-            if carrier.as_str().eq_ignore_ascii_case(name) {
-                return true;
-            }
-        }
-        false
-    }
 }
 
 /// The caller's verified credential, retained in host request context. Its `Debug` prints

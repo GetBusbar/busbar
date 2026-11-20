@@ -140,75 +140,26 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
     let providers_path = dir.join("providers.json");
     std::fs::write(&providers_path, json::to_vec_pretty(&definitions).unwrap()).unwrap();
     std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions)
+        .config_paths(Some(config_path.clone()), Some(providers_path.clone())),
     )
-    .expect("the actual admin deployment parses");
-    // The provider's dialect is admitted by the plane images this fixture's plugins admit, read as
-    // boot reads them (the configuration is resolved against its admitted provider planes).
-    let images = crate::root::boot::images::fixture(
-        crate::root::min3_boot::fixture::resources().expect("the test process's resources"),
-        &crate::root::test_plugins::trusted_config(&directory),
-    )
-    .expect("the fixture's admitted images");
-    let provider_planes = crate::root::min3_provider_plan::descriptors(&images)
-        .expect("the admitted planes describe their providers");
-    let config = busbar_kernel::config::resolve_with_provider_planes(
-        &deploy,
-        &definitions,
-        &provider_planes,
-    )
-    .expect("the actual admin deployment resolves")
-    .config;
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay.clone()),
-        HashSet::new(),
-        HashSet::new(),
-        (Some(config_path.clone()), Some(providers_path.clone())),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     assert!(
         app.plugin_registry.resolve("webrequest").is_some(),
         "the actual signed hook is admitted and resolves through its alias"
     );
-    let app = Arc::new(app);
-    busbar_kernel::admin::seam::record_boot(&app);
-    busbar_kernel::boot::hydrate_all(&app)
-        .await
-        .expect("the actual root hydrates audit storage before admin mutations");
-    let router = busbar_kernel::build_router(app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let overlay = served
+        .current()
+        .overlay_path
+        .clone()
+        .expect("the served App writes through its Store overlay");
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
 
     let admin = |r: reqwest::RequestBuilder| r.header("authorization", "Bearer admintok");

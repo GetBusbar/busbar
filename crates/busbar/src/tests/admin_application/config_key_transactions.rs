@@ -157,7 +157,9 @@ async fn cap_is_read_from_the_post_lock_snapshot() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {"team": {}},
@@ -169,54 +171,24 @@ async fn cap_is_read_from_the_post_lock_snapshot() {
     let signing_path = directory.join("transaction-signing.key");
     std::fs::write(&signing_path, [7_u8; 32]).unwrap();
     document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document.clone(),
-        &crate::root::boot::axis_test_grammar(),
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document.clone(),
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay(),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("actual rate history boots");
-    limits
-        .keep()
-        .await
-        .expect("the booted actual rates and limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     app.max_keys_per_principal = 5;
     let g = app.governance.as_ref().expect("actual governance").clone();
     let calls = g.core_store_handle().unwrap();
     app.overlay_path = Some(
         busbar_kernel::config::overlay::OverlayStore::from_core(calls).expect("actual overlay"),
     );
-    let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-        1 << 20,
-        0,
-        false,
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let served = prepared.serve(app).await;
+    let app = served.current();
+    let handle = std::sync::Arc::clone(served.handle());
+    let (addr, server, _book) = served.into_parts();
     assert_eq!(mint(addr, "first", Some("team")).await, StatusCode::CREATED);
 
     let lowering = {
@@ -328,7 +300,9 @@ async fn concurrent_mints_never_bind_a_deleted_group() {
             settings.is_object(),
             "the actual store settings are an object"
         );
-        let operator = crate::root::test_plugins::bind_operator();
+        let operator = crate::distribution::rig::native_admin::bind_operator(
+            &crate::root::test_plugins::trusted_config(&directory),
+        );
         let mut document = serde_json::json!({
             "providers": {},
             "groups": {"team": {}},
@@ -340,53 +314,21 @@ async fn concurrent_mints_never_bind_a_deleted_group() {
         let signing_path = directory.join("transaction-signing.key");
         std::fs::write(&signing_path, [7_u8; 32]).unwrap();
         document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
-        let deploy = busbar_kernel::config::deploy_from_deserializer(
-            document.clone(),
-            &crate::root::boot::axis_test_grammar(),
+        let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+            crate::distribution::rig::native_admin::AdminServing::new(
+                document.clone(),
+                crate::root::test_plugins::trusted_config(&directory),
+            )
+            .without_overlay(),
         )
-        .expect("the product deployment parses");
-        let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-            .expect("the product deployment resolves");
-        let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-        let rules = Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>;
-        let (mut app, rotate, limits) = crate::root::real_store::build_app(
-            crate::root::test_plugins::plaintext_listeners(config),
-            plugin_config,
-            None,
-            Default::default(),
-            Default::default(),
-            (None, None),
-            None,
-            &rules,
-        )
-        .await
-        .expect("the actual product builds the swap deployment");
-        limits.stage_boot();
-        let _book = crate::root::boot::book(&app, &module)
-            .await
-            .expect("actual rate history boots");
-        limits
-            .keep()
-            .await
-            .expect("the booted actual rates and limits commit");
-        if let Some(rotate) = rotate {
-            rotate.await;
-        }
+        .await;
         let g = app.governance.as_ref().expect("actual governance").clone();
         let calls = g.core_store_handle().unwrap();
         app.overlay_path = Some(
             busbar_kernel::config::overlay::OverlayStore::from_core(calls).expect("actual overlay"),
         );
-        let (_data, admin, _handle) = busbar_kernel::build_split_routers_with_limits(
-            crate::root::real_store::hydrated(Arc::new(app)).await,
-            1 << 20,
-            0,
-            false,
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+        let served = prepared.serve(app).await;
+        let (addr, server, _book) = served.into_parts();
         assert_eq!(
             mint(addr, "bound-control", Some("team")).await,
             StatusCode::CREATED
@@ -417,7 +359,9 @@ async fn concurrent_mints_never_bind_a_deleted_group() {
             settings.is_object(),
             "the actual store settings are an object"
         );
-        let operator = crate::root::test_plugins::bind_operator();
+        let operator = crate::distribution::rig::native_admin::bind_operator(
+            &crate::root::test_plugins::trusted_config(&directory),
+        );
         let mut document = serde_json::json!({
             "providers": {},
             "groups": {"team": {}},
@@ -429,53 +373,22 @@ async fn concurrent_mints_never_bind_a_deleted_group() {
         let signing_path = directory.join("transaction-signing.key");
         std::fs::write(&signing_path, [7_u8; 32]).unwrap();
         document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
-        let deploy = busbar_kernel::config::deploy_from_deserializer(
-            document.clone(),
-            &crate::root::boot::axis_test_grammar(),
+        let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+            crate::distribution::rig::native_admin::AdminServing::new(
+                document.clone(),
+                crate::root::test_plugins::trusted_config(&directory),
+            )
+            .without_overlay(),
         )
-        .expect("the product deployment parses");
-        let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-            .expect("the product deployment resolves");
-        let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-        let rules = Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>;
-        let (mut app, rotate, limits) = crate::root::real_store::build_app(
-            crate::root::test_plugins::plaintext_listeners(config),
-            plugin_config,
-            None,
-            Default::default(),
-            Default::default(),
-            (None, None),
-            None,
-            &rules,
-        )
-        .await
-        .expect("the actual product builds the swap deployment");
-        limits.stage_boot();
-        let _book = crate::root::boot::book(&app, &module)
-            .await
-            .expect("actual rate history boots");
-        limits
-            .keep()
-            .await
-            .expect("the booted actual rates and limits commit");
-        if let Some(rotate) = rotate {
-            rotate.await;
-        }
+        .await;
         let g = app.governance.as_ref().expect("actual governance").clone();
         let calls = g.core_store_handle().unwrap();
         app.overlay_path = Some(
             busbar_kernel::config::overlay::OverlayStore::from_core(calls).expect("actual overlay"),
         );
-        let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-            crate::root::real_store::hydrated(Arc::new(app)).await,
-            1 << 20,
-            0,
-            false,
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+        let served = prepared.serve(app).await;
+        let handle = std::sync::Arc::clone(served.handle());
+        let (addr, server, _book) = served.into_parts();
         let mut minting = Vec::new();
         let mut deleting = None;
         for i in 0..8 {
@@ -553,7 +466,9 @@ async fn concurrent_rebinds_never_bind_a_deleted_group() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {"team": {}, "other": {}},
@@ -565,53 +480,22 @@ async fn concurrent_rebinds_never_bind_a_deleted_group() {
     let signing_path = directory.join("transaction-signing.key");
     std::fs::write(&signing_path, [7_u8; 32]).unwrap();
     document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document.clone(),
-        &crate::root::boot::axis_test_grammar(),
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document.clone(),
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay(),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("actual rate history boots");
-    limits
-        .keep()
-        .await
-        .expect("the booted actual rates and limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let g = app.governance.as_ref().expect("actual governance").clone();
     let calls = g.core_store_handle().unwrap();
     app.overlay_path = Some(
         busbar_kernel::config::overlay::OverlayStore::from_core(calls).expect("actual overlay"),
     );
-    let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-        1 << 20,
-        0,
-        false,
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let served = prepared.serve(app).await;
+    let handle = std::sync::Arc::clone(served.handle());
+    let (addr, server, _book) = served.into_parts();
     let mut ids = Vec::new();
     for i in 0..6 {
         let (key, _tok) = g

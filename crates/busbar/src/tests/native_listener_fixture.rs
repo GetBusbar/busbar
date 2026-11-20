@@ -513,10 +513,24 @@ where
         )
         .expect("validate the native socket factory"),
     );
-    // After `Ready`, as at boot: the planes start and the audit notary signs the money book.
+    // After `Ready`, as at boot: the budget flusher (it confirms each unit's money checkpoint and
+    // enters the fee-debt association), the planes, and the audit notary over the money book.
+    let drain_clock = busbar_kernel::governance::drain::DrainClock::new(
+        busbar_kernel::governance::drain::DRAIN_TIMEOUT,
+    );
+    let governance = handle.load().governance.clone();
+    let (flusher_stop, _) = tokio::sync::broadcast::channel::<()>(1);
+    let budget_flusher = governance.clone().map(|gov| {
+        tokio::spawn(busbar_kernel::governance::run_budget_flusher(
+            gov,
+            flusher_stop.subscribe(),
+            Some(Arc::clone(&handle)),
+            Some(Arc::clone(&drain_clock)),
+            None,
+        ))
+    });
     busbar_kernel::boot::start_planes(&handle).expect("start the fixture's planes");
     if let Some(audit) = &book.audit {
-        let governance = handle.load().governance.clone();
         let floor = governance.as_ref().map(|gov| {
             let gov = Arc::downgrade(gov);
             Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
@@ -524,9 +538,7 @@ where
         });
         audit.start_notary(
             deploy.audit.seal_every,
-            busbar_kernel::governance::drain::DrainClock::new(
-                busbar_kernel::governance::drain::DRAIN_TIMEOUT,
-            ),
+            Arc::clone(&drain_clock),
             floor,
             Arc::clone(&book.durability),
         );
@@ -558,6 +570,12 @@ where
         .await
         .expect("join the fixture's generation workers");
     flusher.abort();
+    if let Some(budget_flusher) = budget_flusher {
+        let _ = flusher_stop.send(());
+        budget_flusher
+            .await
+            .expect("the budget flusher joins after its final flush");
+    }
     drop(exports);
     drop(native);
     drop(startup);
@@ -864,9 +882,10 @@ async fn retired(node: &root::plane_node::Node) {
     .await;
     assert!(
         gone.is_ok(),
-        "the unit retires: {} installed, {} in the terminal book",
+        "the unit retires: {} installed, {} in the terminal book, {} money units open",
         node.native_pending(),
-        node.terminal_pending()
+        node.terminal_pending(),
+        node.native_open_unit_count()
     );
 }
 

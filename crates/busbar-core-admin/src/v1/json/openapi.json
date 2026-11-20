@@ -44641,7 +44641,7 @@
         "BrowserLogin": {
           "additionalProperties": false,
           "properties": {
-            "client_id": {
+            "failure_window": {
               "anyOf": [
                 {
                   "type": "string"
@@ -44651,10 +44651,13 @@
                 }
               ]
             },
-            "client_secret": {
+            "max_failures": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/SecretRef"
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer",
+                  "x-busbar-integer-token": "unsigned"
                 },
                 {
                   "type": "null"

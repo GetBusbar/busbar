@@ -42,7 +42,6 @@ use crate::off_path::auth::chain::{
     admin_door_of_key, admin_head_with, admin_key_principal, admin_keys_arm, admin_verbs_named,
     module_scope_cap,
 };
-pub use admitted::{admitted_context, AdmittedContext, AdmittedRefusal};
 
 const AUTH_SCHEME_BEARER: &str = "bearer";
 
@@ -160,10 +159,6 @@ fn chain_position_verdict(
 }
 
 fn complete_chain(verdict: Option<ChainVerdict>) -> ChainVerdict {
-    verdict.unwrap_or(ChainVerdict::Denied)
-}
-
-fn deny_unavailable_chain(verdict: Result<ChainVerdict, VerifierUnavailable>) -> ChainVerdict {
     verdict.unwrap_or(ChainVerdict::Denied)
 }
 
@@ -366,6 +361,9 @@ async fn claim_won(pending: Option<&PendingClaim>) -> bool {
     }
 }
 
+/// The data door's completion of a verified identity: the key it earns through the role bindings
+/// first, and only then, for an admitted identity, its replay claim. A refused identity never burns
+/// its replay key.
 async fn admit_verified_session(
     bindings: &crate::config::RoleBindings,
     verdict: ChainVerdict,
@@ -375,18 +373,6 @@ async fn admit_verified_session(
     match claim {
         Some(claim) if !claim.win().await => Err(IdentityRefusal::Denied),
         _ => Ok(admitted),
-    }
-}
-
-async fn claimed_chain_identity(
-    verdict: Result<ChainVerdict, VerifierUnavailable>,
-    pending: Option<&PendingClaim>,
-) -> Result<ChainVerdict, VerifierUnavailable> {
-    match verdict {
-        Ok(ChainVerdict::Identified { .. }) if !claim_won(pending).await => {
-            Ok(ChainVerdict::Denied)
-        }
-        verdict => verdict,
     }
 }
 
@@ -884,37 +870,6 @@ impl AuthMiddleware {
         Ok(complete_chain(None))
     }
 
-    pub async fn run_chain_on_request_path(
-        auth: &std::sync::Arc<AuthMiddleware>,
-        candidate: Option<String>,
-        head: ChainHead<'_>,
-        gov: Option<std::sync::Arc<crate::governance::GovState>>,
-        expected_aud: Option<String>,
-    ) -> ChainVerdict {
-        deny_unavailable_chain(
-            Self::judge_chain_on_request_path(auth, candidate, head, gov, expected_aud).await,
-        )
-    }
-
-    pub(crate) async fn judge_chain_on_request_path(
-        auth: &std::sync::Arc<AuthMiddleware>,
-        candidate: Option<String>,
-        head: ChainHead<'_>,
-        gov: Option<std::sync::Arc<crate::governance::GovState>>,
-        expected_aud: Option<String>,
-    ) -> Result<ChainVerdict, VerifierUnavailable> {
-        let (verdict, _, pending) = Self::judge_chain_on_request_path_naming(
-            auth,
-            candidate.as_deref(),
-            &head,
-            gov,
-            expected_aud.as_deref(),
-        )
-        .await;
-
-        claimed_chain_identity(verdict, pending.as_ref()).await
-    }
-
     pub async fn judge_chain_on_request_path_naming(
         auth: &std::sync::Arc<AuthMiddleware>,
         candidate: Option<&str>,
@@ -965,20 +920,6 @@ impl AuthMiddleware {
     pub fn extract_client_token(&self, headers: &HeaderMap) -> Option<String> {
         busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::CredentialExtract);
         carried_credential(&self.carriers, headers)
-    }
-
-    /// The token-exchange endpoint's own credential read. That endpoint is a plain HTTP request
-    /// with no inbound unit, so there is no carried credential to read instead.
-    pub(crate) fn exchange_token(&self, headers: &HeaderMap) -> Option<String> {
-        busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::ExchangeToken);
-        // `keys` reads the engine's own token off `Authorization: Bearer` on every route
-        // (`native_keys`), so the exchange reads it there too: a presented key is named for what it
-        // is (`StaticKeyPresented`, never exchanged), not taken for no credential at all.
-        carried_credential(&self.carriers, headers).or_else(|| {
-            self.keys_in_chain
-                .then(|| carried_credential(&[AUTHORIZATION], headers))
-                .flatten()
-        })
     }
 
     pub fn issued_credential(&self) -> Option<(String, busbar_contract::auth_calls::IssuedShape)> {
@@ -2452,58 +2393,20 @@ async fn auth_middleware_held(
         .extensions()
         .get::<crate::inbound::RequestAdmission>()
         .cloned();
+    // BA-F-9: a plane line is authenticated by the native listener's data chain alone
+    // (`NativeChain`), before its plane sees a byte. A plane line reaching this router was admitted
+    // by nobody, so it is refused: this router never runs a second Authenticate for it.
     if let Some(inbound) = inbound.as_ref().filter(|request| {
         matches!(
             request.selected_line().claimant,
             crate::guest::Claimant::Plane(_)
         )
     }) {
-        let mut context = match admitted_context(inbound).await {
-            Ok(context) => context,
-            Err(refused) => {
-                let path = req.uri().path();
-                let door = crate::cold::auth::chain::refusal_door(
-                    core_routes,
-                    path,
-                    req.method(),
-                    req.uri()
-                        .path_and_query()
-                        .map_or(path, |target| target.as_str()),
-                );
-                let admission = inbound.plane_admission();
-                let token = inbound.client_token();
-                return Err(match refused {
-                    AdmittedRefusal::Identity(refusal) => {
-                        identity_refusal_response(refusal, admission, token.is_some(), || {
-                            unauthorized_with_completion_taps(&app, path, door.as_ref())
-                        })
-                    }
-                    AdmittedRefusal::SenderConstraint(reason) => sender_constraint_response(
-                        &app,
-                        path,
-                        door.as_ref(),
-                        admission.map(|a| a.resource_metadata.as_str()),
-                        reason,
-                    ),
-                    AdmittedRefusal::Audience(description) => match admission {
-                        Some(admission) => challenge::refuse(
-                            challenge::ChallengeError::InvalidToken,
-                            &admission.resource_metadata,
-                            description,
-                            None,
-                        ),
-                        None => unauthorized_response(&app, path, door.as_ref()),
-                    },
-                });
-            }
-        };
-        // The operator adapter alone converts the admitted neutral head back to HTTP.
-        *req.headers_mut() = crate::inbound::served_header_map(&context.head);
-        strike_named(&mut req, &mut context.consumed, inbound.inner.strips.iter());
-        req.extensions_mut().insert(context.principal);
-        req.extensions_mut().insert(context.gov);
-        req.extensions_mut().insert(context.consumed);
-        return Ok(next.run(req).await);
+        inbound.refuse(
+            busbar_contract::caps::StepName::Authenticate,
+            busbar_contract::caps::ReasonCode::Unauthenticated,
+        );
+        return Err(unauthorized_response(&app, req.uri().path(), None));
     }
     let inbound_headers = inbound
         .as_ref()
@@ -3191,17 +3094,13 @@ async fn auth_middleware_held(
         } => signed_authority.clone(),
         _ => None,
     };
-    let resolved = match resolve_data_plane_identity(&app, verdict) {
-        Ok(admitted)
-            if match &inbound {
-                Some(admission) => admission.claim_replay().await,
-                None => claim_won(pending.as_ref()).await,
-            } =>
-        {
-            Ok(admitted)
-        }
-        Ok(_) => Err(IdentityRefusal::Denied),
-        Err(refused) => Err(refused),
+    let resolved = match &inbound {
+        Some(admission) => match resolve_identity_from_bindings(&app.role_bindings, verdict) {
+            Ok(admitted) if admission.claim_replay().await => Ok(admitted),
+            Ok(_) => Err(IdentityRefusal::Denied),
+            Err(refused) => Err(refused),
+        },
+        None => admit_verified_session(&app.role_bindings, verdict, pending.as_ref()).await,
     };
     match resolved {
         Ok((principal, gov)) => {
@@ -3234,13 +3133,6 @@ async fn auth_middleware_held(
 }
 
 pub use busbar_contract::auth::IdentityRefusal;
-
-pub fn resolve_data_plane_identity(
-    app: &crate::state::App,
-    verdict: ChainVerdict,
-) -> Result<(AuthPrincipal, crate::governance::GovCtx), IdentityRefusal> {
-    resolve_identity_from_bindings(&app.role_bindings, verdict)
-}
 
 fn resolve_identity_from_bindings(
     role_bindings: &crate::config::RoleBindings,

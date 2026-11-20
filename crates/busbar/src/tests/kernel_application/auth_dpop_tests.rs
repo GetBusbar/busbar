@@ -162,12 +162,33 @@ async fn answer(
     for (name, value) in headers {
         request = request.header(*name, value);
     }
+    let mut request = request.body(axum::body::Body::empty()).unwrap();
+    // The head as the native listener charges it and hands it to a public core route (the token
+    // exchange judges it with the data chain, BA-F-9).
+    let fields: Vec<(&str, &[u8])> = headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_bytes()))
+        .collect();
+    let snapshot = busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot::capture(
+        busbar_kernel::inbound::request_snapshot::SnapshotInput {
+            method,
+            path: uri,
+            query: "",
+            query_present: false,
+            authority: "",
+            headers: fields.iter().copied(),
+            peer: "",
+            tls_peer_cert: &[],
+            body: &[],
+            now_s: busbar_kernel::store::now(),
+        },
+        &super::auth_admit_tests::lease(),
+    )
+    .expect("the request head is charged");
+    request.extensions_mut().insert(snapshot);
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        tower::ServiceExt::oneshot(
-            router.clone(),
-            request.body(axum::body::Body::empty()).unwrap(),
-        ),
+        tower::ServiceExt::oneshot(router.clone(), request),
     )
     .await
     .expect("the actual request is bounded")

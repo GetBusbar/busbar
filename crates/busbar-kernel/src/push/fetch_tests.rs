@@ -142,3 +142,24 @@ async fn malformed_queue_records_never_reach_the_connector() {
     assert!(sink.deliver(&who, duplicate.as_bytes()).await.is_err());
     assert!(fetch.calls.lock().unwrap().is_empty());
 }
+
+/// A 429 or 503's own `Retry-After` reaches the retry policy, which never waits less (RFC 9110 delta-seconds only).
+#[test]
+fn the_receivers_retry_after_is_read_as_delta_seconds() {
+    let one =
+        |name: &str, value: &str| vec![(Box::<str>::from(name), SecureVec::from(value.as_bytes()))];
+    assert_eq!(
+        super::fetch::retry_after(&one("Retry-After", "120")),
+        Some(120)
+    );
+    assert_eq!(
+        super::fetch::retry_after(&one("retry-after", " 7 ")),
+        Some(7)
+    );
+    assert_eq!(
+        super::fetch::retry_after(&one("retry-after", "Wed, 21 Oct 2015 07:28:00 GMT")),
+        None
+    );
+    assert_eq!(super::fetch::retry_after(&one("retry-after", "-1")), None);
+    assert_eq!(super::fetch::retry_after(&[]), None);
+}

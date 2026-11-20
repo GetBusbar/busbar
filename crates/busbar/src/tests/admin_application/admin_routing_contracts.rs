@@ -22,7 +22,9 @@ async fn test_api_root_unmatched_paths_speak_the_admin_envelope() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -85,7 +87,9 @@ async fn an_unmatched_admin_path_reads_no_body() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -131,7 +135,9 @@ async fn test_admin_v1_admin_auth_read() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -159,11 +165,10 @@ async fn test_admin_v1_admin_auth_read() {
     .unwrap();
     assert_eq!(body["configured"], true);
 
-    assert!(body["modules"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|m| m == busbar_kernel::config::operator_provider()));
+    assert!(body["modules"].as_array().unwrap().iter().any(|m| m
+        == crate::distribution::rig::native_admin::bind_operator(
+            &crate::root::test_plugins::trusted_config(&directory)
+        )));
 
     handle.abort();
     println!("{WITNESS}");

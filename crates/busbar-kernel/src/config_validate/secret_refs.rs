@@ -225,7 +225,7 @@ fn walk_secret_refs_with_boot_token<'a>(
 
     let mut refs: Vec<(String, &crate::config::SecretRef)> = Vec::new();
 
-    if let Some(crate::oauth_as::seam::CheckedAsBlock {
+    if let Some(crate::config::CheckedIssuance {
         block: _,
         secret_refs,
         admin_origin: _,
@@ -371,7 +371,7 @@ pub(crate) const SECRET_BEARING_TYPES: &[(&str, SecretBearing)] = &[
     ("AuthCfg", SecretBearing::Walked),
     ("AuthChainEntry", SecretBearing::Walked),
     ("IdentityProviderCfg", SecretBearing::Walked),
-    ("CheckedAsBlock", SecretBearing::Walked),
+    ("CheckedIssuance", SecretBearing::Walked),
     (
         "DoorSection",
         SecretBearing::DoorDeclared(
