@@ -122,14 +122,20 @@ fn node(tag: &str, far_end: u16) -> (Node, Key, Key) {
     (node, open, scoped)
 }
 
-/// One request as the Anthropic SDK sends it: the key (if any) in `x-api-key`.
+/// One request as the Anthropic SDK sends it when both its `api_key` and its `auth_token` are set:
+/// the key in `Authorization: Bearer` (the field the chain reads) and in `x-api-key` (a client
+/// credential field the chain does not read), beside a browser `Cookie`. No key: no credential
+/// field at all.
 fn sdk(node: &Node, method: &str, path: &str, key: Option<&str>, body: &[u8]) -> Reply {
+    let bearer = key.map(e2e_support::bearer);
     let mut headers = vec![
         ("anthropic-version", ANTHROPIC_VERSION),
         ("Content-Type", "application/json"),
     ];
-    if let Some(key) = key {
+    if let (Some(key), Some(bearer)) = (key, bearer.as_deref()) {
+        headers.push(("Authorization", bearer));
         headers.push(("x-api-key", key));
+        headers.push(("Cookie", "session=xkey-caller-cookie"));
     }
     send(node.data, method, path, &headers, body)
 }
