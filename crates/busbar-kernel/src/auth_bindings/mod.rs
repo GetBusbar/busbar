@@ -243,11 +243,14 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
                     .or_default()
                     .insert(m.plane);
             }
-            ProviderAuth::Style(_) => {
+            ProviderAuth::Style(_) | ProviderAuth::Instance(_)
+                if style_word(p.auth, plan.styles, plan.operator).is_some() =>
+            {
                 styled.insert(p.name);
                 out.by_attempt
                     .insert(attempt, format!("{}-outbound", p.name).into());
             }
+            ProviderAuth::Style(_) => {}
             ProviderAuth::Instance(name) => {
                 out.by_attempt.insert(attempt, name.into());
                 let (Some(op), Some(row)) =
