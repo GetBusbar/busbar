@@ -1335,6 +1335,226 @@ impl CatalogLocation {
     }
 }
 
+// ---- THE CONNECTION LIBRARY (ARCH-PLAN D2, D2a) ----
+//
+// `providers:` is core's generic connection library: named upstream data sources any plane may reference. An
+// entry is core's connection fields ([`LIBRARY_CORE_KEYS`]) plus keys the REFERENCING plane owns, carried opaque
+// and judged only by that plane's provider schema (D_PROVIDER_SCHEMA, `busbar_contract::provider_keys`). A plane
+// registration names an entry (`provider: <name>`) or writes the same core fields inline, which is an unnamed
+// entry; [`resolve_connection`] serves both. Core names no plane here, and no plane-owned key.
+
+/// The keys of a library entry that are core's: where the connection goes and how core reaches it, typed by the
+/// upstream grammar (`crate::upstreams`). `base_url` is the library's second spelling of `url` (one destination:
+/// an entry writes one of them). `allow_metadata_hosts` is core egress policy for this entry's destination.
+pub const LIBRARY_CORE_KEYS: &[&str] = &[
+    "url",
+    "base_url",
+    "command",
+    "auth",
+    "tls",
+    "allow_private",
+    "allow_metadata_hosts",
+    "upstream_credentials",
+    "resource",
+];
+
+/// The key a registration names its library entry by.
+pub const LIBRARY_REFERENCE_KEY: &str = "provider";
+
+/// The second spelling of `url` a library entry may use.
+const URL_ALIAS: &str = "base_url";
+
+/// Core's egress-policy key: carried beside the upstream keys, never to a plane.
+const METADATA_KEY: &str = "allow_metadata_hosts";
+
+/// 1.5.5 credential keys of a provider entry. A credential belongs to an outbound auth instance
+/// (`identity-providers.<n>`, bound by `providers.<p>.auth`); migrate moves these there. Refused by the library so
+/// a secret can never travel to a plane as a plane-owned key.
+const RETIRED_LIBRARY_KEYS: &[&str] = &["api_key", "token_url", "scope", "subject"];
+
+/// One resolved connection: the library entry it came from, core's keys and the referencing plane's keys.
+/// No `Debug`: the core keys hold URLs and secret references.
+pub struct Connection {
+    /// The library entry's name; `None` for inline core fields (an unnamed entry).
+    pub provider: Option<String>,
+    /// Core's keys under the upstream grammar (`base_url` written as `url`), without `allow_metadata_hosts`.
+    pub core: busbar_contract::json::Map,
+    /// The metadata hosts this connection's destination may reach (core egress policy); empty = none.
+    pub allow_metadata_hosts: Vec<String>,
+    /// The keys the referencing plane owns, as its schema accepted them. Never holds a core key.
+    pub plane: busbar_contract::json::Map,
+}
+
+/// Resolve the connection a registration at `at` writes: `{provider: <name>, <plane keys>...}` names the library
+/// entry `library[<name>]`, else the written core fields are an unnamed entry. Plane-owned keys are judged by the
+/// referencing plane's `schema` (its whole-entry table); a plane that states no schema takes no plane key.
+/// Err = every refusal, each naming `at` or the library entry, never a value.
+pub fn resolve_connection(
+    library: &busbar_contract::json::Map,
+    at: &str,
+    written: &busbar_contract::json::Value,
+    schema: Option<&busbar_contract::provider_keys::ProviderKeys>,
+) -> Result<Connection, Vec<String>> {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Map};
+
+    let mut refused = Vec::new();
+    let Some(written) = written.as_object() else {
+        return Err(vec![format!(
+            "`{at}` must be a map: `{LIBRARY_REFERENCE_KEY}: <name>` naming a `providers:` entry, or the \
+             connection's own `url:`/`command:`"
+        )]);
+    };
+    let (provider, entry_at, mut entry) = match written.get(&LIBRARY_REFERENCE_KEY) {
+        None => (None, at.to_owned(), Map::new()),
+        Some(name) => {
+            let Some(name) = name.as_str().filter(|n| !n.is_empty()) else {
+                return Err(vec![format!(
+                    "`{at}.{LIBRARY_REFERENCE_KEY}` must name a `providers:` entry"
+                )]);
+            };
+            let Some(entry) = library.get(&name).and_then(|e| e.as_object()) else {
+                return Err(vec![format!(
+                    "`{at}.{LIBRARY_REFERENCE_KEY}` names `providers.{name}`, which is not configured"
+                )]);
+            };
+            // Security: the entry's credential binding belongs to its destination. A reference restating a core
+            // key could send that credential somewhere else, so it may only add the plane's own keys.
+            for (key, _) in written.iter() {
+                if LIBRARY_CORE_KEYS.contains(&key) {
+                    refused.push(format!(
+                        "`{at}.{key}`: `{at}` names `providers.{name}`, which states the connection; a reference \
+                         adds only its plane's keys. Change `providers.{name}`, or write the connection inline \
+                         without `{LIBRARY_REFERENCE_KEY}:`"
+                    ));
+                }
+            }
+            (Some(name.to_owned()), format!("providers.{name}"), entry.clone())
+        }
+    };
+    for (key, value) in written.iter() {
+        if key != LIBRARY_REFERENCE_KEY && !LIBRARY_CORE_KEYS.contains(&key) {
+            entry.insert(&key, value.clone());
+        } else if provider.is_none() && key != LIBRARY_REFERENCE_KEY {
+            entry.insert(&key, value.clone());
+        }
+    }
+
+    let mut core = Map::new();
+    let mut plane = Map::new();
+    let mut allow_metadata_hosts = Vec::new();
+    for (key, value) in entry.iter() {
+        if RETIRED_LIBRARY_KEYS.contains(&key) {
+            refused.push(format!(
+                "`{entry_at}.{key}` is a 1.5.5 credential key: a credential belongs to an outbound auth instance \
+                 bound by `{entry_at}.auth`. Run `busbar migrate`, which moves it there"
+            ));
+        } else if key == METADATA_KEY {
+            match value.as_array().map(|hosts| {
+                hosts
+                    .iter()
+                    .map(|h| h.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+            }) {
+                Some(Some(hosts)) => allow_metadata_hosts = hosts,
+                _ if value.is_null() => {}
+                _ => refused.push(format!(
+                    "`{entry_at}.{METADATA_KEY}` must be a list of host names or addresses"
+                )),
+            }
+        } else if key == URL_ALIAS {
+            if entry.get(&"url").is_some_and(|u| !u.is_null()) && !value.is_null() {
+                refused.push(format!(
+                    "`{entry_at}` writes both `url` and `{URL_ALIAS}`, two spellings of its one destination; \
+                     keep one"
+                ));
+            } else if !value.is_null() {
+                core.insert(&"url", value.clone());
+            }
+        } else if LIBRARY_CORE_KEYS.contains(&key) {
+            core.insert(&key, value.clone());
+        } else {
+            plane.insert(&key, value.clone());
+        }
+    }
+
+    if !plane.is_empty() {
+        match schema {
+            Some(schema) => {
+                if let Err(e) = super::provider_grammar::judge_plane_keys(&schema.entry, &plane) {
+                    refused.push(format!("`{entry_at}` (referenced by `{at}`): {e}"));
+                }
+            }
+            None => {
+                let keys: Vec<String> = plane.iter().map(|(k, _)| format!("`{k}`")).collect();
+                refused.push(format!(
+                    "`{entry_at}` (referenced by `{at}`): {} is not a connection key, and the plane serving \
+                     `{at}` states no provider keys, so it takes none",
+                    keys.join(", ")
+                ));
+            }
+        }
+    }
+
+    if refused.is_empty() {
+        Ok(Connection {
+            provider,
+            core,
+            allow_metadata_hosts,
+            plane,
+        })
+    } else {
+        Err(refused)
+    }
+}
+
+/// The library as a deployment sees it: `deployed` laid over the shipped `defaults` (providers.yaml) key by key.
+/// An entry only in one side is taken whole; within an entry the deployment's key wins, an explicit `null` unsets
+/// the default, and two string-to-string maps merge member by member. Generic: no key is named.
+#[must_use]
+pub fn overlay_library(
+    defaults: &busbar_contract::json::Map,
+    deployed: &busbar_contract::json::Map,
+) -> busbar_contract::json::Map {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Value};
+
+    fn str_map(v: &Value) -> bool {
+        v.as_object()
+            .is_some_and(|m| m.iter().all(|(_, v)| v.is_str()))
+    }
+    let mut out = defaults.clone();
+    for (name, over) in deployed.iter() {
+        let (Some(base), Some(over)) = (
+            out.get(&name).and_then(|b| b.as_object()).cloned(),
+            over.as_object(),
+        ) else {
+            out.insert(&name, over.clone());
+            continue;
+        };
+        let mut merged = base;
+        for (key, value) in over.iter() {
+            if value.is_null() {
+                merged.remove(&key);
+                continue;
+            }
+            let have = merged.get(&key).cloned();
+            match have {
+                Some(have) if str_map(&have) && str_map(value) => {
+                    let mut members = have.as_object().cloned().unwrap_or_default();
+                    for (member, v) in value.as_object().into_iter().flat_map(|m| m.iter()) {
+                        members.insert(&member, v.clone());
+                    }
+                    merged.insert(&key, Value::from(members));
+                }
+                _ => {
+                    merged.insert(&key, value.clone());
+                }
+            }
+        }
+        out.insert(&name, Value::from(merged));
+    }
+    out
+}
+
 #[cfg(test)]
 #[path = "tests/providers_tests.rs"]
 mod declared_auth_style_tests;
