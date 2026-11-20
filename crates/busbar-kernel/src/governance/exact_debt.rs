@@ -412,7 +412,7 @@ impl SegmentedUsage {
                 plain.unit(model, unit, count);
                 if let Some(era) = era {
                     crate::off_path::governance::runtime::exact_debt_unit_in_era(
-                        &mut dated,
+                        dated,
                         era,
                         ERA_MODEL_SEP,
                         model,
