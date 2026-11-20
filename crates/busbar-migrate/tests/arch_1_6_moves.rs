@@ -441,11 +441,22 @@ const METERING_ROLE: i64 = 6;
 /// A store's IMPORT for one metering table named `table` whose columns are `names` (a head unless
 /// `headless`), one row per `values`, and the SUMMARY counting tags 1..=8.
 fn import(table: &str, names: &[&str], values: &[Vec<Cell<'_>>], headless: bool) -> Import {
+    import_role(METERING_ROLE, table, names, values, headless)
+}
+
+/// [`import`] for a table of any 1.5.5 role.
+fn import_role(
+    role: i64,
+    table: &str,
+    names: &[&str],
+    values: &[Vec<Cell<'_>>],
+    headless: bool,
+) -> Import {
     let store = Import::default();
     {
         let mut rows = store.rows.borrow_mut();
         if !headless {
-            let mut head = vec![Cell::Text(table), Cell::Int(METERING_ROLE), Cell::Int(1)];
+            let mut head = vec![Cell::Text(table), Cell::Int(role), Cell::Int(1)];
             head.extend(names.iter().map(|name| Cell::Text(name)));
             rows.insert(cells::key(HEAD, &[Cell::Text(table)]), cells::value(&head));
         }
