@@ -127,11 +127,10 @@ fn public_jwk() -> json::Value {
 
 fn with_client(client: json::Value) -> Result<AsIdentity, AsCfgError> {
     let written: OauthAsCfg = json::from_value(&json::json!({
-        "issuer": "https://gw.example.com",
         "clients": [client],
     }))
     .expect("the block parses");
-    AsIdentity::from_cfg(&written)
+    under(&written, PUBLIC_URL)
 }
 
 fn client(jwk: json::Value) -> json::Value {
