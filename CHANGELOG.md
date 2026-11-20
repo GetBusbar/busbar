@@ -1166,13 +1166,21 @@ each dialect translates, field by field, is listed in the generated
   bills nothing; a body that is not a Responses event is a 400. The block is read at boot.
   **Migration:** none. The build-time `webhook-receiver` feature and its `BUSBAR_LLM_WEBHOOK_SECRET`
   variable are gone.
-- 1.6.0 Added: an `agent_push: { ca: <PEM> }` block names the CA the A2A plane's push deliveries trust on top of the public roots.
-  A caller's webhook whose certificate chains to that CA is delivered to; one chaining to any other
-  private CA is refused, as before. The block is the A2A plane's own, beside `agents:`, and is off
-  when absent: without it a delivery trusts the public roots alone, exactly as it did. A `ca` that is
-  not a usable PEM certificate refuses the boot, naming `agent_push.ca`, and a config apply carrying
-  one is refused with the same words while the running configuration stays in force. It is read at
-  boot and at every config apply. **Migration:** none.
+- 1.6.0 Added: `agents.push.ca` (PEM text) names the one CA the A2A plane's push deliveries trust.
+  With it, a caller's webhook must chain to that CA; the public roots are not trusted beside it, so a
+  publicly-trusted certificate that does not chain to the CA is refused. Without it a delivery trusts
+  the public roots alone. The key is the A2A plane's own (a reserved section-level key of `agents:`,
+  holding exactly `ca:`); core reads the PEM where it reads every operator CA, at boot and at every
+  config apply, and a `ca` that is not a usable PEM certificate is refused. The destination guard
+  judges the webhook the same way with or without it. **Migration:** none (the pre-release
+  `agent_push:` block was never in a release).
+- 1.6.0 Changed: a push delivery is tried at most three times in all, 250 ms then 500 ms apart with up
+  to 20% jitter added (never under the receiver's `Retry-After`), and only after a transport error, a
+  `5xx` or a `429`; any other answer or a refused destination ends it at once. Each delivery's outcome
+  is audited (`plane_push_delivered`, `plane_push_refused`, `plane_push_failed`,
+  `plane_push_expired`, resource `<instance>/<reference>`, never the callback URL or a credential)
+  and handed back to the plane that stated it. **Migration:** none; a push queued by an earlier build
+  is still delivered.
 - 1.6.0 Added: `GET /api/v1/admin/usage` names the rate-card version that priced it, `rate_card_version`.
   It is the seq of the newest dated rate-card history entry that priced a row of the response, so
   asking `GET /api/v1/admin/usage?as_of=<rate_card_version>` re-derives the same figures, and an

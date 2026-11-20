@@ -330,6 +330,50 @@ fn arch_1_6_moves_never_overwrite_an_occupied_destination() {
     );
 }
 
+/// LAW 7 keeps 1.5.5 serving (RULES A6): a 1.5.5 document that names a provider and nothing the
+/// plane adopts (no `models:`, no `pools:`) gets that plane's section written empty, so the plane
+/// 1.5.5 always served is opened on the upgraded node; the provider entry is kept as written. A
+/// section the operator wrote is kept, and a document with no providers gets none.
+#[test]
+fn a_1_5_5_providers_only_config_keeps_the_legacy_plane_open() {
+    let (doc, report) = upgraded_once(
+        "listen: 127.0.0.1:8080\nauth:\n  chain: [keys]\nproviders:\n  mock:\n    api_key: none\n\
+         store:\n  module: memory\n",
+    );
+    assert_eq!(
+        doc.get(TERM),
+        Some(&Value::Map(Vec::new())),
+        "the legacy plane's section is written empty: {doc:?}"
+    );
+    assert_eq!(
+        at(&doc, &["providers", "mock", "api_key"]).and_then(Value::as_str),
+        Some("none"),
+        "the provider entry is kept as written"
+    );
+    assert!(
+        report
+            .iter()
+            .any(|line| line.contains(&format!("`{TERM}: {{}}`"))),
+        "one report line names the written section: {report:?}"
+    );
+
+    let (written, _) = upgraded_once(&format!(
+        "listen: 127.0.0.1:8080\nauth:\n  chain: [keys]\nproviders:\n  mock:\n    api_key: none\n\
+         {TERM}:\n  format: 5\nstore:\n  module: memory\n"
+    ));
+    assert_eq!(
+        at(&written, &[TERM, "format"]).and_then(ValueExt::as_u64),
+        Some(5),
+        "a section the operator wrote is kept as written"
+    );
+
+    let (bare, _) = upgraded_once("listen: 127.0.0.1:8080\nauth:\n  chain: [keys]\n");
+    assert!(
+        bare.get(TERM).is_none(),
+        "no providers, no section written: {bare:?}"
+    );
+}
+
 /// A build whose planes declare nothing moves nothing: the root shapes stay for the core that
 /// still reads them.
 #[test]
