@@ -39,7 +39,7 @@ async fn setup() -> (Arc<Backend>, ObservationStore, BoundScope) {
     let scope = owner.bind_scope(id, binding().identity()).await.unwrap();
     (backend, owner, scope)
 }
-fn final_usage(scope: ScopeId, n: u64, revision: u64) -> Observation {
+fn final_usage(scope: ScopeId, n: u64, revision: u64) -> Observation<'static> {
     Observation::new(scope, b"event".to_vec(), b"component".to_vec())
         .count(0, Count::from(n))
         .unwrap()
