@@ -129,7 +129,10 @@ fn e2e_a2a_agent_route_post_is_the_agents_json_rpc_endpoint() {
         }},
     })
     .to_string();
-    for path in [format!("/a2a/agents/{AGENT}"), format!("/a2a/agents/{AGENT}/")] {
+    for path in [
+        format!("/a2a/agents/{AGENT}"),
+        format!("/a2a/agents/{AGENT}/"),
+    ] {
         let reply = post_json(node.data, &path, &token, call.as_bytes());
         let text = reply.text();
         assert!(
