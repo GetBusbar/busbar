@@ -263,8 +263,10 @@ fn the_open_units_are_the_boots_facts_and_the_boots_parse_judges_them() {
     let (written, report) = upgrade(source, &with(&["web_search"]));
     assert_eq!(
         written,
-        "config_version: 1\nrate_card:\n  claude: {input_utok: 3, output_utok: 15, units: \
-         {web_search: 0}}\nstore: {module: sqlite}\n"
+        format!(
+            "config_version: 1\n{CARRIED_LISTEN}rate_card:\n  claude: {{input_utok: 3, output_utok: \
+             15, units: {{web_search: 0}}}}\nstore: {{module: sqlite}}\n"
+        )
     );
     assert_eq!(
         report
