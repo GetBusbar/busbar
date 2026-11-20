@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A WEBSOCKET UPSTREAM ON THE DIAL (`ws://` and `wss://` destinations).
+//! AN UPGRADED UPSTREAM ON THE DIAL: one whose transport declares that it frames messages (`D_MESSAGES`).
 //!
-//! Nothing "upgrades" in the engine. The scheme table names the WebSocket carrier; the dial runs
-//! exactly as for HTTP (the guard, the proxy tunnel, the target's TLS, the sealed head), and the
-//! WebSocket transport in its client role does its own HTTP/1.1 handshake on the dialled
-//! connection: its handshake request is a head like any other (control parts, with a sealed mark
-//! for each sealed header or query value), on the stream it opened. Messages after the 101 are
-//! payload on that stream.
+//! Nothing "upgrades" in the engine. The dial runs exactly as for any other (the guard, the proxy
+//! tunnel, the target's TLS, the sealed head), and the transport in its client role does its own
+//! HTTP/1.1 upgrade handshake on the dialled connection: its opening request is a head like any other
+//! (control parts, with a sealed mark for each sealed header or query value), on the stream it opened.
+//! Messages after the 101 are payload on that stream. Which protocol this is, core never asks: it reads
+//! only what the transport declared.
 //!
 //! What is the engine's, and is here:
 //!
-//! * the handshake's own lines never come from a plane's head ([`drop_handshake_lines`]);
+//! * the lines the transport declares it writes itself (`D_OWNED_HEAD`) never come from a plane's
+//!   head ([`drop_owned_lines`]);
 //! * the exchange's states ([`Upstream`]): no message before the 101; an answer that is not 101
 //!   is an ordinary answer (its status is classified, the walk may move on); after the 101 the
 //!   connection carries this one session and is never kept or shared;
@@ -20,16 +21,7 @@
 //! * the delivery verdict of the session: `whole` when the engine's close was accepted and
 //!   flushed (the ledger's rule for any stream; nothing per message).
 
-/// The lines of the WebSocket handshake (RFC 6455 section 4.1). The transport writes them itself;
-/// the engine never sends them in a head, so they are outside every signed set.
-pub(crate) const HANDSHAKE_LINES: [&str; 4] = [
-    "upgrade",
-    "connection",
-    "sec-websocket-key",
-    "sec-websocket-version",
-];
-
-/// The status that opens the session (RFC 6455 section 4.2.2).
+/// The status that opens an upgraded session (RFC 9110 section 15.2.2).
 pub(crate) const SWITCHING_PROTOCOLS: u32 = 101;
 
 /// Transport message flags (`MSG_*`), as the transport kind numbers them.
