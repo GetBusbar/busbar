@@ -396,7 +396,7 @@ impl Seat {
                     let cause = DeclaredConns::cause(&self.connector, self.owner, conn)
                         .map(|c| c.text)
                         .unwrap_or_default();
-                    return Ended::Failed(error, cause);
+                    return Ended::Failed(error, cause.to_string());
                 }
                 Ok(piece) => match piece.kind {
                     PieceKind::Fields if status.is_none() => status = piece.status_code,
