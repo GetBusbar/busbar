@@ -144,6 +144,25 @@ pub fn mount(router: CoreRouter) -> CoreRouter {
     }
 }
 
+/// The exact paths the installed owner's public routes take on the data listener, read from what
+/// [`IssuerSeam::mount`] actually mounts (so the reservation can never disagree with the mount).
+/// Every one is core's on every boot, dormant or serving: a plane route on one of them is refused
+/// (`plane_driver::port_routes::plan`), whatever its method. Empty when this build links no owner.
+pub fn public_paths() -> Vec<String> {
+    let Some(seam) = SEAM.get() else {
+        return Vec::new();
+    };
+    let (_, table) = (seam.mount)(CoreRouter::new()).into_parts();
+    let mut paths: Vec<String> = table
+        .routes()
+        .iter()
+        .map(|route| route.path.clone())
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 /// Mount the operator approval pages on an ADMIN router, when this build links an owner.
 pub fn mount_operator(router: CoreRouter) -> CoreRouter {
     match SEAM.get() {
