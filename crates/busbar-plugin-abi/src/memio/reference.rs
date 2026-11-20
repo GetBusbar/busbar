@@ -50,7 +50,6 @@ pub enum Breach {
 }
 
 #[cfg(test)]
-/// The retired plain write of transport 1.
 const RETIRED_WRITE: u16 = 0x0100;
 
 #[cfg(test)]
