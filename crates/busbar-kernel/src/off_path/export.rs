@@ -487,15 +487,28 @@ pub(crate) fn configured_instance(
             })
         }
         None => {
-            errors.push(
-                coded::config_export_invalid(format!(
-                    "export.{name}.module: unknown exporter '{}'; the built-in export modules are \
-                 {}",
-                    def.module.trim(),
-                    linked_modules().join(" | ")
-                ))
-                .into(),
-            );
+            let word = def.module.trim();
+            let linked = linked_modules();
+            let detail = if linked.is_empty() {
+                let named = if word == "prometheus" {
+                    ", for `prometheus` busbar-export-prometheus"
+                } else {
+                    ""
+                };
+                format!(
+                    "export.{name}.module: unknown exporter '{word}': no installed export plugin \
+                     answers to it. Install the plugin that answers to `{word}` (its identity or \
+                     a former name; an exporter 1.5.5 linked in is a separate plugin in \
+                     1.6.0{named})"
+                )
+            } else {
+                format!(
+                    "export.{name}.module: unknown exporter '{word}'; the built-in export modules \
+                     are {}",
+                    linked.join(" | ")
+                )
+            };
+            errors.push(coded::config_export_invalid(detail).into());
             None
         }
     }
