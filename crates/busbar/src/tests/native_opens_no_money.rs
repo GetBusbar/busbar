@@ -16,7 +16,7 @@ use super::*;
 
 use crate::native_listener_fixture::{
     llm_lane_units, plane_deployment, retired, with_native_fixture, with_native_fixture_serving,
-    NativeFixture, RateCard, ScriptedUpstream, CHAT_ANSWER, MODEL,
+    NativeFixture, RateCard, ScriptedUpstream, CHAT_ANSWER, MODEL, SERVING_POOL,
 };
 
 /// How long a count the money book settles after the answer is given to arrive: the bound the
@@ -233,7 +233,7 @@ async fn an_ungrouped_key_is_authed_but_unlimited_and_admission_never_blocks() {
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
         for call in 1..=CALLS {
-            let (status, body) = keyed_chat(addr, &bearer, MODEL).await;
+            let (status, body) = keyed_chat(addr, &bearer, SERVING_POOL).await;
             assert_eq!(
                 status, 200,
                 "an ungrouped key is authed but UNLIMITED: call #{call} must be served: {body}"
