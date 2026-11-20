@@ -1295,6 +1295,10 @@ pub mod need {
             Req::Secret(handle) => Wire::Need(need(op::SECRET, 0, 0, 0, handle.0, 0), [EMPTY; 4]),
             Req::Record(record) => record_wire(*record),
             Req::Directory(op) => directory_wire(*op),
+            Req::Child(payload) => Wire::Need(
+                need(op::CHILD, 0, 0, 0, 0, 0),
+                [Arg::Bytes(payload), EMPTY, EMPTY, EMPTY],
+            ),
             Req::Batch { .. } => Wire::Local(NeedErr::Invalid),
         }
     }
@@ -1702,6 +1706,20 @@ pub mod need {
             Dir::Delete { .. } => {}
         }
         Ok(out)
+    }
+
+    fn child_answer(req: &mut Req<'_>, results: &mut Results<'_>) -> Result<ChildAnswer, NeedErr> {
+        let res = results.next(req.op())?;
+        let Ok(status) = u16::try_from(res.a) else {
+            bad()
+        };
+        if !res.data1.is_empty() {
+            bad()
+        }
+        Ok(ChildAnswer {
+            status,
+            body: SecureVec::from(res.data0),
+        })
     }
 
     fn batch_item(req: &mut Req<'_>, results: &mut Results<'_>) -> Result<Done, NeedErr> {
