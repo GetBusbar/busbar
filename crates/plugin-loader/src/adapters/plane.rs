@@ -2517,7 +2517,12 @@ mod tests {
 
         let mut untyped = Reply::new();
         untyped.put(t::CONTENT, b"{}").unwrap();
-        assert!(decode(declaration.with_projection(&keys, None), Call::Request, &untyped).is_err());
+        assert!(decode(
+            declaration.with_projection(&keys, None),
+            Call::Request,
+            &untyped
+        )
+        .is_err());
     }
 
     fn route(r: &mut Reply, route: u32, methods: u32, flags: u32, auth: u32, pattern: &str) {
