@@ -283,35 +283,35 @@
     {
       "repo": "busbar-plane-decisions",
       "url": "https://github.com/GetBusbar/busbar-plane-decisions",
-      "commit": "cdac0da081687340e258c055cee9ffdc1ab00df1",
+      "commit": "602b6d65796b9451c7afde32d5a75365b9f38583",
       "package": "busbar-plane-decisions-plugin",
       "kind": "plane",
       "alias": "decisions",
       "image": "libbusbar_plane_decisions_plugin.so",
       "declares": "plane-decisions/declares.json",
-      "lock_sha256": "fba53f80846b8df6da46173dbadcef548e5ac83df488187326c5802ccba5b605"
+      "lock_sha256": "714cd57be322c64d2dff296a970672a032bf00b2a45dd99e3aae209bf724830a"
     },
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "9f3e35797132e890a3e730cd7a73eacd04792439",
+      "commit": "c283684658ea1b6c8cdf31a5a6e7b0d8aa0487ae",
       "package": "busbar-plane-mcp-plugin",
       "kind": "plane",
       "alias": "mcp",
       "image": "libbusbar_plane_mcp_plugin.so",
       "declares": "plane-mcp/declares.json",
-      "lock_sha256": "41302526d4bf7da4cd3c4d1ebd9e4d0c1bb8429e6d43ffb1de07bb77c9b0273b"
+      "lock_sha256": "2a086fafe51ff9988d3e0ade2713338a228987e64261ebb4f3318d40487e6cb9"
     },
     {
       "repo": "busbar-plane-streaming",
       "url": "https://github.com/GetBusbar/busbar-plane-streaming",
-      "commit": "25c8fe4f8a5ce7aeca9e19c1a1f658ff16e91b37",
+      "commit": "471e9d74a209655317f7f9e664c4f3711b4e6fca",
       "package": "busbar-plane-streaming-plugin",
       "kind": "plane",
       "alias": "streaming",
       "image": "libbusbar_plane_streaming_plugin.so",
       "declares": "plane-streaming/declares.json",
-      "lock_sha256": "64e09afad3a23a5ed631ac9ef01b18c53ff022e64ce428a4a478ad8430e80d8a"
+      "lock_sha256": "d2164e17c00777ed9f1a0bf8b233660a6804a44d78d618b6b1b40ca27f1c3679"
     },
     {
       "repo": "busbar-secret-vault",
@@ -344,13 +344,13 @@
     {
       "repo": "busbar-store-postgres",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres",
-      "commit": "99ce11cd9877983fcbf9ebe1c97fd9ffcea2c62c",
+      "commit": "af810f4ab8152068aedfc4608f5207aaa826d618",
       "package": "busbar-store-postgres-plugin",
       "kind": "store",
       "alias": "postgres",
       "image": "libbusbar_store_postgres_plugin.so",
       "declares": "store-postgres/declares.json",
-      "lock_sha256": "bbc4ae79f5723b2e661455489eab730791eb8c442e945303d88015ca7908d858",
+      "lock_sha256": "da2f407e3d9a1d8001da1a34fbea1c03793216c903c44e531d0125fd39b72e08",
       "former_names": [
         "busbar-store-postgres-plugin"
       ]
