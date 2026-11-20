@@ -122,20 +122,32 @@ impl NativeFixture {
         (addr, serving)
     }
 
-    /// A bearer for a fresh virtual data key named `name` (no grant field named: every pool),
-    /// minted by the App's governance as the admin API mints one, valid for the mint policy's
-    /// default key lifetime. The data chain's `keys` arm verifies it.
-    pub(crate) async fn mint(&self, name: &str) -> String {
+    /// A bearer for a fresh virtual data key named `name`, granted exactly the pools `pools`
+    /// (`allowed_pools`; a key that states no grant reaches nothing, the deny-by-default grant
+    /// rule), minted by the App's governance as the admin API mints one, valid for the mint
+    /// policy's default key lifetime. The data chain's `keys` arm verifies it.
+    pub(crate) async fn mint(&self, name: &str, pools: &[&str]) -> String {
+        self.mint_key(name, pools).await.1
+    }
+
+    /// [`NativeFixture::mint`], with the key record the governance stored for it: a test that
+    /// reads the key's own usage or its group names it by this record.
+    pub(crate) async fn mint_key(
+        &self,
+        name: &str,
+        pools: &[&str],
+    ) -> (busbar_contract::records::VirtualKey, String) {
         let app = self.app.load();
         let governance = app
             .governance
             .as_ref()
             .expect("the App governs keys on the application Store");
         let now = busbar_kernel::store::now();
-        let (_, secret) = governance
+        let (key, secret) = governance
             .mint_signed_async(
                 busbar_kernel::governance::NewKeySpec {
                     name: name.to_owned(),
+                    allowed_pools: Some(pools.iter().map(|pool| (*pool).to_owned()).collect()),
                     ..Default::default()
                 },
                 now + busbar_kernel::governance::mint_policy::DEFAULT_KEY_TTL_SECS,
@@ -143,10 +155,11 @@ impl NativeFixture {
             )
             .await
             .expect("mint a data key");
-        secret
+        let bearer = secret
             .expose(&busbar_kernel::seal::lend())
             .as_str()
-            .to_owned()
+            .to_owned();
+        (key, bearer)
     }
 }
 
@@ -280,6 +293,10 @@ where
     busbar_core_admin::install();
     // The operator credential's binding, installed as the production boot installs it.
     busbar_kernel::preflight::install_operator(root::auth_bindings::operator_binding());
+    // A present rate card is judged against what the admitted plane images declared they bill,
+    // as `main`'s `register_root` installs it: a card production refuses as incomplete never
+    // boots here.
+    busbar_kernel::config_validate::install_declared_units(root::migrate::declared_units);
     root::connector::install_io_reactor();
 
     let library = root::test_plugins::application_store_library();
@@ -751,13 +768,13 @@ async fn native_listener_fixture() {
 
 /// A loopback upstream that answers every request with one OpenAI chat answer and counts the
 /// POSTs it was sent.
-struct ScriptedUpstream {
-    port: u16,
-    posts: Arc<std::sync::atomic::AtomicUsize>,
+pub(crate) struct ScriptedUpstream {
+    pub(crate) port: u16,
+    pub(crate) posts: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl ScriptedUpstream {
-    fn start(answer: String) -> Self {
+    pub(crate) fn start(answer: String) -> Self {
         let listener =
             std::net::TcpListener::bind("127.0.0.1:0").expect("bind the scripted upstream");
         let port = listener.local_addr().expect("its address").port();
@@ -784,30 +801,85 @@ impl ScriptedUpstream {
 }
 
 /// The plane deployment's one model, the only lane its card prices.
-const MODEL: &str = "fixture-model";
+pub(crate) const MODEL: &str = "fixture-model";
 /// The plane deployment's one pool, the anonymous caller's whole grant.
 const POOL: &str = "fixture";
+/// The serving fixture's one pool ([`with_native_fixture_serving`]): a request names it.
+pub(crate) const SERVING_POOL: &str = "served";
 
 /// The card the plane deployment states: [`MODEL`] per token, every open class explicit 0, no
 /// flat fee.
-fn plane_card() -> RateCard {
+pub(crate) fn plane_card() -> RateCard {
     RateCard {
-        lanes: busbar_contract::json::json!({ MODEL: {
-            "units": {
-                "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000,
-                "search_units": 0, "classifications": 0, "web_fetch_requests": 0,
-                "unitemized_tokens": 0, "images": 0, "audio_ms": 0,
-                "guardrail_automated_reasoning_policies": 0,
-                "guardrail_automated_reasoning_policy_units": 0,
-                "guardrail_content_policy_image_units": 0, "guardrail_content_policy_units": 0,
-                "guardrail_contextual_grounding_policy_units": 0,
-                "guardrail_sensitive_information_policy_free_units": 0,
-                "guardrail_sensitive_information_policy_units": 0,
-                "guardrail_topic_policy_units": 0, "guardrail_word_policy_units": 0,
-            },
-        } }),
+        lanes: busbar_contract::json::json!({ MODEL: { "units": llm_lane_units(2000, 8000, 0, 2000) } }),
         per_request_fee: 0,
     }
+}
+
+/// The billable classes the linked LLM plane image declares beyond the four token classes. A
+/// present card is the whole card (`config_validate::judge_declared_units`, installed by the
+/// fixture as `main.rs` installs it): a lane silent on any of them is refused at boot.
+const LLM_DECLARED_EXTRA_CLASSES: &[&str] = &[
+    "search_units",
+    "classifications",
+    "web_fetch_requests",
+    "unitemized_tokens",
+    "images",
+    "audio_ms",
+    "guardrail_automated_reasoning_policies",
+    "guardrail_automated_reasoning_policy_units",
+    "guardrail_content_policy_image_units",
+    "guardrail_content_policy_units",
+    "guardrail_contextual_grounding_policy_units",
+    "guardrail_sensitive_information_policy_free_units",
+    "guardrail_sensitive_information_policy_units",
+    "guardrail_topic_policy_units",
+    "guardrail_word_policy_units",
+    "cache_write_30m",
+    "cache_write_12h",
+    "code_execution_requests",
+    "image_tool_uncached_text_input_tokens",
+    "image_tool_cached_text_input_tokens",
+    "image_tool_text_input_cache_unknown_tokens",
+    "image_tool_uncached_image_input_tokens",
+    "image_tool_cached_image_input_tokens",
+    "image_tool_image_input_cache_unknown_tokens",
+    "image_tool_uncached_input_tokens",
+    "image_tool_cached_input_tokens",
+    "image_tool_input_cache_unknown_tokens",
+    "image_tool_text_output_tokens",
+    "image_tool_image_output_tokens",
+    "image_tool_output_tokens",
+    "image_generation_completed_calls",
+    "code_interpreter_completed_calls",
+    "hosted_shell_completed_calls",
+    "characters",
+    "interactions_flex_input_tokens",
+    "interactions_flex_output_tokens",
+    "interactions_flex_cache_read_tokens",
+    "interactions_priority_input_tokens",
+    "interactions_priority_output_tokens",
+    "interactions_priority_cache_read_tokens",
+];
+
+/// One whole `units:` entry of an llm lane, as production accepts it: the four token classes at
+/// the stated prices and every other class the plane declares stated explicitly free (0).
+pub(crate) fn llm_lane_units(
+    input: i64,
+    output: i64,
+    cache_read: i64,
+    cache_write: i64,
+) -> busbar_contract::json::Value {
+    use busbar_contract::json::Value;
+    let mut units = busbar_contract::json::Map::new();
+    units.insert("input", Value::from(input));
+    units.insert("output", Value::from(output));
+    units.insert("cache_read", Value::from(cache_read));
+    units.insert("cache_write", Value::from(cache_write));
+    for class in LLM_DECLARED_EXTRA_CLASSES {
+        units.insert(*class, Value::from(0_i64));
+    }
+    Value::from(units)
 }
 
 /// One configured instance of the linked LLM plane (OpenAI dialect), its block under its root term
@@ -836,7 +908,7 @@ fn llm_deployment(
 
 /// The plane deployment of this file's own tests: [`MODEL`] on the loopback `upstream`, the
 /// pool [`POOL`], and the anonymous caller granted exactly that pool.
-fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
+pub(crate) fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
     llm_deployment(
         plane_card(),
         MODEL,
@@ -852,8 +924,9 @@ fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
 /// The fixture serving one configured instance of the linked LLM plane (OpenAI dialect): the
 /// provider at the loopback `upstream` URL and `model` on it, priced by `card`, with the `keys`
 /// data chain over a configured signing key (`auth.signing_key: { file: .. }`, the documented
-/// reference) so [`NativeFixture::mint`] keys are verified. Served and billed as production
-/// composes it ([`served_over`]).
+/// reference) so [`NativeFixture::mint`] keys are verified, and one pool [`SERVING_POOL`] over
+/// `model`: a request names the pool, as callers address the gateway. Served and billed as
+/// production composes it ([`served_over`]).
 pub(crate) async fn with_native_fixture_serving<F, Fut>(
     card: RateCard,
     model: &str,
@@ -875,18 +948,24 @@ pub(crate) async fn with_native_fixture_serving<F, Fut>(
         card,
         model,
         upstream,
+        // `keys` on the data chain needs an admin credential that can mint (BUSBAR-3115): the
+        // first-party operator credential, named in `auth.admin_auth` with its 1.6 settings.
         &format!(
-            "auth:\n  chain: [keys]\n  signing_key: {{ file: {:?} }}\n",
-            signing_key.display().to_string()
+            "identity-providers:\n  {operator}: {{ module: {operator}, settings: {{ sha256: \
+             {digest:?} }} }}\nauth:\n  chain: [keys]\n  admin_auth: [{operator}]\n  \
+             signing_key: {{ file: {key:?} }}\n",
+            operator = busbar_kernel::test_hooks::operator::PROVIDER,
+            digest = busbar_kernel::test_hooks::operator::SETTINGS_SHA256,
+            key = signing_key.display().to_string()
         ),
-        "",
+        &format!("  {SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n"),
     );
     with_native_fixture(deployment, exercise).await;
     std::fs::remove_dir_all(&keys).expect("remove the signing key's directory");
 }
 
 /// The chat answer the scripted upstream gives every call.
-const CHAT_ANSWER: &str = r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#;
+pub(crate) const CHAT_ANSWER: &str = r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#;
 
 /// One anonymous OpenAI chat call naming `model`, over a real socket: its status and body.
 async fn chat(addr: std::net::SocketAddr, model: &str) -> (u16, String) {
@@ -904,7 +983,7 @@ async fn chat(addr: std::net::SocketAddr, model: &str) -> (u16, String) {
 }
 
 /// Wait until no native unit is installed on the node and its terminal book is empty.
-async fn retired(node: &root::plane_node::Node) {
+pub(crate) async fn retired(node: &root::plane_node::Node) {
     let gone = tokio::time::timeout(Duration::from_secs(10), async {
         while node.native_pending() != 0 || node.terminal_pending() != 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
