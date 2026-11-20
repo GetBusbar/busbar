@@ -204,7 +204,8 @@ pub enum VerifyOk {
 
 /// Decodes an OK verify / verify_io answer (§8.3). Identity: ID_SUBJECT first and exactly once, then ID_GROUP*
 /// and ID_CLAIM* (in any order between them, but contiguous: no ID_* after the first non-ID record), then STRIP*,
-/// FACT(F_CACHE_S)?, FACT(F_EXPIRES_AT_S)?, REPLAY? in any order. ISSUED_WANTED stands alone. Generic METRIC
+/// FACT(F_CACHE_S)?, FACT(F_EXPIRES_AT_S)?, the verdict facts FACT_TEXT(VF_AUDIENCE)?, FACT(VF_BOUND = 1)?,
+/// FACT(VF_LIVE_UNTIL)?, REPLAY? in any order. ISSUED_WANTED stands alone. Generic METRIC
 /// records are skipped (they are decoded once, by `decode_metrics`). Every other shape is RecErr, which the
 /// adapter turns into a FAULT (BadRecords / UnknownTag).
 pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyOk, RecErr> {
