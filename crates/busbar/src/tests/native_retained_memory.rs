@@ -204,7 +204,7 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
         format!(
         "settled: {settled} in {:?}, installed {}, lacking [terminal, line, journal, checkpoint, \
          fee, notary, physical] {:?}, terminal {}, open {}, journal {}, unsettled {}, last flush \
-         error {flushed:?}, live tasks {}, upstream connections {} accepted, {} open",
+         error {flushed:?}, live tasks {}, upstream connections {} accepted, {} open, recovery held {recovery:?}",
         started.elapsed(),
         fixture.node.native_pending(),
         fixture.node.native_join_census(),
@@ -247,8 +247,14 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
         let per_refused = (refused - warm) / CALLS as i128;
         let warm = refused;
         serve(&client, addr, POOL, true, CALLS).await;
+        let served_unsettled = live_heap();
         let (last, last_held) = settled_heap(&fixture).await;
         println!("native_retained_memory: {per_refused} B a refused call ({refused_held})");
+        println!(
+            "native_retained_memory: {} B a served call before settling, {} B a call by settling",
+            (served_unsettled - warm) / CALLS as i128,
+            (last - served_unsettled) / CALLS as i128
+        );
 
         let per_call = (last - warm) / CALLS as i128;
         println!(
