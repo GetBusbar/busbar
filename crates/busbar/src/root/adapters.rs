@@ -124,6 +124,22 @@ impl BreakerAdapter {
         }
     }
 
+    /// Declare `budget` as `destination`'s lifetime request budget on the unit.
+    ///
+    /// # Errors
+    /// `destination` is no route of this generation.
+    pub(crate) fn share_budget(
+        &self,
+        destination: DestinationId,
+        budget: Arc<busbar_kernel_breaker::budget::LifetimeBudget>,
+    ) -> Result<(), String> {
+        let at = self.at(destination).ok_or_else(|| {
+            format!("a lifetime budget names {destination:?}, no route of this generation")
+        })?;
+        self.unit.share_budget(at, budget);
+        Ok(())
+    }
+
     /// The unit, holding this generation's limits for the record about to be made.
     fn recording(&self) -> &BreakerUnit {
         if let Some((hard_down, max_honored)) = self.limits {
