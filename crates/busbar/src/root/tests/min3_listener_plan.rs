@@ -421,3 +421,80 @@ mod signed_route_needs_binding {
         }
     }
 }
+
+/// DESIGN-REFINE R11: a bound signed route that bills is served only when every auth instance it is bound
+/// to binds a role with a `group` (the verdict principal's budget); a signed route that bills nothing, or
+/// any other caller class, is untouched by this rule.
+mod signed_route_billing_needs_a_group {
+    use super::*;
+    use busbar_kernel::config::{RoleBindingCfg, RoleBindings};
+    use busbar_plugin_abi::plane::{CALLER_HOLDER, CALLER_SIGNED};
+
+    fn bindings(instance: &str, group: Option<&str>) -> RoleBindings {
+        RoleBindings::from([(
+            instance.to_owned(),
+            std::collections::BTreeMap::from([(
+                "sender".to_owned(),
+                RoleBindingCfg {
+                    group: group.map(str::to_owned),
+                    ..RoleBindingCfg::default()
+                },
+            )]),
+        )])
+    }
+
+    #[test]
+    fn a_billed_signed_route_whose_verifier_binds_no_group_is_not_served() {
+        let bound: [Box<str>; 1] = [Box::from("signer")];
+        let caller = Some(CALLER_SIGNED);
+        assert!(signed_billed_ungrouped(
+            caller,
+            true,
+            &bound,
+            &RoleBindings::new()
+        ));
+        assert!(signed_billed_ungrouped(
+            caller,
+            true,
+            &bound,
+            &bindings("signer", None)
+        ));
+        assert!(signed_billed_ungrouped(
+            caller,
+            true,
+            &bound,
+            &bindings("other", Some("voice"))
+        ));
+        assert!(signed_ungrouped_line("voice", 5, "/twilio/{call}").contains("is not served"));
+    }
+
+    #[test]
+    fn a_grouped_or_unbilled_signed_route_and_other_classes_are_served_as_planned() {
+        let bound: [Box<str>; 1] = [Box::from("signer")];
+        let grouped = bindings("signer", Some("voice"));
+        assert!(!signed_billed_ungrouped(
+            Some(CALLER_SIGNED),
+            true,
+            &bound,
+            &grouped
+        ));
+        assert!(!signed_billed_ungrouped(
+            Some(CALLER_SIGNED),
+            false,
+            &bound,
+            &RoleBindings::new()
+        ));
+        assert!(!signed_billed_ungrouped(
+            Some(CALLER_HOLDER),
+            true,
+            &bound,
+            &RoleBindings::new()
+        ));
+        assert!(!signed_billed_ungrouped(
+            None,
+            true,
+            &bound,
+            &RoleBindings::new()
+        ));
+    }
+}
