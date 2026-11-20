@@ -305,7 +305,28 @@ pub enum VerbGrant {
     Named(Vec<String>),
 }
 
+/// One `allowed_<kind>s` grant out of a binding's fields, three-state: `None` = the field is absent
+/// (every value of the kind), `Some([])` = none, `Some(list)` = exactly those. The kind is a
+/// plane-declared resource kind; core reads every kind the same way.
+fn kind_grant<'a>(
+    kind: &str,
+    allowed_pools: &'a Option<Vec<String>>,
+    plane_grants: &'a std::collections::BTreeMap<String, Vec<String>>,
+) -> Option<&'a [String]> {
+    let field = busbar_contract::records::scope_kinds::wire_field_for(kind);
+    match field.as_str() {
+        "allowed_pools" => allowed_pools.as_deref(),
+        _ => plane_grants.get(&field).map(Vec::as_slice),
+    }
+}
+
 impl RoleBindingCfg {
+    /// This binding's grant of one plane-declared resource kind (`allowed_<kind>s`), read the same
+    /// way for every kind. See [`kind_grant`].
+    pub fn kind_grant(&self, kind: &str) -> Option<&[String]> {
+        kind_grant(kind, &self.allowed_pools, &self.plane_grants)
+    }
+
     pub fn scope_grant(&self) -> Option<Vec<busbar_contract::records::ScopeRef>> {
         let plane = (!self.plane_grants.is_empty()).then(|| {
             self.plane_grants

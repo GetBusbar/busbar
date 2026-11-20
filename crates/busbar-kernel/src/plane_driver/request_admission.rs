@@ -143,6 +143,13 @@ fn granted(lanes: &Arc<[Text]>, keep: impl Fn(usize, &Text) -> bool) -> Arc<[Tex
         .collect()
 }
 
+/// The operator name a provider-catalog walk is granted and priced under.
+fn catalog_name(kind: &RouteKind) -> &str {
+    match kind {
+        RouteKind::NamedPool(name) | RouteKind::DirectModel(name) => name,
+    }
+}
+
 /// The walk holding an operator name ([`RequestRoutes::held`]).
 #[derive(Clone, Copy)]
 enum Held<'r> {
