@@ -6705,6 +6705,24 @@ async fn flusher_observes_halt_between_batches() {
 /// to an hour while the writer runs, and spend admitted afterwards must wait for the shutdown flush.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_applied_flush_interval_reaches_the_running_writer() {
+    applied_flush_interval_scenario().await;
+}
+
+/// The installing test's body must hand the process-wide limits back: a flusher test that starts
+/// later in the same process would otherwise inherit the hour and wait for its first tick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flusher_tests_do_not_inherit_an_installed_interval() {
+    let interval = || crate::limits::usage_flush_interval_ms();
+    let before = interval();
+    applied_flush_interval_scenario().await;
+    assert_eq!(
+        interval(),
+        before,
+        "the test left its one-hour flush interval installed for every later flusher test"
+    );
+}
+
+async fn applied_flush_interval_scenario() {
     crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let records = crate::real_store::core().await;
     let gov = Arc::new(
