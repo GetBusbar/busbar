@@ -351,8 +351,8 @@ impl Issuer {
         }
     }
 
-    /// One proof at `at` judged whole: [`Self::proof_checks`], the key the token is bound to, the
-    /// token held here, then the single-use claim.
+    /// One proof at `at` judged whole, each refusal for its own reason: [`Self::proof_checks`], the
+    /// token's own `cnf.jkt` against the proof key, the token held here, then the single-use claim.
     #[cfg(test)]
     pub(crate) async fn prove(&self, at: ProofAt<'_>) -> ProofVerdict {
         use oauth_as::store::Storage as _;
@@ -360,26 +360,20 @@ impl Issuer {
             Ok(proof) => proof,
             Err(refused) => return ProofVerdict::Refused(refused),
         };
-        let held = match self.server.store().get_token(at.token).await {
-            Ok(held) => held,
-            Err(_) => return ProofVerdict::Unavailable,
-        };
-        let bound_to = held.as_ref().and_then(|t| t.jkt.as_deref()).or_else(|| {
-            // Not held: judge the binding the token itself states, so the reason names the key.
-            None
-        });
-        let token_jkt = oauth_as::jwt::CompactJws::parse(at.token).ok().and_then(|jws| {
+        let bound_to_proof_key = oauth_as::jwt::CompactJws::parse(at.token).is_ok_and(|jws| {
             jws.payload
                 .get("cnf")
                 .and_then(|cnf| cnf.get("jkt"))
                 .and_then(|jkt| jkt.as_str())
-                .map(String::from)
+                == Some(proof.jkt.as_str())
         });
-        if bound_to.or(token_jkt.as_deref()) != Some(proof.jkt.as_str()) {
+        if !bound_to_proof_key {
             return ProofVerdict::Refused(ProofRefused::KeyBinding);
         }
-        if held.is_none() {
-            return ProofVerdict::Refused(ProofRefused::NotHeld);
+        match self.server.store().get_token(at.token).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return ProofVerdict::Refused(ProofRefused::NotHeld),
+            Err(_) => return ProofVerdict::Unavailable,
         }
         self.claim(&proof).await
     }
