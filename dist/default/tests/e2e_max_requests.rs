@@ -39,18 +39,10 @@ const SPARE: &str = "spare";
 /// The rate card's per-token price, in micro-units, for input and output alike.
 const UTOK: u64 = 4000;
 
-/// One `rate_card:` entry: the model priced per token, every open class explicit 0.
+/// One `pools.rate_card:` entry: the model priced per token, every declared class at the figure
+/// 1.5.5 billed it at (`common::llm_card`).
 fn rate_entry(model: &str) -> String {
-    format!(
-        "  {model}: {{ input_utok: {UTOK}, output_utok: {UTOK}, units: {{ \
-         search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
-         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }}\n"
-    )
+    common::llm_card::lane(model, UTOK, UTOK)
 }
 
 /// One keyless OpenAI provider at `upstream`; [`CAPPED`] with `max_requests: CAP` in [`FIRST`]
@@ -59,16 +51,13 @@ fn deployment(upstream: &Scripted) -> Node {
     Deployment::new("max-requests")
         .keyless_provider("mock", "openai", &upstream.url(""))
         .section(&format!(
-            "models:\n  {CAPPED}:\n    provider: mock\n    max_requests: {CAP}\n  {OPEN}:\n    provider: mock\n"
-        ))
-        .section(&format!(
-            "pools:\n  {FIRST}:\n    members:\n      - {{ model: {CAPPED} }}\n  {SECOND}:\n    members:\n      - {{ model: {CAPPED} }}\n  {SPARE}:\n    members:\n      - {{ model: {OPEN} }}\n"
-        ))
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
-        )
-        .section(&format!(
-            "rate_card:\n{}{}per_request_fee: 0\n",
+            "pools:\n  models:\n    {CAPPED}:\n      provider: mock\n      max_requests: {CAP}\n    \
+             {OPEN}:\n      provider: mock\n  \
+             {FIRST}:\n    members:\n      - {{ model: {CAPPED} }}\n  \
+             {SECOND}:\n    members:\n      - {{ model: {CAPPED} }}\n  \
+             {SPARE}:\n    members:\n      - {{ model: {OPEN} }}\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+             rate_card:\n{}{}  fees: {{ per_request: 0 }}\n",
             rate_entry(CAPPED),
             rate_entry(OPEN)
         ))

@@ -20,7 +20,7 @@ mod e2e_support;
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
-    bearer, post_json, realtime, send, streams_section, Deployment, Node, Reply, Scripted,
+    bearer, post_json, realtime, realtime_section, send, Deployment, Node, Reply, Scripted,
 };
 
 /// A browser's offer: one audio line and one data channel, as an OpenAI Realtime client sends.
@@ -39,7 +39,7 @@ a=setup:actpass\r\na=mid:1\r\na=sctp-port:5000\r\n";
 /// provider's answer to a placed call is the plane's own suite's subject, not admission's.
 fn boot(tag: &str, provider: &Scripted) -> Node {
     realtime(Deployment::new(tag), &provider.url(""))
-        .section(&streams_section(""))
+        .section(&realtime_section(""))
         .boot()
 }
 

@@ -133,7 +133,8 @@ impl PersistenceBackend for FaultBackend {
 
 pub(in crate::config) fn settings(fee: i64) -> RootSettings {
     RootSettings {
-        per_request_fee: Some(fee),
+        // A marker root setting (ROOT-TERM-CUT: `per_request_fee` is no root setting).
+        listen: Some(fee.to_string()),
         ..Default::default()
     }
 }
@@ -215,7 +216,8 @@ async fn fee(overlay: &OverlayStore) -> Option<i64> {
         .unwrap()
         .unwrap()
         .root
-        .and_then(|root| root.per_request_fee)
+        .and_then(|root| root.listen)
+        .map(|marker| marker.parse().expect("the marker setting"))
 }
 
 #[tokio::test]
@@ -434,7 +436,7 @@ async fn diagnostics_and_failed_rebuild_never_advance_old_app_baseline() {
     overlay.read_required_async().await.unwrap();
     assert_eq!(*observed.lock().unwrap(), before);
     let (candidate, doc) = overlay.reopen_for_reload_async().await.unwrap();
-    assert_eq!(doc.unwrap().root.unwrap().per_request_fee, Some(9));
+    assert_eq!(doc.unwrap().root.unwrap().listen.as_deref(), Some("9"));
     assert_eq!(*observed.lock().unwrap(), before);
     drop(candidate);
     assert!(persist_root_async(Some(&overlay), &settings(99))

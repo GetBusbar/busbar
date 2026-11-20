@@ -66,17 +66,10 @@ const CALL_MICROS: u64 = 20_000;
 /// The group's daily budget, in minor units.
 const BUDGET_CENTS: u64 = 1000;
 
+/// One `pools.rate_card:` entry: the model priced per token, every declared class at the figure
+/// 1.5.5 billed it at (`common::llm_card`).
 fn rate_entry(model: &str) -> String {
-    format!(
-        "  {model}: {{ input_utok: {UTOK}, output_utok: {UTOK}, units: {{ \
-         search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
-         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }}\n"
-    )
+    common::llm_card::lane(model, UTOK, UTOK)
 }
 
 fn chat(pool: &str) -> Vec<u8> {
@@ -192,16 +185,13 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
         // Keyed, in clear, not loopback: its credential is never presented, so no member can take
         // a call. Anthropic's dialect states its own default credential style.
         .provider("shut", "anthropic", &unreachable_in_clear())
-        .section("models:\n  served-model:\n    provider: open\n  locked-model:\n    provider: shut\n")
         .section(&format!(
-            "pools:\n  {SERVED}:\n    members:\n      - {{ model: served-model }}\n  \
-             {LOCKED}:\n    members:\n      - {{ model: locked-model }}\n"
-        ))
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
-        )
-        .section(&format!(
-            "rate_card:\n{}{}per_request_fee: 0\n",
+            "pools:\n  models:\n    served-model:\n      provider: open\n    locked-model:\n      \
+             provider: shut\n  \
+             {SERVED}:\n    members:\n      - {{ model: served-model }}\n  \
+             {LOCKED}:\n    members:\n      - {{ model: locked-model }}\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+             rate_card:\n{}{}  fees: {{ per_request: 0 }}\n",
             rate_entry("served-model"),
             rate_entry("locked-model")
         ))
@@ -379,10 +369,10 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
 fn e2e_checkpoint_settles_the_inbound_tables_no_upstream_rows() {
     let node = Deployment::new("checkpoint-settles-table")
         .provider("mock", "anthropic", &unreachable_in_clear())
-        .section("models:\n  test-model:\n    provider: mock\n")
-        .section("pools:\n  pool-a:\n    members:\n      - { model: test-model }\n")
         .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n",
+            "pools:\n  models:\n    test-model:\n      provider: mock\n  \
+             pool-a:\n    members:\n      - { model: test-model }\n  \
+             insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n",
         )
         .boot();
     let key = mint(&node, r#"{"name":"table-good","allowed_pools":["pool-a"]}"#);

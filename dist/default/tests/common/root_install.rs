@@ -38,7 +38,7 @@ pub fn install() {
         crate::register_protocols();
         crate::register_diagnostics();
         let deploy = busbar_kernel::config::deploy_from_yaml_str(
-            "providers: {}\nmodels: {}\n",
+            "providers: {}\n",
             &crate::root::boot::axis_test_grammar(),
         )
         .expect("the loopback IdP deployment");

@@ -158,7 +158,7 @@ async fn application(
     );
     let operator = busbar_kernel::config::operator_provider();
     let mut document = serde_json::json!({
-        "providers": {}, "models": {},
+        "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  }, "identity-providers": {},

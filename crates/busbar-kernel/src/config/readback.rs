@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-pub use super::authored_routing::AuthoredRouting;
 use super::{PluginsCfg, RootCfg};
 
 /// Owned values are copied only after their disclosure policy has been established. A view says
@@ -99,16 +98,6 @@ impl ConfiguredView {
                     json!(deploy.providers.get(name).and_then(|p| p.protocol.as_ref()));
             }
         }
-        if let Some(Value::Object(pools)) = view.sections.get_mut("pools") {
-            pools.insert(
-                "authored".into(),
-                deploy
-                    .authored_routing
-                    .as_ref()
-                    .and_then(|routing| serde_json::to_value(routing).ok())
-                    .unwrap_or_else(|| json!({"state":"unavailable"})),
-            );
-        }
         view.unavailable_from_resolved.clear();
     }
 
@@ -132,7 +121,6 @@ impl ConfiguredView {
         put!("admin_listen", cfg.admin_listen);
         put!("tls", tls_view(cfg.tls.as_ref()));
         put!("admin_tls", tls_view(cfg.admin_tls.as_ref()));
-        put!("per_request_fee", cfg.per_request_fee);
         put!("rate_card", cfg.rate_card);
         put!("groups", cfg.groups);
         put!(
@@ -169,8 +157,6 @@ impl ConfiguredView {
                 tls_handshake_timeout_secs,
                 request_body_read_timeout_secs,
                 max_honored_retry_after_secs,
-                default_max_tokens,
-                reasoning_effort_budgets,
             )
         );
         put!(
@@ -254,19 +240,6 @@ impl ConfiguredView {
             })
             .collect();
         put!("providers", providers);
-        let models: BTreeMap<_, _> = cfg.models.iter().map(|(name, m)| (name, json!({
-            "provider": m.provider, "max_requests": m.max_requests,
-            "max_concurrent": m.max_concurrent, "default_max_tokens": m.default_max_tokens,
-            "upstream_model": m.upstream_model, "attempt_timeout_ms": m.attempt_timeout_ms,
-            "reasoning": m.reasoning, "prompt_caching": m.prompt_caching,
-        }))).collect();
-        put!("models", models);
-        put!(
-            "pools",
-            json!({"names": sorted_names(cfg.pools.keys()), "values": "hidden",
-                "authored":{"state":"unavailable"},
-                "definitions": cfg.pools.iter().map(|(name, pool)| (name, pool_view(pool))).collect::<BTreeMap<_, _>>()})
-        );
         put!(
             "plane_sections",
             cfg.plane_sections
@@ -274,6 +247,13 @@ impl ConfiguredView {
                 .map(|name| (*name, presence(true)))
                 .collect::<BTreeMap<_, _>>()
         );
+        // Each provider plane's routing as its catalog resolved it, under the plane's section key
+        // (ROOT-TERM-CUT: core reads no `models:`/`pools:` of its own): its members' typed core
+        // keys and its groups' typed routing. Never the block as written: a plane-owned value or a
+        // credential reference is not core's to serialize.
+        for (key, view) in catalog_views(cfg) {
+            sections.insert(key, view);
+        }
         put!(
             "plugins",
             json!({
@@ -378,36 +358,6 @@ fn role_bindings_view(bindings: &super::RoleBindings) -> Value {
         .collect::<BTreeMap<_, _>>())
 }
 
-fn pool_view(pool: &super::PoolCfg) -> Value {
-    use super::pools::{AffinityMode, OnExhaustedCfg};
-    let members: Vec<_> = pool.members.iter().map(|m| json!({
-        "model": m.model, "weight": m.weight, "context_max": m.context_max,
-        "tier": m.tier, "attempt_timeout_ms": m.attempt_timeout_ms, "reasoning": m.reasoning,
-        "tags": {"count": m.tags.len(), "values": "hidden"},
-    })).collect();
-    let breaker = pool.breaker.as_ref().map(|b| json!({
-        "base_cooldown_secs": b.base_cooldown_secs, "max_cooldown_secs": b.max_cooldown_secs,
-        "trip": b.trip.as_ref().map(|t| json!({"mode": t.mode, "window_secs": t.window_secs,
-            "threshold": t.threshold, "min_requests": t.min_requests, "consecutive_n": t.consecutive_n})),
-    }));
-    let exhausted = pool.on_exhausted.as_ref().map(|mode| match mode {
-        OnExhaustedCfg::Reject => json!("reject"),
-        OnExhaustedCfg::LeastBad => json!("least_bad"),
-        OnExhaustedCfg::FallbackPool(name) => json!({"fallback_pool": name}),
-        OnExhaustedCfg::Queue { max_ms } => json!({"queue": {"max_ms": max_ms}}),
-    });
-    json!({
-        "members": members, "weights": pool.weights, "tier": pool.tier,
-        "attempt_timeout_ms": pool.attempt_timeout_ms, "repeatable": pool.repeatable,
-        "upstream_credentials": pool.upstream_credentials, "breaker": breaker,
-        "failover": pool.failover.as_ref().map(|f| json!({"timeout_secs": f.timeout_secs,"max_hops": f.max_hops,"exclusions": f.exclusions})),
-        "on_exhausted": exhausted,
-        "affinity": pool.affinity.as_ref().map(|a| json!({"mode": match a.mode { AffinityMode::Session => "session" }, "header_name": a.header_name})),
-        "ordering_strategy": pool.policy.native_name().unwrap_or("weighted"),
-        "ordering_explicit": pool.base_named, "gates": pool.gates,
-    })
-}
-
 fn identities_view(
     defs: &super::IdentityProviders,
     sources: &busbar_contract::secret_ref::Sugars,
@@ -460,12 +410,6 @@ fn hooks_view(
         })
         .collect();
     json!(views)
-}
-
-fn sorted_names<'a>(names: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
-    let mut names: Vec<_> = names.map(String::as_str).collect();
-    names.sort();
-    names
 }
 
 fn presence(present: bool) -> Value {
@@ -545,3 +489,84 @@ fn plane_attachments_view(
 #[cfg(test)]
 #[path = "tests/readback_tests.rs"]
 mod tests;
+
+fn pool_view(pool: &super::PoolCfg) -> Value {
+    use super::pools::{AffinityMode, OnExhaustedCfg};
+    let members: Vec<_> = pool.members.iter().map(|m| json!({
+        "model": m.model, "weight": m.weight, "context_max": m.context_max,
+        "tier": m.tier, "attempt_timeout_ms": m.attempt_timeout_ms, "reasoning": m.reasoning,
+        "tags": {"count": m.tags.len(), "values": "hidden"},
+    })).collect();
+    let breaker = pool.breaker.as_ref().map(|b| json!({
+        "base_cooldown_secs": b.base_cooldown_secs, "max_cooldown_secs": b.max_cooldown_secs,
+        "trip": b.trip.as_ref().map(|t| json!({"mode": t.mode, "window_secs": t.window_secs,
+            "threshold": t.threshold, "min_requests": t.min_requests, "consecutive_n": t.consecutive_n})),
+    }));
+    let exhausted = pool.on_exhausted.as_ref().map(|mode| match mode {
+        OnExhaustedCfg::Reject => json!("reject"),
+        OnExhaustedCfg::LeastBad => json!("least_bad"),
+        OnExhaustedCfg::FallbackPool(name) => json!({"fallback_pool": name}),
+        OnExhaustedCfg::Queue { max_ms } => json!({"queue": {"max_ms": max_ms}}),
+    });
+    json!({
+        "members": members, "weights": pool.weights, "tier": pool.tier,
+        "attempt_timeout_ms": pool.attempt_timeout_ms, "repeatable": pool.repeatable,
+        "upstream_credentials": pool.upstream_credentials, "breaker": breaker,
+        "failover": pool.failover.as_ref().map(|f| json!({"timeout_secs": f.timeout_secs,"max_hops": f.max_hops,"exclusions": f.exclusions})),
+        "on_exhausted": exhausted,
+        "affinity": pool.affinity.as_ref().map(|a| json!({"mode": match a.mode { AffinityMode::Session => "session" }, "header_name": a.header_name})),
+        "ordering_strategy": pool.policy.native_name().unwrap_or("weighted"),
+        "ordering_explicit": pool.base_named, "gates": pool.gates,
+    })
+}
+
+/// Each provider plane's catalog view, keyed by the plane's section key: its members under the
+/// key path of its member map (`models`), each with its provider and core-owned member keys, and
+/// each named group's typed routing ([`pool_view`]).
+fn catalog_views(cfg: &RootCfg) -> Vec<(String, Value)> {
+    use crate::plane_driver::provider_catalog::RouteKind;
+    let Some(catalogs) = cfg.grammar.provider_catalogs() else {
+        return Vec::new();
+    };
+    let planes = cfg
+        .grammar
+        .prepared()
+        .map_or(&[][..], |read| read.provider_planes());
+    let mut views = Vec::new();
+    for plan in catalogs.values() {
+        let key = cfg.grammar.get().map_or(plan.instance.as_str(), |grammar| {
+            grammar.section_key_of(&plan.instance)
+        });
+        // The member map's key in the block: the plane's declared member path (`/models/*`).
+        let members_key = planes
+            .iter()
+            .find(|plane| plane.instance == plan.instance)
+            .and_then(|plane| plane.member_paths.first())
+            .and_then(|pointer| pointer.strip_suffix("/*"))
+            .map(|parent| parent.trim_start_matches('/').replace('/', "."))
+            .filter(|parent| !parent.is_empty())
+            .unwrap_or_else(|| busbar_contract::section::RESERVED_MODELS_KEY.to_owned());
+        let members: BTreeMap<&str, Value> = plan
+            .targets()
+            .values()
+            .map(|m| {
+                (
+                    m.model.as_str(),
+                    json!({
+                        "provider": m.provider, "upstream_model": m.wire_model,
+                        "max_requests": m.max_requests, "max_concurrent": m.max_concurrent,
+                    }),
+                )
+            })
+            .collect();
+        let mut view = Map::new();
+        view.insert(members_key, json!(members));
+        for pool in plan.pools().values() {
+            if let RouteKind::NamedPool(name) = &pool.kind {
+                view.insert(name.clone(), pool_view(&pool.config));
+            }
+        }
+        views.push((key.to_owned(), Value::Object(view)));
+    }
+    views
+}

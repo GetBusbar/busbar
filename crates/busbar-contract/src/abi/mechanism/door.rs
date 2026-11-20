@@ -107,19 +107,6 @@ impl Door {
         }
     }
 
-    /// The same door stating `migrate` (its optional tail op, [`Door::migrate`]). The door macro's
-    /// plumbing stated it.
-    ///
-    /// # Safety
-    ///
-    /// As [`Door::__from_parts`]: a `Some` op honours the call convention (`abi::mechanism::call`)
-    /// for `migrate`'s `in` and `out`.
-    #[doc(hidden)]
-    #[must_use]
-    pub const unsafe fn __with_migrate(self, migrate: Option<Op>) -> Self {
-        Self { migrate, ..self }
-    }
-
     /// The door's fields, plain.
     #[must_use]
     pub const fn parts(&self) -> DoorParts {
@@ -194,25 +181,6 @@ impl Door {
     #[must_use]
     pub const fn layout(&self) -> u64 {
         self.layout
-    }
-
-    /// Each field's name and offset, in order: the layout golden's record of the sealed door.
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn __layout() -> [(&'static str, usize); 10] {
-        use core::mem::offset_of;
-        [
-            ("magic", offset_of!(Door, magic)),
-            ("mechanism_version", offset_of!(Door, mechanism_version)),
-            ("size", offset_of!(Door, size)),
-            ("kind", offset_of!(Door, kind)),
-            ("kind_abi", offset_of!(Door, kind_abi)),
-            ("statement", offset_of!(Door, statement)),
-            ("ops", offset_of!(Door, ops)),
-            ("ready", offset_of!(Door, ready)),
-            ("migrate", offset_of!(Door, migrate)),
-            ("layout", offset_of!(Door, layout)),
-        ]
     }
 
     /// A door's leading `(magic, mechanism_version, size)`, read one field at a time and unaligned:

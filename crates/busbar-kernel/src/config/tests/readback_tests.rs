@@ -41,7 +41,7 @@ fn named_secret_readback_uses_selected_module_even_when_name_collides() {
     crate::config::settings_public::install(&PROJECTION);
     let deploy = crate::config::deploy_from_deserializer(
         json!({
-            "providers":{}, "models":{}, "auth":{"chain":[],"admin_auth":[]},
+            "providers":{}, "auth":{"chain":[],"admin_auth":[]},
             "store":{"module":"fixture-store"},
             "secrets":{
                 "friendly-name":{"module":"selected-source","settings":{"visible":true,"opaque":"PRIVATE_SENTINEL"}},

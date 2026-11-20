@@ -429,10 +429,23 @@ fn historical_config_key_changes_match_the_explicit_migration_contract() {
     );
     // Current parsing refuses this retired selector. The one-shot 1.6 migrator removes it
     // while preserving config.locked; see migrate_1_6::drop_overlay_selector and migration-1.6.md.
+    // ROOT-TERM-CUT (ARCH-PLAN D1, D1b): root `models`, `pools`, `rate_card` and `per_request_fee`
+    // and the token limits `limits.default_max_tokens` and `limits.reasoning_effort_budgets` are the
+    // llm plane's own, inside its `pools:` block. The upgrade moves each there from the plane's
+    // declared adopted roots (D_ADOPTS_ROOT; busbar-migrate `arch_1_6_moves`), so a 1.5.x config
+    // still reads.
     // An additional removal or accidental reintroduction must change this explicit contract.
     assert_eq!(
         removed,
-        ["ConfigMgmtCfg.overlay"],
+        [
+            "ConfigMgmtCfg.overlay",
+            "DeployCfg.models",
+            "DeployCfg.per_request_fee",
+            "DeployCfg.pools",
+            "DeployCfg.rate_card",
+            "LimitsCfg.default_max_tokens",
+            "LimitsCfg.reasoning_effort_budgets",
+        ],
         "config key changes must match documented migration, not blanket historical parity"
     );
 }

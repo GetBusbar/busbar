@@ -104,7 +104,7 @@ async fn serve(name: &str) -> Served {
     std::fs::write(&operator_token, ADMIN_TOKEN).unwrap();
     let operator = busbar_kernel::config::operator_provider().to_string();
     let mut document = json!({
-        "providers": {}, "models": {},
+        "providers": {},
         "auth": { "chain": [], "admin_auth": [operator.as_str()],
                   "signing_key": { "file": shown(&signing_key) } },
         "store": { "module": module.as_str(), "settings": settings },
@@ -284,7 +284,7 @@ async fn config_tree_declared_round_trips() {
     // Every section the operator wrote is served, and a section that holds no secret position
     // is served exactly as written.
     assert_eq!(keys(&base["sections"]), keys(&s.document), "{}", tree.text);
-    for section in ["providers", "models", "groups", "advanced"] {
+    for section in ["providers", "groups", "advanced"] {
         assert_eq!(
             text_of(&base["sections"][section]),
             text_of(&s.document[section]),

@@ -13,7 +13,7 @@ use super::super::port_auth::Subject;
 use super::super::RoutedScope;
 use super::{Call, Candidates, Projection, Selected};
 
-/// One stage event's facts (a tap's): at most five today, held without a list of their own.
+/// One stage event's facts (a tap's): at most six today, held without a list of their own.
 pub(super) type StageFacts = smallvec::SmallVec<[(u32, FactVal); 6]>;
 
 /// What one hook call is shown. Everything that can outlive the caller (a timed-out hook keeps
@@ -126,7 +126,7 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
             (input.selected.reads)(
                 &[&call.name],
                 input.principal.map(Subject::as_str),
-                &**input.dialect,
+                input.dialect,
                 identity,
             ),
         )
@@ -243,12 +243,12 @@ async fn invoke(
         &input.projection.fields,
         identity,
         content,
-        &**input.dialect,
+        input.dialect,
     );
     signals.push((abi::S_POOL, FactRef::Text(&input.scope.pool)));
     // The member group the request walks, as the generic view names it.
     signals.push((abi::S_GROUP, FactRef::Text(&input.scope.pool)));
-    signals.push((abi::S_INGRESS_PROTOCOL, FactRef::Text(&**input.dialect)));
+    signals.push((abi::S_INGRESS_PROTOCOL, FactRef::Text(input.dialect)));
     if let Some(strategy) = &call.strategy {
         signals.push((abi::S_ROUTING_POLICY, FactRef::Text(strategy)));
     }
@@ -401,7 +401,16 @@ async fn invoke(
     };
     let answer = match call.port.on(cx, point, &view) {
         HookCall::Done(result) => result,
-        HookCall::Io(future) => future.await,
+        // A hook holding a `child_dispatch` grant asks for its child while its call is out: the
+        // call is bound to the unit it was made for (DESIGN-REFINE section 23), and to nothing
+        // when it holds no grant or the request opens no unit.
+        HookCall::Io(future) => {
+            let parent = call
+                .child_dispatch
+                .as_ref()
+                .and_then(|grant| input.context.hook_child_parent(&call.name, grant));
+            crate::hook_child::serving(parent, future).await
+        }
     }
     .map(Reply)
     .map_err(|_| Failed::Port);

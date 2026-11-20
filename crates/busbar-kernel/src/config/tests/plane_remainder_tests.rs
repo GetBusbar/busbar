@@ -9,11 +9,11 @@ fn strip_from_document(
     text: &str,
     observed: &mut Vec<busbar_contract::yaml::Value>,
 ) -> Result<DeployCfg, busbar_contract::yaml::Error> {
-    struct Section<'a>(&'a mut Lifted);
+    struct Section<'a>(&'static str, &'static str, &'a mut Lifted);
     impl<'de> DeserializeSeed<'de> for Section<'_> {
         type Value = busbar_contract::yaml::Value;
         fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
-            plane_remainder_in("tools", "card-plane", "card thing", de, self.0)
+            plane_remainder_in(self.0, self.1, "card thing", de, self.2)
         }
     }
     struct Document<'a>(&'a mut Vec<busbar_contract::yaml::Value>);
@@ -28,10 +28,19 @@ fn strip_from_document(
             while let Some(key) = map.next_key::<String>()? {
                 match key.as_str() {
                     "tools" => {
-                        let section = map.next_value_seed(Section(&mut lifted))?;
+                        let section =
+                            map.next_value_seed(Section("tools", "card-plane", &mut lifted))?;
                         self.0.push(section);
                     }
-                    "per_request_fee" => deploy.per_request_fee = map.next_value()?,
+                    // ROOT-TERM-CUT: the 1.5.5 root fee is the llm plane's, in its `pools:` block.
+                    "pools" => {
+                        let section = map.next_value_seed(Section(
+                            crate::tests::POOLS,
+                            crate::tests::LLM,
+                            &mut lifted,
+                        ))?;
+                        self.0.push(section);
+                    }
                     _ => {
                         let _: serde::de::IgnoredAny = map.next_value()?;
                     }
@@ -51,7 +60,7 @@ fn a_plane_sections_rate_card_is_lifted_off_before_the_plane_sees_it() {
     let mut observed = Vec::new();
     observed.clear();
     let deploy = strip_from_document(
-        "providers: {}\nmodels: {}\ntools:\n  srv: { url: \"https://x.example/srv\" }\n  \
+        "providers: {}\ntools:\n  srv: { url: \"https://x.example/srv\" }\n  \
          rate_card:\n    srv_read: { units: { tool_calls: 3 } }\n",
         &mut observed,
     )
@@ -94,16 +103,22 @@ fn a_plane_sections_fees_are_lifted_off_before_the_plane_sees_them() {
     use busbar_kernel_ledger::cost::PlaneFees;
     observed.clear();
     let deploy = strip_from_document(
-        "providers: {}\nmodels: {}\nper_request_fee: 5\ntools:\n  srv: { url: \"https://x.example/srv\" }\n  \
-         fees: { per_request: 3, per_session: 40 }\n",
-     &mut observed)
+        "providers: {}\npools:\n  fees: { per_request: 5 }\ntools:\n  \
+         srv: { url: \"https://x.example/srv\" }\n  fees: { per_request: 3, per_session: 40 }\n",
+        &mut observed,
+    )
     .expect("a plane section with fees parses");
     let saw = observed.clone();
-    let blob = busbar_contract::yaml::to_string(&saw[0]).unwrap();
+    assert_eq!(saw.len(), 2, "each plane parsed its section once: {saw:?}");
+    let blob = busbar_contract::yaml::to_string(&saw[1]).unwrap();
     assert!(
         !blob.contains("fees") && !blob.contains("per_request") && blob.contains("srv"),
         "the plane got its own settings and not a byte of its fees: {blob}"
     );
+    let llm_fee = PlaneFees {
+        per_request: 5,
+        per_session: 0,
+    };
     let fees = PlaneFees {
         per_request: 3,
         per_session: 40,
@@ -112,7 +127,8 @@ fn a_plane_sections_fees_are_lifted_off_before_the_plane_sees_them() {
     let root = resolve(&deploy, &HashMap::new()).expect("resolves");
     assert_eq!(root.plane_fees.get("card-plane"), Some(&fees));
     assert_eq!(
-        root.per_request_fee, 5,
+        root.plane_fees.get(crate::tests::LLM),
+        Some(&llm_fee),
         "the pools plane's fee is untouched"
     );
     assert_eq!(root.rate_card, None, "fees alone switch no card on");
@@ -120,7 +136,7 @@ fn a_plane_sections_fees_are_lifted_off_before_the_plane_sees_them() {
     for bad in ["{ per_call: 1 }", "{ per_request: -1 }", "3"] {
         observed.clear();
         let err = strip_from_document(
-            &format!("providers: {{}}\nmodels: {{}}\ntools:\n  fees: {bad}\n"),
+            &format!("providers: {{}}\ntools:\n  fees: {bad}\n"),
             &mut observed,
         )
         .expect_err("a malformed `fees` is refused");
@@ -137,7 +153,8 @@ fn a_plane_sections_fees_are_lifted_off_before_the_plane_sees_them() {
 /// instances), resolved, and priced as the applied generation's App prices it
 /// (`CostModel::resolve_parts(..).with_plane_fees(..)`). A body moving one plane's `fees:` moves that
 /// plane's fee and nothing else: the other plane's fees and the flat fee stay, the card's changed
-/// fields name that plane alone, and the plane's own section never carries its fees.
+/// fields name that plane alone, and the plane's own section never carries its fees. ROOT-TERM-CUT:
+/// the 1.5.5 flat fee is the llm plane's own (`pools.fees.per_request`), one plane fee among them.
 #[test]
 fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
     use crate::config::grammar::{Item, ItemKind, Standing};
@@ -146,38 +163,36 @@ fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
     const MOVED: &str = "fee-plane";
     const KEPT: &str = "other-plane";
     const FLAT: i64 = 5;
-    let grammar = Grammar::new(Default::default(), Default::default(), Vec::new()).with_items(
-        [MOVED, KEPT]
-            .iter()
-            .map(|name| Item {
-                kind: ItemKind::Section,
-                name: (*name).to_owned(),
-                module: format!("module-{name}"),
-                image: "linked".to_owned(),
-                standing: Standing::Counts,
-            })
-            .collect(),
-    );
+    let grammar = Grammar::new(Default::default(), Default::default(), Vec::new())
+        .with_items(
+            [MOVED, KEPT, crate::tests::LLM]
+                .iter()
+                .map(|name| Item {
+                    kind: ItemKind::Section,
+                    name: (*name).to_owned(),
+                    module: format!("module-{name}"),
+                    image: "linked".to_owned(),
+                    standing: Standing::Counts,
+                })
+                .collect(),
+        )
+        .with_section_keys([(crate::tests::POOLS.to_owned(), crate::tests::LLM.to_owned())]);
     let applied = |moved_fee: i64| {
-        let body = serde_json::json!({
+        let body = busbar_contract::json::json!({
             "providers": {},
-            "models": {},
-            "per_request_fee": FLAT,
+            (crate::tests::POOLS): {"fees": {"per_request": FLAT}},
             (MOVED): {"srv": {"url": "https://x.example/srv"}, "fees": {"per_request": moved_fee}},
             (KEPT): {
                 "peer": {"url": "https://y.example/peer"},
                 "fees": {"per_request": 2, "per_session": 11}
             },
         });
-        let deploy = deploy_from_deserializer(body, &grammar)
+        let deploy = deploy_from_deserializer(&body, &grammar)
             .unwrap_or_else(|e| panic!("the apply body carrying plane sections parses: {e}"));
         let cfg = resolve(&deploy, &HashMap::new()).expect("the applied document resolves");
-        let cost = crate::cost::CostModel::resolve_parts(
-            cfg.rate_card.as_ref(),
-            cfg.per_request_fee,
-            &cfg.groups,
-        )
-        .with_plane_fees(&cfg.plane_fees);
+        // No flat fee is left to hand the card: every fee is a plane's.
+        let cost = crate::cost::CostModel::resolve_parts(cfg.rate_card.as_ref(), 0, &cfg.groups)
+            .with_plane_fees(&cfg.plane_fees);
         (deploy, cfg, cost)
     };
     let (_, running, running_cost) = applied(3);
@@ -211,7 +226,11 @@ fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
     );
     for cost in [&running_cost, &next_cost] {
         assert_eq!(cost.request_fee_on(KEPT), 2, "no other plane's fee moves");
-        assert_eq!(cost.card().fee(), FLAT, "the flat fee does not move");
+        assert_eq!(
+            cost.request_fee_on(crate::tests::LLM),
+            FLAT,
+            "the llm plane's (the 1.5.5 flat) fee does not move"
+        );
     }
     assert_eq!(
         crate::config::card::CardFields::of_root(&running)
@@ -225,7 +244,7 @@ fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
 fn a_plane_entry_named_after_a_reserved_key_is_refused_at_its_position() {
     let mut observed = Vec::new();
     use busbar_contract::section::reserved_name_refusal;
-    let head = "providers: {}\nmodels: {}\ntools:\n  srv: { url: \"https://x.example/srv\" }\n";
+    let head = "providers: {}\ntools:\n  srv: { url: \"https://x.example/srv\" }\n";
     for key in [
         "breaker",
         "on_exhausted",
@@ -249,7 +268,7 @@ fn a_plane_entry_named_after_a_reserved_key_is_refused_at_its_position() {
         assert_eq!(
             err.to_string(),
             format!(
-                "tools.{key}: {} at line 6 column 5",
+                "tools.{key}: {} at line 5 column 5",
                 reserved_name_refusal("tools", "card thing", key)
             )
         );

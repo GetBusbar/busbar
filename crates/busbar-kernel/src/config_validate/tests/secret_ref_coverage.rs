@@ -189,7 +189,47 @@ fn field_named_secret_ref(code: &str) -> Option<String> {
         return None;
     }
 
-    ty.contains("SecretRef").then(|| name.to_string())
+    names_secret_ref_type(ty).then(|| name.to_string())
+}
+
+/// The one type whose name starts with `SecretRef` but holds no reference: a secret source's
+/// value-free refusal (`busbar_contract::secret::SecretRefused { error_kind, text }`).
+const NOT_A_SECRET_REF: &str = "SecretRefused";
+
+/// Whether `ty` mentions `SecretRef` anywhere (bare, in a path, a generic or a longer name) once
+/// every whole [`NOT_A_SECRET_REF`] identifier is set aside.
+fn names_secret_ref_type(ty: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut rest = String::with_capacity(ty.len());
+    let mut at = 0;
+    for (start, word) in ty.match_indices(NOT_A_SECRET_REF) {
+        let end = start + word.len();
+        if start >= at && !ty[end..].starts_with(ident) {
+            rest.push_str(&ty[at..start]);
+            rest.push(' ');
+            at = end;
+        }
+    }
+    rest.push_str(&ty[at..]);
+    rest.contains("SecretRef")
+}
+
+#[test]
+fn only_the_value_free_refusal_type_is_set_aside() {
+    for ty in [
+        " SecretRef,",
+        " Option<SecretRef>,",
+        " crate::config::SecretRef,",
+        " BTreeMap<String, SecretRef>,",
+        " MySecretRef,",
+        " SecretRefusedHolder<SecretRef>,",
+        " (SecretRefused, SecretRef)",
+    ] {
+        assert!(names_secret_ref_type(ty), "{ty}");
+    }
+    assert!(!names_secret_ref_type(
+        " Option<busbar_contract::secret::SecretRefused>,"
+    ));
 }
 
 fn read_between(path: &Path, from: &str, to: &str) -> String {
@@ -323,7 +363,6 @@ fn unreferenced_identity_provider_token_is_enumerated_but_not_resolved_by_valida
     let yaml = r#"
 listen: "127.0.0.1:8080"
 providers: {}
-models: {}
 identity-providers:
   oracle-keys:
     module: keys
@@ -357,7 +396,6 @@ auth:
     let yaml = r#"
 listen: "127.0.0.1:8080"
 providers: {}
-models: {}
 identity-providers:
   OPERATOR:
     module: OPERATOR
@@ -402,7 +440,6 @@ fn browser_login_client_secret_is_refused_never_skipped() {
 listen: "127.0.0.1:8080"
 public_url: "https://busbar.example.com"
 providers: {}
-models: {}
 identity-providers:
   corp-oidc:
     module: oidc
@@ -446,7 +483,6 @@ providers:
     api_key: { module: fixture-source, settings: { slot: BUSBAR_TEST_HOSTED_KEY } }
   local:
     api_key: none
-models: {}
 tls:
   cert: { module: fixture-source, settings: { slot: /run/secrets/cert.pem } }
   key: { module: fixture-source, settings: { slot: /run/secrets/key.pem } }

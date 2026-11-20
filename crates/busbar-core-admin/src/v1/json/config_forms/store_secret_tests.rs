@@ -13,7 +13,7 @@ fn compiled(name: &str) -> jsonschema::Validator {
 }
 
 fn deployment(section: &str, value: Value) -> Value {
-    let mut document = json!({"providers":{},"models":{}});
+    let mut document = json!({"providers":{}});
     document[section] = value;
     document
 }
@@ -104,7 +104,7 @@ fn store_forms_match_actual_wrapper_and_deployment_parsers() {
         );
     }
     // Absence/null parse as None; the actual resolver still requires a usable store selection.
-    assert!(document.is_valid(&json!({"providers":{},"models":{}})));
+    assert!(document.is_valid(&json!({"providers":{}})));
     assert!(schema["$defs"]["Store"]["x-busbar-runtime-validation"]
         .as_array()
         .unwrap()
@@ -213,7 +213,7 @@ fn secret_module_forms_match_actual_named_instance_parser() {
 fn store_secret_forms_keep_runtime_rules_and_never_publish_input_values() {
     let before = super::extension();
     let raw = json!({
-        "providers":{},"models":{},
+        "providers":{},
         "store":{"module":"fixture","settings":{"password":{"file":"/private/STORE_FORM_CANARY"}}},
         "secrets":{"fixture":{"module":"fixture","settings":{"token":{"env":"SECRET_FORM_CANARY"},"opaque":"PRIVATE_FORM_CANARY"}}}
     });

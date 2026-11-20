@@ -112,7 +112,7 @@ async fn app(cost: CostModel) -> busbar_kernel::state::App {
     let operator = crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": {"chain": [], "admin_auth": [operator]},
             "store": {"module": module, "settings": settings},

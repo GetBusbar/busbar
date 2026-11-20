@@ -173,15 +173,15 @@ fn catalog_routes() -> RequestRoutes {
 }
 
 fn catalog_routes_with(scope_kind: Option<Arc<str>>) -> RequestRoutes {
-    use crate::config::{self, providers, Grammar};
+    use crate::config::{self, providers};
     use crate::plane_driver::provider_catalog::ProviderPlane;
-    let grammar = Grammar::empty();
+    let grammar = crate::tests::pools_grammar("seat");
     let definitions = providers::catalog_from_str(
         "provider:\n  protocol: wire\n  base_url: https://upstream.example\n",
         &grammar,
     )
     .unwrap();
-    let deployment = config::deploy_from_yaml_str("providers:\n  provider: {api_key: none}\nmodels:\n  m:\n    provider: provider\n    upstream_model: wire-m\npools:\n  p: {members: [m]}\n  q: {members: [m]}\n", &grammar).unwrap();
+    let deployment = config::deploy_from_yaml_str("providers:\n  provider: {api_key: none}\npools:\n  models:\n    m:\n      provider: provider\n      upstream_model: wire-m\n  p: {members: [m]}\n  q: {members: [m]}\n", &grammar).unwrap();
     let mut resolved = config::resolve_with_provider_planes(
         &deployment,
         &definitions,
@@ -190,8 +190,8 @@ fn catalog_routes_with(scope_kind: Option<Arc<str>>) -> RequestRoutes {
             image: "image".into(),
             dialects: ["wire".into()].into(),
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
-            member_paths: Vec::new(),
-            group_paths: Vec::new(),
+            member_paths: vec!["/models/*".into()],
+            group_paths: vec!["/*".into()],
         }],
     )
     .unwrap();
@@ -344,7 +344,7 @@ fn a_member_scope_is_no_pool_grant_on_the_catalog_seat() {
     let routes = catalog_routes();
     let key = |scope: &str| {
         Arc::new(VirtualKey {
-            id: format!("granted-{scope}").into(),
+            id: format!("granted-{scope}"),
             enabled: true,
             allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(scope)]),
             ..Default::default()

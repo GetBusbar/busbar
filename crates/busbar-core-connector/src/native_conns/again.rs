@@ -14,8 +14,7 @@
 //! * The request's head stays with the engine while a redial is still possible
 //!   (`redial::keeps_head`), and its sealed values never leave their slots; both are wiped the
 //!   moment it is not.
-//! * What was decided is kept on the exchange (`evidence`, `charge`) for the walk's breaker and
-//!   the unit's record: a proxy failure and a redial charge no provider.
+//! * What was decided is kept on the exchange (`evidence`) for the unit's record.
 //!
 //! DECLARED by `native_conns.rs`, whose `Exchange` carries these fields and calls these functions:
 //!
@@ -27,7 +26,6 @@
 //! resend: bool,                    // the connector must judge and dial again before the next poll
 //! sealed: Option<Slots>,           // sealed values handed back for the next head
 //! evidence: SmallVec<[Recorded; 2]>,   // one entry per attempt, in order
-//! charge: bool,                    // the final failure charges the provider
 //! ```
 //!
 //! and `Connector` this one:
@@ -116,7 +114,6 @@ impl Exchange {
                 return ConnError::Pending;
             }
         }
-        self.charge = decision.charge;
         self.let_go_of_head(true);
         let error = error_of(failure);
         self.failed = Some(error);
@@ -170,12 +167,6 @@ impl Exchange {
     /// final failure with what was sent).
     pub(crate) fn evidence(&self) -> &[Recorded] {
         &self.evidence
-    }
-
-    /// Whether the final failure charges the provider's breaker. A proxy failure, the engine's
-    /// own refused head and a redial do not.
-    pub(crate) fn charges(&self) -> bool {
-        self.charge
     }
 }
 
