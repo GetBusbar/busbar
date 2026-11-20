@@ -190,6 +190,10 @@ const CHILD: &str = "BUSBAR_NATIVE_LISTENER_FIXTURE_CHILD";
 const WITNESS: &str = "native-listener-fixture: exercised";
 /// How long one fixture child may run, boot included.
 const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long one fixture step (an answer, a join at teardown) may take, the bound this file's
+/// waits already use: well inside [`CHILD_TIMEOUT`], so a stuck step is named by its own
+/// refusal instead of timing the whole child out.
+const STEP: Duration = Duration::from_secs(10);
 
 /// A fixture boots one whole deployment, and a process boots once: its process-wide rows (the
 /// deployment id the host vtable keeps once, the connector's carrier hand-over) belong to that
@@ -197,6 +201,10 @@ const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
 /// test thread's name, [`CHILD`] set), and here judges the child: it must exit successfully
 /// within [`CHILD_TIMEOUT`] and print [`WITNESS`]. Returns `true` in the child, which runs the
 /// fixture.
+///
+/// The child's output is read while it runs, on its own thread: a child whose log outgrows the
+/// pipe would otherwise block on its next write and be judged timed out, and a child that does
+/// time out is judged with everything it printed, so the step it stopped at is named.
 fn in_own_process() -> bool {
     if std::env::var_os(CHILD).is_some() {
         return true;
@@ -220,34 +228,40 @@ fn in_own_process() -> bool {
             .spawn()
             .expect("start the fixture test in its own process"),
     );
+    let mut stdout = child.0.stdout.take().expect("the fixture child's output");
+    // Ends when the child's end of the pipe closes: at its exit, or once it is killed.
+    let reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut output = Vec::new();
+        stdout
+            .read_to_end(&mut output)
+            .expect("read the fixture child's output");
+        String::from_utf8_lossy(&output).into_owned()
+    });
     let until = std::time::Instant::now() + CHILD_TIMEOUT;
-    loop {
+    let status = loop {
         if let Some(status) = child.0.try_wait().expect("poll the fixture child") {
-            use std::io::Read;
-            let mut output = String::new();
-            child
-                .0
-                .stdout
-                .take()
-                .expect("the fixture child's output")
-                .read_to_string(&mut output)
-                .expect("read the fixture child's output");
-            assert!(
-                status.success(),
-                "the fixture child failed: {status}: {output}"
-            );
-            assert!(
-                output.contains(WITNESS),
-                "the fixture child did not complete its exercise: {output}"
-            );
-            return false;
+            break Some(status);
         }
-        assert!(
-            std::time::Instant::now() < until,
-            "the fixture child timed out"
-        );
+        if std::time::Instant::now() >= until {
+            child.0.kill().expect("stop the timed-out fixture child");
+            child.0.wait().expect("reap the timed-out fixture child");
+            break None;
+        }
         std::thread::park_timeout(Duration::from_millis(5));
-    }
+    };
+    let output = reader.join().expect("the fixture child's output reader");
+    let status = status
+        .unwrap_or_else(|| panic!("the fixture child timed out after {CHILD_TIMEOUT:?}: {output}"));
+    assert!(
+        status.success(),
+        "the fixture child failed: {status}: {output}"
+    );
+    assert!(
+        output.contains(WITNESS),
+        "the fixture child did not complete its exercise: {output}"
+    );
+    false
 }
 
 /// Stage the application Store, boot the deployment in the production order, bind its money
@@ -565,15 +579,23 @@ where
             .map_or(0, |fees| fees.per_request),
     })
     .await;
-    workers
-        .stop()
+    tracing::info!("native listener fixture: the exercise returned; tearing the deployment down");
+    tokio::time::timeout(STEP, workers.stop())
         .await
+        .expect("the fixture's generation workers join within a step")
         .expect("join the fixture's generation workers");
     flusher.abort();
     if let Some(budget_flusher) = budget_flusher {
+        // The shutdown drain's money order (`root::shutdown`): the stop broadcast starts the money
+        // driver's drain passes; once the requests are done it is told to stop (`money_stop`),
+        // runs the final budget and metering flushes and returns. Without the stop it would pass
+        // until the drain clock's budget expired.
         let _ = flusher_stop.send(());
-        budget_flusher
+        drain_clock.set_requests_done();
+        drain_clock.stop_money();
+        tokio::time::timeout(STEP, budget_flusher)
             .await
+            .expect("the budget flusher joins within a step")
             .expect("the budget flusher joins after its final flush");
     }
     drop(exports);
@@ -690,13 +712,19 @@ async fn native_listener_fixture() {
 
             let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
             let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
-            let resp = reqwest::Client::new()
+            let probe = reqwest::Client::new()
                 .get(format!("http://{addr}{}", busbar_kernel::auth::LIVEZ_PATH))
-                .send()
+                .send();
+            let resp = tokio::time::timeout(STEP, probe)
                 .await
+                .expect("the native listener answers its liveness probe within a step")
                 .expect("the native listener answers a real HTTP request");
             assert_eq!(resp.status(), 200);
-            assert_eq!(resp.text().await.expect("the liveness body reads"), "ok");
+            let body = tokio::time::timeout(STEP, resp.text())
+                .await
+                .expect("the liveness body arrives within a step")
+                .expect("the liveness body reads");
+            assert_eq!(body, "ok");
             assert_eq!(
                 fixture.node.native_pending(),
                 0,
