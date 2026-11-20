@@ -322,7 +322,7 @@ fn as_replayed(first: &AdminAnswer) -> AdminAnswer {
 #[tokio::test]
 async fn trust_digest_guard_rejects_stale_and_malformed_reviews_at_the_admin_boundary() {
     use super::{trust_decide_effect, trust_list_effect};
-    use busbar_contract::services::{Caller, HostServices, Ran};
+    use busbar_contract::services::{Caller, Ran};
     use busbar_kernel::host_services::InstanceFacts;
     use busbar_kernel::trust::book::Ruling;
     use busbar_kernel::trust::reverify::Policy;
@@ -570,7 +570,7 @@ fn trust_request(key: &str, body: &[u8]) -> crate::root::units_admin::AdminReque
 /// is refused before any claim or effect.
 #[tokio::test]
 async fn trust_approve_honours_idempotency_key() {
-    use busbar_contract::services::{Caller, HostServices};
+    use busbar_contract::services::Caller;
     use busbar_core_admin::KernelVerb;
     use busbar_kernel::host_services::InstanceFacts;
     use busbar_kernel::trust::book::Ruling;
@@ -724,7 +724,7 @@ const PIN_CANARY: &str = "pin-material-canary-5c3e";
 /// A bound-custody kernel admitting `inst/cp`, declared under a pin whose operator material is the
 /// canary and sighted at its declared fingerprint `fp`.
 async fn pinned_kernel() -> Arc<busbar_kernel::host_services::KernelServices> {
-    use busbar_contract::services::{Caller, HostServices};
+    use busbar_contract::services::Caller;
     use busbar_kernel::host_services::InstanceFacts;
     use busbar_kernel::trust::reverify::Policy;
     use busbar_kernel::trust::section::{DeclaredPin, TrustEntry};
@@ -893,7 +893,7 @@ async fn no_pin_material_anywhere() {
 async fn backend_kernel(
     backend: &Arc<busbar_kernel::persistence::test_backend::Backend>,
 ) -> Arc<busbar_kernel::host_services::KernelServices> {
-    use busbar_contract::services::{Caller, HostServices};
+    use busbar_contract::services::Caller;
     use busbar_kernel::host_services::{BlockingPool, InstanceFacts, KernelServices};
     use busbar_kernel::trust::reverify::Policy;
     use busbar_kernel::trust::section::TrustEntry;

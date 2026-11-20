@@ -23,6 +23,13 @@ name = "native_pack_fixture"
 path = "tests/fixtures/native_pack_fixture.rs"
 crate-type = ["cdylib"]
 
+# The reference plane image (DESIGN-REFINE §18) as a dropped-in cdylib: `scripts/test-libs.sh` builds it and signs it
+# with the test key for a transport's conformance. Never a row of dist/default; never in a release build.
+[[example]]
+name = "ref_plane"
+path = "tests/fixtures/ref_plane.rs"
+crate-type = ["cdylib"]
+
 [[test]]
 name = "canary_scan"
 path = "tests/canary_scan.rs"
@@ -74,6 +81,11 @@ path = "tests/cases.rs"
 [[test]]
 name = "c_alloc"
 path = "tests/c_alloc.rs"
+
+# C-RENDEZVOUS drives the reference plane image, whose one exported symbol (`busbar_plugin`) is this binary's own.
+[[test]]
+name = "c_rendezvous"
+path = "tests/c_rendezvous.rs"
 
 [features]
 # Host targets, off by default and never in a release build: a plugin repository enables one in its
