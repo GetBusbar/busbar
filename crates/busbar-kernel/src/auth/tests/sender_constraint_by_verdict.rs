@@ -35,9 +35,9 @@ fn deployment(linked: bool) -> Arc<crate::state::App> {
         issued: None,
     });
     if linked {
-        fresh.oauth_as = Some(Arc::new(()));
+        fresh.issuer = Some(Arc::new(()));
     } else {
-        fresh.oauth_as = None;
+        fresh.issuer = None;
     }
     app
 }
