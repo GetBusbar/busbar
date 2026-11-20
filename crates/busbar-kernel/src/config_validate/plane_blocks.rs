@@ -20,20 +20,3 @@ static PLANE_BLOCK_CHECK: std::sync::OnceLock<PlaneBlockCheck> = std::sync::Once
 pub fn install_plane_block_check(check: PlaneBlockCheck) {
     let _ = PLANE_BLOCK_CHECK.set(check);
 }
-
-/// Every refusal the planes raise over their blocks, in block order. With no check installed (a
-/// build with no composition root) nothing is judged here; each plane still refuses its block when
-/// its instance opens.
-pub(super) fn plane_block_refusals<'a>(
-    blocks: impl IntoIterator<Item = (&'a str, &'a Value)>,
-    errors: &mut Vec<String>,
-) {
-    let Some(check) = PLANE_BLOCK_CHECK.get() else {
-        return;
-    };
-    for (term, block) in blocks {
-        if let Err(refusals) = check(term, block) {
-            errors.extend(refusals);
-        }
-    }
-}
