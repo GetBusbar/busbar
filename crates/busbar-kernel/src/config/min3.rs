@@ -946,13 +946,14 @@ fn registration_parent(pointer: &str) -> Option<Vec<String>> {
             let mut decoded = String::new();
             let mut chars = token.chars();
             while let Some(c) = chars.next() {
-                decoded.push(match (c, c == '~') {
-                    (_, false) => c,
-                    (_, true) => match chars.next()? {
+                decoded.push(if c == '~' {
+                    match chars.next()? {
                         '0' => '~',
                         '1' => '/',
                         _ => return None,
-                    },
+                    }
+                } else {
+                    c
                 });
             }
             Some(decoded)
