@@ -30,6 +30,8 @@ ws                 BUSBAR_TEST_TRANSPORT_WS_CDYLIB              busbar-transport
 webhook-signature  BUSBAR_TEST_AUTH_WEBHOOK_SIGNATURE_CDYLIB    busbar-auth-webhook-signature
 webrequest         BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB           busbar-hook-webrequest
 oidc               BUSBAR_TEST_AUTH_OIDC_CDYLIB                 busbar-auth-oidc
+export-prometheus  BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB          busbar-export-prometheus
+export-webhook     BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB            busbar-export-webhook
 '
 
 test_lib() { # test_lib <name> <variable> <repository>
