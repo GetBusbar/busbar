@@ -937,10 +937,12 @@ async fn unbilled_a_count_refused_done_piece_bills_the_accepted_usage_once_and_a
     );
     assert_eq!(
         *r.rows.0.lock().unwrap(),
-        [format!(
-            "plane-usage-unread unit:{UNIT} lane:m reason:unpriced refused:class"
-        )],
-        "the refused report is audited with its reason"
+        [
+            format!("usage_class_undeclared unit:{UNIT} plane: class:?ad"),
+            format!("plane-usage-unread unit:{UNIT} lane:m reason:unpriced refused:class"),
+        ],
+        "the refused class is audited once (cut and escaped: plane text never shapes the row), then \
+         the refused report with its reason"
     );
     settle_failed(&r);
     assert_eq!(
@@ -1313,10 +1315,11 @@ async fn unbilled_a_count_refused_done_piece_straddling_the_deadline_bills_the_l
         assert_settled_once(r, 7, "the last accepted report (3 + 4)").await;
         assert_eq!(
             *r.rows.0.lock().unwrap(),
-            [format!(
-                "plane-usage-unread unit:{UNIT} lane:m reason:unpriced refused:class"
-            )],
-            "the refused report is audited once, with its reason"
+            [
+                format!("usage_class_undeclared unit:{UNIT} plane: class:?utput"),
+                format!("plane-usage-unread unit:{UNIT} lane:m reason:unpriced refused:class"),
+            ],
+            "the refused class and the refused report are each audited once"
         );
     }
     assert_eq!(

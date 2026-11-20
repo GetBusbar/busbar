@@ -76,7 +76,7 @@ pub(super) fn fields<'a>(
         }
         out.push((name, value));
     }
-    out.extend(named().map(|(name, value)| (&**name, FactRef::Text(&**value))));
+    out.extend(named().map(|(name, value)| (&**name, FactRef::Text(value))));
     out
 }
 
