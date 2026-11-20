@@ -227,7 +227,7 @@ fn the_request_paths_spans_reach_the_collector_as_1_5_5_named_them() {
     let (collector, seen) = common::otlp::collector();
     // The Bedrock routes carry their caller's credential in `authorization` (D_ROUTE_CRED_HEADER):
     // 1.6 serves such a route only once an auth instance reads that header, so the chain holds the
-    // distribution's linked SigV4 verifier (by its image identity) beside `keys`, as
+    // distribution's linked SigV4 verifier (its 1.5.5 module word `sigv4`) beside `keys`, as
     // sigv4_both_ways.rs does; a Bearer key is admitted there.
     let node = otlp_on(
         served(
@@ -235,10 +235,7 @@ fn the_request_paths_spans_reach_the_collector_as_1_5_5_named_them() {
             &upstream,
             "  span-pool:\n    members:\n      - { model: test-model }\n",
         )
-        .identity(
-            "aws",
-            "{ module: busbar-auth-sigv4, issued_kinds: [sigv4] }",
-        )
+        .identity("aws", "{ module: sigv4, issued_kinds: [sigv4] }")
         .chain("[keys, aws]"),
         collector,
     );
