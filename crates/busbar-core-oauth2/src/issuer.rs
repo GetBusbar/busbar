@@ -200,9 +200,7 @@ pub(crate) fn seal_signing_key(custody: &KeyCustody, plain: &[u8]) -> Result<Str
 /// The plaintext of an envelope [`seal_signing_key`] wrote, or `None` when this custody did not
 /// seal it (another at-rest key, or not an envelope at all).
 pub(crate) fn open_signing_key(custody: &KeyCustody, sealed: &str) -> Option<SecureString> {
-    if busbar_kernel::governance::at_rest::sealed_kid(sealed).is_none() {
-        return None;
-    }
+    busbar_kernel::governance::at_rest::sealed_kid(sealed)?;
     busbar_kernel::governance::at_rest::open(Some(custody), &signing_key_meta(), sealed)
 }
 
