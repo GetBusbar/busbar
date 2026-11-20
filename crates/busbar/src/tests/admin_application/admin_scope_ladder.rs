@@ -166,7 +166,8 @@ async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
     };
     let hook_body = json::json!({
         "name": "scoped-hook",
-        "config": {"kind": "tap", "module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}}
+        "config": {"kind": "tap", "module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"},
+            "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook, never dialed"}}
     })
     .to_string();
     let key_body = json::json!({"name": "k"}).to_string();

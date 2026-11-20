@@ -423,7 +423,8 @@ async fn test_admin_v1_audit_records_mutations() {
         .body(
             json::json!({
                 "name": name,
-                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "global": true}
+                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "global": true,
+                    "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook, never dialed"}}
             })
             .to_string(),
         )
@@ -775,7 +776,8 @@ async fn test_admin_v1_base_hook_is_read_only_via_api() {
     });
     document["hooks"] = json::json!({"pii-guard": {
         "module":"webrequest","kind":"gate","prompt":"no",
-        "settings":{"url":"http://127.0.0.1:1/"}
+        "settings":{"url":"http://127.0.0.1:1/"},
+        "insecure_transport":{"accept":"plaintext","reason":"loopback test hook, never dialed"}
     }});
     document["pools"]["hooks"] = json::json!(["pii-guard"]);
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
@@ -801,7 +803,8 @@ async fn test_admin_v1_base_hook_is_read_only_via_api() {
         .body(
             json::json!({
                 "name": "pii-guard",
-                "config": {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "prompt": "no", "global": true}
+                "config": {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "prompt": "no", "global": true,
+                    "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook, never dialed"}}
             })
             .to_string(),
         )
@@ -958,7 +961,8 @@ async fn base_hook_delete_conflict_outranks_a_stale_if_match() {
     });
     document["hooks"] = json::json!({"pii-guard": {
         "module":"webrequest","kind":"gate","prompt":"no",
-        "settings":{"url":"http://127.0.0.1:1/"}
+        "settings":{"url":"http://127.0.0.1:1/"},
+        "insecure_transport":{"accept":"plaintext","reason":"loopback test hook, never dialed"}
     }});
     document["pools"]["hooks"] = json::json!(["pii-guard"]);
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
