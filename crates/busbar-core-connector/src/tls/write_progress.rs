@@ -106,9 +106,19 @@ fn progress(value: WriteProgress) -> CarrierProgress {
 }
 
 /// Exclusive TLS writer. Neither its mutable session nor its raw carrier can escape.
+///
+/// Output is funded per phase. The plan's fixed part (record descriptors and chunk slots, made with
+/// the session) is held for life. Its output part (ciphertext and serialization ceilings) is held
+/// from before every call into the session until the session provably holds none of it again
+/// ([`crypto::output_retired`]), so an idle session holds only what it uses. The session allocates
+/// only inside those calls and never past the plan's limits, so it never allocates unfunded; a call
+/// the storage cannot fund is refused before the session runs.
 pub(super) struct TrackedTls<IO> {
     stream: tokio_rustls::TlsStream<IO>,
     observation: Arc<Snapshot>,
+    // After the stream: the output backing is gone before its funding returns.
+    output: Option<StorageCredit>,
+    output_bytes: usize,
     // Declared last so TLS record and handshake backing is gone before capacity returns.
     _credit: StorageCredit,
 }
@@ -122,6 +132,12 @@ impl<IO> TrackedTls<IO> {
             stream: funded.stream.into(),
             credit: funded.credit,
         };
+        let output_bytes = crypto::output_backing_bytes(&plan)
+            .ok_or_else(|| io::Error::other("TLS output plan exceeds the address space"))?;
+        let output = funded
+            .credit
+            .split(output_bytes)
+            .map_err(io::Error::other)?;
         let limits = WriteTrackingLimits {
             max_pending_records: plan.limits().pending_records.get(),
         };
@@ -138,10 +154,39 @@ impl<IO> TrackedTls<IO> {
             Self {
                 stream: funded.stream,
                 observation,
+                output: Some(output),
+                output_bytes,
                 _credit: funded.credit,
             },
             reader,
         ))
+    }
+
+    /// Hold the plan's output part before a call into the session; refused, the call is not made.
+    fn fund(&mut self) -> io::Result<()> {
+        if self.output.is_none() {
+            let credit = self
+                ._credit
+                .source()
+                .try_reserve(self.output_bytes)
+                .map_err(io::Error::other)?;
+            self.output = Some(credit);
+        }
+        Ok(())
+    }
+
+    /// After a call: return the output part once the session holds none of its backing.
+    fn settle(&mut self) {
+        if self.output.is_none() {
+            return;
+        }
+        let retired = match &mut self.stream {
+            tokio_rustls::TlsStream::Client(client) => crypto::output_retired(client.get_mut().1),
+            tokio_rustls::TlsStream::Server(server) => crypto::output_retired(server.get_mut().1),
+        };
+        if retired {
+            self.output = None;
+        }
     }
 
     fn publish(&self) {
@@ -169,15 +214,34 @@ impl<IO> Drop for TrackedTls<IO> {
     }
 }
 
+impl<IO: AsyncRead + AsyncWrite + Unpin> TrackedTls<IO> {
+    /// One funded call into the session. `rest` says the caller has reached a resting point (a
+    /// read waiting for the peer, a completed flush or shutdown): only then is the output part
+    /// offered back, so a busy connection is not refunded and charged again between its writes.
+    fn funded<T>(
+        &mut self,
+        call: impl FnOnce(Pin<&mut tokio_rustls::TlsStream<IO>>) -> Poll<io::Result<T>>,
+        rest: impl FnOnce(&Poll<io::Result<T>>) -> bool,
+    ) -> Poll<io::Result<T>> {
+        if let Err(error) = self.fund() {
+            return Poll::Ready(Err(error));
+        }
+        let result = call(Pin::new(&mut self.stream));
+        if rest(&result) {
+            self.settle();
+        }
+        self.publish();
+        result
+    }
+}
+
 impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncRead for TrackedTls<IO> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let result = Pin::new(&mut self.stream).poll_read(cx, buf);
-        self.publish();
-        result
+        self.funded(|stream| stream.poll_read(cx, buf), Poll::is_pending)
     }
 }
 
@@ -187,9 +251,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TrackedTls<IO> {
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let result = Pin::new(&mut self.stream).poll_write(cx, bytes);
-        self.publish();
-        result
+        self.funded(|stream| stream.poll_write(cx, bytes), |_| false)
     }
 
     fn poll_write_vectored(
@@ -197,9 +259,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TrackedTls<IO> {
         cx: &mut Context<'_>,
         slices: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        let result = Pin::new(&mut self.stream).poll_write_vectored(cx, slices);
-        self.publish();
-        result
+        self.funded(|stream| stream.poll_write_vectored(cx, slices), |_| false)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -207,14 +267,10 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TrackedTls<IO> {
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let result = Pin::new(&mut self.stream).poll_flush(cx);
-        self.publish();
-        result
+        self.funded(|stream| stream.poll_flush(cx), Poll::is_ready)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let result = Pin::new(&mut self.stream).poll_shutdown(cx);
-        self.publish();
-        result
+        self.funded(|stream| stream.poll_shutdown(cx), Poll::is_ready)
     }
 }

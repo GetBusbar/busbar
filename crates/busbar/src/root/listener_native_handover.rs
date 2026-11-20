@@ -645,9 +645,8 @@ pub(crate) fn adopt<S>(
         progress,
         wiring: Wiring {
             delivery: ledger,
-            registrations: registered,
-            feeds: fed,
-            inbound,
+            // Made here, kept for the adopted session's life.
+            lanes: session::SessionLanes::made(registered, fed, inbound),
             close: closed,
             write_timeout: limits.write_timeout,
             drain_grace: limits.drain_grace,

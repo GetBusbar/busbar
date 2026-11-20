@@ -696,7 +696,10 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         let s = self.0;
         // A walk that ended on a member whose credential could not be presented is no overload: a retry
         // meets the same refusal, so the exhausted answer states no wait (P094 ruling, NEEDS 163).
-        if s.far.get().is_some_and(|far| far.credential_refused(s.token)) {
+        if s.far
+            .get()
+            .is_some_and(|far| far.credential_refused(s.token))
+        {
             return None;
         }
         s.exhausted_wait.get()

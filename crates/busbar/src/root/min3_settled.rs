@@ -18,7 +18,7 @@ pub(super) fn answer(
     let config = json::parse_value(settled.config_json.as_slice())
         .map_err(|_| format!("CONFIG: instance {index} returned invalid CONFIG"))?;
     let registrations: Vec<_> = described
-        .paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+        .registration_paths()
         .collect();
     let core = busbar_kernel::upstreams::core_secret_paths(&config, &registrations)
         .map_err(|errors| format!("CONFIG: instance {index}: {}", errors.join("; ")))?;

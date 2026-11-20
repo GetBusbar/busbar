@@ -150,7 +150,7 @@ async fn serve(tag: &str, shape: Shape) -> Served {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([0x42u8; 32])).expect("write the signing input");
     std::fs::write(&operator_token, TOKEN).expect("write the operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let plugin_document = crate::root::test_plugins::config_document(
         &crate::root::test_plugins::trusted_config(&directory),
     );

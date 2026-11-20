@@ -548,6 +548,9 @@ pub(crate) struct ConfiguredSectionPool {
 pub(crate) struct DeclaredPaths {
     pub(crate) groups: Vec<String>,
     pub(crate) upstreams: Vec<String>,
+    /// The plane states dialects and declares member paths: its members and groups are the
+    /// provider catalog's (ROOT-TERM-CUT G4), so no section walk is read for it.
+    pub(crate) catalog: bool,
 }
 
 /// Each plane section's member groups, read where its plane declares them through THE ONE READER
@@ -567,6 +570,9 @@ pub(crate) fn section_pools(
         .iter()
         .map(|(instance, section)| {
             let declared = paths.get(*instance);
+            if declared.is_some_and(|paths| paths.catalog) {
+                return Ok(((*instance).to_owned(), Arc::new(BTreeMap::new())));
+            }
             let groups: Vec<&str> = declared
                 .map(|paths| paths.groups.iter().map(String::as_str).collect())
                 .unwrap_or_default();

@@ -16,6 +16,9 @@ mod write_progress;
 #[cfg(test)]
 mod write_progress_tests;
 
+#[cfg(test)]
+mod funding_tests;
+
 use busbar_contract::transport::wire::{ConnectionSecurity, SecuredIo, SecuredIoFut};
 use busbar_kernel::config::secret::SecretResolver;
 use busbar_kernel::config::sections::TlsCfg;
