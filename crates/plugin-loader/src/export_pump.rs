@@ -29,7 +29,7 @@ use busbar_contract::export_calls::{
 use busbar_contract::route::Route;
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::caller::{CallStack, InstanceLimits};
+use busbar_plugin_abi::host_side::caller::CallStack;
 use busbar_plugin_abi::kinds::export::export as x;
 
 use busbar_ports::export::{Delivered, ExportPort, FamilyIn, SampleIn};
@@ -499,6 +499,17 @@ impl std::fmt::Debug for PortDoor {
     }
 }
 
+/// What a candidate's door owns of its own, built once when the candidate is prepared
+/// (`off_path::export_pump`): its label, its per-delivery deadline, the streams its mask names and
+/// the routes its scopes mount.
+pub(crate) struct DoorParts {
+    pub(crate) label: Box<str>,
+    pub(crate) timeout: Duration,
+    pub(crate) streams: Vec<u8>,
+    pub(crate) routes: Vec<Route>,
+    pub(crate) public_routes: Vec<String>,
+}
+
 impl PortDoor {
     /// Close intake and drain accepted work. Repeated calls may shorten, never extend, the deadline.
     pub fn begin_drain(&self, deadline: Instant) {
@@ -563,42 +574,26 @@ impl PortDoor {
         report
     }
 
-    /// Starts the instance's pump over `port`. `label` is the operator's instance name; `limits` its
-    /// `limits` (only `timeout_ms` is read here: the per-delivery deadline, 0 = [`DEFAULT_DELIVER_TIMEOUT`]);
-    /// `clock` the node's host clock, read once per delivery.
-    pub fn open(
-        label: &str,
+    /// Assemble a candidate's door from the parts [`PortDoor::prepare`] built for it off the request
+    /// path, without starting its pump.
+    pub(crate) fn assemble(
+        parts: DoorParts,
         port: Arc<dyn ExportPort>,
         disk: Arc<dyn DestAppend>,
-        limits: &InstanceLimits,
-        observer: Arc<dyn ExportObserver>,
-        clock: HostClock,
-    ) -> Result<Arc<Self>, String> {
-        let door = Self::prepare(label, port, disk, limits, observer, clock);
-        door.start()?;
-        Ok(door)
-    }
-
-    /// Construct a candidate's complete delivery adapter without starting its pump.
-    pub fn prepare(
-        label: &str,
-        port: Arc<dyn ExportPort>,
-        disk: Arc<dyn DestAppend>,
-        limits: &InstanceLimits,
         observer: Arc<dyn ExportObserver>,
         clock: HostClock,
     ) -> Arc<Self> {
-        let timeout = match limits.timeout_ms {
-            0 => DEFAULT_DELIVER_TIMEOUT,
-            ms => Duration::from_millis(u64::from(ms)),
-        };
-        let streams = stream_ids(port.streams());
-        let routes = crate::off_path::export_pump::routes(port.scopes());
-        let public_routes = crate::off_path::export_pump::public_routes(port.scopes());
+        let DoorParts {
+            label,
+            timeout,
+            streams,
+            routes,
+            public_routes,
+        } = parts;
         let shared = Arc::new(Shared {
             binding: ArcSwap::from_pointee(ExportBinding { port, disk }),
             observer,
-            label: label.into(),
+            label,
             timeout,
             clock,
             queue: Mutex::new(VecDeque::new()),
