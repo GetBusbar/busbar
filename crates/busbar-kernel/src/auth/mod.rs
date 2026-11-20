@@ -1286,9 +1286,21 @@ async fn run_admin_chain(
                 carried.denial = Some(reason);
                 return (ChainVerdict::Denied, None);
             }
-            KeysAdmin::Identified(verdict) => {
+            KeysAdmin::Identified(verdict, core) => {
                 if admin_sender_constraint::downgraded(app, crate::config::KEYS_MODULE, headers) {
                     return (ChainVerdict::Denied, None);
+                }
+                // A native admin request is executed only under a prepared native identity: the
+                // key's, verified by core alone (no instance is ever handed a core-signed token).
+                if let (Some(native), Some(invocation)) = (app.native_admin.as_ref(), invocation) {
+                    let request = std::sync::Arc::clone(&invocation.request);
+                    match native.keys_identity(invocation.cx, request, core) {
+                        Some(prepared) => carried.native = Some(prepared),
+                        None => {
+                            carried.no_verdict = true;
+                            return (ChainVerdict::Denied, None);
+                        }
+                    }
                 }
                 return (verdict, None);
             }
