@@ -811,6 +811,7 @@ async fn run_one<N: Needs>(
         Need::Secret { handle } => needs.secret(cx, handle, res).await,
         Need::Record(n) => needs.record(cx, n, res).await,
         Need::Directory(n) => needs.directory(cx, n, res).await,
+        Need::Child { payload } => needs.child(cx, payload, res).await,
     }
 }
 
@@ -827,6 +828,8 @@ pub enum Need<'a> {
     Secret { handle: u32 },
     Record(RecordNeed<'a>),
     Directory(DirNeed<'a>),
+    /// DESIGN-REFINE section 23: the payload of the one child request the calling instance's grant names.
+    Child { payload: &'a [u8] },
 }
 
 const INVALID: NeedErr = NeedErr::Invalid;
