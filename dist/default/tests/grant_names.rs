@@ -87,7 +87,9 @@ fn allowed_root_term_is_the_grant_name_of_every_plane() {
         }
         let minted = reply.json();
         if minted[field.as_str()] != json!(["*"]) {
-            failures.push(format!("{field}: the minted key does not state it: {minted}"));
+            failures.push(format!(
+                "{field}: the minted key does not state it: {minted}"
+            ));
         }
         let misnamed: Vec<String> = minted
             .as_object()
