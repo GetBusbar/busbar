@@ -19,8 +19,8 @@
 mod common;
 mod e2e_support;
 
+use busbar_contract::json::json;
 use e2e_support::{chat_answer, post_json, Deployment, Node, Scripted};
-use serde_json::json;
 
 /// The model the calls name, the only lane the rate card prices.
 const MODEL: &str = "admin-mutation-model";

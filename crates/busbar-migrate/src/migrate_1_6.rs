@@ -168,6 +168,26 @@ fn retire_route_policy_header(
     Ok(())
 }
 
+/// `advanced.worker_threads` is carried unchanged: 1.6.0 reads a positive count as 1.5.5 did. The
+/// one value 1.5.5 ran differently is `0`, which it warned about and ignored (running the default
+/// count) and 1.6.0 refuses; it is removed and reported, so the default count runs as before.
+/// Decided on the resolved value (a `${WORKERS}` that resolves to 0 is the same value).
+fn carry_worker_threads(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) {
+    if resolved.at("advanced").at("worker_threads").as_u64() != Some(0) {
+        return;
+    }
+    if let Some(advanced) = mapping_mut(root, "advanced") {
+        if remove_kept(advanced, "worker_threads").is_some() {
+            report.push(
+                "advanced.worker_threads: 0 removed (1.5.5 ignored it and ran the default worker \
+                 count; 1.6.0 refuses 0); the default count, one data worker per CPU core the \
+                 process may use, runs as before"
+                    .into(),
+            );
+        }
+    }
+}
+
 /// A root `rate_card.<model>.cache_write_utok: 0` is the 1.5.5 spelling of "no separate write
 /// tariff": 1.5.5 billed cache writes inside the input. The key is removed and writes price at
 /// `input_utok`, never 0. Decided on the resolved value (a `${RATE}` that resolves to 0 is the same

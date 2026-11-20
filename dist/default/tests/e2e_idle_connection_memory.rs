@@ -152,7 +152,10 @@ fn plain_idle_connections() {
 /// `GET /healthz` 200.
 fn tls_idle_connections() {
     let node = Node::boot(true);
-    let config = node.client_config.clone().expect("a TLS node's client config");
+    let config = node
+        .client_config
+        .clone()
+        .expect("a TLS node's client config");
     node.warm();
     std::thread::sleep(Duration::from_millis(500));
     let before = node.resident();
@@ -289,7 +292,8 @@ fn whole(raw: &[u8]) -> Option<u16> {
     let done = if chunked {
         rest.ends_with(b"0\r\n\r\n")
     } else {
-        rest.len() >= length.unwrap_or_else(|| panic!("a kept-alive answer states its length: {head}"))
+        rest.len()
+            >= length.unwrap_or_else(|| panic!("a kept-alive answer states its length: {head}"))
     };
     done.then_some(status)
 }
@@ -459,7 +463,14 @@ providers: {{}}
         status
             .lines()
             .find_map(|line| line.strip_prefix("VmRSS:"))
-            .and_then(|value| value.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+            .and_then(|value| {
+                value
+                    .trim()
+                    .trim_end_matches("kB")
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            })
             .map(|kb| kb * 1024)
             .expect("VmRSS in the node's /proc status")
     }
