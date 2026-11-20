@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! SECURITY + CONFORMANCE (LLM-XAPIKEY): the Anthropic SDK presents its key in `x-api-key`, never
-//! in `Authorization`. Through the real binary on a keys chain, a key the operator minted and the
-//! caller presents in `x-api-key` is served on `POST /v1/messages`, `GET /v1/models` and
-//! `GET /v1/models/{id}`, exactly as the same key in `Authorization: Bearer` is. The upstream is
-//! dialled with the provider's credential and never sees the caller's key; a request with no
+//! SECURITY + CONFORMANCE (LLM-XAPIKEY): the Anthropic SDK sends `x-api-key` (and, with an auth
+//! token, `Authorization: Bearer`). Through the real binary on a keys chain with no auth instance,
+//! a request whose head carries client credential fields the chain did not read (`x-api-key`,
+//! `Cookie`) beside the key it did is served on `POST /v1/messages`, `GET /v1/models` and
+//! `GET /v1/models/{id}`: the plane is lent none of them, and the session expects exactly that lent
+//! head (before LLM-XAPIKEY it expected the unread fields too and answered 502). The upstream is
+//! dialled with the provider's credential and never sees any caller credential; a request with no
 //! credential is answered the one unverified answer; a key not granted the model is refused 403
 //! before any far end is dialled.
 
@@ -230,11 +232,13 @@ mod e2e_x_api_key_caller {
             "the far end is dialled with the provider's credential"
         );
         for (head, body) in received.lock().expect("the requests").iter() {
-            assert!(
-                !head.contains(open.token.as_str())
-                    && !String::from_utf8_lossy(body).contains(open.token.as_str()),
-                "the caller's key never reaches a far end"
-            );
+            let body = String::from_utf8_lossy(body);
+            for secret in [open.token.as_str(), "xkey-caller-cookie"] {
+                assert!(
+                    !head.contains(secret) && !body.contains(secret),
+                    "no caller credential ever reaches a far end"
+                );
+            }
         }
     }
 

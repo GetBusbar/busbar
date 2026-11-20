@@ -2,42 +2,56 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The native signed-ingress verifier: what is read before a signature is judged, what a
-//! signature admits, and what a sender is told when it admits nothing. The signature itself is
-//! core's Standard Webhooks check (`ingress::signed_ingress::check`: HMAC-SHA256 over
-//! `id.timestamp.body` in its parts, constant-time, five minutes either way), so a wrong
-//! signature, a stale timestamp and a changed body are refused by real arithmetic.
+//! signature admits, and what a sender is told when it admits nothing. The verifier is the
+//! production one: the route's chain ([`ChainSignature`]) over a charged snapshot of the request,
+//! its one auth instance answering at the auth port, and the replay book the chain claims in. The
+//! instance's signature check is core's Standard Webhooks check
+//! (`ingress::signed_ingress::check`: HMAC-SHA256 over `id.timestamp.body` in its parts,
+//! constant-time, five minutes either way), so a wrong signature, a stale timestamp and a changed
+//! body are refused by real arithmetic.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use busbar_contract::crypto;
+use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL};
-use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_plugin_abi::host_side::caller::Caller as AbiCaller;
+use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_plugin_abi::records::{tag, Records, Reply, U64Rec, Writer};
+use busbar_ports::auth::{
+    decode_verify_ok, AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut,
+    UpstreamIn, Verify, VerifyAnswer, VerifyOk,
+};
+use busbar_ports::PortError;
 
 use super::*;
 use crate::auth::admission_table::{decide, Authority, Decision, Refusal, Step, Target};
+use crate::auth::native_chain::{AuthInstance, AuthOwners, OpenedAuth};
 use crate::auth::reference_plane;
+use crate::auth::verdicts::{VerdictPolicy, Verdicts};
+use crate::inbound::request_snapshot::SnapshotInput;
 use crate::ingress::signed_ingress::{check, TOLERANCE_S};
+use crate::issued::IssuedCredentials;
+use crate::limits::process_admission::{AdmissionClass, ProcessAdmission, RequestLease};
+use crate::plane_driver::port_intents::Namespace;
+use crate::plane_grants::{KeyRefresh, ReplayGuard};
+use crate::plugin_records::RecordsDenied;
 
 const NOW: u64 = 1_800_000_000;
 const SECRET: &[u8] = b"a-signing-secret-of-thirty-two-b";
 const BOUND: u64 = 4096;
 const BODY: &[u8] = br#"{"type":"response.completed","data":{"id":"resp_1"}}"#;
 
-/// One received webhook.
+/// One received webhook, before the listener charges its snapshot ([`Fixture::request`]).
 struct Webhook {
     headers: Vec<(String, Vec<u8>)>,
     body: Vec<u8>,
     now_s: u64,
-}
-
-impl Received for Webhook {
-    fn raw_body(&self) -> &[u8] {
-        &self.body
-    }
 }
 
 fn signature(id: &str, timestamp: u64, body: &[u8]) -> String {

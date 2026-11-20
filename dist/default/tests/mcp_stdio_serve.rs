@@ -50,13 +50,36 @@ fn token_for(aud: &str) -> String {
     common::credentials::token_for("e2e", &["tester"], aud)
 }
 
+/// The token-verifying `kind: auth` image the battery's identity provider runs: a native MIN-3
+/// image, so its stamp names it and its header's `former_names` complete its signed manifest (the
+/// loader refuses a manifest that disagrees with the stamp).
+fn idp_image() -> PathBuf {
+    common::plugins::token_verifier_cdylib_path().unwrap_or_else(|| {
+        common::plugins::missing(
+            "pinned token-verifying `kind: auth` plugin's",
+            common::plugins::BUILD_PINNED,
+        )
+    })
+}
+
+/// The module word `identity-providers.idp.module` names: the image's stamped identity.
+fn idp_module() -> String {
+    common::plugins::native_image(&idp_image()).name
+}
+
 fn install_auth_plugin(dir: &Path) {
-    common::credentials::install_auth_plugin(
-        &dir.join("plugins"),
-        "e2e-idp-module",
-        "e2e-idp",
-        true,
+    let library = idp_image();
+    let manifest =
+        common::plugins::native_manifest("auth", &library, common::plugins::FIXTURE_PUBLISHER);
+    let name = manifest.name.clone();
+    let image = std::fs::read(&library).expect("the token-verifying image reads");
+    let archive = common::plugins::signed(
+        &common::credentials::harness_release_key(),
+        manifest,
+        &image,
     );
+    std::fs::write(dir.join("plugins").join(format!("{name}.tar.gz")), archive)
+        .expect("stage the signed token-verifying archive");
     common::fresh_namespace::stage(dir);
 }
 
@@ -68,15 +91,18 @@ fn write_configs(dir: &Path, extra: &str) {
     let provider_lanes = cfg!(linked_section_pools);
     std::fs::write(
         dir.join("providers.yaml"),
+        // `error_map` is required on a written catalog entry (the llm plane's provider schema).
         if provider_lanes {
-            "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n"
+            "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n"
         } else {
             "{}\n"
         },
     )
     .unwrap();
+    // The provider is only the catalog a linked llm plane requires; no stdio case dials it, so it
+    // holds no credential (none could go to its cleartext origin).
     let providers = if provider_lanes {
-        "providers:\n  mock:\n    api_key: { env: MOCK_KEY }\nmodels:\n  test-model:\n    provider: mock\n"
+        "providers:\n  mock:\n    api_key: none\nmodels:\n  test-model:\n    provider: mock\n"
     } else {
         ""
     };
