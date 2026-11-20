@@ -9,16 +9,33 @@
 
 // --- hooks::text_cut ---
 
-/// `hooks::text_cut`: a plugin's name, keyed once on its first cut text and shared from then on.
+/// `hooks::text_cut`: mark `field` cut for `plugin` (the first cut of that field, or of anything
+/// from that plugin): its shared name, and whether this was the first such cut. A plugin's name is
+/// keyed once, on its first cut text, and shared from then on.
 #[cold]
-pub(crate) fn first_text_cut(
-    warned: &mut foldhash::HashMap<std::sync::Arc<str>, u8>,
+pub(crate) fn text_cut_latch(
     plugin: &str,
-    bits: u8,
-) -> std::sync::Arc<str> {
-    let name: std::sync::Arc<str> = std::sync::Arc::from(plugin);
-    warned.insert(std::sync::Arc::clone(&name), bits);
-    name
+    field: busbar_contract::hook_wire::reply::TextField,
+) -> (std::sync::Arc<str>, bool) {
+    use crate::hooks::text_cut::{bit, WARNED};
+    let mut guard = WARNED.write().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(foldhash::HashMap::default);
+    match map
+        .get_key_value(plugin)
+        .map(|(name, _)| std::sync::Arc::clone(name))
+    {
+        Some(name) => {
+            let bits = map.entry(std::sync::Arc::clone(&name)).or_default();
+            let first = *bits & bit(field) == 0;
+            *bits |= bit(field);
+            (name, first)
+        }
+        None => {
+            let name: std::sync::Arc<str> = std::sync::Arc::from(plugin);
+            map.insert(std::sync::Arc::clone(&name), bit(field));
+            (name, true)
+        }
+    }
 }
 
 // Sections as submodules (cold/<section>.rs), so the slices that fill them do not collide.
@@ -28,14 +45,32 @@ pub(crate) mod governance;
 pub(crate) mod host;
 // --- plane_driver::far_end ---
 
-/// `plane_driver::far_end`: a provider's credential refusal, keyed once, on its first refusal.
+/// `plane_driver::far_end`: whether `provider`'s credential refusal `err` is news worth a WARN
+/// (its first refusal, or a cause other than its last), keeping each provider's last cause. Reached
+/// only when a dial's credential is refused; a provider is keyed once, on its first refusal.
 #[cold]
-pub(crate) fn far_end_first_refusal(
-    last: &mut foldhash::HashMap<String, busbar_contract::conn::ConnError>,
+pub(crate) fn far_end_refusal_changed(
     provider: &str,
     err: busbar_contract::conn::ConnError,
-) {
-    last.insert(provider.to_owned(), err);
+) -> bool {
+    static LAST: std::sync::OnceLock<
+        std::sync::Mutex<foldhash::HashMap<String, busbar_contract::conn::ConnError>>,
+    > = std::sync::OnceLock::new();
+    let mut last = LAST
+        .get_or_init(std::sync::Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match last.get_mut(provider) {
+        Some(seen) if *seen == err => false,
+        Some(seen) => {
+            *seen = err;
+            true
+        }
+        None => {
+            last.insert(provider.to_owned(), err);
+            true
+        }
+    }
 }
 
 // --- plane_driver (door, registry, serve, dispatch, slots, needs, route_tables, timing, authenticated_route) ---
