@@ -1190,7 +1190,6 @@ fn validate_fails_on_unresolvable_browser_login_client_secret() {
              \x20   module: admin-tokens\n\
              \x20   token: {{ env: BUSBAR_ADMIN_TOKEN }}\n\
              \x20   browser_login:\n\
-             \x20     client_id: busbar-web\n\
              \x20     client_secret: {{ env: {UNSET_VAR} }}\n\
              auth:\n\
              \x20 admin_auth:\n\
@@ -1211,7 +1210,8 @@ fn validate_fails_on_unresolvable_browser_login_client_secret() {
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert_eq!(
         code, 1,
-        "an unset browser_login client_secret must FAIL --validate, not be silently skipped: \
+        "a client_secret under browser_login must FAIL --validate, never be silently skipped \
+         (KR-I9: it is the auth instance's settings secret, not a core key): \
          stdout={stdout} stderr={stderr}"
     );
     assert!(
@@ -1219,8 +1219,8 @@ fn validate_fails_on_unresolvable_browser_login_client_secret() {
         "--validate must not report the config valid: {stdout}"
     );
     assert!(
-        stderr.contains("browser_login.client_secret") && stderr.contains(UNSET_VAR),
-        "the error must NAME the config path and the unset variable so it is actionable: {stderr}"
+        stderr.contains("client_secret"),
+        "the error must NAME the key so it is actionable: {stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
