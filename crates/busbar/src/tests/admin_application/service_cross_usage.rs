@@ -4,7 +4,7 @@
 use crate::root::test_plugins as plugins;
 use busbar_contract::json::{self, JsonValueTrait};
 use busbar_kernel::cost::{
-    self as ledger_cost, Author, PriceEntryDraft, History, LedgerEntry, RateCard,
+    self as ledger_cost, Author, History, LedgerEntry, PriceEntryDraft, RateCard,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;

@@ -314,7 +314,7 @@ impl Progress {
         let kernel = sources.and_then(|s| s.late.kernel());
         let records = kernel.as_ref().map_or(0, |k| k.pending().queued());
         // The kernel's door-era open units are deleted (cut); the native seams are the only producer.
-        let open_units = super::plane_node::node().native_open_unit_count();
+        let open_units = self.node.native_open_unit_count();
         let journal = sources
             .and_then(|s| s.journal.as_ref())
             .map_or(0, |j| j.pending_records());

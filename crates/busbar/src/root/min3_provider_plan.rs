@@ -128,17 +128,14 @@ pub(crate) fn capture(
         if !super::min3_auth::opens_instance(provider) {
             continue;
         }
-        let identity = files
-            .images
-            .identity_of(&provider.module)
-            .ok_or_else(|| {
-                unadmitted_auth_refusal(
-                    cfg.plugins.enabled,
-                    &cfg.plugins.dir,
-                    name,
-                    &provider.module,
-                )
-            })?;
+        let identity = files.images.identity_of(&provider.module).ok_or_else(|| {
+            unadmitted_auth_refusal(
+                cfg.plugins.enabled,
+                &cfg.plugins.dir,
+                name,
+                &provider.module,
+            )
+        })?;
         if files
             .images
             .described(&identity)

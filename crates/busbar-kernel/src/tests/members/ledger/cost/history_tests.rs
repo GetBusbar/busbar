@@ -3,7 +3,7 @@
 
 use super::fixtures::*;
 use busbar_kernel_ledger::cost::{
-    price, price_fail_closed, Author, PriceEntryDraft, History, HistorySeq, LaneClass, Posting,
+    price, price_fail_closed, Author, History, HistorySeq, LaneClass, Posting, PriceEntryDraft,
     RateCard, Unpriceable, STANDARD_TIER_BP,
 };
 

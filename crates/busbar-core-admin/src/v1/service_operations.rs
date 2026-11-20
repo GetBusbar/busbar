@@ -2151,7 +2151,7 @@ fn price_selected_metering_row(
 mod selected_meter_pricing_tests {
     use super::*;
     use busbar_contract::records::{MeteringPricingV1 as Pricing, MeteringRow};
-    use busbar_kernel::cost::{Author, PriceEntryDraft, History, RateCard};
+    use busbar_kernel::cost::{Author, History, PriceEntryDraft, RateCard};
 
     fn row(pricing: Pricing, version: String) -> MeteringRow {
         MeteringRow {

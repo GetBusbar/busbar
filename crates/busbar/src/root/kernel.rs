@@ -346,7 +346,7 @@ impl RootHistory {
         journalled: Vec<JournalledPriceTable>,
         held: Vec<PriceTableApplied>,
     ) -> RestoredHistory {
-        use busbar_kernel_ledger::cost::{PriceEntryDraft, History};
+        use busbar_kernel_ledger::cost::{History, PriceEntryDraft};
         let mut refused: Vec<CorrectionRefused> = Vec::new();
         let mut opening: Option<PriceEntryDraft> = None;
         let mut rest: Vec<JournalledPriceTable> = Vec::new();
@@ -434,7 +434,9 @@ impl RootHistory {
         records: Option<&[busbar_kernel_wal::JournalRecord]>,
     ) -> Result<(), PriceTableBootError> {
         let store = self.store.get().ok_or_else(|| {
-            PriceTableBootError::Store("canonical price history requires the configured CoreStore".into())
+            PriceTableBootError::Store(
+                "canonical price history requires the configured CoreStore".into(),
+            )
         })?;
         self.boot_store(store, records)
             .await

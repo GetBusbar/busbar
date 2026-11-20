@@ -734,7 +734,9 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
         assert_eq!(handle.load().config_version, before.config_version + 1);
         assert_eq!(store.own(), Some((candidate, card)));
         assert_eq!(
-            PriceTableRepricer.era_at(busbar_kernel::store::now_ms()).entry_id,
+            PriceTableRepricer
+                .era_at(busbar_kernel::store::now_ms())
+                .entry_id,
             Some(candidate.id())
         );
         assert!(store.pending().is_none());
@@ -1396,7 +1398,7 @@ fn keyed_correction_fixture() -> (
     super::Correction,
     busbar_kernel_ledger::cost::EntryKey,
 ) {
-    use busbar_kernel_ledger::cost::{Author, PriceEntryDraft, EntryKey, History, RateCard};
+    use busbar_kernel_ledger::cost::{Author, EntryKey, History, PriceEntryDraft, RateCard};
     let key = EntryKey::new(100, [9; 8], 0);
     let mut history = History::new();
     history.insert(
@@ -1424,7 +1426,7 @@ fn keyed_correction_fixture() -> (
 
 #[test]
 fn correction_keys_and_pinned_boundaries_survive_a_late_lower_peer_key() {
-    use busbar_kernel_ledger::cost::{Author, PriceEntryDraft, EntryKey, RateCard};
+    use busbar_kernel_ledger::cost::{Author, EntryKey, PriceEntryDraft, RateCard};
     let (mut history, correction, key) = keyed_correction_fixture();
     let (sealed, expected) = correction
         .draft_over(history.current())
@@ -1507,7 +1509,7 @@ fn correction_rebuild_refuses_unknown_keys_digest_mismatches_and_ordinary_legacy
 
 #[test]
 fn legacy_correction_replay_uses_original_identity_and_checks_the_original_sole_base() {
-    use busbar_kernel_ledger::cost::{Author, PriceEntryDraft, EntryKey, HistorySeq, RateCard};
+    use busbar_kernel_ledger::cost::{Author, EntryKey, HistorySeq, PriceEntryDraft, RateCard};
     let (mut history, correction, key) = keyed_correction_fixture();
     let legacy = super::CorrectionBase::LegacyOrdinal {
         seq: HistorySeq(0),
@@ -1537,7 +1539,7 @@ fn legacy_correction_replay_uses_original_identity_and_checks_the_original_sole_
 
 #[test]
 fn an_actual_known_zero_opening_key_is_not_an_unattached_card_sentinel() {
-    use busbar_kernel_ledger::cost::{Author, PriceEntryDraft, EntryKey, History, RateCard};
+    use busbar_kernel_ledger::cost::{Author, EntryKey, History, PriceEntryDraft, RateCard};
     let (_, correction, _) = keyed_correction_fixture();
     let mut history = History::new();
     history.append(PriceEntryDraft {
