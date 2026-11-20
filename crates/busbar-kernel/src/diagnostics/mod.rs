@@ -1343,13 +1343,11 @@ diagnostics! {
         example "auth:\n  admin_auth:\n    - <auth instance>: { max_admin_scope: keys }",
         detail "auth.admin_auth entry '<auth instance>' max_admin_scope: keys -> full (the delegated keys scope is retired in 1.5.2; tighten to read-only if full is too broad)";
 
-    MIGRATE_EMPTY_ALLOWED_POOLS_FLIPPED = 3407, Config, Actionable, "migrate-empty-allowed-pools-flipped", "1.6.0", false,
-        "An empty allowed_pools list now means no pools",
-        "Before 1.5.0 an empty `allowed_pools: []` on a role binding meant every pool; since 1.5.0 it means no pool. The migration keeps the list as written, so the role now reaches nothing.",
-        "If the role should reach every pool, delete the `allowed_pools` line (omitted means all). If it should reach none, keep `[]`."
-        => migrate_empty_allowed_pools_flipped(module, role) "auth.role_bindings.{module}.{role}.allowed_pools: [] - the MEANING of an empty list FLIPPED in 1.5.0: it used to mean ALL pools, it now means NO pools. If this role should reach every pool, DELETE the allowed_pools line (omitted = all); if it should reach none, keep []",
-        example "auth:\n  role_bindings:\n    <auth instance>:\n      engineers: { allowed_pools: [] }",
-        detail "auth.role_bindings.<auth instance>.engineers.allowed_pools: [] - the MEANING of an empty list FLIPPED in 1.5.0: it used to mean ALL pools, it now means NO pools. If this role should reach every pool, DELETE the allowed_pools line (omitted = all); if it should reach none, keep []";
+    /// RETIRED before 1.6.0 shipped: nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
+    MIGRATE_EMPTY_GRANT_LIST_FLIPPED = 3407, Config, Actionable, "migrate-empty-grant-list-flipped", "1.6.0", true,
+        "An empty grant list on a role binding changed meaning — RETIRED",
+        "RETIRED. Nothing emits this code. Key access is deny by default: a key or role binding reaches only the kinds it is granted, and an empty or absent grant list grants nothing. The migration keeps each 1.5.5 grant list as written and writes `[\"*\"]` where 1.5.5 had no list, so no binding changes reach.",
+        "Nothing emits this code. See docs/migration-1.6.md.";
 
     MIGRATE_UNGOVERNED_BINDING_ADDED = 3408, Config, Actionable, "migrate-ungoverned-binding-added", "1.6.0", false,
         "Migration added a binding that keeps 1.5.5's ungoverned access",
