@@ -5,7 +5,7 @@
 //! kernel side (W1-K11). Core decides here: what a dial offers ([`Lines`], and [`resolve`] for the UP_NEW
 //! PAIR* the plane task reads), that a dial whose opening says nothing is never dialled, and that an answered
 //! leg mirrors what was offered. The connector carries: it binds the listener, begins the datagram session and
-//! implements [`MediaCarrier`] and [`MediaLeg`]; [`Media`] puts core's rules in front of it.
+//! implements [`DatagramCarrier`] and [`DatagramLeg`]; [`Media`] puts core's rules in front of it.
 
 mod opening;
 
@@ -19,7 +19,7 @@ use crate::plugin_records::RecordsDenied;
 /// (`routes.<id>.media`, moved out of the plane's own config: plane-streaming `streams.media` becomes core route
 /// config, handed over once by the plane's own `migrate` as CORE_CFG(ROUTE_MEDIA), §12.10), the datagram transport (by protocol "webrtc"), and the
 /// session; it never tells the plane which transport or listener served it, nor the transport which plane asked.
-pub trait MediaRendezvous: Send + Sync + 'static {
+pub trait DatagramRendezvous: Send + Sync + 'static {
     /// A client's offer: bind/choose the listener, `TransportPort::begin(ROLE_DATAGRAM, CONN_ACCEPT)`,
     /// `event(Rendezvous(offer))`, return the transport's RENDEZVOUS text and a bridge that carries the media
     /// session's streams to the plane session as exchange `exchange` (FROM_CLIENT pieces, EX_MSG back).
@@ -27,7 +27,7 @@ pub trait MediaRendezvous: Send + Sync + 'static {
         &'a self,
         route: u32,
         offer: &'a str,
-    ) -> BoxFut<'a, Result<(Box<str>, MediaBridge), RecordsDenied>>;
+    ) -> BoxFut<'a, Result<(Box<str>, DatagramBridge), RecordsDenied>>;
     /// An upstream dial (round 27: with its opening): `begin(ROLE_DATAGRAM, CONN_DIAL)` with `ConnInfo.head` =
     /// `opening` (nested PAIR* records, `media` = <kind> lines then `channel` = <label> lines, ≥ 1; empty or any
     /// other name = `Invalid`, never dialled); returns the local offer and the bridge (FROM_UPSTREAM). The bridge
@@ -36,12 +36,12 @@ pub trait MediaRendezvous: Send + Sync + 'static {
         &'a self,
         route: u32,
         opening: &'a [u8],
-    ) -> BoxFut<'a, Result<(Box<str>, MediaBridge), RecordsDenied>>;
+    ) -> BoxFut<'a, Result<(Box<str>, DatagramBridge), RecordsDenied>>;
 }
 
 /// One media session's leg as the connector's session task holds it (today's `Pairing` and its `Bridge`).
 /// Dropping it drops the TransportSession.
-pub trait MediaLeg: Send + Sync + 'static {
+pub trait DatagramLeg: Send + Sync + 'static {
     /// An accepted leg: wait until the caller's lines have settled (today's `Pairing::wait_opening`), then its
     /// media kinds in line order and its channel labels in the order the caller opened them. A closed leg =
     /// `Unavailable`.
@@ -59,12 +59,12 @@ pub trait MediaLeg: Send + Sync + 'static {
 }
 
 /// A carrier's answer: the transport's RENDEZVOUS text and the leg it began.
-pub type Carried = (Box<str>, Box<dyn MediaLeg>);
+pub type Carried = (Box<str>, Box<dyn DatagramLeg>);
 
 /// The connector's datagram carriers. `accept` binds the route's media listener and begins
 /// `ROLE_DATAGRAM, CONN_ACCEPT` with the offer; `dial` begins `ROLE_DATAGRAM, CONN_DIAL` with `ConnInfo.head` =
 /// `opening`, which core has already checked. Each answers the transport's RENDEZVOUS text and the leg.
-pub trait MediaCarrier: Send + Sync + 'static {
+pub trait DatagramCarrier: Send + Sync + 'static {
     fn accept<'a>(
         &'a self,
         route: u32,
@@ -77,28 +77,28 @@ pub trait MediaCarrier: Send + Sync + 'static {
     ) -> BoxFut<'a, Result<Carried, RecordsDenied>>;
 }
 
-/// Core's rendezvous over a connector's carriers: the only way a [`MediaBridge`] is made.
-pub struct Media<C> {
+/// Core's rendezvous over a connector's carriers: the only way a [`DatagramBridge`] is made.
+pub struct Rendezvous<C> {
     carrier: C,
 }
 
-impl<C: MediaCarrier> Media<C> {
+impl<C: DatagramCarrier> Rendezvous<C> {
     pub fn new(carrier: C) -> Self {
-        Media { carrier }
+        Rendezvous { carrier }
     }
 }
 
-impl<C: MediaCarrier> MediaRendezvous for Media<C> {
+impl<C: DatagramCarrier> DatagramRendezvous for Rendezvous<C> {
     fn accept<'a>(
         &'a self,
         route: u32,
         offer: &'a str,
-    ) -> BoxFut<'a, Result<(Box<str>, MediaBridge), RecordsDenied>> {
+    ) -> BoxFut<'a, Result<(Box<str>, DatagramBridge), RecordsDenied>> {
         Box::pin(async move {
             let (answer, leg) = self.carrier.accept(route, offer).await?;
             Ok((
                 answer,
-                MediaBridge {
+                DatagramBridge {
                     leg,
                     dialled: None,
                     refused: None,
@@ -111,14 +111,14 @@ impl<C: MediaCarrier> MediaRendezvous for Media<C> {
         &'a self,
         route: u32,
         opening: &'a [u8],
-    ) -> BoxFut<'a, Result<(Box<str>, MediaBridge), RecordsDenied>> {
+    ) -> BoxFut<'a, Result<(Box<str>, DatagramBridge), RecordsDenied>> {
         Box::pin(async move {
             // Checked before the carrier: an opening that states nothing is never dialled.
             let offered = Lines::read(opening)?;
             let (offer, leg) = self.carrier.dial(route, opening).await?;
             Ok((
                 offer,
-                MediaBridge {
+                DatagramBridge {
                     leg,
                     dialled: Some(offered),
                     refused: None,
@@ -129,15 +129,15 @@ impl<C: MediaCarrier> MediaRendezvous for Media<C> {
 }
 
 /// Owned by the plane session's task (one owner, §11.3); dropping it drops the TransportSession.
-pub struct MediaBridge {
-    leg: Box<dyn MediaLeg>,
+pub struct DatagramBridge {
+    leg: Box<dyn DatagramLeg>,
     /// A dialled bridge's opening: the lines its answered leg must mirror. `None` = an accepted (caller) leg.
     dialled: Option<Lines>,
     /// `remote`'s refusal text once it closed the session for not mirroring the opening.
     refused: Option<Box<str>>,
 }
 
-impl MediaBridge {
+impl DatagramBridge {
     /// Round 27. The opening that mirrors this accepted (RV_ACCEPT) caller leg, as `dial`'s `opening`: one `media`
     /// = <kind> per caller line in order, then one `channel` = <label> per caller data channel in the order the
     /// caller opened them (today's connector `Bridge::opening` + `caller_channels`, datagram.rs:2567-2577, :2601, kept).
