@@ -7,11 +7,11 @@ use serde::Deserialize;
 
 /// One hook-reported metric entry — a Prometheus/OpenMetrics-shaped observation (parsed liberally;
 /// a malformed ENTRY is dropped whole, never the reply). This is the FROZEN metrics shape: a hook
-/// reports its operational data (a prompt compressor's tokens-saved, a router's decision latency)
+/// reports its operational data (a compressor's bytes saved, a router's decision latency)
 /// and busbar surfaces it on the admin API + Prometheus for any dashboard. Beyond `name`+`type`
 /// everything is optional, so the simplest hook sends `{name, type, value}` and a rich one uses the
 /// rest. Modeled as an ARRAY (not a name→value map) precisely so several entries can share a `name`
-/// and differ by `labels` — the per-dimension breakdown (per-strategy, per-model) a flat map cannot
+/// and differ by `labels` — the per-dimension breakdown (per-strategy, per-member) a flat map cannot
 /// carry and a real plugin dashboard needs first.
 ///
 /// Anti-exfiltration holds structurally: `name`/label KEYS are charset-enforced, every string
@@ -30,7 +30,7 @@ pub struct HookMetric {
     /// need not send it.
     #[serde(default)]
     pub value: f64,
-    /// PROMETHEUS-STYLE DIMENSIONS (the per-strategy / per-model breakdown a dashboard drills into).
+    /// PROMETHEUS-STYLE DIMENSIONS (the per-strategy / per-member breakdown a dashboard drills into).
     /// Several entries may share `name` and differ here. Keys `^[a-z][a-z0-9_]{0,63}$`, values
     /// sanitized ≤ 64 chars; ≤ [`MAX_METRIC_LABELS`] pairs (excess/invalid pairs dropped).
     #[serde(default)]
@@ -366,22 +366,6 @@ impl From<crate::observe::PluginMetric> for HookMetric {
     }
 }
 
-use crate::hooks::RewriteReply;
-
-/// Parse the untyped `rewrite` value fail-closed. A well-formed rewrite is `{"messages": [...],
-pub fn parse_rewrite(value: &serde_json::Value) -> Option<RewriteReply> {
-    crate::stage_probe::tick(crate::stage_probe::Derive::ProjectCopy);
-    let messages: Vec<serde_json::Value> = value.get("messages")?.as_array()?.clone();
-    if messages.is_empty() {
-        return None;
-    }
-    let tools = match value.get("tools") {
-        None | Some(serde_json::Value::Null) => Vec::new(),
-        Some(t) => t.as_array()?.clone(),
-    };
-    Some(RewriteReply { messages, tools })
-}
-
 /// Reject-status clamp range + fallback: any status outside 400..=499 becomes 403.
 pub const REJECT_STATUS_DEFAULT: u16 = 403;
 
@@ -403,14 +387,3 @@ pub fn sanitize_reject_message(raw: &str) -> String {
     sanitize_reject_message_counted(raw).0
 }
 
-#[cfg(test)]
-mod bc2_rewrite_tests {
-    use super::*;
-
-    #[test]
-    fn non_array_tools_is_refused() {
-        let v = serde_json::json!({"messages":[{}],"tools":"x"});
-        assert!(parse_rewrite(&v).is_none());
-        assert!(parse_rewrite(&serde_json::json!({"messages":[{}],"tools":null})).is_some());
-    }
-}
