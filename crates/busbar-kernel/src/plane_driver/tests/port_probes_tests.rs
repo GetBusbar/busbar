@@ -17,10 +17,10 @@ use crate::plane_driver::port_upstream::{
     Candidate, ProbeOutcome, SendFailed, UpOpen, UpReply, UpSend, Whole,
 };
 
-struct Live;
+pub(crate) struct Live;
 
 /// A plane whose probe answer is an exchange, or a decline, and whose `end` says whether the member is well.
-struct Plane {
+pub(crate) struct Plane {
     decline: bool,
     well: bool,
     seen: Mutex<Vec<(u32, String, String)>>,
@@ -118,13 +118,13 @@ impl Calls for Plane {
     }
 }
 
-struct Quiet;
+pub(crate) struct Quiet;
 
 impl Effects for Quiet {
     fn emit(&self, _: u64, _: &[u8]) {}
 }
 
-struct Far;
+pub(crate) struct Far;
 
 impl UpSend for Far {
     type Rest<'a> = Whole;
@@ -196,7 +196,7 @@ fn target(plane: Plane, far: Members) -> (PortProbes<Plane, Members>, Arc<Plane>
     )
 }
 
-fn plane(decline: bool, well: bool) -> Plane {
+pub(crate) fn plane(decline: bool, well: bool) -> Plane {
     Plane {
         decline,
         well,
