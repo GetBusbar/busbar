@@ -115,13 +115,9 @@ fn node(tag: &str, far_end: u16) -> (Node, Key, Key) {
             rate_entry(OTHER_MODEL)
         ))
         .boot();
-    // The mint spec is parsed into whichever JSON value the support module's `mint` takes.
-    let open = node.mint(&r#"{"name":"xkey-open"}"#.parse().expect("the open key's spec"));
-    let scoped = node.mint(
-        &format!(r#"{{"name":"xkey-scoped","allowed_pools":["{GRANTED_POOL}"]}}"#)
-            .parse()
-            .expect("the scoped key's spec"),
-    );
+    // The mint spec is built as the JSON object the support module's `mint` takes.
+    let open = node.mint(&mint_spec!({ "name": "xkey-open" }));
+    let scoped = node.mint(&mint_spec!({ "name": "xkey-scoped", "allowed_pools": [GRANTED_POOL] }));
     (node, open, scoped)
 }
 
