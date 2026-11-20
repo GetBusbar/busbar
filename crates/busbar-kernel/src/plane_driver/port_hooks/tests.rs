@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
+use busbar_contract::kept::Text;
 use busbar_plugin_abi::kinds::hook::hook as abi;
 use busbar_ports::hook::{HookAnswer, HookCall, HookView};
 use busbar_ports::CallCx;
@@ -74,7 +75,7 @@ struct Lent {
     scope: Arc<crate::plane_driver::RoutedScope>,
     dialect: Arc<str>,
     candidates: Candidates,
-    quantities: Arc<[(Box<str>, f64)]>,
+    quantities: Arc<Quantities>,
 }
 impl Lent {
     fn of(
@@ -85,12 +86,12 @@ impl Lent {
         Self {
             selected: Arc::new(fixture.selected.clone()),
             scope: Arc::new(crate::plane_driver::RoutedScope {
-                pool: "pool".into(),
-                container: String::new(),
+                pool: Text::fixed("pool"),
+                container: Text::EMPTY,
             }),
             dialect: Arc::from("test"),
             candidates: Candidates::new(candidates),
-            quantities: Arc::from(quantities),
+            quantities: Arc::new(Quantities(quantities)),
         }
     }
     fn input<'a>(&'a self, projection: &'a Projection, fixture: &'a Fixture) -> call::Input<'a> {
@@ -497,24 +498,24 @@ fn candidates_narrow_in_place_and_copy_only_for_a_live_holder() {
             idx,
             ..Default::default()
         },
-        lane: format!("lane-{idx}"),
+        lane: Text::from(Arc::<str>::from(format!("lane-{idx}"))),
     };
     let idxs = |list: &Candidates| list.iter().map(|c| c.facts.idx).collect::<Vec<_>>();
     let mut list = Candidates::new((0..4).map(view).collect());
     let first = Arc::as_ptr(&list.all);
-    list.keep_only(&[0, 1, 2, 3]);
+    list.keep_only(|c| [0, 1, 2, 3].contains(&c.facts.idx));
     assert_eq!(Arc::as_ptr(&list.all), first);
     assert_eq!(idxs(&list), [0, 1, 2, 3]);
     // The only holder: narrowed in place, in the list's order.
-    list.keep_only(&[3, 1]);
+    list.keep_only(|c| [3, 1].contains(&c.facts.idx));
     assert_eq!(Arc::as_ptr(&list.all), first);
     assert_eq!(idxs(&list), [1, 3]);
     let held = list.clone();
     // Held, but nothing removed: no copy.
-    list.keep_only(&[1, 3]);
+    list.keep_only(|c| [1, 3].contains(&c.facts.idx));
     assert_eq!(Arc::as_ptr(&list.all), first);
     // Held, and a member removed: the stage copies what it keeps; the holder's list is untouched.
-    list.keep_only(&[3]);
+    list.keep_only(|c| [3].contains(&c.facts.idx));
     assert_ne!(Arc::as_ptr(&list.all), first);
     assert_eq!(idxs(&list), [3]);
     assert_eq!(idxs(&held), [1, 3]);
@@ -545,10 +546,10 @@ async fn native_cost_terms_price_exact_lanes_and_keep_unpriced_expectations() {
         .map(|(idx, lane)| CandidateView {
             facts: CandidateFacts {
                 idx,
-                model: "same-display-name".into(),
+                model: Text::fixed("same-display-name"),
                 ..Default::default()
             },
-            lane: lane.into(),
+            lane: Text::fixed(lane),
         })
         .collect::<Vec<_>>();
     let projection = Projection::default();
@@ -740,13 +741,13 @@ async fn recs_shown_with(
     let candidates = [CandidateView {
         facts: CandidateFacts {
             idx: 0,
-            model: "m".into(),
+            model: Text::fixed("m"),
             error_rate,
             breaker_state: Some("open"),
             latency_p95_ms: Some(120),
             ..Default::default()
         },
-        lane: "plane/lane-a".into(),
+        lane: Text::fixed("plane/lane-a"),
     }];
     let projection = Projection::default();
     let lent = Lent::of(&fixture, candidates.into(), Vec::new());

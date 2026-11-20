@@ -466,7 +466,7 @@ pub struct Answer {
     pub fields: Vec<(Box<str>, Box<str>)>,
     /// The plane's content document (CONTENT) with its declared type, kept in wiping custody like the
     /// conversation.
-    pub content: Option<(Box<str>, busbar_contract::secure::SecureVec)>,
+    pub content: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
     pub finish: bool,
     /// An item a later slice drives (intents, accounting, upstream exchanges, records).
     pub later: bool,

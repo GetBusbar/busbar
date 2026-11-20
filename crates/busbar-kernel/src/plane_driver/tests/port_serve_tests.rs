@@ -1553,10 +1553,11 @@ impl metrics::Recorder for Counted {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn route_policy_selections_and_rejections_counters_move() {
     use crate::config::{PromptAccess, UserAccess};
-    use crate::plane_driver::hooks::{CandidateFacts, Candidates, Constraint};
+    use crate::plane_driver::hooks::{CandidateFacts, Constraint};
     use crate::plane_driver::port_hooks::tests::{configured, Fixture};
     use crate::plane_driver::port_hooks::{Call, Invocation, RouteCounters};
     use crate::plane_driver::port_upstream::Wants;
+    use busbar_contract::kept::Text;
     use busbar_plugin_abi::kinds::hook::hook as abi;
     use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
     use busbar_ports::CallCx;
@@ -1605,23 +1606,26 @@ async fn route_policy_selections_and_rejections_counters_move() {
     impl Members for Ranked {
         fn hook_scope(&mut self, _: &Wants) -> Option<crate::plane_driver::RoutedScope> {
             Some(crate::plane_driver::RoutedScope {
-                pool: "pool".into(),
-                container: String::new(),
+                pool: Text::fixed("pool"),
+                container: Text::EMPTY,
             })
         }
-        fn hook_candidates(&mut self, _: &Wants) -> Option<Candidates> {
-            Some(Candidates {
-                pool: "pool".into(),
-                members: (0..2)
-                    .map(|idx| CandidateFacts {
+        fn hook_candidates(
+            &mut self,
+            _: &Wants,
+            each: &mut dyn FnMut(CandidateFacts, &Text),
+        ) -> bool {
+            for idx in 0..2 {
+                let lane = Text::from(std::sync::Arc::<str>::from(format!("lane-{idx}")));
+                each(
+                    CandidateFacts {
                         idx,
                         ..CandidateFacts::default()
-                    })
-                    .collect(),
-            })
-        }
-        fn hook_lane(&mut self, _: &Wants, index: usize) -> Option<String> {
-            Some(format!("lane-{index}"))
+                    },
+                    &lane,
+                );
+            }
+            true
         }
         fn hook_constrain(&mut self, _: &Wants, constraint: Constraint) -> bool {
             self.constrained = Some(constraint);

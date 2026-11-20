@@ -231,8 +231,8 @@ impl PortSeat {
         };
         let who = self.who.caller();
         let mut queued = 0;
-        for (ttl_s, recs) in &out.pushes {
-            match queue.enqueue(&who, *ttl_s, recs).await {
+        for (ttl_s, recs) in out.pushes() {
+            match queue.enqueue(&who, ttl_s, recs).await {
                 Ok(()) => queued += 1,
                 Err(denied) => {
                     tracing::warn!(instance = %self.instance, ?denied, "a plane push was not queued");
@@ -724,17 +724,17 @@ impl PortDriver {
             mono_ns,
         };
         let answer = self.port.admin(cx, ADMIN_TICK, &[]).await?;
-        let out = decode_tick(&answer).map_err(|_| PortError::Failed {
+        let out = decode_tick(answer).map_err(|_| PortError::Failed {
             code: F_INTERNAL,
             text: "the plane tick answer is not records".into(),
             retry_after_s: None,
             backend_status: None,
             error: None,
         })?;
-        for (carrier, bytes) in &out.emits {
+        for (carrier, bytes) in out.emits() {
             self.services.line_carriers().emit_from_plane(
                 self.caller.incarnation(),
-                *carrier,
+                carrier,
                 bytes,
             );
         }
