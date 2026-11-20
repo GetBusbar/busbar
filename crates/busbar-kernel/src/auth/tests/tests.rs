@@ -1228,11 +1228,13 @@ fn named_credential_stripping_preserves_both_request_targets_and_other_headers()
     let original = axum::extract::OriginalUri(request.uri().clone());
     request.extensions_mut().insert(original);
     let mut consumed = consumed_from_carriers(&[AUTHORIZATION], None, false, false);
-    strike_named(
-        &mut request,
-        &mut consumed,
-        [Strip::field("X-Hook-Secret"), Strip::query("api_key")].iter(),
-    );
+    strike_named(&mut request, &mut consumed, || {
+        [
+            ("X-Hook-Secret", StripPlace::Field),
+            ("api_key", StripPlace::Query),
+        ]
+        .into_iter()
+    });
     ConsumedCredentials::strip_from(Some(&consumed), request.headers_mut());
     let headers: Vec<&str> = request.headers().keys().map(|name| name.as_str()).collect();
     assert!(!headers.contains(&"x-hook-secret"), "{headers:?}");

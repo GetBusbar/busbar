@@ -2301,7 +2301,7 @@ async fn native_guard_validates_exact_baseline_and_refuses_missing_or_changed_id
                 panic!("body chunks only put")
             };
             NativeMutation::Put {
-                schema,
+                schema: schema.into_owned(),
                 key,
                 value: busbar_contract::Secret::new(value),
             }
