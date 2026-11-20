@@ -279,7 +279,7 @@ fn v155_entry_loads_unchanged() {
     let auth_settings =
         json::to_value(&c.auth_settings.authoring(&seal)).expect("the binding's settings");
     assert_eq!(
-        auth_settings.get(&"subject").and_then(|v| v.as_str()),
+        auth_settings.get("subject").and_then(|v| v.as_str()),
         Some("svc@example")
     );
     for key in ["api_key", "subject", "auth", "base_url"] {
