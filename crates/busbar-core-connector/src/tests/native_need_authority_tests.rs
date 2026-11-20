@@ -213,7 +213,7 @@ impl NeedIo for Io {
             conn: (),
             alpn: "".into(),
             resumed: false,
-            channel_binding: Box::default(),
+            channel_binding: crate::tls::client::EndPointBinding::default(),
         })
     }
     async fn upgrade(&self, _: (), _: TlsPlan<'_>, _: Duration) -> Result<Dialled<()>, NeedErr> {
