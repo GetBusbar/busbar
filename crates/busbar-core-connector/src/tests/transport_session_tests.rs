@@ -1895,7 +1895,10 @@ async fn a_small_answer_ready_whole_leaves_in_one_socket_write() {
         "{outcome:?}"
     );
     assert_eq!(
-        wrote.lock().unwrap_or_else(PoisonError::into_inner).as_slice(),
+        wrote
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_slice(),
         b"HokE"
     );
     assert_eq!(
