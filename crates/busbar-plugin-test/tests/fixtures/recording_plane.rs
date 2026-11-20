@@ -42,15 +42,15 @@ pub const ROOT_TERM: &str = "recording";
 pub const ROUTE: u32 = 1;
 pub const PATH: &str = "/recording";
 /// The settings naming where each open is recorded.
-pub const CAPTURE_TO: &str = "/capture_to";
+const CAPTURE_TO: &str = "/capture_to";
 pub const PHASE: &str = "/phase";
 /// The declared secret positions (D_SECRET_PATH).
 pub const VAULT_TOKEN: &str = "/vault/token";
-pub const VAULT_API_KEY: &str = "/vault/api_key";
+const VAULT_API_KEY: &str = "/vault/api_key";
 /// The declared reference-capable plain position (D_REF_PATH).
-pub const DECLARED_REF: &str = "/declared_ref";
+const DECLARED_REF: &str = "/declared_ref";
 /// The record file of one phase: `<phase>` followed by this.
-pub const OPEN_SUFFIX: &str = ".open";
+const OPEN_SUFFIX: &str = ".open";
 
 /// The recording plane.
 pub struct RecordingPlane;
