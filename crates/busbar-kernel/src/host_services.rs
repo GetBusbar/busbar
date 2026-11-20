@@ -4051,7 +4051,8 @@ impl KernelServices {
         Ran::Now(Stored::refused(NEST_NO_UNIT))
     }
 
-    fn work_open(
+    /// `work.open`: open a durable work handle of `kind` (a record kind `caller` declared).
+    pub fn work_open(
         &self,
         caller: &Caller,
         unit: Option<u64>,
@@ -4150,7 +4151,8 @@ impl KernelServices {
         Ran::Now(self.work_unbound(caller))
     }
 
-    fn work_find(&self, caller: &Caller, unit: Option<u64>, reference: &[u8], later: Later) -> Ran {
+    /// `work.find`: the handle `reference` names, within `caller` and the principal of `unit`.
+    pub fn work_find(&self, caller: &Caller, unit: Option<u64>, reference: &[u8], later: Later) -> Ran {
         match self.native_work_writer(caller) {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(writer)) => {
