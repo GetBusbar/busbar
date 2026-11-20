@@ -534,10 +534,10 @@ Core owns the whole command line; no plugin of any kind defines a flag.
 
 - `busbar --stdio` serves the one configured plane line route on the process's own stdin and
   stdout, for a host that runs Busbar as a child process. Pre-release builds spelled the MCP
+  form `--mcp-stdio`; that spelling is an unknown argument. See
+  [the MCP stdio entry point](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#inbound-busbar---stdio).
 - `--migrate-config`, `--migrate-overlay` and `--safe-mode` are gone, as described above.
   `--config-only` replaces `--safe-mode` (and the interim `--ignore-overlay`), which are usage errors.
-- `--migrate-config`, `--migrate-overlay` and `--safe-mode` are gone, as described above.
-  `--ignore-overlay` replaces `--safe-mode`.
 
 ### Listener TLS
 
