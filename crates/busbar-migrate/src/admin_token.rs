@@ -62,8 +62,7 @@ fn linked_digest(token: &Value) -> Result<String, String> {
         )
         .map_err(|_| NOT_A_REFERENCE.to_owned())?;
     let scope = busbar_contract::config_time::ConfigScope::config_time();
-    let held =
-        busbar_kernel::config::secret::resolve_linked_string_at_config(&reference, &scope)?;
+    let held = busbar_kernel::config::secret::resolve_linked_string_at_config(&reference, &scope)?;
     let seal = busbar_kernel::seal::lend();
     Ok(lower_hex(&busbar_contract::crypto::sha256(
         held.expose(&seal).as_bytes(),
