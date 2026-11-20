@@ -102,7 +102,7 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential")
         .expect("write actual provider input");
-    let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI provider dialect");
@@ -310,7 +310,7 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential")
         .expect("write actual provider input");
-    let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI provider dialect");
