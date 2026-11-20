@@ -253,11 +253,11 @@ async fn a_node_opens_its_own_chain_beside_the_single_chain_it_upgraded_from() {
         store.submit(prepared).await.unwrap().result,
         crate::persistence::commit::SubmitResult::Decided(_)
     ));
-    let (node, log, restored) = node(&backend, "node_00000000000000aa").await;
+    let (upgraded, log, restored) = node(&backend, "node_00000000000000aa").await;
     assert_eq!(restored.records, 1, "the single chain is read in place");
     let queue = PendingAuditQueue::new(2);
     queue.enqueue(event(21, "after.upgrade"));
-    drain_native(&queue, &log, node).await.unwrap();
+    drain_native(&queue, &log, upgraded).await.unwrap();
     let served = log.list_filtered(0, 10, None, None);
     let new = served
         .iter()
