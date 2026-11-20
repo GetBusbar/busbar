@@ -74,6 +74,34 @@ pub(crate) struct ProtectedRules {
     pub(crate) reader: ConfigRules,
     pub(crate) images: crate::root::boot::images::BootImages,
     pub(crate) instances: Arc<crate::root::boot::inputs::BootInstances>,
+    pub(crate) booted: BootedPlanes,
+}
+
+/// The plane sections the boot's own build wrote: those planes were opened by the running image. A
+/// later configuration that writes the section of a plane the boot left unopened takes effect at the
+/// next restart, so that plane is listed as awaiting one.
+#[derive(Default)]
+pub(crate) struct BootedPlanes(std::sync::OnceLock<std::collections::BTreeSet<&'static str>>);
+
+impl BootedPlanes {
+    /// The first build is the boot's: it latches the written sections. `decls` are the plane
+    /// declarations as (section, always-open); an always-open plane is never awaiting.
+    pub(crate) fn awaiting(
+        &self,
+        written: &std::collections::BTreeSet<&'static str>,
+        decls: impl Iterator<Item = (&'static str, bool)>,
+    ) -> Vec<&'static str> {
+        let booted = self.0.get_or_init(|| written.clone());
+        let mut out: Vec<&'static str> = decls
+            .filter(|(section, fallback)| {
+                !fallback && written.contains(section) && !booted.contains(section)
+            })
+            .map(|(section, _)| section)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 impl ProtectedRules {
@@ -145,6 +173,15 @@ impl RootRules for ProtectedRules {
 
     fn held_document(&self, path: &Path) -> Option<SecureString> {
         self.reader.held_document(path)
+    }
+
+    fn planes_awaiting_restart(&self, cfg: &RootCfg) -> Vec<&'static str> {
+        self.booted.awaiting(
+            &cfg.plane_sections,
+            busbar_kernel::plane_driver::registry::plane_decls()
+                .iter()
+                .map(|decl| (decl.config_section, decl.fallback)),
+        )
     }
 
     fn fee_debt_owner(
