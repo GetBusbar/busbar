@@ -104,7 +104,6 @@ impl Arrived {
 }
 
 /// The rate-card history a native unit is admitted under, pinned at its open.
-#[cfg(test)]
 pub(crate) type CardSource =
     Arc<dyn Fn() -> Option<crate::root::kernel::PinnedHistory> + Send + Sync>;
 
@@ -135,7 +134,6 @@ pub(crate) struct Node {
     /// Where a native unit pins the rate-card history it is admitted under: the process's one
     /// history (`ROOT_CARD`), read once at the unit's open. Its record's card entry and policy
     /// generation are the ones in force at its arrival on that snapshot.
-    #[cfg(test)]
     cards: CardSource,
 
     book: std::sync::OnceLock<Arc<Mutex<crate::root::durability::Durability>>>,
@@ -193,7 +191,6 @@ impl Node {
             mono: AtomicU64::new(0),
             native_money: Mutex::new(Vec::new()),
             clock: Arc::new(busbar_kernel::WallClock),
-            #[cfg(test)]
             cards: Arc::new(|| crate::root::kernel::ROOT_CARD.pin()),
         }
     }
@@ -327,7 +324,8 @@ impl Node {
 
     /// Open a native unit's record-to-be on `post`, as [`Node::install_native`] does once its
     /// owner has entered: under its principal, at its one arrival reading, with its checkpoint
-    /// identity (`data`, its origin).
+    /// identity (`data`, its origin), and the rate-card history pinned once, here, so its record
+    /// names the card entry and policy generation in force at its arrival.
     fn open_native(
         &self,
         post: &NodeEndPost,
@@ -336,7 +334,7 @@ impl Node {
         arrived: Arrived,
         origin: OriginKind,
     ) {
-        post.open(key, principal, arrived, None);
+        post.open(key, principal, arrived, (self.cards)());
         post.checkpoint_identity(key, OpClassId::new("data"), origin);
     }
 
