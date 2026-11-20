@@ -1090,6 +1090,11 @@ crate::kind! {
         /// live session (answer: the channel's upstream exchange records, never a TOKEN). Requires `channel`
         /// in D_METHODS and a route with SCOPE_SELECTED; else DescribeInvalid. Specified as it stands.
             FB_CHANNEL_OPEN: u64 = 1 << 4;
+        /// The plane's members' breaker cells refuse on a TRIP and nothing less: a transient failure below the
+        /// trip threshold never benches a member (an upstream `Retry-After` is still honoured), on every cell of
+        /// the seat, pooled or not. Unstated, a sub-threshold failure arms a short cooldown (the walk prefers a
+        /// sibling for a while). A plane whose targets are mostly single registrations states it.
+            FB_TRIP_ONLY: u64 = 1 << 5;
             RESOURCE_INVENTORY: u32 = 1;
             RESOURCE_SELECT: u32 = 2;
             /// Opt-in cumulative attempt accounting. Attempt classes cannot also use USAGE/OBS_COUNT in forwarded sessions.

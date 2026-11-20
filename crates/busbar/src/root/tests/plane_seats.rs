@@ -978,6 +978,127 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
     );
 }
 
+/// One failed dial on the catalog's direct route of a seat whose plane states `facts`: whether the
+/// lane's cell then holds the lane off (its cooldown remaining) and whether it is still ready.
+async fn after_one_failed_dial(facts: u64) -> (u64, bool) {
+    use busbar_contract::caps::Route;
+    use busbar_kernel::plane_driver::{FarEnd, OutboundRequest, Pick, UnitRoute};
+    use busbar_kernel_egress::ports::Breaker as _;
+    let (catalog, _, _) = catalog().await;
+    let direct = catalog
+        .plan
+        .select("m")
+        .expect("the configured model is a direct route")
+        .to_owned();
+    let mut pool = SeatPool::of("mcp", &upstreams()).unwrap();
+    extend_catalog("mcp", &mut pool, &catalog).unwrap();
+    let table = Arc::new(Table::default());
+    let egress = egress_of(
+        "mcp",
+        seat_owner(7),
+        &ConnTable {
+            declared: table.clone(),
+            conns: table.clone(),
+        },
+        &pool,
+        Some(&catalog),
+        &BTreeMap::new(),
+        &RetainedBreaker::new(),
+        0,
+        facts,
+    )
+    .unwrap();
+    let lane = pool.pools[direct.as_str()].members[0].destination;
+    let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
+    let breaker = (egress.breaker)();
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let far = egress.unit(UnitRoute {
+        pool: busbar_contract::kept::Text::from(Arc::<str>::from(direct.as_str())),
+        ..UnitRoute::default()
+    });
+    let Pick::Member { .. } = far.member(&token, 1).await else {
+        panic!("the direct route picks its member");
+    };
+    let request = OutboundRequest {
+        text: false,
+        member: busbar_contract::kept::Text::EMPTY,
+        pool: busbar_contract::kept::Text::EMPTY,
+        attempt_no: 1,
+        verb: b"POST".to_vec(),
+        target: b"/invoke".to_vec(),
+        fields: vec![(b"content-type".to_vec(), b"application/json".to_vec())],
+        body: b"{}".to_vec(),
+        need: 0,
+        scope: None,
+        no_member_auth: false,
+    };
+    assert!(!far.send(&token, request).await, "the dial fails");
+    drop(far);
+    let at = now();
+    (
+        breaker.cooldown_remaining(&direct, lane, at, &token),
+        breaker.ready(&direct, lane, at, &token),
+    )
+}
+
+/// docs/circuit-breaker.md, "The breaker on the MCP and A2A planes": a seat whose plane states
+/// FB_TRIP_ONLY keeps its member in service through one failure below the trip threshold (one
+/// outcome is under the published `min_requests`), where a plane that states nothing benches it.
+#[tokio::test]
+async fn a_plane_stating_trip_only_keeps_its_member_through_one_sub_threshold_failure() {
+    let (benched, ready) = after_one_failed_dial(0).await;
+    assert!(
+        benched > 0 && !ready,
+        "unstated: one sub-threshold failure benches the cell (cooldown {benched}s, ready {ready})"
+    );
+    let (benched, ready) = after_one_failed_dial(busbar_plugin_abi::plane::FB_TRIP_ONLY).await;
+    assert_eq!(
+        benched, 0,
+        "stated FB_TRIP_ONLY: a failure that did not trip the cell does not bench it"
+    );
+    assert!(ready, "stated FB_TRIP_ONLY: the member stays in service");
+}
+
+/// The plane's FB_TRIP_ONLY reaches every cell of its seat, the default cell and each pool's, a
+/// pool's own `breaker:` block kept as stated otherwise; a plane that states nothing keeps the
+/// default posture on all of them.
+#[test]
+fn a_planes_trip_only_fact_reaches_every_cell_of_its_seat() {
+    let section =
+        "pools:\n  tuned:\n    members: [alpha, beta]\n    breaker: { base_cooldown_secs: 30, \
+                   max_cooldown_secs: 300 }\n  plain:\n    members: [alpha, beta]\n";
+    let read = read_pools("mcp", section).expect("the pools read");
+    let mut seat = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
+    extend_sections("mcp", &mut seat, &read["mcp"]).expect("the pools walk");
+    let stated = breaker_policy(
+        &seat,
+        None,
+        &read["mcp"],
+        busbar_plugin_abi::plane::FB_TRIP_ONLY,
+    );
+    let unstated = breaker_policy(&seat, None, &read["mcp"], 0);
+    for pool in ["", "tuned", "plain"] {
+        let cell = stated.for_pool(pool).expect("the cell is configured");
+        let default = unstated.for_pool(pool).expect("the cell is configured");
+        assert!(
+            !cell.bench_below_trip_threshold,
+            "cell `{pool}`: the plane's fact holds"
+        );
+        assert!(
+            default.bench_below_trip_threshold,
+            "cell `{pool}`: unstated, the default posture"
+        );
+        let mut rest = cell.clone();
+        rest.bench_below_trip_threshold = true;
+        assert_eq!(&rest, default, "cell `{pool}`: nothing else moves");
+    }
+}
+
 /// Runs the named test of this module again in its own child process (`--exact`, [`CHILD`] naming it) and
 /// judges the child here: true in the child (run the case), false in the parent once the child passed. A case
 /// that reads the process scheme table (`schemes::INSTALLED`, a process `OnceLock`) needs a process no other
