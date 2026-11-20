@@ -129,7 +129,7 @@ per_request_fee: 0
 ";
 
 #[test]
-fn a_1_5_5_card_boots_migrated_and_bills_the_partitioned_cache_write_at_the_exact_write_rate() {
+fn e2e_native_units_priced_a_1_5_5_card_boots_migrated_and_bills_the_ttl_write_at_its_rate() {
     let dir = workdir("ttl-migrated");
     // A 1.5.5 document (no `config_version`): the card prices the four token tiers only, as every
     // 1.5.5 card did; 1.5.5 billed every other unit at nothing.
@@ -176,7 +176,7 @@ fn a_1_5_5_card_boots_migrated_and_bills_the_partitioned_cache_write_at_the_exac
 }
 
 #[test]
-fn a_present_card_silent_on_a_declared_class_is_refused_at_boot() {
+fn e2e_native_units_priced_a_present_card_silent_on_a_declared_class_is_refused_at_boot() {
     let dir = workdir("silent-class");
     // A current document whose card names the model's lane but prices none of the plane's open
     // classes: the TTL write units the plane declares are among them.
