@@ -767,7 +767,8 @@ fn x_admin_token_is_withheld_from_the_far_end() {
         "POST",
         ADMIN_WRITE,
         Some(REAL_TOKEN),
-        br#"{"name":"retired-header-caller"}"#,
+        // Deny by default: the key is granted the one pool the call names, and nothing else.
+        br#"{"name":"retired-header-caller","allowed_pools":["e2e"]}"#,
     );
     assert!(status < 300, "the operator mints a key: {status} {minted}");
     // The answer may be chunked: the JSON object is the span from its first `{` to its last `}`.
