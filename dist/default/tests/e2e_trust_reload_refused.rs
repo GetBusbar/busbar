@@ -6,9 +6,9 @@
 //! generation (A2T-RELOAD), so a candidate admits its approvals into a staged copy and the book takes them
 //! only when that candidate is published.
 //!
-//! The refused reload here carries a new item approval under `trust.agents.billing` and an admin chain that
-//! would lock the operator out: the candidate is built in full (its plane admitted) and is then refused at
-//! the publication gate (409, the proposed admin chain does not preserve this operator's full authority).
+//! The refused reload here carries a new item approval under `trust.agents.billing` and raises the operator
+//! credential's `max_admin_scope`: the candidate is built in full (its plane admitted) and is then refused at
+//! the publication gate (409, a provider ceiling is never raised through the admin API).
 //! `GET /api/v1/admin/trust` must answer exactly what it answered before. The same approval in a reload that
 //! is accepted is then in the book at once. Every fact here crossed a socket of the real binary.
 
@@ -26,6 +26,9 @@ use e2e_support::{Deployment, Node};
 
 /// The registered agent.
 const AGENT: &str = "billing";
+/// The operator credential's definition as the deployment writes it, and with a raised admin ceiling.
+const RAISED_FROM: &str = "    module: admin-tokens\n";
+const RAISED_TO: &str = "    module: admin-tokens\n    max_admin_scope: full\n";
 /// The item the refused reload approves.
 const ITEM: &str = "settle";
 /// The DER head of an Ed25519 SubjectPublicKeyInfo (RFC 8410): the root key is the SPKI, base64.
@@ -103,7 +106,7 @@ fn e2e_trust_reload_refused_late_leaves_the_trust_book_as_it_was() {
         "nothing approves `{ITEM}` at boot: {before}"
     );
 
-    // A new item approval, and an admin chain that would lock this operator out: the candidate is built
+    // A new item approval, and a raised admin ceiling the admin API never accepts: the candidate is built
     // (its plane admitted with the new approval) and refused at the publication gate.
     let approval = format!(
         "{}      items: {{ {ITEM}: \"sha256:{}\" }}\n",
@@ -112,7 +115,7 @@ fn e2e_trust_reload_refused_late_leaves_the_trust_book_as_it_was() {
     );
     rewrite(&node, |text| {
         text.replace(&root_line(&root), &approval)
-            .replace("  admin_auth: [admin-tokens]\n", "  admin_auth: [keys]\n")
+            .replace(RAISED_FROM, RAISED_TO)
     });
     let refused = node.operator("POST", "/api/v1/admin/config/reload", None);
     assert_eq!(
@@ -122,8 +125,8 @@ fn e2e_trust_reload_refused_late_leaves_the_trust_book_as_it_was() {
         refused.text()
     );
     assert!(
-        refused.text().contains("admin chain"),
-        "refused for the operator's lockout, after the candidate was built: {}",
+        refused.text().contains("refusing to raise"),
+        "refused for the raised ceiling, after the candidate was built: {}",
         refused.text()
     );
     assert_eq!(
@@ -133,9 +136,7 @@ fn e2e_trust_reload_refused_late_leaves_the_trust_book_as_it_was() {
     );
 
     // The same approval in a reload that is accepted is in the book at once.
-    rewrite(&node, |text| {
-        text.replace("  admin_auth: [keys]\n", "  admin_auth: [admin-tokens]\n")
-    });
+    rewrite(&node, |text| text.replace(RAISED_TO, RAISED_FROM));
     let reloaded = node.operator("POST", "/api/v1/admin/config/reload", None);
     assert!(
         reloaded.status < 300,
