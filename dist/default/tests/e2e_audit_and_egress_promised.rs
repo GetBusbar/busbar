@@ -788,10 +788,9 @@ mod e2e_audit_and_egress_promised {
                 Some(tip) => {
                     let window = read_window(&node, 1, tip);
                     verifier::verify(&fields, &keys, &window, 1, tip).and_then(|lines| {
-                        // The served unit is on the verified chain (ONE-PATH step 6).
-                        if lines.values().any(|line| {
-                            line["recipe"] == verifier::LINK_V1 && line["status"] == "200"
-                        }) {
+                        // The served unit is on the verified chain (ONE-PATH step 6): the data
+                        // line whose subject is the served key.
+                        if lines.values().any(|line| served_line(line, &served_key)) {
                             Ok((head, window, lines))
                         } else {
                             Err(format!(
