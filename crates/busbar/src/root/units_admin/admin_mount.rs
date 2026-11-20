@@ -617,11 +617,13 @@ async fn refuse_retired_route(
     req: axum::http::Request<axum::body::Body>,
 ) -> axum::response::Response {
     let (mut parts, _) = req.into_parts();
-    let at_s = parts
+    let at_ms = parts
         .extensions
         .get::<Arc<busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot>>()
-        .map_or_else(busbar_kernel::store::now_s, |snapshot| snapshot.now_s());
-    note_retired_header(parts.uri.path(), at_s);
+        .map_or_else(busbar_kernel::store::now_ms, |snapshot| {
+            snapshot.now_s().saturating_mul(1_000)
+        });
+    note_retired_header(parts.uri.path(), at_ms);
     let Some(carrier) = parts
         .extensions
         .remove::<busbar_kernel::inbound::native::AdminPhysicalRequest>()
