@@ -29,6 +29,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A pipe that holds no block takes one of exactly the `len` bytes it is about to be given: a conn carries
+/// one small message at a time, and the block goes once the bytes are read or written out, so nothing is
+/// zeroed or held past them. A pipe that already holds a block grows as a `SecureVec` does. Were the
+/// exact block refused, the append makes its own (and fails as it always has).
+fn fit(pipe: &mut crate::secure::SecureVec, len: usize) {
+    if pipe.capacity() == 0 {
+        if let Ok(block) = crate::secure::SecureVec::with_capacity(len) {
+            *pipe = block;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Pipes {
     /// The far end's bytes not yet read: wiped as they are read and when the conn is released.
@@ -172,6 +184,7 @@ impl MemIo {
             if bytes.is_empty() {
                 p.eof = true;
             } else {
+                fit(&mut p.read, bytes.len());
                 p.read.extend_from_slice(bytes);
             }
             p.reader.take()
@@ -526,6 +539,7 @@ impl hyper::rt::Write for MemStream {
             }
         }
         let _ = cx;
+        fit(&mut p.write, buf.len());
         p.write.extend_from_slice(buf);
 
         Poll::Ready(Ok(buf.len()))
