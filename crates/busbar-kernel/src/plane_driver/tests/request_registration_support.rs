@@ -65,10 +65,11 @@ impl CommandAdmissionFixture {
         let table = Arc::new(ConfiguredUpstreams::from_definitions(
             [(definition.name.clone(), definition.clone())].into(),
         ));
-        let routes = RequestRoutes::new("command-fixture", Some(Arc::from(COMMAND_KIND)), None, None)
-            .unwrap()
-            .with_registrations(table)
-            .unwrap();
+        let routes =
+            RequestRoutes::new("command-fixture", Some(Arc::from(COMMAND_KIND)), None, None)
+                .unwrap()
+                .with_registrations(table)
+                .unwrap();
         let receipt = RequestAllocation::new(
             context,
             Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
