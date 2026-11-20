@@ -357,14 +357,15 @@ fn read_to_string(path: &Path) -> String {
     s
 }
 
-/// The variable a runner names the dropped-in Prometheus export image by (the `export-prometheus`
-/// row of `scripts/test-libs.sh`, as `metrics_scrape.rs` reads it). Unset, the distribution is
-/// taken to link the image.
+/// The variable a runner names the Prometheus export image by (as `metrics_scrape.rs` reads it).
+/// 1.6.0 links no Prometheus exporter: it is the separately installed `busbar-export-prometheus`
+/// plugin, and the data listener's `/metrics` exists only when one is configured (operations.md,
+/// "Health & readiness"; in v1.5.5 too). Unset, no exporter is configured here.
 const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
 
 /// Stage the Prometheus export image under `dir/plugins` as a harness-signed archive, as
 /// `e2e_support::Deployment::staged_image` does, and return the `plugins:` line that admits it
-/// (empty when the runner names no image).
+/// and the `export:` section that configures it (empty when the runner names no image).
 fn stage_prometheus(dir: &Path) -> String {
     let Some(path) = std::env::var_os(PROMETHEUS_IMAGE) else {
         return String::new();
