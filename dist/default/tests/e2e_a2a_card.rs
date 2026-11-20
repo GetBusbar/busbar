@@ -104,7 +104,7 @@ fn a2a_card_of_an_unregistered_agent_and_an_unclaimed_path_are_still_404() {
     let reply = send(
         node.data,
         "GET",
-        "/agents/nobody/.well-known/agent-card.json",
+        "/a2a/agents/nobody/.well-known/agent-card.json",
         &[],
         &[],
     );
