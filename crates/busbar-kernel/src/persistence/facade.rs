@@ -755,6 +755,21 @@ impl CoreStore {
     fn lock(&self) -> Result<MutexGuard<'_, Pending>, AccessError> {
         self.pending.lock().map_err(|_| AccessError::Corrupt)
     }
+
+    /// Test probe (RSS-PER-CALL): the retained attempts and logical claims.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn census(&self) -> Vec<(&'static str, usize)> {
+        self.lock().map_or_else(
+            |_| Vec::new(),
+            |pending| {
+                vec![
+                    ("store.attempts", pending.attempts.len()),
+                    ("store.logical", pending.logical.len()),
+                ]
+            },
+        )
+    }
 }
 
 struct Driving<'a> {
