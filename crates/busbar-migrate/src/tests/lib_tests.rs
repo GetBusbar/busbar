@@ -458,9 +458,7 @@ fn a_1_5_5_network_plaintext_listener_gains_its_acceptance_and_a_warning() {
     let lines = plaintext_lines(&report);
     assert_eq!(lines.len(), 1, "{report:?}");
     assert!(
-        lines[0].starts_with(
-            "BUSBAR-3172: listen_insecure_transport was written by the migration"
-        ),
+        lines[0].starts_with("BUSBAR-3172: listen_insecure_transport was written by the migration"),
         "{lines:?}"
     );
     assert!(lines[0].contains("`listen` 0.0.0.0:8080"), "{lines:?}");
