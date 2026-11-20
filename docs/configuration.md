@@ -91,8 +91,8 @@ never echoing its value, and go on: `BUSBAR_PROVIDERS` is read as the catalog pa
 it, unless `--providers` names one; `BUSBAR_UPSTREAM_HTTP1_ONLY` and
 `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` are applied over their configuration keys, as 1.5.5 applied
 them (`0` or empty is off, anything else on); `BUSBAR_WORKER_THREADS` and `TOKIO_WORKER_THREADS`
-are ignored, because the worker count is no longer a setting (one data worker per CPU core the
-process may use). Move the values into configuration using
+choose the data-plane worker count around `advanced.worker_threads`, as 1.5.5 ordered them (see
+[`advanced.worker_threads`](#advancedworker_threads)). Move the values into configuration using
 [the environment-input mappings](migration-1.6.md#environment-inputs) and remove the variables
 from the launcher when convenient. An empty `BUSBAR_PROVIDERS` selects nothing and counts as unset.
 
