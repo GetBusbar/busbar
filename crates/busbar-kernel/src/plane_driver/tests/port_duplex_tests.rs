@@ -1078,8 +1078,14 @@ fn a_nested_declared_length_reply_stops_its_producer_at_the_existing_bound() {
         "the plane (the producer) is fed nothing past the piece its taker refused"
     );
     assert_eq!(
-        client_view(&ran.side_items),
-        ["head 200".to_owned(), format!("msg {BINARY} 1")],
+        ran.side_items,
+        [
+            ToClient::Head {
+                status: 200,
+                fields: vec![(b"content-length".to_vec(), b"5".to_vec())],
+            },
+            ToClient::Body(b"1".to_vec()),
+        ],
         "the taker holds only what fit its bound"
     );
 }
