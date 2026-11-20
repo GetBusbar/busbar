@@ -10,7 +10,7 @@ use crate::config::groups::LimitMetric;
 pub use busbar_kernel_ledger::cost::{
     budget_remaining, measurement_lane, plane_fee_lane, price_era, price_ledger, Author,
     CardEntryDraft, EntryId, EntryKey, History, HistorySeq, HistoryView, LedgerEntry, MeteredRow,
-    Money, MoneyError, PlaneFees, RateCard, RawRateEra, Tally, TierRates, PER_SESSION,
+    Money, MoneyError, PlaneFees, RateCard, RawRateEra, Tally, PER_SESSION,
     PLANE_LANE_SEP, STANDARD_TIER_BP,
 };
 
@@ -183,18 +183,8 @@ impl CostModel {
     ) -> Self {
         let card = busbar_kernel_ledger::cost::RateCard::from_config(
             rate_card.map(|card| {
-                card.iter().map(|(model, r)| {
-                    let raw = r.raw_tier_rates();
-                    (
-                        model.as_str(),
-                        busbar_kernel_ledger::cost::TierRates {
-                            input: raw.input,
-                            output: raw.output,
-                            cache_read: raw.cache_read,
-                            cache_write: raw.cache_write,
-                        },
-                    )
-                })
+                card.iter()
+                    .map(|(lane, r)| (lane.as_str(), r.raw_tier_rates().units()))
             }),
             per_request_fee,
         )
