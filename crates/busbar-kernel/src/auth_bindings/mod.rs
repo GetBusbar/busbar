@@ -216,7 +216,7 @@ fn style_word<'a>(
 }
 
 /// The provider half of §12.18: implicit dialect bindings (rows per serving plane, dedup by value, the
-/// `<p>-<d>[-<v>]-outbound` names), catalog-styled bindings (`<p>-outbound` with the forwarded keys), the
+/// `<p>-<d>[-<v>]-outbound` names), catalog-styled bindings (`<p>-outbound`, settings the instance's own), the
 /// explicit-binding fill, the owner and squat refusals and the operator style check. Err = every refusal text.
 pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<String>> {
     let mut refused = Vec::new();
@@ -245,7 +245,7 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
                     refused.push(no_row_text(m.member, p.name, d));
                     continue;
                 };
-                let (style, settings) = styles::dialect_binding(&row, d, p.base_url);
+                let (style, settings) = styles::dialect_binding(&row, d);
                 implicit
                     .entry((p.name, d, style, settings))
                     .or_default()
@@ -272,7 +272,7 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
                 else {
                     continue;
                 };
-                let (style, settings) = styles::dialect_binding(&row, d, p.base_url);
+                let (style, settings) = styles::dialect_binding(&row, d);
                 if op.style != Some(style) {
                     continue;
                 }
@@ -345,11 +345,8 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
                 } else {
                     CredentialFrom::None
                 },
-                settings: Settings::Forwarded {
-                    token_url: view.token_url.map(Box::from),
-                    scope: view.scope.map(Box::from),
-                    subject: view.subject.map(Box::from),
-                },
+                // The instance owns its settings (ARCH-PLAN D2): core copies no provider key into them.
+                settings: Settings::Empty,
             }),
             Err(why) => refused.push(why.text(&format!("auth.{name}"), word)),
         }
