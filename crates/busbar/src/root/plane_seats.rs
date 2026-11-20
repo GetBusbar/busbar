@@ -533,142 +533,62 @@ pub(crate) type SectionPoolsByInstance =
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConfiguredSectionPool {
     pub(crate) pool: SectionPool,
-    /// Each member's core-owned tier, in `pool.members`' order ([`member_tiers`]): the walk offers
+    /// Each member's core-owned tier, in `pool.members`' order (`declared_groups`): the walk offers
     /// the lowest tier first, so a pool that writes no tier is walked in its declared order.
     pub(crate) tiers: Vec<u32>,
     pub(crate) breaker: Option<busbar_kernel::config::BreakerCfg>,
 }
 
-/// Read each plane section's `pools:` as the 1.5.5 door did: members, `on_exhausted.fallback_pool`,
-/// `member_granted` and the `breaker:` block. These become native walks (#108).
+/// Where one instance's plane image says its member groups and its registrations sit in its block
+/// (D_GROUP_PATH, D_UPSTREAM_PATH), as its admitted description states them. A plane that states no
+/// group path keeps its groups under the block's reserved `pools:` word.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DeclaredPaths {
+    pub(crate) groups: Vec<String>,
+    pub(crate) upstreams: Vec<String>,
+}
+
+/// Each plane section's member groups, read where its plane declares them through THE ONE READER
+/// (`busbar_kernel::plane_driver::request_admission::declared_groups`, every plane alike): members,
+/// `on_exhausted.fallback_pool`, `member_granted` and each member's tier. These become native
+/// walks (#108). `paths` holds each instance's declared paths; an instance absent from it declares
+/// none.
 ///
 /// # Errors
-/// A section's pool is malformed, names a field no section pool honours, has fewer than two members,
-/// or carries a breaker block the top-level pools' rule refuses (the 1.5.5 refusals). Each names
-/// where it was written (`<section>.pools[.<pool>]`).
+/// A group the reader refuses (a `members` that is no list, a member naming no entry, a tier that is
+/// no `u32`, one name at two group paths), naming the instance and where it was written.
 pub(crate) fn section_pools(
     sections: &BTreeMap<&'static str, busbar_contract::yaml::Value>,
+    paths: &BTreeMap<String, DeclaredPaths>,
 ) -> Result<SectionPoolsByInstance, String> {
     sections
         .iter()
         .map(|(instance, section)| {
-            let pools = pools_of(instance, section)?;
+            let declared = paths.get(*instance);
+            let groups: Vec<&str> = declared
+                .map(|paths| paths.groups.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let upstreams: Vec<&str> = declared
+                .map(|paths| paths.upstreams.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let read = busbar_kernel::plane_driver::request_admission::declared_groups(
+                section, &groups, &upstreams,
+            )
+            .map_err(|why| format!("{instance}: {why}"))?;
+            let pools = read
+                .into_iter()
+                .map(|(name, group)| {
+                    let configured = ConfiguredSectionPool {
+                        pool: group.pool,
+                        tiers: group.tiers,
+                        breaker: None,
+                    };
+                    (name, configured)
+                })
+                .collect();
             Ok(((*instance).to_owned(), Arc::new(pools)))
         })
         .collect()
-}
-
-/// One section's reserved `pools:` sub-key: each named pool's members, its
-/// `on_exhausted.fallback_pool`, whether it is `member_granted` and its breaker block. A section
-/// that is no mapping, or whose `pools:` is empty, states no pool.
-fn pools_of(
-    instance: &str,
-    section: &busbar_contract::yaml::Value,
-) -> Result<BTreeMap<String, ConfiguredSectionPool>, String> {
-    use busbar_contract::yaml::{MappingExt, Value, ValueExt as _};
-    let Some(declared) = section
-        .as_mapping()
-        .and_then(|map| map.get_key(busbar_contract::section::RESERVED_POOLS_KEY))
-        .and_then(Value::as_mapping)
-    else {
-        return Ok(BTreeMap::new());
-    };
-    let mut pools = BTreeMap::new();
-    for (name, pool) in declared {
-        let Some(name) = name.as_str() else {
-            continue;
-        };
-        let members = pool_members(pool).map_err(|e| format!("{instance}: pool '{name}': {e}"))?;
-        let fallback = pool
-            .get(super::door_steps::ON_EXHAUSTED_KEY)
-            .and_then(|on| on.get(super::door_steps::FALLBACK_POOL_KEY))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let member_granted = pool
-            .get(busbar_contract::section::POOL_MEMBER_GRANTED_KEY)
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        pools.insert(
-            name.to_owned(),
-            ConfiguredSectionPool {
-                pool: SectionPool {
-                    members,
-                    fallback,
-                    member_granted,
-                },
-                tiers: member_tiers(pool),
-                breaker: None,
-            },
-        );
-    }
-    Ok(pools)
-}
-
-/// A pool's member names, in order. A member is a name, `{name, tier}` or an llm pool's
-/// `{model, ..}`; no member list, a member naming neither, or a tier that is no `u32`, refuses the
-/// load: skipping it would load a pool whose walk reaches no member.
-fn pool_members(pool: &busbar_contract::yaml::Value) -> Result<Vec<String>, String> {
-    use busbar_contract::section::{POOL_MEMBERS_KEY, POOL_MEMBER_MODEL_KEY, POOL_MEMBER_NAME_KEY};
-    use busbar_contract::yaml::{Value, ValueExt as _};
-    let Some(list) = pool.get(POOL_MEMBERS_KEY).and_then(Value::as_sequence) else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::with_capacity(list.len());
-    for (i, m) in list.iter().enumerate() {
-        if let Some(name) = m.as_str() {
-            out.push(name.to_owned());
-            continue;
-        }
-        let Some(name) = m
-            .get(POOL_MEMBER_NAME_KEY)
-            .or_else(|| m.get(POOL_MEMBER_MODEL_KEY))
-            .and_then(Value::as_str)
-        else {
-            return Err(format!(
-                "member {i} names no entry (expected `{POOL_MEMBER_NAME_KEY}` or `{POOL_MEMBER_MODEL_KEY}`)"
-            ));
-        };
-        if let Some(written) = m.get(busbar_contract::section::POOL_MEMBER_TIER_KEY) {
-            if written
-                .as_u64()
-                .and_then(|t| u32::try_from(t).ok())
-                .is_none()
-            {
-                return Err(format!(
-                    "member '{name}' has tier {written:?}, which is no unsigned integer that fits u32"
-                ));
-            }
-        }
-        out.push(name.to_owned());
-    }
-    Ok(out)
-}
-
-/// Each member's core-owned tier (`BUSBAR-1.6.0.md` l.4196 (b)), in declared order: as written when
-/// the pool writes a tier on any member (a member that writes none is at tier 0), else its declared
-/// index, so a pool that states no tier is walked primary first, in the order it was written (the
-/// 1.5.5 door's rule). Read after [`pool_members`], which refuses a tier that is no `u32`.
-fn member_tiers(pool: &busbar_contract::yaml::Value) -> Vec<u32> {
-    use busbar_contract::section::{POOL_MEMBERS_KEY, POOL_MEMBER_TIER_KEY};
-    use busbar_contract::yaml::{Value, ValueExt as _};
-    let written: Vec<Option<u32>> = pool
-        .get(POOL_MEMBERS_KEY)
-        .and_then(Value::as_sequence)
-        .map_or_else(Vec::new, |list| {
-            list.iter()
-                .map(|member| {
-                    member
-                        .get(POOL_MEMBER_TIER_KEY)
-                        .and_then(Value::as_u64)
-                        .and_then(|tier| u32::try_from(tier).ok())
-                })
-                .collect()
-        });
-    if written.iter().any(Option::is_some) {
-        written.into_iter().map(|tier| tier.unwrap_or(0)).collect()
-    } else {
-        (0..).zip(&written).map(|(index, _)| index).collect()
-    }
 }
 
 /// A section pool's core-owned `breaker:` block (the top-level pools' key), lifted off before the
