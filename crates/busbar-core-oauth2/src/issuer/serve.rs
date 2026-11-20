@@ -97,150 +97,291 @@ impl Registrations {
     }
 }
 
-impl AsPlane {
-    /// The door's judgement of a DPoP presentation: [`Self::prove_dpop`] for this server's own
-    /// origin and the request's path.
-    pub(crate) async fn verify_dpop(
-        &self,
-        presented: busbar_kernel::oauth_as::seam::DpopPresentation<'_>,
-    ) -> bool {
-        use busbar_kernel::oauth_as::seam::{DpopAtResource, DpopVerdict};
-        let htu = format!("{}{}", self.identity.origin(), presented.path);
-        self.prove_dpop(DpopAtResource {
-            method: presented.method,
-            htu: &htu,
-            token: presented.token,
-            proof: presented.proof,
-        })
-        .await
-            == DpopVerdict::Proven
-    }
+/// One RFC 9449 proof presented with an access token at a URL this deployment serves: the
+/// request's method, the URL it was received at (public origin and path, no query, no fragment),
+/// and the token and proof it carried, all lent for the length of the judgement.
+#[derive(Clone, Copy)]
+pub(crate) struct ProofAt<'a> {
+    pub(crate) method: &'a str,
+    pub(crate) htu: &'a str,
+    pub(crate) token: &'a str,
+    pub(crate) proof: &'a str,
+}
 
-    /// One DPoP presentation at a protected resource of this deployment, judged for the URL the
-    /// resource states (`busbar_kernel::oauth_as::seam::DpopVerdict`), in RFC 9449 s4.3's order:
+/// Why a proof was not proven. For the log only: every one of them is the same refusal (the
+/// credential is dead) to the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProofRefused {
+    /// Not a compact JWS this server will read (malformed, over the size it reads, a `crit` it
+    /// does not implement, or a `jti` longer than it will remember).
+    Malformed,
+    /// The proof's `typ` is not `dpop+jwt`.
+    NotAProof,
+    /// The proof's `alg` is not an asymmetric algorithm this server verifies.
+    Algorithm,
+    /// The proof's `jwk` is absent, not a public key, or not a key of its `alg`.
+    ProofKey,
+    /// The signature does not verify under the proof's own key.
+    Signature,
+    /// `htm` is not the request's method.
+    Method,
+    /// `htu` is not the request's URL.
+    Uri,
+    /// `iat` is absent or outside the window.
+    Stale,
+    /// `jti` is absent or empty.
+    Jti,
+    /// `ath` is absent or is not the hash of the presented access token.
+    AccessTokenHash,
+    /// The proof key's thumbprint is not the key the token is bound to (or it is bound to none).
+    KeyBinding,
+    /// This server does not hold the token: revoked, expired, or never issued here.
+    NotHeld,
+    /// This `jti` was already proven under this key.
+    Replayed,
+}
+
+impl ProofRefused {
+    #[must_use]
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Malformed => "proof_malformed",
+            Self::NotAProof => "proof_typ",
+            Self::Algorithm => "proof_alg",
+            Self::ProofKey => "proof_jwk",
+            Self::Signature => "proof_signature",
+            Self::Method => "proof_htm",
+            Self::Uri => "proof_htu",
+            Self::Stale => "proof_iat",
+            Self::Jti => "proof_jti",
+            Self::AccessTokenHash => "proof_ath",
+            Self::KeyBinding => "proof_key_not_cnf_jkt",
+            Self::NotHeld => "token_not_held",
+            Self::Replayed => "proof_replayed",
+        }
+    }
+}
+
+/// What this server answers about one [`ProofAt`]. Only `Proven` is possession proven.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProofVerdict {
+    /// A whole RFC 9449 s4.3 proof for this method and URL, inside the `iat` window, its `ath` the
+    /// hash of this token, its key the one this token is bound to, the token held here, and its
+    /// `jti` claimed just now for the first time.
+    Proven,
+    Refused(ProofRefused),
+    /// The store could not answer (the token record, or the single-use claim).
+    Unavailable,
+}
+
+impl Issuer {
+    /// The one question core asks ([`busbar_kernel::issuer::seam::judge`]): whose is the credential
+    /// in `presented`, and is it live. One answer, the store's standing included:
     ///
-    /// 1. the proof itself, by the library this server judges its own token endpoint's proofs
-    ///    with: one compact JWS of at most `oauth_as::dpop::MAX_PROOF_BYTES`, `typ` `dpop+jwt`,
-    ///    an asymmetric `alg` this server verifies (ES256, PS256: `dpop_verifiers`), a public
-    ///    `jwk` of that algorithm, the signature under that key, `htm` the method, `htu` the URL
-    ///    (query and fragment ignored, scheme and host without case), `iat` no older than
-    ///    `oauth_as::dpop::MAX_PROOF_AGE` and no further ahead than
-    ///    `oauth_as::dpop::CLOCK_SKEW_LEEWAY`, and a `jti`;
-    /// 2. `ath`: the hash of the access token presented with it;
-    /// 3. the proof key's thumbprint: the token's `cnf.jkt`;
-    /// 4. the token: one this server's store still holds;
-    /// 5. the `jti`: claimed in this server's store, once, under the proof's key, until the
-    ///    proof's `iat` leaves the window. Last, so a presentation refused above spends nothing.
+    /// 1. `NotMine` unless the `authorization` field carries a `Bearer` or `DPoP` token that names
+    ///    this issuer (`iss`, read off the unverified payload: a forged token naming this issuer is
+    ///    not in the store, so it is dead, never admitted);
+    /// 2. the store's record of it: `Unavailable` when the store cannot answer, `Dead` when it does
+    ///    not hold it (revoked, never issued here) or it has expired;
+    /// 3. its sender constraint: a token bound to a key is live only under the `DPoP` scheme with a
+    ///    whole proof for this method and URL ([`Self::proof_checks`]) whose `jti` is claimed once
+    ///    and last, so a presentation refused above spends nothing; an unbound token presented
+    ///    under `DPoP`, and a certificate-bound one (core hands no certificate here), are dead;
+    /// 4. `Live` with the token's own facts: subject, client, scopes, audience and expiry.
     ///
     /// No server nonce is issued or expected (RFC 9449 s8): this server has never issued one.
-    pub(crate) async fn prove_dpop(
-        &self,
-        presented: busbar_kernel::oauth_as::seam::DpopAtResource<'_>,
-    ) -> busbar_kernel::oauth_as::seam::DpopVerdict {
-        use base64::Engine as _;
-        use busbar_kernel::oauth_as::seam::{DpopRefused, DpopVerdict};
-        use oauth_as::dpop::DpopFailure;
+    pub(crate) async fn judge(&self, presented: Presentation<'_>) -> IssuerVerdict {
         use oauth_as::store::Storage as _;
-        let proof = match oauth_as::dpop::verify_proof_with_crypto(
+        let field = |name: &str| {
+            presented
+                .fields
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|(_, v)| *v)
+        };
+        let Some((scheme, token)) = field("authorization").and_then(|a| a.split_once(' ')) else {
+            return IssuerVerdict::NotMine;
+        };
+        let token = token.trim();
+        let dpop_scheme = scheme.eq_ignore_ascii_case("DPoP");
+        if !dpop_scheme && !scheme.eq_ignore_ascii_case("Bearer") {
+            return IssuerVerdict::NotMine;
+        }
+        let Ok(jws) = oauth_as::jwt::CompactJws::parse(token) else {
+            return IssuerVerdict::NotMine;
+        };
+        if jws.claim_str("iss") != Some(self.identity.issuer()) {
+            return IssuerVerdict::NotMine;
+        }
+        let issued = match self.server.store().get_token(token).await {
+            Ok(Some(issued)) => issued,
+            Ok(None) => return IssuerVerdict::Dead,
+            Err(_) => return IssuerVerdict::Unavailable,
+        };
+        let now = crate::shared::now_time();
+        if now >= issued.expires_at || issued.x5t_s256.is_some() {
+            return IssuerVerdict::Dead;
+        }
+        let bound = match (&issued.jkt, dpop_scheme) {
+            (None, false) => false,
+            (Some(jkt), true) => {
+                let Some(proof) = field("dpop") else {
+                    return IssuerVerdict::Dead;
+                };
+                let at = ProofAt {
+                    method: presented.method,
+                    htu: presented.url,
+                    token,
+                    proof,
+                };
+                let checked = self
+                    .proof_checks(at, now)
+                    .and_then(|proof| match proof.jkt == **jkt {
+                        true => Ok(proof),
+                        false => Err(ProofRefused::KeyBinding),
+                    });
+                let verdict = match checked {
+                    Ok(proof) => self.claim(&proof).await,
+                    Err(refused) => ProofVerdict::Refused(refused),
+                };
+                match verdict {
+                    ProofVerdict::Proven => true,
+                    ProofVerdict::Refused(refused) => {
+                        tracing::debug!(
+                            reason = refused.as_str(),
+                            "core issuer: a bound token's proof was refused"
+                        );
+                        return IssuerVerdict::Dead;
+                    }
+                    ProofVerdict::Unavailable => return IssuerVerdict::Unavailable,
+                }
+            }
+            // Bound and presented as a bearer, or unbound and presented under DPoP: RFC 9449 s7.1
+            // has the resource refuse both.
+            (Some(_), false) | (None, true) => return IssuerVerdict::Dead,
+        };
+        let Some(audience) = audience_at(&issued.resource, &jws, presented.url) else {
+            return IssuerVerdict::Dead;
+        };
+        let client = String::from(issued.client_id.as_str());
+        let mut scopes = Vec::with_capacity(issued.scope.len());
+        for scope in issued.scope.iter() {
+            scopes.push(String::from(scope.as_str()));
+        }
+        IssuerVerdict::Live(Issued {
+            // A client-only grant acts for the client itself (RFC 9068 section 2.2 `sub`).
+            subject: issued.subject.clone().unwrap_or_else(|| client.clone()),
+            client,
+            scopes,
+            audience: String::from(audience),
+            bound,
+            live_until_s: issued
+                .expires_at
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs()),
+        })
+    }
+
+    /// One proof judged on its own, in RFC 9449 s4.3's order, by the library this server judges
+    /// its own token endpoint's proofs with: one compact JWS of at most
+    /// `oauth_as::dpop::MAX_PROOF_BYTES`, `typ` `dpop+jwt`, an asymmetric `alg` this server
+    /// verifies (ES256, PS256: `dpop_verifiers`), a public `jwk` of that algorithm, the signature
+    /// under that key, `htm` the method, `htu` the URL (query and fragment ignored, scheme and host
+    /// without case), `iat` no older than `oauth_as::dpop::MAX_PROOF_AGE` and no further ahead
+    /// than `oauth_as::dpop::CLOCK_SKEW_LEEWAY`, and a `jti`; then `ath`, the hash of the access
+    /// token presented with it. Spends nothing.
+    fn proof_checks(
+        &self,
+        at: ProofAt<'_>,
+        now: std::time::SystemTime,
+    ) -> Result<oauth_as::dpop::VerifiedProof, ProofRefused> {
+        use base64::Engine as _;
+        use oauth_as::dpop::DpopFailure;
+        let proof = oauth_as::dpop::verify_proof_with_crypto(
             &crate::crypto_provider::FacadeCrypto,
             &self.dpop_verifiers,
-            presented.proof,
-            presented.method,
-            presented.htu,
-            crate::shared::now_time(),
-        ) {
-            Ok(proof) => proof,
-            Err(failure) => {
-                return DpopVerdict::Refused(match failure {
-                    DpopFailure::NotAProof => DpopRefused::NotAProof,
-                    DpopFailure::UnsupportedAlgorithm => DpopRefused::Algorithm,
-                    DpopFailure::BadProofKey => DpopRefused::ProofKey,
-                    DpopFailure::BadSignature => DpopRefused::Signature,
-                    DpopFailure::WrongMethod => DpopRefused::Method,
-                    DpopFailure::WrongUri => DpopRefused::Uri,
-                    DpopFailure::StaleProof => DpopRefused::Stale,
-                    DpopFailure::MissingJti => DpopRefused::Jti,
-                    DpopFailure::Replayed => DpopRefused::Replayed,
-                    // `Malformed`, `NotAcceptedHere`, and any failure a later library names:
-                    // a string this server did not read as a proof.
-                    _ => DpopRefused::Malformed,
-                });
-            }
-        };
+            at.proof,
+            at.method,
+            at.htu,
+            now,
+        )
+        .map_err(|failure| match failure {
+            DpopFailure::NotAProof => ProofRefused::NotAProof,
+            DpopFailure::UnsupportedAlgorithm => ProofRefused::Algorithm,
+            DpopFailure::BadProofKey => ProofRefused::ProofKey,
+            DpopFailure::BadSignature => ProofRefused::Signature,
+            DpopFailure::WrongMethod => ProofRefused::Method,
+            DpopFailure::WrongUri => ProofRefused::Uri,
+            DpopFailure::StaleProof => ProofRefused::Stale,
+            DpopFailure::MissingJti => ProofRefused::Jti,
+            DpopFailure::Replayed => ProofRefused::Replayed,
+            // `Malformed`, `NotAcceptedHere`, and any failure a later library names: a string
+            // this server did not read as a proof.
+            _ => ProofRefused::Malformed,
+        })?;
         let ath = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(busbar_contract::crypto::sha256(presented.token.as_bytes()));
-        let ath_matches = oauth_as::jwt::CompactJws::parse(presented.proof)
+            .encode(busbar_contract::crypto::sha256(at.token.as_bytes()));
+        let ath_matches = oauth_as::jwt::CompactJws::parse(at.proof)
             .is_ok_and(|jws| jws.claim_str("ath") == Some(ath.as_str()));
         if !ath_matches {
-            return DpopVerdict::Refused(DpopRefused::AccessTokenHash);
+            return Err(ProofRefused::AccessTokenHash);
         }
-        let bound_to_proof_key =
-            oauth_as::jwt::CompactJws::parse(presented.token).is_ok_and(|jws| {
-                jws.payload
-                    .get("cnf")
-                    .and_then(|cnf| cnf.get("jkt"))
-                    .and_then(|jkt| jkt.as_str())
-                    == Some(proof.jkt.as_str())
-            });
-        if !bound_to_proof_key {
-            return DpopVerdict::Refused(DpopRefused::KeyBinding);
-        }
+        Ok(proof)
+    }
 
-        match self.server.store().get_token(presented.token).await {
-            Ok(Some(_)) => {}
-            Ok(None) => return DpopVerdict::Refused(DpopRefused::NotHeld),
-            Err(_) => return DpopVerdict::Unavailable,
-        }
-
-        let replay_id = format!("dpop-resource:{}:{}", proof.jkt, proof.jti);
+    /// The proof's `jti`, claimed in this server's store once under the proof's key, until the
+    /// proof's `iat` leaves the window.
+    async fn claim(&self, proof: &oauth_as::dpop::VerifiedProof) -> ProofVerdict {
+        use oauth_as::store::Storage as _;
+        let mut replay_id =
+            String::with_capacity(REPLAY_PREFIX.len() + proof.jkt.len() + 1 + proof.jti.len());
+        replay_id.push_str(REPLAY_PREFIX);
+        replay_id.push_str(&proof.jkt);
+        replay_id.push(':');
+        replay_id.push_str(&proof.jti);
         match self
             .server
             .store()
             .claim_replay_id(&replay_id, proof.replay_until)
             .await
         {
-            Ok(true) => DpopVerdict::Proven,
-            Ok(false) => DpopVerdict::Refused(DpopRefused::Replayed),
-            Err(_) => DpopVerdict::Unavailable,
+            Ok(true) => ProofVerdict::Proven,
+            Ok(false) => ProofVerdict::Refused(ProofRefused::Replayed),
+            Err(_) => ProofVerdict::Unavailable,
         }
     }
 
-    /// The standing of `token` at `resource`, a protected resource of this same deployment
-    /// (`busbar_kernel::oauth_as::seam::AccessStanding`), read from this server's own store.
-    ///
-    /// A token that does not name this server as its issuer is not judged here. One that does is
-    /// live only while the store holds its record (this server wrote it, and revocation removes
-    /// it), the record is unexpired, and the grant's resource indicators name `resource` exactly;
-    /// a grant that named none stands on its signed audience, which the resource judges. The
-    /// `iss` is read off an unverified payload, which is sound because the answer only ever
-    /// refuses: a forged token naming this issuer is not in the store, and the resource's chain
-    /// still verifies every token's signature.
-    pub(crate) async fn access_standing(
-        &self,
-        token: &str,
-        resource: &str,
-    ) -> busbar_kernel::oauth_as::seam::AccessStanding {
-        use busbar_kernel::oauth_as::seam::AccessStanding;
+    /// One proof at `at` judged whole: [`Self::proof_checks`], the key the token is bound to, the
+    /// token held here, then the single-use claim.
+    #[cfg(test)]
+    pub(crate) async fn prove(&self, at: ProofAt<'_>) -> ProofVerdict {
         use oauth_as::store::Storage as _;
-        let ours = oauth_as::jwt::CompactJws::parse(token)
-            .is_ok_and(|jws| jws.claim_str("iss") == Some(self.identity.issuer()));
-        if !ours {
-            return AccessStanding::NotMine;
+        let proof = match self.proof_checks(at, crate::shared::now_time()) {
+            Ok(proof) => proof,
+            Err(refused) => return ProofVerdict::Refused(refused),
+        };
+        let held = match self.server.store().get_token(at.token).await {
+            Ok(held) => held,
+            Err(_) => return ProofVerdict::Unavailable,
+        };
+        let bound_to = held.as_ref().and_then(|t| t.jkt.as_deref()).or_else(|| {
+            // Not held: judge the binding the token itself states, so the reason names the key.
+            None
+        });
+        let token_jkt = oauth_as::jwt::CompactJws::parse(at.token).ok().and_then(|jws| {
+            jws.payload
+                .get("cnf")
+                .and_then(|cnf| cnf.get("jkt"))
+                .and_then(|jkt| jkt.as_str())
+                .map(String::from)
+        });
+        if bound_to.or(token_jkt.as_deref()) != Some(proof.jkt.as_str()) {
+            return ProofVerdict::Refused(ProofRefused::KeyBinding);
         }
-        match self.server.store().get_token(token).await {
-            Err(_) => AccessStanding::Unavailable,
-            Ok(None) => AccessStanding::Dead,
-            Ok(Some(issued)) => {
-                let unexpired = crate::shared::now_time() < issued.expires_at;
-                let granted = issued.resource.is_empty()
-                    || issued.resource.iter().any(|named| named == resource);
-                if unexpired && granted {
-                    AccessStanding::Live
-                } else {
-                    AccessStanding::Dead
-                }
-            }
+        if held.is_none() {
+            return ProofVerdict::Refused(ProofRefused::NotHeld);
         }
+        self.claim(&proof).await
     }
 
     pub(crate) async fn handle<B>(&self, request: http::Request<B>) -> oauth_as::http::Response
