@@ -51,13 +51,7 @@ pub fn published_keys_for(
     decls: &[&'static PlaneDecl],
     publish: impl Fn(&str, &str) -> Option<PublishedKey>,
 ) -> std::collections::BTreeMap<&'static str, PublishedKey> {
-    let mut keys = std::collections::BTreeMap::new();
-    keys.extend(decls.iter().filter_map(|d| {
-        let domain = d.signing_domain?;
-        let prefix = d.signing_kid_prefix?;
-        Some((d.key, publish(domain, prefix)?))
-    }));
-    keys
+    crate::cold::plane_driver::published_keys(decls, publish)
 }
 
 impl PlaneBootCtx for BootCtx {
@@ -120,7 +114,7 @@ pub struct DescribedPlane<'a> {
 /// One declared usage class of a [`DescribedPlane`]: `(class, unit family)`.
 pub type BillableClassOf<'a> = (&'a str, &'a str);
 
-fn leaked(text: &str) -> &'static str {
+pub(crate) fn leaked(text: &str) -> &'static str {
     Box::leak(Box::from(text))
 }
 
@@ -133,23 +127,9 @@ fn leaked(text: &str) -> &'static str {
 #[must_use]
 pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
     let noun = leaked(plane.kinds.first().copied().unwrap_or(plane.section));
-    // The row's lists are made once, each leaked as the row's own (`Vec::leak` keeps the buffer).
-    let mut fee_units = Vec::with_capacity(2);
-    fee_units.extend(
-        [PER_REQUEST, PER_SESSION]
-            .into_iter()
-            .filter(|unit| plane.classes.iter().any(|(class, _)| class == unit)),
-    );
-    let fee_units: &'static [&'static str] = fee_units.leak();
-    let mut billable_classes = Vec::with_capacity(plane.classes.len());
-    billable_classes.extend(plane.classes.iter().map(|(class, family)| BillableClass {
-        class: leaked(class),
-        family: leaked(family),
-    }));
-    let billable_classes: &'static [BillableClass] = billable_classes.leak();
-    let mut scope_kinds = Vec::with_capacity(plane.kinds.len());
-    scope_kinds.extend(plane.kinds.iter().map(|kind| leaked(kind)));
-    let scope_kinds: &'static [&'static str] = scope_kinds.leak();
+    let fee_units = crate::cold::plane_driver::described_fee_units(plane.classes);
+    let billable_classes = crate::cold::plane_driver::described_billable_classes(plane.classes);
+    let scope_kinds = crate::cold::plane_driver::described_scope_kinds(plane.kinds);
     let declaration = PlaneDeclaration {
         key: leaked(plane.instance),
         fallback: plane.legacy,
