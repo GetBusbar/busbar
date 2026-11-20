@@ -270,4 +270,97 @@ pools:
       trip:
         mode: consecutive        # trip fast on a short streak rather than a windowed rate
         consecutive_n: 2         # two consecutive failures trip the member out
-      base_cooldown_secs: 5      # qui
+      base_cooldown_secs: 5      # quick first probe-back…
+      max_cooldown_secs: 60      # …backing off exponentially up to a minute
+
+# ── Observability (optional) ─────────────────────────────────────────────────────────────────────
+# ALL telemetry egress is the single `export:` NAMED map (1.5.3): `<name>: { module, settings }`,
+# presence = the switch. Zero-config default: collection is inert. The four built-in modules:
+#   prometheus          — PULL: install the recorder + serve `/metrics` (buffer_seconds REQUIRED).
+#   request-log-webhook — PUSH: fire-and-forget a JSON request-log POST per request (https-only);
+#                          optional `auth_header: { name, value }`.
+#   request-log-file    — PUSH: append each request-log line as JSONL.
+#   otlp                — export OpenTelemetry traces (OTLP/HTTP) to a collector.
+# The SAME module may back SEVERAL named instances — e.g. two webhooks to two URLs:
+# export:
+#   metrics:  { module: prometheus,          settings: { buffer_seconds: 60, key_gauge_limit: 2000 } }
+#   req-log:  { module: request-log-webhook, settings: { url: "https://logs.example.com/busbar" } }
+#   req-siem: { module: request-log-webhook, settings: { url: "https://siem.internal/ingest" } }
+#   traces:   { module: otlp,                settings: { url: "http://localhost:4318/v1/traces" } }
+
+# ── Response headers (optional; see docs/observability.md#response-headers) ────────────────────────
+# Every busbar-INJECTED response header is an opt-in toggle under `advanced.response_headers`, default
+# OFF (each is an in-band busbar fingerprint, off by design so none can undercut backend
+# indistinguishability). Restart-to-apply.
+#   server_timing  — emit `Server-Timing: busbar;dur=<ms>` (busbar's own added latency).
+#   route_policy   — emit `x-busbar-route-policy` / `x-busbar-route-target` when a non-default
+#                    routing policy chose the lane.
+# advanced:
+#   response_headers:
+#     server_timing: true
+#     route_policy: true
+
+# ── Groups: the ONE limit tree (optional) ────────────────────────────────────────────────────────
+# Named enforcement buckets forming an acyclic tree (parent chains AND together). A
+# minted key binds to at most one group; a key with no group is authed + unlimited. Generic limits:
+# each is `{ <metric>: <amount>, per: <window> }` with metric one of requests|tokens|budget|
+# concurrent and window one of minute|hour|day|month|total (`concurrent` is instantaneous: no per).
+# `enabled: false` freezes a group (history kept).
+# groups:
+#   acme:
+#     limits:
+#       - { requests: 500, per: minute }
+#       - { budget: 10000000, per: month }
+#   growth:
+#     parent: acme
+#     limits:
+#       - { budget: 2000000, per: month }
+#       - { concurrent: 50 }
+
+# ── Pricing: the ONE cost source (optional) ──────────────────────────────────────────────────────
+# Per-model token pricing in MICRO-units per token (abstract cost units - busbar attaches no
+# currency). ALL-OR-NOTHING: absent = tokens price 0; present = EVERY configured model needs an
+# entry (--validate prints a paste-ready stub otherwise). Keys are the CONFIG model names above.
+# rate_card:
+#   claude-sonnet: { input_utok: 3.0, output_utok: 15.0, cache_read_utok: 0.3, cache_write_utok: 3.75 }
+#   gpt-4o:        { input_utok: 2.5, output_utok: 10.0 }
+# per_request_fee: 0                       # flat per-request budget charge (default 0)
+
+# ── Store (optional) ─────────────────────────────────────────────────────────────────────────────
+# The durable store as a plugin: `{ module, settings }`. Absent = ephemeral RAM (keys/usage reset
+# on restart). A non-memory module requires plugins.enabled below; settings are the module's own
+# config, passed through verbatim.
+# store:
+#   module: sqlite                          # busbar-store-sqlite (single-node durable)
+#   settings: { db_path: /var/lib/busbar/governance.db }
+# store:
+#   module: postgres                        # cluster-shared keys/usage/audit
+#   settings: { url: "postgres://user:pass@host/db" }
+# store:
+#   module: valkey                          # cluster-shared; `redis://` is the driver's URL scheme
+#   settings: { url: "redis://host:6379/0" }
+
+# ── Advanced (optional) ──────────────────────────────────────────────────────────────────────────
+# Internal tuning; the defaults are right for almost everyone.
+# advanced:
+#   rate_sweep_interval: 256                # rate-map idle-entry sweep amortization
+#   usage_flush_interval_ms: 100            # write-behind flush cadence for usage counters
+
+# ── Plugins (optional; OFF by default) ───────────────────────────────────────────────────────────
+# The dynamic plugin subsystem: signed plugin tarballs ({cdylib + manifest.json} as one .tar.gz)
+# that busbar verifies and loads at boot. With `enabled: false` (or this block absent) NO plugin
+# ever loads - a tarball dropped in the directory is inert. busbar's own release key is EMBEDDED in
+# the binary, so busbar-signed plugins verify with zero configuration; the trust block is for
+# third-party publishers and explicit opt-ins. Validate ahead of boot with `busbar --validate`;
+# inspect with `busbar --list-plugins`. See docs/plugins.md.
+# plugins:
+#   enabled: true                            # MASTER SWITCH (default false)
+#   dir: plugins                             # where the signed .tar.gz tarballs live
+#   trust:
+#     publishers:                            # third-party ed25519 signing keys (allowlist)
+#       - name: acme
+#         public_key: "<64-hex ed25519 public key>"
+#     allow_unsigned: false                  # explicit opt-in for unsigned plugins (default false)
+#     allow_third_party: false               # explicit opt-in for non-allowlisted publishers
+#   min_versions:                            # anti-downgrade floors by manifest name (third-party;
+#     acme-store-dynamo: "2.0.0"             # first-party is auto-floored at the binary version)
