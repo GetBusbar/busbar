@@ -131,13 +131,14 @@ pub(crate) fn capture(
         let identity = files
             .images
             .identity_of(&provider.module)
-            .ok_or_else(|| unadmitted_auth_refusal(
-                cfg.plugins.enabled,
-                &cfg.plugins.dir,
-                name,
-                &provider.module,
-            )
-        })?;
+            .ok_or_else(|| {
+                unadmitted_auth_refusal(
+                    cfg.plugins.enabled,
+                    &cfg.plugins.dir,
+                    name,
+                    &provider.module,
+                )
+            })?;
         if files
             .images
             .described(&identity)
@@ -305,14 +306,12 @@ mod tests {
 
     #[test]
     fn refusal_text_unadmitted_auth_module_with_plugins_off_is_the_v155_text() {
-        let cfg = RootCfg::default();
-        assert!(!cfg.plugins.enabled);
-        let text = unadmitted_auth_refusal(&cfg, "corp-sso", "oidc-sso");
+        let text = unadmitted_auth_refusal(false, "plugins", "corp-sso", "oidc-sso");
         assert_eq!(
             text,
             busbar_kernel::preflight::identity_providers_need_plugins(
                 &[("corp-sso", "oidc-sso")],
-                &cfg.plugins.dir
+                "plugins"
             )
         );
         assert!(text.starts_with(
@@ -325,10 +324,8 @@ mod tests {
 
     #[test]
     fn refusal_text_unadmitted_auth_module_with_plugins_on_stays_the_admission_refusal() {
-        let mut cfg = RootCfg::default();
-        cfg.plugins.enabled = true;
         assert_eq!(
-            unadmitted_auth_refusal(&cfg, "corp-sso", "oidc-sso"),
+            unadmitted_auth_refusal(true, "plugins", "corp-sso", "oidc-sso"),
             "configured auth image is not admitted"
         );
     }
