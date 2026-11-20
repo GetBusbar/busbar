@@ -1291,7 +1291,7 @@ async fn an_admin_identity_replayed_is_denied_and_its_named_lines_ride_out() {
         claimed_admin_door(door, pending.as_ref(), "GET", "/", true).await,
     );
     assert!(matches!(first, Ok(AdminDoor::Identified(..))), "{first:?}");
-    assert_eq!(strips, vec![Strip::field("x-hook-secret")]);
+    assert_eq!(strips.named, vec![Strip::field("x-hook-secret")]);
     let (door, pending, _) = project();
     assert_eq!(
         probed_admin_claim(door, pending.as_ref(), "GET", "/", true),
