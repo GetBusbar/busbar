@@ -316,12 +316,15 @@ fn style_keys(
     let keys = json::parse_value(schema)
         .ok()
         .and_then(|schema| {
-            schema.get("properties").and_then(Value::as_object).map(|properties| {
-                properties
-                    .iter()
-                    .map(|(key, _)| key.to_owned())
-                    .collect::<Vec<_>>()
-            })
+            schema
+                .get("properties")
+                .and_then(|p| p.as_object())
+                .map(|properties| {
+                    properties
+                        .iter()
+                        .map(|(key, _)| key.to_owned())
+                        .collect::<Vec<_>>()
+                })
         })
         .unwrap_or_default();
     Some(keys)
