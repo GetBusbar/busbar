@@ -98,10 +98,16 @@ fn a_1_5_5_fee_boots_migrated_and_one_request_is_charged_its_tokens_plus_the_fee
         config_1_5_5(data, admin, &signing.display().to_string()),
     )
     .expect("write config.yaml");
-    let upstream = common::chat_spend::chat_upstream(serde_json::json!({
-        "prompt_tokens": PROMPT, "completion_tokens": COMPLETION,
-        "total_tokens": PROMPT + COMPLETION
-    }));
+    let upstream = common::chat_spend::chat_upstream(
+        json::parse_foreign(
+            &json::to_vec(&json::json!({
+                "prompt_tokens": PROMPT, "completion_tokens": COMPLETION,
+                "total_tokens": PROMPT + COMPLETION
+            }))
+            .expect("the usage is JSON"),
+        )
+        .expect("the usage reads as the upstream's"),
+    );
     let providers = dir.join("providers.yaml");
     // `error_map` is required on a written catalog entry (the plane's provider schema).
     std::fs::write(
