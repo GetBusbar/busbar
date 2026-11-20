@@ -311,6 +311,8 @@ pub struct Deployment {
     chain: String,
     /// The admin chain's members as flow YAML (`[admin-tokens]` unless a test names another).
     admin_auth: String,
+    /// More `auth:` lines as written (each indented under `auth:`), after `admin_auth`.
+    auth_extra: String,
     /// The `public_url` written instead of the loopback `http://` default (an `https` origin a
     /// plane publishes callbacks under, while the listener itself stays plaintext loopback).
     public_url_override: Option<String>,
@@ -341,6 +343,7 @@ impl Deployment {
             staged: false,
             chain: "[keys]".to_owned(),
             admin_auth: "[admin-tokens]".to_owned(),
+            auth_extra: String::new(),
             public_url_override: None,
         }
     }
@@ -403,6 +406,15 @@ impl Deployment {
     /// The admin chain's members, as flow YAML (`[admin-tokens, keys]`, ...).
     pub fn admin_auth(mut self, members: &str) -> Deployment {
         self.admin_auth = members.to_owned();
+        self
+    }
+
+    /// More `auth:` lines as written, each already indented under `auth:` (`  role_bindings: ...`).
+    pub fn auth_lines(mut self, yaml: &str) -> Deployment {
+        self.auth_extra.push_str(yaml);
+        if !self.auth_extra.ends_with('\n') {
+            self.auth_extra.push('\n');
+        }
         self
     }
 
@@ -545,7 +557,7 @@ limits:
   chain: {chain}
   signing_key: {{ file: "{signing}" }}
   admin_auth: {admin_auth}
-{providers}{sections}"#,
+{auth_extra}{providers}{sections}"#,
                 data = self.data,
                 admin = self.admin,
                 public_url = self.public_url(),
@@ -554,6 +566,7 @@ limits:
                 sections = self.sections,
                 chain = self.chain,
                 admin_auth = self.admin_auth,
+                auth_extra = self.auth_extra,
             ),
         )
         .expect("write config.yaml");
