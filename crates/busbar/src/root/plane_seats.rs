@@ -1018,7 +1018,9 @@ fn breaker_routes(
         .iter()
         .map(|member| {
             let route = pool.routes.get(&member.destination);
-            let base_url = route.map(|route| route.base_url.clone()).unwrap_or_default();
+            let base_url = route
+                .map(|route| route.base_url.clone())
+                .unwrap_or_default();
             let identity = match models.get(&member.destination) {
                 Some((walk, qualified)) => super::adapters::RouteIdentity::Model {
                     pool: walk.clone(),
@@ -1338,9 +1340,10 @@ pub(crate) fn compose(
     let inventory_targets = Arc::clone(&targets);
     let (upstream, held, probes) = match &shared.table {
         Some(table) => {
-            let retained = shared.breakers.get(instance).ok_or_else(|| {
-                format!("plane {instance}: no retained breaker was supplied")
-            })?;
+            let retained = shared
+                .breakers
+                .get(instance)
+                .ok_or_else(|| format!("plane {instance}: no retained breaker was supplied"))?;
             let egress = egress_of(
                 instance,
                 owner,

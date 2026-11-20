@@ -524,9 +524,8 @@ struct ChannelAccounts {
             busbar_kernel::channels::budget::InstanceBudget,
         >,
     >,
-    breakers: Mutex<
-        std::collections::BTreeMap<(String, String), Arc<super::adapters::RetainedBreaker>>,
-    >,
+    breakers:
+        Mutex<std::collections::BTreeMap<(String, String), Arc<super::adapters::RetainedBreaker>>>,
 }
 
 impl ChannelAccounts {
@@ -545,10 +544,8 @@ impl ChannelAccounts {
         &self,
         registry: &MinRegistry,
         configured: &[Configured],
-    ) -> Result<
-        std::collections::BTreeMap<String, Arc<super::adapters::RetainedBreaker>>,
-        String,
-    > {
+    ) -> Result<std::collections::BTreeMap<String, Arc<super::adapters::RetainedBreaker>>, String>
+    {
         let mut retained = self.breakers.lock().unwrap_or_else(PoisonError::into_inner);
         let mut selected = std::collections::BTreeMap::new();
         for instance in configured.iter().filter(|one| one.kind == KindCode::Plane) {

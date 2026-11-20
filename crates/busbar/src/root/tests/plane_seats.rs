@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::task::{Context, Poll};
 
+use crate::root::adapters::RetainedBreaker;
 use busbar_contract::conn::{ConnError, ConnId, Conns, Piece, PollConns, Ticket};
 use busbar_contract::json::json;
 use busbar_contract::rendering::ReadNeed;
@@ -262,6 +263,7 @@ fn shared(table: Option<ConnTable>) -> SeatShared {
         upstreams: BTreeMap::from([("mcp".to_owned(), upstreams())]),
         catalogs: BTreeMap::new(),
         channel_budgets: BTreeMap::from([("mcp".to_owned(), ChannelBudget::new().instance())]),
+        breakers: BTreeMap::from([("mcp".to_owned(), Arc::new(RetainedBreaker::new()))]),
         signals: SignalRegistry::new(),
         secrets: Arc::new(Fixed),
         kernel: Arc::new(Kernel::new()),
@@ -759,7 +761,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
         0,
     )
     .expect("the egress composes");
-    let declared =table.declared.lock().unwrap().clone();
+    let declared = table.declared.lock().unwrap().clone();
     let anchored = table.anchored.lock().unwrap().clone();
     let reached = table.reached.lock().unwrap().clone();
     for member in &pool.members {
@@ -839,6 +841,7 @@ fn the_configured_error_body_cap_reaches_both_egress_constructors() {
             &pool,
             None,
             &BTreeMap::new(),
+            &RetainedBreaker::new(),
             0,
         )
         .expect("the egress composes")
@@ -903,6 +906,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
         &pool,
         Some(&catalog),
         &BTreeMap::new(),
+        &RetainedBreaker::new(),
         0,
     )
     .unwrap();
@@ -2014,10 +2018,12 @@ mod breaker_across_applies {
         }))
     }
 
-    /// One generation of the `mcp` seat's egress, as an apply composes it.
+    /// One generation of the `mcp` seat's egress, as an apply composes it over the instance's
+    /// `retained` breaker (the root's, `SeatShared::breakers`).
     fn generation(
         pool: &SeatPool,
         catalog: Option<&CatalogSeat>,
+        retained: &RetainedBreaker,
     ) -> busbar_kernel::plane_driver::Egress {
         let table = Arc::new(Table::default());
         egress_of(
@@ -2030,6 +2036,7 @@ mod breaker_across_applies {
             pool,
             catalog,
             &BTreeMap::new(),
+            retained,
             0,
         )
         .expect("the generation's egress composes")
@@ -2092,7 +2099,8 @@ mod breaker_across_applies {
             alpha,
             "another registration now holds alpha's old destination"
         );
-        let one = generation(&first, None);
+        let retained = RetainedBreaker::new();
+        let one = generation(&first, None, &retained);
         let retiring = (one.breaker)();
         let _ = retiring.observe("mcp", alpha, Outcome::HardDown, at, &token);
         assert!(
@@ -2100,7 +2108,7 @@ mod breaker_across_applies {
             "alpha is tripped hard-down"
         );
 
-        let two = generation(&second, None);
+        let two = generation(&second, None, &retained);
         let live = (two.breaker)();
         assert!(
             live.cooldown_remaining("mcp", moved, at, &token) > 0 && live.suppressing(moved, at),
@@ -2114,7 +2122,7 @@ mod breaker_across_applies {
             );
         }
 
-        let three = generation(&third, None);
+        let three = generation(&third, None, &retained);
         let live = (three.breaker)();
         let _ = retiring.observe("mcp", alpha, Outcome::HardDown, at, &token);
         for member in &third.members {
@@ -2143,9 +2151,10 @@ mod breaker_across_applies {
             model, moved,
             "the reorder moves the model route's destination"
         );
-        let one = generation(&first, Some(&before));
+        let retained = RetainedBreaker::new();
+        let one = generation(&first, Some(&before), &retained);
         let _ = (one.breaker)().observe(&fast, model, Outcome::HardDown, at, &token);
-        let two = generation(&second, Some(&after));
+        let two = generation(&second, Some(&after), &retained);
         let live = (two.breaker)();
         assert!(
             live.cooldown_remaining(&fast, moved, at, &token) > 0,
@@ -2175,7 +2184,8 @@ mod breaker_across_applies {
             .expect("the configured model is a direct route")
             .to_owned();
         let first = seat(&upstreams(), Some(&before));
-        let one = generation(&first, Some(&before));
+        let retained = RetainedBreaker::new();
+        let one = generation(&first, Some(&before), &retained);
         let far = one.unit(UnitRoute {
             pool: busbar_contract::kept::Text::from(Arc::<str>::from(direct.as_str())),
             ..UnitRoute::default()
@@ -2187,7 +2197,7 @@ mod breaker_across_applies {
         // The apply: a candidate that orders the routes differently goes live.
         let (after, _, _) = catalog_allocated(false, true).await;
         let second = seat(&upstreams(), Some(&after));
-        let two = generation(&second, Some(&after));
+        let two = generation(&second, Some(&after), &retained);
         let (lane, moved) = (
             first.pools[direct.as_str()].members[0].destination,
             second.pools[direct.as_str()].members[0].destination,
@@ -2224,7 +2234,8 @@ mod breaker_across_applies {
         let at = now();
         let pool = seat(&upstreams(), None);
         let alpha = destination_of(&pool, "alpha");
-        let one = generation(&pool, None);
+        let retained = RetainedBreaker::new();
+        let one = generation(&pool, None, &retained);
         let recorded = (one.breaker)();
         let _ = recorded.observe("mcp", alpha, Outcome::HardDown, at, &token);
         let retired = Arc::downgrade(&recorded);
@@ -2233,7 +2244,7 @@ mod breaker_across_applies {
             retired.upgrade().is_none(),
             "the generation that recorded the trip has retired"
         );
-        let two = generation(&pool, None);
+        let two = generation(&pool, None, &retained);
         let live = (two.breaker)();
         assert!(
             live.cooldown_remaining("mcp", alpha, at, &token) > 0 && live.suppressing(alpha, at),
