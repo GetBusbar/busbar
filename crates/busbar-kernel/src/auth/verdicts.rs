@@ -108,7 +108,13 @@ pub fn fill(outcome: &Outcome, now_s: u64, policy: &VerdictPolicy) -> Option<(Id
     if identity.replay().is_some() || identity.identity_records().len() > size {
         return None;
     }
-    let ttl = ttl(identity.cache_s(), identity.expires_at_s(), now_s, policy)?;
+    // The verdict's stated standing (VF_LIVE_UNTIL) bounds the entry like the credential's expiry: a cached
+    // identity is never served at or past either instant.
+    let until = match (identity.expires_at_s(), identity.live_until_s()) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let ttl = ttl(identity.cache_s(), until, now_s, policy)?;
     Some((identity.clone(), ttl))
 }
 
