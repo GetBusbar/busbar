@@ -316,7 +316,7 @@ fingerprint is quarantined, and a fetch that fails serves nothing
 `verify_on_call`; `busbar-plane-a2a`, `agent_door.rs`, `verify_agent_on_call`). A clock that moved
 backwards counts as stale (`crates/busbar-kernel/src/trust/reverify.rs`). An A2A registration with
 `pin.mechanism: unpinned` has no authenticity root and cannot be approved. See
-[Tool and agent trust](docs/tool-and-agent-trust.md).
+[Tool and agent trust](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/tool-and-agent-trust.md).
 
 **Limits:** verification checks the advertised surface, not what the upstream does when called. The
 MCP plane coalesces concurrent tool-list refreshes per server and catalogue generation within the process. This does not coordinate refreshes across nodes or detect malicious behavior hidden behind an unchanged advertised definition.

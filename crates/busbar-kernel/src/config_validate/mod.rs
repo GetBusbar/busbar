@@ -2095,7 +2095,9 @@ pub fn metadata_enforced_entries() -> Vec<String> {
 pub mod deal;
 mod destinations;
 pub mod instance_ids;
+mod plane_blocks;
 pub mod schemes;
+pub use plane_blocks::{install_plane_block_check, PlaneBlockCheck};
 pub use destinations::{validate_provider_destinations, ProviderDestination};
 pub use instance_ids::{instance_id_collisions, CORE_INSTANCES};
 

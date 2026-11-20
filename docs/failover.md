@@ -2,9 +2,9 @@
 
 When a lane fails, Busbar reroutes the request to another pool member before the first byte, even on a streaming request, across protocol families. This page covers the first-byte boundary, the per-request failover budget, context-length failover, session affinity, and what happens when a pool is exhausted.
 
-Cross-references: [Circuit breaker](/docs/circuit-breaker/) (how lanes trip) · [Pools](/docs/pools/) (structure) · [Configuration](/docs/configuration/) (field reference).
+Cross-references: [Circuit breaker](/docs/circuit-breaker/) (how lanes trip) · [Pools](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/pools.md) (structure) · [Configuration](/docs/configuration/) (field reference).
 
-This page is the **LLM plane's** failover. The MCP and A2A planes share the same neutral `pools:` map — a pool's kind is inferred from its members — and have their own answer when a target is tripped; see [MCP](/docs/mcp/#failover-pools-toolspools) and [A2A](/docs/a2a/#failover-pools-agentspools).
+This page is the **LLM plane's** failover. The MCP and A2A planes share the same neutral `pools:` map — a pool's kind is inferred from its members — and have their own answer when a target is tripped; see [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#failover-pools-toolspools) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md#failover-pools-agentspools).
 
 ## The first-byte boundary
 

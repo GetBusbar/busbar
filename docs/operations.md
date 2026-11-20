@@ -500,7 +500,7 @@ The breaker is keyed on the **target** about to be called, and it runs on all th
 planes: a pool member (LLM), a registered tool server (MCP), a registered agent
 (A2A). The subsections below describe the LLM plane, whose vocabulary is pools and
 lanes; [across the planes](#the-breaker-across-the-planes) covers what changes and
-what does not on the other two, and [MCP](/docs/mcp/) and [A2A](/docs/a2a/) carry
+what does not on the other two, and [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) carry
 each plane's full operator reference, including the exact wire shape a tripped
 target answers with.
 
