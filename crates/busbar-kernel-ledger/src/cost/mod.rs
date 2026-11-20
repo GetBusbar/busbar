@@ -100,7 +100,7 @@ pub use rollup::budget_remaining;
 pub use unit_rate::UnitRate;
 pub use view::{
     nanos_of_exact, price as price_ledger, price_exact, price_in_view, whole, LedgerEntry, Money,
-    MoneyError, Tally, MONEY_SCALE, PLANE_LANE_SEP,
+    MoneyError, Tally, EXACT_SCALE, MONEY_SCALE, PLANE_LANE_SEP,
 };
 
 /// **THE ONE SCALE.** Nano-units in one minor unit: ten million.

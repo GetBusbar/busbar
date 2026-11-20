@@ -90,6 +90,9 @@ pub mod piece {
     pub const CLOSE: u32 = 1 << 6;
     /// The engine's reader took `arg` inbound body bytes of the stream (multiplexing sessions only).
     pub const CONSUMED: u32 = 1 << 7;
+    /// The engine found the session idle (stream 0; no blob): let go of the storage kept between
+    /// messages. Sent only to an image that states `D_IDLE`.
+    pub const IDLE: u32 = crate::transport::E_IDLE;
     /// The pieces that may travel together.
     pub const TOGETHER: u32 = HEAD | BODY | TRAILERS | END;
 }

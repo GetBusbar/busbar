@@ -205,14 +205,18 @@ impl TicketStore {
     }
 }
 
+#[path = "min3_entitle.rs"]
+mod entitle;
+
 /// The services every plane seat's intents run on (IF §12.1, §12.11): what the boot can build. JUDGE is the
 /// deployment's one destination judge, or the fail-closed one (every destination internal, BUSBAR-7108) when the
 /// process has none. MINT is the ticket store the seat is built with, OBS_SCOPE and OBSERVE the process's observation custody.
 /// SIGHT and TRUST are the serving kernel's trust book over its durable decision record
 /// ([`KernelServices::plane_trust_book`]), the one the admin trust verbs decide in; `None` (no kernel, or no Store
-/// attached to the record) answers unknown for every check. ENTITLE, SIGN, CONNECT and RENDEZVOUS have no production
-/// owner at boot yet (no grant resolver, host signing key, caller-connection store or media carrier is built here),
-/// so each answers its fail-closed value.
+/// attached to the record) answers unknown for every check. ENTITLE is not built here: the seat adds it over the
+/// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. SIGN, CONNECT and
+/// RENDEZVOUS have no production owner at boot yet (no host signing key, caller-connection store or media carrier is
+/// built here), so each answers its fail-closed value.
 fn plane_services(
     observations: &ObsCustody,
     tickets: Arc<dyn Tickets>,
@@ -1260,11 +1264,9 @@ impl Steps<'_> {
             who.clone(),
         )
         .with_work(Arc::new(DurableDecider::new(work, recovers)))
-        .with_services(plane_services(
-            &self.shared.observations,
-            tickets,
-            judge,
-            self.trust.clone(),
+        .with_services(entitle::install(
+            plane_services(&self.shared.observations, tickets, judge, self.trust.clone()),
+            services.standing(),
         ));
         self.seats
             .lock()

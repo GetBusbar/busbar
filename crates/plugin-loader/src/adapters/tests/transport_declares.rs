@@ -32,6 +32,7 @@ fn every_declaration_is_read() {
         text(t::D_UPGRADE_WORD, "X-Proto"),
         (t::D_MESSAGES, Vec::new()),
         text(t::D_OWNED_HEAD, "x-proto-key"),
+        (t::D_IDLE, Vec::new()),
         text(t::D_PROTOCOL, "xyz"),
     ])
     .expect("a whole declaration");
@@ -61,6 +62,13 @@ fn every_declaration_is_read() {
     assert_eq!(d.upgrade_words.as_ref(), [Box::from("x-proto")]);
     assert!(d.messages);
     assert_eq!(d.owned_head.as_ref(), [Box::from("x-proto-key")]);
+    assert!(d.idle);
+    // An image that states no D_IDLE is never sent the idle notice.
+    assert!(
+        !decode(&[(t::D_MESSAGES, Vec::new())])
+            .expect("a declaration without D_IDLE")
+            .idle
+    );
     assert_eq!(decode(&[]), Ok(TransportDeclares::default()));
 }
 
@@ -101,6 +109,11 @@ fn a_malformed_declaration_is_refused() {
             "field twice",
             vec![text(t::D_OWNED_HEAD, "k"), text(t::D_OWNED_HEAD, "k")],
         ),
+        (
+            "idle twice",
+            vec![(t::D_IDLE, Vec::new()), (t::D_IDLE, Vec::new())],
+        ),
+        ("idle with a body", vec![(t::D_IDLE, b"x".to_vec())]),
     ] {
         assert!(decode(&items).is_err(), "{why}");
     }

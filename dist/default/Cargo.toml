@@ -596,9 +596,9 @@ busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/b
 busbar-secret-env = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-env", rev = "7600d42bccf4e473fbb26bbb2d2eaee3c7eecb79" }
 busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-file", rev = "9a7ebe8ba002a7565bc329aa6121c5e9512168b5" }
 # THE HTTP TRANSPORT (kind: transport), a MIN-3 image pulled at a pinned rev; the logic crate whose `PLUGIN` header
-# the root admits. The pin is the transport 2.0 image (its line/all head 6860ddb): one output model, every byte
+# the root admits. The pin is the transport 2.0 image (its line/all head 6080d2fc7c, on the cohort SDK with the helper in busbar-plugin-abi feature `memio`): one output model, every byte
 # either role writes a WIRE_PART naming its stream; an image before transport 2.0 is refused at load by its version.
-busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "ad0850a7700bbc999395f7f98ed41aa328333acd" }
+busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "6080d2fc7c6f13940e892033b658bd591ec44996" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
@@ -631,10 +631,10 @@ busbar-auth-sigv4 = { git = "https://github.com/GetBusbar/busbar-auth-sigv4", re
 busbar-hook-ranking = { git = "https://github.com/GetBusbar/busbar-hook-ranking", rev = "0d7c58db34e91c3bc9d15047c8fbb30f4b73620e" }
 busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "ed2415e8b09328497c79303c79ec101573d04376" }
 # THE WEBRTC TRANSPORT (kind: transport), a MIN-3 image in the datagram role (ICE, SRTP, SCTP), pulled at a
-# pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its transport 2.0 head 64816df (line/all;
+# pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its transport 2.0 head cb80ce3490 (line/all;
 # the image declares its alias `webrtc` as a former name). Its dropped-in cdylib twin and its gates live in
 # that repo's plugin CI. Its media stack (str0m, aes) is pinned in that repo's own manifest.
-busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport-webrtc", rev = "c0fef86c2a95a29a6bc9300decca2a10cd7a98b2" }
+busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport-webrtc", rev = "cb80ce349075933fa720bc5299370cfb91839fb4" }
 # THE MEMORY STORE (kind: store), pulled at a pinned rev: the logic crate the root links on its store
 # axis in every build (`[package.metadata.busbar.linked] store-memory`) and the plugin loader's `store`
 # both-ways fixture. The kernel names it under no name: its tests link the external testkit's R-FIX3
