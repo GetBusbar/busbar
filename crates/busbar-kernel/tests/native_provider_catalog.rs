@@ -62,6 +62,38 @@ fn selected_resource_is_shared_by_actual_direct_and_pool_targets() {
     }
 }
 
+/// DESIGN-REFINE PROVIDERS question 1 (PV-4): a member naming `provider:` states no protocol, the
+/// dialect is the entry's. A 1.6-dev member restating the entry's own word still loads (the owning
+/// plane's migration drops the key) and speaks that word; a member stating another word, even one its
+/// plane speaks, is refused naming the member, the entry, both words and the fix, never served as an
+/// override (the entry's credential binding belongs to its dialect).
+#[test]
+fn a_member_naming_provider_speaks_its_entrys_protocol_alone() {
+    let planes = [plane("chat", &["wire-a", "wire-b"], SCHEMA)];
+    let member = "    m1:\n      provider: p\n";
+    for key in ["protocol", "dialect"] {
+        let equal = DEPLOY.replace(member, &format!("{member}      {key}: wire-a\n"));
+        let result = resolved(CATALOG, &equal, &planes);
+        let plan = &result.catalogs["chat"];
+        let target = plan
+            .target(plan.select("fast").unwrap(), "chat\u{1f}m1")
+            .unwrap();
+        assert_eq!(&*target.dialect, "wire-a", "{key}: the entry's word");
+
+        let other = DEPLOY.replace(member, &format!("{member}      {key}: wire-b\n"));
+        let error = refused(CATALOG, &other, &planes);
+        for needle in [
+            "pools.models.m1.protocol is `wire-b`",
+            "`providers.p` speaks `wire-a`",
+            "a member naming `provider:` states no protocol",
+            "add a second `providers:` entry with `protocol: wire-b`",
+        ] {
+            assert!(error.contains(needle), "{key}: {needle:?} in {error}");
+        }
+        assert!(!error.contains("upstream.example"), "no URL: {error}");
+    }
+}
+
 #[test]
 fn both_model_dialect_spellings_are_not_two_independent_overrides() {
     let source = "provider: deployment\nprotocol: first\ndialect: second\n";
@@ -80,7 +112,7 @@ use busbar_kernel::config::{self, providers, Grammar, ResolvedConfig};
 use busbar_kernel::plane_driver::provider_catalog::{ProviderPlane, RouteKind};
 
 const CATALOG: &str = "p:\n  protocol: wire-a\n  base_url: https://upstream.example/api\n  path: /chat?fixed=one\n  path_base: /models\n  required_option: catalog\n  capabilities: [{models: ['wire-*'], enabled: true}]\nunused:\n  protocol: unsupported\n  base_url: https://unused.example\n  arbitrary_menu_property: [false, 5]\n";
-const DEPLOY: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\npools:\n  models:\n    m0:\n      provider: p\n      upstream_model: wire-model-a\n      max_concurrent: 2\n      max_requests: 19\n      default_max_tokens: 23\n      reasoning: true\n      prompt_caching: false\n    m1:\n      provider: p\n      dialect: wire-b\n      upstream_model: wire-model-b\n  fast:\n    members: [{model: m0, reasoning: false, context_max: 1000}, m1]\n    weights: {m0: 7}\n    tier: standard\n    attempt_timeout_ms: 41\n  slow:\n    members: [m0]\n    upstream_credentials: passthrough\n    attempt_timeout_ms: 99\n";
+const DEPLOY: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\npools:\n  models:\n    m0:\n      provider: p\n      upstream_model: wire-model-a\n      max_concurrent: 2\n      max_requests: 19\n      default_max_tokens: 23\n      reasoning: true\n      prompt_caching: false\n    m1:\n      provider: p\n      upstream_model: wire-model-b\n  fast:\n    members: [{model: m0, reasoning: false, context_max: 1000}, m1]\n    weights: {m0: 7}\n    tier: standard\n    attempt_timeout_ms: 41\n  slow:\n    members: [m0]\n    upstream_credentials: passthrough\n    attempt_timeout_ms: 99\n";
 const SCHEMA: &str = r#"{"type":"object","properties":{"required_option":{"type":"string"},"capabilities":{"type":"array","items":{"type":"object","properties":{"models":{"type":"array","items":{"type":"string"}},"enabled":{"type":"boolean"}},"required":["models"],"additionalProperties":false}}},"required":["required_option"],"additionalProperties":false}"#;
 
 fn plane(instance: &str, dialects: &[&str], schema: &str) -> ProviderPlane {
@@ -162,7 +194,7 @@ fn native_catalog_resolves_real_pool_members_and_direct_models_without_a_legacy_
     );
     assert_eq!(
         (&*b.model, &*b.wire_model, &*b.dialect),
-        ("m1", "wire-model-b", "wire-b")
+        ("m1", "wire-model-b", "wire-a")
     );
     assert!(plan.target(fast, "m0").is_none());
     assert!(plan.target(fast, "other\u{1f}m0").is_none());
@@ -299,9 +331,10 @@ fn no_descriptor_authority_or_incompatible_pool_is_a_configuration_refusal() {
             && none.contains("no loaded plane speaks this provider's dialect"),
         "{none}"
     );
+    // The `pools:` block is the first plane's, which does not speak its members' entry's word.
     let separate = [
-        plane("a", &["wire-a"], SCHEMA),
-        plane("b", &["wire-b"], SCHEMA),
+        plane("a", &["wire-b"], SCHEMA),
+        plane("b", &["wire-a"], SCHEMA),
     ];
     assert!(refused(CATALOG, DEPLOY, &separate)
         .contains("pools.fast: no configured provider plane serves every member"));
