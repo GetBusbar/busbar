@@ -32,7 +32,6 @@ async fn test_dry_run_empty_admin_chain_is_not_full() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "auth": { "chain": [] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
