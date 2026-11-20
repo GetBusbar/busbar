@@ -1751,7 +1751,7 @@ fn a_plane_pool_refuses_each_field_its_plane_does_not_honour() {
 // 265-268, 474). ----
 
 /// What the plane named `alias` is handed at open: its section as `plane_instances` serialises it.
-fn handed_to_plane(alias: &'static str, section: &str) -> serde_json::Value {
+fn handed_to_plane(alias: &'static str, section: &str) -> busbar_contract::json::Value {
     let value: busbar_contract::yaml::Value =
         busbar_contract::yaml::from_str(section).expect("the section parses");
     let configured = super::super::min3_boot::plane_instances(
@@ -1763,7 +1763,7 @@ fn handed_to_plane(alias: &'static str, section: &str) -> serde_json::Value {
         &Default::default(),
     )
     .expect("the plane instance");
-    serde_json::from_slice(&configured[0].config).expect("the plane's section is JSON")
+    busbar_contract::json::parse_value(&configured[0].config).expect("the plane's section is JSON")
 }
 
 /// Each walked member of section pool `pool` on the `mcp` seat (registrations `alpha`, `beta`, the
@@ -1921,7 +1921,7 @@ fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_n
     let handed = handed_to_plane("mcp", section);
     assert_eq!(
         handed["pools"]["twins"]["members"],
-        serde_json::json!(["beta", "alpha"]),
+        json!(["beta", "alpha"]),
         "the plane is handed bare names: {handed}"
     );
     let tiered = handed_to_plane(
@@ -1930,7 +1930,7 @@ fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_n
     );
     assert_eq!(
         tiered,
-        serde_json::json!({
+        json!({
             "canonical_uri": "https://tools.example",
             "pools": {"t": {"members": ["beta", "alpha"]}},
         }),

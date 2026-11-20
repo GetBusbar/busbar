@@ -49,8 +49,8 @@ fn workdir(tag: &str) -> PathBuf {
 }
 
 /// The Chat usage the upstream answers with: a cache write partitioned by TTL.
-fn partitioned_usage() -> serde_json::Value {
-    serde_json::json!({
+fn partitioned_usage() -> busbar_contract::json::Value {
+    busbar_contract::json::json!({
         "prompt_tokens": PROMPT, "completion_tokens": COMPLETION,
         "total_tokens": PROMPT + COMPLETION,
         "prompt_tokens_details": {
@@ -74,7 +74,12 @@ fn boot(dir: &Path, config: &str) -> common::chat_spend::Gateway {
             .replace("{signing}", &signing.display().to_string()),
     )
     .expect("write config.yaml");
-    let upstream = common::chat_spend::chat_upstream(partitioned_usage());
+    let upstream = common::chat_spend::chat_upstream(
+        busbar_contract::json::parse_foreign(
+            &busbar_contract::json::to_vec(&partitioned_usage()).expect("the usage is JSON"),
+        )
+        .expect("the usage reads as the upstream's"),
+    );
     let providers = dir.join("providers.yaml");
     // `error_map` is required on a written catalog entry (the plane's provider schema).
     std::fs::write(
