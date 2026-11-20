@@ -1444,6 +1444,42 @@ impl PortUpstream for PortEgress {
         })
     }
 
+    fn reaches_member(&self, member: &str) -> bool {
+        !member.is_empty()
+            && self.egress.pools.get(self.pool.as_str()).is_some_and(|pool| {
+                pool.members
+                    .iter()
+                    .any(|m| operator_name(m.name.as_bytes()) == member.as_bytes())
+            })
+    }
+
+    fn bound_walk<'a>(
+        &'a self,
+        member: &'a str,
+        facts: SessionFacts,
+        run: SessionRun<'a>,
+    ) -> BoxFut<'a, Result<Ran, SessionError>> {
+        Box::pin(async move {
+            if !self.reaches_member(member) {
+                return Err(SessionError::NotDriven);
+            }
+            let token = self.token();
+            let make = |wants: &Wants, receipt: Option<&RequestPoolReceipt>| {
+                self.far_end_bound(&facts, Some(member), wants, receipt)
+            };
+            let mut walk = EgressWalk::new(&make, &token, self.targets())
+                .unit(facts.unit.get())
+                .deadline(facts.deadline);
+            if let Some(pending) = &facts.pending {
+                walk = walk
+                    .pending(Arc::clone(pending))
+                    .map_err(|_| SessionError::NotDriven)?;
+            }
+            let (mut members, mut sender) = (walk.members(), walk.sender());
+            run.run(&mut members, &mut sender).await
+        })
+    }
+
     fn operator_walk<'a>(
         &'a self,
         operator: &'a OperatorEgress,
