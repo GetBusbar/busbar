@@ -978,7 +978,7 @@ fn rows_of(tables: &[Table]) -> u64 {
 }
 
 #[test]
-fn sqlite_ledger_migrates_exactly() {
+fn r0_row_ledger_sqlite_migrates_exactly() {
     let tables = sqlite();
     let store = import(&tables);
     let report = migrate(&store).expect("the sqlite ledger migrates");
