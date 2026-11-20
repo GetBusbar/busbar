@@ -71,6 +71,40 @@ pub fn keep_pool_reach(key: &mut VirtualKey) -> bool {
     true
 }
 
+/// The kind of a 1.5.5 grant (the only kind 1.5.5 judged).
+const POOL_KIND: &str = "pool";
+
+/// MIG-RENAME-GRANTS: the key's pool grant after the groups the planes' migrate renamed
+/// (`(1.5.5 name, written name)`, as the settled document's role bindings are rewritten): a grant of
+/// the 1.5.5 name grants the written name, a grant of a written name (which named no 1.5.5 pool) is
+/// removed, every other scope is kept as written. A key with no grant (every pool) is untouched.
+/// `true` when the grant changed.
+pub fn rename_pool_grants(key: &mut VirtualKey, renamed: &[(String, String)]) -> bool {
+    let Some(scopes) = key.allowed_scopes.as_mut() else {
+        return false;
+    };
+    let pools: Vec<&str> = scopes
+        .iter()
+        .filter(|scope| scope.kind == POOL_KIND)
+        .map(|scope| scope.value.as_str())
+        .collect();
+    let Some(after) = crate::renamed_pools::grant_after(&pools, renamed) else {
+        return false;
+    };
+    let mut written = after.into_iter();
+    let mut kept: Vec<ScopeRef> = Vec::with_capacity(scopes.len());
+    for scope in scopes.drain(..) {
+        if scope.kind != POOL_KIND {
+            kept.push(scope);
+        } else if let Some(name) = written.next() {
+            kept.push(ScopeRef::pool(name));
+        }
+    }
+    kept.extend(written.map(ScopeRef::pool));
+    *scopes = kept;
+    true
+}
+
 /// Convert one KEY row in place: its 1.5.5 pool reach kept ([`keep_pool_reach`]), then a
 /// self-serve key resolved. Idempotent: a converted row has `idp_subject`.
 pub fn convert(key: &mut VirtualKey, self_id: Option<SelfId<'_>>) -> Verdict {
