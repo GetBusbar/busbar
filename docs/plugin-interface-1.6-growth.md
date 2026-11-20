@@ -110,6 +110,7 @@ String)>`, `route_callers: Vec<(u32, u32)>`, `want_keys: Vec<String>`, `fact_key
 | `DC_SCHEME` | 0x0189 | TEXT `[A-Za-z0-9._-]{1,32}` | nested: the scheme word a header value starts with (e.g. `Bearer`); absent = raw value |
 | `D_SERVE_PUBLIC` | 0x018A | Pod `ServePublicRec { methods: u32, flags: u32 }` + TEXT path pattern | A public route core mounts for this instance and serves through `serve` (no caller authentication; core rate-limits and applies body caps). methods = route1 method bits; flags `SP_WELL_KNOWN` 1 = mounted at `/.well-known/<pattern>` (RFC 8615), else under `/auth/<instance>/<pattern>`. Generalises the provisioning mount. Requires M_SERVE. ≤ 16. |
 | `D_STYLE_SCHEMA` | 0x018B | nested: TEXT style word (one of D_OUTBOUND_STYLE), TEXT JSON Schema | The settings schema of one outbound style's binding (`identity-providers.<n>.settings`); core validates generically. ≤ 1 per style. |
+| `D_JUDGE_CREDENTIAL` | 0x018C | TEXT style word (one of D_OUTBOUND_STYLE) | A pure config-time credential judgement: this image's `check` judges that style's credential when core hands it resolved. For each outbound binding of that style `busbar --validate` runs one more DRY_RUN `check` in which every D_SECRET_PATH node is bound as a D_REF_PATH node (the resolved value as a JSON string, registered in the instance's scrub set); no Need, no host call. A REFUSED answer is rendered `config_provider_credential_invalid` with the image's text verbatim. Core never reads the credential's contents (KA-F34); an image that states no such item is never called this way. ≤ 1 per style, else DescribeInvalid (`describe.judge_credential`). |
 
 ### Call records (new)
 | Name | Num | Shape | Meaning |
@@ -172,6 +173,13 @@ Tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRESS_PROTOC
 ---
 
 ## Export (kind 5)
+- Describe item `D_SCOPES_PATH = 0x4001` (TEXT: an RFC 6901 config pointer): core writes the pull scopes its
+  metric producers declare there before `check` and `open`, a JSON array of `{"scope": n, "path": "/.."}` in scope
+  order (today the recorder's general registry at `/metrics` and the hook families at `/metrics/hooks`,
+  `busbar_ports::export::PRODUCER_SCOPES`). An image stating it serves exactly those scopes, mounted by core, and
+  `render` is handed their ids: it states no D_SCOPE and names no scope id or path. At most once, only with
+  M_RENDER, never beside D_SCOPE (DescribeInvalid); the operator may not write that position. SDK:
+  `Describe::scopes_path(pointer)`. D_SCOPE stays for an image that serves its own fixed scopes.
 - Need (generic, `need.rs`): `APPEND: u32 = 10` — append the given bytes to the file destination granted to this
   instance (`{"$dest": n}`); core owns path, rotation and pruning by its own policy. Replaces D_DEST_PATH's
   rotation semantics (the APPEND answer record stays).
