@@ -40,9 +40,9 @@ pub struct SecurityCfg {
 /// The top-level `store:` block: the durable store as `{ module, settings }` - the same
 /// module/settings shape as every other plugin instance. `settings` is the store module's OWN
 /// config, passed through verbatim (each store module declares and judges its own keys).
-/// Required: exactly one store resolves
-/// from config — a config with no `store:` block is refused
-/// with [`store_required`], and no linked row stands in as a default.
+/// Optional and literal (UD-09): a config with no `store:` block has no store and boots without
+/// one; each feature that keeps records is then refused by name
+/// (`config_validate::storeless_refusals`), and no linked row stands in as a default.
 ///
 /// Read as the map form or the positional `[module, settings]` ([`positional`]); `insecure_transport`
 /// is only ever a key beside `module` (TRANSPORT-SECURITY-POLICY §4), never a third position.
@@ -87,14 +87,13 @@ impl StoreCfg {
     }
 }
 
-/// The refusal of a config with no `store:` block (BUSBAR-3120). 1.6.0 has no absent-store default
-/// (AGREED QM2, owner 2026-11-15T20:54Z): every config names its store. A 1.5.5 config with no block
-/// ran on the store built into 1.5.5, and the one-time upgrade writes that block into it, so only a
-/// config already stamped for 1.6.0 reaches this refusal.
+/// The refusal of a step that opens the configured store when the config names none. Config is literal
+/// (UD-09, owner; RULES D12, G): a config with no `store:` block has no store and boots without one,
+/// so only a caller that must open a store reaches this. A 1.5.5 config with no block ran on the store
+/// built into 1.5.5, and the one-time upgrade writes that block (`store: { module: memory }`) into it.
 pub fn store_required() -> String {
-    "store is required; add a `store:` block with the configured Store module and settings. 1.6.0 \
-     has no default store: a 1.5.5 config.yaml with no `store:` block is upgraded once with the \
-     block 1.5.5 implied, and a config.yaml stamped `config_version: 1` must name its store itself"
+    "this config names no `store:`, so there is no store to open; add a `store:` block with the \
+     Store module and its settings"
         .into()
 }
 
