@@ -309,7 +309,7 @@ pub mod api {
         pub pooled: u64,
         pub alpn: Option<String>,
     }
-    /// What [`starttls_bound`] answers: the far end's channel binding (RFC 5929 section 4.1
+    /// What `starttls_bound` answers: the far end's channel binding (RFC 5929 section 4.1
     /// `tls-server-end-point`, the leaf certificate hashed with its signature hash).
     pub struct Upgraded {
         pub channel_binding: Vec<u8>,
@@ -494,6 +494,7 @@ pub mod api {
             unit,
         )
     }
+    #[cfg(test)]
     /// [`starttls`], answering the upgraded conn's channel binding (STARTTLS data1): the far end's
     /// RFC 5929 `tls-server-end-point` value, for SCRAM-*-PLUS and the like.
     fn starttls_bound<'a>(c: &'a Conn, tls: Tls<'a>) -> NeedFut<'a, Upgraded> {
@@ -1558,6 +1559,7 @@ pub mod api {
         results.next(req.op()).map(drop)
     }
 
+    #[cfg(test)]
     fn upgraded(req: &mut Req<'_>, results: &mut Results<'_>) -> Result<Upgraded, NeedErr> {
         let res = results.next(req.op())?;
         if !matches!(res.data1.len(), 32 | 48 | 64) {

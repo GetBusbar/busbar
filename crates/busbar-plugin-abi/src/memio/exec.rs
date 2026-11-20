@@ -395,6 +395,7 @@ impl MemIo {
         p.read.is_empty() && p.write.is_empty() && p.labels.is_empty() && !p.fault
     }
 
+    #[cfg(test)]
     /// Drops every task spawned on this conn (the connection driver and whatever it spawned) with the sleeps
     /// they held and the wakers they left in the pipes, and gives back the storage the task slab, the run
     /// queue and the timer table grew to. The conn stays: its pipes, its clock and its label sink are kept,

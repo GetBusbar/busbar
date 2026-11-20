@@ -60,20 +60,6 @@ struct ServerTiming {
 }
 
 impl ServerTiming {
-    /// The header's name.
-    pub const HEADER: &'static str = HEADER_SERVER_TIMING;
-
-    /// The measurement for a request arriving now, or `None` when the header is off (configured
-    /// by [`configure_server_timing`]): nothing allocated, no clock read.
-    #[must_use]
-    pub fn start() -> Option<Self> {
-        SERVER_TIMING_ENABLED
-            .get()
-            .copied()
-            .unwrap_or(false)
-            .then(Self::now)
-    }
-
     fn now() -> Self {
         Self {
             start_ns: crate::store::monotonic_ns(),
