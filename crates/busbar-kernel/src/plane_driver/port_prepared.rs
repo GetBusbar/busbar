@@ -128,7 +128,8 @@ impl PreparationFacts {
             .map_err(|_| Violation::BadRecords)?;
         }
         if let Some(estimates) = &self.estimates {
-            let entries: Vec<_> = estimates
+            // At most `MAX_CLASSES` entries encode (more are refused), so they are lent on the stack.
+            let entries: smallvec::SmallVec<[wire::Estimate<'_>; wire::MAX_CLASSES]> = estimates
                 .entries
                 .iter()
                 .map(|(class, value)| wire::Estimate {
