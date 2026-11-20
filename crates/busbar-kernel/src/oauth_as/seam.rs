@@ -202,49 +202,8 @@ pub fn input_schema() -> Option<serde_json::Value> {
 pub(crate) fn seam() -> Option<&'static AsPlaneSeam> {
     SEAM.get()
 }
-
-/// The admin listener's origin, as the operator's browser reaches it: `http(s)://{admin_listen}`,
-/// `https` exactly when `admin_tls` is set. The authorization server serves its operator approval
-/// pages there and publishes that address.
-///
-/// Derived ONLY from a loopback `admin_listen` with a port (`127.0.0.1:8081`, `localhost:8081`,
-/// `[::1]:8081`): that address is reached on the host, over `ssh -L` or over `kubectl port-forward`,
-/// all of which keep host and port, so the derived origin is exactly what the browser uses. Any other
-/// bind (a wildcard, a LAN address, a name behind NAT, an ingress or a mesh) gives no address busbar
-/// can know, so it is refused rather than guessed.
-pub fn admin_origin(admin_listen: &str, admin_tls: bool) -> Result<String, String> {
-    let refuse = || {
-        format!(
-            "oauth_as: admin_listen `{admin_listen}` is not a loopback address with a port. oauth_as \
-             serves its operator approval pages on the admin listener and publishes its address; \
-             busbar can only know that address when admin_listen is loopback. Bind admin_listen \
-             to 127.0.0.1 with a port (for example `127.0.0.1:8081`) and reach it with \
-             ssh -L or kubectl port-forward."
-        )
-    };
-    let (host, port) = admin_listen.rsplit_once(':').ok_or_else(refuse)?;
-    let port = port
-        .parse::<u16>()
-        .ok()
-        .filter(|port| *port != 0)
-        .ok_or_else(refuse)?;
-    let loopback = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-        Some(v6) => v6
-            .parse::<std::net::Ipv6Addr>()
-            .is_ok_and(|ip| ip.is_loopback()),
-        None => {
-            host.eq_ignore_ascii_case("localhost")
-                || host
-                    .parse::<std::net::Ipv4Addr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        }
-    };
-    if !loopback || !crate::config::bind_is_loopback(admin_listen) {
-        return Err(refuse());
-    }
-    let scheme = if admin_tls { "https" } else { "http" };
-    Ok(format!("{scheme}://{host}:{port}"))
-}
+/// Moved to the generic issuer seam; kept here until the callers switch (OAC-3/OAC-4).
+pub use crate::issuer::seam::admin_origin;
 
 /// Mount the operator approval pages on an ADMIN router, when this build links an OAuth owner.
 pub(crate) fn mount_operator(router: CoreRouter) -> CoreRouter {
@@ -252,23 +211,4 @@ pub(crate) fn mount_operator(router: CoreRouter) -> CoreRouter {
         Some(seam) => (seam.mount_operator)(router),
         None => router,
     }
-}
-
-static CLOCK_WORK: std::sync::Mutex<Vec<std::sync::Weak<dyn crate::tick::ClockWork>>> =
-    std::sync::Mutex::new(Vec::new());
-
-pub(crate) fn hold_clock_work(work: std::sync::Weak<dyn crate::tick::ClockWork>) {
-    let mut held = CLOCK_WORK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    held.retain(|w| w.strong_count() > 0);
-    held.push(work);
-}
-
-pub(crate) fn clock_work() -> Vec<Arc<dyn crate::tick::ClockWork>> {
-    let mut held = CLOCK_WORK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    held.retain(|w| w.strong_count() > 0);
-    held.iter().filter_map(std::sync::Weak::upgrade).collect()
 }
