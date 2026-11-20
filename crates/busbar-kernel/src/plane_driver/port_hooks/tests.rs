@@ -184,6 +184,7 @@ pub(crate) fn configured(
         on_empty: PolicyOnError::Reject,
         fallbacks: Vec::new(),
         strategy: None,
+        child_dispatch: None,
     })
 }
 fn projection() -> Projection {
@@ -810,4 +811,72 @@ async fn a_hook_that_asks_for_candidate_error_rate_moves_no_other_presence_bit()
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].flags, plain[0].flags | C_HAS_ERROR_RATE);
     assert_eq!(asked[0].breaker, plain[0].breaker);
+}
+
+/// What a hook's CHILD step finds bound to its call: the hook's name, its grant and the parent
+/// unit, or nothing.
+type Bound = Option<(Arc<str>, Option<crate::hook_child::Grant>, u64)>;
+
+/// A hook whose call is out (`HookCall::Io`) while it looks for the parent its CHILD step would ask
+/// under ([`crate::hook_child::parent`]).
+struct SeesParent(Mutex<Vec<Bound>>);
+impl HookPort for SeesParent {
+    fn points(&self) -> u32 {
+        1 << abi::POINT_ROUTE
+    }
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
+        HookCall::Io(Box::pin(async move {
+            let bound = crate::hook_child::parent().map(|parent| {
+                (
+                    Arc::clone(&parent.hook),
+                    parent.grant.as_deref().cloned(),
+                    parent.unit,
+                )
+            });
+            self.0.lock().unwrap().push(bound);
+            Ok(abstain())
+        }))
+    }
+}
+
+/// DESIGN-REFINE section 23: a hook holding a `child_dispatch` grant is, while its call is out,
+/// bound to the unit the call was made for, under the hook's own name and grant, so its CHILD step
+/// asks as that unit's child. A hook holding no grant is bound to nothing (its CHILD step is
+/// DENIED). RED before the binding: no hook call was bound, so every CHILD step was DENIED, a
+/// granted one included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_holding_a_child_grant_is_bound_to_its_unit_as_the_childs_parent() {
+    let grant = crate::hook_child::Grant {
+        revision: 1,
+        plane: "pools".into(),
+        operation: "POST".into(),
+        target: "/v1/classify".into(),
+        target_binding: "m1".into(),
+        max_input_bytes: 1024,
+        max_output_bytes: 1024,
+        max_children: 1,
+        timeout_ms: 1_000,
+        max_budget_micros: 1,
+    };
+    let fixture = Fixture::new();
+    let seen = Arc::new(SeesParent(Mutex::default()));
+    let mut granted = configured(seen.clone(), PromptAccess::No, UserAccess::No);
+    Arc::get_mut(&mut granted)
+        .expect("the call is not shared yet")
+        .child_dispatch = Some(Arc::new(grant.clone()));
+    let ungranted = configured(seen.clone(), PromptAccess::No, UserAccess::No);
+    assert!(fixture.invoke(&granted, &projection()).await.is_ok());
+    assert!(fixture.invoke(&ungranted, &projection()).await.is_ok());
+    assert!(fixture.invoke(&granted, &projection()).await.is_ok());
+    let seen = seen.0.lock().unwrap();
+    let parent: Bound = Some((Arc::from("configured-name"), Some(grant), 7));
+    assert_eq!(
+        seen.as_slice(),
+        &[parent.clone(), None, parent],
+        "a granted call is bound to unit 7, under its own name and grant, every time it is made; \
+         an ungranted one to nothing"
+    );
 }
