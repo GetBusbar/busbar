@@ -7,7 +7,7 @@
 //! writes it, so the subject's next self-serve login resolves the same key, its usage and audit
 //! still attributed to the same id.
 
-use busbar_contract::records::VirtualKey;
+use busbar_contract::records::{ScopeRef, VirtualKey};
 
 use super::SelfId;
 
