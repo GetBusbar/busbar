@@ -336,11 +336,9 @@ async fn an_unserved_child_is_denied() {
 #[tokio::test]
 async fn a_hook_asking_from_a_unit_it_initiated_is_denied() {
     let route = Route::ok();
-    let p = Arc::new(ChildParent {
-        ancestry: vec![Arc::from(HOOK)],
-        ..Arc::try_unwrap(parent(&route, Some(grant()), true)).unwrap_or_else(|_| unreachable!())
-    });
-    let got = hook_child::serving(Some(p), child_answer(&hook(), b"x")).await;
+    let mut initiated = unit(&route, Some(grant()), true);
+    initiated.ancestry = vec![Arc::from(HOOK)];
+    let got = hook_child::serving(Some(Arc::new(initiated)), child_answer(&hook(), b"x")).await;
     assert_eq!(got, Err(NeedErr::Denied));
     assert_eq!(route.calls(), 0);
 }

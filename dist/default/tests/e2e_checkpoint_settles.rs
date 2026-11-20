@@ -374,3 +374,50 @@ fn e2e_checkpoint_settles_the_inbound_tables_no_upstream_rows() {
     }
     assert_eq!(upstream.posts("messages") + upstream.posts("chat"), 0);
 }
+
+fn probe(tag: &str, protocol: &str, card: bool, grant: bool) {
+    let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
+    let mut deployment = Deployment::new(tag)
+        .provider("mock", protocol, &upstream.url(""))
+        .section("models:\n  test-model:\n    provider: mock\n")
+        .section("pools:\n  pool-a:\n    members:\n      - { model: test-model }\n")
+        .section(
+            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n",
+        );
+    if card {
+        deployment = deployment.section(&format!(
+            "rate_card:\n{}per_request_fee: 0\n",
+            rate_entry("test-model")
+        ));
+    }
+    let node = deployment.boot();
+    let key = if grant {
+        mint(&node, r#"{"name":"probe","allowed_pools":["pool-a"]}"#)
+    } else {
+        mint(&node, r#"{"name":"probe"}"#)
+    };
+    let openai = br#"{"model":"pool-a","messages":[{"role":"user","content":"hi"}]}"#;
+    let answered = post_json(node.data, "/v1/chat/completions", &key.token, openai);
+    assert_eq!(answered.status, 503, "{tag}: {}", answered.text());
+    settles(&node, tag);
+}
+
+#[test]
+fn e2e_checkpoint_settles_probe_anthropic_card() {
+    probe("probe-anthropic-card", "anthropic", true, false);
+}
+
+#[test]
+fn e2e_checkpoint_settles_probe_openai_nocard() {
+    probe("probe-openai-nocard", "openai", false, false);
+}
+
+#[test]
+fn e2e_checkpoint_settles_probe_anthropic_nocard_granted() {
+    probe("probe-anthropic-nocard-granted", "anthropic", false, true);
+}
+
+#[test]
+fn e2e_checkpoint_settles_probe_openai_card_granted() {
+    probe("probe-openai-card-granted", "openai", true, true);
+}
