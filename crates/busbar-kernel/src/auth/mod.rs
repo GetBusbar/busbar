@@ -3391,6 +3391,10 @@ impl AuthMiddleware {
 mod admin_grant_tests;
 
 #[cfg(test)]
+#[path = "tests/sender_constraint_by_verdict.rs"]
+mod sender_constraint_by_verdict;
+
+#[cfg(test)]
 #[path = "tests/trust_authority_tests.rs"]
 mod trust_authority_tests;
 
