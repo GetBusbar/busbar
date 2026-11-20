@@ -10,7 +10,6 @@
 
 # W3-D-CONTRACT: the old ABI, its settings, services and lifecycle codecs, and their old-ABI users.
 crates/busbar-contract/src/abi/                                                            # W3-D-CONTRACT
-crates/busbar-contract/src/auth_calls.rs                                                   # W3-D-CONTRACT
 crates/busbar-contract/src/persistence/lifecycle/codec/source.rs                           # W3-D-CONTRACT
 crates/busbar-contract/src/plane_calls.rs                                                  # W3-D-CONTRACT
 crates/busbar-contract/src/plugin_settings.rs                                              # W3-D-CONTRACT
@@ -97,7 +96,6 @@ crates/busbar-core-connector/Cargo.toml                                         
 crates/busbar-core-connector/src/tls/tests.rs                                              # D
 crates/busbar-core-oauth2/Cargo.toml                                                       # D
 crates/busbar-core-oauth2/src/config_schema.rs                                             # D
-crates/busbar-core-oauth2/src/config.rs                                                    # D
 crates/busbar-kernel/Cargo.toml                                                            # D
 crates/busbar-kernel/src/auth/tests/login_tests.rs                                         # D
 crates/busbar-kernel/src/auth/tests/plugin_chain_tests.rs                                  # D
@@ -147,7 +145,6 @@ crates/busbar-kernel/src/off_path/plane_registry.rs                             
 crates/busbar-kernel/src/persistence/observations.rs                                       # D
 crates/busbar-kernel/src/plane_driver/port_hooks/tests.rs                                  # D
 crates/busbar-kernel/src/plane_driver/tests/door_tests.rs                                  # D
-crates/busbar-kernel/src/plane_driver/tests/far_end_tests.rs                               # D
 crates/busbar-kernel/src/plugin_config/binder.rs                                           # D
 crates/busbar-kernel/src/plugin_config/pointer.rs                                          # D
 crates/busbar-kernel/src/tests/observe_tests.rs                                            # D
