@@ -1147,14 +1147,14 @@ version = "0.3.23"
 criteria = "safe-to-deploy"
 
 [[exemptions.tungstenite]]
-version = "0.29.0@git:893a21f1f98011a2665840231330c473836c9a0a"
-criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/tungstenite-rs fork revision (1014 fix plus streaming diagnostic formatting), required safe-to-run via busbar-plugin-loader. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
-
-[[exemptions.tungstenite]]
 version = "0.29.0@git:357a1896b7bb87f4c446262d0cb48272de8c0c46"
 criteria = "safe-to-deploy"
 notes = "DEP-5 coordinator exemption for this exact adopted MattJackson/tungstenite-rs fork revision (engine cohort e08d5467e2; upstream PR #580), three commits past the earlier 893a21f1 (1014 fix plus streaming diagnostic formatting): MaskSource, client frame masks from a caller-supplied source, fallible so a failed draw fails the send, and rand made an optional default feature (with none installed a client send fails closed); 9 files, +194 -15, no unsafe added, no build script, no new dependency. Required safe-to-deploy in the distribution. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+
+[[exemptions.tungstenite]]
+version = "0.29.0@git:893a21f1f98011a2665840231330c473836c9a0a"
+criteria = "safe-to-deploy"
+notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/tungstenite-rs fork revision (1014 fix plus streaming diagnostic formatting), required safe-to-run via busbar-plugin-loader. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.typenum]]
 version = "1.20.1"
