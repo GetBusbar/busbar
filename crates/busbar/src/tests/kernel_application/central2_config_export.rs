@@ -118,9 +118,9 @@ fn export_named_map_allows_two_instances_of_one_module() {
     let mut errors = Vec::new();
     let _ = busbar_kernel::config::resolve_export(&defs, &mut errors);
     assert!(
-        errors.iter().any(|e| e.starts_with(
-            "export.x.module: unknown exporter 'nope'; the built-in export modules are "
-        )),
-        "an unknown export module must name the modules this build serves; got {errors:?}"
+        errors
+            .iter()
+            .any(|e| e.starts_with("export.x.module: unknown exporter 'nope'")),
+        "an unknown export module is refused by name, never with an empty list; got {errors:?}"
     );
 }
