@@ -81,8 +81,10 @@ fn config_rollback_restores_a_retained_version_and_refuses_an_unknown_one() {
             "openai",
             &format!("http://127.0.0.1:{}", closed_port()),
         )
-        .section("models:\n  test-model:\n    provider: mock\n")
-        .section("pools:\n  e2e:\n    members:\n      - { model: test-model }\n")
+        .section(
+            "pools:\n  models:\n    test-model:\n      provider: mock\n  \
+             e2e:\n    members:\n      - { model: test-model }\n",
+        )
         .boot();
     let v0: Vec<(String, u64)> = Vec::new();
     assert_eq!(running_hooks(&node), v0, "v0's hook surface");

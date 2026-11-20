@@ -141,10 +141,9 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
-        "rate_card": BTreeMap::from([(LANE, busbar_kernel::config::RateEntryCfg {
+        "pools": {"rate_card": BTreeMap::from([(LANE, busbar_kernel::config::RateEntryCfg {
             input_utok: RATE_EARNED, output_utok: 0.0, ..Default::default()
-        })]),
+        })])},
         "groups": enforcement_groups(),
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -169,7 +168,7 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     // The current configuration rebuilds against the same Store under the booted App's rules.
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules = app.root_rules.clone();
-    document["rate_card"] = serde_json::to_value(BTreeMap::from([(
+    document["pools"]["rate_card"] = serde_json::to_value(BTreeMap::from([(
         LANE,
         busbar_kernel::config::RateEntryCfg {
             input_utok: RATE_CURRENT,
@@ -209,14 +208,18 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
         rotate.await;
     }
     app = next;
+    // ROOT-TERM-CUT: the card is the LLM plane's own, so the amendment states the plane's card.
     let historical = busbar_kernel::config::card::CardFields {
-        rate_card: Some(BTreeMap::from([(
-            LANE.to_string(),
-            busbar_kernel::config::RateEntryCfg {
-                input_utok: RATE_CURRENT,
-                ..Default::default()
-            },
-        )])),
+        plane_rate_cards: BTreeMap::from([(
+            super::admin_usage_history::LLM.to_string(),
+            BTreeMap::from([(
+                LANE.to_string(),
+                super::admin_usage_history::plane_entry(busbar_kernel::config::RateEntryCfg {
+                    input_utok: RATE_CURRENT,
+                    ..Default::default()
+                }),
+            )]),
+        )]),
         ..Default::default()
     };
     crate::root::kernel::ROOT_CARD
@@ -251,7 +254,7 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
                 usage_units: Default::default(),
                 key_id: KEY.into(),
                 bucket,
-                model: LANE.into(),
+                model: super::admin_usage_history::llm_lane(LANE),
                 provider: PROVIDER.into(),
                 tokens_input: i128::from(TOKENS),
                 tokens_output: 0,

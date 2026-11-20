@@ -1069,7 +1069,7 @@ async fn one_admin_unit_seals_exactly_one_entry_on_the_one_ring_and_a_read_seals
     );
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "auth": {"chain": []},
             "store": {"module": module, "settings": settings},
             "advanced": {},
@@ -1633,6 +1633,27 @@ fn one_lane_rates() -> std::collections::BTreeMap<String, busbar_kernel::config:
     std::collections::BTreeMap::from([("m".to_string(), entry)])
 }
 
+/// [`one_lane_rates`] as the llm plane's block writes it (ROOT-TERM-CUT): each tier rate an entry
+/// of `units:` at the identical figure (the cache write at the rate it prices at, the input's), the
+/// open classes kept.
+fn one_lane_plane_card() -> json::Value {
+    let rates = one_lane_rates();
+    let entry = &rates["m"];
+    let mut units = entry.units.clone();
+    for (class, rate) in [
+        ("input", entry.input_utok),
+        ("output", entry.output_utok),
+        ("cache_read", entry.cache_read_utok),
+        ("cache_write", entry.cache_write_rate()),
+    ] {
+        units.insert(
+            class.to_owned(),
+            json::from_value(&json::json!(rate)).expect("an exact unit rate"),
+        );
+    }
+    json::json!({"m": {"units": units}})
+}
+
 fn one_lane_card() -> busbar_kernel::cost::CostModel {
     busbar_kernel::cost::CostModel::resolve_parts(
         Some(&one_lane_rates()),
@@ -1683,8 +1704,8 @@ async fn answer_over_counts(
     .expect("the actual wire provider has its catalog declaration");
     let deploy = busbar_kernel::config::deploy_from_deserializer(&json::json!({
         "providers": {"wire": {"protocol": dialect, "base_url": "http://127.0.0.1:9", "api_key": "none"}},
-        "models": {"m": {"provider": "wire"}},
-        "rate_card": one_lane_rates(),
+        // ROOT-TERM-CUT: the model and its card are the llm plane's own, in its block (term `pools`).
+        "pools": {"models": {"m": {"provider": "wire"}}, "rate_card": one_lane_plane_card()},
         "auth": {"chain": []},
         "store": {"module": module, "settings": settings},
         "advanced": {},
@@ -1941,7 +1962,7 @@ async fn real_admin_dispatch() -> RouterDispatch {
     );
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "identity-providers": {
                 (operator): {"module": operator, "settings": {"sha256": digest}},
             },
@@ -4615,4 +4636,181 @@ fn amendment_key_lengths_trailing_bytes_and_version_base_mismatches_fail_closed(
     record.version = AmendmentVersion::V2;
     let encoded = amendment_body(&record).unwrap();
     assert_eq!(amendment_from_body(&encoded).unwrap(), record);
+}
+
+/// A current card (ROOT-TERM-CUT): no flat card and no flat fee; the llm plane's own card prices its
+/// model `m`, and its own fees are `fee` per request and 2 per session.
+#[cfg(test)]
+fn a_plane_card_history(fee: i64) -> crate::root::kernel::RootHistory {
+    use busbar_kernel_ledger::cost::representable_nano_rate as nanos;
+    let history = crate::root::kernel::RootHistory::default();
+    let card = busbar_kernel_ledger::cost::RateCard::from_config(
+        Some([(
+            "llm\u{1f}m",
+            busbar_contract::billing::RawTierRates {
+                input: nanos(2.0),
+                output: nanos(8.0),
+                cache_read: nanos(0.5),
+                cache_write: nanos(2.5),
+            }
+            .units(),
+        )]),
+        0,
+    )
+    .with_plane_fees([(
+        "llm",
+        busbar_kernel_ledger::cost::PlaneFees {
+            per_request: fee,
+            per_session: 2,
+        },
+    )]);
+    history.apply(card, 1_000);
+    history
+}
+
+#[cfg(test)]
+fn a_plane_fee_correction(fee: i64, plane: Option<&str>) -> Vec<u8> {
+    let mut body = json::json!({
+        "effective_from": 0,
+        "effective_until": 86_400_000,
+        "per_request_fee": fee,
+        "reason": "the llm plane's request fee was mis-keyed for March",
+    });
+    if let Some(plane) = plane {
+        body["plane"] = json::json!(plane);
+    }
+    a_body(body)
+}
+
+/// RED (ROOT-TERM-CUT P6c): on a current card the request fee is the plane's own, so a correction
+/// naming the plane moves the charge of a request inside its window by exactly the fee's delta and
+/// nothing else: the rates, the plane's session fee and every charge outside the window are kept.
+#[tokio::test]
+async fn an_amendment_of_a_planes_fee_moves_a_windowed_charge_by_exactly_the_delta() {
+    let history = a_plane_card_history(5);
+    let (inside, outside) = (5_000, 100_000_000);
+    let charge = |history: &crate::root::kernel::RootHistory, at: u64| {
+        priced_at(history, "llm\u{1f}m", "input", 1_000, 1, at).expect("the plane's card prices")
+    };
+    assert_eq!(
+        charge(&history, inside),
+        2_000_000 + 50_000_000,
+        "1000 input units at 2 micro each, and the plane's 5-cent request fee"
+    );
+
+    amend_through_a_journal(&history, &a_plane_fee_correction(7, Some("llm")), ARRIVED)
+        .await
+        .expect("the plane's fee correction applies");
+
+    assert_eq!(
+        charge(&history, inside),
+        2_000_000 + 70_000_000,
+        "inside the window the request fee is the corrected 7 cents: the charge moves by exactly \
+         2 cents"
+    );
+    assert_eq!(
+        charge(&history, outside),
+        2_000_000 + 50_000_000,
+        "outside the window the configured fee still prices"
+    );
+    let pinned = history.pin().expect("a history");
+    let card = pinned
+        .view()
+        .entry_at(inside)
+        .expect("a card prices the window")
+        .card()
+        .clone();
+    assert_eq!(
+        card.plane_fee_card("llm")
+            .fee_of(busbar_kernel_ledger::cost::PER_SESSION),
+        Some(2),
+        "the plane's session fee is kept"
+    );
+    assert_eq!(card.fee(), 0, "no flat fee appears");
+}
+
+/// A fee correction must name a fee the card holds: on a current card a correction naming no plane
+/// corrects nothing any request is charged, and a plane the card holds nothing for is no fee at
+/// all; both are refused and append nothing, as is a `plane` with no fee to correct.
+#[tokio::test]
+async fn a_fee_correction_that_names_no_fee_the_card_holds_is_refused() {
+    for (body, why) in [
+        (
+            a_plane_fee_correction(7, None),
+            "no plane, and the card has no flat fee",
+        ),
+        (
+            a_plane_fee_correction(7, Some("voice")),
+            "a plane the card holds nothing for",
+        ),
+        (
+            a_body(json::json!({
+                "effective_from": 0,
+                "effective_until": 86_400_000,
+                "plane": "llm",
+                "rates": [ { "lane": "llm\u{1f}m", "class": "input", "micro_per_unit": 1.0 } ],
+                "reason": "the llm plane's request fee was mis-keyed for March",
+            })),
+            "a plane with no per_request_fee",
+        ),
+    ] {
+        let history = a_plane_card_history(5);
+        let refused = amend_through_a_journal(&history, &body, ARRIVED).await;
+        assert!(
+            matches!(refused, Err(busbar_core_admin::GovernanceError::Validation)),
+            "{why}: {refused:?}"
+        );
+        assert_eq!(
+            history.len(),
+            1,
+            "{why}: a refused correction appends nothing"
+        );
+        assert_eq!(
+            priced_at(&history, "llm\u{1f}m", "input", 1_000, 1, 5_000),
+            Ok(2_000_000 + 50_000_000),
+            "{why}: the charge is the configured one"
+        );
+    }
+}
+
+/// A rate row names a plane's lane qualified (`llm<SEP>m`): it corrects that plane's own cell.
+#[tokio::test]
+async fn a_rate_correction_of_a_plane_qualified_lane_prices() {
+    let history = a_plane_card_history(5);
+    let body = a_body(json::json!({
+        "effective_from": 0,
+        "effective_until": 86_400_000,
+        "rates": [ { "lane": "llm\u{1f}m", "class": "input", "micro_per_unit": 1.0 } ],
+        "reason": "vendor corrected the March price sheet",
+    }));
+    amend_through_a_journal(&history, &body, ARRIVED)
+        .await
+        .expect("the plane's cell correction applies");
+    assert_eq!(
+        priced_at(&history, "llm\u{1f}m", "input", 1_000, 1, 5_000),
+        Ok(1_000_000 + 50_000_000),
+        "the corrected rate and the plane's configured fee"
+    );
+    assert_eq!(
+        priced_at(&history, "llm\u{1f}m", "output", 1_000, 0, 5_000),
+        Ok(8_000_000),
+        "the plane's other cell is kept"
+    );
+}
+
+/// The plane whose fee is corrected is part of what the record seals; a correction naming none
+/// seals exactly the payload it always did.
+#[test]
+fn the_canonical_amend_payload_signs_the_plane_it_names() {
+    let with = json::parse_value(&a_plane_fee_correction(7, Some("llm"))).unwrap();
+    let without = json::parse_value(&a_plane_fee_correction(7, None)).unwrap();
+    let signed = String::from_utf8(canonical_amend_payload(with.as_object().unwrap())).unwrap();
+    let flat = String::from_utf8(canonical_amend_payload(without.as_object().unwrap())).unwrap();
+    assert!(signed.ends_with("plane=\"llm\"\n"), "{signed}");
+    assert!(!flat.contains("plane="), "{flat}");
+    assert_eq!(
+        signed.strip_suffix("plane=\"llm\"\n"),
+        Some(flat.as_str()),
+        "naming the plane adds exactly that line"
+    );
 }

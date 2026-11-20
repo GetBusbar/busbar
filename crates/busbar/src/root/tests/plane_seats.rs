@@ -319,17 +319,30 @@ async fn catalog_with_registration_collision(collision: bool) -> (CatalogSeat, S
 /// candidate orders the routes differently allocates them (destinations are positional).
 async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, String, String) {
     use super::super::{min3_auth, min3_outbound_auth, min3_provider_catalog};
+    use busbar_kernel::config::grammar::{Item, ItemKind, Standing};
     use busbar_kernel::config::{self, Grammar};
     use busbar_kernel::plane_driver::provider_catalog::ProviderPlane;
-    let grammar = Grammar::empty();
-    let mut deploy = config::deploy_from_yaml_str(
-        "providers:\n  p: {api_key: none}\nmodels:\n  m: {provider: p, upstream_model: wire-model, max_concurrent: 1, attempt_timeout_ms: 321}\npools:\n  fast:\n    members: [{model: m, weight: 7}]\n    breaker: {base_cooldown_secs: 37}\n    failover: {timeout_secs: 17, max_hops: 2, exclusions: [m]}\n    on_exhausted: {fallback_pool: slow}\n  slow:\n    members: [m]\n    on_exhausted: {queue: {max_ms: 100}}\n",
+    // ROOT-TERM-CUT: the plane `mcp` keeps its own member `m` and its own groups in its block
+    // (members at `/models/*`, groups under the block's reserved `pools:`).
+    let grammar =
+        Grammar::new(Default::default(), Default::default(), Vec::new()).with_items(vec![Item {
+            kind: ItemKind::Section,
+            name: "mcp".to_owned(),
+            module: "stub-mcp".to_owned(),
+            image: "linked".to_owned(),
+            standing: Standing::Counts,
+        }]);
+    const FAST: &str = "      members: [{model: m, weight: 7}]\n      breaker: {base_cooldown_secs: 37}\n      failover: {timeout_secs: 17, max_hops: 2, exclusions: [m]}\n      on_exhausted: {fallback_pool: slow}\n";
+    // The collision: a group of the plane's own named after the plane, the very `fast` group again.
+    let collided = if collision {
+        format!("    mcp:\n{FAST}")
+    } else {
+        String::new()
+    };
+    let deploy = config::deploy_from_yaml_str(
+        &format!("providers:\n  p: {{api_key: none}}\nmcp:\n  models:\n    m: {{provider: p, upstream_model: wire-model, max_concurrent: 1, attempt_timeout_ms: 321}}\n  pools:\n    fast:\n{FAST}{collided}    slow:\n      members: [m]\n      on_exhausted: {{queue: {{max_ms: 100}}}}\n"),
         &grammar,
     ).unwrap();
-    if collision {
-        let pool = deploy.pools.pools["fast"].clone();
-        deploy.pools.pools.insert("mcp".into(), pool);
-    }
     let defs = config::providers::catalog_from_str(
         "p: {protocol: wire, base_url: 'https://provider.example/api', path: /invoke}",
         &grammar,
@@ -343,7 +356,7 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
             image: "admitted-kind-fixture".into(),
             dialects: ["wire".to_owned()].into(),
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
-            member_paths: Vec::new(),
+            member_paths: vec!["/models/*".to_owned()],
             group_paths: Vec::new(),
         }],
     )
@@ -1962,22 +1975,37 @@ fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
 
 #[test]
 fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
-    use busbar_contract::yaml::ValueExt as _;
+    // ROOT-TERM-CUT: the 1.5.5 root `pools:` is the llm plane's own block under its term `pools`;
+    // a group named after a member knob (`tier`) is a group, and the all-group `hooks` knob is the
+    // block's reserved word, never a group.
+    use busbar_kernel::config::grammar::{Item, ItemKind, Standing};
+    use busbar_kernel::plane_driver::provider_catalog::RouteKind;
     crate::root::linked::register_stores();
-    let def: busbar_kernel::config::ProviderDef =
-        busbar_contract::yaml::from_str("protocol: dialect-a\nbase_url: http://127.0.0.1:9\n")
-            .expect("a provider");
-    let defs = std::collections::HashMap::from([("p".to_string(), def)]);
+    let grammar =
+        busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new())
+            .with_items(vec![Item {
+                kind: ItemKind::Section,
+                name: "llm".to_owned(),
+                module: "busbar-plane-llm".to_owned(),
+                image: "linked".to_owned(),
+                standing: Standing::Counts,
+            }])
+            .with_section_keys([("pools".to_owned(), "llm".to_owned())]);
+    let defs = busbar_kernel::config::providers::catalog_from_str(
+        "p:\n  protocol: dialect-a\n  base_url: https://127.0.0.1:9/api\n",
+        &grammar,
+    )
+    .expect("a provider");
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "providers:\n  p:\n    api_key: {env: BUSBAR_TEST_KEY}\nmodels:\n  m:\n    provider: p\n\
-         hooks:\n  g: {module: h, kind: gate}\n\
-         pools:\n  hooks: [g]\n  tier:\n    members: [{model: m, tier: large}]\n    breaker: \
-         {base_cooldown_secs: 30}\n  work:\n    members: [{model: m}]\n",
-        &crate::root::boot::axis_test_grammar(),
+        "providers:\n  p: {api_key: none}\nhooks:\n  g: {module: h, kind: gate}\n\
+         pools:\n  models:\n    m:\n      provider: p\n  hooks: [g]\n  tier:\n    members: \
+         [{model: m, tier: large}]\n    breaker: {base_cooldown_secs: 30}\n  work:\n    members: \
+         [{model: m}]\n",
+        &grammar,
     )
     .expect("a deployment");
-    // The provider's protocol is one an admitted plane declares (step E7's gate).
-    let cfg = busbar_kernel::config::resolve_with_provider_planes(
+    // The provider's protocol is one the plane declares (step E7's gate).
+    let mut resolved = busbar_kernel::config::resolve_with_provider_planes(
         &deploy,
         &defs,
         &[
@@ -1986,33 +2014,40 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
                 image: "busbar-plane-llm".into(),
                 dialects: ["dialect-a".to_owned()].into(),
                 schema: r#"{"type":"object","additionalProperties":false}"#.into(),
-                member_paths: Vec::new(),
-                group_paths: Vec::new(),
+                member_paths: vec!["/models/*".into()],
+                group_paths: vec!["/*".into()],
             },
         ],
     )
-    .expect("resolves")
-    .config;
-    let sections = crate::root::door_steps::kernel_sections(&cfg).expect("projectable sections");
-    let pools = &sections[busbar_contract::section::RESERVED_POOLS_KEY];
-    let only_m: busbar_contract::yaml::Value =
-        busbar_contract::yaml::from_str("members: [{model: m}]").expect("yaml");
+    .unwrap_or_else(|errors| panic!("{errors:?}"));
+    let plan = resolved
+        .catalogs
+        .remove("llm")
+        .expect("the plane's catalog");
+    let groups: Vec<&str> = plan
+        .pools()
+        .values()
+        .filter_map(|pool| match &pool.kind {
+            RouteKind::NamedPool(name) => Some(name.as_str()),
+            RouteKind::DirectModel(_) => None,
+        })
+        .collect();
     assert_eq!(
-        pools.get("tier"),
-        Some(&only_m),
-        "a pool named after the member knob `tier` is a pool, its member's tier and its breaker \
-         dropped: {pools:?}"
+        groups,
+        ["tier", "work"],
+        "a group named after the member knob `tier` is a group; the all-group knob `hooks` is no \
+         group: exactly the two groups"
     );
-    assert_eq!(pools.get("work"), Some(&only_m), "{pools:?}");
-    assert!(
-        pools.get("hooks").is_none(),
-        "the all-pools knob `hooks` is no pool: {pools:?}"
-    );
-    assert_eq!(
-        pools.as_mapping().map(|pools| pools.len()),
-        Some(2),
-        "exactly the two pools: {pools:?}"
-    );
+    for group in ["tier", "work"] {
+        let key = plan.select(group).expect("the group routes on its plane");
+        let members: Vec<&str> = plan.pools()[key]
+            .config
+            .members
+            .iter()
+            .map(|member| member.name())
+            .collect();
+        assert_eq!(members, ["m"], "{group}");
+    }
 }
 
 /// THE ONE GROUP READER (D_GROUP_PATH, ROOT-TERM-CUT): a plane that declares where its member groups
