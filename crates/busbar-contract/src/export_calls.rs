@@ -266,11 +266,14 @@ pub fn recorder_protocol(extensions: &[u8]) -> Result<bool, String> {
 /// THE EXPORT AXIS, as the kernel asks it: every `kind: export` row the composition root admitted
 pub trait ExportAxis: Send + Sync {
     /// `None` when no `kind: export` row names `module`; else what [`Probed`] states, asked while
+    /// judging `read` (as [`Self::linked`]): an admitted image of that generation answers whether it is
+    /// linked or dropped in, through this one lookup.
     fn probe(
         &self,
         module: &str,
         instance: &str,
         settings: &crate::plugin_settings::ResolvedSettings,
+        read: Option<&(dyn core::any::Any + Send + Sync)>,
     ) -> Option<Probed>;
 
     /// The sink's own checks across every configured `instances` of `module`, at `phase`
@@ -316,7 +319,10 @@ pub trait ExportAxis: Send + Sync {
     }
 
     /// The `module:` words of the export rows this build LINKS, in the order the composition root
-    fn linked_modules(&self) -> Vec<String> {
+    /// Judged under `read` (as [`Self::probe`]): every admitted export image of that generation, linked
+    /// or dropped in.
+    fn linked_modules(&self, read: Option<&(dyn core::any::Any + Send + Sync)>) -> Vec<String> {
+        let _ = read;
         Vec::new()
     }
 
