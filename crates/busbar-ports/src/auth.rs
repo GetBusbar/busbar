@@ -272,6 +272,27 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyOk, RecErr> {
                         cache_s = Some(u32::try_from(f.value).unwrap_or(u32::MAX));
                     }
                     abi::F_EXPIRES_AT_S if expires_at_s.is_none() => expires_at_s = Some(f.value),
+                    // VF_BOUND is FACT 1: any other value is not a verdict this contract defines.
+                    abi::VF_BOUND if bound.is_none() && f.value == 1 => bound = Some(true),
+                    abi::VF_LIVE_UNTIL if live_until_s.is_none() => live_until_s = Some(f.value),
+                    _ => return Err(RecErr::Size),
+                }
+            }
+            tag::FACT_TEXT => {
+                id_len.get_or_insert(kept(&w));
+                let (f, value) = rec.pod_tail::<FactTextRec>()?;
+                if f._r != 0 {
+                    return Err(RecErr::Reserved);
+                }
+                match f.key {
+                    abi::VF_AUDIENCE if !audience => {
+                        let text = core::str::from_utf8(value).map_err(|_| RecErr::Utf8)?;
+                        if text.is_empty() || text.len() > VF_AUDIENCE_MAX {
+                            return Err(RecErr::Size);
+                        }
+                        audience = true;
+                        w.iter_mut().for_each(|w| w.extend_from_slice(frame));
+                    }
                     _ => return Err(RecErr::Size),
                 }
             }
@@ -301,6 +322,8 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyOk, RecErr> {
         cache_s,
         expires_at_s,
         replay,
+        bound: bound.unwrap_or(false),
+        live_until_s,
     }))
 }
 
