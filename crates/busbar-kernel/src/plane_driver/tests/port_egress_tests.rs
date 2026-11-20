@@ -762,9 +762,8 @@ fn an_exhausted_walk_whose_last_member_refused_its_credential_states_no_wait() {
         });
         let tok = token();
         let cell = Mutex::new(Some(Refused(fake, refused)));
-        let make = |_: &Wants, _: Option<&super::RequestPoolReceipt>| {
-            cell.lock().unwrap().take().unwrap()
-        };
+        let make =
+            |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
         let walk = EgressWalk::new(&make, &tok, &target_for);
         let mut members = walk.members();
         assert!(finish(members.next(&Wants::default())).is_none());
@@ -841,7 +840,8 @@ impl crate::plane_driver::port_session::Calls for ProbePlane {
         _: &[u8],
         sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
     ) -> Result<(), busbar_ports::PortError> {
-        if let (Reads::Verdict(verdict, class), busbar_plugin_abi::plane::P_HEAD) = (self.0, flags) {
+        if let (Reads::Verdict(verdict, class), busbar_plugin_abi::plane::P_HEAD) = (self.0, flags)
+        {
             sink(busbar_ports::plane::PlaneOut::Attempt {
                 verdict,
                 class,
@@ -957,7 +957,11 @@ async fn probe_round(
         Arc::new(NoEffects),
     );
     probes.probe(0, timeout).await;
-    assert_eq!(rig.opened(), 1, "{status} {reads:?}: the probe was sent once");
+    assert_eq!(
+        rig.opened(),
+        1,
+        "{status} {reads:?}: the probe was sent once"
+    );
     let (observed, probed) = rig.outcomes();
     assert!(
         observed.is_empty(),

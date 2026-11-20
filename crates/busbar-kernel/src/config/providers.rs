@@ -1342,3 +1342,7 @@ mod declared_auth_style_tests;
 #[cfg(test)]
 #[path = "tests/catalog_source_tests.rs"]
 mod catalog_source_tests;
+
+#[cfg(test)]
+#[path = "tests/provider_library_generic.rs"]
+mod provider_library_generic;

@@ -9,6 +9,9 @@ use serde::Serialize;
 /// The REPLY side: what the host reads back of a hook's 1.5.5 JSON.
 pub mod reply;
 
+/// The words admitted hook images declare, judged generically (core reserves none).
+pub mod words;
+
 /// The stable request schema sent to a hook: the request projection, every candidate, and context.
 /// The request-side wire structs deliberately do NOT derive `Debug`: behind the opt-ins they
 /// borrow prompt text and end-user identity, and a derived Debug would bypass the redacting
