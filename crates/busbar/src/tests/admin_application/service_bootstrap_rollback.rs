@@ -240,7 +240,7 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
         let mut document = serde_json::json!({
             "providers": {},
             "groups": {},
-            "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
+            "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": {"file": signing_key} },
             "identity-providers": {},
             "store": { "module": module, "settings": settings },
             "advanced": {  },
@@ -321,9 +321,12 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
         });
         let config_path = directory.join("config.yaml");
         let providers_path = directory.join("providers.yaml");
+        // Numbers (the Store's busy_timeout_ms) reach YAML as scalars only through json::to_yaml.
+        let tree = busbar_contract::json::parse_value(document.to_string().as_bytes()).unwrap();
         std::fs::write(
             &config_path,
-            busbar_contract::yaml::to_string(&document).unwrap(),
+            busbar_contract::yaml::to_string(&busbar_contract::json::to_yaml(&tree).unwrap())
+                .unwrap(),
         )
         .unwrap();
         std::fs::write(&providers_path, "{}\n").unwrap();
