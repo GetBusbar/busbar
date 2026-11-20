@@ -74,7 +74,7 @@ impl RequestAllocation {
             return Err(AdmissionError::Scope);
         }
         let mut receipt =
-            self.resolve(routes, RequestDomain::Registration(upstream.into()), None)?;
+            self.resolve(routes, RequestDomain::Named(upstream.into()), None)?;
         receipt.command = Some(SelectedCommand { definition });
         Ok(receipt)
     }

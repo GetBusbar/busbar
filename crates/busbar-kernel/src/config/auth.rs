@@ -268,14 +268,35 @@ fn plane_grant_fields<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
+    grant_fields(de, "`allowed_pools`, `group`, `admin_scope`, `verbs`")
+}
+
+fn ceiling_grant_fields<'de, D>(
+    de: D,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    grant_fields(de, "`max_ttl`, `allowed_pools`, `binding_modes`")
+}
+
+/// The `allowed_<kind>s` fields left over after a struct's named fields, each a list of names.
+/// Any other leftover key is refused as unknown, naming the struct's own keys (`named`).
+fn grant_fields<'de, D>(
+    de: D,
+    named: &str,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
     use serde::de::Error as _;
     let raw = std::collections::BTreeMap::<String, busbar_contract::json::Value>::deserialize(de)?;
     let mut grants = std::collections::BTreeMap::new();
     for (field, value) in raw {
         if crate::governance::plane_grant_kind(&field).is_none() {
             return Err(D::Error::custom(format!(
-                "unknown field `{field}`, expected one of `allowed_pools`, `group`, \
-                 `admin_scope`, `verbs`, or a plane grant `allowed_<kind>s`"
+                "unknown field `{field}`, expected one of {named}, or a plane grant \
+                 `allowed_<kind>s`"
             )));
         }
         let names = value
@@ -430,7 +451,7 @@ pub struct MintCeilingCfg {
     /// Ceilings over the plane-declared resource kinds (`allowed_<kind>s`), three-state exactly as
     /// `allowed_pools` is. Empty (no such field) on every 1.5.5 ceiling, and then serialized as
     /// nothing.
-    #[serde(flatten, deserialize_with = "plane_grant_fields")]
+    #[serde(flatten, deserialize_with = "ceiling_grant_fields")]
     pub plane_grants: std::collections::BTreeMap<String, Vec<String>>,
 }
 
