@@ -1930,6 +1930,11 @@ pub(crate) async fn prepare_bootstrap(
         .map_err(|refused| refused.to_string())?;
     let prefix = bootstrap_steps.prefix();
     drop(bootstrap_steps);
+    // The boot's full resolution follows this step and reads references (an export sink's
+    // `{ env: .. }` settings among them) through the kernel's secret axis: publish the instances
+    // step 2a opened as that axis now, as `--validate` does ([`ValidateOpened::open`]). The serving
+    // candidate republishes its own prefix over the same instances.
+    super::native_secrets::NATIVE.publish_opened(&prefix, runtime.clone());
     let startup = startup
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -3385,7 +3390,8 @@ impl ValidateOpened {
                 identity: &implicit.module,
                 name: &implicit.name,
                 config_json: &config,
-                limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+                // The limits boot opens it with (`min3_provider_plan::implicit_limits`).
+                limits: super::min3_provider_plan::implicit_limits(cfg, implicit),
                 public_url: None,
                 caller_upstreams: &[],
             };

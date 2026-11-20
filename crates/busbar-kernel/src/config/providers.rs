@@ -278,6 +278,12 @@ pub struct ProviderDeploy {
     /// Optional active health-probe settings (see ProviderDef::health). Overrides the catalog's
     /// `health` when set; this is the block the shipped `config.yaml` documents under a provider.
     pub health: Option<HealthCfg>,
+    /// The operator's acceptance of plaintext for the provider's own token endpoint (`token_url`), as
+    /// written: the `insecure_transport` of the outbound auth binding core opens for the provider
+    /// (`<p>-outbound`, which no config block names), read by [`super::min3::parse_min3`] and keyed
+    /// (`providers`, `<p>`). Loopback only: refused unless the effective `token_url` is on a loopback
+    /// host (TRANSPORT-SECURITY-POLICY §4, docs/configuration.md "The plaintext rule").
+    pub insecure_transport: Option<busbar_contract::yaml::Value>,
     /// The provider's options: every key of the entry that is not one of
     /// the keys above, under its far end's own wire name (`OpenAI-Organization`, `api-version`,
     /// ...), carried unread into the plane's table. The plane that speaks the provider's dialect
@@ -306,6 +312,8 @@ impl ProviderDeploy {
             auth: &'a Option<ProviderAuth>,
             allow_metadata_hosts: &'a Option<Vec<String>>,
             health: &'a Option<HealthCfg>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            insecure_transport: Option<&'a busbar_contract::yaml::Value>,
         }
         View {
             api_key: self.api_key.authoring(seal),
@@ -320,6 +328,7 @@ impl ProviderDeploy {
             auth: &self.auth,
             allow_metadata_hosts: &self.allow_metadata_hosts,
             health: &self.health,
+            insecure_transport: self.insecure_transport.as_ref(),
         }
     }
 }
@@ -352,6 +361,8 @@ struct ProviderDeployCore {
     allow_metadata_hosts: Option<Vec<String>>,
     #[serde(default)]
     health: Option<HealthCfg>,
+    #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
+    insecure_transport: Option<busbar_contract::yaml::Value>,
     #[serde(skip)]
     options: ProviderTable,
 }
@@ -539,6 +550,7 @@ pub const DEPLOY_KEYS: &[&str] = &[
     "auth",
     "allow_metadata_hosts",
     "health",
+    "insecure_transport",
 ];
 
 pub fn deployments<'de, D: serde::Deserializer<'de>>(
@@ -580,7 +592,9 @@ pub fn catalog<'de, D: serde::Deserializer<'de>>(
     struct Entries(HashMap<String, ProviderDef>);
     impl<'de> Deserialize<'de> for Entries {
         fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-            unique_entries(de).map(Entries)
+            let entries = unique_entries(de)?;
+            refuse_catalog_keys::<D::Error>(&entries)?;
+            Ok(Entries(entries))
         }
     }
     busbar_contract::secret_ref::context::deserialize::<Entries, _>(de, &grammar.sugars)
@@ -596,7 +610,9 @@ fn catalog_used<'de, D: serde::Deserializer<'de>>(
     struct Entries(HashMap<String, ProviderDef>);
     impl<'de> Deserialize<'de> for Entries {
         fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-            unique_entries(de).map(Entries)
+            let entries = unique_entries(de)?;
+            refuse_catalog_keys::<D::Error>(&entries)?;
+            Ok(Entries(entries))
         }
     }
     let words = busbar_contract::secret_ref::context::UsedWords::default();
@@ -639,6 +655,29 @@ pub fn catalog_canonical<'de, D: serde::Deserializer<'de>>(
             Vec::new(),
         ),
     )
+}
+
+/// A catalog states endpoints only: an entry holding the credential or a consent key
+/// ([`CATALOG_REFUSED_KEYS`]) is refused, naming the entry and the key, never the value. The read's caller names
+/// the file. Such a key is never a typed catalog key, so it is read into the entry's options.
+fn refuse_catalog_keys<E: serde::de::Error>(
+    entries: &HashMap<String, ProviderDef>,
+) -> Result<(), E> {
+    let mut names: Vec<&String> = entries.keys().collect();
+    names.sort_unstable();
+    for name in names {
+        if let Some(key) = CATALOG_REFUSED_KEYS
+            .iter()
+            .find(|key| entries[name].options.contains_key(**key))
+        {
+            return Err(E::custom(catalog_key_refusal(
+                "the providers catalog",
+                name,
+                key,
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn unique_entries<'de, D, T>(de: D) -> Result<HashMap<String, T>, D::Error>
@@ -1205,6 +1244,7 @@ impl std::fmt::Debug for ProviderDeploy {
             auth,
             allow_metadata_hosts,
             health,
+            insecure_transport,
             options,
             ..
         } = self;
@@ -1221,6 +1261,7 @@ impl std::fmt::Debug for ProviderDeploy {
             .field("auth", auth)
             .field("allow_metadata_hosts", allow_metadata_hosts)
             .field("health", health)
+            .field("insecure_transport", insecure_transport)
             .field("options", &options.keys().collect::<Vec<_>>())
             .finish()
     }
@@ -1335,59 +1376,114 @@ impl CatalogLocation {
     }
 }
 
-// ---- THE CONNECTION LIBRARY (ARCH-PLAN D2, D2a) ----
+// ---- THE CONNECTION LIBRARY (ARCH-PLAN D2, D2a; DESIGN-REFINE PROVIDERS) ----
 //
-// `providers:` is core's generic connection library: named upstream data sources any plane may reference. An
-// entry is core's connection fields ([`LIBRARY_CORE_KEYS`]) plus keys the REFERENCING plane owns, carried opaque
-// and judged only by that plane's provider schema (D_PROVIDER_SCHEMA, `busbar_contract::provider_keys`). A plane
-// registration names an entry (`provider: <name>`) or writes the same core fields inline, which is an unnamed
-// entry; [`resolve_connection`] serves both. Core names no plane here, and no plane-owned key.
+// `providers:` is core's generic connection library: named upstream data sources any plane may reference. Every
+// question about an entry has one answer, read off the entry itself. An entry is core's connection fields
+// ([`LIBRARY_CORE_KEYS`], one table for a named entry and an inline one) plus keys a plane owns, carried opaque.
+// `protocol` names the owning plane: the admitted plane that declares it as a dialect word (D_DIALECT). That
+// plane's provider schema (D_PROVIDER_SCHEMA, `busbar_contract::provider_keys`) judges every plane-owned key of
+// the entry, and only that plane's registrations may reference it. A registration names an entry
+// (`provider: <name>`) or writes the same keys inline, which is an unnamed entry; [`resolve_connection`] serves
+// both. The catalog file holds facts, the operator's document holds consent: a shipped entry is dialled only
+// once the operator's `providers:` states it. Core names no plane here, and no plane-owned key.
 
-/// The keys of a library entry that are core's: where the connection goes and how core reaches it, typed by the
-/// upstream grammar (`crate::upstreams`). `base_url` is the library's second spelling of `url` (one destination:
-/// an entry writes one of them). `allow_metadata_hosts` is core egress policy for this entry's destination.
+/// The keys of a library entry that are core's: what it speaks (`protocol`, an opaque word core matches against
+/// the admitted planes' declared words and never reads the meaning of), where it goes (`url`, or `base_url`, the
+/// library's second spelling of it, or `command`), how core reaches and trusts it, and what the operator
+/// consented to for it. The credential ([`LIBRARY_CREDENTIAL_KEY`]) and the bound auth style's own settings keys
+/// are core's too: they go to the auth image, never to a plane. Every other key belongs to the owning plane.
 pub const LIBRARY_CORE_KEYS: &[&str] = &[
+    LIBRARY_PROTOCOL_KEY,
     "url",
     "base_url",
     "command",
     "auth",
     "tls",
     "allow_private",
-    "allow_metadata_hosts",
+    "insecure_transport",
     "upstream_credentials",
+    "health",
     "resource",
 ];
 
 /// The key a registration names its library entry by.
 pub const LIBRARY_REFERENCE_KEY: &str = "provider";
 
+/// The key naming the dialect an entry speaks, and so the plane that owns it.
+pub const LIBRARY_PROTOCOL_KEY: &str = "protocol";
+
 /// The second spelling of `url` a library entry may use.
 const URL_ALIAS: &str = "base_url";
-
-/// Core's egress-policy key: carried beside the upstream keys, never to a plane.
-const METADATA_KEY: &str = "allow_metadata_hosts";
 
 /// The entry's credential: a secret reference core resolves and hands only to the outbound auth instance its
 /// `auth` binds (a style word resolved to the declaring auth image, D_OUTBOUND_STYLE, or a configured instance).
 /// Core's, never a plane's: the 1.5.5 entry format is unchanged (DESIGN-REVIEW E06-C1).
 pub const LIBRARY_CREDENTIAL_KEY: &str = "api_key";
 
-/// One resolved connection: the library entry it came from, core's keys and the referencing plane's keys.
-/// No `Debug`: the core keys hold URLs and secret references.
+/// The keys a providers catalog file (`providers.yaml`, or the file `providers_file:` names) never states: the
+/// credential and the operator's consent. They are written in the operator's own document only, so a catalog
+/// update can never bind a credential or consent to a destination by itself.
+pub const CATALOG_REFUSED_KEYS: &[&str] = &[
+    LIBRARY_CREDENTIAL_KEY,
+    "insecure_transport",
+    "allow_private",
+];
+
+/// One admitted plane as the library sees it: the config block its registrations are written in (its root term),
+/// the upstream dialect words it declares (D_DIALECT) and its provider schema (D_PROVIDER_SCHEMA), if it states
+/// one.
+#[derive(Clone, Copy)]
+pub struct LibraryPlane<'a> {
+    pub block: &'a str,
+    pub dialects: &'a [&'a str],
+    pub schema: Option<&'a busbar_contract::provider_keys::ProviderKeys>,
+}
+
+/// Who resolves a connection: the plane whose block holds the registration, among every admitted plane.
+#[derive(Clone, Copy)]
+pub struct Referrer<'a> {
+    pub plane: LibraryPlane<'a>,
+    pub admitted: &'a [LibraryPlane<'a>],
+}
+
+/// The library a deployment reads: the catalog file's entries (facts only) and the operator's own `providers:`.
+#[derive(Clone, Copy)]
+pub struct Library<'a> {
+    pub shipped: &'a busbar_contract::json::Map,
+    pub deployed: &'a busbar_contract::json::Map,
+}
+
+impl Library<'_> {
+    /// The entry `name` as the deployment sees it: the operator's `providers.<name>` laid over its shipped
+    /// default ([`overlay_entry`]). `None` when the operator's document does not state it: a shipped default alone
+    /// is never dialled.
+    #[must_use]
+    pub fn entry(&self, name: &str) -> Option<busbar_contract::json::Map> {
+        use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+        let over = self.deployed.get(&name)?.as_object()?;
+        let base = self.shipped.get(&name).and_then(|b| b.as_object());
+        Some(overlay_entry(base, over))
+    }
+}
+
+/// One resolved connection: the library entry it came from, the dialect it speaks, core's keys and the owning
+/// plane's keys. No `Debug`: the core keys hold URLs and secret references.
 pub struct Connection {
     /// The library entry's name; `None` for inline core fields (an unnamed entry).
     pub provider: Option<String>,
-    /// Core's keys under the upstream grammar (`base_url` written as `url`), without `allow_metadata_hosts`.
+    /// The dialect word the connection speaks (the entry's `protocol`, or the owning plane's one word), handed to
+    /// that plane as the target's dialect. `None` only for a registration read without the admitted planes.
+    pub protocol: Option<String>,
+    /// Core's keys under the upstream grammar (`base_url` written as `url`), without `protocol`.
     pub core: busbar_contract::json::Map,
-    /// The metadata hosts this connection's destination may reach (core egress policy); empty = none.
-    pub allow_metadata_hosts: Vec<String>,
     /// The entry's credential reference (`api_key`), for the binding only; never a plane's.
     pub credential: Option<busbar_contract::json::Value>,
     /// The keys the bound auth style declares in its settings schema (D_STYLE_SCHEMA), handed to that auth image
     /// as the binding's settings, as an opaque settings carrier (names only in `Debug`, wiped on drop). Never a
     /// plane's.
     pub auth_settings: busbar_contract::plugin_settings::Settings,
-    /// The keys the referencing plane owns, as its schema accepted them. Never holds a core key.
+    /// The keys the owning plane owns, as its schema accepted them. Never holds a core key.
     pub plane: busbar_contract::json::Map,
 }
 
@@ -1400,8 +1496,8 @@ impl std::fmt::Debug for Connection {
         };
         f.debug_struct("Connection")
             .field("provider", &self.provider)
+            .field("protocol", &self.protocol)
             .field("core", &keys(&self.core))
-            .field("allow_metadata_hosts", &self.allow_metadata_hosts.len())
             .field("credential", &self.credential.is_some())
             .field("auth_settings", &self.auth_settings.key_names())
             .field("plane", &keys(&self.plane))
@@ -1409,17 +1505,129 @@ impl std::fmt::Debug for Connection {
     }
 }
 
+/// Whether `key` is one a reference may not restate: a core connection key, the credential, or a settings key of
+/// the bound auth style. Each says where the entry's credential goes or how it is presented.
+fn connection_key(key: &str, style_keys: &[&str]) -> bool {
+    LIBRARY_CORE_KEYS.contains(&key) || key == LIBRARY_CREDENTIAL_KEY || style_keys.contains(&key)
+}
+
+/// One entry split by owner: core's keys, the credential, the binding's settings, the dialect word and the plane's
+/// keys. `refused` names the entry's key path, never a value.
+#[derive(Default)]
+struct Split {
+    core: busbar_contract::json::Map,
+    plane: busbar_contract::json::Map,
+    auth_settings: busbar_contract::json::Map,
+    credential: Option<busbar_contract::json::Value>,
+    protocol: Option<String>,
+    refused: Vec<String>,
+}
+
+fn split(entry: &busbar_contract::json::Map, entry_at: &str, style_keys: &[&str]) -> Split {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    let mut out = Split::default();
+    for (key, value) in entry.iter() {
+        if key == LIBRARY_CREDENTIAL_KEY {
+            out.credential = (!value.is_null()).then(|| value.clone());
+        } else if style_keys.contains(&key) {
+            out.auth_settings.insert(&key, value.clone());
+        } else if key == LIBRARY_PROTOCOL_KEY {
+            match value.as_str() {
+                Some(word) if !word.is_empty() => out.protocol = Some(word.to_owned()),
+                _ if value.is_null() => {}
+                _ => out.refused.push(format!(
+                    "`{entry_at}.{LIBRARY_PROTOCOL_KEY}` must be a dialect word"
+                )),
+            }
+        } else if key == URL_ALIAS {
+            if entry.get(&"url").is_some_and(|u| !u.is_null()) && !value.is_null() {
+                out.refused.push(format!(
+                    "`{entry_at}` writes both `url` and `{URL_ALIAS}`, two spellings of its one destination; \
+                     keep one"
+                ));
+            } else if !value.is_null() {
+                out.core.insert(&"url", value.clone());
+            }
+        } else if LIBRARY_CORE_KEYS.contains(&key) {
+            out.core.insert(&key, value.clone());
+        } else {
+            out.plane.insert(&key, value.clone());
+        }
+    }
+    out
+}
+
+/// The words a plane declares, for a refusal: "`a`, `b`", or "no dialect word".
+fn words(dialects: &[&str]) -> String {
+    if dialects.is_empty() {
+        return "no dialect word".to_owned();
+    }
+    dialects
+        .iter()
+        .map(|w| format!("`{w}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The dialect word a connection at `at` speaks, judged against who owns it: an entry stating `protocol` belongs
+/// to the admitted plane declaring that word, and only that plane's registrations may reference it; an entry
+/// stating none is taken by the referencing plane only when that plane declares exactly one word. Err = the
+/// refusal, naming the entry, its protocol and the blocks, never a value.
+fn owned_word(
+    referrer: &Referrer<'_>,
+    at: &str,
+    entry_at: &str,
+    protocol: Option<&str>,
+) -> Result<String, String> {
+    let plane = &referrer.plane;
+    match protocol {
+        Some(word) if plane.dialects.contains(&word) => Ok(word.to_owned()),
+        Some(word) => match referrer
+            .admitted
+            .iter()
+            .find(|other| other.dialects.contains(&word))
+        {
+            Some(owner) => Err(format!(
+                "`{at}` is written in `{}`, but `{entry_at}` speaks protocol `{word}`, which the plane of \
+                 `{}` declares: an entry belongs to the plane declaring its protocol, and only that plane's \
+                 registrations reference it. Reference it from `{}`, or use an entry speaking one of {}",
+                plane.block,
+                owner.block,
+                owner.block,
+                words(plane.dialects)
+            )),
+            None => Err(format!(
+                "`{entry_at}` (referenced by `{at}`) speaks protocol `{word}`, which no admitted plane \
+                 declares; the plane of `{}` speaks {}",
+                plane.block,
+                words(plane.dialects)
+            )),
+        },
+        None => match plane.dialects {
+            [one] => Ok((*one).to_owned()),
+            many => Err(format!(
+                "`{entry_at}` (referenced by `{at}`) states no `{LIBRARY_PROTOCOL_KEY}`, and the plane of `{}` \
+                 speaks {}: state the one it speaks",
+                plane.block,
+                words(many)
+            )),
+        },
+    }
+}
+
 /// Resolve the connection a registration at `at` writes: `{provider: <name>, <plane keys>...}` names the library
-/// entry `library[<name>]`, else the written core fields are an unnamed entry. Plane-owned keys are judged by the
-/// referencing plane's `schema` (its whole-entry table); a plane that states no schema takes no plane key. A key the
+/// entry the operator's document states ([`Library::entry`]), else the written keys are an unnamed entry. With a
+/// `referrer` the entry's `protocol` is judged against who owns it ([`owned_word`]) and its plane-owned keys by
+/// the owning plane's schema (its whole-entry table); a plane that states no schema takes no plane key. A key the
 /// bound auth style declares (`style_keys`: the property names of that style's D_STYLE_SCHEMA) goes to the auth
 /// image as binding settings instead, and the credential (`api_key`) stays core's: neither ever reaches a plane.
-/// Err = every refusal, each naming `at` or the library entry, never a value.
+/// Without a `referrer` (a registration read before the admitted planes are known) no protocol is judged and no
+/// plane key is taken. Err = every refusal, each naming `at` or the library entry, never a value.
 pub fn resolve_connection(
-    library: &busbar_contract::json::Map,
+    library: &Library<'_>,
     at: &str,
     written: &busbar_contract::json::Value,
-    schema: Option<&busbar_contract::provider_keys::ProviderKeys>,
+    referrer: Option<&Referrer<'_>>,
     style_keys: &[&str],
 ) -> Result<Connection, Vec<String>> {
     use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Map};
@@ -1439,15 +1647,24 @@ pub fn resolve_connection(
                     "`{at}.{LIBRARY_REFERENCE_KEY}` must name a `providers:` entry"
                 )]);
             };
-            let Some(entry) = library.get(&name).and_then(|e| e.as_object()) else {
-                return Err(vec![format!(
-                    "`{at}.{LIBRARY_REFERENCE_KEY}` names `providers.{name}`, which is not configured"
-                )]);
+            let Some(entry) = library.entry(name) else {
+                return Err(vec![if library.shipped.get(&name).is_some() {
+                    format!(
+                        "`{at}.{LIBRARY_REFERENCE_KEY}` names `providers.{name}`, which only the providers \
+                         catalog lists; a catalog entry is never dialled until the operator's document states \
+                         it. Add `providers.{name}:` to config.yaml with its credential (or `api_key: none`)"
+                    )
+                } else {
+                    format!(
+                        "`{at}.{LIBRARY_REFERENCE_KEY}` names `providers.{name}`, which is not configured"
+                    )
+                }]);
             };
-            // Security: the entry's credential binding belongs to its destination. A reference restating a core
-            // key could send that credential somewhere else, so it may only add the plane's own keys.
+            // Security: the entry's credential binding belongs to its destination and its dialect. A reference
+            // restating a core key (its protocol among them) could send that credential somewhere else, or
+            // present it another way, so it may only add the plane's own keys.
             for (key, _) in written.iter() {
-                if LIBRARY_CORE_KEYS.contains(&key) || key == LIBRARY_CREDENTIAL_KEY {
+                if connection_key(key, style_keys) {
                     refused.push(format!(
                         "`{at}.{key}`: `{at}` names `providers.{name}`, which states the connection; a reference \
                          adds only its plane's keys. Change `providers.{name}`, or write the connection inline \
@@ -1455,70 +1672,43 @@ pub fn resolve_connection(
                     ));
                 }
             }
-            (
-                Some(name.to_owned()),
-                format!("providers.{name}"),
-                entry.clone(),
-            )
+            (Some(name.to_owned()), format!("providers.{name}"), entry)
         }
     };
     for (key, value) in written.iter() {
-        // A reference's restated core keys were refused above; never let one through.
-        let core_key = LIBRARY_CORE_KEYS.contains(&key) || key == LIBRARY_CREDENTIAL_KEY;
-        if key == LIBRARY_REFERENCE_KEY || (provider.is_some() && core_key) {
+        // A reference's restated connection keys were refused above; never let one through.
+        if key == LIBRARY_REFERENCE_KEY || (provider.is_some() && connection_key(key, style_keys)) {
             continue;
         }
         entry.insert(&key, value.clone());
     }
 
-    let mut core = Map::new();
-    let mut plane = Map::new();
-    let mut auth_settings = Map::new();
-    let mut credential = None;
-    let mut allow_metadata_hosts = Vec::new();
-    for (key, value) in entry.iter() {
-        if key == LIBRARY_CREDENTIAL_KEY {
-            credential = (!value.is_null()).then(|| value.clone());
-        } else if style_keys.contains(&key) {
-            auth_settings.insert(&key, value.clone());
-        } else if key == METADATA_KEY {
-            match value.as_array().map(|hosts| {
-                hosts
-                    .iter()
-                    .map(|h| h.as_str().map(str::to_owned))
-                    .collect::<Option<Vec<_>>>()
-            }) {
-                Some(Some(hosts)) => allow_metadata_hosts = hosts,
-                _ if value.is_null() => {}
-                _ => refused.push(format!(
-                    "`{entry_at}.{METADATA_KEY}` must be a list of host names or addresses"
-                )),
+    let mut parts = split(&entry, &entry_at, style_keys);
+    refused.append(&mut parts.refused);
+    // An entry another plane owns (or none does) is that refusal alone: this plane's schema is not its judge.
+    let mut owned = true;
+    let schema = match referrer {
+        None => None,
+        Some(referrer) => {
+            match owned_word(referrer, at, &entry_at, parts.protocol.as_deref()) {
+                Ok(word) => parts.protocol = Some(word),
+                Err(why) => {
+                    refused.push(why);
+                    owned = false;
+                }
             }
-        } else if key == URL_ALIAS {
-            if entry.get(&"url").is_some_and(|u| !u.is_null()) && !value.is_null() {
-                refused.push(format!(
-                    "`{entry_at}` writes both `url` and `{URL_ALIAS}`, two spellings of its one destination; \
-                     keep one"
-                ));
-            } else if !value.is_null() {
-                core.insert(&"url", value.clone());
-            }
-        } else if LIBRARY_CORE_KEYS.contains(&key) {
-            core.insert(&key, value.clone());
-        } else {
-            plane.insert(&key, value.clone());
+            referrer.plane.schema
         }
-    }
-
-    if !plane.is_empty() {
+    };
+    if owned && !parts.plane.is_empty() {
         match schema {
             Some(schema) => {
-                if let Err(e) = judge_plane_keys(&schema.entry, &plane) {
+                if let Err(e) = judge_plane_keys(&schema.entry, &parts.plane) {
                     refused.push(format!("`{entry_at}` (referenced by `{at}`): {e}"));
                 }
             }
             None => {
-                let keys: Vec<String> = plane.iter().map(|(k, _)| format!("`{k}`")).collect();
+                let keys: Vec<String> = parts.plane.iter().map(|(k, _)| format!("`{k}`")).collect();
                 refused.push(format!(
                     "`{entry_at}` (referenced by `{at}`): {} is not a connection key, and the plane serving \
                      `{at}` states no provider keys, so it takes none",
@@ -1531,15 +1721,15 @@ pub fn resolve_connection(
     // The binding's settings leave as the opaque settings carrier the auth image is handed.
     let auth_settings = busbar_contract::json::from_value::<
         busbar_contract::plugin_settings::Settings,
-    >(&busbar_contract::json::Value::from(auth_settings));
+    >(&busbar_contract::json::Value::from(parts.auth_settings));
     match auth_settings {
         Ok(auth_settings) if refused.is_empty() => Ok(Connection {
             provider,
-            core,
-            allow_metadata_hosts,
-            credential,
+            protocol: parts.protocol,
+            core: parts.core,
+            credential: parts.credential,
             auth_settings,
-            plane,
+            plane: parts.plane,
         }),
         Ok(_) => Err(refused),
         Err(_) => {
@@ -1551,7 +1741,111 @@ pub fn resolve_connection(
     }
 }
 
-/// Judge the plane-owned keys of one library entry against the referencing plane's stated `table` (its
+/// Judge the operator's own entries at load: each `providers.<name>` stating a `protocol` is judged by the
+/// admitted plane declaring that word, whose schema judges every plane-owned key. An entry whose protocol no
+/// admitted plane declares is refused only when a registration references it (`referenced`); otherwise it is
+/// inert and earns one warning line. An entry stating no protocol is judged where it is referenced (its plane is
+/// the referencing one), and a catalog-only entry is never judged here: a deployment boots with any set of
+/// planes, or none (ONE-PATH). Ok = the warning lines; Err = every refusal, naming the entry and key, never a
+/// value.
+pub fn judge_library(
+    library: &Library<'_>,
+    admitted: &[LibraryPlane<'_>],
+    referenced: &[&str],
+    style_keys: &[&str],
+) -> Result<Vec<String>, Vec<String>> {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+
+    let mut refused = Vec::new();
+    let mut warnings = Vec::new();
+    for (name, _) in library.deployed.iter() {
+        let entry_at = format!("providers.{name}");
+        let Some(entry) = library.entry(name) else {
+            refused.push(format!(
+                "`{entry_at}` must be a map of the connection's keys"
+            ));
+            continue;
+        };
+        let mut parts = split(&entry, &entry_at, style_keys);
+        refused.append(&mut parts.refused);
+        let Some(word) = parts.protocol else {
+            continue;
+        };
+        match admitted.iter().find(|p| p.dialects.contains(&word.as_str())) {
+            Some(_) if parts.plane.is_empty() => {}
+            Some(owner) => match owner.schema {
+                Some(schema) => {
+                    if let Err(e) = judge_plane_keys(&schema.entry, &parts.plane) {
+                        refused.push(format!(
+                            "`{entry_at}` (protocol `{word}`, owned by the plane of `{}`): {e}",
+                            owner.block
+                        ));
+                    }
+                }
+                None => {
+                    let keys: Vec<String> =
+                        parts.plane.iter().map(|(k, _)| format!("`{k}`")).collect();
+                    refused.push(format!(
+                        "`{entry_at}` (protocol `{word}`, owned by the plane of `{}`): {} is not a connection \
+                         key, and that plane states no provider keys, so it takes none",
+                        owner.block,
+                        keys.join(", ")
+                    ));
+                }
+            },
+            None if referenced.contains(&name) => refused.push(format!(
+                "`{entry_at}` speaks protocol `{word}`, which no admitted plane declares, and a registration \
+                 references it; install the plane that speaks it, or remove the reference"
+            )),
+            None => warnings.push(format!(
+                "`{entry_at}` speaks protocol `{word}`, which no admitted plane declares; it is inert until a \
+                 plane speaking it is installed"
+            )),
+        }
+    }
+    if refused.is_empty() {
+        Ok(warnings)
+    } else {
+        Err(refused)
+    }
+}
+
+/// The refusal for a catalog file stating `key` in entry `name`: the credential and the consent keys are the
+/// operator's document's alone. Names the file and the key, never the value.
+#[must_use]
+pub fn catalog_key_refusal(file: &str, name: &str, key: &str) -> String {
+    format!(
+        "{file}: `{name}.{key}`: a providers catalog states endpoints only; `api_key`, `allow_private` and \
+         `insecure_transport` are written under `providers.{name}` in config.yaml"
+    )
+}
+
+/// Judge a providers catalog file (`providers.yaml`, or the file `providers_file:` names): no entry states the
+/// credential or a consent key ([`CATALOG_REFUSED_KEYS`]). An `http://` destination in an operator's own catalog
+/// stays legal: the plaintext acceptance is written in config.yaml. Err = one refusal per key, naming the file.
+pub fn judge_catalog_file(
+    file: &str,
+    catalog: &busbar_contract::json::Map,
+) -> Result<(), Vec<String>> {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    let refused: Vec<String> = catalog
+        .iter()
+        .filter_map(|(name, entry)| entry.as_object().map(|entry| (name, entry)))
+        .flat_map(|(name, entry)| {
+            CATALOG_REFUSED_KEYS
+                .iter()
+                .filter(move |key| entry.get(*key).is_some())
+                .map(move |key| catalog_key_refusal(file, name, key))
+        })
+        .collect();
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused)
+    }
+}
+
+/// Judge the plane-owned keys of one library entry against the owning plane's stated `table` (its
 /// D_PROVIDER_SCHEMA, neutral shapes): required keys, the unknown-key rule and each key's shape. Err = the first
 /// refusal, naming the key path, never a value.
 fn judge_plane_keys(
@@ -1644,13 +1938,36 @@ fn judge_plane_keys(
     fields("", table, keys)
 }
 
-/// The library as a deployment sees it: `deployed` laid over the shipped `defaults` (providers.yaml) key by key.
-/// An entry only in one side is taken whole; within an entry the deployment's key wins, an explicit `null` unsets
-/// the default, and two string-to-string maps merge member by member. Generic: no key is named.
+/// The library as a deployment sees it: each entry the operator's `providers:` states, laid over its shipped
+/// default ([`overlay_entry`]). A shipped entry the operator's document does not state is not in it, so a catalog
+/// update can never add a destination by itself (DESIGN-REFINE PROVIDERS flag 6). Generic: no key is named.
 #[must_use]
 pub fn overlay_library(
     defaults: &busbar_contract::json::Map,
     deployed: &busbar_contract::json::Map,
+) -> busbar_contract::json::Map {
+    use busbar_contract::json::{JsonContainerTrait as _, Map, Value};
+
+    let library = Library {
+        shipped: defaults,
+        deployed,
+    };
+    let mut out = Map::new();
+    for (name, over) in deployed.iter() {
+        match library.entry(name) {
+            Some(entry) => out.insert(&name, Value::from(entry)),
+            None => out.insert(&name, over.clone()),
+        };
+    }
+    out
+}
+
+/// One entry: the operator's `over` laid on its shipped `base` key by key. The operator's key wins, an explicit
+/// `null` unsets the default, and two string-to-string maps merge member by member. Generic: no key is named.
+#[must_use]
+pub fn overlay_entry(
+    base: Option<&busbar_contract::json::Map>,
+    over: &busbar_contract::json::Map,
 ) -> busbar_contract::json::Map {
     use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Value};
 
@@ -1658,38 +1975,27 @@ pub fn overlay_library(
         v.as_object()
             .is_some_and(|m| m.iter().all(|(_, v)| v.is_str()))
     }
-    let mut out = defaults.clone();
-    for (name, over) in deployed.iter() {
-        let (Some(base), Some(over)) = (
-            out.get(&name).and_then(|b| b.as_object()).cloned(),
-            over.as_object(),
-        ) else {
-            out.insert(&name, over.clone());
+    let mut merged = base.cloned().unwrap_or_default();
+    for (key, value) in over.iter() {
+        if value.is_null() {
+            merged.remove(&key);
             continue;
-        };
-        let mut merged = base;
-        for (key, value) in over.iter() {
-            if value.is_null() {
-                merged.remove(&key);
-                continue;
+        }
+        let have = merged.get(&key).cloned();
+        match have {
+            Some(have) if str_map(&have) && str_map(value) => {
+                let mut members = have.as_object().cloned().unwrap_or_default();
+                for (member, v) in value.as_object().into_iter().flat_map(|m| m.iter()) {
+                    members.insert(&member, v.clone());
+                }
+                merged.insert(&key, Value::from(members));
             }
-            let have = merged.get(&key).cloned();
-            match have {
-                Some(have) if str_map(&have) && str_map(value) => {
-                    let mut members = have.as_object().cloned().unwrap_or_default();
-                    for (member, v) in value.as_object().into_iter().flat_map(|m| m.iter()) {
-                        members.insert(&member, v.clone());
-                    }
-                    merged.insert(&key, Value::from(members));
-                }
-                _ => {
-                    merged.insert(&key, value.clone());
-                }
+            _ => {
+                merged.insert(&key, value.clone());
             }
         }
-        out.insert(&name, Value::from(merged));
     }
-    out
+    merged
 }
 
 #[cfg(test)]
