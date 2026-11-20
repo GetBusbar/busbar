@@ -292,6 +292,9 @@ pub struct Deployment {
     providers: Vec<(String, String, String)>,
     /// Providers that take no credential (`api_key: none`), by name.
     keyless: Vec<String>,
+    /// Providers reached only by a non-llm plane (decisions): `error_map` is the llm plane's key,
+    /// and no reached image owns it for these, so it is not written.
+    non_llm: Vec<String>,
     identities: String,
     sections: String,
     env: Vec<(String, String)>,
@@ -320,6 +323,7 @@ impl Deployment {
             admin: common::boot::free_port(),
             providers: Vec::new(),
             keyless: Vec::new(),
+            non_llm: Vec::new(),
             identities: String::new(),
             sections: String::new(),
             env: Vec::new(),
@@ -339,6 +343,13 @@ impl Deployment {
         self.providers
             .push((name.to_owned(), protocol.to_owned(), base_url.to_owned()));
         self
+    }
+
+    /// A provider of this protocol at this base URL that only the decisions plane reaches: the
+    /// catalog entry carries no llm-plane `error_map`.
+    pub fn decisions_provider(mut self, name: &str, protocol: &str, base_url: &str) -> Deployment {
+        self.non_llm.push(name.to_owned());
+        self.provider(name, protocol, base_url)
     }
 
     /// A provider of this protocol at this base URL that takes no credential (`api_key: none`):
@@ -436,10 +447,16 @@ impl Deployment {
         let mut catalog = String::new();
         let mut keyed = String::new();
         for (name, protocol, base_url) in &self.providers {
-            // `error_map` is required on a resolved entry (the llm plane's D_PROVIDER_SCHEMA); the
-            // shipped catalog supplies it for its own providers, a written entry states it.
+            // `error_map` is required on a resolved llm-plane entry (the llm plane's
+            // D_PROVIDER_SCHEMA); the shipped catalog supplies it for its own providers, a written
+            // entry states it. A provider only a non-llm plane reaches has no image owning it.
+            let error_map = if self.non_llm.contains(name) {
+                ""
+            } else {
+                "  error_map: {}\n"
+            };
             catalog.push_str(&format!(
-                "{name}:\n  protocol: {protocol}\n  base_url: \"{base_url}\"\n  error_map: {{}}\n"
+                "{name}:\n  protocol: {protocol}\n  base_url: \"{base_url}\"\n{error_map}"
             ));
             if self.keyless.contains(name) {
                 keyed.push_str(&format!("  {name}:\n    api_key: none\n"));
