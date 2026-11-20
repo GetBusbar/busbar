@@ -1870,7 +1870,9 @@ async fn agent_approve_is_held_at_the_config_budget() {
     let over = s
         .call("POST", "/agents/billing/approve", None, Some(&body))
         .await;
-    let crud = s.call("POST", "/keys", None, Some(r#"{"name":"after-approves"}"#)).await;
+    let crud = s
+        .call("POST", "/keys", None, Some(r#"{"name":"after-approves"}"#))
+        .await;
     assert_eq!(
         busbar_kernel::store::now() / MUTATION_RATE_WINDOW_SECS,
         window,
