@@ -120,6 +120,12 @@ pub struct NativeCarrier {
     pub carrier: u32,
     /// `limits.stream_stall_ms` for the session's held streams (`None` = the kind's default).
     pub stall_ms: Option<u32>,
+    /// The transport frames messages, not a byte stream (its describe states `D_MESSAGES`): an exchange it
+    /// carries opens with an upgrade, carries messages both ways after it, and its connection is never kept.
+    pub messages: bool,
+    /// The head fields the transport writes itself on its opening (its describe's `D_OWNED_HEAD`, lowercase):
+    /// core never sends a plane's line of one of these names.
+    pub owned_head: Arc<[Box<str>]>,
 }
 
 impl std::fmt::Debug for NativeCarrier {
