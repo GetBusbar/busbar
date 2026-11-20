@@ -178,7 +178,7 @@ impl KeyCarriers {
     ) -> Option<(usize, &'h str)> {
         self.0.iter().enumerate().find_map(|(i, name)| {
             let value = header(name)?.trim();
-            let key = if **name == *DEFAULT_KEY_CARRIER {
+            let key = if &**name == DEFAULT_KEY_CARRIER {
                 let (scheme, rest) = value.split_once(' ')?;
                 if !scheme.eq_ignore_ascii_case("bearer") {
                     return None;
