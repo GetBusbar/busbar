@@ -71,6 +71,11 @@ fn details_of(e: &AdminError, reason: Option<&str>) -> busbar_contract::json::Va
 }
 
 fn err_json_tagged(e: &AdminError, cond: Option<Cond>) -> Response {
+    // A condition the raiser declared is the finer one: it wins over the responder's.
+    let (e, cond) = match e {
+        AdminError::Declared { cond, error } => (error.bare(), Some(*cond)),
+        _ => (e, cond),
+    };
     let cond = match e {
         AdminError::PluginText { cond, .. } => Some(*cond),
         _ => cond,

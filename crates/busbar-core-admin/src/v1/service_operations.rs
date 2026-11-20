@@ -19,6 +19,15 @@ pub(super) fn resolve_admission(
         .ok_or_else(|| "no plugin trust policy is installed (the composition root's)".to_string())
 }
 
+/// An upload's admission refusal. An archive that does not unpack, or states no complete manifest,
+/// is the declared `not_loadable`; any other refusal keeps its own reason.
+fn upload_refused(refusal: Refusal) -> AdminError {
+    match refusal {
+        Refusal::Validation(m) => AdminError::Validation(m).declared(Cond::NotLoadable),
+        other => refused(other),
+    }
+}
+
 pub(crate) fn refused(refusal: Refusal) -> AdminError {
     match refusal {
         Refusal::Validation(m) => AdminError::Validation(m),
@@ -850,7 +859,7 @@ impl AdminService {
         let admission = admission(&self.app).map_err(AdminError::Validation)?;
         let admitted = admission
             .admit_upload(&self.app.plugins_dir, &file, tarball, &self.app.plugins_cfg)
-            .map_err(refused)?;
+            .map_err(upload_refused)?;
         let manifest = &admitted.stated;
         let (verdict, publisher) = match &admitted.judged {
             Judged::Trusted { publisher } => ("trusted", Some(publisher.clone())),
@@ -859,7 +868,8 @@ impl AdminService {
             Judged::Rejected { reason } => {
                 return Err(AdminError::Conflict(format!(
                     "plugin rejected by the trust policy: {reason}"
-                )));
+                ))
+                .declared(Cond::UntrustedUpload));
             }
         };
         let trust = crate::v1::contract::PluginTrustView::from_verification(
@@ -2591,6 +2601,7 @@ fn read_guarded_archive(
     let missing = || {
         if expected.is_some() {
             AdminError::Conflict("plugin archive preimage changed or is missing".into())
+                .declared(Cond::ArchiveChanged)
         } else {
             AdminError::not_found(format!("plugin `{file}`"))
         }
@@ -2628,9 +2639,10 @@ fn plugin_path_refused(file: &str, error: ConfinedPathError) -> AdminError {
 
 fn check_archive_preimage(expected: Option<&str>, bytes: &[u8]) -> Result<(), AdminError> {
     if expected.is_some_and(|expected| expected != busbar_contract::redacted::sha256_hex(bytes)) {
-        return Err(AdminError::Conflict(
-            "plugin archive preimage changed or is missing".into(),
-        ));
+        return Err(
+            AdminError::Conflict("plugin archive preimage changed or is missing".into())
+                .declared(Cond::ArchiveChanged),
+        );
     }
     Ok(())
 }
