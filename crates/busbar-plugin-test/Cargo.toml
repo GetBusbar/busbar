@@ -104,7 +104,9 @@ rustls = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 # The socket target answers STARTTLS with the one channel-binding function the real host uses (never a copy).
 busbar-core-connector = { path = "../busbar-core-connector", optional = true }
-busbar-contract = { path = "../busbar-contract", features = ["test-support"] }
+# `schema`: the cross-dialect readers (`spec`) check messages against pinned JSON Schema and OpenAPI
+# documents through the contract's one offline validator (`json::SchemaCheck`); tests only.
+busbar-contract = { path = "../busbar-contract", features = ["test-support", "schema"] }
 busbar-plugin-loader = { path = "../plugin-loader", features = ["test-support"] }
 # The MIN-3 interface the conformance harness drives (IF §14): `FakeNeeds` implements its host-side `Needs`.
 busbar-plugin-abi = { path = "../busbar-plugin-abi", features = ["host"] }

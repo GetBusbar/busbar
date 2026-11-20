@@ -2336,7 +2336,7 @@ mod native_images {
         });
         let bytes = std::fs::read(&path)
             .unwrap_or_else(|e| panic!("read the image {}: {e}", path.to_string_lossy()));
-        let process = busbar_plugin_loader::test_host::shared_process()
+        let process = crate::root::boot::images::process()
             .unwrap_or_else(|e| panic!("the process resources: {e}"));
         let manifest = busbar_plugin_loader::test_host::test_manifest(&bytes, former_names)
             .expect("the image carries one stamp");
