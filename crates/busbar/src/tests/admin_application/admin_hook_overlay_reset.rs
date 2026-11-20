@@ -104,7 +104,7 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
         "models": {},
