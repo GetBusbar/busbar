@@ -427,7 +427,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
     let routes = Arc::new(
         RequestRoutes::new(
             "seat",
-            None,
+            Some(Arc::from("pool")),
             None,
             Some(Arc::new(SeatPool::of("seat", &upstreams).unwrap())),
         )
@@ -725,9 +725,12 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
         );
         let (_, token) = gov
             .mint_signed_async(
+                // Key access is deny by default (ARCH-DECISIONS 7): the key is granted the one
+                // pool it walks, the catalog's authored pool `p`.
                 NewKeySpec {
                     name: "selected-catalog".into(),
                     group: Some("team".into()),
+                    allowed_pools: Some(vec!["p".into()]),
                     ..Default::default()
                 },
                 now + 3600,
