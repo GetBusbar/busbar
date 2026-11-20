@@ -96,6 +96,13 @@ pub(crate) fn base_data_router_scoped(
         }
     }
 
+    // The issuer of core credentials: fixed paths, mounted on every root surface; each handler
+    // reads the current generation. The legacy seam mounts only while its owner still installs it.
+    let router = if root_surface {
+        crate::issuer::seam::mount(router)
+    } else {
+        router
+    };
     let router = match crate::oauth_as::seam::seam() {
         Some(seam) if root_surface => (seam.mount)(router, oauth_as),
         _ => router,
@@ -243,6 +250,7 @@ pub(crate) fn admin_routes(
         );
     // The authorization server's operator approval pages (#140, OAUTH-APPROVAL-LISTENER r2): admin pages,
     // mounted on every admin listener whether or not `oauth_as:` is on (each answers 404 while it is off).
+    let admin = crate::issuer::seam::mount_operator(admin);
     let admin = crate::oauth_as::seam::mount_operator(admin);
     let (admin, routes) = crate::admin::seam::mount_admin(admin).into_parts();
     (

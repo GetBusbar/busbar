@@ -532,7 +532,9 @@ impl Egress {
         Some(self.probe_member(Text::EMPTY, member, timeout))
     }
 
-    /// A native probe retains the exact configured pool/member selection.
+    /// A native probe retains the exact configured pool/member selection. A member whose selected
+    /// row takes no credential (a keyless provider, `api_key: none`) is never probed: a probe of it
+    /// says nothing about a lane that never authenticates (docs/configuration.md, health).
     pub fn probe_selected(
         &self,
         pool: &str,
@@ -543,7 +545,12 @@ impl Egress {
         let route = self.routes.get(&destination)?;
         match route.auth.as_ref() {
             Some(AuthBinding::Native(bindings)) => {
-                bindings.select(pool, qualified_member, destination).ok()?;
+                if matches!(
+                    bindings.select(pool, qualified_member, destination).ok()?,
+                    crate::auth_bindings::native::SelectedCredential::None
+                ) {
+                    return None;
+                }
             }
             Some(AuthBinding::Configured(binding)) if binding.passthrough => return None,
             _ => {}
