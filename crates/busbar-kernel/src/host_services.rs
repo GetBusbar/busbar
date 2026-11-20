@@ -3068,21 +3068,8 @@ impl HostServices for KernelServices {
         self.observation_scope_request(caller, ticket, unit, request, done)
     }
 
-    fn observe_chain_life(
-        &self,
-        caller: &Caller,
-        kind: u32,
-        scope: &[u8],
-        done: crate::host_records::ChainLifeAcked,
-    ) -> Result<(), &'static str> {
-        KernelServices::observe_chain_life(self, caller, kind, scope, done)
-    }
-
-    fn supports_record_transactions(&self) -> bool {
-        KernelServices::supports_record_transactions(self)
-    }
-
-    fn conditional_record_transaction(
+    /// Submit an immutable logical candidate. Once accepted, custody belongs to the host.
+    pub fn conditional_record_transaction(
         &self,
         caller: &Caller,
         unit: Option<u64>,
