@@ -107,7 +107,7 @@ async fn reload_recovers_exact_store_anchor_and_refuses_unreadable_security_stat
         Some(&backend),
         &RootSettings {
             admin_require_mtls: Some(true),
-            per_request_fee: Some(11),
+            listen: Some("127.0.0.1:11".into()),
             ..Default::default()
         },
     )
@@ -134,8 +134,8 @@ async fn reload_recovers_exact_store_anchor_and_refuses_unreadable_security_stat
         backend.read_bytes_async().await.unwrap()
     );
     assert_eq!(
-        loaded.overlay_doc.unwrap().root.unwrap().per_request_fee,
-        Some(11)
+        loaded.overlay_doc.unwrap().root.unwrap().listen.as_deref(),
+        Some("127.0.0.1:11")
     );
     calls.fail.store(true, Ordering::SeqCst);
     assert!(load_config_from_disk_with_store(
