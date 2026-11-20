@@ -66,6 +66,18 @@ pub(super) struct DataSettlement {
     ordinary: Arc<NativeOrdinaryTerminalSlot>,
     /// The answer is a refusal decided before money: the outcome the unit's line seals.
     refused: Option<busbar_contract::caps::Outcome>,
+    /// Where the unit's request-log record goes: `None` when no export sink of the generation
+    /// takes `logs`, and nothing is built.
+    log: Option<RequestLog>,
+    /// The label facts of the unit's request answer, once its session has run.
+    labels: busbar_kernel::plane_driver::port_serve::Labels,
+}
+
+/// The generation a unit's request-log record is delivered on, and the id it carries.
+struct RequestLog {
+    app: Arc<busbar_kernel::state::App>,
+    /// The node-qualified unit id the answer is stamped with (`X-Request-Id`).
+    unit_id: Option<String>,
 }
 
 /// The outcome the unit's line seals for a refusal decided before money, read from the decision's
@@ -105,6 +117,24 @@ fn refused_outcome(
 impl DataSettlement {
     pub(super) fn native_node_handle(&self) -> Option<NativeNodeHandle> {
         Some(self.node.clone())
+    }
+
+    /// The unit's request-log record, to the generation's `logs` sinks, as its answer ends: its
+    /// id, the member group it walked, how it was answered and its label facts.
+    fn export_log(&self, answered: crate::root::plane_node::Measured, pool: Option<&str>) {
+        let Some(log) = &self.log else {
+            return;
+        };
+        busbar_kernel::export::deliver_native_request_log(
+            &log.app,
+            &busbar_kernel::export::NativeRequestLog {
+                correlation_id: log.unit_id.as_deref(),
+                pool: pool.filter(|pool| !pool.is_empty()),
+                status: answered.status,
+                latency_ms: answered.total_us / 1_000,
+                labels: &self.labels,
+            },
+        );
     }
 
     /// Elect the original terminal intent in the Node-owned slot, then attempt its one
@@ -169,9 +199,10 @@ impl DataSettlement {
         let work_failed = if let Some(work) = self.work.take() {
             match work.await {
                 Ok(Ok(served)) => {
-                    let (served, retirement) = served.into_parts();
-                    if let Served::Ran(ran) = &served {
+                    let (mut served, retirement) = served.into_parts();
+                    if let Served::Ran(ran) = &mut served {
                         self.attempts = ran.attempts;
+                        self.labels = std::mem::take(&mut ran.labels);
                     }
                     self.ran = matches!(served, Served::Ran(_));
                     self.retirement = Some(retirement);
@@ -218,6 +249,7 @@ impl DataSettlement {
             );
             self.node
                 .refused(delivery.key().unit, snapshot, sealed, answered, outcome)?;
+            self.export_log(answered, None);
             // Staged now, as an admitted unit's end is; the Node pulse retries a step that fails.
             let _ = self.node.seal_ended();
             return Ok(());
@@ -258,6 +290,7 @@ impl DataSettlement {
             self.ran,
             work_failed,
         )?;
+        self.export_log(answered, Some(admitted.request.pool()));
         // This first cohort uses the adopted ordinary DATA callback. Selected activation
         // requires its finite route ceiling and actual Node audit admission producer.
         if admitted.selected.is_some() {
@@ -375,11 +408,30 @@ pub(super) fn refusal_response(
     let mut items = items.into_iter();
     let Some(ToClient::Head {
         status,
-        fields: values,
+        fields: mut values,
     }) = items.next()
     else {
         return Err(InputError::Invalid);
     };
+    // A refusal is a whole answer (head, body pieces, end; no trailers): state its length, so it
+    // leaves under Content-Length and not chunked, unless its head already states one.
+    let rest = items.as_slice();
+    if !rest
+        .iter()
+        .any(|item| matches!(item, ToClient::Trailers(_)))
+        && !values
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(b"content-length"))
+    {
+        let length: usize = rest
+            .iter()
+            .map(|item| match item {
+                ToClient::Body(bytes) => bytes.len(),
+                _ => 0,
+            })
+            .sum();
+        values.push((b"content-length".to_vec(), length.to_string().into_bytes()));
+    }
     let (headers, head_credit) = fields(source, values).map_err(|_| InputError::Capacity)?;
     let status = StatusCode::from_u16(status).map_err(|_| InputError::Invalid)?;
     let mut response = Response::new(Body::new(RefusalBody {
@@ -996,6 +1048,9 @@ pub(super) async fn prepare_for(
             Some(pipe) => pipe.clone(),
             None => sink.clone(),
         };
+        // The walk's route step, kept only when the route headers are on (UD-34).
+        let seen = crate::root::port_mount::route_seen();
+        let client = crate::root::port_mount::seeing(client, seen.as_ref());
         let authority = pending.clone();
         let response_source = lease.storage().clone();
         let mut work = tokio::spawn(async move {
@@ -1128,8 +1183,14 @@ pub(super) async fn prepare_for(
                 }
             }
         };
+        // The unit's request-log record is built only for a generation with a `logs` sink.
+        let log = busbar_kernel::export::wants_request_log(binding.app()).then(|| RequestLog {
+            app: Arc::clone(binding.app()),
+            unit_id: unit_id.as_ref().map(ToString::to_string),
+        });
         // Whole, streamed or refused, the answer names its unit (an upstream's own id is replaced).
         crate::root::port_mount::stamp_request_id(response.headers_mut(), unit_id);
+        crate::root::port_mount::stamp_route(response.headers_mut(), route, seen.as_deref());
         if output_authority.is_none() && pending.execution().is_none() {
             return Err(InputError::Invalid);
         }
@@ -1150,6 +1211,8 @@ pub(super) async fn prepare_for(
                 node: native_node.clone(),
                 ordinary: ordinary.clone(),
                 refused,
+                log,
+                labels: Vec::new(),
             }),
         })
     }
@@ -1260,6 +1323,46 @@ mod tests {
                 .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
                 .collect(),
         }
+    }
+
+    /// UPG-FIX-7: a whole core refusal (head, body, end) states its length and so is not chunked;
+    /// a head that states one keeps it, and an answer with trailers states none.
+    #[test]
+    fn a_whole_refusal_states_its_content_length() {
+        let length = |items: Vec<ToClient>| {
+            refusal_response(items, &source())
+                .unwrap()
+                .headers()
+                .get(axum::http::header::CONTENT_LENGTH)
+                .map(|value| value.to_str().unwrap().to_owned())
+        };
+        let json = [("content-type", "application/json")];
+        assert_eq!(
+            length(vec![
+                head(401, &json),
+                ToClient::Body(b"{\"error\":".to_vec()),
+                ToClient::Body(b"{}}".to_vec()),
+                ToClient::End,
+            ]),
+            Some("12".to_owned())
+        );
+        assert_eq!(
+            length(vec![
+                head(403, &[("content-length", "3")]),
+                ToClient::Body(b"abc".to_vec()),
+                ToClient::End,
+            ]),
+            Some("3".to_owned())
+        );
+        assert_eq!(
+            length(vec![
+                head(401, &json),
+                ToClient::Body(b"abc".to_vec()),
+                ToClient::Trailers(vec![(b"x".to_vec(), b"y".to_vec())]),
+                ToClient::End,
+            ]),
+            None
+        );
     }
 
     /// PROOF-093-F:86 (cut-root/TESTS.tsv:355, owed by P095): a whole native answer is sent under the
