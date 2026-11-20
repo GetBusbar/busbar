@@ -3022,8 +3022,11 @@ pub fn claim_token(instance: &str, kind: &str, key: &[u8]) -> String {
     hex::encode(minted.bytes())
 }
 
-impl HostServices for KernelServices {
-    fn usage_observation_output_allowed(
+/// THE HOST SERVICES, as the kernel serves them: one inherent method per service, called by the
+/// loader's dispatcher for every instance it opened.
+impl KernelServices {
+    /// Publication waits until an accepted observation has its durable acknowledgement.
+    pub fn usage_observation_output_allowed(
         &self,
         caller: &Caller,
         ticket: busbar_contract::abi::mechanism::ticket::Ticket,
