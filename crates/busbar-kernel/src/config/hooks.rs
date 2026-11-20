@@ -239,33 +239,22 @@ pub fn on_error_terminal(name: &str) -> Option<PolicyOnError> {
     }
 }
 
+/// The only hook names core reserves of its own: the `on_error` terminals. Every other reserved word
+/// belongs to an admitted plugin (see [`is_reserved_hook_name`]); core lists none.
 pub const RESERVED_HOOK_NAMES: &[&str] = &[
     ON_ERROR_WEIGHTED,
     ON_ERROR_REJECT,
     ON_ERROR_FIRST,
     ON_ERROR_NOTHING,
-    STRATEGY_CHEAPEST,
-    STRATEGY_FASTEST,
-    STRATEGY_LEAST_BUSY,
-    STRATEGY_USAGE,
-    "tokens",
 ];
 
+/// Whether `name` cannot name a hook: an `on_error` terminal, the operator's auth word, or a word an
+/// admitted hook image declares of itself (`D_WORD`), so a hook can never shadow a declared word.
 pub fn is_reserved_hook_name(name: &str) -> bool {
-    RESERVED_HOOK_NAMES.contains(&name) || (!name.is_empty() && name == super::operator_provider())
+    RESERVED_HOOK_NAMES.contains(&name)
+        || (!name.is_empty() && name == super::operator_provider())
+        || crate::preflight::builtin_ranking_known(name)
 }
-
-pub const FROZEN_HOOK_NAME_WORD_SPACE: &[&str] = &[
-    "cheapest",
-    "fastest",
-    "first",
-    "least_busy",
-    "nothing",
-    "reject",
-    "tokens",
-    "usage",
-    "weighted",
-];
 
 /// The runtime hook registry as config owns it: hook name to definition, read at boot and reload.
 pub type HookRegistry = std::collections::HashMap<String, HookCfg>;
