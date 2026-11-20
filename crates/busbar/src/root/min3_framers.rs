@@ -349,11 +349,14 @@ impl NativeFramers {
             .iter()
             .filter_map(|(carrier, _)| {
                 self.for_carrier(*carrier).ok().map(|one| {
+                    let (messages, owned_head) = declared_framing(*carrier);
                     busbar_core_connector::native_dial::NativeCarrier {
                         instance: Arc::clone(&one.instance),
                         port: Arc::clone(&one.port),
                         carrier: *carrier,
                         stall_ms: None,
+                        messages,
+                        owned_head,
                     }
                 })
             })
