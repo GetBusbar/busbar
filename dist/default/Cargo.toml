@@ -578,6 +578,12 @@ path = "tests/apply_serves_the_new_providers_and_pools.rs"
 name = "e2e_1_5_5_fee_migrates"
 path = "tests/e2e_1_5_5_fee_migrates.rs"
 
+# Boots the real binary on a 1.5.5 document with root `models:` and no `pools:`, and reads the
+# config.yaml the first boot's upgrade writes.
+[[test]]
+name = "a_1_5_5_root_models_upgrade_is_written"
+path = "tests/a_1_5_5_root_models_upgrade_is_written.rs"
+
 # Boots the image's shipped default, which names the operator credential (`admin-tokens`).
 [[test]]
 name = "default_config_no_outbound"

@@ -293,6 +293,90 @@ pools:
     assert!(yaml::same_tree(&reread, &planned.unwrap()), "proof one");
 }
 
+/// RULES A6 (migrate, never refuse; UPG-WRITER-KEEP, R32 job 72805: a 1.5.5 document refused
+/// VERIFY at `models.test-model.provider`): a root the chain moves under a new parent written at
+/// its place (`models:` adopted as `pools: {models: ..}`, no `pools:` before) is no rename of
+/// `models` to `pools`: the moved entry's lines go, the new parent is added in block style where
+/// the moved root stood, and every other line keeps its bytes, comments included.
+#[test]
+fn a_root_moved_under_a_new_parent_at_its_place_is_written() {
+    let head = "\
+providers:
+  mock:
+    api_key: none   # keyless
+";
+    let tail = "listen: x   # the data listener\n";
+    let source = format!("{head}models:\n  test-model:\n    provider: mock\n{tail}");
+    let mut planned = None;
+    let out = patched(&source, |root| {
+        let at = root
+            .iter()
+            .position(|(key, _)| key.as_str() == Some("models"))
+            .expect("models");
+        let (_, models) = root.remove(at);
+        root.insert(
+            at,
+            (
+                Value::from("pools"),
+                Value::Map(vec![(Value::from("models"), models)]),
+            ),
+        );
+        planned = Some(Value::Map(root.clone()));
+    })
+    .unwrap();
+    let reread: Value = yaml::from_str(&out).unwrap();
+    assert!(
+        yaml::same_tree(&reread, &planned.unwrap()),
+        "proof one: {out}"
+    );
+    assert!(out.starts_with(head), "{out}");
+    assert!(out.ends_with(tail), "{out}");
+}
+
+/// RULES A6 (UPG-WRITER-KEEP, R32 job 72805: a stamped default-distribution document refused VERIFY
+/// at `tools.authorization_servers`): a key the chain removes while it adds a new key of another
+/// kind at the same position is no rename: the old entry's lines go, the new key is added in block
+/// style, and every other line keeps its bytes.
+#[test]
+fn a_removed_key_beside_an_added_key_of_another_kind_is_written() {
+    let source = "\
+tools:
+  canonical_uri: \"http://127.0.0.1:1/mcp\"   # the audience
+  authorization_servers: [\"http://127.0.0.1:2\"]
+agents: {}
+";
+    let mut planned = None;
+    let out = patched(source, |root| {
+        let Some(Value::Map(tools)) = root.get_key_mut("tools") else {
+            panic!("tools")
+        };
+        let at = tools
+            .iter()
+            .position(|(key, _)| key.as_str() == Some("authorization_servers"))
+            .expect("authorization_servers");
+        let (_, servers) = tools.remove(at);
+        tools.insert(
+            at,
+            (
+                Value::from("servers"),
+                Value::Map(vec![(Value::from("authorization_servers"), servers)]),
+            ),
+        );
+        planned = Some(Value::Map(root.clone()));
+    })
+    .unwrap();
+    let reread: Value = yaml::from_str(&out).unwrap();
+    assert!(
+        yaml::same_tree(&reread, &planned.unwrap()),
+        "proof one: {out}"
+    );
+    assert!(
+        out.starts_with("tools:\n  canonical_uri: \"http://127.0.0.1:1/mcp\"   # the audience\n"),
+        "{out}"
+    );
+    assert!(out.ends_with("agents: {}\n"), "{out}");
+}
+
 // ---- rewrite: the operator's text edited to a planned tree --------------------------------------
 
 fn tree_of(text: &str) -> yaml::Value {
