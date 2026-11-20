@@ -50,7 +50,7 @@ use super::{is_test, item_attrs, rel, rust_files, scan_source, sorted_entries, O
 
 /// Core words a plugin may never claim: `provider(s)`, the generic connection library (D2). `pool(s)` is not
 /// one (E18-C1, M14): a pool is the llm plane's word, refused even as a reserved key.
-const CORE_WORDS: [&str; 2] = ["provider", "providers"];
+pub(crate) const CORE_WORDS: [&str; 2] = ["provider", "providers"];
 /// Core compounds a plugin word may sit inside: the rate card is core money (D3).
 const CORE_COMPOUNDS: [&str; 1] = ["rate_card"];
 /// S4's subject: core's authn, ingress and validation code. `(path, stem)`: a directory or file, or (stem)
