@@ -335,7 +335,7 @@ impl OidcRig {
         let binder: Arc<dyn ConfigBinder> =
             Arc::new(Binder::new(Arc::new(Sugars::default()), Vec::new()));
         let bytes = oidc_image();
-        let manifest = busbar_plugin_loader::test_host::test_manifest(&bytes, &[])
+        let manifest = busbar_plugin_loader::test_host::test_manifest(&bytes, OIDC_FORMER_NAMES)
             .expect("the OIDC image carries one stamp");
         let admitted = busbar_plugin_loader::test_host::admit_bytes(&bytes, &manifest, OIDC)
             .expect("the dropped-in OIDC image admits");
