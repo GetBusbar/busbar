@@ -889,6 +889,40 @@ pub(crate) fn governed_key(
     Ok(resolved)
 }
 
+/// An auth instance's `D_CHALLENGE` written for one route (KA-F9/F45): `{public_url}` becomes core's
+/// public base URL (trailing `/` dropped) and `{mount}` the route's plane mount, the part of the
+/// seat's public URL below that base (`""` at the root). `None` when the text needs a URL the
+/// operator did not configure, a written URL could break the header's quoting, or the result is not
+/// a header value: the route then keeps its plane's own challenge.
+pub(crate) fn instance_challenge(
+    text: &str,
+    public_url: Option<&str>,
+    seat_url: Option<&str>,
+) -> Option<Box<str>> {
+    let quotable = |url: &str| {
+        url.bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
+    };
+    let mut written = text.to_owned();
+    if written.contains("{public_url}") || written.contains("{mount}") {
+        let base = public_url?.trim_end_matches('/');
+        let mount = match seat_url {
+            Some(seat) => seat.trim_end_matches('/').strip_prefix(base)?,
+            None => "",
+        };
+        if !quotable(base) || !quotable(mount) {
+            return None;
+        }
+        written = written
+            .replace("{public_url}", base)
+            .replace("{mount}", mount);
+    }
+    written
+        .bytes()
+        .all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic())
+        .then(|| written.into_boxed_str())
+}
+
 /// The audience check of a plane bound to one (MCP's `canonical_uri`, RFC 8707), on the head and
 /// before any verifier runs, exactly as the request path it replaces judged it (`auth/mod.rs`,
 /// the `audience::Binding` match): a bearer must be bound to this plane. A JWT whose `aud` names
