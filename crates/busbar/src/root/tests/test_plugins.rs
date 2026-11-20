@@ -208,8 +208,19 @@ pub fn seal(mut m: Manifest, lib: &[u8]) -> Vec<u8> {
     package(&m, lib)
 }
 
+/// `m` packed with `lib` and signed by `key` as its publisher's verifier admits it: a first-party
+/// manifest carries a real release seal rooted at `key` (the verifier refuses a first-party
+/// artifact with a bare manifest signature), a configured publisher's carries its manifest
+/// signature.
 pub fn signed(key: &SigningKey, m: Manifest, lib: &[u8]) -> Vec<u8> {
-    package(&sign(key, m, lib), lib)
+    if m.publisher == busbar_plugin_loader::sign::FIRST_PARTY_PUBLISHER {
+        package(
+            &busbar_plugin_loader::sign::seal_test_artifact(key, m, lib),
+            lib,
+        )
+    } else {
+        package(&sign(key, m, lib), lib)
+    }
 }
 
 pub fn package(m: &Manifest, lib: &[u8]) -> Vec<u8> {

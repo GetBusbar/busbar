@@ -143,7 +143,8 @@ fn body_of(word: &str, cap: usize) -> (Option<&'static str>, Vec<u8>, bool) {
             ),
             false,
         ),
-        "openai-chat" | "cohere-chat" => (
+        // Anthropic's count_tokens takes the Messages body without `max_tokens`.
+        "openai-chat" | "cohere-chat" | "anthropic-count" => (
             JSON,
             text(r#"{"model":"test-model","messages":[{"role":"user","content":"hi"}]}"#),
             false,
@@ -190,6 +191,19 @@ fn body_of(word: &str, cap: usize) -> (Option<&'static str>, Vec<u8>, bool) {
         "gemini-embed" => (
             JSON,
             text(r#"{"content":{"parts":[{"text":"hi"}]}}"#),
+            false,
+        ),
+        "gemini-batch-embed" => (
+            JSON,
+            text(
+                r#"{"requests":[{"model":"models/test-model","content":{"parts":[{"text":"hi"}]}}]}"#,
+            ),
+            false,
+        ),
+        "gemini-predict" => (JSON, text(r#"{"instances":[{"prompt":"a dot"}]}"#), false),
+        "bedrock-converse" => (
+            JSON,
+            text(r#"{"messages":[{"role":"user","content":[{"text":"hi"}]}]}"#),
             false,
         ),
         "mcp-initialize" => (
@@ -720,7 +734,7 @@ fn inbound_table_every_v155_route_is_served_or_refused_with_a_stated_reason() {
     );
     assert_eq!(not_found.status, 404, "the admin router's not-found");
     let mut rows = v155_rows();
-    assert_eq!(rows.len(), 78, "routes.tsv lost a v1.5.5 route");
+    assert_eq!(rows.len(), 98, "routes.tsv lost a v1.5.5 route");
     // The restart route ends the process it is asked of; it goes last.
     rows.sort_by_key(|row| row.path.ends_with("/restart"));
     let (mut answered, mut refused) = (0, 0);

@@ -1483,7 +1483,7 @@ fn a_failover_pool_needs_two_members() {
         .expect_err("a one-member pool refuses the boot");
     assert!(refused.starts_with("BUSBAR-3127: "), "{refused}");
     assert!(
-        refused.contains("mcp.pools.search: a failover pool needs at least TWO members (it has 1)"),
+        refused.contains("mcp: /pools/search: a failover pool needs at least TWO members (it has 1)"),
         "{refused}"
     );
     let none = read_pools("mcp", "pools:\n  search:\n    members: []\n")
@@ -1503,27 +1503,31 @@ fn a_malformed_pools_block_under_any_plane_section_is_refused() {
         for (pools, said) in [
             (
                 "[a, b]",
-                format!("{instance}.pools: must be a map of named pools"),
+                format!("{instance}: /pools: must be a map of named pools"),
             ),
             (
                 "{ p: { members: not-a-list } }",
-                format!("{instance}.pools.p: `members` must be a list"),
+                format!("{instance}: /pools/p: `members:` is no list"),
+            ),
+            (
+                "{ p: { member_granted: true } }",
+                format!("{instance}: /pools/p: `members:` is no list"),
             ),
             (
                 "{ p: { members: [{ tier: 1 }, b] } }",
-                format!("{instance}.pools.p: member 0 names no entry"),
+                format!("{instance}: /pools/p: member 0 names no entry"),
             ),
             (
                 "{ p: { members: [a, b], unknown_knob: 1 } }",
-                format!("{instance}.pools.p: unknown field `unknown_knob`"),
+                format!("{instance}: /pools/p: unknown field `unknown_knob`"),
             ),
             (
                 "{ p: [a, b] }",
-                format!("{instance}.pools.p: a pool must be a map"),
+                format!("{instance}: /pools/p: a pool must be a map"),
             ),
             (
                 "{ p: { members: [a, b], member_granted: maybe } }",
-                format!("{instance}.pools.p: `member_granted` must be true or false"),
+                format!("{instance}: /pools/p: `member_granted` must be true or false"),
             ),
         ] {
             let refused = read_pools(instance, &format!("pools: {pools}\n"))
@@ -1550,7 +1554,7 @@ fn a_planes_pool_breaker_block_is_held_to_the_same_rule_and_carried() {
     let refused = pools(0).expect_err("a zero cooldown refuses the boot");
     assert!(
         refused.contains(
-            "pool 'mcp.pools.search' breaker base_cooldown_secs must be >= 1 (got 0); a zero \
+            "pool 'mcp: /pools/search' breaker base_cooldown_secs must be >= 1 (got 0); a zero \
              cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
         ),
         "the top-level pools' rule, in its own words: {refused}"
@@ -1561,7 +1565,9 @@ fn a_planes_pool_breaker_block_is_held_to_the_same_rule_and_carried() {
     )
     .expect_err("a breaker field the rule does not know refuses the boot");
     assert!(
-        unknown.contains("mcp.pools.search.breaker") && unknown.contains("cooldown"),
+        unknown.starts_with("BUSBAR-3127: ")
+            && unknown.contains("mcp: /pools/search/breaker")
+            && unknown.contains("cooldown"),
         "{unknown}"
     );
 
@@ -1592,7 +1598,7 @@ async fn a_pool_may_not_straddle_two_planes() {
     assert!(
         refused.starts_with("BUSBAR-3127: ")
             && refused.contains(
-                "mcp.pools.mixed: member `planner` is a registration of the `a2a:` section; a \
+                "mcp: pool `mixed`: member `planner` is a registration of the `a2a:` section; a \
                  pool may not straddle two planes"
             ),
         "{refused}"
@@ -1614,7 +1620,7 @@ async fn a_pool_named_like_a_registration_of_its_plane_is_refused() {
         assert!(
             refused.starts_with("BUSBAR-3127: ")
                 && refused.contains(&format!(
-                    "mcp.pools.{name}: `{name}` is also the name of a `mcp:` registration"
+                    "mcp: pool `{name}`: `{name}` is also the name of a `mcp:` registration"
                 )),
             "{refused}"
         );
@@ -1631,7 +1637,7 @@ async fn a_tool_pool_member_that_names_no_server_is_refused() {
     assert!(
         refused.starts_with("BUSBAR-3127: ")
             && refused.contains(
-                "mcp.pools.search: member `ghost` names no registration of the `mcp:` section"
+                "mcp: pool `search`: member `ghost` names no registration of the `mcp:` section"
             ),
         "{refused}"
     );
@@ -1678,7 +1684,7 @@ fn a_plane_pool_refuses_each_field_its_plane_does_not_honour() {
             let refused = pool(extra).expect_err("a field no section pool honours refuses");
             assert!(
                 refused.starts_with("BUSBAR-3127: ")
-                    && refused.contains(&format!("{instance}.pools.p: unknown field `{named}`")),
+                    && refused.contains(&format!("{instance}: /pools/p: unknown field `{named}`")),
                 "a `{instance}` pool must refuse `{named}:`, naming it: {refused}"
             );
         }
@@ -1687,7 +1693,7 @@ fn a_plane_pool_refuses_each_field_its_plane_does_not_honour() {
             let refused = pool(&format!("    on_exhausted: {written}\n"))
                 .expect_err("an on_exhausted the section pool does not honour refuses");
             assert!(
-                refused.contains(&format!("{instance}.pools.p: `on_exhausted` must be")),
+                refused.contains(&format!("{instance}: /pools/p: `on_exhausted` must be")),
                 "{refused}"
             );
         }
