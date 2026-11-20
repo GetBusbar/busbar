@@ -128,6 +128,29 @@ impl ImagesBuilder {
         ) {
             return Err(refusal);
         }
+        // E01-C4 (NEEDS ARCH-E01 385 b): an unqualified 1.5.5 lane belongs to the ONE plane that declares any
+        // D_LEGACY_CLASS, so a second plane image declaring one is refused here, where every admitted image is seen.
+        let legacy = |d: &Described| {
+            d.kind == KindCode::Plane
+                && d.items
+                    .iter()
+                    .any(|(t, _)| *t == busbar_plugin_abi::plane::tag::D_LEGACY_CLASS)
+        };
+        if legacy(&described) {
+            if let Some(first) = self.entries.iter().find(|e| legacy(&e.described)) {
+                return Err(Refusal {
+                    code: RefusalCode::DescribeInvalid,
+                    field: "describe.legacy_class",
+                    plugin: Some(Box::from(identity)),
+                    have: format!(
+                        "D_LEGACY_CLASS, already declared by the admitted plane `{}`",
+                        first.identity
+                    ),
+                    want: "D_LEGACY_CLASS from at most one admitted plane image".to_owned(),
+                    link: None,
+                });
+            }
+        }
         let bodies: Vec<&[u8]> = described
             .items
             .iter()
