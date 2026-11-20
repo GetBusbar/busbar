@@ -269,9 +269,11 @@ fn the_catalog_sections_are_required_only_when_a_linked_plane_requires_them() {
     const STAMP: &str = "BUSBAR-3015: ";
     let dir = fixture_dir("catalog");
     std::fs::write(dir.join("providers.yaml"), "").unwrap();
+    // Everything else the 1.6.0 boot requires is stated (a deliberate plaintext loopback listener,
+    // an explicit open chain), so the one thing judged is whether the catalog sections are required.
     std::fs::write(
         dir.join("config.yaml"),
-        "listen: \"127.0.0.1:0\"\nstore: {module: memory}\n",
+        "listen: \"127.0.0.1:0\"\nlisten_insecure_transport: { accept: [plaintext], reason: \"loopback test listener\" }\nadmin_listen_insecure_transport: { accept: [plaintext], reason: \"loopback test admin listener\" }\nstore: {module: memory}\nauth:\n  chain: []\n",
     )
     .unwrap();
     let out = Command::new(common::boot::exe())
@@ -303,7 +305,9 @@ fn the_catalog_sections_are_required_only_when_a_linked_plane_requires_them() {
 #[test]
 fn a_door_deployment_with_an_empty_chain_refuses_to_boot() {
     let dir = fixture_dir("open-refused");
-    write_configs(&dir, "");
+    // The operator names the open relay explicitly (1.6.0 refuses a config with no `auth:` block
+    // before any plane is judged, BUSBAR-8014); the MCP plane must still refuse to serve behind it.
+    write_configs(&dir, "auth:\n  chain: []\n");
     let mut child = spawn(&dir, None);
     let code = wait_bounded(&mut child.child, Duration::from_secs(80));
     assert_ne!(
@@ -571,7 +575,7 @@ tools:
 #[test]
 fn the_line_flag_with_no_plane_claiming_the_carrier_refuses_and_binds_nothing() {
     let dir = fixture_dir("unclaimed");
-    write_configs(&dir, "");
+    write_configs(&dir, "auth:\n  chain: []\n");
 
     let section = plane_section();
     let config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
@@ -589,7 +593,7 @@ fn the_line_flag_with_no_plane_claiming_the_carrier_refuses_and_binds_nothing() 
     });
     assert_ne!(code, 0, "the refusal exits nonzero: {stderr}");
     assert!(
-        stderr.contains("nothing to serve on stdin"),
+        stderr.contains("`--stdio`: no configured plane serves a line route"),
         "the line carrier's refusal names why: {stderr}"
     );
     assert!(
