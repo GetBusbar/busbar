@@ -211,11 +211,88 @@ fn spec(name: &str) -> InstanceSpec<'_> {
     }
 }
 
+/// The stub's binder: its config holds no secret, trust, dest or reference position (one that holds a value is
+/// refused), and its CHECK states no network endpoint, so the only network authority it freezes is the empty
+/// set; any endpoint is refused (fail closed).
+struct TallyBinder;
+
+impl ConfigBinder for TallyBinder {
+    fn freeze_network(&self, _instance: u64, endpoints: &[NetworkEndpoint]) -> Result<(), BindError> {
+        if endpoints.is_empty() {
+            Ok(())
+        } else {
+            Err(BindError::BadNetwork)
+        }
+    }
+    fn bind(
+        &self,
+        _instance: u64,
+        config: &[u8],
+        secret_paths: &[&str],
+        trust_paths: &[&str],
+        dest_paths: &[&str],
+        ref_paths: &[&str],
+    ) -> Result<Vec<u8>, BindError> {
+        match secret_paths
+            .iter()
+            .chain(trust_paths)
+            .chain(dest_paths)
+            .chain(ref_paths)
+            .next()
+        {
+            Some(pointer) => Err(BindError::NotAReference {
+                pointer: (*pointer).into(),
+            }),
+            None => Ok(config.to_vec()),
+        }
+    }
+    fn resolve_refs<'a>(
+        &'a self,
+        _instance: u64,
+        _slot: u32,
+        bound: Vec<u8>,
+        _source: &'a dyn RefSource,
+    ) -> BoxFut<'a, Result<SecureVec, BindError>> {
+        Box::pin(async move { Ok(SecureVec::from(bound)) })
+    }
+    fn unbind(&self, _instance: u64) {}
+    fn bind_any(
+        &self,
+        instance: u64,
+        config: &[u8],
+        secret_paths: &[&str],
+        trust_paths: &[&str],
+        dest_paths: &[&str],
+        ref_paths: &[&str],
+    ) -> Result<Vec<u8>, BindError> {
+        self.bind(
+            instance,
+            config,
+            secret_paths,
+            trust_paths,
+            dest_paths,
+            ref_paths,
+        )
+    }
+    fn unbind_refs(&self, _instance: u64, bound: &[u8]) -> Result<Vec<u8>, BindError> {
+        Ok(bound.to_vec())
+    }
+    fn secret(&self, _instance: u64, _handle: u32) -> Option<SecretRef> {
+        None
+    }
+    fn trust(&self, _instance: u64, _handle: u32) -> Option<Arc<TrustAnchor>> {
+        None
+    }
+    fn dest(&self, _instance: u64, _handle: u32) -> Option<Arc<DestDef>> {
+        None
+    }
+}
+
 /// One registry over the linked stub image.
 fn stores() -> NativeStores {
     let admitted =
         crate::test_host::admit_linked(&image::PLUGIN).expect("the linked store image admits");
-    NativeStores::plain(admitted).expect("one registry over the store image")
+    NativeStores::new(admitted, Arc::new(TallyBinder)).expect("one registry over the store image")
 }
 
 /// An opened stub instance. `handle` is declared first so it drops before the registry that opened it.
