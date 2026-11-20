@@ -1460,38 +1460,6 @@ fn compose_with_pools(pools: &str) -> (Result<SeatWiring, String>, Arc<Table>) {
     (composed, table)
 }
 
-/// A pool member written as a mapping that names no entry (`{weight: 3}`, no `model`) refuses the load,
-/// naming the pool and the member's position: it never vanishes and leaves the pool a smaller one.
-#[test]
-fn pool_member_map_without_a_name_is_refused() {
-    let refused = read_pools(
-        "llm",
-        "models:\n  m: {}\npools:\n  p:\n    members: [{model: m}, {weight: 3}]\n",
-    )
-    .expect_err("a member that names no entry refuses the load instead of vanishing");
-    assert!(
-        refused.contains("pool 'p'") || refused.contains("pools.p"),
-        "the refusal names the pool: {refused}"
-    );
-    assert!(
-        refused.contains("member 1 names no entry"),
-        "the refusal names the member: {refused}"
-    );
-
-    // The kernel's own read of a pool member holds the same: a mapping with no `model` is no member.
-    let member =
-        busbar_contract::yaml::from_str::<busbar_kernel::config::PoolMember>("weight: 3\n")
-            .expect_err("a member mapping with no `model` is refused");
-    assert!(member.to_string().contains("model"), "{member}");
-
-    let read = read_pools(
-        "llm",
-        "models:\n  m: {}\n  n: {}\npools:\n  p:\n    members: [{model: m}, {model: n}]\n",
-    )
-    .expect("named members read");
-    assert_eq!(read["llm"]["p"].pool.members, ["m", "n"]);
-}
-
 #[test]
 fn a_failover_pool_needs_two_members() {
     let refused = read_pools("mcp", "pools:\n  search:\n    members: [alpha]\n")

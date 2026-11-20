@@ -40,7 +40,7 @@ fn dataset_of(config: &[u8]) -> String {
 #[derive(Default)]
 struct PerDataset(Mutex<HashMap<String, Arc<dyn PersistenceBackend>>>);
 
-impl Opener for PerDataset {
+impl PerDataset {
     fn open<'a>(
         &'a self,
         _: &'a str,
@@ -62,7 +62,7 @@ impl Opener for PerDataset {
 /// Negative control: every open is a new, empty dataset, whatever the config names.
 struct EveryOpenFresh;
 
-impl Opener for EveryOpenFresh {
+impl EveryOpenFresh {
     fn open<'a>(
         &'a self,
         _: &'a str,
@@ -76,7 +76,7 @@ impl Opener for EveryOpenFresh {
 #[derive(Default)]
 struct SecondOpenHangs(PerDataset, Mutex<HashMap<String, u32>>);
 
-impl Opener for SecondOpenHangs {
+impl SecondOpenHangs {
     fn open<'a>(
         &'a self,
         instance: &'a str,
@@ -98,11 +98,32 @@ impl Opener for SecondOpenHangs {
     }
 }
 
+/// The runner's fixture over a store double and its `open`.
+fn fixture_over<S: Send + Sync + 'static>(
+    store: S,
+    open: for<'a> fn(
+        &'a S,
+        &'a str,
+        Vec<u8>,
+    ) -> BoxFut<'a, Result<Arc<dyn PersistenceBackend>, String>>,
+    template: Template,
+) -> store_kit::Fixture {
+    let store = Arc::new(store);
+    kit_fixture(
+        move |instance, config| {
+            let store = Arc::clone(&store);
+            Box::pin(async move { open(&store, instance, config).await })
+        },
+        template,
+    )
+}
+
 #[test]
 fn a_correct_store_passes_every_case_through_the_runner_fixture() {
     let rt = runtime();
-    let fixture = kit_fixture(
+    let fixture = fixture_over(
         PerDataset::default(),
+        PerDataset::open,
         Template::parse(SHARED.as_bytes()).unwrap(),
     );
     assert_eq!(run_kit(&rt, &fixture, CASE_DEADLINE, RUN_DEADLINE), Ok(()));
@@ -111,7 +132,11 @@ fn a_correct_store_passes_every_case_through_the_runner_fixture() {
 #[test]
 fn a_store_whose_every_open_is_a_fresh_dataset_fails_the_runner() {
     let rt = runtime();
-    let fixture = kit_fixture(EveryOpenFresh, Template::parse(SHARED.as_bytes()).unwrap());
+    let fixture = fixture_over(
+        EveryOpenFresh,
+        EveryOpenFresh::open,
+        Template::parse(SHARED.as_bytes()).unwrap(),
+    );
     let failure = run_kit(&rt, &fixture, CASE_DEADLINE, RUN_DEADLINE).unwrap_err();
     assert!(failure.contains("k1_first_start_publication"), "{failure}");
 }
@@ -124,15 +149,16 @@ fn the_instance_scope_hands_every_open_the_first_instance() {
     )
     .unwrap();
     // Every opened instance is a fresh store, as memory's is: only the scope keeps a dataset whole.
-    let fixture = kit_fixture(EveryOpenFresh, template);
+    let fixture = fixture_over(EveryOpenFresh, EveryOpenFresh::open, template);
     assert_eq!(run_kit(&rt, &fixture, CASE_DEADLINE, RUN_DEADLINE), Ok(()));
 }
 
 #[test]
 fn a_hanging_open_fails_at_the_case_deadline_naming_the_case() {
     let rt = runtime();
-    let fixture = kit_fixture(
+    let fixture = fixture_over(
         SecondOpenHangs::default(),
+        SecondOpenHangs::open,
         Template::parse(SHARED.as_bytes()).unwrap(),
     );
     let failure = run_kit(&rt, &fixture, Duration::from_secs(2), RUN_DEADLINE).unwrap_err();
@@ -145,8 +171,9 @@ fn a_hanging_open_fails_at_the_case_deadline_naming_the_case() {
 #[test]
 fn the_run_deadline_bounds_the_whole_kit() {
     let rt = runtime();
-    let fixture = kit_fixture(
+    let fixture = fixture_over(
         SecondOpenHangs::default(),
+        SecondOpenHangs::open,
         Template::parse(SHARED.as_bytes()).unwrap(),
     );
     let failure = run_kit(&rt, &fixture, RUN_DEADLINE, Duration::from_secs(2)).unwrap_err();
