@@ -413,7 +413,7 @@ async fn supervise(
                 adopted = None;
                 driver_done = true;
                 input_open = false;
-                inputs.close();
+                lanes.close_inputs();
                 waiting.clear();
                 for slot in &ingress.slots {
                     ingress.connection.cancel(&slot.owner);

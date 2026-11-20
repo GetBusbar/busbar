@@ -86,6 +86,8 @@ fn plane(instance: &str, dialects: &[&str], schema: &str) -> ProviderPlane {
         image: format!("image-{instance}"),
         dialects: dialects.iter().map(|d| (*d).to_owned()).collect(),
         schema: schema.into(),
+        member_paths: Vec::new(),
+        group_paths: Vec::new(),
     }
 }
 
