@@ -3,7 +3,7 @@
 
 //! LAW 7 on the real default binary (ONE-PATH.md:26-28, DESIGN-REFINE section 16; P095-44 G:172,
 //! G:174): the default build links every plane, and a 1.5.5 document configures only the LLM
-//! surface (root `providers:`, `models:`, `pools:`). It boots through the first boot's upgrade,
+//! surface (root `providers:` and `models:`). It boots through the first boot's upgrade,
 //! which moves the adopted roots under the LLM plane's `pools:`, and serves the 1.5.5 surface; each
 //! linked plane whose section the document does not write is not opened: its routes are no route,
 //! and the boot says nothing of it.
@@ -36,7 +36,7 @@ fn workdir(name: &str) -> PathBuf {
 }
 
 /// A 1.5.5 document (no `config_version`): the operator token by reference, one keyless provider,
-/// its model and a pool over it at the root, and nothing of any other plane.
+/// and its model at the root, and nothing of any other plane.
 fn config_1_5_5(data: u16, admin: u16, signing: &str) -> String {
     format!(
         "listen: \"127.0.0.1:{data}\"
@@ -59,10 +59,6 @@ providers:
 models:
   test-model:
     provider: mock
-pools:
-  chat:
-    members:
-      - {{ model: test-model }}
 "
     )
 }
@@ -121,7 +117,7 @@ fn mint(gateway: &common::chat_spend::Gateway) -> String {
         .to_owned()
 }
 
-/// G:172: the 1.5.5 surface is served (a chat call through the migrated pool answers 200), the
+/// G:172: the 1.5.5 surface is served (a chat call to the migrated model answers 200), the
 /// one configured plane is the one plane served, and no unconfigured plane's route is a route.
 #[test]
 fn a_1_5_5_config_serves_the_1_5_5_surface_and_each_configured_plane_serves_its_own() {
@@ -132,7 +128,7 @@ fn a_1_5_5_config_serves_the_1_5_5_surface_and_each_configured_plane_serves_its_
         "POST",
         "/v1/chat/completions",
         Some(&token),
-        Some(r#"{"model":"chat","messages":[{"role":"user","content":"hi"}]}"#),
+        Some(r#"{"model":"test-model","messages":[{"role":"user","content":"hi"}]}"#),
     );
     assert_eq!(
         status,
