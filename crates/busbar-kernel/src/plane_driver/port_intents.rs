@@ -1780,7 +1780,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                     .iter()
                     .any(|intent| !prerequisite(intent) && !scopes(intent));
                 if (reads && (writes || held_effects))
-                    || (screen != Screen::Off
+                    || (screen == Screen::Hooks
                         && writes
                         && answer.forward.is_none()
                         && answer.client.is_empty())
@@ -1873,7 +1873,6 @@ fn prerequisite(intent: &Intent) -> bool {
             | Intent::Entitle { .. }
             | Intent::Judge { .. }
             | Intent::Work { op: WORK_FIND, .. }
-            | Intent::Handle { .. }
     ) || verifies_destination(intent)
 }
 
