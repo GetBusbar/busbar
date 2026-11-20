@@ -272,6 +272,56 @@ pub fn group_entries<'b>(
     Ok(groups)
 }
 
+/// Every member entry at a plane's member paths (its D_UPSTREAM_PATH pointers, each ending in its
+/// only `*`) in its block, as `(name, where, entry)` in written order: the provider-backed members
+/// of a plane that states dialects (ROOT-TERM-CUT G4). A path the block does not hold has none.
+///
+/// # Errors
+/// A pointer that is not `*`-final, a parent that is not a mapping, an entry that is not a mapping,
+/// or a name two paths both hold.
+pub fn member_entries<'b>(
+    block: &'b busbar_contract::yaml::Value,
+    member_paths: &[&str],
+) -> Result<Vec<(String, String, &'b busbar_contract::yaml::Value)>, String> {
+    use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
+    let mut members: Vec<(String, String, &'b Value)> = Vec::new();
+    for pointer in member_paths {
+        let parent = pointer_parent(pointer).ok_or_else(|| {
+            format!("member path `{pointer}` is no RFC 6901 pointer ending in its only `*`")
+        })?;
+        let Some(node) = parent.iter().try_fold(block, |node, token| {
+            node.as_mapping()?.get_key(token.as_str())
+        }) else {
+            continue;
+        };
+        if node.is_null() {
+            continue;
+        }
+        let entries = node
+            .as_mapping()
+            .ok_or_else(|| format!("{}: is no mapping of member names", pointer_text(&parent)))?;
+        for (name, entry) in entries {
+            let Some(name) = name.as_str() else {
+                return Err(format!(
+                    "{}: a member name is not text",
+                    pointer_text(&parent)
+                ));
+            };
+            let at = format!("{}/{}", pointer_text(&parent), escaped(name));
+            if !entry.is_mapping() {
+                return Err(format!("{at}: a member must be a mapping"));
+            }
+            if members.iter().any(|(held, _, _)| held == name) {
+                return Err(format!(
+                    "{at}: member `{name}` is held by two of the plane's member paths"
+                ));
+            }
+            members.push((name.to_owned(), at, entry));
+        }
+    }
+    Ok(members)
+}
+
 /// One group's members (a name, or `{name, tier}`; a 1.5.5 entry's `{model, ..}` names its entry
 /// the same way), its fallback, whether it is member-granted and its members' tiers.
 fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup, String> {
