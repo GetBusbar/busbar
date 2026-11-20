@@ -622,8 +622,7 @@ fn pools_of(
                     .join(", ")
             )));
         }
-        let members =
-            pool_members(pool).map_err(|e| plane_pool_invalid(format!("{here}: {e}")))?;
+        let members = pool_members(pool).map_err(|e| plane_pool_invalid(format!("{here}: {e}")))?;
         if members.len() < SECTION_POOL_MIN_MEMBERS {
             return Err(plane_pool_invalid(format!(
                 "{here}: a failover pool needs at least TWO members (it has {}). A pool with one \
@@ -681,9 +680,8 @@ fn breaker_of(
     block: &busbar_contract::yaml::Value,
 ) -> Result<busbar_kernel::config::BreakerCfg, String> {
     let breaker: busbar_kernel::config::BreakerCfg =
-        busbar_contract::yaml::from_value(block.clone()).map_err(|e| {
-            plane_pool_invalid(format!("{here}.{BREAKER_KEY}: {e}"))
-        })?;
+        busbar_contract::yaml::from_value(block.clone())
+            .map_err(|e| plane_pool_invalid(format!("{here}.{BREAKER_KEY}: {e}")))?;
     let mut refused = Vec::new();
     busbar_kernel::config_validate::check_pool_breaker(here, &breaker, &mut refused);
     if refused.is_empty() {
@@ -1245,11 +1243,7 @@ pub(crate) fn compose(
         .get(instance)
         .map_or(&no_sections, |pools| pools.as_ref());
     judge_section_pools(instance, &shared.upstreams, configured_sections)?;
-    let sections = Arc::new(extend_sections(
-        instance,
-        &mut pool,
-        configured_sections,
-    )?);
+    let sections = Arc::new(extend_sections(instance, &mut pool, configured_sections)?);
     // No kind is inferred, from the instance, the image or the seat carrying a catalog: the plane
     // states it. The kind this seat's walk judges a key under is the walk kind its routes' records
     // state (llm `pool`: a key's `allowed_pools` is judged as 1.5.5 judged it, a restricted key

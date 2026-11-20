@@ -114,6 +114,18 @@ fn granted_public_route_is_not_hardcoded_to_an_exporter_path() {
     .is_err());
 }
 
+/// Core reserves only the paths it serves itself, never a protocol's path: a model catalog is a
+/// plane's declared route, so core's own table names none (BA-A5).
+#[test]
+fn core_reserves_no_protocol_path() {
+    for path in reserved_exact_paths() {
+        assert!(
+            !path.starts_with("/v1"),
+            "core reserves the protocol path {path}"
+        );
+    }
+}
+
 #[test]
 fn same_path_different_method_is_not_a_collision() {
     let decls = vec![
