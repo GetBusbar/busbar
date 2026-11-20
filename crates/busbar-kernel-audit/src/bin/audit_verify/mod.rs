@@ -411,3 +411,6 @@ mod tests;
 
 #[cfg(test)]
 mod stamp_tests;
+
+#[cfg(test)]
+mod link_v2_tests;
