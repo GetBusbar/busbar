@@ -127,12 +127,19 @@ fn config_only_boots_and_serves_the_files_configuration() {
         assert!(Instant::now() < deadline, "/healthz never answered");
         std::thread::sleep(Duration::from_millis(20));
     }
-    let info = get(
-        admin,
-        "/api/v1/admin/info",
-        &format!("Authorization: Bearer {ADMIN_TOKEN}\r\n"),
-    )
-    .expect("admin info");
+    let info = loop {
+        match get(
+            admin,
+            "/api/v1/admin/info",
+            &format!("Authorization: Bearer {ADMIN_TOKEN}\r\n"),
+        ) {
+            Ok(info) => break info,
+            Err(e) => {
+                assert!(Instant::now() < deadline, "admin info: {e}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    };
     assert!(info.contains("overlay_ignored"), "{info}");
     let models = get(
         admin,
