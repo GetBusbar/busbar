@@ -280,10 +280,15 @@ fn boot(upstream: &str, with_planes: bool) -> Booted {
         .replace("{data_port}", &data_port.to_string())
         .replace("{admin_port}", &admin_port.to_string());
     let plugins = stage_prometheus(&dir);
-    // A resolved provider entry needs `error_map` (the llm plane's provider schema).
+    // A resolved provider entry needs `error_map` (the llm plane's provider schema). The decisions
+    // plane speaks only decisions dialects, so its models name a jev provider (`decide`) at the
+    // same mock upstream.
     std::fs::write(
         dir.join("providers.yaml"),
-        format!("mock:\n  protocol: anthropic\n  base_url: \"{upstream}\"\n  error_map: {{}}\n"),
+        format!(
+            "mock:\n  protocol: anthropic\n  base_url: \"{upstream}\"\n  error_map: {{}}\n\
+             decide:\n  protocol: jev\n  base_url: \"{upstream}\"\n"
+        ),
     )
     .unwrap();
     std::fs::write(
@@ -309,6 +314,9 @@ auth:
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
+  decide:
+    api_key: {{ env: MOCK_KEY }}
+    auth: bearer
 models:
   test-model:
     provider: mock

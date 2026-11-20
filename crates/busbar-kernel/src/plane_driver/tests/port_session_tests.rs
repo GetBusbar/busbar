@@ -1599,8 +1599,8 @@ mod ticks {
 /// opened on an explicit carrier, a second word, or a word with no exchange open did not read back.
 #[test]
 fn a_protocol_word_no_transport_declares_is_never_the_default_stream() {
-    use busbar_plugin_abi::plane::{CARRIER_DATAGRAM, CARRIER_DEFAULT};
     use crate::config_validate::schemes::UNCARRIED;
+    use busbar_plugin_abi::plane::{CARRIER_DATAGRAM, CARRIER_DEFAULT};
 
     let fx = Emitted::default();
     let run = |items: Vec<PlaneOut<'static>>| {
@@ -1643,7 +1643,10 @@ fn a_protocol_word_no_transport_declares_is_never_the_default_stream() {
                 PlaneOut::UpProtocol("x-proto"),
             ],
         ),
-        ("a word with no exchange open", vec![PlaneOut::UpProtocol("x-proto")]),
+        (
+            "a word with no exchange open",
+            vec![PlaneOut::UpProtocol("x-proto")],
+        ),
     ] {
         assert_eq!(
             run(items).violation,

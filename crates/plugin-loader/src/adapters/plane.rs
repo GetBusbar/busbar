@@ -1109,8 +1109,9 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             check(
                 (1..=32).contains(&b.len())
                     && b[0].is_ascii_lowercase()
-                    && b.iter()
-                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b".+-".contains(c)),
+                    && b.iter().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || b".+-".contains(c)
+                    }),
             )?;
             PlaneOut::UpProtocol(word)
         }

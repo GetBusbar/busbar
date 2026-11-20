@@ -223,3 +223,58 @@ fn the_bridge_rows_are_the_distributions_declarations() {
         Some("wss://h/x".to_owned())
     );
 }
+
+/// E01 phase 2 (T_PROTOCOL): the carrier a plane's protocol word names is the one whose transport declares the
+/// word (`D_PROTOCOL`), compared without case; core holds no word itself. A word no transport declares names no
+/// carrier, a scheme is not a protocol word, and a declared word no plane can state is no row. One word declared
+/// by two carriers, or a declaration on carrier 0, refuses the table. The carriers are opaque numbers to it.
+#[test]
+fn a_protocol_word_picks_the_carrier_whose_transport_declares_it() {
+    let (stream, framed, other) = (11, 12, 13);
+    let schemes = [declared("x-stream", false, 7080)];
+    let base = || {
+        SchemeTable::from_declared(&[DeclaredCarrier {
+            carrier: stream,
+            schemes: &schemes,
+            rides_streams: false,
+            messages: false,
+        }])
+        .expect("a valid declaration")
+    };
+    let framed_words: [Box<str>; 3] = [
+        Box::from("X-Framed"),
+        Box::from("x-framed"),
+        Box::from("not/a word"),
+    ];
+    let other_words: [Box<str>; 1] = [Box::from("x-other.2+b")];
+    let table = base()
+        .with_protocols([(framed, &framed_words[..]), (other, &other_words[..])])
+        .expect("one word, one carrier");
+    assert_eq!(table.carrier_of_protocol("x-framed"), Some(framed));
+    assert_eq!(table.carrier_of_protocol("X-FRAMED"), Some(framed));
+    assert_eq!(table.carrier_of_protocol("x-other.2+b"), Some(other));
+    assert_eq!(table.carrier_of_protocol("x-unknown"), None);
+    assert_eq!(table.carrier_of_protocol("x-stream"), None, "a scheme is not a protocol word");
+    assert_eq!(table.carrier_of_protocol("not/a word"), None);
+    assert_eq!(base().carrier_of_protocol("x-framed"), None, "no declaration, no word");
+
+    let twice: [Box<str>; 1] = [Box::from("x-framed")];
+    let why = base()
+        .with_protocols([(framed, &twice[..]), (other, &twice[..])])
+        .expect_err("one word, two carriers");
+    assert!(why.contains("`x-framed`"), "{why}");
+    assert!(base()
+        .with_protocols([(CARRIER_DEFAULT, &twice[..])])
+        .is_err());
+}
+
+/// Until the root installs the declared table, the process table is the phase-1 bridge, which names no protocol:
+/// every word is UNCARRIED (never a carrier number, never the route's default).
+#[test]
+fn before_the_declared_table_every_word_is_uncarried() {
+    assert_eq!(carrier_of_protocol("x-proto"), UNCARRIED);
+    assert_ne!(UNCARRIED, CARRIER_DEFAULT);
+    for carrier in [CARRIER_HTTP, CARRIER_GRPC, CARRIER_WEBSOCKET, CARRIER_RTC, CARRIER_STDIO] {
+        assert_ne!(UNCARRIED, carrier);
+    }
+}

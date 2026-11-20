@@ -5,7 +5,10 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::fail::{failed::F_UPSTREAM, refused::R_INVALID};
+use busbar_plugin_abi::fail::{
+    failed::F_UPSTREAM,
+    refused::{R_DENIED, R_INVALID},
+};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::need::egress;
 use busbar_plugin_abi::plane::tag as plane;
@@ -89,16 +92,23 @@ impl ConnectorPushSink {
                     },
                 )
                 .await?;
-            if (200..300).contains(&answer.status) {
-                Ok(())
-            } else {
-                Err(PortError::Failed {
+            // Only a failure the receiver might not repeat is retried (docs/a2a.mdx, push delivery): a 5xx or a
+            // 429 is a failed attempt; any other answer (a 4xx, or a redirect, which is never followed) is the
+            // receiver's refusal and ends the delivery.
+            match answer.status {
+                200..=299 => Ok(()),
+                429 | 500..=599 => Err(PortError::Failed {
                     code: F_UPSTREAM,
                     text: "callback did not accept the delivery".into(),
                     retry_after_s: None,
                     backend_status: Some(u64::from(answer.status)),
                     error: None,
-                })
+                }),
+                status => Err(PortError::Refused {
+                    code: R_DENIED,
+                    text: format!("callback refused the delivery (HTTP {status})").into(),
+                    error: None,
+                }),
             }
         })
     }

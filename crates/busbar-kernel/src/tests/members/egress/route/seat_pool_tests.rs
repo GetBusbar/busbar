@@ -177,7 +177,8 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
     let token = walk.token();
     let make =
         |wants: &Wants, receipt: Option<&RequestPoolReceipt>| walk.far_end(&facts, wants, receipt);
-    let walked = EgressWalk::new(&make, &token, walk.targets());
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "mcp");
+    let walked = EgressWalk::new(&make, &token, walk.targets(), &verify);
     let (picked, status) = rt.block_on(async {
         let (mut members, mut send) = (walked.members(), walked.sender());
         let wants = Wants {
@@ -258,7 +259,8 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         let make = |wants: &Wants, receipt: Option<&RequestPoolReceipt>| {
             walk.far_end_bound(&facts, Some("alpha"), wants, receipt)
         };
-        let walked = EgressWalk::new(&make, &token, walk.targets());
+        let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "mcp");
+        let walked = EgressWalk::new(&make, &token, walk.targets(), &verify);
         rt.block_on(async {
             let mut members = walked.members();
             let mut picked = Vec::new();

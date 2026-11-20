@@ -17,13 +17,19 @@
 //!   other than the caller's never binds its upstream account to the caller's subject. The subject itself runs
 //!   BEGIN and is sent to the upstream's login; the callback stores the grant.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Instant;
+
 use busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED;
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::tag;
 use busbar_plugin_abi::records::{Full, Writer};
 use busbar_ports::codec::plane::encode_refusal;
 
-use super::{browser_deadline, framed, named_caller, query_field, unframed, StoreConnections};
+use super::{
+    browser_deadline, framed, named_caller, query_field, unframed, CallbackAnswer, StoreConnections,
+};
 use crate::auth::native_chain::ANONYMOUS;
 use crate::connections::pkce;
 use crate::plugin_records::{PluginRecords, RecordsDenied};
@@ -102,32 +108,132 @@ impl<R: PluginRecords> StoreConnections<R> {
         })
     }
 
-    /// A visit to [`CONNECT_PATH`]: `query` is the request's raw query, `visitor` the ID_SUBJECT text the
-    /// listener's data chain verified for this request (never a value the request names).
+    /// A visit to [`CONNECT_PATH`] on a deployment of this one plane instance: `query` is the request's raw query,
+    /// `visitor` the ID_SUBJECT text the listener's data chain verified for this request (never a value the
+    /// request names). [`ConnectSeats::visit`] is the same over every plane instance.
     pub async fn visit(&self, query: &str, visitor: &str) -> VisitAnswer {
         let (_, deadline) = browser_deadline();
-        let Some(id) = query_field(query, ID_FIELD) else {
-            return VisitAnswer::SecurityCheck;
-        };
-        let Some(binding) = url_binding(&id) else {
-            return VisitAnswer::SecurityCheck;
-        };
-        // Taken once, before the visitor is compared: a link opened by anyone else is spent.
-        let Some(plain) = self.take_sealed(URL_NAME, &id, &binding, deadline).await else {
-            return VisitAnswer::SecurityCheck;
-        };
-        let Some([plugin, name, subject, upstream]) =
-            unframed::<4>(plain.as_slice()).and_then(texts)
-        else {
-            return VisitAnswer::SecurityCheck;
-        };
-        if !named(visitor) || visitor != subject {
+        match self.take_minted(query, deadline).await {
+            Some(minted) => self.begin_minted(&minted, visitor, deadline).await,
+            None => VisitAnswer::SecurityCheck,
+        }
+    }
+
+    /// The row `query`'s id names, taken once on any replica: a link opened by anyone is spent.
+    async fn take_minted(&self, query: &str, deadline: Instant) -> Option<Minted> {
+        let id = query_field(query, ID_FIELD)?;
+        let binding = url_binding(&id)?;
+        let plain = self.take_sealed(URL_NAME, &id, &binding, deadline).await?;
+        let [plugin, name, subject, upstream] = unframed::<4>(plain.as_slice()).and_then(texts)?;
+        Some(Minted {
+            plugin,
+            name,
+            subject,
+            upstream,
+        })
+    }
+
+    /// BEGIN for a taken row, only when `visitor` is the subject it was minted for.
+    async fn begin_minted(&self, minted: &Minted, visitor: &str, deadline: Instant) -> VisitAnswer {
+        if !minted.visited_by(visitor) {
             return VisitAnswer::SecurityCheck;
         }
-        let plane = named_caller(&plugin, &name, deadline);
-        match self.begin(&plane, &subject, &upstream, None).await {
+        let plane = named_caller(&minted.plugin, &minted.name, deadline);
+        match self
+            .begin(&plane, &minted.subject, &minted.upstream, None)
+            .await
+        {
             Ok(location) => VisitAnswer::Redirect { location },
             Err(_) => VisitAnswer::Failed,
+        }
+    }
+}
+
+/// One minted row, as taken.
+struct Minted {
+    plugin: String,
+    name: String,
+    subject: String,
+    upstream: String,
+}
+
+impl Minted {
+    fn visited_by(&self, visitor: &str) -> bool {
+        named(visitor) && visitor == self.subject
+    }
+}
+
+/// Every plane instance's caller connections, by instance name: what core's browser routes ([`CONNECT_PATH`]
+/// and each upstream's `connect_callback` path) answer through. Every seat's connections share one records store
+/// and one at-rest key, so any of them takes a row; the plane instance the row names (and its plugin, so a row
+/// from an instance since reconfigured to another plugin is not completed) is the one that begins or completes
+/// the login over its own upstream table.
+pub struct ConnectSeats<R> {
+    seats: BTreeMap<Box<str>, (Box<str>, Arc<StoreConnections<R>>)>,
+}
+
+impl<R> Default for ConnectSeats<R> {
+    fn default() -> Self {
+        Self {
+            seats: BTreeMap::new(),
+        }
+    }
+}
+
+impl<R: PluginRecords> ConnectSeats<R> {
+    /// Plane instance `instance` of `plugin` answers through `connections`.
+    pub fn insert(&mut self, plugin: &str, instance: &str, connections: Arc<StoreConnections<R>>) {
+        self.seats
+            .insert(instance.into(), (plugin.into(), connections));
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.seats.is_empty()
+    }
+
+    fn any(&self) -> Option<&StoreConnections<R>> {
+        self.seats.values().next().map(|(_, c)| &**c)
+    }
+
+    fn seat(&self, plugin: &str, instance: &str) -> Option<&StoreConnections<R>> {
+        self.seats
+            .get(instance)
+            .filter(|(owner, _)| &**owner == plugin)
+            .map(|(_, c)| &**c)
+    }
+
+    /// A visit to [`CONNECT_PATH`] ([`StoreConnections::visit`]), begun by the plane instance the row names.
+    pub async fn visit(&self, query: &str, visitor: &str) -> VisitAnswer {
+        let (_, deadline) = browser_deadline();
+        let Some(any) = self.any() else {
+            return VisitAnswer::SecurityCheck;
+        };
+        let Some(minted) = any.take_minted(query, deadline).await else {
+            return VisitAnswer::SecurityCheck;
+        };
+        if !minted.visited_by(visitor) {
+            return VisitAnswer::SecurityCheck;
+        }
+        match self.seat(&minted.plugin, &minted.name) {
+            Some(seat) => seat.begin_minted(&minted, visitor, deadline).await,
+            None => VisitAnswer::Failed,
+        }
+    }
+
+    /// The browser callback on a `connect_callback` path ([`StoreConnections::callback`]), completed by the
+    /// plane instance the login row names.
+    pub async fn callback(&self, path: &str, query: &str) -> CallbackAnswer {
+        let (mono_ns, deadline) = browser_deadline();
+        let Some(any) = self.any() else {
+            return CallbackAnswer::SecurityCheck;
+        };
+        let Some(row) = any.take_callback(query, deadline).await else {
+            return CallbackAnswer::SecurityCheck;
+        };
+        match self.seat(&row.plugin, &row.name) {
+            Some(seat) => seat.complete(row, path, query, mono_ns, deadline).await,
+            None => CallbackAnswer::Failed,
         }
     }
 }

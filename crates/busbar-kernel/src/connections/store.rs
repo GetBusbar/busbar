@@ -432,12 +432,28 @@ impl<R: PluginRecords> StoreConnections<R> {
         // The callback's one reading of the node's monotonic clock: the deadline is set from it
         // and the plane is handed it.
         let (mono_ns, deadline) = browser_deadline();
-        let Some(state_key) = query_field(query, "state") else {
+        let Some(row) = self.take_callback(query, deadline).await else {
             return CallbackAnswer::SecurityCheck;
         };
-        let Some(row) = self.take_login(&state_key, deadline).await else {
-            return CallbackAnswer::SecurityCheck;
-        };
+        self.complete(row, path, query, mono_ns, deadline).await
+    }
+
+    /// The login row the callback's `state` names, taken once ([`Self::take_login`]).
+    async fn take_callback(&self, query: &str, deadline: Instant) -> Option<LoginRow> {
+        let state_key = query_field(query, "state")?;
+        self.take_login(&state_key, deadline).await
+    }
+
+    /// COMPLETE of a taken login `row` on the callback `path`: runs the upstream's auth instance, stores the
+    /// GRANT and answers where to send the browser.
+    async fn complete(
+        &self,
+        row: LoginRow,
+        path: &str,
+        query: &str,
+        mono_ns: u64,
+        deadline: Instant,
+    ) -> CallbackAnswer {
         let Some((auth, port)) = self.binding(&row.upstream) else {
             return CallbackAnswer::Failed;
         };
