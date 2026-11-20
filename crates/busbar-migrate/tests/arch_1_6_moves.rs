@@ -927,140 +927,161 @@ fn scoped_key_row_keeps_1_5_5_reach() {
 // and never writes `auth_instances` or any other route key. The rest of a route block stays core's.
 // In a module of the file's name, so the file's `arch_1_6_moves` filter runs them.
 mod arch_1_6_moves {
-use super::{at, no_env, Dir, TERM};
-use busbar_contract::secure::SecureString;
-use busbar_contract::yaml::{self, Value, ValueExt};
-use busbar_migrate::{apply_settled, BagPlacement, Refusal, Settled};
+    use super::{at, no_env, Dir, TERM};
+    use busbar_contract::secure::SecureString;
+    use busbar_contract::yaml::{self, Value, ValueExt};
+    use busbar_migrate::{apply_settled, BagPlacement, Refusal, Settled};
 
-const AUDIENCE: &str = "https://gw.example.com/mcp";
+    const AUDIENCE: &str = "https://gw.example.com/mcp";
 
-/// A document whose `zed` plane block carries `routes` (YAML, indented under `zed:`) as written.
-fn plane_doc(routes: &str) -> String {
-    format!("listen: 0.0.0.0:8080\n{TERM}:\n  old: true\n{routes}store:\n  module: memory\n")
-}
-
-/// The plane's migrate answer: its whole settled block.
-fn plane_answer(bag: &str) -> Settled {
-    Settled {
-        index: 1,
-        path: vec![TERM.to_owned()],
-        settings: Some(SecureString::from(bag)),
-        core_cfg: Vec::new(),
-        allowed_lifts: Default::default(),
-        known_secrets: Vec::new(),
-        placement: BagPlacement::Block,
+    /// A document whose `zed` plane block carries `routes` (YAML, indented under `zed:`) as written.
+    fn plane_doc(routes: &str) -> String {
+        format!("listen: 0.0.0.0:8080\n{TERM}:\n  old: true\n{routes}store:\n  module: memory\n")
     }
-}
 
-/// `text` settled with the plane's answer `bag`: the written document.
-fn settle(text: &str, bag: &str) -> Result<(String, Value), Refusal> {
-    let dir = Dir::new();
-    let path = dir.deployment(text);
-    let applied = apply_settled(text, &path, &[plane_answer(bag)], false, no_env)?;
-    let doc = yaml::from_str(applied.text()).expect("the settled document parses");
-    Ok((applied.text().to_owned(), doc))
-}
-
-/// The audience the written document binds to route `id` (the route key in either YAML form).
-fn route_audience<'v>(doc: &'v Value, id: u64) -> Option<&'v str> {
-    at(doc, &[TERM, "routes"])
-        .and_then(ValueExt::as_mapping)?
-        .iter()
-        .find(|(key, _)| key.as_str() == Some(id.to_string().as_str()) || key.as_u64() == Some(id))
-        .and_then(|(_, route)| route.get("audience"))
-        .and_then(Value::as_str)
-}
-
-fn bound(ids: &[u64]) -> String {
-    let routes: Vec<String> = ids
-        .iter()
-        .map(|id| format!("\"{id}\":{{\"audience\":\"{AUDIENCE}\"}}"))
-        .collect();
-    format!("{{\"format\":2,\"routes\":{{{}}}}}", routes.join(","))
-}
-
-#[test]
-fn plane_adds_route_audience_once() {
-    let (text, doc) = settle(&plane_doc(""), &bound(&[2, 3, 4]))
-        .unwrap_or_else(|refusal| panic!("a plane adds an audience to an unbound route: {refusal}"));
-    for id in [2, 3, 4] {
-        assert_eq!(route_audience(&doc, id), Some(AUDIENCE), "route {id}:\n{text}");
+    /// The plane's migrate answer: its whole settled block.
+    fn plane_answer(bag: &str) -> Settled {
+        Settled {
+            index: 1,
+            path: vec![TERM.to_owned()],
+            settings: Some(SecureString::from(bag)),
+            core_cfg: Vec::new(),
+            allowed_lifts: Default::default(),
+            known_secrets: Vec::new(),
+            placement: BagPlacement::Block,
+        }
     }
-    assert!(at(&doc, &[TERM, "old"]).is_none(), "the plane's bag is replaced");
 
-    // Settling the written document again with the same answer changes nothing.
-    let (again, _) = settle(&text, &bound(&[2, 3, 4])).expect("the same audience restated");
-    assert_eq!(again, text);
-
-    // The operator already bound route 2 to the same audience (a YAML integer key): kept, not doubled.
-    let written = plane_doc(&format!("  routes:\n    2:\n      audience: {AUDIENCE}\n"));
-    let (text, doc) = settle(&written, &bound(&[2, 3])).expect("an equal audience");
-    assert_eq!(route_audience(&doc, 2), Some(AUDIENCE));
-    assert_eq!(route_audience(&doc, 3), Some(AUDIENCE));
-    assert_eq!(
-        at(&doc, &[TERM, "routes"])
-            .and_then(ValueExt::as_mapping)
-            .map(Vec::len),
-        Some(2),
-        "{text}"
-    );
-
-    // Only an audience a token can name (RFC 8707 section 2), on a route number.
-    for bag in [
-        r#"{"format":2,"routes":{"2":{"audience":"gw.example.com/mcp"}}}"#,
-        r#"{"format":2,"routes":{"2":{"audience":"https://gw.example.com/mcp#frag"}}}"#,
-        r#"{"format":2,"routes":{"2":{"audience":""}}}"#,
-        r#"{"format":2,"routes":{"2":{"audience":["https://gw.example.com/mcp"]}}}"#,
-        r#"{"format":2,"routes":{"mcp":{"audience":"https://gw.example.com/mcp"}}}"#,
-    ] {
-        let refused = settle(&plane_doc(""), bag).expect_err(bag);
-        assert_eq!(refused.word(), "CONFIG", "{bag}: {refused}");
+    /// `text` settled with the plane's answer `bag`: the written document.
+    fn settle(text: &str, bag: &str) -> Result<(String, Value), Refusal> {
+        let dir = Dir::new();
+        let path = dir.deployment(text);
+        let applied = apply_settled(text, &path, &[plane_answer(bag)], false, no_env)?;
+        let doc = yaml::from_str(applied.text()).expect("the settled document parses");
+        Ok((applied.text().to_owned(), doc))
     }
-}
 
-#[test]
-fn plane_cannot_change_route_audience() {
-    let written = plane_doc(&format!(
-        "  routes:\n    2:\n      audience: {AUDIENCE}\n      auth_instances: [keys]\n"
-    ));
-    let refused = settle(
-        &written,
-        r#"{"format":2,"routes":{"2":{"audience":"https://elsewhere.example/mcp"}}}"#,
-    )
-    .expect_err("a plane never changes an audience");
-    assert_eq!(refused.word(), "CONFIG", "{refused}");
-    assert!(refused.to_string().contains("routes.2.audience"), "{refused}");
+    /// The audience the written document binds to route `id` (the route key in either YAML form).
+    fn route_audience<'v>(doc: &'v Value, id: u64) -> Option<&'v str> {
+        at(doc, &[TERM, "routes"])
+            .and_then(ValueExt::as_mapping)?
+            .iter()
+            .find(|(key, _)| {
+                key.as_str() == Some(id.to_string().as_str()) || key.as_u64() == Some(id)
+            })
+            .and_then(|(_, route)| route.get("audience"))
+            .and_then(Value::as_str)
+    }
 
-    // A plane that states no routes, or a route without its audience, removes nothing.
-    for bag in [r#"{"format":2}"#, r#"{"format":2,"routes":{"2":{}}}"#] {
-        let (text, doc) = settle(&written, bag).unwrap_or_else(|refusal| panic!("{bag}: {refusal}"));
-        assert_eq!(route_audience(&doc, 2), Some(AUDIENCE), "{bag}:\n{text}");
-        assert_eq!(
-            at(&doc, &[TERM, "routes"]),
-            at(&yaml::from_str::<Value>(&written).unwrap(), &[TERM, "routes"]),
-            "the operator's route block stays as written: {bag}"
+    fn bound(ids: &[u64]) -> String {
+        let routes: Vec<String> = ids
+            .iter()
+            .map(|id| format!("\"{id}\":{{\"audience\":\"{AUDIENCE}\"}}"))
+            .collect();
+        format!("{{\"format\":2,\"routes\":{{{}}}}}", routes.join(","))
+    }
+
+    #[test]
+    fn plane_adds_route_audience_once() {
+        let (text, doc) = settle(&plane_doc(""), &bound(&[2, 3, 4])).unwrap_or_else(|refusal| {
+            panic!("a plane adds an audience to an unbound route: {refusal}")
+        });
+        for id in [2, 3, 4] {
+            assert_eq!(
+                route_audience(&doc, id),
+                Some(AUDIENCE),
+                "route {id}:\n{text}"
+            );
+        }
+        assert!(
+            at(&doc, &[TERM, "old"]).is_none(),
+            "the plane's bag is replaced"
         );
-    }
-}
 
-#[test]
-fn plane_cannot_write_auth_instances() {
-    for (written, bag) in [
-        (
-            plane_doc(""),
-            r#"{"format":2,"routes":{"2":{"auth_instances":["keys"]}}}"#,
-        ),
-        (
-            plane_doc(""),
-            r#"{"format":2,"routes":{"2":{"audience":"https://gw.example.com/mcp","auth_instances":["keys"]}}}"#,
-        ),
-        (
-            plane_doc("  routes:\n    2:\n      auth_instances: [keys]\n"),
-            r#"{"format":2,"routes":{"2":{"auth_instances":["anyone"]}}}"#,
-        ),
-    ] {
-        let refused = settle(&written, bag).expect_err("a plane never writes auth_instances");
-        assert_eq!(refused.word(), "CONFIG", "{bag}: {refused}");
-        assert!(refused.to_string().contains("auth_instances"), "{bag}: {refused}");
+        // Settling the written document again with the same answer changes nothing.
+        let (again, _) = settle(&text, &bound(&[2, 3, 4])).expect("the same audience restated");
+        assert_eq!(again, text);
+
+        // The operator already bound route 2 to the same audience (a YAML integer key): kept, not doubled.
+        let written = plane_doc(&format!("  routes:\n    2:\n      audience: {AUDIENCE}\n"));
+        let (text, doc) = settle(&written, &bound(&[2, 3])).expect("an equal audience");
+        assert_eq!(route_audience(&doc, 2), Some(AUDIENCE));
+        assert_eq!(route_audience(&doc, 3), Some(AUDIENCE));
+        assert_eq!(
+            at(&doc, &[TERM, "routes"])
+                .and_then(ValueExt::as_mapping)
+                .map(Vec::len),
+            Some(2),
+            "{text}"
+        );
+
+        // Only an audience a token can name (RFC 8707 section 2), on a route number.
+        for bag in [
+            r#"{"format":2,"routes":{"2":{"audience":"gw.example.com/mcp"}}}"#,
+            r#"{"format":2,"routes":{"2":{"audience":"https://gw.example.com/mcp#frag"}}}"#,
+            r#"{"format":2,"routes":{"2":{"audience":""}}}"#,
+            r#"{"format":2,"routes":{"2":{"audience":["https://gw.example.com/mcp"]}}}"#,
+            r#"{"format":2,"routes":{"mcp":{"audience":"https://gw.example.com/mcp"}}}"#,
+        ] {
+            let refused = settle(&plane_doc(""), bag).expect_err(bag);
+            assert_eq!(refused.word(), "CONFIG", "{bag}: {refused}");
+        }
+    }
+
+    #[test]
+    fn plane_cannot_change_route_audience() {
+        let written = plane_doc(&format!(
+            "  routes:\n    2:\n      audience: {AUDIENCE}\n      auth_instances: [keys]\n"
+        ));
+        let refused = settle(
+            &written,
+            r#"{"format":2,"routes":{"2":{"audience":"https://elsewhere.example/mcp"}}}"#,
+        )
+        .expect_err("a plane never changes an audience");
+        assert_eq!(refused.word(), "CONFIG", "{refused}");
+        assert!(
+            refused.to_string().contains("routes.2.audience"),
+            "{refused}"
+        );
+
+        // A plane that states no routes, or a route without its audience, removes nothing.
+        for bag in [r#"{"format":2}"#, r#"{"format":2,"routes":{"2":{}}}"#] {
+            let (text, doc) =
+                settle(&written, bag).unwrap_or_else(|refusal| panic!("{bag}: {refusal}"));
+            assert_eq!(route_audience(&doc, 2), Some(AUDIENCE), "{bag}:\n{text}");
+            assert_eq!(
+                at(&doc, &[TERM, "routes"]),
+                at(
+                    &yaml::from_str::<Value>(&written).unwrap(),
+                    &[TERM, "routes"]
+                ),
+                "the operator's route block stays as written: {bag}"
+            );
+        }
+    }
+
+    #[test]
+    fn plane_cannot_write_auth_instances() {
+        for (written, bag) in [
+            (
+                plane_doc(""),
+                r#"{"format":2,"routes":{"2":{"auth_instances":["keys"]}}}"#,
+            ),
+            (
+                plane_doc(""),
+                r#"{"format":2,"routes":{"2":{"audience":"https://gw.example.com/mcp","auth_instances":["keys"]}}}"#,
+            ),
+            (
+                plane_doc("  routes:\n    2:\n      auth_instances: [keys]\n"),
+                r#"{"format":2,"routes":{"2":{"auth_instances":["anyone"]}}}"#,
+            ),
+        ] {
+            let refused = settle(&written, bag).expect_err("a plane never writes auth_instances");
+            assert_eq!(refused.word(), "CONFIG", "{bag}: {refused}");
+            assert!(
+                refused.to_string().contains("auth_instances"),
+                "{bag}: {refused}"
+            );
+        }
     }
 }
