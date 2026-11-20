@@ -3,7 +3,9 @@
 
 //! The actual registration receipt, execution owner and final publication stay joined.
 
+use std::future::Future;
 use std::sync::Arc;
+use std::task::Poll;
 
 use busbar_contract::caps::{OriginKind, Outcome, ReasonCode, StepName};
 use busbar_contract::kept::Text;
@@ -235,6 +237,78 @@ impl Drop for RetireInput {
     }
 }
 
+/// ONE WRITE PER ANSWER: where an answer's pieces go on their way to the session. Until the answer
+/// first has to wait for anything, the pieces it has ready are gathered here and handed over with
+/// its feed, every one already queued in it, so the session's first turn on the feed takes them
+/// all and a small answer leaves in one socket write. From the first wait on, each piece goes to
+/// the session as it is made; the feed's channel holds the pieces that were ready (at least one),
+/// and a full channel makes the producer wait, as the session's backpressure requires.
+struct Outlet<'a> {
+    feeds: &'a mpsc::Sender<Feed>,
+    stream: u64,
+    /// The pieces ready before the first wait, in order.
+    ready: Vec<Piece>,
+    /// The feed's sender, once the session has the feed.
+    fed: Option<mpsc::Sender<Piece>>,
+}
+
+impl Outlet<'_> {
+    /// The answer's next piece: a ready one is taken at once; before waiting for one that is not,
+    /// the session is fed, so no ready piece waits behind one that is still being made.
+    async fn next(&mut self, response: &mut ResponsePieces) -> Result<Option<Piece>, InputError> {
+        let mut next = std::pin::pin!(response.next());
+        if let Poll::Ready(piece) =
+            std::future::poll_fn(|cx| Poll::Ready(next.as_mut().poll(cx))).await
+        {
+            return piece;
+        }
+        self.fed().await?;
+        next.await
+    }
+
+    /// Give the session `piece`. At most one body piece is gathered: an answer with a second is a
+    /// longer one, and it streams instead of being held whole ahead of the session.
+    async fn send(&mut self, piece: Piece) -> Result<(), InputError> {
+        if self.fed.is_none()
+            && (piece.piece != E_BODY || !self.ready.iter().any(|held| held.piece == E_BODY))
+        {
+            self.ready.push(piece);
+            return Ok(());
+        }
+        self.fed()
+            .await?
+            .send(piece)
+            .await
+            .map_err(|_| InputError::Delivery(ResponseStop::CarrierRetired))
+    }
+
+    /// The feed's sender, feeding the session first if it is not fed yet: its channel is made
+    /// with room for every gathered piece, and they are queued before the session is given it.
+    async fn fed(&mut self) -> Result<&mpsc::Sender<Piece>, InputError> {
+        let send = match self.fed.take() {
+            Some(send) => send,
+            None => {
+                // A channel holds at least one piece.
+                let (send, pieces) = mpsc::channel(self.ready.len().max(1));
+                for piece in self.ready.drain(..) {
+                    send.try_send(piece)
+                        .map_err(|_| InputError::Delivery(ResponseStop::Integrity))?;
+                }
+                self.feeds
+                    .send(Feed {
+                        stream: self.stream,
+                        pieces,
+                        opened: None,
+                    })
+                    .await
+                    .map_err(|_| InputError::Delivery(ResponseStop::CarrierRetired))?;
+                send
+            }
+        };
+        Ok(self.fed.insert(send))
+    }
+}
+
 /// Returned even for stopped output: settlement still needs the original admission and physical
 /// owners. The connection retires its matching input slot only after consuming this completion.
 pub(super) struct CompletedResponse {
@@ -332,7 +406,12 @@ impl RegisteredResponse {
         let binding = authority.binding().clone();
         let input = finalizer.input();
         let source = binding.request().storage();
-        let (send, pieces) = mpsc::channel(1);
+        let mut outlet = Outlet {
+            feeds,
+            stream: delivery.key.stream,
+            ready: Vec::new(),
+            fed: None,
+        };
         // The body length the answer's head states exactly, if it states one: a caller knows such an answer
         // is complete at its last byte, so that byte is what a held answer withholds.
         let stated_len = response
@@ -352,14 +431,6 @@ impl RegisteredResponse {
                     return Err(InputError::Delivery(ResponseStop::Integrity));
                 }
             }
-            feeds
-                .send(Feed {
-                    stream: delivery.key.stream,
-                    pieces,
-                    opened: None,
-                })
-                .await
-                .map_err(|_| InputError::Delivery(ResponseStop::CarrierRetired))?;
             let mut plan = plan;
             // THE HOLD IS THE ENGINE'S. When an answer must wait for its record (`advanced.wait_for_commit`
             // on a metered answer: the decision registration made, `waits_for_record`), the piece that
@@ -370,7 +441,7 @@ impl RegisteredResponse {
             // parked in the connection's byte pipe, so other answers on it keep flowing.
             let mut hold = Hold::new(waits_for_record);
             let mut withheld: Vec<Piece> = Vec::new();
-            while let Some(piece) = response.next().await? {
+            while let Some(piece) = outlet.next(&mut response).await? {
                 let completes = match piece.piece {
                     E_HEAD => {
                         plan.record_head(Some(response.status()))
@@ -394,9 +465,7 @@ impl RegisteredResponse {
                     withheld.push(piece);
                     continue;
                 }
-                send.send(piece)
-                    .await
-                    .map_err(|_| InputError::Delivery(ResponseStop::CarrierRetired))?;
+                outlet.send(piece).await?;
             }
             if !response.eof() {
                 return Err(InputError::Delivery(ResponseStop::Integrity));
@@ -411,6 +480,10 @@ impl RegisteredResponse {
             // piece is withheld until it has. Neither path bypasses prior body pieces, and both stay
             // owned by this supervisor until they finish.
             let waits = hold.withholds(HoldPiece::End);
+            if waits {
+                // Only the completing piece waits for the record: the session has the rest now.
+                outlet.fed().await?;
+            }
             let confirm = async {
                 let result = finalizer
                     .finalize(intent)
@@ -425,20 +498,23 @@ impl RegisteredResponse {
             let end = async {
                 // What was withheld goes first, in the order it was withheld, then the end.
                 for piece in withheld {
-                    if send.send(piece).await.is_err() {
+                    if let Err(stop) = outlet.send(piece).await {
                         finalizer.cancel().cancel(ResponseStop::Cancelled);
-                        return Err(InputError::Delivery(ResponseStop::CarrierRetired));
+                        return Err(stop);
                     }
                 }
                 let bytes = Payload::copy(&source, &[]).map_err(|_| InputError::Capacity)?;
-                let result = send
+                let mut result = outlet
                     .send(Piece {
                         piece: E_END,
                         arg: 0,
                         bytes,
                     })
-                    .await
-                    .map_err(|_| InputError::Delivery(ResponseStop::CarrierRetired));
+                    .await;
+                // An answer that was ready whole is fed here, every piece of it queued.
+                if result.is_ok() {
+                    result = outlet.fed().await.map(|_| ());
+                }
                 if result.is_ok() {
                     input.producer_ended();
                 } else {
@@ -472,7 +548,7 @@ impl RegisteredResponse {
         };
         // The selected branch has dropped/joined this sole reader and piece producer; no Drop is
         // reported as successful EOF. A stopped producer uses the separate retired observation.
-        drop(send);
+        drop(outlet);
         if result.is_err() {
             finalizer.cancel().cancel(ResponseStop::Cancelled);
             input.retired();

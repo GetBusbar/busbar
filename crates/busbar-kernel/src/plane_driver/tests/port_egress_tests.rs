@@ -248,7 +248,9 @@ fn a_pick_becomes_a_candidate_named_as_the_operator_and_stated_as_its_target() {
     assert_eq!(&*got.upstream, "a");
     assert_eq!(&*got.provider, "{\"k\":1}");
     assert_eq!(&*got.base_path, "/v1");
-    assert_eq!(got.flags, 2);
+    // The record states 2 (TGT_CALLER_OWNED), which core alone sets: this pick presents no caller's
+    // credential, so the candidate states none (DESIGN-REFINE section 13).
+    assert_eq!(got.flags, 0);
     assert_eq!(got.params, vec![("region".into(), "eu".into())]);
     // The walk is out of members: the pool's terminal ends it.
     assert!(finish(members.next(&Wants::default())).is_none());
