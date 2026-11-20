@@ -180,10 +180,11 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
     })
     .await
     .is_ok();
-    let held = format!(
+    let held =
+        format!(
         "settled: {settled} in {:?}, installed {}, lacking [terminal, line, journal, checkpoint, \
          fee, notary, physical] {:?}, terminal {}, open {}, journal {}, unsettled {}, last flush \
-         error {flushed:?}",
+         error {flushed:?}, live tasks {}",
         started.elapsed(),
         fixture.node.native_pending(),
         fixture.node.native_join_census(),
@@ -191,6 +192,7 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
         fixture.node.native_open_unit_count(),
         fixture.book.runtime_journal.pending_records(),
         governance.has_unsettled_persistence(),
+        tokio::runtime::Handle::current().metrics().num_alive_tasks(),
     );
     // The node's own pulses after the last settlement (audit queue, notary) run once more.
     tokio::time::sleep(Duration::from_millis(500)).await;
