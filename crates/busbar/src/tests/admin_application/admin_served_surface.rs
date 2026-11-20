@@ -609,7 +609,8 @@ fn declares(declared: &[DocErr], status: u16, code: Option<&str>, reason: Option
 
 /// The served document's statuses for one operation.
 fn documented_statuses(doc: &json::Value, method: &str, template: &str) -> BTreeSet<String> {
-    doc["paths"][format!("{ADMIN_PREFIX}{template}")][method.to_ascii_lowercase()]["responses"]
+    doc["paths"][format!("{ADMIN_PREFIX}{template}").as_str()][method.to_ascii_lowercase().as_str()]
+        ["responses"]
         .as_object()
         .map(|r| r.iter().map(|(status, _)| status.to_owned()).collect())
         .unwrap_or_default()
