@@ -19,7 +19,8 @@ use busbar_kernel::plane_driver::port_session::ToClient;
 use super::{data, InputError};
 
 /// Whether a credential carrier of the route is on the request's head. It changes what core
-/// records for an unverified request, never a byte of the answer.
+/// records for an unverified request and, on a Bearer challenge, adds RFC 6750's
+/// `error="invalid_token"` to the 401's `WWW-Authenticate`; never its status or body.
 pub(super) fn presented(binding: &RequestBinding, carriers: &[Box<str>]) -> bool {
     binding.head().fields.iter().any(|(name, _)| {
         carriers
