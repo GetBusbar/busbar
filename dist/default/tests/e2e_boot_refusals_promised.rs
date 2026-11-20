@@ -541,19 +541,18 @@ fn e2e_boot_refusals_promised_c94_locked_refuses_admin_config_mutations_changes_
         "C94: GET /config states the generation's ETag"
     );
     let refusal = busbar_kernel::config::overlay::NO_WRITABLE_OVERLAY_MSG;
+    // Every verb is tried and every state check runs before the verdict, so one run shows which
+    // verbs answer the locked refusal and that nothing changed whatever they answered.
+    let mut not_the_locked_refusal = Vec::new();
     for (verb, method, path, body) in config_mutations(&locked, &gate) {
         let reply = config_write(&locked, method, path, &body);
-        assert_eq!(
-            reply.status,
-            400,
-            "C94: a locked deployment refuses the {verb} mutation ({method} {path}) with 400: {}",
-            reply.text()
-        );
-        assert!(
-            reply.text().contains(refusal),
-            "C94: the {verb} refusal is the locked-config refusal `{refusal}`: {}",
-            reply.text()
-        );
+        if reply.status != 400 || !reply.text().contains(refusal) {
+            not_the_locked_refusal.push(format!(
+                "{verb} ({method} {path}): {} {}",
+                reply.status,
+                reply.text()
+            ));
+        }
     }
     let after = reads(&locked, "after the refused mutations");
     assert_eq!(
@@ -592,6 +591,12 @@ fn e2e_boot_refusals_promised_c94_locked_refuses_admin_config_mutations_changes_
         "C94: a locked deployment still reloads from its files: {} {}",
         reloaded.status,
         reloaded.text()
+    );
+    assert!(
+        not_the_locked_refusal.is_empty(),
+        "C94: a locked deployment answers every config mutation 400 with the locked refusal \
+         `{refusal}`; these did not:\n{}",
+        not_the_locked_refusal.join("\n")
     );
 }
 
