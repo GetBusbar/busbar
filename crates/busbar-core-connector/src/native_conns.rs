@@ -1086,9 +1086,9 @@ impl super::Connector {
         });
         let plain =
             self.plaintext_accepted(caller, desc) || self.plaintext_admitted(&located.authority);
-        // A WebSocket upstream: the open is the handshake; after its 101 the exchange carries messages both
-        // ways and its connection is never kept or shared.
-        let websocket = located.carrier == busbar_plugin_abi::plane::CARRIER_WEBSOCKET;
+        // A message-framing upstream (its transport declares it): the open is the upgrade; after its 101 the
+        // exchange carries messages both ways and its connection is never kept or shared.
+        let upgraded = carrier.messages;
         let sending = Sending {
             head: Some(NativeHead {
                 method: crate::off_path::conns::owned_bytes(desc.method),
@@ -1137,7 +1137,7 @@ impl super::Connector {
                 sealed: None,
                 evidence: smallvec::SmallVec::new(),
                 charge: false,
-                ws: websocket.then(crate::outbound::upgraded::Upstream::new),
+                ws: upgraded.then(crate::outbound::upgraded::Upstream::new),
                 last_text: None,
                 closed_with: None,
             };

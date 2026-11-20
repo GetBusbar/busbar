@@ -56,6 +56,7 @@ struct Answer {
     status: u16,
     content_type: String,
     request_id: String,
+    etag: String,
     text: String,
     body: serde_json::Value,
 }
