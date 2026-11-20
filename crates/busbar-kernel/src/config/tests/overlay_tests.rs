@@ -160,6 +160,70 @@ fn minimal_deploy() -> DeployCfg {
     busbar_contract::yaml::from_str("providers: {}\n").expect("minimal deploy parses")
 }
 
+/// The llm plane as its image declares the 1.5.5 usage classes (`D_LEGACY_CLASS`, the registry's
+/// fallback plane): the plane a stored 1.5.5 root card and fee belong to (ROOT-TERM-CUT, E07 P6).
+static LEGACY_CLASS_PLANE: crate::plane_driver::registry::PlaneDecl =
+    crate::plane_driver::registry::PlaneDecl {
+        declaration: crate::plane_driver::registry::PlaneDeclaration {
+            key: crate::tests::LLM,
+            fallback: true,
+            config_section: crate::tests::POOLS,
+            scope_kinds: &[],
+            subject_noun: "model",
+            admin_noun: "model",
+            audit_kind: "model",
+            signing_domain: None,
+            signing_kid_prefix: None,
+            owned_config_sections: &[],
+            billable_classes: &[],
+            class_parents: &[],
+            fee_units: &[],
+            metric_families: &[],
+            record_kinds: &[],
+            required_config_sections: &[],
+            trust_keys: &[],
+            served_op_classes: &[],
+            caller_credential_refusal: None,
+        },
+        wire_format_names: |_| &[],
+        provider_dialects: |_| &[],
+        claims: |_| Vec::new(),
+        admission: |_| None,
+        build: |_, _| None,
+        routes: None,
+        openapi: None,
+        hydrate: None,
+        start: None,
+        config_validate: None,
+        named_def_list: None,
+        named_def_get: None,
+        registry_contains: None,
+        openapi_schemas: None,
+        on_swap: None,
+        parse_section: None,
+        parse_endpoint: None,
+        lower_endpoint: None,
+        build_runtime: None,
+        viewer: None,
+        retain_verify_gates: None,
+        default_section: None,
+        door: None,
+    };
+
+#[test]
+fn a_stored_root_card_with_no_legacy_class_plane_is_refused_never_dropped() {
+    // No admitted plane declares the 1.5.5 classes: the stored fee has nowhere to land.
+    crate::plane_driver::registry::publish_planes(&[]);
+    let mut deploy = minimal_deploy();
+    let doc = OverlayDoc {
+        root: Some(sample_root()),
+        ..Default::default()
+    };
+    let error = apply_root_to_deploy(&mut deploy, &doc).expect_err("no plane carries the fee");
+    assert!(error.contains("1.5.5 usage classes"), "{error}");
+    assert!(deploy.plane_fees.is_empty(), "nothing applied: {deploy:?}");
+}
+
 fn sample_root() -> RootSettings {
     serde_json::from_value(serde_json::json!({
         "listen": "0.0.0.0:9000",
@@ -172,6 +236,7 @@ fn sample_root() -> RootSettings {
 
 #[test]
 fn root_apply_overwrites_only_named_fields() {
+    crate::plane_driver::registry::publish_planes(&[&LEGACY_CLASS_PLANE]);
     let mut deploy = minimal_deploy();
     let base_admin_listen = deploy.admin_listen.clone();
 
@@ -238,6 +303,7 @@ fn clear_root_section_only() {
 
 #[test]
 fn apply_root_to_deploy_noop_and_active() {
+    crate::plane_driver::registry::publish_planes(&[&LEGACY_CLASS_PLANE]);
     let mut deploy = minimal_deploy();
     apply_root_to_deploy(&mut deploy, &OverlayDoc::default()).expect("the overlay applies");
     // ROOT-TERM-CUT: the overlay's root fee applies to the llm plane's fees (E07 P6).

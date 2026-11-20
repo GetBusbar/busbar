@@ -292,3 +292,21 @@ fn the_page_intro_names_the_plugin_error_code_form_in_page_and_generator() {
         "docs/diagnostics.md intro drifted from the generator"
     );
 }
+
+/// BUSBAR-4005 and BUSBAR-4006 were emitted by the deleted kernel router chain (a blocking-offload
+/// permit wait and a join of its blocking task). The native data chain runs on the async path with
+/// neither, so nothing can emit them: they are retired, never reused, and not live orphan codes.
+#[test]
+fn the_deleted_router_chain_offload_codes_are_retired() {
+    for (code, slug) in [
+        (4005, "auth-offload-saturated"),
+        (4006, "auth-chain-panicked"),
+    ] {
+        let d = Catalogue::NEUTRAL
+            .by_code(code)
+            .unwrap_or_else(|| panic!("{code} keeps its number in the registry"));
+        assert_eq!(d.slug, slug);
+        assert!(d.retired, "{code} has no emitter and must be retired");
+        assert!(d.title.ends_with("— RETIRED"), "{code} title: {}", d.title);
+    }
+}
