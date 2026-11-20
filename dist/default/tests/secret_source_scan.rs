@@ -182,9 +182,9 @@ impl Agent {
                         }) {
                             keyed.fetch_add(1, Ordering::SeqCst);
                         }
-                        let id = serde_json::from_slice::<Value>(&body)
+                        let id = busbar_contract::json::parse_value(&body)
                             .map(|request| request["id"].clone())
-                            .unwrap_or(Value::Null);
+                            .unwrap_or_default();
                         let answer = json!({
                             "jsonrpc": "2.0",
                             "id": id,

@@ -21,8 +21,8 @@
 mod common;
 mod e2e_support;
 
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Key, Node, Reply, Scripted};
-use serde_json::{json, Value};
 
 /// The pool the scoped key is granted and the model only it routes.
 const GRANTED_POOL: &str = "granted-pool";
