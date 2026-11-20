@@ -1187,3 +1187,598 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
     let registration = candidate();
     assert_eq!(super::money_lane(&registration), "fixture-member");
 }
+
+/// OWED-095 P095-46 (PROOF-093-G rows 24/25): the per-attempt cap a pool member is staged with, as the
+/// native provider catalog resolves it (`off_path::plane_provider_catalog::add_pool`; the root copies
+/// it onto the walked member, `root::plane_seats::extend_catalog`).
+mod staged_attempt_caps {
+    use crate::plane_driver::provider_catalog::ProviderPlane;
+
+    const CATALOG: &str = "p:\n  protocol: wire-a\n  base_url: https://upstream.example/api\n";
+    const SCHEMA: &str = r#"{"type":"object","properties":{},"additionalProperties":false}"#;
+    /// `patient` states a model cap, `plain` none; `fast` overrides `patient`'s for its member and
+    /// states none for `plain`; `slow` states none of its own.
+    const DEPLOY: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\nmodels:\n  patient:\n    provider: p\n    attempt_timeout_ms: 10000\n  plain:\n    provider: p\npools:\n  fast:\n    members:\n      - model: patient\n        attempt_timeout_ms: 50\n      - model: plain\n  slow:\n    members:\n      - model: patient\n";
+
+    /// The cap the route `selector` (a pool, or a model named directly) stages for its member `model`.
+    fn staged(selector: &str, model: &str) -> Option<u64> {
+        let grammar = crate::config::Grammar::empty();
+        let definitions = crate::config::providers::catalog_from_str(CATALOG, &grammar)
+            .expect("catalog core grammar");
+        let deploy =
+            crate::config::deploy_from_yaml_str(DEPLOY, &grammar).expect("deployment core grammar");
+        let planes = [ProviderPlane {
+            instance: "chat".into(),
+            image: "image-chat".into(),
+            dialects: ["wire-a".to_owned()].into(),
+            schema: SCHEMA.into(),
+        }];
+        let resolved = crate::config::resolve_with_provider_planes(&deploy, &definitions, &planes)
+            .unwrap_or_else(|errors| panic!("{errors:?}"));
+        let plan = &resolved.catalogs["chat"];
+        let key = plan
+            .select(selector)
+            .unwrap_or_else(|| panic!("route `{selector}` is staged"));
+        plan.target(key, &format!("chat\u{1f}{model}"))
+            .unwrap_or_else(|| panic!("`{model}` is a member of `{selector}`"))
+            .attempt_timeout_ms
+    }
+
+    /// v1.5.5 `test_no_cap_anywhere_is_none` (cut-root/TESTS.tsv:479, P094 ruling): a member whose model,
+    /// pool and own entry state no `attempt_timeout_ms` is staged with none (no invented cap), in a pool
+    /// and on its direct route alike; the caps that are configured are staged beside it.
+    #[test]
+    fn test_no_cap_anywhere_is_none() {
+        assert_eq!(staged("fast", "plain"), None, "no cap anywhere: none staged");
+        assert_eq!(staged("plain", "plain"), None, "nor on its direct route");
+        assert_eq!(
+            staged("fast", "patient"),
+            Some(50),
+            "the member's own cap beats its model's"
+        );
+        assert_eq!(
+            staged("slow", "patient"),
+            Some(10_000),
+            "a member with none takes its model's"
+        );
+    }
+
+    /// v1.5.5 `test_empty_cands_uses_model_default` (cut-root/TESTS.tsv:480): a route naming a model
+    /// directly (no pool) stages the model's own cap, and none when the model states none.
+    #[test]
+    fn test_empty_cands_uses_model_default() {
+        assert_eq!(staged("patient", "patient"), Some(10_000));
+        assert_eq!(staged("plain", "plain"), None);
+    }
+}
+
+/// OWED-095 P095-46 (PROOF-093-G rows 29-33): what the native walk tells the breaker, and when. The walk
+/// runs over the rig's member `m0` (pool `p`, destination 1) with the production breaker unit behind it,
+/// bound as the root binds it, and a manual clock an hour ahead of the wall.
+mod walked_breaker {
+    use std::sync::{Arc, Mutex};
+
+    use busbar_contract::caps::{Pass, Route};
+    use busbar_contract::clock::{HostClock, Manual, Reading};
+    use busbar_contract::transport::codes::FAULT_NONE;
+    use busbar_kernel_breaker::cfg::BreakerCfg;
+    use busbar_kernel_breaker::{BreakerUnit, LaneState};
+    use busbar_kernel_egress::ports::{
+        Admit, Breaker, Classified, DestinationId, Outcome, Unavailable, UpstreamStatus,
+    };
+    use busbar_plugin_abi::host_side::caller::Accept;
+
+    use crate::plane_driver::far_end::tests::ProbeEgress;
+    use crate::plane_driver::port_probes::ProbeFar as _;
+    use crate::plane_driver::port_upstream::ProbeOutcome;
+    use crate::plane_driver::route::{FarEnd, OutboundRequest, Pick};
+    use crate::plane_driver::{fixed_breaker, BreakerSource, Egress, UnitRoute};
+
+    const POOL: &str = "p";
+    const DEST: DestinationId = DestinationId::new(1);
+
+    /// The production breaker unit, bound as `root::adapters::BreakerAdapter` binds it (every pool cell and
+    /// the default cell on the default ladder, `store::pool_breaker_cfg(None)`), recording every clock
+    /// reading it is handed and what for.
+    struct Walked {
+        unit: BreakerUnit,
+        cfg: BreakerCfg,
+        told: Mutex<Vec<(&'static str, Option<Outcome>, u64)>>,
+    }
+
+    impl Walked {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                unit: BreakerUnit::new(),
+                cfg: crate::store::pool_breaker_cfg(None),
+                told: Mutex::default(),
+            })
+        }
+
+        fn note(&self, what: &'static str, outcome: Option<Outcome>, now: u64) {
+            self.told.lock().unwrap().push((what, outcome, now));
+        }
+
+        /// Every reading handed for `what`.
+        fn nows(&self, what: &str) -> Vec<u64> {
+            self.told
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(w, _, _)| *w == what)
+                .map(|(_, _, now)| *now)
+                .collect()
+        }
+
+        /// How many outcomes the walk recorded on its cells (`observe`), and how many were failures.
+        fn observed(&self) -> (usize, usize) {
+            let told = self.told.lock().unwrap();
+            let recorded = told
+                .iter()
+                .filter(|(w, o, _)| *w == "observe" && *o != Some(Outcome::RecordNothing))
+                .count();
+            let failed = told
+                .iter()
+                .filter(|(w, o, _)| {
+                    *w == "observe"
+                        && matches!(
+                            o,
+                            Some(Outcome::Transient { .. } | Outcome::RateLimit { .. })
+                        )
+                })
+                .count();
+            (recorded, failed)
+        }
+
+        /// `(outcomes, errors)` in the `pool` cell's window at `now`.
+        fn window(&self, pool: &str, now: u64) -> (usize, usize) {
+            self.unit
+                .cell(pool, DEST)
+                .outcomes_in_window(now, self.cfg.trip.window_s)
+        }
+
+        fn state(&self, pool: &str, destination: DestinationId, now: u64, t: &Pass<Route>) -> LaneState {
+            busbar_kernel_breaker::Breaker::state(&self.unit, pool, destination, now, t)
+        }
+    }
+
+    impl Breaker for Walked {
+        fn try_admit(
+            &self,
+            pool: &str,
+            destination: DestinationId,
+            now: u64,
+        ) -> Result<Admit, Unavailable> {
+            self.note("try_admit", None, now);
+            self.unit
+                .try_admit(pool, destination, now)
+                .map_err(|state| match state {
+                    LaneState::Suppressed { until } => Unavailable::BreakerOpen { until },
+                    LaneState::BudgetExhausted => Unavailable::BudgetExhausted,
+                    LaneState::ProbeInFlight | LaneState::Ready => Unavailable::ProbeInFlight,
+                })
+        }
+
+        fn unavailable(
+            &self,
+            pool: &str,
+            destination: DestinationId,
+            now: u64,
+            token: &Pass<Route>,
+        ) -> Option<Unavailable> {
+            match self.state(pool, destination, now, token) {
+                LaneState::Ready => None,
+                LaneState::Suppressed { until } => Some(Unavailable::BreakerOpen { until }),
+                LaneState::BudgetExhausted => Some(Unavailable::BudgetExhausted),
+                LaneState::ProbeInFlight => Some(Unavailable::ProbeInFlight),
+            }
+        }
+
+        fn ready(&self, pool: &str, destination: DestinationId, now: u64, token: &Pass<Route>) -> bool {
+            matches!(self.state(pool, destination, now, token), LaneState::Ready)
+        }
+
+        fn admissible(&self, destination: DestinationId) -> bool {
+            self.unit.budget_remaining(destination) != Some(0)
+        }
+
+        fn cooldown_remaining(
+            &self,
+            pool: &str,
+            destination: DestinationId,
+            now: u64,
+            token: &Pass<Route>,
+        ) -> u64 {
+            match self.state(pool, destination, now, token) {
+                LaneState::Suppressed { until } => until.saturating_sub(now),
+                _ => 0,
+            }
+        }
+
+        fn classify(&self, _: DestinationId, status: UpstreamStatus) -> Classified {
+            use busbar_kernel_breaker::classify::Reading as Answer;
+            let reading = if status.class.is_none() && status.fault.is_none() {
+                Answer::NoAnswer
+            } else {
+                Answer::Answered(status.fault)
+            };
+            busbar_kernel_breaker::port::classify_upstream(busbar_kernel_breaker::port::UpstreamStatus {
+                retry_after: status.retry_after,
+                reading,
+            })
+        }
+
+        fn observe(
+            &self,
+            pool: &str,
+            destination: DestinationId,
+            outcome: Outcome,
+            now: u64,
+            token: &Pass<Route>,
+        ) -> bool {
+            self.note("observe", Some(outcome), now);
+            busbar_kernel_breaker::Breaker::observe(
+                &self.unit,
+                pool,
+                destination,
+                outcome,
+                &self.cfg,
+                now,
+                token,
+            )
+        }
+
+        fn suppressing(&self, destination: DestinationId, now: u64) -> bool {
+            self.unit.suppressing(destination, now)
+        }
+
+        fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>) {
+            self.note("probed", Some(outcome), now);
+            self.unit
+                .probed(destination, outcome, &|_| Some(self.cfg.clone()), now, token);
+        }
+
+        fn release_probe(&self, pool: &str, destination: DestinationId, epoch: u64, now: u64) {
+            self.note("release_probe", None, now);
+            self.unit.release_probe(pool, destination, epoch);
+        }
+
+        fn spend_budget(&self, destination: DestinationId) -> bool {
+            self.unit.spend_budget(destination)
+        }
+
+        fn refund_budget(&self, destination: DestinationId) {
+            self.unit.refund_budget(destination);
+        }
+    }
+
+    /// The walk's own clock, an hour ahead of the wall (a reading taken from the wall instead lands an hour
+    /// before the walk's, outside its window and past its cooldowns), and its whole seconds.
+    fn walk_clock() -> (HostClock, Manual, u64) {
+        const HOUR_NS: u64 = 3_600 * 1_000_000_000;
+        let wall = busbar_contract::clock::system_now();
+        let (clock, manual) = HostClock::manual(Reading {
+            wall_ns: wall.wall_ns + HOUR_NS,
+            mono_ns: wall.mono_ns,
+        });
+        (clock, manual, (wall.wall_ns + HOUR_NS) / 1_000_000_000)
+    }
+
+    /// `rig`'s walk with `breaker` behind it and `clock` as its clock.
+    fn walked(rig: &ProbeEgress, breaker: BreakerSource, clock: HostClock) -> Arc<Egress> {
+        let e = &rig.egress;
+        Arc::new(Egress {
+            caller: e.caller,
+            conns: Arc::clone(&e.conns),
+            breaker,
+            capacity: Arc::clone(&e.capacity),
+            clock,
+            journal: Arc::clone(&e.journal),
+            telemetry: Arc::clone(&e.telemetry),
+            pools: e.pools.clone(),
+            routes: e.routes.clone(),
+            stream_ceiling_secs: e.stream_ceiling_secs,
+            stated_ceiling_secs: e.stated_ceiling_secs,
+            error_body_max: e.error_body_max,
+        })
+    }
+
+    fn fixed(breaker: &Arc<Walked>) -> BreakerSource {
+        fixed_breaker(Arc::clone(breaker) as Arc<dyn Breaker>)
+    }
+
+    /// The production probe walk over `egress`: one probe target per `(pool, m0)`, all on destination 1.
+    fn probes(egress: &Arc<Egress>, pools: &[&str]) -> super::super::EgressProbes {
+        let targets: super::super::Targets = Arc::new(|_: &str, _: &str| {
+            Some(super::MemberTarget {
+                base_path: "/v1".into(),
+                ..super::MemberTarget::bare()
+            })
+        });
+        super::super::PortEgress::new(
+            Arc::clone(egress),
+            Arc::new(crate::teller::Kernel::new()),
+            POOL.into(),
+            Accept::default(),
+            targets,
+        )
+        .probes(
+            pools
+                .iter()
+                .map(|pool| super::super::ProbeTarget {
+                    destination: DEST,
+                    pool: (*pool).into(),
+                    qualified_member: "m0".into(),
+                })
+                .collect(),
+        )
+    }
+
+    fn request() -> OutboundRequest {
+        OutboundRequest {
+            text: false,
+            member: busbar_contract::kept::Text::EMPTY,
+            pool: busbar_contract::kept::Text::EMPTY,
+            attempt_no: 1,
+            verb: b"POST".to_vec(),
+            target: b"/chat".to_vec(),
+            fields: vec![(b"content-type".to_vec(), b"application/json".to_vec())],
+            body: b"{}".to_vec(),
+            need: 0,
+            scope: None,
+            no_member_auth: false,
+        }
+    }
+
+    fn route() -> UnitRoute {
+        UnitRoute {
+            pool: POOL.into(),
+            ..UnitRoute::default()
+        }
+    }
+
+    /// One organic unit over `egress`: `m0` picked, the request sent, the answer read to its end.
+    async fn one_unit(egress: &Egress) {
+        let t = super::token();
+        let far = egress.unit(route());
+        assert!(
+            matches!(far.member(&t, 1).await, Pick::Member { .. }),
+            "the walk picks m0"
+        );
+        assert!(far.send(&t, request()).await, "the request is sent");
+        while let Some(piece) = far.next(&t).await {
+            far.judged(&t, FAULT_NONE);
+            if piece.last {
+                break;
+            }
+        }
+    }
+
+    /// v1.5.5 `a_success_is_recorded_on_the_walks_clock` (cut-root/TESTS.tsv:486): the port walk records
+    /// every outcome, a success among them, at its own clock's reading, never the wall's: six served units
+    /// and one answered 503 all land in the cell's window read at the walk's clock.
+    #[tokio::test]
+    async fn a_success_is_recorded_on_the_walks_clock() {
+        let (clock, _manual, walk_secs) = walk_clock();
+        let breaker = Walked::new();
+        let (served, failing) = (ProbeEgress::answering(200), ProbeEgress::answering(503));
+        let ok = walked(&served, fixed(&breaker), clock.clone());
+        let bad = walked(&failing, fixed(&breaker), clock);
+        for _ in 0..6 {
+            one_unit(&ok).await;
+        }
+        one_unit(&bad).await;
+        let observed = breaker.nows("observe");
+        assert!(
+            observed.iter().all(|now| *now == walk_secs),
+            "every outcome is recorded at the walk's reading {walk_secs}: {observed:?}"
+        );
+        let (recorded, failed) = breaker.observed();
+        assert!(
+            recorded - failed >= 6 && failed >= 1,
+            "the six successes and the failure were recorded: {:?}",
+            breaker.told.lock().unwrap()
+        );
+        assert_eq!(
+            breaker.window(POOL, walk_secs),
+            (recorded, failed),
+            "the window at the walk's clock holds every outcome the walk recorded"
+        );
+    }
+
+    /// v1.5.5 `a_probe_success_joins_the_walks_window` (cut-root/TESTS.tsv:487): a probe's success is
+    /// recorded at the walk's clock, so it sits in the window the walk's own outcomes are judged in.
+    #[tokio::test]
+    async fn a_probe_success_joins_the_walks_window() {
+        let (clock, _manual, walk_secs) = walk_clock();
+        let breaker = Walked::new();
+        let (served, failing) = (ProbeEgress::answering(200), ProbeEgress::answering(503));
+        let ok = walked(&served, fixed(&breaker), clock.clone());
+        let bad = walked(&failing, fixed(&breaker), clock);
+        one_unit(&ok).await;
+        let far = probes(&ok, &[POOL]);
+        for _ in 0..5 {
+            far.reported(0, ProbeOutcome::Healthy);
+        }
+        one_unit(&bad).await;
+        assert_eq!(
+            breaker.nows("probed"),
+            vec![walk_secs; 5],
+            "every probe success is recorded at the walk's reading"
+        );
+        let (recorded, failed) = breaker.observed();
+        assert!(failed >= 1 && recorded > failed);
+        assert_eq!(
+            breaker.window(POOL, walk_secs),
+            (recorded + 5, failed),
+            "the probes' successes sit in the window the walk's failures are judged in"
+        );
+    }
+
+    /// v1.5.5 `probe_failures_and_hard_downs_cool_on_the_walks_clock` (cut-root/TESTS.tsv:488): a failed
+    /// probe benches the member on the walk's clock (its cooldown is still running when read at the walk's
+    /// reading, an hour after the wall's), and the walk's hard-down parks every cell of the member for the
+    /// whole sticky cooldown, read at the walk's clock.
+    #[tokio::test]
+    async fn probe_failures_and_hard_downs_cool_on_the_walks_clock() {
+        let t = super::token();
+        let served = ProbeEgress::answering(200);
+
+        let (clock, _manual, walk_secs) = walk_clock();
+        let breaker = Walked::new();
+        let ok = walked(&served, fixed(&breaker), clock);
+        one_unit(&ok).await;
+        probes(&ok, &[POOL]).reported(0, ProbeOutcome::Unhealthy);
+        assert_eq!(breaker.nows("probed"), vec![walk_secs]);
+        for pool in ["", POOL] {
+            let cooling = breaker.cooldown_remaining(pool, DEST, walk_secs, &t);
+            assert!(
+                (1..=breaker.cfg.max_cooldown_secs).contains(&cooling),
+                "a failed probe benches cell {pool:?} on the walk's clock: {cooling}"
+            );
+        }
+
+        let (clock, _manual, walk_secs) = walk_clock();
+        let breaker = Walked::new();
+        let refused = ProbeEgress::answering(401);
+        one_unit(&walked(&served, fixed(&breaker), clock.clone())).await;
+        one_unit(&walked(&refused, fixed(&breaker), clock)).await;
+        assert!(
+            breaker
+                .told
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(w, o, now)| *w == "observe" && *o == Some(Outcome::HardDown) && *now == walk_secs),
+            "the walk recorded the 401 hard-down at its reading: {:?}",
+            breaker.told.lock().unwrap()
+        );
+        let sticky = breaker.unit.hard_down_cooldown_secs();
+        for pool in ["", POOL] {
+            assert_eq!(
+                breaker.cooldown_remaining(pool, DEST, walk_secs, &t),
+                sticky,
+                "the walk's hard-down parks cell {pool:?} for the sticky cooldown, read at the walk's clock"
+            );
+        }
+    }
+
+    /// v1.5.5 `a_successful_probe_counts_once_on_the_lanes_ok_whatever_its_pools` (cut-root/TESTS.tsv:485):
+    /// a member walked in three pools has a cell in each beside its own default (lane) cell; one probe
+    /// success of it counts once on the lane's cell, and once on each pool's, never once per pool.
+    #[tokio::test]
+    async fn a_successful_probe_counts_once_on_the_lanes_ok_whatever_its_pools() {
+        let t = super::token();
+        let (clock, _manual, walk_secs) = walk_clock();
+        let breaker = Walked::new();
+        let served = ProbeEgress::answering(200);
+        let egress = walked(&served, fixed(&breaker), clock);
+        let pools = ["first", "second", "third"];
+        for pool in pools {
+            assert!(!breaker.observe(pool, DEST, Outcome::Success, walk_secs, &t));
+        }
+        let before: Vec<_> = std::iter::once("")
+            .chain(pools)
+            .map(|pool| breaker.window(pool, walk_secs).0)
+            .collect();
+        let far = probes(&egress, &pools);
+        for _ in 0..2 {
+            far.reported(0, ProbeOutcome::Healthy);
+        }
+        let after: Vec<_> = std::iter::once("")
+            .chain(pools)
+            .map(|pool| breaker.window(pool, walk_secs).0)
+            .collect();
+        assert_eq!(
+            after[0] - before[0],
+            2,
+            "a successful probe counts once on the lane's cell, not once per pool"
+        );
+        for (k, pool) in pools.iter().enumerate() {
+            assert_eq!(after[k + 1] - before[k + 1], 2, "and once on pool {pool}'s");
+        }
+    }
+
+    /// v1.5.5 `budget_refunds_and_probe_releases_keep_their_originating_unit` (cut-root/TESTS.tsv:484): a
+    /// unit's walk keeps the breaker of the generation it started under. A request-count budget unit
+    /// spent under the first generation and refunded after an apply returns to the first generation; a
+    /// probe armed under it and released after the apply is released there; the new generation is not
+    /// touched by either, and a unit started after the apply walks the new generation.
+    #[tokio::test]
+    async fn budget_refunds_and_probe_releases_keep_their_originating_unit() {
+        let t = super::token();
+        let (clock, manual, walk_secs) = walk_clock();
+        let first = Walked::new();
+        first.unit.set_budget(DEST, 2);
+        let second = Walked::new();
+        second.unit.set_budget(DEST, 11);
+        let live: Arc<Mutex<Arc<dyn Breaker>>> =
+            Arc::new(Mutex::new(Arc::clone(&first) as Arc<dyn Breaker>));
+        let source: BreakerSource = {
+            let live = Arc::clone(&live);
+            Arc::new(move || Arc::clone(&*live.lock().unwrap()))
+        };
+        let apply = |to: &Arc<Walked>| {
+            *live.lock().unwrap() = Arc::clone(to) as Arc<dyn Breaker>;
+        };
+        let served = ProbeEgress::answering(200);
+        let egress = walked(&served, source, clock);
+
+        // The budget: spent by the answer's head under the first generation, refunded as the unit is
+        // dropped before its answer completes, after the apply.
+        let far = egress.unit(route());
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        assert!(far.send(&t, request()).await);
+        assert!(far.next(&t).await.is_some(), "the answer's head");
+        assert_eq!(
+            first.unit.budget_remaining(DEST),
+            Some(1),
+            "the answer spent one unit of the first generation's budget"
+        );
+        apply(&second);
+        drop(far);
+        assert_eq!(
+            first.unit.budget_remaining(DEST),
+            Some(2),
+            "the refund returned to the generation that spent it"
+        );
+        assert_eq!(second.unit.budget_remaining(DEST), Some(11));
+
+        // The probe: the first generation's cell hard-down, its cooldown over, the unit's pick wins its
+        // probe; the unit is dropped unsent after the apply.
+        apply(&first);
+        assert!(first.observe(POOL, DEST, Outcome::HardDown, walk_secs, &t));
+        manual.advance(std::time::Duration::from_secs(
+            first.unit.hard_down_cooldown_secs() + 1,
+        ));
+        let later = walk_secs + first.unit.hard_down_cooldown_secs() + 1;
+        let far = egress.unit(route());
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        assert!(
+            first.unit.cell(POOL, DEST).probe_in_flight(),
+            "the pick won the first generation's probe"
+        );
+        apply(&second);
+        drop(far);
+        assert_eq!(
+            first.nows("release_probe"),
+            vec![later],
+            "the probe was released on the generation that armed it"
+        );
+        assert!(!first.unit.cell(POOL, DEST).probe_in_flight());
+        assert!(second.nows("release_probe").is_empty());
+        assert!(
+            second.nows("try_admit").is_empty(),
+            "nothing of either unit reached the new generation"
+        );
+        assert_eq!(second.unit.budget_remaining(DEST), Some(11));
+
+        let after = egress.unit(route());
+        assert!(matches!(after.member(&t, 1).await, Pick::Member { .. }));
+        assert_eq!(
+            second.nows("try_admit"),
+            vec![later],
+            "a unit started after the apply walks the new generation"
+        );
+    }
+}
