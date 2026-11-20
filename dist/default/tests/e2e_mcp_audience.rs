@@ -562,7 +562,7 @@ mod e2e_mcp_audience {
     #[test]
     fn a_key_minted_for_the_mcp_audience_is_refused_on_the_llm_plane() {
         let node = boot("mcp-elsewhere");
-        let token = node.mint(&json!({ "name": "e2e-mcp", "audience": node.audience() }));
+        let token = node.mint(&spec("e2e-mcp", Some(node.audience())));
 
         let reply = post_json(node.gateway.data, "/v1/chat/completions", &token, CHAT_BODY);
 
@@ -579,7 +579,7 @@ mod e2e_mcp_audience {
             "a refused request reached the provider"
         );
         // The same node serves the same request to a key minted for this plane.
-        let plain = node.mint(&json!({ "name": "e2e-plain" }));
+        let plain = node.mint(&spec("e2e-plain", None));
         let served = post_json(node.gateway.data, "/v1/chat/completions", &plain, CHAT_BODY);
         assert_eq!(
             served.status,
