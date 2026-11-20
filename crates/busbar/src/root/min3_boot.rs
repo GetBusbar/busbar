@@ -2719,11 +2719,7 @@ pub(super) async fn finish_with_store(
 
 /// The refusal line when an auth instance does not open: the instance named as the operator wrote it
 /// and the open error's own words (never its Debug form).
-fn serving_auth_refusal(
-    index: impl std::fmt::Display,
-    name: &str,
-    error: &OpenError,
-) -> String {
+fn serving_auth_refusal(index: impl std::fmt::Display, name: &str, error: &OpenError) -> String {
     format!(
         "serving auth {index} (identity-providers.{name}): {}",
         super::boot::walk::OpenText(error)

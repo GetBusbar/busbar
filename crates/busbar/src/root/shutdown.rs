@@ -368,12 +368,19 @@ pub(crate) struct ShutdownDrain {
 }
 
 impl ShutdownDrain {
+    /// The process's drain: it closes the process node, the one every serving generation binds.
     pub(crate) fn new(clock: Arc<DrainClock>) -> Self {
+        Self::on_node(clock, super::plane_node::node())
+    }
+
+    /// A drain of `node`'s cores and native seams; production passes the process node.
+    pub(crate) fn on_node(clock: Arc<DrainClock>, node: Arc<super::plane_node::Node>) -> Self {
         Self {
             request: Default::default(),
             coordinating: AtomicBool::new(false),
             progress: Arc::new(Progress {
                 clock: Arc::clone(&clock),
+                node,
                 phase: AtomicU8::new(0),
                 detached: AtomicU64::new(0),
                 open_joins: AtomicU64::new(0),
@@ -386,6 +393,10 @@ impl ShutdownDrain {
 
     pub(crate) fn clock(&self) -> &Arc<DrainClock> {
         &self.clock
+    }
+
+    fn node(&self) -> &Arc<super::plane_node::Node> {
+        &self.progress.node
     }
 
     pub(crate) fn detached(&self) -> u64 {
