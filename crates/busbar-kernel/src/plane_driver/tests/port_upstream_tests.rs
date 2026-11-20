@@ -1367,3 +1367,13 @@ fn a_data_unit_runs_the_attempt_walk_only_in_the_cohort_its_selection_names() {
         "no selection to prepare the cohort from"
     );
 }
+
+/// W_SIGHT is read as the FACT 1 it is stated as; any other shape, or its absence, is no sighting.
+#[test]
+fn the_sighting_want_is_read_only_as_a_stated_one() {
+    use busbar_plugin_abi::plane::W_SIGHT;
+    assert!(Wants::from_facts(&[(W_SIGHT, FactVal::U(1))]).sight);
+    assert!(!Wants::from_facts(&[(W_SIGHT, FactVal::U(0))]).sight);
+    assert!(!Wants::from_facts(&[(W_SIGHT, FactVal::Text("1".into()))]).sight);
+    assert!(!Wants::from_facts(&[(W_UPSTREAM, FactVal::Text("a".into()))]).sight);
+}
