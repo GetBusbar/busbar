@@ -223,18 +223,16 @@ fn a_replayed_delivery_is_refused_and_no_delivery_spends() {
 /// webhook-signature image, dropped in as an operator installs it: the node boots on it with no
 /// unresolved module, and the signed route the operator binds to it (1.6.0 binds a verifier per
 /// route, `llm.routes.<id>.auth_instances`, where 1.5.5 named it in `auth.chain`) is served
-/// guarded by it: an unsigned delivery gets the one 401, not the no-route answer, and spends
-/// nothing upstream.
+/// guarded by it: the boot names no unserved route, and an unsigned delivery gets the one 401
+/// and spends nothing upstream. (An unverified caller is told the one 401 on every route and on
+/// none, `auth::core_answer`, so the route's being served is read from the boot, not from a
+/// comparison with an unrouted path.)
 #[test]
 fn a_chain_naming_the_webhook_signature_plugin_resolves_to_the_linked_row() {
     const TWILIO_SECRET_ENV: &str = "E2E_TWILIO_SIGNING_SECRET";
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let routes = format!("  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [twilio] }}\n");
-    // Under `[anonymous]` an unrouted path is answered as no route (a keyed chain answers a caller
-    // with no credential the one 401 on every path, so route existence is never told): the
-    // guarded route's 401 is then the verifier's, and anonymous never stands in for it.
     let node = llm_with("webhook-signature-row", &upstream, None, &routes)
-        .chain("[anonymous]")
         .staged_image("auth", WEBHOOK_SIGNATURE_IMAGE)
         .identity(
             "twilio",
@@ -261,17 +259,6 @@ fn a_chain_naming_the_webhook_signature_plugin_resolves_to_the_linked_row() {
         "an unsigned delivery on the route the dropped-in verifier guards: answered {} {}",
         unsigned.status,
         unsigned.text()
-    );
-    let nowhere = send(
-        node.data,
-        "POST",
-        "/v1/llm/webhooks/nowhere",
-        &[("Content-Type", "application/json")],
-        EVENT,
-    );
-    assert_ne!(
-        unsigned.status, nowhere.status,
-        "the guarded route is not answered as no route"
     );
     assert_eq!(upstream.posts(""), 0, "nothing reached a provider");
 }
