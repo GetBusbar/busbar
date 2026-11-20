@@ -2159,47 +2159,6 @@ pub(crate) use undeclared_secret_refs::undeclared_secret_refs;
 mod check;
 pub use check::{check, check_with, no_root_rules, Check, Refusal};
 
-fn validate_token_endpoint_fields(
-    provider_name: &str,
-    provider_cfg: &crate::config::providers::ResolvedProvider,
-    _style: &str,
-    style_flags: u32,
-    cfg: &RootCfg,
-    unset_env_vars: &[String],
-    errors: &mut Vec<String>,
-) {
-    if style_flags & busbar_contract::abi::auth::STYLE_ENDPOINT_TOKEN_URL == 0 {
-        return;
-    }
-    let Some(target) = provider_cfg.token_url.as_deref() else {
-        return;
-    };
-    if !target.contains("://")
-        && unset_env_vars
-            .iter()
-            .any(|v| !v.is_empty() && target.contains(v))
-    {
-        return;
-    }
-    let posture = MetadataPosture::global(cfg).for_provider(provider_cfg);
-    // The metadata matcher accepts HTTP URLs or bare authorities. Read other declared endpoint
-    // families with the shared parser first; their spelling must not bypass the host policy.
-    let authority = busbar_contract::net::target_host(target).map(|host| {
-        if host.contains(':') {
-            format!("[{host}]")
-        } else {
-            host
-        }
-    });
-    if let Some(host) = metadata_blocked(
-        authority.as_deref().unwrap_or(target),
-        &posture.blocked_hosts,
-    ) {
-        let target = busbar_kernel_egress::trust::net::redact_userinfo(target);
-        errors.push(coded::config_provider_destination_blocked(format!("provider '{provider_name}' token_url '{target}' targets a blocked cloud-metadata host '{host}' (the client secret is POSTed there; cloud-metadata/IMDS endpoints are denied and no configuration admits them)")).into());
-    }
-}
-
 fn validate_providers_with(
     _known: &[&str],
     cfg: &RootCfg,
