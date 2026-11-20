@@ -1,22 +1,16 @@
-# Plugin interface 1.6 growth: frozen names, numbers and shapes
+# Plugin interface 1.6 growth: names, numbers and shapes
 
-Every 1.6 interface item added by the boundary extraction, with its number, shape and meaning. Phase 1 adds
-them beside the old items (additive); phase 2 retires the old items onto each kind's `retired` list, where their
-numbers stay reserved for ever. Nothing here is renamed or renumbered. Numbers lie inside their kind's range
+Every interface item 1.6.0 added for the boundary extraction, with its number, shape and meaning. The new items
+were added beside the items they supersede: in 1.6.0 both are in the interface, and the superseded items listed
+under each kind still load and work. Nothing here is renamed or renumbered. Numbers lie inside their kind's range
 (call records 0x0100..=0x017F / 0x0200..=0x3FFF; describe 0x0180..=0x01FF / 0x4000..=0x4FFF; FACT keys per kind).
 The source of truth is `crates/busbar-plugin-abi/src/kinds/*.rs`; this page is the plugin author's map of it.
 
-## Phases
-- Versions: no contract line is released yet (`versions.rs`: every `*_MINOR` is 0 "until a contract's first line
-  is cut at a qa promotion"), so neither phase moves a version number: each phase moves the touched kinds' FP, and
-  `ci/abi.pin` moves with it (the owner re-signs it before qa). Every plugin rebuilds on the new FP.
-- **Phase 1 (grow, additive):** every NEW item below lands; old items stay and keep working.
-- **Phase 2 (retire, end of the boundary work):** every RETIRED item leaves its block; a retired tag goes on its
-  kind's `retired {}` list (number reserved forever, D9); a retired non-tag number (const value, FACT key) goes on
-  the kind's new `RETIRED_VALUES: &[(&str, u32)]` list (extras, not in FP). The loader refuses a describe that
-  states a retired describe tag (DescribeInvalid). View layout changes (marked **P2-LAYOUT**) land only in phase 2
-  (plane, auth, hook views).
-- Consumers: write against phase-1 names now; switch off retired names before phase 2.
+- Versions: every `*_MINOR` in `versions.rs` is 0; a kind's interface is identified by its fingerprint (FP),
+  pinned in `ci/abi.pin`. A plugin is built against the FP of the engine that loads it.
+- A tag on a kind's `RETIRED_TAGS` list is reserved for ever; the loader refuses a describe that states one
+  (`DescribeInvalid`, `describe.retired`). A retired non-tag number goes on the kind's `RETIRED_VALUES` list.
+- Write new plugins against the new names; the superseded names are listed so existing plugins can be read.
 
 ---
 
@@ -25,11 +19,11 @@ The source of truth is `crates/busbar-plugin-abi/src/kinds/*.rs`; this page is t
 ### Describe items (new)
 | Name | Num | Shape | Meaning |
 |---|---|---|---|
-| `D_ROOT_TERM` | 0x019E | TEXT `[a-z][a-z0-9_]{0,31}` | The ONE root config key this plane owns (D1). Exactly one per image (phase 2: required; phase 1: optional). Core hands the whole `<term>:` block to the plane opaque. Terms: llm `pools`, mcp `tools`, a2a `agents`, decisions `decisions`, streaming `streams`. Two admitted images with one term = DescribeInvalid at registry add. |
+| `D_ROOT_TERM` | 0x019E | TEXT `[a-z][a-z0-9_]{0,31}` | The ONE root config key this plane owns (D1). At most one per image (optional in 1.6.0). Core hands the whole `<term>:` block to the plane opaque. Terms: llm `pools`, mcp `tools`, a2a `agents`, decisions `decisions`, streaming `streams`. Two admitted images with one term = DescribeInvalid at registry add. |
 | `D_ADOPTS_ROOT` | 0x019F | nested: `AR_FROM` TEXT, `AR_INTO` TEXT | A legacy 1.5.5 root key (dotted path, e.g. `models`, `limits.default_max_tokens`) that migrate moves to `<term>.<AR_INTO>` (dotted path inside the block). Repeatable, ≤ 32. Collision with an existing key in the block = migrate renames the existing one and reports (E16). |
 | `AR_FROM` | 0x01A0 | TEXT ≤ 128 | nested in D_ADOPTS_ROOT only |
 | `AR_INTO` | 0x01A1 | TEXT ≤ 128 | nested in D_ADOPTS_ROOT only |
-| `D_ROUTE_CALLER` | 0x01A2 | Pod `RouteCallerRec { route: u32, class: u32 }`, no tail | The caller class of one D_ROUTE id (D6). class = `CALLER_HOLDER` 1 (a credential holder, verified by the route's bound auth instances or the core chain; includes core-issued credentials) / `CALLER_ANYONE` 2 (verified if a credential is presented, else the `anonymous` principal) / `CALLER_SIGNED` 3 (a signed sender: not served until `<term>.routes.<id>.auth_instances` binds it; core verifies before the plane sees a byte). Exactly one per route (phase 2 required; phase 1: absent = derived from the old AUTH_* mask: PRINCIPAL/TICKET/OPERATOR→HOLDER, OPTIONAL/PUBLIC→ANYONE, SIGNED_INGRESS→SIGNED). ROUTE_ADMIN routes state HOLDER (core runs the admin chain because of ROUTE_ADMIN). |
+| `D_ROUTE_CALLER` | 0x01A2 | Pod `RouteCallerRec { route: u32, class: u32 }`, no tail | The caller class of one D_ROUTE id (D6). class = `CALLER_HOLDER` 1 (a credential holder, verified by the route's bound auth instances or the core chain; includes core-issued credentials) / `CALLER_ANYONE` 2 (verified if a credential is presented, else the `anonymous` principal) / `CALLER_SIGNED` 3 (a signed sender: not served until `<term>.routes.<id>.auth_instances` binds it; core verifies before the plane sees a byte). At most one per route (absent = derived from the route's AUTH_* mask: PRINCIPAL/TICKET/OPERATOR→HOLDER, OPTIONAL/PUBLIC→ANYONE, SIGNED_INGRESS→SIGNED). ROUTE_ADMIN routes state HOLDER (core runs the admin chain because of ROUTE_ADMIN). |
 | `D_WANT_KEY` | 0x01A3 | TEXT `[a-z][a-z0-9_.]{0,63}` | A capacity name this plane may state in `W_NEEDS` (e.g. llm `context_window`). Core compares it with the member's tag `capacity.<name>` (decimal). ≤ 32. |
 | `D_FACT_KEY` | 0x01A4 | Pod `KeyDeclRec { key: u32, flags: u32 }` + TEXT name `[a-z][a-z0-9_.]{0,63}` | Declares a plane fact key in 0x300..=0x3FF with its text name. flags: `FK_TEXT` 1 (value is FACT_TEXT, else FACT u64), `FK_LABEL` 2 (core may copy it, opaque, into audit/usage/export attributes `attr.<name>`). Replaces F_MODEL, F_TASK_ID, F_TOOL. ≤ 64. |
 | `D_REFUSAL_ENVELOPE` | 0x01A5 | Pod `RouteHeaderRec { route, _r: 0 }`, no tail | Core renders EVERY refusal on this route (incl. pre-plane authn/authz/budget refusals) through the plane's `render(RENDER_REFUSAL)`; core adds the bound auth instance's challenge header itself. Absent = core's neutral envelope (no JSON-RPC or other protocol in core). ≤ 1 per route. |
@@ -46,7 +40,7 @@ The source of truth is `crates/busbar-plugin-abi/src/kinds/*.rs`; this page is t
 | `I_ISSUE_FOR_RESOURCE` | 0x0154 | Pod `IssueRec { check: u32, flags: u32, ttl_s: u64 }` + nested `IR_RESOURCE`, `IR_RECORD`? | "Core, issue a single-use (flags `ISSUE_ONCE` 1) or reusable credential for the verified caller, good only for this resource." Core mints, seals, stores (replaces MINT/MT_*, BA-E8). ttl clamped by core. |
 | `I_ISSUED` | 0x0155 | Pod `IssuedRec { check: u32, status: u32, expires_at_s: u64 }` + TEXT credential (status 0) | Core-built answer, delivered as `piece(FROM_CORE, 0, P_ISSUED)`. |
 | `IR_RESOURCE` | 0x0156 | TEXT `<kind>:<value>` ≤ 256 | nested: the resource (a plane-declared resource kind and value). A request presenting the credential is admitted only to a route whose resource matches. |
-| `IR_RECORD` | 0x0157 | BYTES ≤ `MAX_ISSUED_RECORD` (65_536) | nested: stored with the credential, handed back once as `PlaneReq.issued_record` (phase 1: `ticket_record`). |
+| `IR_RECORD` | 0x0157 | BYTES ≤ `MAX_ISSUED_RECORD` (65_536) | nested: stored with the credential, handed back once as `PlaneReq.ticket_record`. |
 | `CAT_MEMBER` | 0x0158 | TEXT | `render(RENDER_CATALOG)` input: one granted member of the route's walk kind (replaces CAT_MODEL). |
 | `T_PROTOCOL` | 0x0159 | TEXT `[a-z][a-z0-9.+-]{0,31}` | Optional, right after UP_CARRIER / in UP_NEW's nested records: the protocol word; core picks the client transport whose `D_PROTOCOL` equals it (carrier must then be CARRIER_DEFAULT). Replaces CARRIER_GRPC / CARRIER_WEBSOCKET. |
 | `RF_CONNECT_URL` | 0x015A | TEXT absolute URL ≤ 2048 | Follows a REFUSAL with code `R_CONNECT_REQUIRED` (P_ERROR / P_EXHAUSTED bytes): the opaque core URL where the caller consents to the upstream connection (D7). The plane only renders it. Replaces CONNECT/CONNECT_ANS. |
@@ -60,28 +54,16 @@ The source of truth is `crates/busbar-plugin-abi/src/kinds/*.rs`; this page is t
 - Wants (FACT keys, 0x100 space): `W_MEMBER: u32 = 0x106` (FACT_TEXT: the member of the route's walk kind the request names; replaces W_MODEL), `W_NEEDS: u32 = 0x107` (FACT_TEXT `<want-key>=<decimal u64>`, repeatable: the member must carry tag `capacity.<want-key>` ≥ value; with FORWARD = initial need; in an ATTEMPT(FC_RETRY_ELSEWHERE) answer = the raised need for later members; replaces W_MAX_TOKENS and the context-window logic), `W_STICKY: u32 = 0x108` (FACT_TEXT ≤ 256: the sticky-routing key, under RQ_AFFINITY; replaces W_AFFINITY).
 - Failure classes: `FC_RETRY_ELSEWHERE: u32 = 11` (this member cannot serve this request; another may, possibly with W_NEEDS), `FC_MEMBER_DOWN: u32 = 12` (the member is unusable for every request until its breaker recovers; replaces BILLING). `FC_CLIENT` (1) is the plan's FC_CLIENT_FAULT (no new number; CONTENT_POLICY maps to it).
 - Units: `UNIT_COUNT` is the unit of every counted class (token classes included); the class text is the unit word core prices (D3).
-- Carriers (E01-C12): kept core carriers DEFAULT 0, `CARRIER_DATAGRAM: u32 = 4` (new name of number 4; `CARRIER_RTC` stays as an alias until phase 2), STDIO 5. `CARRIER_HTTP` 1 retires in phase 2 with 2 and 3: a plane states `T_PROTOCOL` with CARRIER_DEFAULT.
+- Carriers (E01-C12): kept core carriers DEFAULT 0, `CARRIER_DATAGRAM: u32 = 4` (new name of number 4; `CARRIER_RTC` names the same number), STDIO 5. `CARRIER_HTTP` 1, `CARRIER_GRPC` 2 and `CARRIER_WEBSOCKET` 3 are superseded: a new plane states `T_PROTOCOL` with CARRIER_DEFAULT.
 - Target.flags (DESIGN-REFINE section 13): `TGT_CALLER_OWNED: u32 = 2` beside `TGT_SIGHT` 1: core set it because this attempt presents the caller's own credential (upstream credentials passthrough, or an outbound binding in caller mode).
 
-### P2-LAYOUT (plane)
-```
-PlaneReq { route: u32, flags: u32, method, path, query, headers, identity, request_id: u64, carrier: u64,
-           work, issued_record }                         // `auth`, `_r` removed; ticket_record -> issued_record
-Target   { attempt: u32, flags: u32, member: Str, provider: Str, member_settings: Str, base_path: Str,
-           params: Slice<Pair>, admission: Bytes }       // member = old `upstream`; provider = providers-library
-                                                         // entry name (D2, "" for an inline registration);
-                                                         // member_settings = old `provider` JSON (plane-owned keys)
-                                                         // `dialect`, `model` removed
-RouteRec.auth: reserved, must be 0 (caller class is D_ROUTE_CALLER)
-```
-
-### Retired in phase 2 (plane)
+### Superseded (plane; still in the 1.6.0 interface)
 Tags: `CAT_MODEL` 0x0115, `MINT` 0x011D, `MINTED` 0x011E, `CONNECT` 0x0121, `CONNECT_ANS` 0x0122, `MT_SCOPE` 0x0126,
 `MT_AUDIENCE` 0x0127, `CN_UPSTREAM` 0x0128, `CN_RETURN_TO` 0x0129, `MT_PREFIX` 0x014F, `MT_RECORD` 0x0150,
 `D_DIALECT` 0x0181, `D_DIALECT_AUTH` 0x0186, `DA_KEY_HEADER` 0x0187, `DA_OWN_HEADER` 0x0188, `DA_PASSTHROUGH_HEADER`
 0x0189, `DA_FAMILY` 0x018A, `DA_SIGN_SERVICE` 0x018B, `DA_REGION_AFTER` 0x018C, `DA_REGION_DEFAULT` 0x018D,
 `D_ROUTE_CRED_HEADER` 0x018E, `D_ROUTE_CHALLENGE` 0x019B, `RESOURCE_DIALECT` 0x016E, `RESOURCE_MODEL` 0x016F,
-`RESOURCE_POOL` 0x0172; plus the long-retired 0x0107..=0x0109 now listed.
+`RESOURCE_POOL` 0x0172. The long-retired 0x0107..=0x0109 are on `plane::RETIRED_TAGS`.
 Values: `AUTH_PRINCIPAL` 1, `AUTH_OPTIONAL` 2, `AUTH_PUBLIC` 4, `AUTH_TICKET` 8, `AUTH_SIGNED_INGRESS` 16,
 `AUTH_OPERATOR` 32, `MINT_ONCE`, `MAX_TICKET_RECORD`, `P_MINTED` 0x4000, `P_CONNECT` 0x1_0000, `CONNECT_BEGIN/STATUS/
 REVOKE`, `CONN_*`, `CARRIER_GRPC` 2, `CARRIER_WEBSOCKET` 3, `UNIT_TOKENS` 2, `W_MODEL` 0x100, `W_MAX_TOKENS` 0x103,
@@ -89,13 +71,6 @@ REVOKE`, `CONN_*`, `CARRIER_GRPC` 2, `CARRIER_WEBSOCKET` 3, `UNIT_TOKENS` 2, `W_
 `FC_CONTENT_POLICY` 10, `PRESENT_HEADER`/`PRESENT_SIGN` words, `USES_CONVERSATION`.
 Reworded (kept): `D_ATTEMPT_CLASS`, `D_ROUTE_RESOURCES`, `FB_ATTEMPT_USAGE`, `FB_PREPARED_ESTIMATES` (no plugin
 names; kind terms only); `D_PROVIDER_SCHEMA` = "the plane-owned keys of a providers-library entry".
-
-### busbar-contract/src/abi (plane slice)
-PlaneSnapshot fields `audience`, `resource_metadata`, `resource_facts` and the tail's `caller_credential_refusal`
-are retired in phase 2 (BA-E1..E3); core takes the audience from `<term>.routes.<id>` (D6) and resource metadata
-from auth config (BA-B1). New PlaneSnapshot fields (phase 1): `root_term: String`, `adopts_roots: Vec<(String,
-String)>`, `route_callers: Vec<(u32, u32)>`, `want_keys: Vec<String>`, `fact_keys: Vec<(u32, u32, String)>`,
-`refusal_envelope_routes: Vec<u32>`, `project_keys: Vec<String>`, `content_type: Option<String>`.
 
 ---
 
@@ -115,7 +90,7 @@ String)>`, `route_callers: Vec<(u32, u32)>`, `want_keys: Vec<String>`, `fact_key
 ### Call records (new)
 | Name | Num | Shape | Meaning |
 |---|---|---|---|
-| `V_METHOD` | 0x0119 | TEXT | VERIFY input (record form; phase-2 AuthReq carries it as a field) |
+| `V_METHOD` | 0x0119 | TEXT | VERIFY input (record form) |
 | `V_URL` | 0x011A | TEXT absolute URL | VERIFY input: scheme://authority/path?query as the client addressed it (proofs that bind the URL) |
 | `V_FIELD` | 0x011B | pair shape name → value | VERIFY input: every presented carrier declared by this instance, proof fields included, and nothing else |
 
@@ -127,15 +102,7 @@ String)>`, `route_callers: Vec<(u32, u32)>`, `want_keys: Vec<String>`, `fact_key
 ### Consts (new)
 `CF_HEADER: u32 = 1`, `CF_QUERY: u32 = 2`, `CF_COOKIE: u32 = 3`, `CF_PROOF: u32 = 1`, `SP_WELL_KNOWN: u32 = 1`.
 
-### P2-LAYOUT (auth)
-```
-AuthReq { flags: u32, _r: u32, method: Str, url: Str, fields: Slice<Pair>, peer: Str, tls_peer_cert: Bytes,
-          body: Bytes, issued: Bytes, now_s: u64 }   // path/query/authority -> url; headers -> fields (declared
-                                                     // carriers present + the signed-head fields a style needs,
-                                                     // listed by D_CARRIER with CF_PROOF)
-```
-
-### Retired in phase 2 (auth)
+### Superseded (auth; still in the 1.6.0 interface)
 Tags: `D_CRED_HEADER` 0x0180, `L_CODE_CHALLENGE` 0x0129, `L_CODE_VERIFIER` 0x012B.
 Kept, reworded: `L_NONCE` 0x012A = a single-use random value core minted and bound to the login's sealed state row;
 the plugin mints any protocol proof (PKCE) itself with the host `random` and digest services and keeps it in STATE
@@ -162,10 +129,7 @@ the plugin mints any protocol proof (PKCE) itself with the host `random` and dig
 replaces S_POOL). **`S_PLANE` (0x119) is WITHDRAWN** (E01-C7): it is in `hook::RETIRED_VALUES` now; a hook reads
 content by `S_CONTENT_TYPE` only; `S_INGRESS_PROTOCOL` retires with no replacement.
 
-### P2-LAYOUT (hook)
-`CandidateRec` loses `context_max` and `cost_per_mtok_micros` (capacity is a C_TAG_PAIR; price is C_COST_TERM).
-
-### Retired in phase 2 (hook)
+### Superseded (hook; still in the 1.6.0 interface)
 Tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRESS_PROTOCOL` 0x110, `S_STAGE_MODEL` 0x115,
 `C_HAS_CONTEXT_MAX` 8, `C_HAS_COST` 16, `USES_CONVERSATION`. Generic `CONVERSATION` (records 0x0030, vocab
 `conversation1`) and the PJ_* chat keys leave the interface.
@@ -185,7 +149,7 @@ Tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRESS_PROTOC
   rotation semantics (the APPEND answer record stays).
 - Record fields (`busbar-contract/src/export_stream.rs`): `attr.<key>` (one per FK_LABEL fact, opaque key/value) and
   `usage.<class>` (count per declared class). The `fields:` projection selects them by these text forms.
-- Retired in phase 2: `STREAM_PROMPTS` 7, `STREAM_COMPLETIONS` 8 (values); the fields Model, TokensIn, TokensOut,
+- Superseded (still in the 1.6.0 interface): `STREAM_PROMPTS` 7, `STREAM_COMPLETIONS` 8 (values); the fields Model, TokensIn, TokensOut,
   Messages, FinishReason; `D_DEST_PATH` 0x4000 rotate/keep keys (path only).
 
 ## Store (kind 1)
@@ -198,7 +162,7 @@ Tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRESS_PROTOC
   cells after the table id in each R0_ROW key); one TEXT 1.5.5 reference name per column, in R0_ROW value order.
   A row with no head, a duplicate name, an unknown role, or a cell count differing from its head: refused BOUNDS,
   nothing imported (DESIGN-REFINE §1; supersedes ARCH-X08's proposed `R0_ROW_NAMES`).
-- Retired in phase 2: `R0_KEY` 1, `R0_USAGE` 5, `R0_METERING` 6 column-order documentation (the values stay
+- Superseded (still in the 1.6.0 interface): `R0_KEY` 1, `R0_USAGE` 5, `R0_METERING` 6 column-order documentation (the values stay
   reserved).
 
 ## Transport (kind 7)
@@ -211,7 +175,7 @@ Tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRESS_PROTOC
 `D_PROTOCOL` (0x0181) = the protocol word a plane's T_PROTOCOL names (reworded). Datagram security wording:
 "secure datagram path" (D8). Consts: `SCH_TLS: u32 = 1`, `SCH_DATAGRAM: u32 = 2`.
 
-Added 19 Nov (SPEED-MEMLEAD, DONE 5 "memory meets or beats v1.5.5"; additive, nothing renamed or renumbered):
+Idle notice (additive, nothing renamed or renumbered):
 | Name | Num | Shape | Meaning |
 |---|---|---|---|
 | `D_IDLE` | 0x0187 | empty, ≤ 1 | The transport takes the idle notice. Core sends `E_IDLE` to no image that does not state it (an older image is never sent what it does not know). Loader: `TransportDeclares.idle`, `TransportPort::idle_notice()` (default false). |
@@ -231,21 +195,17 @@ TIMEOUT, UNAVAILABLE; a second CHILD in one parent unit answers the first result
 (`ChildAnswer { status: u16, body: SecureVec }`). Host side: `Need::Child { payload }`, `Needs::child` (a host
 that serves no grant answers DENIED). In the `mechanism!` block: moves CORE_FP like APPEND did.
 
-## Loader (plugin-loader adapters)
-A describe that states a tag on its kind's `RETIRED_TAGS` is refused `DescribeInvalid` naming the tag (phase 2;
-red test `retired_items.rs`: D_ROUTE_CRED_HEADER, CAT_MODEL; and an AUTH_TICKET route mask → refused).
-
-## Loader acceptance (phase 1, `crates/plugin-loader/src/adapters/plane.rs` `decode_describe`)
+## Loader acceptance (`crates/plugin-loader/src/adapters/plane.rs` `decode_describe`)
 Accepted and kept on `PlaneDescribe`: D_ROOT_TERM (`root_term`), D_ADOPTS_ROOT (`adopts_roots`), D_ROUTE_CALLER
 (`route_callers`), D_WANT_KEY (`want_keys`), D_FACT_KEY (`fact_keys`), D_REFUSAL_ENVELOPE (`refusal_envelope_routes`),
 D_PROJECT_KEY (`project_keys`), D_CONTENT_TYPE (`content_type`), D_LEGACY_CLASS (`legacy_classes`), D_GROUP_PATH
-(`group_paths`). A route with `RouteRec.auth == 0` loads when it states D_ROUTE_CALLER: the loader sets its mask to
+(`group_paths`), D_ROUTE_SPAN (`route_spans`), D_RETAIN_MAX (`retain_max`). A route with `RouteRec.auth == 0` loads when it states D_ROUTE_CALLER: the loader sets its mask to
 the class's equivalent (HOLDER → PRINCIPAL, or OPERATOR on a ROUTE_ADMIN route; ANYONE → OPTIONAL; SIGNED →
 PRINCIPAL: the bound auth instances yield the principal a unit is billed to; core's own signed-ingress verifier is
-not this class) so core keeps reading the mask until its consumers read the class. A route stating both may hold only its class's bits (HOLDER: PRINCIPAL|TICKET|OPERATOR; ANYONE: OPTIONAL|PUBLIC;
+not this class) and core reads that mask. A route stating both may hold only its class's bits (HOLDER: PRINCIPAL|TICKET|OPERATOR; ANYONE: OPTIONAL|PUBLIC;
 SIGNED: PRINCIPAL|SIGNED_INGRESS). A describe stating any tag on `plane::RETIRED_TAGS` is refused `describe.retired`.
-New call records (I_ISSUE_FOR_RESOURCE, CAT_MEMBER, T_PROTOCOL, RF_CONNECT_URL, PROJECT_FIELD, CONTENT) are accepted
-in plane answers when their core consumers land (they need new `PlaneOut` variants that the kernel must handle).
+Of the new call records, plane answers may carry I_ISSUE_FOR_RESOURCE, T_PROTOCOL, PROJECT_FIELD and CONTENT;
+core writes CAT_MEMBER and RF_CONNECT_URL into the plane's `render` input.
 
 ## SDK helpers (no interface number, no FP move)
 - `vocab::route1::caller_mask(class, flags) -> u32` (the one class→mask rule, used by the loader) and
@@ -253,8 +213,7 @@ in plane answers when their core consumers land (they need new `PlaneOut` varian
   Result<(), WriteFault>` (DESIGN-REFINE R6): writes D_ROUTE (auth 0) + D_ROUTE_ADMISSION + D_ROUTE_CALLER after
   `route1::check` accepts the route under its class's mask. `WriteFault { Rule(RouteFault), Caller, Full }`.
 - Feature `json` (R7): `json::is_document(&[u8]) -> bool` over `busbar_json::parse_foreign`, duplicate keys refused.
-- Feature `memio` (R8): `busbar_plugin_abi::memio::{exec, labels, output, records, reference}` (moved from
-  busbar-transport-http `busbar-kind-transport-hyper` at fdf7e39617; re-exports `MemIo`, `MemExec`, `MemLabels`,
+- Feature `memio` (R8): `busbar_plugin_abi::memio::{exec, labels, output, records, reference}` (re-exports `MemIo`, `MemExec`, `MemLabels`,
   `MemStream`, `MemTimer`, `Flushed`, `Ran`, `Ended`, `Shape`, `Output`). It pulls `hyper` (optional, only via
   `memio`; never in `default` or `host`).
 - Ports (R9): `busbar_ports::transport::{DeclaredScheme, TransportDeclares}`; `TransportPort::{schemes,
