@@ -45,8 +45,8 @@ use super::port_probes::ProbeFar;
 use super::port_serve::{Ran, SessionRun};
 use super::port_session::{Owned, SessionError, UpExchange};
 use super::port_upstream::{
-    Candidate, Chunk, Failure, Members, ProbeOutcome, SendFailed, TargetIdentity, UpChunks, UpOpen,
-    UpReply, UpSend, Wants, Whole,
+    target_flags, Candidate, Chunk, Failure, Members, ProbeOutcome, SendFailed, TargetIdentity,
+    UpChunks, UpOpen, UpReply, UpSend, Wants, Whole,
 };
 use super::request_admission::{AdmittedRequest, RequestPoolReceipt, RequestWalk};
 use super::route::{operator_name, FarEnd, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
@@ -682,13 +682,14 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                 Pick::Member {
                     name,
                     pool,
+                    passthrough,
                     provider,
-                    ..
                 } => {
                     let Some(target) = (s.targets)(&pool, &name) else {
                         continue;
                     };
-                    // The plane's candidate states its pool and member as its own text.
+                    // The plane's candidate states its pool and member as its own text, and whether
+                    // this attempt presents the caller's own credential (TGT_CALLER_OWNED).
                     let candidate = Candidate {
                         pool: pool.as_str().into(),
                         upstream: String::from_utf8_lossy(operator_name(name.as_bytes())).into(),
@@ -697,7 +698,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                         resource: target.resource,
                         provider: target.provider,
                         base_path: target.base_path,
-                        flags: target.flags,
+                        flags: target_flags(target.flags, passthrough),
                         params: target.params,
                     };
                     // VERIFY (ONE-PATH step 2): a member the operator's approval does not cover is
@@ -1654,7 +1655,8 @@ impl ProbeFar for EgressProbes {
             upstream: selected.name().into(),
             provider: target.provider,
             base_path: target.base_path,
-            flags: target.flags,
+            // A probe presents no caller's credential (a member that relays one is never probed).
+            flags: target_flags(target.flags, false),
             params: target.params,
         })
     }

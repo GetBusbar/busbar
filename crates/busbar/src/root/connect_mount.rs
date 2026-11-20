@@ -19,20 +19,16 @@ use busbar_contract::route::{RouteAuth, RouteMethod};
 use busbar_kernel::connections::{ConnectLogins, ConnectSeats, CONNECT_PATH};
 use busbar_kernel::core_routes::CoreRouter;
 use busbar_kernel::governance::GovCtx;
-use busbar_ports::auth::AuthPort;
 
 /// Every plane seat's caller connections, as the boot built them.
 pub(crate) type Seats = ConnectSeats<super::min3_boot::Records>;
 
 /// The boot's opened auth instances, by configured name: what a caller connection logs in through.
-pub(crate) struct AuthLogins(pub(crate) Arc<super::min3_auth::AuthSet>);
-
-impl ConnectLogins for AuthLogins {
-    fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>> {
-        self.0
-            .get(instance)
-            .map(|opened| Arc::clone(&opened.opened.port))
-    }
+pub(crate) fn auth_logins(auth: &super::min3_auth::AuthSet) -> ConnectLogins {
+    ConnectLogins::new(
+        auth.in_opened_order()
+            .map(|(name, opened)| (name, Arc::clone(&opened.opened.port))),
+    )
 }
 
 /// The lines [`mount_routes`] mounts, for the listener's route table.
