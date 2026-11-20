@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use busbar_contract::json::JsonValueTrait as _;
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 
 /// An edit applied to the built boot App before its admin authority and listener slots are
