@@ -121,7 +121,10 @@ pub fn encode_view(w: &mut impl Writer, v: &HookView<'_>) -> Result<(), Full> {
 fn candidate(w: &mut impl Writer, c: &CandidateIn<'_>) -> Result<(), Full> {
     // The tail is nested records after the Pod: a Pod head cannot ride `put_nested`.
     let mut tail = Reply::new();
+    // The member's name: C_MEMBER is the generic view's record; C_MODEL carries the same name for
+    // a hook built before it, until E01 phase 2 retires C_MODEL.
     tail.put_text(tag::C_MODEL, c.model)?;
+    tail.put_text(tag::C_MEMBER, c.model)?;
     tail.put_text(tag::C_PROVIDER, c.provider)?;
     if let Some(t) = c.tier {
         tail.put_text(tag::C_TIER, t)?;
@@ -393,6 +396,7 @@ mod tests {
             inner_tags,
             [
                 tag::C_MODEL,
+                tag::C_MEMBER,
                 tag::C_PROVIDER,
                 tag::C_TIER,
                 tag::C_TAG,
@@ -402,22 +406,23 @@ mod tests {
             ]
         );
         assert_eq!(inner[0].1, b"m0");
-        assert_eq!(inner[2].1, b"gold");
+        assert_eq!(inner[1].1, b"m0");
+        assert_eq!(inner[3].1, b"gold");
         let nested0 = Records::new(tail0).collect::<Result<Vec<_>, _>>().unwrap();
-        let (t0, c0) = nested0[5].pod_tail::<CostTermRec>().unwrap();
+        let (t0, c0) = nested0[6].pod_tail::<CostTermRec>().unwrap();
         assert_eq!(
             (t0.price_per_unit, t0.expected_units, t0.flags),
             (0.5, 10.0, 0)
         );
         assert_eq!(c0, b"input");
-        let (t1, c1) = nested0[6].pod_tail::<CostTermRec>().unwrap();
+        let (t1, c1) = nested0[7].pod_tail::<CostTermRec>().unwrap();
         assert!(t1.price_per_unit.is_nan());
         assert_eq!(t1.flags, abi::COST_UNPRICED);
         assert_eq!(c1, b"output");
         // A candidate with no tier has no C_TIER record.
         let (_, tail1) = all[7].pod_tail::<CandidateRec>().unwrap();
         let t: Vec<u16> = recs(tail1).iter().map(|r| r.0).collect();
-        assert_eq!(t, [tag::C_MODEL, tag::C_PROVIDER]);
+        assert_eq!(t, [tag::C_MODEL, tag::C_MEMBER, tag::C_PROVIDER]);
         // Budgets.
         let (b1, bt1) = all[8].pod_tail::<BudgetRec>().unwrap();
         assert_eq!(
@@ -463,6 +468,47 @@ mod tests {
         encode_view(&mut w, &v).unwrap();
         let order: Vec<u16> = recs(w.as_bytes()).iter().map(|r| r.0).collect();
         assert_eq!(order, [tag::P_FIELD]);
+    }
+
+    /// ARCH-E13 (CC-17, the generic hook view, docs/plugin-interface-1.6-growth.md "Hook (kind 4)"):
+    /// every candidate names its member as C_MEMBER, the record the shipped hooks select and forward
+    /// a member by (hook-complexity's tier lists, hook-webrequest's `member`). C_MODEL rides beside
+    /// it until E01 phase 2 retires it.
+    #[test]
+    fn a_candidate_names_its_member() {
+        let cands = [CandidateIn {
+            rec: cand(0, 0),
+            model: "member-a",
+            provider: "p0",
+            tier: None,
+            tags: &[],
+            cost_terms: &[],
+        }];
+        let v = HookView {
+            signals: &[],
+            fields: &[],
+            candidates: &cands,
+            budgets: &[],
+            conversation: None,
+            content_type: None,
+            body: None,
+            identity: None,
+        };
+        let mut w = Reply::new();
+        encode_view(&mut w, &v).unwrap();
+        let all: Vec<_> = Records::new(w.as_bytes()).map(|r| r.unwrap()).collect();
+        assert_eq!(all.len(), 1);
+        let (_, tail) = all[0].pod_tail::<CandidateRec>().unwrap();
+        let members: Vec<Vec<u8>> = recs(tail)
+            .into_iter()
+            .filter(|r| r.0 == tag::C_MEMBER)
+            .map(|r| r.1)
+            .collect();
+        assert_eq!(
+            members,
+            [b"member-a".to_vec()],
+            "one C_MEMBER per candidate"
+        );
     }
 
     /// E01 phase 2 item 5 (ARCH-E13): a plane's CONTENT goes to the hook under the type the plane

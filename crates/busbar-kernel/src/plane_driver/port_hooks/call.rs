@@ -13,7 +13,7 @@ use super::super::port_auth::Subject;
 use super::super::RoutedScope;
 use super::{Call, Candidates, Projection, Selected};
 
-/// One stage event's facts (a tap's): at most five today, held without a list of their own.
+/// One stage event's facts (a tap's): at most six today, held without a list of their own.
 pub(super) type StageFacts = smallvec::SmallVec<[(u32, FactVal); 6]>;
 
 /// What one hook call is shown. Everything that can outlive the caller (a timed-out hook keeps
