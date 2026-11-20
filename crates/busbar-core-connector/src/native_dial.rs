@@ -147,7 +147,7 @@ pub struct Located {
     /// `host:port` as the judge reads it (an IPv6 literal keeps its brackets).
     pub authority: String,
     /// The name offered in SNI where secured (the host, without brackets); `None` in the clear.
-    pub name: Option<String>,
+    pub name: Option<Arc<str>>,
     /// The dial runs connection security from its first byte.
     pub secure: bool,
     /// The carrier the scheme means when the plane says `CARRIER_DEFAULT`.
@@ -207,7 +207,7 @@ pub fn locate(target: &str) -> Result<Located, LocateRefused> {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     Ok(Located {
         authority: format!("{host}:{port}"),
-        name: secure.then(|| bare.to_owned()),
+        name: secure.then(|| Arc::from(bare)),
         secure,
         carrier,
         scheme: row,

@@ -485,12 +485,6 @@ pub(crate) fn forget_owned<K: Eq + Hash, V>(map: &mut HashMap<K, V>, owned: impl
     map.retain(|k, _| !owned(k));
 }
 
-/// An owned copy of an optional name (a dialled connection's pool key), once, as the connection is
-/// dialled.
-pub(crate) fn owned_name(name: Option<&str>) -> Option<String> {
-    name.map(str::to_owned)
-}
-
 /// `text` lower-cased, the key a dialled connection is pooled and anchored under.
 pub(crate) fn lowered(text: &str) -> String {
     text.to_ascii_lowercase()
@@ -572,7 +566,7 @@ fn connection_facts(
     conn: &crate::native_dial::NativeConnection,
 ) -> busbar_contract::transport::ConnFacts {
     busbar_contract::transport::ConnFacts {
-        sni: conn.located().name.clone(),
+        sni: conn.located().name.as_deref().map(str::to_owned),
         alpn: conn
             .agreed_alpn()
             .map(|p| String::from_utf8_lossy(p).into_owned()),
