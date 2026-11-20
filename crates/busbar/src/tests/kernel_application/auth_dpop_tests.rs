@@ -49,7 +49,6 @@ async fn no_authorization_server(tag: &str) -> Arc<busbar_kernel::state::App> {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "corp": { "module": oidc_module, "settings": common::credentials::settings(AUDIENCE) }
         },

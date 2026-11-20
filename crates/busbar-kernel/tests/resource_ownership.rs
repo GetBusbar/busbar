@@ -72,8 +72,14 @@ fn disk_candidate_refuses_named_collisions_before_applying_any_overlay() {
                 !error.contains("other-module"),
                 "no definition contents: {error}"
             );
+            // ROOT-TERM-CUT: the overlay's root fee applies to the llm plane's fees (E07 P6).
             assert_eq!(
-                loaded.deploy.per_request_fee, 0,
+                loaded
+                    .deploy
+                    .plane_fees
+                    .get("llm")
+                    .map_or(0, |f| f.per_request),
+                0,
                 "preflight precedes root mutation"
             );
         }
@@ -95,7 +101,8 @@ fn disk_candidate_allows_clearing_the_conflicting_section_before_admission() {
         candidate.identity_providers["same"].module,
         "fixture-module"
     );
-    assert_eq!(candidate.per_request_fee, 77);
+    // ROOT-TERM-CUT: the overlay's root fee applies to the llm plane's fees (E07 P6).
+    assert_eq!(candidate.plane_fees["llm"].per_request, 77);
 }
 
 #[test]
@@ -187,5 +194,13 @@ fn clearing_one_section_does_not_admit_a_collision_in_another() {
     loaded.overlay_doc = Some(doc);
     let error = loaded.disk_candidate().map(|_| ()).unwrap_err();
     assert!(error.contains("export.same"), "{error}");
-    assert_eq!(loaded.deploy.per_request_fee, 0);
+    // ROOT-TERM-CUT: the overlay's root fee applies to the llm plane's fees (E07 P6).
+    assert_eq!(
+        loaded
+            .deploy
+            .plane_fees
+            .get("llm")
+            .map_or(0, |f| f.per_request),
+        0
+    );
 }
