@@ -51,13 +51,13 @@
     {
       "repo": "busbar-auth-webhook-signature",
       "url": "https://github.com/GetBusbar/busbar-auth-webhook-signature",
-      "commit": "eede972bcc0f0c3eb4a53daf4fea02fde7eff156",
+      "commit": "c110ca52888bff3a63198d3dbce1a9b664b982bf",
       "package": "busbar-auth-webhook-signature-plugin",
       "kind": "auth",
       "alias": "webhook-signature",
       "image": "libbusbar_auth_webhook_signature_plugin.so",
       "declares": "auth-webhook-signature/declares.json",
-      "lock_sha256": "ac51e91946c99b84da5cb312d5e228c7d5060f40d622f03d386d0d1986afe118"
+      "lock_sha256": "009ed9ffef4d05333bfcfb1380104d6bc990ef44a1b14bde1a3f19b20c5063b5"
     },
     {
       "repo": "busbar-export-file",
@@ -222,13 +222,13 @@
     {
       "repo": "busbar-auth-oidc",
       "url": "https://github.com/GetBusbar/busbar-auth-oidc",
-      "commit": "a4b88e82b6bfc022630548c5097ca06a40f844e1",
+      "commit": "69939f0c8b6428e325fb74aba7b1686ca8268456",
       "package": "busbar-auth-oidc-plugin",
       "kind": "auth",
       "alias": "oidc",
       "image": "libbusbar_auth_oidc_plugin.so",
       "declares": "auth-oidc/declares.json",
-      "lock_sha256": "83f7ba2f4297c07ddf1114bade8ed88d69599b3328e1a98329a1cd90262631e7",
+      "lock_sha256": "5a49dfa38a6de66e6ddf425adea9aac94ea4349e16d32afcea09d0f9b1726058",
       "former_names": [
         "busbar-auth-oidc-plugin"
       ]
