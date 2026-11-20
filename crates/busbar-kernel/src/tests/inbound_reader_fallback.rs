@@ -239,7 +239,7 @@ fn mixed_bound(
         admin_chain: Default::default(),
         admin_modules,
         public_url: Default::default(),
-        oauth_as: Default::default(),
+        issuer: Default::default(),
         demotion_record: Default::default(),
         amendments: Default::default(),
         planes: Default::default(),
