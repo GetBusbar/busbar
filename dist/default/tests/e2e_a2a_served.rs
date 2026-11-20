@@ -162,7 +162,6 @@ fn e2e_a2a_served_register_connect_approve_call() {
         .mint(&json!({
             "name": "e2e-a2a-served",
             "audience": format!("http://127.0.0.1:{}/a2a", node.data),
-            "allowed_scopes": [{ "kind": "agent", "value": AGENT }],
         }))
         .token;
 
