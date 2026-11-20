@@ -268,6 +268,9 @@ pub(crate) struct Factory {
     node: Arc<super::plane_node::Node>,
     observers: Arc<super::export_observer::ExportObservers>,
     boot_has_exports: bool,
+    /// The kernel the admin trust verbs decide in ([`super::serve::admin_trust`]): every candidate's
+    /// kernel judges in its trust book, so there is one book across generations (A2T-RELOAD).
+    trust: Arc<busbar_kernel::host_services::KernelServices>,
 }
 
 impl Factory {
@@ -279,6 +282,7 @@ impl Factory {
         listeners: Arc<super::min3_listener_plan::NativeListenerPlan>,
         node: Arc<super::plane_node::Node>,
         observers: Arc<super::export_observer::ExportObservers>,
+        trust: Arc<busbar_kernel::host_services::KernelServices>,
     ) -> Arc<Self> {
         Arc::new(Self {
             process,
@@ -289,6 +293,7 @@ impl Factory {
             node,
             observers,
             boot_has_exports: native.has_exports(),
+            trust,
         })
     }
 
@@ -351,7 +356,10 @@ impl Candidate {
             let epoch = app
                 .prepared_generation()
                 .ok_or("native candidate has no durable publication reservation")?;
-            let services = super::serve::compose(dest, app, Arc::clone(&owner.core));
+            // The one trust book: the admin trust verbs decide in it, and this generation's seats read it
+            // from the moment they are composed (A2T-RELOAD), never a fresh book of their own.
+            let services =
+                super::serve::compose_next(dest, app, Arc::clone(&owner.core), &owner.trust);
             let observations = owner.observers.reserve(ready.export_names())?;
             let (_, mut workers, _exports, native, selected) = super::min3_boot::finish_with_store(
                 ready,

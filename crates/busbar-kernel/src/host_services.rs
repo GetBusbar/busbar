@@ -1804,6 +1804,17 @@ impl KernelServices {
         self
     }
 
+    /// ONE TRUST BOOK ACROSS GENERATIONS (A2T-RELOAD; DECISIONS-LOG TRUST-BOOT): this kernel judges and decides in
+    /// `serving`'s own book, never in a fresh one. A reload's kernel built over it re-admits its plane instances
+    /// into the book the admin trust verbs decide in ([`crate::trust::plane_book::CoreTrustBook::admit`] keeps a
+    /// same-pin counterparty's state and never undoes a decision made while it reads), so no window exists in
+    /// which a decision lands in a book the serving generation does not read.
+    #[must_use]
+    pub fn sharing_trust_book(mut self, serving: &KernelServices) -> Self {
+        self.trust = Arc::clone(&serving.trust);
+        self
+    }
+
     /// Admit `label`'s declared facts. Runs when a plane instance is admitted (boot, reload),
     /// never on a request. The label is the caller's own shared one: it keys the instance here
     /// and names it in a refusal, and is copied for neither.
