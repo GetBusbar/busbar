@@ -428,12 +428,12 @@ async fn kinds_revision_moves_on_instance_change() {
         "the reconfigured instance's ETag moves"
     );
     assert!(
-        etag_of(&limits_before, "process").is_some(),
+        etag_of(&limits_before, "ledger").is_some(),
         "the untouched instance is listed with its ETag"
     );
     assert_eq!(
-        etag_of(&limits_before, "process"),
-        etag_of(&limits_after, "process"),
+        etag_of(&limits_before, "ledger"),
+        etag_of(&limits_after, "ledger"),
         "an untouched instance's ETag does not"
     );
     s.finish();
