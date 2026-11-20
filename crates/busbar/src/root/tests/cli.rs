@@ -174,7 +174,13 @@ fn secret_ref_validate_resolves_documented_env_and_file_references_as_boot_does(
             serde_json::to_string(&document).expect("the document encodes"),
         )
         .expect("write config.yaml");
-        super::validate_judged(&config, Some(&providers), false)
+        // As `main`'s `--validate` runs it: one worker drives the opens and `check`'s secret reads.
+        busbar_kernel::rt::multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("the validation runtime")
+            .block_on(super::validate_judged(&config, Some(&providers), false))
             .map(drop)
             .map_err(|refused| refused.render())
     };

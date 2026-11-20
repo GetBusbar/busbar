@@ -121,6 +121,8 @@ pub(crate) fn render_help(ver: &str) -> String {
 
 pub(crate) enum Parsed {
     Exit(i32),
+    /// `--validate`: `main` awaits [`validate_config_command`] under its one validation runtime.
+    Validate,
     Serve,
 }
 
@@ -244,9 +246,15 @@ pub(crate) fn argv() -> &'static Argv {
 /// Explicit informational commands exit; ordinary startup owns data upgrades.
 pub(crate) fn handle_cli_flags() -> Parsed {
     let argv = argv();
-    early_cli_flags_of(argv)
-        .or_else(|| ordinary_cli_flags_of(argv))
-        .map_or(Parsed::Serve, Parsed::Exit)
+    if let Some(code) = early_cli_flags_of(argv) {
+        return Parsed::Exit(code);
+    }
+    // `--validate` opens the linked secret and auth instances: it is one async judgement that
+    // `main` runs under the process's runtime entry, never a runtime of its own here.
+    if usage(argv) == Ok(false) && argv.words.first().map(String::as_str) == Some(OPTION_VALIDATE) {
+        return Parsed::Validate;
+    }
+    ordinary_cli_flags_of(argv).map_or(Parsed::Serve, Parsed::Exit)
 }
 
 /// The exiting arms that need no plugin state (WP1-GAP r3 §1.2, B-N1, B2): usage refusals,
@@ -388,7 +396,6 @@ fn ordinary_cli_flags_of(argv: &Argv) -> Option<i32> {
             }
             Some(EXIT_SUCCESS)
         }
-        Some(OPTION_VALIDATE) => Some(validate_config_command()),
         Some(OPTION_LIST_PLUGINS) => Some(list_plugins_command()),
         #[cfg(feature = "test-harness")]
         Some(OPTION_STORE_KIT) => Some(super::store_kit_run::command(&argv.words[1..])),
@@ -474,7 +481,8 @@ impl ValidateRefusal {
 
 /// `--validate`'s offline judgement of the authored bytes: load, overlay, resolve, overlay merge
 /// and `config_validate::check`. Reads files only; never opens a Store or loads plugin code.
-pub(crate) fn validate_judged(
+/// Runs on a multi-thread runtime: `check`'s synchronous secret reads dispatch onto its worker.
+pub(crate) async fn validate_judged(
     config_path: &std::path::Path,
     providers_override: Option<&std::path::Path>,
     ignore_overlay: bool,
@@ -516,13 +524,8 @@ pub(crate) fn validate_judged(
     };
     // LEDGER S-R38 (P077): the linked secret instances (env, file) open offline as boot's step 2a opens them,
     // so every reference boot resolves through them resolves here too (`resolve_builtins` below), and each
-    // provider credential is judged by its auth image's `open` as boot judges it. The runtime drives the
-    // opens and every later resolution; both close when this function returns.
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .map_err(|error| ValidateRefusal::Load(format!("the validation runtime: {error}")))?;
+    // provider credential is judged by its auth image's `open` as boot judges it. The caller's runtime drives
+    // the opens and every later resolution; the opened instances close when this function returns.
     let process = crate::root::boot::images::process().map_err(ValidateRefusal::Load)?;
     let images = crate::root::boot::images::prepare(
         &process,
@@ -530,13 +533,8 @@ pub(crate) fn validate_judged(
     )
     .map_err(|refusal| ValidateRefusal::Load(refusal.0))?;
     let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
-    let opened = runtime
-        .block_on(crate::root::min3_boot::ValidateOpened::open(
-            &process,
-            images.images,
-            &cfg,
-            guard,
-        ))
+    let opened = crate::root::min3_boot::ValidateOpened::open(&process, images.images, &cfg, guard)
+        .await
         .map_err(ValidateRefusal::Load)?;
     // The native secret images the start stage prepared (WP3 step 2): one source for every reader.
     let registry = config_validate::check(
@@ -551,7 +549,7 @@ pub(crate) fn validate_judged(
         },
     )
     .map_err(ValidateRefusal::Check)?;
-    let refusals = runtime.block_on(opened.outbound_refusals(&cfg));
+    let refusals = opened.outbound_refusals(&cfg).await;
     if !refusals.is_empty() {
         return Err(ValidateRefusal::Check(config_validate::Refusal::Config(
             refusals,
@@ -565,7 +563,7 @@ pub(crate) fn validate_judged(
     })
 }
 
-pub(crate) fn validate_config_command() -> i32 {
+pub(crate) async fn validate_config_command() -> i32 {
     for note in crate::root::retired_env::check_launch_env(|n| std::env::var_os(n)) {
         eprintln!("[warn] {note}");
     }
@@ -578,7 +576,7 @@ pub(crate) fn validate_config_command() -> i32 {
         cfg,
         loaded,
         registry,
-    } = match validate_judged(&config_path, providers_override.as_deref(), ignore_overlay) {
+    } = match validate_judged(&config_path, providers_override.as_deref(), ignore_overlay).await {
         Ok(v) => v,
         Err(refusal) => {
             eprintln!("{}", refusal.render());

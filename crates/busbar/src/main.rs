@@ -343,6 +343,7 @@ fn main() {
 
     match root::cli::handle_cli_flags() {
         root::cli::Parsed::Exit(code) => root::exit::exit(code),
+        root::cli::Parsed::Validate => root::exit::exit(validate_command()),
         root::cli::Parsed::Serve => {}
     }
 
@@ -401,6 +402,25 @@ fn main() {
     // Every return from `run` (a one-shot command, a serve-and-shutdown) leaves here, so an
     // unpublished first start is handed over on a normal return too (FIRST-START-TAKEOVER §2.7).
     root::exit::exit(0);
+}
+
+/// `--validate` (LEDGER S-R38, P077): the offline judgement is one async command on its own runtime, whose one
+/// worker drives the linked secret and auth opens and every synchronous secret read `config_validate::check`
+/// dispatches onto it; the opened instances close before the runtime does.
+fn validate_command() -> i32 {
+    match busbar_kernel::rt::multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime.block_on(root::cli::validate_config_command()),
+        Err(error) => {
+            let refusal =
+                root::cli::ValidateRefusal::Load(format!("the validation runtime: {error}"));
+            eprintln!("{}", refusal.render());
+            1
+        }
+    }
 }
 
 /// The control listener, line carrier and callbacks use the same detached custody as data workers.

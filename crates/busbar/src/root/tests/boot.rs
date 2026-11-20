@@ -856,7 +856,7 @@ pub(super) fn constructor_child(validate: bool) -> ! {
     crate::register_root();
     crate::register_diagnostics();
     if validate {
-        crate::root::exit::exit(crate::root::cli::validate_config_command());
+        crate::root::exit::exit(crate::validate_command());
     }
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
