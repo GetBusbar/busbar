@@ -200,6 +200,16 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
     })
     .await
     .is_ok();
+    // The recovery operations the money book still holds in RAM (the list caps at 1,001), by
+    // kind and state.
+    let recovery = governance.recovery().list(None, 1001).await.map(|items| {
+        let mut by = std::collections::BTreeMap::<String, usize>::new();
+        for item in &items {
+            *by.entry(format!("{:?}/{:?}", item.kind, item.state))
+                .or_default() += 1;
+        }
+        by
+    });
     let held =
         format!(
         "settled: {settled} in {:?}, installed {}, lacking [terminal, line, journal, checkpoint, \
