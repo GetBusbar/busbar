@@ -266,9 +266,9 @@ where
     busbar_core_admin::install();
     // The operator credential's binding, installed as the production boot installs it.
     busbar_kernel::preflight::install_operator(root::auth_bindings::operator_binding());
-    // A present rate card is judged against the billable classes the admitted plane images
-    // declare, as `main.rs` (`register_root`) installs it: the fixture boots only a card
-    // production accepts.
+    // A present rate card is judged against what the admitted plane images declared they bill,
+    // as `main`'s `register_root` installs it: a card production refuses as incomplete never
+    // boots here.
     busbar_kernel::config_validate::install_declared_units(root::migrate::declared_units);
     root::connector::install_io_reactor();
 
@@ -760,6 +760,8 @@ impl ScriptedUpstream {
 const MODEL: &str = "fixture-model";
 /// The plane deployment's one pool, the anonymous caller's whole grant.
 const POOL: &str = "fixture";
+/// The serving fixture's one pool ([`with_native_fixture_serving`]): a request names it.
+pub(crate) const SERVING_POOL: &str = "served";
 
 /// The card the plane deployment states: [`MODEL`] per token, every open class explicit 0, no
 /// flat fee.
@@ -877,8 +879,9 @@ fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
 /// The fixture serving one configured instance of the linked LLM plane (OpenAI dialect): the
 /// provider at the loopback `upstream` URL and `model` on it, priced by `card`, with the `keys`
 /// data chain over a configured signing key (`auth.signing_key: { file: .. }`, the documented
-/// reference) so [`NativeFixture::mint`] keys are verified. Served and billed as production
-/// composes it ([`served_over`]).
+/// reference) so [`NativeFixture::mint`] keys are verified, and one pool [`SERVING_POOL`] over
+/// `model`: a request names the pool, as callers address the gateway. Served and billed as
+/// production composes it ([`served_over`]).
 pub(crate) async fn with_native_fixture_serving<F, Fut>(
     card: RateCard,
     model: &str,
@@ -910,7 +913,7 @@ pub(crate) async fn with_native_fixture_serving<F, Fut>(
             digest = busbar_kernel::test_hooks::operator::SETTINGS_SHA256,
             key = signing_key.display().to_string()
         ),
-        "",
+        &format!("  {SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n"),
     );
     with_native_fixture(deployment, exercise).await;
     std::fs::remove_dir_all(&keys).expect("remove the signing key's directory");

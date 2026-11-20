@@ -25,7 +25,7 @@
 use super::*;
 
 use crate::native_listener_fixture::{
-    llm_lane_units, with_native_fixture_serving, NativeFixture, RateCard,
+    llm_lane_units, with_native_fixture_serving, NativeFixture, RateCard, SERVING_POOL,
 };
 use crate::root::units_admin::{AuditView, NodeAudit};
 use busbar_contract::caps::{Abort, Outcome, ReasonCode};
@@ -130,7 +130,7 @@ fn chat(addr: std::net::SocketAddr, key: &str, stream: bool) -> reqwest::Request
         .post(format!("http://{addr}/v1/chat/completions"))
         .bearer_auth(key)
         .json(&serde_json::json!({
-            "model": MODEL,
+            "model": SERVING_POOL,
             "stream": stream,
             "messages": [{"role": "user", "content": "ping"}],
         }))
@@ -249,9 +249,20 @@ async fn served(fixture: &NativeFixture, addr: std::net::SocketAddr, key: &str) 
         .send()
         .await
         .expect("the unit is answered");
-    assert_eq!(response.status(), 200, "the plane serves the model");
-    let id = request_id(&response);
-    response.bytes().await.expect("the whole answer reads");
+    let status = response.status();
+    let id = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let body = response.bytes().await.expect("the whole answer reads");
+    assert_eq!(
+        status,
+        200,
+        "the plane serves the pool: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let id = id.expect("every answer of an opened unit names it");
     retire_all(fixture).await;
     let record = exactly_one(fixture, before, &id, "served").await;
     assert_eq!(record.outcome.unit_end, Outcome::Completed);
