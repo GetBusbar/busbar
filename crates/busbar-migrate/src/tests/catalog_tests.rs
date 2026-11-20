@@ -106,9 +106,12 @@ fn an_unchanged_catalog_plans_no_file() {
         &facts(),
     );
     assert_eq!(handed, None);
-    // 1b always reports the overlay it looked for (package 2); the chain itself changed nothing.
+    // 1b always reports the overlay it looked for (package 2) and, from 1.5.5, where the log filter
+    // now lives (UD-45); the chain itself changed nothing.
     assert!(
-        report.iter().all(|line| line.starts_with("overlay: ")),
+        report
+            .iter()
+            .all(|line| line.starts_with("overlay: ") || line == crate::LOG_SURFACE_LINE),
         "{report:?}"
     );
     assert!(!scratch.dir().join("providers.busbar-1.6.yaml").exists());
