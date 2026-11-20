@@ -69,6 +69,8 @@ type Respond = Box<dyn FnMut(&Seen) -> Vec<Out> + Send>;
 /// A framer whose answers a test writes: every call is recorded, every charge kept.
 pub(crate) struct Script {
     pub(crate) quarantined: bool,
+    /// The framer's image stated D_IDLE: the session sends it the idle notice.
+    pub(crate) idle_notice: bool,
     respond: Respond,
     /// A framer that answers from borrowed statics and records nothing (the cost runs): the script
     /// then allocates nothing itself, so what is counted is the session's own.
@@ -267,6 +269,7 @@ async fn rejected_upgrade_retires_original_tcp_writer_before_failed_receipt() {
 pub(crate) fn lean_script(lean: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>))) -> Script {
     Script {
         quarantined: false,
+        idle_notice: false,
         respond: Box::new(|_| Vec::new()),
         lean: Some(lean),
         seen: Arc::default(),
@@ -303,6 +306,7 @@ fn scripted_stating(
     let dropped = Arc::new(AtomicU64::new(0));
     let script = Script {
         quarantined,
+        idle_notice: false,
         respond,
         lean: None,
         seen: Arc::clone(&seen),

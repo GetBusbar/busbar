@@ -257,6 +257,9 @@ impl<'de> Deserialize<'de> for PoolMember {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct RichMember {
+            /// `name` is the one member shape every plane's group is written in (ROOT-TERM-CUT;
+            /// migrate writes a 1.5.5 `{model: x}` as `{name: x}`); `model` is the 1.5.5 spelling.
+            #[serde(alias = "name")]
             model: String,
             #[serde(default = "default_weight")]
             weight: u32,
