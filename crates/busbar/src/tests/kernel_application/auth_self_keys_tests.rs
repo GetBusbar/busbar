@@ -109,7 +109,7 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
     common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("write the configured operator secret");
     let signing = directory.join("signing-key");
@@ -306,7 +306,7 @@ async fn existing_self_leaf_refuses_a_changed_team_before_issue_or_refresh() {
         let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
         common::credentials::install_auth_plugin(&directory, &oidc_module, true);
         // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
-        let operator = busbar_kernel::config::operator_provider();
+        let operator = crate::root::test_plugins::bind_operator();
         let operator_secret = directory.join("operator-token");
         std::fs::write(&operator_secret, "admintok").expect("write the configured operator secret");
         let signing = directory.join("signing-key");
@@ -467,7 +467,7 @@ async fn existing_self_leaf_with_matching_team_reuses_the_snapshot_without_persi
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
     common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("write the configured operator secret");
     let signing = directory.join("signing-key");
@@ -616,7 +616,7 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
         let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
         common::credentials::install_auth_plugin(&directory, &oidc_module, true);
         // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
-        let operator = busbar_kernel::config::operator_provider();
+        let operator = crate::root::test_plugins::bind_operator();
         let operator_secret = directory.join("operator-token");
         std::fs::write(&operator_secret, "admintok").expect("write the configured operator secret");
         let signing = directory.join("signing-key");
@@ -860,7 +860,7 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
             let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
             common::credentials::install_auth_plugin(&directory, &oidc_module, true);
             // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
-            let operator = busbar_kernel::config::operator_provider();
+            let operator = crate::root::test_plugins::bind_operator();
             let operator_secret = directory.join("operator-token");
             std::fs::write(&operator_secret, "admintok")
                 .expect("write the configured operator secret");
