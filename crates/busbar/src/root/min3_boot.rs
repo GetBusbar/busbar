@@ -581,9 +581,9 @@ pub(super) fn plane_instances(
         }
         let config = match sections.get(name.as_str()) {
             Some(section) => {
-                // The section reaches the plane as written but for its pools' core-owned words
-                // (`plane_seats::plane_section`: a pool's `breaker:` and a member's tier are the
-                // walk's): the plane owns and validates the rest of its documented block,
+                // The section reaches the plane as written but for core's words
+                // (`plane_seats::plane_section`: the section's `hooks:` and `usage_observations:`,
+                // a pool's `breaker:` and a member's tier): the plane owns and validates the rest of its documented block,
                 // `canonical_uri` included (core also reads the audience off it, [`plane_audiences`]).
                 // A credential `${VAR}` fill is bound back to its reference (`filled::plane_bound`), so
                 // the plane is handed a handle at a position it declared and never the bytes (F:154).
