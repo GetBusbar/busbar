@@ -127,7 +127,7 @@ struct RegistrationWindow {
 
 impl super::shared::Shared {
     /// Every schema the issuer's store scope holds: named once, when the scope is opened.
-    pub(crate) fn schemas() -> Vec<String> {
+    pub(crate) fn schemas() -> Vec<&'static str> {
         [
             "bucket", "family", "uc", "key", "ix.tok", "ix.rt", "ix.code", "ix.par", "ix.dev",
             "ix.cons", "ix.fam", "ix.subj", "session", "stake", "replay",
