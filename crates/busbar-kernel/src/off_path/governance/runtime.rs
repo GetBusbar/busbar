@@ -339,36 +339,6 @@ impl SegmentedUsage {
     }
 }
 
-/// `exact_debt`: a signed delta handed over as exact flush debt (a refund parked in a rolled
-/// window). The same checks in the same order and the same error as `exact_debt_from_signed`;
-/// each model and unit name moves into the debt, none is copied.
-pub(crate) fn exact_debt_from_signed_owned(
-    delta: UsageDelta,
-) -> Result<ExactUsageDelta, CountError> {
-    Ok(ExactUsageDelta {
-        requests: i128::from(delta.requests),
-        billable_requests: i128::from(delta.billable_requests),
-        models: delta
-            .models
-            .into_iter()
-            .map(|model| {
-                let scale = model.scale;
-                Ok(ExactModelDelta {
-                    model: model.model,
-                    scale: COUNT_SCALE,
-                    usage_units: model
-                        .usage_units
-                        .into_iter()
-                        .map(|(unit, count)| {
-                            Count::from_stored(count, scale).map(|n| (unit, n.micros()))
-                        })
-                        .collect::<Result<_, _>>()?,
-                })
-            })
-            .collect::<Result<_, CountError>>()?,
-    })
-}
-
 /// `exact_debt`: keep only the positive segments of a custody's raw usage, in place (custody
 /// capture): the map the caller owns is narrowed; nothing is copied.
 pub(crate) fn exact_debt_keep_positive<K: Ord>(segments: &mut std::collections::BTreeMap<K, i128>) {
