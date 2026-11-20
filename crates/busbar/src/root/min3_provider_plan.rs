@@ -459,9 +459,10 @@ mod tests {
     /// keys as 1.5.5 wrote them.
     #[test]
     fn style_settings_keys_come_from_the_style_schema() {
-        let keys = schema_keys(
+        let mut keys = schema_keys(
             r#"{"type":"object","properties":{"scope":{"type":"string"},"subject":{"type":"string"}}}"#,
         );
+        keys.sort();
         assert_eq!(keys, vec!["scope".to_owned(), "subject".to_owned()]);
         let url = Some("https://idp.example/token".to_owned());
         let scope = Some("read".to_owned());

@@ -1418,8 +1418,8 @@ fn with_route_audiences(
         match audiences.get(&**instance) {
             Some(bound) if **bound != **audience => {
                 return Err(format!(
-                    "`{instance}.routes.{route}.audience` `{audience}` differs from `{bound}`: one \
-                     plane instance is bound to one audience"
+                    "plane `{instance}`: route {route}'s audience `{audience}` differs from \
+                     `{bound}`: one plane instance is bound to one audience"
                 ))
             }
             Some(_) => {}
