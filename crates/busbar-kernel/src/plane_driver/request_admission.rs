@@ -143,6 +143,19 @@ fn granted(lanes: &Arc<[Text]>, keep: impl Fn(usize, &Text) -> bool) -> Arc<[Tex
         .collect()
 }
 
+/// The walk holding an operator name ([`RequestRoutes::held`]).
+#[derive(Clone, Copy)]
+enum Held<'r> {
+    /// A provider-catalog walk: its key and its pool.
+    Catalog(&'r str, &'r super::provider_catalog::CatalogPool),
+    /// The seat's whole registration walk.
+    Registration,
+    /// A member group of the plane's own section.
+    Section,
+    /// One registered member on its own, by its index in the registration walk.
+    Member(usize),
+}
+
 /// Immutable route metadata from root's selected generation. It grants no unit authority.
 pub struct RequestRoutes {
     identity: Arc<()>,
