@@ -136,7 +136,7 @@ pub(crate) enum ProofRefused {
     /// The proof key's thumbprint is not the key the token is bound to (or it is bound to none).
     KeyBinding,
     /// This server does not hold the token: revoked, expired, or never issued here. Only the
-    /// whole-proof judgement ([`Issuer::prove`], tests) names it; `judge` answers `Dead`.
+    /// whole-proof judgement (`Issuer::prove`, tests) names it; `judge` answers `Dead`.
     #[cfg(test)]
     NotHeld,
     /// This `jti` was already proven under this key.
