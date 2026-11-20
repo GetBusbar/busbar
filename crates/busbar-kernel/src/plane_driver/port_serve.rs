@@ -25,10 +25,11 @@
 //! Not done here (PLANE-DRIVER.md): intents a plane states in a `FROM_UPSTREAM` piece answer are not resolved (the
 //! feed in `port_upstream` takes no resolver).
 
+use busbar_plugin_abi::fail::fact::FACT_UNSENT;
 use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{FROM_CORE, P_EXHAUSTED};
-use busbar_plugin_abi::records::Reply;
+use busbar_plugin_abi::records::{Reply, Writer as _};
 use busbar_ports::codec::plane::encode_refusal;
 use busbar_ports::plane::PlaneIn;
 use busbar_ports::FactVal;
