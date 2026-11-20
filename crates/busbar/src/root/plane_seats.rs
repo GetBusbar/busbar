@@ -1040,6 +1040,9 @@ fn egress_of(
     );
     let unit = busbar_kernel_breaker::BreakerUnit::new()
         .with_limits(hard_down_cooldown_secs, max_honored_retry_after_secs);
+    for (destination, budget) in lifetime_budgets(catalog)? {
+        unit.share_budget(destination, budget);
+    }
     Ok(busbar_kernel::plane_driver::Egress {
         caller: owner,
         conns: Arc::clone(&table.conns),

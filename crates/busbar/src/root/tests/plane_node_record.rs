@@ -424,7 +424,7 @@ async fn a_unit_admitted_under_no_history_seals_no_policy_generation() {
 async fn timing_sealed_before_post() {
     let rig = Rig::new(None).await;
     let key = rig.open(1);
-    rig.answered(key, 200, Some(5_000_000), 9_000_000);
+    rig.answered(key, 200, Some(5_000_000), 9_000_000, 0);
     let record = rig.seal(key, Outcome::Completed).await;
     assert_eq!(
         record.unit.status, 200,
