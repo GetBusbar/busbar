@@ -310,10 +310,10 @@ mod fixture {
 
     #[test]
     fn the_fixture_header_has_every_entry() {
-        assert_eq!(PLUGIN.header().null_field(), None);
+        assert_eq!(PLUGIN.plugin().null_field(), None);
         assert!(KindCode::from_raw(stamp_kind(&STAMP)).is_some());
         assert_eq!(stamp_kind(&STAMP), KindCode::Secret as u32);
-        assert_eq!(PLUGIN.header().entry_count(), 1);
-        assert_eq!(PLUGIN.header().size() as usize, size_of::<Plugin>());
+        assert_eq!(PLUGIN.plugin().entry_count(), 1);
+        assert_eq!(PLUGIN.plugin().size() as usize, size_of::<Plugin>());
     }
 }
