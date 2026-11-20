@@ -286,13 +286,14 @@ A provider that serves models of several generations declares per-model override
 (`upstream_model`, else the model name) sets every key it names, on top of the provider-level values.
 The only wildcard is `*`, which matches any run of characters.
 
-Two more keys exist only inside a `model_capabilities` rule, because each is a fact about one model
+Three more keys exist only inside a `model_capabilities` rule, because each is a fact about one model
 generation rather than about a provider:
 
 | Key | Values | Default | What it changes |
 |---|---|---|---|
 | `reasoning_none` | `true` \| `false` | `false` | How an **OpenAI-** or **Responses-protocol** upstream receives a reasoning-off ask. `true`: `reasoning_effort: "none"` (`reasoning.effort: "none"` on Responses). `false`: the effort is omitted, since a model that does not know the word rejects it. GPT-5.1 and GPT-5.2 accept `none`. |
 | `thinking_always_on` | `true` \| `false` | `false` | How an **Anthropic-** or **Bedrock-protocol** upstream receives a reasoning-off ask. `true`: `thinking` is omitted. `false`: `thinking: {type: disabled}`. Claude Opus 5.5 and Fable 5 cannot switch thinking off and reject `disabled`. |
+| `responses_cache_ttl` | `true` \| `false` | `false` | Declares that a **Responses-protocol** model bills prompt-cache writes by lifetime and reports them split, `usage.input_tokens_details.cache_write_tokens_details.ttl_30m_tokens` and `ttl_12h_tokens`. `true`: a request may ask for a 12h lifetime (`prompt_cache_options.ttl` or a `prompt_cache_breakpoint` `ttl`), and every reply must carry both counts. A reply without them leaves its input side unpriced (unresolved, never settled at the aggregate write rate), while output is still billed. `false`: a 12h lifetime is refused with a 400 on every OpenAI and Responses route. Busbar could only price it at the aggregate cache-write rate, which is a tier the upstream did not report. Every other spec-valid cache control (`prompt_cache_key`, `prompt_cache_retention`, a 30m `ttl`, `mode`, `prewarm`, `comparison_response_id`, 30m breakpoints) goes upstream unchanged either way. A model that does not use the `responses` protocol cannot declare it: that is a startup error. |
 
 ```yaml
 anthropic:
@@ -322,7 +323,8 @@ defaults. A deployment in `config.yaml` can set any of the keys itself: a value 
 catalog's, and a `model_capabilities` list replaces the catalog's list.
 
 The capabilities apply only when a request **crosses** protocols. A same-protocol request goes
-upstream as the bytes the client sent.
+upstream as the bytes the client sent. The exception is `responses_cache_ttl`, which also governs same-protocol
+requests and their billing.
 
 ## Non-standard endpoints
 
