@@ -310,6 +310,9 @@ fn loopback_address() -> String {
 }
 
 async fn serve(fapi2: bool) -> Subject {
+    // The boot's own account of itself (the issuer says why it serves nothing), in the child's
+    // output a failing case shows.
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (store_module, directory, store_settings) =
         crate::distribution::rig::actual_store("fapi2-served");
