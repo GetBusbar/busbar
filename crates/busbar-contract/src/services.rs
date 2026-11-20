@@ -100,13 +100,6 @@ impl Caller {
     }
 }
 
-/// Host-only binding provider wired by the composition root. No plugin receives it.
-/// An implementation cannot manufacture a Caller without the concrete root seal.
-pub trait CallerBinding: Send + Sync {
-    /// Called only after kind and descriptor validation. Each call issues a fresh incarnation.
-    fn bind(&self, namespace: Arc<str>, kind: KindCode) -> Caller;
-}
-
 /// The error text of a service this host does not serve.
 pub const UNSERVED: &str = "unimplemented";
 
