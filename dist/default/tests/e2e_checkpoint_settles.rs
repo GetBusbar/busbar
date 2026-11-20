@@ -157,7 +157,7 @@ fn settles(node: &Node, class: &str) {
 }
 
 #[test]
-fn every_request_class_settles_its_money_checkpoint_and_the_budget_holds_exactly_what_settled() {
+fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_settled() {
     assert_eq!(
         (PROMPT_TOKENS + COMPLETION_TOKENS) * UTOK,
         CALL_MICROS,
