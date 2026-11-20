@@ -12,8 +12,8 @@ use std::sync::Arc;
 use busbar_contract::json::{json, Value};
 
 use super::declared;
-use crate::upstreams::Upstreams as _;
 use crate::plugin_config::TrustAnchor;
+use crate::upstreams::Upstreams as _;
 
 const SERVERS: &[&str] = &["/servers/*"];
 

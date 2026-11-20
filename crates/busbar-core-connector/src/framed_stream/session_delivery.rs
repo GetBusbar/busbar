@@ -91,6 +91,15 @@ fn timed_out() -> io::Error {
 pub(super) struct DeliveryIo<S> {
     io: Option<S>,
     delivery: Option<Delivery>,
+    pub(super) probe: WriteProbe,
+}
+
+/// PROBE (SPEED-ONEWRITE, temporary): the socket writes of the answer being timed.
+#[derive(Default, Debug)]
+pub(super) struct WriteProbe {
+    pub(super) writes: u32,
+    pub(super) first: Option<std::time::Instant>,
+    pub(super) last: Option<std::time::Instant>,
 }
 
 impl<S> DeliveryIo<S> {
@@ -98,6 +107,7 @@ impl<S> DeliveryIo<S> {
         Self {
             io: Some(io),
             delivery: Some(delivery),
+            probe: WriteProbe::default(),
         }
     }
 
@@ -174,7 +184,11 @@ impl<S: AsyncWrite + Unpin> DeliveryIo<S> {
         acts: &Actions,
         deadline: tokio::time::Instant,
     ) -> io::Result<()> {
-        let Self { io, delivery } = self;
+        let Self {
+            io,
+            delivery,
+            probe,
+        } = self;
         let io = io.as_mut().expect("live writer");
         let ledger = &mut delivery.as_mut().expect("live delivery owner").ledger;
         let written = {
@@ -186,7 +200,10 @@ impl<S: AsyncWrite + Unpin> DeliveryIo<S> {
                 for piece in pieces {
                     let mut rest = piece;
                     while !rest.is_empty() {
+                        probe.first.get_or_insert_with(std::time::Instant::now);
                         let took = io.write(rest).await?;
+                        probe.writes += 1;
+                        probe.last = Some(std::time::Instant::now());
                         if took == 0 {
                             return Err(io::ErrorKind::WriteZero.into());
                         }

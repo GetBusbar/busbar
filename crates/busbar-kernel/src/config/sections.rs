@@ -528,7 +528,7 @@ impl AdvancedCfg {
     }
 }
 
-/// The `advanced.response_headers:` block: opt-in toggles for every busbar-INJECTED
+/// The `telemetry.response_headers:` block (formerly `advanced.response_headers:`): opt-in toggles for every busbar-INJECTED
 /// response header, unified in ONE place instead of each header having its own bespoke gate. Every field defaults `false`
 /// (invisible out of the box) — see each field's doc comment for the header it controls and why it
 /// defaults off.
@@ -545,12 +545,24 @@ pub struct ResponseHeadersCfg {
     /// the product tell) opt IN by setting `true`.
     #[serde(default = "default_response_headers_server_timing")]
     pub server_timing: bool,
+    /// Emit the `x-busbar-route-policy` / `x-busbar-route-target` transparency headers on a
+    /// data-plane answer core routed (default `false`; the 1.5.5 `advanced.response_headers.
+    /// route_policy`, carried by the upgrade). `x-busbar-route-policy` is the id of the route that
+    /// served the answer; `x-busbar-route-target` is the name of the member core routed it to, as
+    /// the operator wrote it (the provider-library entry or the registration). Neither ever
+    /// carries a URL, host, address, credential, key id or upstream header. An answer that
+    /// reached no member carries the policy header only; a refusal before routing carries
+    /// neither. Off by default for the same fingerprinting reason as `server_timing`: both name
+    /// the gateway's routing to any caller that is answered.
+    #[serde(default = "default_response_headers_route_policy")]
+    pub route_policy: bool,
 }
 
 impl Default for ResponseHeadersCfg {
     fn default() -> Self {
         Self {
             server_timing: default_response_headers_server_timing(),
+            route_policy: default_response_headers_route_policy(),
         }
     }
 }
@@ -558,6 +570,13 @@ impl Default for ResponseHeadersCfg {
 pub const DEFAULT_RESPONSE_HEADERS_SERVER_TIMING: bool = false;
 pub fn default_response_headers_server_timing() -> bool {
     DEFAULT_RESPONSE_HEADERS_SERVER_TIMING
+}
+
+/// `x-busbar-route-policy` / `x-busbar-route-target` are suppressed by default (the same
+/// fingerprinting concern as `server_timing`); operators opt in.
+pub const DEFAULT_RESPONSE_HEADERS_ROUTE_POLICY: bool = false;
+pub fn default_response_headers_route_policy() -> bool {
+    DEFAULT_RESPONSE_HEADERS_ROUTE_POLICY
 }
 
 /// Runtime config-management policy. Mutations persist exclusively through the base-config

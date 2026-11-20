@@ -47,13 +47,55 @@ use crate::plugin_records::RecordsDenied;
 /// expiry core answers is the one the plane tells its client).
 pub const TICKET_LIFE_MAX_S: u64 = 600;
 
-/// The most unredeemed tickets one issuer key holds on one node: the 1.6 ticket custody's
-/// per-key bound (`TICKET_CUSTODY_PER_KEY`, ed9b07727e), whose test refused the 257th.
+/// The default of `auth.tickets.max_outstanding_per_key`: the most unredeemed tickets one issuer
+/// key holds on one node. The 1.6 ticket custody's per-key bound (`TICKET_CUSTODY_PER_KEY`,
+/// ed9b07727e), whose test refused the 257th.
 pub const TICKETS_PER_KEY_MAX: usize = 256;
 
-/// The most unredeemed tickets one node holds across every key: the 1.6 ticket custody's node
-/// bound (`TICKET_CUSTODY_CAP`, ed9b07727e). Sixteen saturated keys fill a node.
+/// The default of `auth.tickets.max_outstanding_per_node`: the most unredeemed tickets one node
+/// holds across every key. The 1.6 ticket custody's node bound (`TICKET_CUSTODY_CAP`,
+/// ed9b07727e). Sixteen saturated keys fill a node.
 pub const TICKETS_PER_NODE_MAX: usize = 4_096;
+
+/// The operator's bounds on unredeemed tickets (`auth.tickets`): always applied, defaults
+/// [`TICKETS_PER_KEY_MAX`] and [`TICKETS_PER_NODE_MAX`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TicketCaps {
+    /// `auth.tickets.max_outstanding_per_key`.
+    pub per_key: usize,
+    /// `auth.tickets.max_outstanding_per_node`.
+    pub per_node: usize,
+}
+
+impl TicketCaps {
+    /// The defaults.
+    pub const DEFAULT: Self = Self {
+        per_key: TICKETS_PER_KEY_MAX,
+        per_node: TICKETS_PER_NODE_MAX,
+    };
+
+    /// The config loader's check: each bound at least one, and a key's bound within the node's.
+    pub fn checked(self) -> Result<Self, &'static str> {
+        if self.per_key == 0 {
+            return Err("auth.tickets.max_outstanding_per_key must be at least 1");
+        }
+        if self.per_node == 0 {
+            return Err("auth.tickets.max_outstanding_per_node must be at least 1");
+        }
+        if self.per_key > self.per_node {
+            return Err(
+                "auth.tickets.max_outstanding_per_key must not exceed auth.tickets.max_outstanding_per_node",
+            );
+        }
+        Ok(self)
+    }
+}
+
+impl Default for TicketCaps {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
 
 /// The door of a native ticket route: the audience a ticket is minted for when its plane states
 /// none (IF §8.6 `MT_AUDIENCE`: "the route class it is good for, `ticket`") and the audience every
@@ -94,19 +136,20 @@ pub const fn selected_by(by: VerifyBy) -> bool {
 /// ambiguous, and an ambiguous mint is refused.
 ///
 /// It is also the node's book of unredeemed tickets: every mint holds a slot under its issuer key
-/// until the ticket is redeemed or expires, within [`TICKETS_PER_KEY_MAX`] and
-/// [`TICKETS_PER_NODE_MAX`].
+/// until the ticket is redeemed or expires, within the operator's [`TicketCaps`].
 #[derive(Default)]
 pub struct Issuers {
     held: Mutex<HashMap<(u64, Box<str>), Held>>,
     unredeemed: Mutex<Unredeemed>,
 }
 
-/// The unredeemed tickets minted on this node: each issuer key's count by expiry, and the total.
+/// The unredeemed tickets minted on this node: each issuer key's count by expiry, and the total,
+/// under the bounds they are held to.
 #[derive(Default)]
 struct Unredeemed {
     by_key: HashMap<Box<str>, BTreeMap<u64, usize>>,
     total: usize,
+    caps: TicketCaps,
 }
 
 impl Unredeemed {
@@ -217,6 +260,16 @@ fn same_key(a: &VirtualKey, b: &VirtualKey) -> bool {
 impl Issuers {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// A book whose unredeemed tickets are held to `caps` (`auth.tickets`, checked at load).
+    pub fn with_caps(caps: TicketCaps) -> Arc<Self> {
+        let book = Self::default();
+        book.unredeemed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .caps = caps;
+        Arc::new(book)
     }
 
     /// `subject`, verified and judged as `key`, is being served on plane instance `instance`.

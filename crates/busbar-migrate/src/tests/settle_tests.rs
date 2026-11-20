@@ -379,8 +379,8 @@ fn a_plane_settles_its_whole_top_level_bag_and_lifts_only_admitted_slots() {
 }
 
 /// A plane section as an operator writes it: the plane's own keys beside core's words in that
-/// section (its transport acceptance, its card and fees, its routes, its audience).
-const PLANE_WITH_CORE_WORDS: &str = "plane:\n  old: true\n  insecure_transport: { accept: plaintext, reason: \"loopback upstream\" }\n  rate_card: { m: { input_utok: 1 } }\n  fees: { per_request: 1 }\n  routes: { r1: { auth_instances: [a] } }\n  canonical_uri: \"https://gateway.example/mcp\"\nstore: {module: m}\n";
+/// section (its transport acceptance, its card and fees, its routes with a route's audience).
+const PLANE_WITH_CORE_WORDS: &str = "plane:\n  old: true\n  insecure_transport: { accept: plaintext, reason: \"loopback upstream\" }\n  rate_card: { m: { input_utok: 1 } }\n  fees: { per_request: 1 }\n  routes: { 1: { auth_instances: [a], audience: \"https://gateway.example/mcp\" } }\nstore: {module: m}\n";
 
 fn plane_block(settings: &str) -> Settled {
     let mut answer = store(2, Some(settings), Vec::new());
@@ -408,13 +408,7 @@ fn a_settled_plane_block_keeps_cores_own_words_in_its_section() {
         "the plane's bag is replaced"
     );
     assert_eq!(doc.at("plane").get("format"), Some(&json("2")));
-    for key in [
-        "insecure_transport",
-        "rate_card",
-        "fees",
-        "routes",
-        "canonical_uri",
-    ] {
+    for key in ["insecure_transport", "rate_card", "fees", "routes"] {
         assert_eq!(
             doc.at("plane").get(key),
             written.at("plane").get(key),
@@ -432,7 +426,8 @@ fn a_settled_plane_bag_that_rewrites_a_core_word_is_refused() {
     for bag in [
         r#"{"format":2,"insecure_transport":{"accept":["plaintext","unverified_tls"],"reason":"plane"}}"#,
         r#"{"format":2,"rate_card":{"m":{"input_utok":0}}}"#,
-        r#"{"format":2,"canonical_uri":"https://elsewhere.example/mcp"}"#,
+        r#"{"format":2,"routes":{"1":{"audience":"https://elsewhere.example/mcp"}}}"#,
+        r#"{"format":2,"routes":{"1":{"auth_instances":["b"]}}}"#,
     ] {
         let refused = apply(PLANE_WITH_CORE_WORDS, &[plane_block(bag)], false)
             .expect_err("a plane never writes core's words");

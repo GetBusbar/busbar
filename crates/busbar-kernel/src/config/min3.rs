@@ -34,6 +34,8 @@ pub struct Min3Config {
     pub issued_kinds: BTreeMap<Box<str>, BTreeSet<Box<str>>>,
     /// The checked core-owned `auth.verdict_cache` policy (IF §12.28).
     pub verdict_cache: crate::auth::verdicts::VerdictPolicy,
+    /// The checked `auth.tickets` bounds on unredeemed tickets.
+    pub ticket_caps: crate::auth::native_ticket::TicketCaps,
     /// `identity-providers.<name>.provisioning`, by configured auth instance name (IF §12.29).
     pub provisioning: BTreeMap<Box<str>, ProvisioningCfg>,
     /// `<kind>.<name>.insecure_transport`, by (kind section, configured instance name) (TRANSPORT-SECURITY-POLICY
@@ -107,6 +109,7 @@ impl Default for Min3Config {
             unknown_key_refresh_s: 30,
             issued_kinds: BTreeMap::new(),
             verdict_cache: Default::default(),
+            ticket_caps: Default::default(),
             provisioning: BTreeMap::new(),
             insecure_transport: BTreeMap::new(),
             route_auth_instances: BTreeMap::new(),
@@ -232,6 +235,15 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
             .map_err(|why| vec![why.to_owned()]),
         &mut refused,
     );
+    let ticket_caps = kept(
+        deploy
+            .auth
+            .as_ref()
+            .map_or_else(Default::default, |auth| auth.tickets)
+            .resolve()
+            .map_err(|why| vec![why.to_owned()]),
+        &mut refused,
+    );
     if !refused.is_empty() {
         return Err(refused);
     }
@@ -244,6 +256,7 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
             .max(5),
         issued_kinds,
         verdict_cache,
+        ticket_caps,
         provisioning,
         insecure_transport,
         route_auth_instances,

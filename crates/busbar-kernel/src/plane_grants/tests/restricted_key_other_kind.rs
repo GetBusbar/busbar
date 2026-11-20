@@ -206,3 +206,53 @@ fn an_admin_credential_holds_no_data_plane_grant() {
     assert!(!holds_kind(&admin, ZED));
     assert!(!entitles(&admin, "zed:x", declared));
 }
+
+/// Stub plane declarations, `(root term, scope kinds)`, as the registry states them: a pool plane
+/// whose kind is singular, a decisions plane whose kind is its root term, a stream plane whose
+/// kind is neither, and an agent plane.
+const PLANES: [(&str, &[&str]); 4] = [
+    ("pools", &["pool"]),
+    ("decisions", &["decisions"]),
+    ("streams", &["streaming"]),
+    ("agents", &["agent"]),
+];
+
+/// The grant name is `allowed_<root term>` exactly as the plane declares it: never a kind with an
+/// `s` appended (R30: `allowed_decisionss`, `allowed_streamss`).
+#[test]
+fn a_grant_field_is_allowed_and_the_root_term_never_pluralised() {
+    use super::grant::grant_field_in;
+    assert_eq!(
+        grant_field_in(PLANES, "decisions").as_deref(),
+        Some("allowed_decisions")
+    );
+    assert_eq!(
+        grant_field_in(PLANES, "streaming").as_deref(),
+        Some("allowed_streams")
+    );
+    assert_eq!(grant_field_in(PLANES, "pool").as_deref(), Some("allowed_pools"));
+    assert_eq!(grant_field_in(PLANES, "agent").as_deref(), Some("allowed_agents"));
+    assert_eq!(
+        grant_field_in(PLANES, "undeclared"),
+        None,
+        "a kind no plane declares has no grant field"
+    );
+}
+
+#[test]
+fn a_grant_field_names_back_the_kind_its_plane_declares() {
+    use super::grant::grant_kind_in;
+    assert_eq!(grant_kind_in(PLANES, "allowed_decisions"), Some("decisions"));
+    assert_eq!(grant_kind_in(PLANES, "allowed_streams"), Some("streaming"));
+    assert_eq!(grant_kind_in(PLANES, "allowed_pools"), Some("pool"));
+    for field in [
+        "allowed_decisionss",
+        "allowed_streamss",
+        "allowed_streamings",
+        "allowed_",
+        "decisions",
+        "allowed_nothing",
+    ] {
+        assert_eq!(grant_kind_in(PLANES, field), None, "{field}");
+    }
+}
