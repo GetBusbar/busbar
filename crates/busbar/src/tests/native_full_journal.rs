@@ -51,6 +51,8 @@ impl Write for Log {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend_from_slice(bytes);
+        // The child's stderr reaches the runner's output even when the child is timed out.
+        std::io::stderr().write_all(bytes)?;
         Ok(bytes.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -212,6 +214,14 @@ impl Caller {
 
 /// Stage filler records until the journal's custody buffer refuses one for its budget; returns how
 /// many records the buffer then holds. Synchronous: no task of this runtime runs meanwhile.
+/// A progress line on the child's stderr: where the exercise is and what the journal holds.
+fn step(name: &str, journal: &RuntimeJournal) {
+    eprintln!(
+        "P107 step: {name}: {} records held",
+        journal.pending_records()
+    );
+}
+
 fn fill(journal: &RuntimeJournal) -> usize {
     let mut index: u32 = 0;
     loop {
@@ -271,7 +281,9 @@ async fn a_full_journal_answers_durability_unavailable_and_keeps_the_connection_
 
         // A first fill marks the process pulse: once it has drained the buffer, the next pulse is
         // a whole FLUSH_INTERVAL away.
+        step("connected", &journal);
         let first = fill(&journal);
+        step("filled", &journal);
         assert_eq!(
             first, BOOT_JOURNAL_RECORDS,
             "the journal holds its boot budget of records"
@@ -279,6 +291,7 @@ async fn a_full_journal_answers_durability_unavailable_and_keeps_the_connection_
         drained(&journal).await;
 
         let full = fill(&journal);
+        step("drained and filled again", &journal);
         assert_eq!(full, BOOT_JOURNAL_RECORDS, "the journal is full again");
         assert_eq!(journal.refuses_money().as_deref(), Some(FULL));
         let refused_before = fixture.node.money_refusals();
@@ -300,6 +313,7 @@ async fn a_full_journal_answers_durability_unavailable_and_keeps_the_connection_
         );
         assert!(body.contains(FULL), "{body}");
         let (status, body) = caller.livez().await;
+        step("probed", &journal);
         assert_eq!(
             (status, body.as_str()),
             (200, "ok"),
@@ -328,8 +342,10 @@ async fn a_full_journal_answers_durability_unavailable_and_keeps_the_connection_
         );
 
         // The pulse drains the journal: the episode ends and the same connection is served.
+        step("refusals asserted", &journal);
         drained(&journal).await;
         assert!(journal.refuses_money().is_none());
+        step("drained", &journal);
         let (status, body) = caller.chat().await;
         assert_eq!(
             status, 200,
@@ -341,6 +357,7 @@ async fn a_full_journal_answers_durability_unavailable_and_keeps_the_connection_
             "the served call reached the upstream once"
         );
         retired(&fixture).await;
+        step("retired", &journal);
 
         drop(caller.send);
         let _ = caller.connection.await;
