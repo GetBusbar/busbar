@@ -1,6 +1,6 @@
 per_request_fee = 0
-limits.default_max_tokens = 2048
-limits.reasoning_effort_budgets = minimal=512 low=2000 medium=10000 high=50000
+pools.limits.default_max_tokens = 2048
+pools.limits.reasoning_effort_budgets = minimal=512 low=2000 medium=10000 high=50000
 rate_card:
   <absent>
 models:

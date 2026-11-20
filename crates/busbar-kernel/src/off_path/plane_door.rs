@@ -882,7 +882,6 @@ pub(crate) fn door_hooks(named: bool, owns: bool, admin: bool) -> PlaneHooks {
         viewer: None,
         retain_verify_gates: None,
         default_section: Some(default_section),
-        resolve_provider: None,
     }
 }
 

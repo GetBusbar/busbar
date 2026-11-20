@@ -21,7 +21,7 @@
 //! WHAT THE SNAPSHOT CAPTURES, and what it deliberately does NOT. It renders ONLY the billing/limits
 //! projection of the resolved `RootCfg`, in a stable, sorted, timestamp-free text form:
 //!   * `per_request_fee`,
-//!   * `limits.default_max_tokens` and the four `reasoning_effort_budgets` rungs,
+//!   * `pools.limits.default_max_tokens` and the four `reasoning_effort_budgets` rungs, as written,
 //!   * `rate_card` — every model's four per-token tiers (a `BTreeMap`, already ordered),
 //!   * `models.*` — the resolved per-model caps (`default_max_tokens`, `max_requests`, `max_concurrent`),
 //!   * `groups.*` — each group's `enabled`/`parent` and its ordered limits (metric, amount, window,
@@ -132,16 +132,28 @@ fn snapshot(cfg: &super::RootCfg, deploy: &DeployCfg) -> String {
         .get(crate::tests::LLM)
         .map_or(0, |fees| fees.per_request);
     let _ = writeln!(s, "per_request_fee = {fee}");
+    // The token limits are the llm plane's own (`pools.limits`, ROOT-TERM-CUT): rendered as its
+    // block hands them to the plane, `-` where unwritten (the plane applies its own default).
+    let block = crate::tests::pools_block(deploy);
+    let limit = |path: &[&str]| {
+        path.iter()
+            .try_fold(&block, |value, key| value.get(*key))
+            .and_then(|value| value.as_u64())
+            .map_or_else(|| "-".to_string(), |v| v.to_string())
+    };
     let _ = writeln!(
         s,
-        "limits.default_max_tokens = {}",
-        cfg.limits.default_max_tokens
+        "pools.limits.default_max_tokens = {}",
+        limit(&["limits", "default_max_tokens"])
     );
-    let b = cfg.limits.reasoning_effort_budgets;
+    let rung = |name: &str| limit(&["limits", "reasoning_effort_budgets", name]);
     let _ = writeln!(
         s,
-        "limits.reasoning_effort_budgets = minimal={} low={} medium={} high={}",
-        b.minimal, b.low, b.medium, b.high
+        "pools.limits.reasoning_effort_budgets = minimal={} low={} medium={} high={}",
+        rung("minimal"),
+        rung("low"),
+        rung("medium"),
+        rung("high")
     );
 
     s.push_str("rate_card:\n");
@@ -167,7 +179,6 @@ fn snapshot(cfg: &super::RootCfg, deploy: &DeployCfg) -> String {
     }
 
     s.push_str("models:\n");
-    let block = crate::tests::pools_block(deploy);
     let mut model_names: Vec<String> = block
         .get("models")
         .and_then(|models| models.as_mapping())
@@ -268,12 +279,12 @@ fn golden_path(config_path: &Path) -> PathBuf {
 fn a_1_5_5_limits_config_parses_and_resolves_after_the_pre_release_key_removal() {
     let snap = snapshot_for(&corpus_dir().join("03_limits_and_effort_budgets.yaml"));
     assert!(
-        snap.contains("limits.default_max_tokens = 2048\n"),
+        snap.contains("pools.limits.default_max_tokens = 2048\n"),
         "{snap}"
     );
     assert!(
         snap.contains(
-            "limits.reasoning_effort_budgets = minimal=512 low=2000 medium=10000 high=50000\n"
+            "pools.limits.reasoning_effort_budgets = minimal=512 low=2000 medium=10000 high=50000\n"
         ),
         "{snap}"
     );

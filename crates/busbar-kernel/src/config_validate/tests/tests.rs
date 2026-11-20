@@ -645,7 +645,6 @@ fn test_validate_limits_boundary_fields_reject_zero_accept_one() {
         upstream_error_body_max_bytes,
         "upstream_error_body_max_bytes"
     );
-    check_floor_one!(default_max_tokens, "default_max_tokens");
     check_floor_one!(default_probe_interval_secs, "default_probe_interval_secs");
     check_floor_one!(default_probe_timeout_secs, "default_probe_timeout_secs");
 

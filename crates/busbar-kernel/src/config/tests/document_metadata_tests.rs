@@ -175,8 +175,9 @@ fn no_section_is_required_and_an_omitted_one_reads_empty() {
 
     let err = read("listen: \"x\"\nno_such_key: 1\n").expect_err("unknown key");
     assert!(
-        err.to_string()
-            .starts_with("no_such_key: unknown field `no_such_key`, expected one of"),
+        err.to_string().starts_with(
+            "no_such_key: unknown field `no_such_key`, expected `providers` or `listen`"
+        ),
         "{err}"
     );
 }

@@ -2718,6 +2718,10 @@ fn merge_root_settings(
         advanced,
         health,
         routing,
+        // Read from a stored overlay only: a wire request naming either is refused before it is
+        // parsed (`put_config_settings`), so a request never carries one to merge.
+        rate_card: _,
+        per_request_fee: _,
     } = req;
 
     if listen.is_some() {
@@ -2764,6 +2768,8 @@ fn reload_to_apply_fields(req: &busbar_kernel::config::overlay::RootSettings) ->
         security: _,
         health: _,
         routing: _,
+        rate_card: _,
+        per_request_fee: _,
 
         limits,
         advanced,
@@ -2799,8 +2805,6 @@ fn reload_to_apply_fields(req: &busbar_kernel::config::overlay::RootSettings) ->
             tls_handshake_timeout_secs: _,
             request_body_read_timeout_secs: _,
             max_honored_retry_after_secs: _,
-            default_max_tokens: _,
-            reasoning_effort_budgets: _,
         } = limits;
         push(
             upstream_request_timeout_secs.is_some(),
@@ -2956,6 +2960,18 @@ pub(crate) async fn put_config_settings(
     let card_origin = format!("config/settings by {actor}");
     let expected = ok_or_respond!(if_match_version(&headers));
     let raw: serde_json::Value = ok_or_respond!(boxed json_body(&body, "config settings"));
+    // ROOT-TERM-CUT: the card and the request fee are the llm plane's own. A stored overlay may
+    // still hold the 1.5.x root keys (read, and applied to that plane), but none is written again.
+    if let Some(key) = ["rate_card", "per_request_fee"]
+        .into_iter()
+        .find(|key| raw.get(key).is_some())
+    {
+        return err_json(&AdminError::Validation(format!(
+            "`{key}` is no root setting: the rate card and the request fee are the llm plane's \
+             own (`pools.rate_card`, `pools.fees.per_request`); edit them through the \
+             configuration document (`document_patch` on `/pools/rate_card` or `/pools/fees`)"
+        )));
+    }
     let req: busbar_kernel::config::overlay::RootSettings = match serde_json::from_value(raw) {
         Ok(r) => r,
         Err(e) => {
