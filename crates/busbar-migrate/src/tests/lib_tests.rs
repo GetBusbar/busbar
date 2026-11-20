@@ -71,6 +71,8 @@ fn a_1_5_5_config_is_stamped_once_in_place_with_its_backup() {
     assert_eq!(
         written,
         "# production gateway\nconfig_version: 1\nlisten: 0.0.0.0:8080   # data plane\n\
+         listen_insecure_transport:\n  accept:\n  - plaintext\n  reason: carried from 1.5.5 by the \
+         1.6.0 upgrade because 1.5.5 served this listener without TLS\n\
          admin_listen: '127.0.0.1:8081'\n\nmodels:\n  sonnet:\n    provider: anthropic\n\
          store:\n  module: sqlite\n"
     );
