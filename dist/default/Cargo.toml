@@ -671,7 +671,7 @@ busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev 
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "67cc9adef1b770b67ead0d44fbd5f2f921367a25" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header.
-busbar-plane-a2a = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "5b3f6e091a11d8a6471b0a686be3d00374fb2115" }
+busbar-plane-a2a = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "445b358312cdda9e05b8902328d8a85b41665e12" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact.
 busbar-plane-streaming = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "937d3ed410f1aa3c7774fe8078b9511ac93b6d61" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
