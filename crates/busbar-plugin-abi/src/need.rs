@@ -80,6 +80,14 @@ pub mod op {
     /// 1.6 growth: append bytes to a file destination granted to this instance (`{"$dest": n}` in its config).
     /// Core owns the path, rotation and pruning by its own policy; the plugin never sees the path or a handle.
     pub const APPEND: u32 = 10;
+    /// DESIGN-REFINE section 23: run the one child request this instance's configuration grants (a generic core
+    /// service). `flags` = 0, `a` = `b` = `secret` = `trust` = 0, arg0 = the payload, args 1..=3 empty: the
+    /// plugin names no plane, route, member, credential or URL, and payload bytes change none of them. Answer:
+    /// `a` = the child route's status, data0 = the answer body. DENIED: no grant on this instance, asked
+    /// outside an invocation bound to a parent unit, the parent has no principal, or the child was refused at
+    /// approval; LIMIT: payload or answer over the grant's bytes, or the spend cap; TIMEOUT; UNAVAILABLE. A
+    /// second CHILD in the same parent unit answers the first one's result; the child never runs twice.
+    pub const CHILD: u32 = 11;
 }
 /// Round 29: the DIRECTORY Need (dev's seven `directory.*` host services, busbar-contract abi/host/directory.rs at
 /// f6e2cf05d7, same numbers and caps, as one Need). NeedRec.flags = `op | kind << KIND_SHIFT | apply << APPLY_SHIFT
