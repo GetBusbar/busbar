@@ -123,7 +123,7 @@ auth:
   chain: [idp1]
   role_bindings:
     idp1:
-      \"*\": {}
+      \"*\": {allowed_pools: [\"*\"]}
 models:
   sonnet:
     provider: anthropic
