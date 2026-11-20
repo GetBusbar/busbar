@@ -50,7 +50,10 @@ fn keys(value: &busbar_contract::yaml::Value) -> Vec<String> {
 
 /// The backticked names in the first column of the markdown table under `heading`.
 fn documented_words(doc: &str, heading: &str) -> Vec<String> {
-    let mut lines = doc.lines().skip_while(|line| line.trim() != heading).skip(1);
+    let mut lines = doc
+        .lines()
+        .skip_while(|line| line.trim() != heading)
+        .skip(1);
     let mut words = Vec::new();
     let mut in_table = false;
     for line in lines.by_ref() {

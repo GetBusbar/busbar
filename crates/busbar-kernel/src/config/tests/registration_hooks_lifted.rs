@@ -64,7 +64,9 @@ fn a_registrations_hooks_must_be_bare_names_in_a_list() {
         let refused = lift_registration_hooks("xyz", &mut visible, &["/servers/*"], SECTIONS)
             .expect_err("a malformed registration `hooks` is refused, never dropped");
         assert!(
-            refused.iter().any(|r| r.contains("xyz/servers/a") && r.contains(why)),
+            refused
+                .iter()
+                .any(|r| r.contains("xyz/servers/a") && r.contains(why)),
             "{hooks}: {refused:?}"
         );
     }
