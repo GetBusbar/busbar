@@ -235,9 +235,7 @@ impl Rig {
         Self {
             store: crate::real_store::core().await,
             upstreams: Arc::new(Table(table)),
-            logins: Arc::new(ConnectLogins::new(move |instance| {
-                ports.get(instance).cloned()
-            })),
+            logins: Arc::new(ConnectLogins::new(ports)),
             seen,
         }
     }

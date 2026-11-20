@@ -57,20 +57,23 @@ const GRANT_KEY: &[u8] = b"grant/";
 /// The opened auth instances a caller connection can run its login through, by configured instance name. The
 /// boot's auth instances answer it; an instance that is not open answers `None` (BEGIN refuses, STATUS answers
 /// CONN_NONE).
-pub struct ConnectLogins {
-    lookup: Box<dyn Fn(&str) -> Option<Arc<dyn AuthPort>> + Send + Sync>,
-}
+#[derive(Default)]
+pub struct ConnectLogins(std::collections::BTreeMap<Box<str>, Arc<dyn AuthPort>>);
 
 impl ConnectLogins {
-    /// The logins answered by `lookup`, which maps a configured instance name to its opened auth port.
-    pub fn new(lookup: impl Fn(&str) -> Option<Arc<dyn AuthPort>> + Send + Sync + 'static) -> Self {
-        Self {
-            lookup: Box::new(lookup),
-        }
+    /// The opened instances' ports, by configured instance name.
+    pub fn new<N: Into<Box<str>>>(ports: impl IntoIterator<Item = (N, Arc<dyn AuthPort>)>) -> Self {
+        Self(
+            ports
+                .into_iter()
+                .map(|(name, port)| (name.into(), port))
+                .collect(),
+        )
     }
 
-    fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>> {
-        (self.lookup)(instance)
+    /// The port of the opened instance named `instance`; `None` when it is not open.
+    pub fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>> {
+        self.0.get(instance).cloned()
     }
 }
 

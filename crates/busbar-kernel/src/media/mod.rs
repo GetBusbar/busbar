@@ -12,8 +12,8 @@ mod opening;
 
 pub use opening::{resolve, DialOpening, Lines};
 
-/// The names `plane_driver::port_services` still reads (until it names the datagram ones: NEEDS row, ARCH-E12).
-pub use self::{DatagramBridge as MediaBridge, Rendezvous as MediaRendezvous};
+/// The name `plane_driver::port_services` still reads (until it names the datagram one: NEEDS row, ARCH-E12).
+pub use self::DatagramBridge as MediaBridge;
 
 use busbar_plugin_abi::host_side::caller::BoxFut;
 
@@ -57,25 +57,25 @@ pub trait DatagramCarrier: Send + Sync + 'static {
     ) -> BoxFut<'a, Result<Carried, RecordsDenied>>;
 }
 
-/// Core's rendezvous over a connector's carrier: the only way a [`DatagramBridge`] is made. It serves
-/// RENDEZVOUS(RV_ACCEPT), a datagram UP_NEW and RENDEZVOUS(RV_REMOTE): core picks the datagram listener (the
+/// Core's rendezvous over a connector's carriers: the only way a [`DatagramBridge`] is made.
+/// RENDEZVOUS(RV_ACCEPT), a datagram UP_NEW and RENDEZVOUS(RV_REMOTE). Core picks the datagram listener (the
 /// route's core config, CORE_CFG(ROUTE_MEDIA), §12.10), the admitted datagram transport (by the protocol word
 /// the route names), and the session; it never tells the plane which transport or listener served it, nor the
-/// transport which plane asked.
-pub struct Rendezvous {
-    carrier: Box<dyn DatagramCarrier>,
+/// transport which plane asked. The services hold it as `Rendezvous<dyn DatagramCarrier>`.
+pub struct Rendezvous<C: ?Sized> {
+    carrier: C,
 }
 
-impl Rendezvous {
-    pub fn new(carrier: impl DatagramCarrier) -> Self {
-        Rendezvous {
-            carrier: Box::new(carrier),
-        }
+impl<C: DatagramCarrier> Rendezvous<C> {
+    pub fn new(carrier: C) -> Self {
+        Rendezvous { carrier }
     }
+}
 
+impl<C: DatagramCarrier + ?Sized> Rendezvous<C> {
     /// A client's offer: bind/choose the listener, `TransportPort::begin(ROLE_DATAGRAM, CONN_ACCEPT)`,
     /// `event(Rendezvous(offer))`, return the transport's RENDEZVOUS text and a bridge that carries the datagram
-    /// session's streams to the plane session (FROM_CLIENT pieces, EX_MSG back).
+    /// session's streams to the plane session as exchange `exchange` (FROM_CLIENT pieces, EX_MSG back).
     pub fn accept<'a>(
         &'a self,
         route: u32,
@@ -94,10 +94,10 @@ impl Rendezvous {
         })
     }
 
-    /// An upstream dial: `begin(ROLE_DATAGRAM, CONN_DIAL)` with `ConnInfo.head` = `opening` (nested PAIR*
-    /// records: `media` = <kind> lines then `channel` = <label> lines, at least 1; empty or any other name =
-    /// `Invalid`, never dialled). Returns the local offer and the bridge (FROM_UPSTREAM), which keeps `opening`
-    /// and refuses, in `remote`, an answered leg that does not mirror it.
+    /// An upstream dial (round 27: with its opening): `begin(ROLE_DATAGRAM, CONN_DIAL)` with `ConnInfo.head` =
+    /// `opening` (nested PAIR* records, `media` = <kind> lines then `channel` = <label> lines, ≥ 1; empty or any
+    /// other name = `Invalid`, never dialled); returns the local offer and the bridge (FROM_UPSTREAM). The bridge
+    /// keeps `opening` and refuses, in `remote`, an answered leg that does not mirror it.
     pub fn dial<'a>(
         &'a self,
         route: u32,

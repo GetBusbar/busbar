@@ -1335,7 +1335,7 @@ impl Shared {
     /// sealed (plain base64) is read once and sealed in place.
     async fn stored_key(
         &self,
-        custody: &busbar_kernel::governance::at_rest::AtRestKeys,
+        custody: &crate::issuer::KeyCustody,
     ) -> Result<Option<Vec<u8>>, String> {
         use base64::Engine as _;
         let b64 = base64::engine::general_purpose::STANDARD;
@@ -1376,7 +1376,7 @@ impl Shared {
     pub(crate) async fn signing_key(
         &self,
         mint: impl FnOnce() -> Result<Vec<u8>, String>,
-        custody: &busbar_kernel::governance::at_rest::AtRestKeys,
+        custody: &crate::issuer::KeyCustody,
     ) -> Result<Vec<u8>, String> {
         if let Some(held) = self.stored_key(custody).await? {
             return Ok(held);
