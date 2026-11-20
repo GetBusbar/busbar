@@ -286,6 +286,8 @@ pub struct PortDriver {
     pub(crate) ticket_desk: Option<Arc<crate::auth::native_ticket::TicketDesk>>,
     /// The declared usage classes (D_USAGE_CLASS) in the Statement's order: a unit count's class indexes them.
     pub(crate) usage: Arc<[String]>,
+    /// The indices in `usage` of core's fee units ([`PortDriver::fee_units`]), found as it binds.
+    pub(crate) fee_units: Arc<[u32]>,
     /// The same classes as the port declares them, shared with each hooked request's invocation.
     pub(crate) classes: Arc<[busbar_ports::plane::UsageClass]>,
     pub(crate) hooks: Option<Arc<super::native_hook_bindings::Bindings>>,
@@ -341,17 +343,7 @@ impl PortDriver {
     /// member's lane (#21).
     #[must_use]
     pub fn fee_units(&self) -> Arc<[u32]> {
-        self.usage
-            .iter()
-            .enumerate()
-            .filter(|(_, class)| {
-                matches!(
-                    class.as_str(),
-                    busbar_contract::plane::PER_REQUEST | busbar_contract::plane::PER_SESSION
-                )
-            })
-            .filter_map(|(at, _)| u32::try_from(at).ok())
-            .collect()
+        Arc::clone(&self.fee_units)
     }
 
     /// [`Self::fee_units`] a unit of a route whose record states `charges` may report: those its
@@ -1228,32 +1220,10 @@ pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
 /// request, so no plane is lent one, on a route whose chain never read it as on one that did. Additive for the
 /// process, like the stated kinds (`port_routes`): a carrier is never withdrawn, so a reload that drops an instance
 /// keeps withholding its carrier (closed, never open). Read lock-free on every lent field.
-static DECLARED_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Box<[Box<str>]>>> =
+pub(crate) static DECLARED_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Box<[Box<str>]>>> =
     std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(Box::default()));
 
-/// Declare the credential carriers of one admitted auth instance (its `D_CRED_HEADER*`), before any route is
-/// served under the generation that admits it. A name that is not a header field name declares nothing.
-pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
-    let named: Vec<Box<str>> = carriers
-        .into_iter()
-        .filter_map(|carrier| http::HeaderName::from_bytes(carrier.as_bytes()).ok())
-        .map(|name| Box::from(name.as_str()))
-        .collect();
-    let known = DECLARED_CARRIERS.load();
-    if named.iter().all(|name| known.contains(name)) {
-        return;
-    }
-    drop(known);
-    DECLARED_CARRIERS.rcu(|known| {
-        let mut grown: Vec<Box<str>> = known.iter().cloned().collect();
-        for name in &named {
-            if !grown.contains(name) {
-                grown.push(name.clone());
-            }
-        }
-        grown.into_boxed_slice()
-    });
-}
+pub use crate::off_path::plane_port::declare_carriers;
 
 /// Declare every credential carrier one admitted auth instance reads ([`declare_carriers`]), from what its image
 /// states: its `D_CRED_HEADER*` names and every `D_CARRIER` presented in a header, a `CF_PROOF` field included (a

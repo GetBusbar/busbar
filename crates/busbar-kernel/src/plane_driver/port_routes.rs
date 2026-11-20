@@ -313,10 +313,11 @@ fn refuse_reserved<'a>(
 /// conflict; a parameter beside a catch-all, or two catch-alls, conflict. Two different patterns that
 /// normalise to one route (they differ only by a parameter's name) conflict. One pattern declared
 /// twice is a conflict only when the routes share a method (distinct methods merge on one path).
-fn refuse_conflicts<'a>(mounted: impl Iterator<Item = &'a Mounted>) -> Result<(), RouteRefused> {
-    let seen: Vec<&Mounted> = mounted.collect();
-    for (i, a) in seen.iter().enumerate() {
-        for b in &seen[i + 1..] {
+fn refuse_conflicts<'a>(
+    mounted: impl Iterator<Item = &'a Mounted> + Clone,
+) -> Result<(), RouteRefused> {
+    for (i, a) in mounted.clone().enumerate() {
+        for b in mounted.clone().skip(i + 1) {
             let clash = if a.pattern == b.pattern {
                 a.methods & b.methods != 0
             } else {
