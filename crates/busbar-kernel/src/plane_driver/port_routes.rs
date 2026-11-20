@@ -76,7 +76,7 @@ pub struct PortRoutes {
 /// admin gate. Its one value is the config class's label (`"config"`): a plane may hold its own
 /// verb to the tighter config budget (a trust verb that reaches an operator-named endpoint and
 /// replaces the recorded observation), never loosen one. Absent: the path's class.
-pub const RATE_CLASS_EXTENSION: &str = "x-busbar-rate-class";
+const RATE_CLASS_EXTENSION: &str = "x-busbar-rate-class";
 
 /// One admin route's DECLARED mutation budget class, for the methods whose operation declares it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -311,10 +311,11 @@ fn refuse_reserved<'a>(
 /// conflict; a parameter beside a catch-all, or two catch-alls, conflict. Two different patterns that
 /// normalise to one route (they differ only by a parameter's name) conflict. One pattern declared
 /// twice is a conflict only when the routes share a method (distinct methods merge on one path).
-fn refuse_conflicts<'a>(mounted: impl Iterator<Item = &'a Mounted>) -> Result<(), RouteRefused> {
-    let seen: Vec<&Mounted> = mounted.collect();
-    for (i, a) in seen.iter().enumerate() {
-        for b in &seen[i + 1..] {
+fn refuse_conflicts<'a>(
+    mounted: impl Iterator<Item = &'a Mounted> + Clone,
+) -> Result<(), RouteRefused> {
+    for (i, a) in mounted.clone().enumerate() {
+        for b in mounted.clone().skip(i + 1) {
             let clash = if a.pattern == b.pattern {
                 a.methods & b.methods != 0
             } else {

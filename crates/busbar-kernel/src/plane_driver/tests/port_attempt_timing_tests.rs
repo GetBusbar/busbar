@@ -23,6 +23,7 @@ use crate::plane_driver::port_upstream::{
     Candidate, Chunk, Failure, Members, SendFailed, UpChunks, UpSend, Wants,
 };
 use crate::plane_driver::route::{FarEnd, FarPiece, OutboundRequest, Pick};
+use crate::plane_driver::timing::{UnitEnd, UnitSummary};
 
 fn token() -> Pass<Route> {
     let kernel = crate::teller::Kernel::new();
@@ -108,6 +109,8 @@ fn targets(_pool: &str, _name: &str) -> Option<MemberTarget> {
 }
 
 type Fields = BTreeMap<String, String>;
+/// A closed span: its parent id and its recorded fields.
+type Attempt = (Option<u64>, Fields);
 
 struct Values<'a>(&'a mut Fields);
 
@@ -119,9 +122,6 @@ impl tracing::field::Visit for Values<'_> {
         self.0.insert(field.name().into(), value.into());
     }
 }
-
-/// One closed `forward_once` span: its parent and its recorded fields.
-type Attempt = (Option<u64>, Fields);
 
 /// Every closed `forward_once` span (its parent and its recorded fields) and every `busbar::request` event.
 #[derive(Clone, Default)]
@@ -402,12 +402,17 @@ fn the_summary_note_takes_the_first_status_and_the_failover_reason() {
         head(200, b"ok", true),
     ]);
     tracing::subscriber::with_default(tracing_subscriber::registry().with(seen.clone()), || {
+        // The unit's summary, as the driver makes it while the summary is enabled: the walk notes
+        // its attempts in it, and the unit's end emits it.
+        let unit = UnitSummary::start(&Arc::from("plane")).expect("enabled at DEBUG");
         let tok = token();
         let cell = Mutex::new(Some(far));
         let make =
             |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
         let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
-        let walk = EgressWalk::new(&make, &tok, &targets, &verify).unit(7);
+        let walk = EgressWalk::new(&make, &tok, &targets, &verify)
+            .unit(7)
+            .log(Some(Arc::clone(unit.log())));
         let mut members = walk.members();
         let mut send = walk.sender();
         let first: Candidate = finish(members.next(&Wants::default())).unwrap();
@@ -430,6 +435,16 @@ fn the_summary_note_takes_the_first_status_and_the_failover_reason() {
         drop(open);
         members.served(&second);
         drop(walk);
+        assert!(
+            seen.summaries.lock().unwrap().is_empty(),
+            "the walk's end emits nothing: the unit's end does"
+        );
+        unit.finish(&UnitEnd {
+            unit_id: Some(7),
+            governance: "off",
+            outcome: "completed",
+            ..UnitEnd::default()
+        });
     });
     let summaries = seen.summaries.lock().unwrap();
     assert_eq!(summaries.len(), 1, "one summary per unit: {summaries:?}");

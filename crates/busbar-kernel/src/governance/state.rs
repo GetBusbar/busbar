@@ -29,7 +29,7 @@ mod self_serve;
 pub use self_serve::self_subject_id;
 
 #[path = "ledger_adjust.rs"]
-pub(super) mod ledger_adjust;
+pub(crate) mod ledger_adjust;
 pub use ledger_adjust::{
     metering_lane, AdjustRefused, Adjustment, PricedBucket, UsageAdjustment, ADJUST_DOWN_BUCKET,
     ADJUST_UP_BUCKET,
@@ -69,13 +69,17 @@ impl std::fmt::Display for KeyMutationError {
                 f,
                 "{operation} applied to key '{key_id}'; cache reconciliation incomplete"
             ),
-            Self::Revoked { key_id } => f.write_str(&crate::diagnostics::coded(
-                &crate::diagnostics::REVOKED_KEY_REENABLE_REFUSED,
-                format_args!(
-                    "key '{key_id}' is revoked, and a revoked key is never re-enabled; delete it \
-                     instead, and a self-serve subject's next sign-in issues a new key"
-                ),
-            )),
+            // The coded form (`crate::diagnostics::coded`), written straight into the formatter.
+            Self::Revoked { key_id } => {
+                let banner = crate::diagnostics::REVOKED_KEY_REENABLE_REFUSED.banner();
+                write!(
+                    f,
+                    "{banner}: key '{key_id}' is revoked, and a revoked key is never re-enabled; \
+                     delete it instead, and a self-serve subject's next sign-in issues a new key. \
+                     See {}{banner}",
+                    crate::diagnostics::ERROR_DOCS_BASE
+                )
+            }
         }
     }
 }
@@ -153,41 +157,6 @@ impl From<MintError> for RecordStoreError {
             applied => rendered_error(<Self as From<String>>::from, applied),
         }
     }
-}
-
-fn signed_binding(spec: NewKeySpec, now: u64) -> RecordStoreResult<(VirtualKey, String)> {
-    let mut raw = [0u8; 16];
-    let drawn = busbar_contract::crypto::fill(&mut raw);
-    drawn.map_err(|e| {
-        rendered_error(
-            RecordStoreError::from,
-            format_args!("CSPRNG unavailable: {e}"),
-        )
-    })?;
-    let id = crate::off_path::governance::state::state_vk_id(VK_ID_PREFIX, &raw);
-    let generation = generate_binding_generation().store()?;
-    let generation_hash = binding_marker(&id, &generation);
-    let binding = VirtualKey {
-        id,
-
-        generation_hash,
-        name: spec.name,
-
-        allowed_scopes: crate::governance::grant_scopes(spec.allowed_pools, spec.plane_scopes),
-        enabled: true,
-        created_at: now,
-        group: spec.group,
-        labels: spec.labels,
-        expires_at: None,
-        deleted_at: None,
-        revision: 0,
-
-        minted_by: spec.minted_by,
-        binding_mode: spec.binding_mode,
-        admin: spec.admin,
-        ..Default::default()
-    };
-    Ok((binding, generation))
 }
 
 impl GovState {
@@ -436,21 +405,6 @@ impl GovState {
         *self.caller_refs.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(key));
     }
 
-    /// The PUBLIC half of this deployment's subkey for `domain`, stamped with `kid_prefix`; `None`
-    /// when no signing key is configured. Never the signer or its seed.
-    pub fn published_key(
-        &self,
-        domain: &str,
-        kid_prefix: &str,
-    ) -> Option<crate::plane_driver::registry::PublishedKey> {
-        let m = self.signing_material()?;
-        let kid = crate::off_path::governance::state::state_signing_kid(kid_prefix, m.signer.kid());
-        Some(crate::plane_driver::registry::PublishedKey {
-            kid,
-            spki_base64: m.signer.subkey_key_info_base64(domain),
-        })
-    }
-
     /// Signs `input` with the subkey of `domain`: appends the signature, then the signing key's
     /// id, to `out` (the caller's own buffer) and answers the signature's length. `None` = no
     /// key, and `out` is left as it was. The key id is written from the key itself, never copied
@@ -591,7 +545,7 @@ impl GovState {
         Ok(())
     }
 
-    pub(super) fn record_lane_metering_attributed(
+    pub(crate) fn record_lane_metering_attributed(
         &self,
         key_id: &str,
         key_group_at_use: &str,
@@ -760,55 +714,6 @@ impl GovState {
         self.pending_metering.totals()
     }
 
-    /// Inspect retained domain custody after request admission has stopped and
-    /// the final drivers have returned. This is an owner-state observation, not
-    /// a claim that a backend transaction or another process has quiesced.
-    pub fn has_unsettled_persistence(&self) -> bool {
-        if self.budget_flush_runner.is_running()
-            || !self
-                .budget_flushes
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
-            || !self
-                .deleting_budget_buckets
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
-        {
-            return true;
-        }
-        for index in 0..GOV_SHARDS {
-            let map = self.budget.shard_at(index).read();
-            if map.values().any(|cell| {
-                cell.dirty
-                    || cell.flushing != 0
-                    || cell.correction.is_some()
-                    || !cell.rolled.is_empty()
-                    || !cell.rolled_eras.is_empty()
-            }) {
-                return true;
-            }
-        }
-        let metering = &self.pending_metering;
-        if metering.flush_runner.is_running()
-            || !metering
-                .flight
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
-            || crate::off_path::governance::state::state_metering_nonzero(&metering.shards[..])
-        {
-            return true;
-        }
-        crate::off_path::governance::state::state_any_unsettled(
-            &self.corrections,
-            ledger_adjust::PendingCorrection::has_unsettled_persistence,
-        ) || self.has_unsettled_recovery()
-            || self.has_unsettled_unit_checkpoints()
-            || self.has_unsettled_ticket_operations()
-    }
-
     pub async fn flush_metering(&self) -> usize {
         self.flush_metering_deduped(false).await
     }
@@ -876,11 +781,11 @@ impl GovState {
         headroom
     }
 
-    fn caches_read(&self) -> std::sync::RwLockReadGuard<'_, GovCaches> {
+    pub(crate) fn caches_read(&self) -> std::sync::RwLockReadGuard<'_, GovCaches> {
         self.caches.read().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn caches_write(&self) -> std::sync::RwLockWriteGuard<'_, GovCaches> {
+    pub(crate) fn caches_write(&self) -> std::sync::RwLockWriteGuard<'_, GovCaches> {
         self.caches.write().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -936,7 +841,7 @@ impl GovState {
             .map(|m| crate::auth::login_limits::key::StateKey::derive(&m.signer.secret_bytes()))
     }
 
-    pub(super) fn signing_material(&self) -> Option<Arc<SigningMaterial>> {
+    pub(crate) fn signing_material(&self) -> Option<Arc<SigningMaterial>> {
         self.signing
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -1000,7 +905,7 @@ impl GovState {
         self.money_view.pricings()
     }
 
-    fn price_cell(
+    pub(crate) fn price_cell(
         &self,
         cost: &crate::cost::CostModel,
         include_request_fee: bool,
@@ -1033,7 +938,7 @@ impl GovState {
 
     /// [`Self::check_observation_admission`] over the budget chain the unit resolved once for
     /// its admission ([`crate::cost::CostModel::plan_chain`]), where it resolved one.
-    pub async fn check_observation_admission_on(
+    async fn check_observation_admission_on(
         &self,
         cost: &crate::cost::CostModel,
         key: &VirtualKey,
@@ -2293,7 +2198,10 @@ fn take_one(counts: &mut BTreeMap<String, Count>, unit: &str) {
     }
 }
 
-fn money_refusal(bucket_id: &str, e: &busbar_kernel_ledger::cost::MoneyError) -> RecordStoreError {
+pub(crate) fn money_refusal(
+    bucket_id: &str,
+    e: &busbar_kernel_ledger::cost::MoneyError,
+) -> RecordStoreError {
     rendered_error(
         RecordStoreError::from,
         format_args!("the spend of bucket `{bucket_id}` cannot be priced: {e}"),
@@ -2302,7 +2210,7 @@ fn money_refusal(bucket_id: &str, e: &busbar_kernel_ledger::cost::MoneyError) ->
 
 /// A bucket's cell rebuilt from its durable rows (hydration, recovery, corrections and usage
 /// views); the rebuild itself is off-path code.
-pub(super) fn durable_cell(
+pub(crate) fn durable_cell(
     bucket_id: &str,
     row: busbar_contract::records::UsageLedger,
     eras: busbar_contract::records::UsageLedger,
@@ -2312,7 +2220,7 @@ pub(super) fn durable_cell(
 }
 
 #[path = "money_view.rs"]
-pub(super) mod money_view;
+pub(crate) mod money_view;
 
 /// Whether `key`'s stored `expires_at` has passed as of `now` (owner-signed 2026-10-30, SEC-VKEY):
 /// `expires_at == now` is already expired, as a token's `exp == now` is.

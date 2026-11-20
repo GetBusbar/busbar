@@ -32,7 +32,7 @@ fn refused() -> PortError {
     }
 }
 
-/// What the plane noted: the bytes, the (count, limit) pair and whether another request is refused.
+/// What the admission held at the crossing: bytes, (in use, count), and whether another request is refused.
 type Entered = (Vec<u8>, (usize, usize), bool);
 
 /// A plane that notes, from inside its `request` crossing, what the request's admission holds then: the bytes and
