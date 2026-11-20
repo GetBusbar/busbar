@@ -459,6 +459,36 @@ fn permanently_retired_delegated_signers_remain_hard_policy_vetoes() {
     assert_eq!(hard_seal_refusal(&refusal), Some(RejectKind::RetiredKey));
 }
 
+/// #260 (DES-1): on a FIPS backend (`EXTERNAL_PLUGINS == false`) busbar's own release signature
+/// is not the whole proof. A first-party plugin whose release seal does not attest that the
+/// crypto-graph and fips-verify gates ran for it is refused `crypto_unattested`, whatever the
+/// operator opted in to; the same plugin still loads on a backend that admits external plugins.
+#[test]
+fn on_a_fips_backend_a_first_party_seal_without_the_gate_claim_is_refused() {
+    let r = Release::new();
+    let m = r.good(unsealed(), &r.kms);
+    let open = TrustPolicy {
+        allow_untrusted: true,
+        ..r.policy()
+    };
+    let judged = {
+        let _fips = FipsBackend::link();
+        evaluate(LIB, &m, &open)
+    };
+    let e = judged.expect_err("a FIPS build refuses an unattested first-party release");
+    assert_eq!(e.kind.code(), "crypto_unattested", "{}", e.reason);
+    assert!(
+        e.reason.contains("crypto-graph") && e.reason.contains("fips-verify"),
+        "the refusal names the gates the release must attest: {}",
+        e.reason
+    );
+    assert_eq!(
+        evaluate(LIB, &m, &open),
+        Ok(first_party()),
+        "a backend that admits external plugins never reads the gate claim"
+    );
+}
+
 #[test]
 fn malformed_release_key_spec_surfaces_its_parse_error_p29_craft_0() {
     assert!(release_key_parse_error(None).is_none());
