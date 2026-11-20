@@ -384,28 +384,107 @@ fn a_write_back_that_loses_the_stamp_is_refused() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), STAMPED);
 }
 
-/// #359 SEC-L1: the upgrade writes no plaintext acceptance; the plan warns for each root listener the planned
-/// document leaves without TLS, with its one-line remedy. A listener with TLS (a folded overlay `tls`
-/// included) or an operator-written acceptance gets no line.
+/// UD-22: nothing is written, and no BUSBAR-3172 line reported, for a listener with TLS, one whose acceptance
+/// the operator wrote (kept as written), one bound only to loopback (it boots with its warning), or an address
+/// 1.5.5 could not have bound.
 #[test]
-fn the_report_gives_the_remedy_for_each_plaintext_root_listener() {
-    let lines = super::plaintext_listener_lines("listen: 0.0.0.0:8080\n");
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines[0].starts_with("`listen` has no TLS"), "{lines:?}");
-    assert!(lines[0].contains("BUSBAR-3172"));
-    assert!(lines[0]
-        .contains("`listen_insecure_transport: { accept: [plaintext], reason: \"<why>\" }`"));
-    assert!(
-        lines[1].starts_with("`admin_listen` has no TLS"),
-        "{lines:?}"
-    );
-    assert!(lines[1].contains("`admin_listen_insecure_transport: {"));
+fn a_plaintext_listener_that_needs_no_carried_acceptance_gets_nothing() {
+    use busbar_contract::yaml::ValueExt as _;
+    for source in [
+        "listen: 127.0.0.1:8080\n",
+        "listen: '[::1]:8080'\n",
+        "listen: '[::ffff:127.0.0.1]:8080'\n",
+        "listen: 0.0.0.0:8080\ntls: { cert: { file: c.pem }, key: { file: k.pem } }\n",
+        "listen: 0.0.0.0:8080\nlisten_insecure_transport: { accept: [plaintext], reason: \"TLS ends at the LB\" }\n",
+        "listen: x\n",
+    ] {
+        let (_, doc, report) = planned_plaintext(source);
+        assert!(plaintext_lines(&report).is_empty(), "{source:?}: {report:?}");
+        assert!(
+            doc.get("admin_listen_insecure_transport").is_none(),
+            "{source:?}: {doc:?}"
+        );
+        let kept = doc
+            .get("listen_insecure_transport")
+            .and_then(|accepted| accepted.get("reason"))
+            .and_then(|reason| reason.as_str());
+        assert!(
+            kept.is_none() || kept == Some("TLS ends at the LB"),
+            "{source:?}: {doc:?}"
+        );
+    }
+}
 
-    let lines = super::plaintext_listener_lines(
-        "listen: 0.0.0.0:8080\ntls: { cert: { file: c.pem }, key: { file: k.pem } }\n\
-         admin_listen_insecure_transport: { accept: [plaintext], reason: \"loopback\" }\n",
+/// UD-22: a name is never judged loopback by its spelling, so 1.5.5's `localhost` listener is carried; an
+/// absent `listen` is 1.5.5's default, 0.0.0.0:8080; an exposed admin listener 1.5.5 ran token-only
+/// (`admin_require_mtls: false`) is carried too, one line per listener.
+#[test]
+fn each_network_plaintext_listener_is_carried_with_one_line() {
+    use busbar_contract::yaml::ValueExt as _;
+    for (source, address) in [
+        ("listen: localhost:8080\n", "localhost:8080"),
+        ("listen: 10.0.0.5:8080\n", "10.0.0.5:8080"),
+        ("store: { module: sqlite }\n", "0.0.0.0:8080"),
+    ] {
+        let (_, doc, report) = planned_plaintext(source);
+        assert!(doc.get("listen_insecure_transport").is_some(), "{doc:?}");
+        let lines = plaintext_lines(&report);
+        assert_eq!(lines.len(), 1, "{source:?}: {report:?}");
+        assert!(
+            lines[0].contains(&format!("`listen` {address} has no TLS")),
+            "{lines:?}"
+        );
+    }
+    let (_, doc, report) = planned_plaintext(
+        "listen: 0.0.0.0:8080\nadmin_listen: 0.0.0.0:8081\nadmin_require_mtls: false\n",
     );
-    assert!(lines.is_empty(), "{lines:?}");
+    for key in ["listen_insecure_transport", "admin_listen_insecure_transport"] {
+        assert_eq!(
+            doc.get(key)
+                .and_then(|accepted| accepted.get("reason"))
+                .and_then(|reason| reason.as_str()),
+            Some(CARRIED_LISTENER_REASON),
+            "{key}: {doc:?}"
+        );
+    }
+    let lines = plaintext_lines(&report);
+    assert_eq!(lines.len(), 2, "{report:?}");
+    assert!(lines[1].starts_with(
+        "BUSBAR-3172: admin_listen_insecure_transport was written by the migration"
+    ));
+}
+
+/// UD-22: each carried listener line maps to one audit row, the listener's resource and never its address
+/// or reason; any other line maps to none.
+#[test]
+fn a_carried_plaintext_listener_line_is_one_audit_row() {
+    let (_, _, report) = planned_plaintext(
+        "listen: 0.0.0.0:8080\nadmin_listen: 0.0.0.0:8081\nadmin_require_mtls: false\n",
+    );
+    let rows: Vec<(&str, String)> = report
+        .iter()
+        .filter_map(|line| carried_listener_audit(line))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                LISTENER_ACCEPTED_ACTION,
+                "listener:listen:accept=plaintext".to_owned()
+            ),
+            (
+                LISTENER_ACCEPTED_ACTION,
+                "listener:admin_listen:accept=plaintext".to_owned()
+            ),
+        ],
+        "{report:?}"
+    );
+    assert_eq!(LISTENER_ACCEPTED_ACTION, "migrate.insecure_transport_accepted");
+    assert_eq!(carried_listener_audit("BUSBAR-3172: `listen` 0.0.0.0:8080 has no TLS"), None);
+    assert_eq!(
+        carried_listener_audit("BUSBAR-3408: listen_insecure_transport was written by the migration"),
+        None
+    );
 }
 
 /// UD-45: an upgrade from 1.5.5 says once that RUST_LOG is no longer read and names `log:` and
