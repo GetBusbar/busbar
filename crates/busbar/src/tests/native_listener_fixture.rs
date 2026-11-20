@@ -547,17 +547,18 @@ async fn native_listener_fixture() {
     // The prices this test states: the fixture configures no model, so its card prices no lane
     // (a rate entry is keyed by a configured model) and no request carries a flat fee.
     const PER_REQUEST_FEE: i64 = 0;
-    const LANES: &str = "{}";
+    let lanes = serde_json::json!({});
+    let stated = stated(&lanes);
     with_native_fixture(
         Deployment::bare(RateCard {
-            lanes: LANES.into(),
+            lanes,
             per_request_fee: PER_REQUEST_FEE,
         }),
         |fixture| async move {
             // An absent card and an empty one price the same: nothing.
             assert_eq!(
                 fixture.rate_card.clone().unwrap_or_default(),
-                stated(LANES),
+                stated,
                 "the resolved rate card is exactly the stated one"
             );
             assert_eq!(fixture.per_request_fee, PER_REQUEST_FEE);
