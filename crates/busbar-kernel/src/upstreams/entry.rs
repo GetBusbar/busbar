@@ -549,8 +549,8 @@ fn tls(
                     Some(digest) if !tls.pin_spki.contains(&digest) => tls.pin_spki.push(digest),
                     Some(_) => {}
                     None => refused.push(format!(
-                        "{at}: `tls.pin_spki[{i}]` is not a SHA-256 SubjectPublicKeyInfo digest; write 64 hex \
-                         digits, optionally prefixed `sha256:`"
+                        "{at}: `tls.pin_spki[{i}]` is not a SHA-256 SubjectPublicKeyInfo digest; write `sha256/<base64>` \
+                         of the 32-byte digest, or 64 hex digits optionally prefixed `sha256:`"
                     )),
                 }
             }
@@ -586,11 +586,20 @@ fn tls(
     tls
 }
 
-/// `sha256:<64 hex>` or `<64 hex>`, either case.
+/// `sha256:<64 hex>` or `<64 hex>`, either case; or the documented key pin spelling
+/// `sha256/<base64>` and its plain base64 alias, read by the one contract reader
+/// ([`busbar_contract::transport::trust::canonical_key_pin`]).
 fn spki_digest(text: &str) -> Option<[u8; 32]> {
+    use base64::Engine as _;
     let hex = text.strip_prefix("sha256:").unwrap_or(text).as_bytes();
     if hex.len() != 64 {
-        return None;
+        let canonical = busbar_contract::transport::trust::canonical_key_pin(text).ok()?;
+        let encoded = canonical.strip_prefix(busbar_contract::transport::trust::KEY_PIN_TAG)?;
+        return base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()?
+            .try_into()
+            .ok();
     }
     let nibble = |b: u8| match b {
         b'0'..=b'9' => Some(b - b'0'),
