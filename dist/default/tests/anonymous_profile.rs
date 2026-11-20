@@ -30,10 +30,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
     bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES,
 };
-use serde_json::{json, Value};
 
 /// The operator's token, and its SHA-256 as the admin-tokens plugin's settings state it (the
 /// pair `mcp_open_front_door.rs` boots with).
@@ -102,11 +102,11 @@ fn ping_schema() -> Value {
 
 fn canonical(value: &Value) -> String {
     if let Some(map) = value.as_object() {
-        let mut members: Vec<(&String, &Value)> = map.iter().collect();
+        let mut members: Vec<(&str, &Value)> = map.iter().collect();
         members.sort_by(|a, b| a.0.cmp(b.0));
         let body: Vec<String> = members
             .into_iter()
-            .map(|(k, v)| format!("{}:{}", Value::from(k.as_str()), canonical(v)))
+            .map(|(k, v)| format!("{}:{}", Value::from(k), canonical(v)))
             .collect();
         format!("{{{}}}", body.join(","))
     } else if let Some(items) = value.as_array() {
@@ -212,15 +212,14 @@ fn serve_tool(
     if conn.read_exact(&mut body).is_err() {
         return;
     }
-    let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let req: Value = busbar_contract::json::parse_value(&body).unwrap_or_default();
     let id = req.get("id").cloned().unwrap_or_default();
     let answer = match req.get("method").and_then(Value::as_str) {
         Some("tools/list") => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [{
             "name": TOOL, "description": TOOL_DESCRIPTION, "inputSchema": ping_schema(),
         }] } }),
         Some("tools/call") => {
-            let label = req
-                .pointer("/params/arguments/label")
+            let label = busbar_contract::json::pointer(&req, "/params/arguments/label")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
@@ -248,7 +247,8 @@ fn serve_tool(
 /// and two registrations of the one upstream, `probe` (granted) and `other` (not granted).
 fn mcp_sections(data: u16, upstream: &Upstream) -> String {
     let digest = tool_digest(TOOL, TOOL_DESCRIPTION, &ping_schema());
-    let ca = serde_json::to_string(&upstream.ca_pem).expect("a YAML-compatible PEM string");
+    let ca =
+        busbar_contract::json::to_string(&upstream.ca_pem).expect("a YAML-compatible PEM string");
     let registration = |name: &str| {
         format!(
             r#"  {name}:
