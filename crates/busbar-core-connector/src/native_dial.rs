@@ -1112,6 +1112,12 @@ impl NativeConnection {
         self.drain_target()?;
         self.write_ready(cx)?;
         let handed = self.read_ready(cx)?;
+        // What the reads queued goes out in this same drive: the proxy's answer that opens a tunnel
+        // queues the target's ClientHello, and a handshake record queues the answer to it. Nothing the
+        // far end sends can wake the drive before those bytes reach it, so they are written now.
+        if !self.out.is_empty() {
+            self.write_ready(cx)?;
+        }
         if self.phase == Phase::Handshaking {
             self.finish_handshake()?;
         }
