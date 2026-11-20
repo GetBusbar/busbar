@@ -90,6 +90,14 @@ pub enum AdminError {
         plugin_diag: Option<String>,
         condition: Option<String>,
     },
+    /// An error whose raiser names the declared condition it answers (ADMIN-API-1.6 section 1.2
+    /// `reason`): the wrapped error's code, status and message, with `cond`'s reason. Built with
+    /// [`AdminError::declared`], where the refusal is decided, so a condition survives the
+    /// transaction or service layer it is raised in.
+    Declared {
+        cond: taxonomy::Cond,
+        error: Box<AdminError>,
+    },
 }
 
 use busbar_kernel::admin::gate::ApiError;
@@ -107,6 +115,25 @@ impl AdminError {
             text,
             plugin_diag,
             condition,
+        }
+    }
+
+    /// This error, answering the declared condition `cond` (see [`AdminError::Declared`]). A
+    /// condition named again replaces the earlier one: the nearer decision is the finer one.
+    #[must_use]
+    pub fn declared(self, cond: taxonomy::Cond) -> Self {
+        let error = match self {
+            AdminError::Declared { error, .. } => error,
+            other => Box::new(other),
+        };
+        AdminError::Declared { cond, error }
+    }
+
+    /// The error under any declared condition: the variant its code, status and message are.
+    pub fn bare(&self) -> &AdminError {
+        match self {
+            AdminError::Declared { error, .. } => error.bare(),
+            other => other,
         }
     }
 
@@ -139,6 +166,7 @@ impl AdminError {
             AdminError::RetryLater { .. } => ApiError::Unavailable(String::new()).code(),
             AdminError::UnpricedClass { .. } => "unpriced_class",
             AdminError::PluginText { .. } => "invalid_request",
+            AdminError::Declared { error, .. } => error.code(),
         }
     }
 
@@ -157,6 +185,7 @@ impl AdminError {
             AdminError::RetryLater { .. } => ApiError::Unavailable(String::new()).http_status(),
             AdminError::UnpricedClass { .. } => 409,
             AdminError::PluginText { .. } => 400,
+            AdminError::Declared { error, .. } => error.http_status(),
         }
     }
 
@@ -197,6 +226,7 @@ impl AdminError {
                     "usage cannot be priced: the rate card in force names no price for `{lane}`"
                 ),
             },
+            AdminError::Declared { error, .. } => error.message(),
         }
     }
 }

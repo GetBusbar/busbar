@@ -34,7 +34,7 @@ const PROBE_SECTION: &str = "p095-probe";
 // ---------------------------------------------------------------------------------------------
 
 /// How one child's actual root is composed.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 struct Shape {
     /// No `auth.signing_key`: signed minting has no key.
     no_signer: bool,
@@ -42,6 +42,12 @@ struct Shape {
     probe_plane: bool,
     /// The App was started from config files on disk that no longer parse.
     broken_disk: bool,
+    /// The App was started without config files (the ephemeral mode): no disk base.
+    ephemeral: bool,
+    /// The App serves with governance off: no key verb has a key store.
+    no_governance: bool,
+    /// The App has no writable overlay Store.
+    no_overlay: bool,
 }
 
 struct Served {
@@ -49,6 +55,8 @@ struct Served {
     handle: tokio::task::JoinHandle<()>,
     client: reqwest::Client,
     _kept: crate::distribution::rig::native_admin::Kept,
+    /// The configuration document the root was started from.
+    document: json::Value,
 }
 
 /// One answer, as the wire carried it.
@@ -80,6 +88,19 @@ impl Served {
         if_match: Option<&str>,
         body: Option<&str>,
     ) -> Answer {
+        self.try_call(method, path, if_match, body)
+            .await
+            .unwrap_or_else(|error| panic!("the served root answers {method} {path}: {error}"))
+    }
+
+    /// One request; a connection that ends without an answer is the `Err`.
+    async fn try_call(
+        &self,
+        method: &str,
+        path: &str,
+        if_match: Option<&str>,
+        body: Option<&str>,
+    ) -> Result<Answer, String> {
         let mut request = self
             .client
             .request(
@@ -95,7 +116,7 @@ impl Served {
                 .header("content-type", "application/json")
                 .body(body.to_string());
         }
-        let response = request.send().await.expect("the served root answers");
+        let response = request.send().await.map_err(|e| format!("{e:?}"))?;
         let status = response.status().as_u16();
         let header = |name: &str| {
             response
@@ -108,17 +129,31 @@ impl Served {
         let content_type = header("content-type");
         let request_id = header("x-request-id");
         let etag = header("etag");
-        let bytes = response.bytes().await.expect("the answer's body reads");
+        let bytes = response.bytes().await.map_err(|e| format!("{e:?}"))?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let body = json::parse_value(&bytes).unwrap_or_default();
-        Answer {
+        Ok(Answer {
             status,
             content_type,
             request_id,
             etag,
             text,
             body,
-        }
+        })
+    }
+
+    /// `body` with its `{store}`, `{plugins}` and `{identity-providers}` placeholders replaced by
+    /// those sections of the document this root was started from.
+    fn filled(&self, body: &str) -> String {
+        ["store", "plugins", "identity-providers"].into_iter().fold(
+            body.to_string(),
+            |body, section| {
+                body.replace(
+                    &format!("{{{section}}}"),
+                    &json::to_string(&self.document[section]).expect("a section serializes"),
+                )
+            },
+        )
     }
 
     /// A setup write that must succeed.
@@ -173,6 +208,8 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         "advanced": {},
         "groups": { "team": { "limits": [] } },
         "identity-providers": {},
+        // The base file defines the hook `base`: a write to it is the base file's to make.
+        "hooks": { "base": { "kind": "tap", "module": "test-hook" } },
     });
     // The fixture's listeners serve plaintext deliberately; the files state that acceptance, so a
     // generation built on them is judged as the serving one was (BUSBAR-3172 otherwise).
@@ -195,14 +232,23 @@ async fn serve(tag: &str, shape: Shape) -> Served {
     )
     .expect("write the config file");
     std::fs::write(&providers_path, b"{}").expect("write the providers file");
-    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
-        crate::distribution::rig::native_admin::AdminServing::new(
-            document,
-            crate::root::test_plugins::trusted_config(&directory),
-        )
-        .config_paths(Some(config_path), Some(providers_path)),
+    let started = document.clone();
+    let serving = crate::distribution::rig::native_admin::AdminServing::new(
+        document,
+        crate::root::test_plugins::trusted_config(&directory),
     )
-    .await;
+    .base_hooks(std::collections::HashSet::from(["base".to_string()]));
+    let serving = if shape.no_overlay {
+        serving.without_overlay()
+    } else {
+        serving
+    };
+    let serving = if shape.ephemeral {
+        serving
+    } else {
+        serving.config_paths(Some(config_path), Some(providers_path))
+    };
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(serving).await;
     if shape.probe_plane {
         app.plane_sections
             .get_or_insert_with(Default::default)
@@ -218,6 +264,9 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         app.config_path = Some(config_path);
         app.providers_path = Some(providers_path);
     }
+    if shape.no_governance {
+        app.governance = None;
+    }
     let served = prepared.serve(app).await;
     let (addr, handle, kept) = served.into_parts();
     Served {
@@ -231,6 +280,7 @@ async fn serve(tag: &str, shape: Shape) -> Served {
             .build()
             .expect("the bounded client builds"),
         _kept: kept,
+        document: started,
     }
 }
 
@@ -319,9 +369,52 @@ struct Case {
     status: u16,
     code: &'static str,
     reason: &'static str,
+    /// The root the case is answered by: the default disk-backed root unless [`on`] says otherwise.
+    shape: Shape,
 }
 
-/// `c!(label, method, template, path, if_match, body, status, code, reason)`: one [`Case`].
+/// `case`, answered by a root of `shape`.
+fn on(shape: Shape, case: Case) -> Case {
+    Case { shape, ..case }
+}
+
+/// The default root: disk-backed, governed, with a signing key and a writable overlay.
+const BASE: Shape = Shape {
+    no_signer: false,
+    probe_plane: false,
+    broken_disk: false,
+    ephemeral: false,
+    no_governance: false,
+    no_overlay: false,
+};
+/// The root started without config files.
+const EPHEMERAL: Shape = Shape {
+    ephemeral: true,
+    ..BASE
+};
+/// The root whose config files no longer read.
+const BROKEN_DISK: Shape = Shape {
+    broken_disk: true,
+    ..BASE
+};
+/// The root with no `auth.signing_key`.
+const NO_SIGNER: Shape = Shape {
+    no_signer: true,
+    ..BASE
+};
+/// The root serving with governance off.
+const NO_GOVERNANCE: Shape = Shape {
+    no_governance: true,
+    ..BASE
+};
+/// The root with no writable overlay Store.
+const NO_OVERLAY: Shape = Shape {
+    no_overlay: true,
+    ..BASE
+};
+
+/// `c!(label, method, template, path, if_match, body, status, code, reason)`: one [`Case`] on the
+/// default root.
 macro_rules! c {
     ($label:expr, $method:expr, $template:expr, $path:expr, $if_match:expr, $body:expr,
      $status:expr, $code:expr, $reason:expr $(,)?) => {
@@ -335,6 +428,7 @@ macro_rules! c {
             status: $status,
             code: $code,
             reason: $reason,
+            shape: BASE,
         }
     };
 }
@@ -347,14 +441,16 @@ const NOT_FOUND: &str = "not_found";
 const VERSION: &str = "version_conflict";
 const TERMINAL: &str = "conflict";
 
-/// The served root's error cases (governance on, a signing key, the base group `team`). The
-/// fixture writes before each batch: groups `og`, `og-child` (parent `og`), `bound` (a key bound
-/// to it), and the keys `live` and `gone` (revoked); `{live}` and `{gone}` are their ids.
+/// The served root's error cases (governance on, a signing key, the base group `team`, the base
+/// hook `base`). The fixture writes before each batch: groups `og`, `og-child` (parent `og`),
+/// `bound` (a key bound to it), the hook `h1` (a tap), and the keys `live` and `gone` (revoked);
+/// `{live}` and `{gone}` are their ids. Cases of another root shape follow, each set answered by
+/// a root of its own.
 fn surface_cases() -> Vec<Case> {
     let overlong = format!("vk_{}", "a".repeat(200));
     let o = |p: &str| p.replace("{overlong}", &overlong);
     let g = Some(r#"{"config":{"parent":"team"}}"#);
-    vec![
+    let mut cases = vec![
         // groups
         c!("groups_list_bad_cursor", "GET", "/groups", "/groups?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
         c!("groups_post_bad_body", "POST", "/groups", "/groups", None, Some("{"), BAD, INVALID, "malformed_body"),
@@ -382,7 +478,7 @@ fn surface_cases() -> Vec<Case> {
         c!("groups_delete_still_parent", "DELETE", "/groups/{name}", "/groups/og", None, None, CONFLICT, TERMINAL, "still_parent"),
         c!("groups_delete_bound_keys", "DELETE", "/groups/{name}", "/groups/bound", None, None, CONFLICT, TERMINAL, "bound_keys"),
         c!("groups_delete_stale", "DELETE", "/groups/{name}", "/groups/og", Some(STALE), None, CONFLICT, VERSION, "stale_if_match"),
-        // hooks (no hook is defined: every named hook is unknown)
+        // hooks (`ghost` is no hook)
         c!("hooks_post_bad_body", "POST", "/hooks", "/hooks", None, Some("{"), BAD, INVALID, "malformed_body"),
         c!("hooks_post_bad_if_match", "POST", "/hooks", "/hooks", Some(BAD_ETAG), Some(r#"{"name":"h","config":{}}"#), BAD, INVALID, "malformed_if_match"),
         c!("hooks_post_stale", "POST", "/hooks", "/hooks", Some(STALE), Some(r#"{"name":"h","config":{}}"#), CONFLICT, VERSION, "stale_if_match"),
@@ -402,7 +498,7 @@ fn surface_cases() -> Vec<Case> {
         c!("hook_settings_stale", "PATCH", "/hooks/{name}/settings", "/hooks/ghost/settings", Some(STALE), Some(r#"{"settings":{}}"#), CONFLICT, VERSION, "stale_if_match"),
         c!("attach_put_bad_body", "PUT", "/hooks/{name}/attachments/{target}", "/hooks/ghost/attachments/t", None, Some("{"), BAD, INVALID, "malformed_body"),
         c!("attach_put_bad_if_match", "PUT", "/hooks/{name}/attachments/{target}", "/hooks/ghost/attachments/t", Some(BAD_ETAG), Some("{}"), BAD, INVALID, "malformed_if_match"),
-        c!("attach_put_unknown", "PUT", "/hooks/{name}/attachments/{target}", "/hooks/ghost/attachments/t", None, Some("{}"), MISSING, NOT_FOUND, "unknown_resource"),
+        c!("attach_put_unknown", "PUT", "/hooks/{name}/attachments/{target}", "/hooks/ghost/attachments/t", None, Some(r#"{"position":"last"}"#), MISSING, NOT_FOUND, "unknown_resource"),
         c!("attach_put_stale", "PUT", "/hooks/{name}/attachments/{target}", "/hooks/ghost/attachments/t", Some(STALE), Some("{}"), CONFLICT, VERSION, "stale_if_match"),
         c!("attach_delete_bad_if_match", "DELETE", "/hooks/{name}/attachments/{target}", "/hooks/ghost/attachments/t", Some(BAD_ETAG), None, BAD, INVALID, "malformed_if_match"),
         c!("attach_delete_unknown", "DELETE", "/hooks/{name}/attachments/{target}", "/hooks/ghost/attachments/t", None, None, MISSING, NOT_FOUND, "unknown_resource"),
@@ -411,7 +507,6 @@ fn surface_cases() -> Vec<Case> {
         c!("apply_bad_body", "POST", "/config/apply", "/config/apply", None, Some("{"), BAD, INVALID, "malformed_body"),
         c!("apply_bad_if_match", "POST", "/config/apply", "/config/apply", Some(BAD_ETAG), Some("{}"), BAD, INVALID, "malformed_if_match"),
         c!("apply_stale", "POST", "/config/apply", "/config/apply", Some(STALE), Some("{}"), CONFLICT, VERSION, "stale_if_match"),
-        c!("reload_no_disk", "POST", "/config/reload", "/config/reload", None, None, BAD, INVALID, "no_disk_base"),
         c!("rollback_bad_body", "POST", "/config/rollback", "/config/rollback", None, Some("{"), BAD, INVALID, "malformed_body"),
         c!("rollback_bad_if_match", "POST", "/config/rollback", "/config/rollback", Some(BAD_ETAG), Some(r#"{"version":1}"#), BAD, INVALID, "malformed_if_match"),
         c!("rollback_stale", "POST", "/config/rollback", "/config/rollback", Some(STALE), Some(r#"{"version":1}"#), CONFLICT, VERSION, "stale_if_match"),
@@ -489,10 +584,261 @@ fn surface_cases() -> Vec<Case> {
         c!("key_usage_unknown", "GET", "/keys/{id}/usage", format!("/keys/{MISSING_KEY}/usage"), None, None, MISSING, NOT_FOUND, "unknown_resource"),
         c!("key_rotate_overlong", "POST", "/keys/{id}/rotate", o("/keys/{overlong}/rotate"), None, None, BAD, INVALID, "overlong"),
         c!("key_rotate_unknown", "POST", "/keys/{id}/rotate", format!("/keys/{MISSING_KEY}/rotate"), None, None, MISSING, NOT_FOUND, "unknown_resource"),
-        c!("key_rotate_bad_expiry", "POST", "/keys/{id}/rotate", "/keys/{live}/rotate", None, Some(r#"{"expires_in":"1x"}"#), BAD, INVALID, "key_expiry_fields"),
         c!("key_revoke_overlong", "POST", "/keys/{id}/revoke", o("/keys/{overlong}/revoke"), None, None, BAD, INVALID, "overlong"),
         c!("key_revoke_unknown", "POST", "/keys/{id}/revoke", format!("/keys/{MISSING_KEY}/revoke"), None, None, MISSING, NOT_FOUND, "unknown_resource"),
-    ]
+        // hooks the base file defines (`base`) and one written over the API (`h1`, a tap)
+        c!("hooks_post_base_defined", "POST", "/hooks", "/hooks", None, Some(r#"{"name":"base","config":{"kind":"tap","module":"test-hook"}}"#), CONFLICT, TERMINAL, "base_defined"),
+        c!("hooks_post_grant_change", "POST", "/hooks", "/hooks", None, Some(r#"{"name":"h1","config":{"kind":"gate","module":"test-hook"}}"#), CONFLICT, TERMINAL, "grant_change"),
+        c!("hooks_put_unknown", "PUT", "/hooks/{name}", "/hooks/ghost", None, Some(r#"{"config":{"kind":"tap","module":"test-hook"}}"#), MISSING, NOT_FOUND, "unknown_resource"),
+        c!("hooks_put_base_defined", "PUT", "/hooks/{name}", "/hooks/base", None, Some(r#"{"config":{"kind":"tap","module":"test-hook"}}"#), CONFLICT, TERMINAL, "base_defined"),
+        c!("hooks_put_grant_change", "PUT", "/hooks/{name}", "/hooks/h1", None, Some(r#"{"config":{"kind":"gate","module":"test-hook"}}"#), CONFLICT, TERMINAL, "grant_change"),
+        c!("hooks_delete_base_defined", "DELETE", "/hooks/{name}", "/hooks/base", None, None, CONFLICT, TERMINAL, "base_defined"),
+        c!("hook_settings_base_defined", "PATCH", "/hooks/{name}/settings", "/hooks/base/settings", None, Some(r#"{"settings":{}}"#), CONFLICT, TERMINAL, "base_defined"),
+        c!("attach_put_base_defined", "PUT", "/hooks/{name}/attachments/{target}", "/hooks/base/attachments/pools", None, Some(r#"{"position":"last"}"#), CONFLICT, TERMINAL, "base_defined"),
+        c!("attach_put_unconfigured", "PUT", "/hooks/{name}/attachments/{target}", "/hooks/h1/attachments/nosuch", None, Some(r#"{"position":"last"}"#), BAD, INVALID, "invalid_config"),
+        c!("attach_delete_bad_target", "DELETE", "/hooks/{name}/attachments/{target}", "/hooks/ghost/attachments/pools.", None, None, BAD, INVALID, "malformed_body"),
+        c!("attach_delete_base_defined", "DELETE", "/hooks/{name}/attachments/{target}", "/hooks/base/attachments/pools", None, None, CONFLICT, TERMINAL, "base_defined"),
+        c!("attach_delete_unconfigured", "DELETE", "/hooks/{name}/attachments/{target}", "/hooks/h1/attachments/nosuch", None, None, BAD, INVALID, "invalid_config"),
+        // a plane member's approval (no member of any plane was sighted on this root)
+        c!("approve_bad_body", "POST", "/{term}/{name}/approve", "/agents/billing/approve", None, Some("{}"), BAD, INVALID, "malformed_body"),
+        c!("approve_unknown", "POST", "/{term}/{name}/approve", "/agents/billing/approve", None, Some(r#"{"fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#), MISSING, NOT_FOUND, "unknown_resource"),
+        // configuration documents (the operator's definition is file policy)
+        c!("admin_auth_lockout", "PUT", "/admin-auth", "/admin-auth", None, Some(r#"{"admin_auth":["keys"]}"#), CONFLICT, TERMINAL, "lockout_self"),
+        c!("apply_invalid_config", "POST", "/config/apply", "/config/apply", None, Some(r#"{"config":{"not_a_config_key":true,"providers":{},"store":{store},"plugins":{plugins}},"providers":{}}"#), BAD, INVALID, "invalid_config"),
+        c!("apply_operator_file_policy", "POST", "/config/apply", "/config/apply", None, Some(r#"{"config":{"providers":{},"store":{store},"plugins":{plugins},"identity-providers":{identity-providers}},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
+        c!("validate_operator_file_policy", "POST", "/config/validate", "/config/validate", None, Some(r#"{"config":{"providers":{},"store":{store},"plugins":{plugins},"identity-providers":{identity-providers}},"providers":{}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
+        c!("settings_operator_file_policy", "PUT", "/config/settings", "/config/settings", None, Some(r#"{"document_patch":{"set":{"/plugins/dir":"/srv/elsewhere"}}}"#), CONFLICT, TERMINAL, "operator_file_policy"),
+        c!("tree_bad_view", "GET", "/config/tree", "/config/tree?view=bogus", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("tree_unknown_section", "GET", "/config/tree", "/config/tree?section=no_such_section", None, None, MISSING, NOT_FOUND, "unknown_resource"),
+        // kinds reads
+        c!("instances_bad_query", "GET", "/kinds/{kind}/instances", "/kinds/core/instances?bogus=1", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("instances_bad_cursor", "GET", "/kinds/{kind}/instances", "/kinds/core/instances?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
+        c!("view_bad_query", "GET", "/kinds/{kind}/instances/{id}/views/{view}", "/kinds/core/instances/ghost/views/nosuch?from_ms=x", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("view_bad_cursor", "GET", "/kinds/{kind}/instances/{id}/views/{view}", "/kinds/core/instances/ghost/views/nosuch?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
+        // plugin archives by name
+        c!("plugin_install_bad_name", "POST", "/plugins", "/plugins", None, Some(r#"{"file":"bad.txt","tarball_b64":""}"#), BAD, INVALID, "invalid_filename"),
+        c!("plugin_install_not_loadable", "POST", "/plugins", "/plugins", None, Some(r#"{"file":"x.tar.gz","tarball_b64":"Z2FyYmFnZQ=="}"#), BAD, INVALID, "not_loadable"),
+        c!("plugin_rollback_bad_name", "POST", "/plugins/rollback", "/plugins/rollback", None, Some(r#"{"file":"bad.txt"}"#), BAD, INVALID, "invalid_filename"),
+        c!("plugin_rollback_unknown", "POST", "/plugins/rollback", "/plugins/rollback", None, Some(r#"{"file":"nope.tar.gz"}"#), MISSING, NOT_FOUND, "unknown_resource"),
+        c!("plugin_rollback_archive_changed", "POST", "/plugins/rollback", "/plugins/rollback", None, Some(r#"{"file":"ghost.tar.gz","expected_archive_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}"#), CONFLICT, TERMINAL, "archive_changed"),
+        c!("plugin_delete_bad_name", "DELETE", "/plugins/{file}", "/plugins/bad.txt", None, None, BAD, INVALID, "invalid_filename"),
+        c!("plugin_delete_bad_sha", "DELETE", "/plugins/{file}", "/plugins/ghost.tar.gz?expected_archive_sha256=zz", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("plugin_delete_archive_changed", "DELETE", "/plugins/{file}", "/plugins/ghost.tar.gz?expected_archive_sha256=0000000000000000000000000000000000000000000000000000000000000000", None, None, CONFLICT, TERMINAL, "archive_changed"),
+        c!("plugin_schema_bad_name", "GET", "/plugins/{file}/schema", "/plugins/bad.txt/schema?source=installed_archive", None, None, BAD, INVALID, "invalid_filename"),
+    ];
+    cases.extend([
+        on(
+            EPHEMERAL,
+            c!(
+                "reload_no_disk",
+                "POST",
+                "/config/reload",
+                "/config/reload",
+                None,
+                None,
+                BAD,
+                INVALID,
+                "no_disk_base"
+            ),
+        ),
+        on(
+            EPHEMERAL,
+            c!(
+                "settings_no_disk",
+                "PUT",
+                "/config/settings",
+                "/config/settings",
+                None,
+                Some("{}"),
+                BAD,
+                INVALID,
+                "no_disk_base"
+            ),
+        ),
+        on(
+            BROKEN_DISK,
+            c!(
+                "reload_unreadable",
+                "POST",
+                "/config/reload",
+                "/config/reload",
+                None,
+                None,
+                BAD,
+                INVALID,
+                "invalid_config"
+            ),
+        ),
+        on(
+            BROKEN_DISK,
+            c!(
+                "settings_unreadable",
+                "PUT",
+                "/config/settings",
+                "/config/settings",
+                None,
+                Some("{}"),
+                BAD,
+                INVALID,
+                "invalid_config"
+            ),
+        ),
+        on(
+            BROKEN_DISK,
+            c!(
+                "rollback_unreadable",
+                "POST",
+                "/config/rollback",
+                "/config/rollback",
+                None,
+                Some(r#"{"version":0}"#),
+                BAD,
+                INVALID,
+                "invalid_config"
+            ),
+        ),
+        on(
+            BROKEN_DISK,
+            c!(
+                "plugins_reload_unreadable",
+                "POST",
+                "/plugins/reload",
+                "/plugins/reload",
+                None,
+                None,
+                BAD,
+                INVALID,
+                "invalid_config"
+            ),
+        ),
+        on(
+            NO_OVERLAY,
+            c!(
+                "plugin_rollback_no_overlay",
+                "POST",
+                "/plugins/rollback",
+                "/plugins/rollback",
+                None,
+                Some(r#"{"file":"p.tar.gz"}"#),
+                BAD,
+                INVALID,
+                "no_disk_base"
+            ),
+        ),
+        on(
+            NO_SIGNER,
+            c!(
+                "mint_no_signing_key",
+                "POST",
+                "/keys",
+                "/keys",
+                None,
+                Some(r#"{"name":"k"}"#),
+                CONFLICT,
+                TERMINAL,
+                "no_signing_key"
+            ),
+        ),
+        on(
+            NO_GOVERNANCE,
+            c!(
+                "mint_governance_off",
+                "POST",
+                "/keys",
+                "/keys",
+                None,
+                Some(r#"{"name":"k"}"#),
+                CONFLICT,
+                TERMINAL,
+                "governance_off"
+            ),
+        ),
+        on(
+            NO_GOVERNANCE,
+            c!(
+                "key_get_governance_off",
+                "GET",
+                "/keys/{id}",
+                format!("/keys/{MISSING_KEY}"),
+                None,
+                None,
+                MISSING,
+                NOT_FOUND,
+                "governance_off"
+            ),
+        ),
+        on(
+            NO_GOVERNANCE,
+            c!(
+                "key_patch_governance_off",
+                "PATCH",
+                "/keys/{id}",
+                format!("/keys/{MISSING_KEY}"),
+                None,
+                Some("{}"),
+                CONFLICT,
+                TERMINAL,
+                "governance_off"
+            ),
+        ),
+        on(
+            NO_GOVERNANCE,
+            c!(
+                "key_delete_governance_off",
+                "DELETE",
+                "/keys/{id}",
+                format!("/keys/{MISSING_KEY}"),
+                None,
+                None,
+                CONFLICT,
+                TERMINAL,
+                "governance_off"
+            ),
+        ),
+        on(
+            NO_GOVERNANCE,
+            c!(
+                "key_revoke_governance_off",
+                "POST",
+                "/keys/{id}/revoke",
+                format!("/keys/{MISSING_KEY}/revoke"),
+                None,
+                None,
+                CONFLICT,
+                TERMINAL,
+                "governance_off"
+            ),
+        ),
+        on(
+            NO_GOVERNANCE,
+            c!(
+                "key_rotate_governance_off",
+                "POST",
+                "/keys/{id}/rotate",
+                format!("/keys/{MISSING_KEY}/rotate"),
+                None,
+                None,
+                CONFLICT,
+                TERMINAL,
+                "governance_off"
+            ),
+        ),
+        on(
+            NO_GOVERNANCE,
+            c!(
+                "key_usage_governance_off",
+                "GET",
+                "/keys/{id}/usage",
+                format!("/keys/{MISSING_KEY}/usage"),
+                None,
+                None,
+                MISSING,
+                NOT_FOUND,
+                "governance_off"
+            ),
+        ),
+    ]);
+    cases
 }
 
 /// The fixture writes every surface batch starts from; returns the ids of `live` and `gone`.
@@ -513,6 +859,12 @@ async fn surface_fixture(s: &Served) -> (String, String) {
         "POST",
         "/groups",
         r#"{"name":"bound","config":{"parent":"team"}}"#,
+    )
+    .await;
+    s.must(
+        "POST",
+        "/hooks",
+        r#"{"name":"h1","config":{"kind":"tap","module":"test-hook"}}"#,
     )
     .await;
     s.must("POST", "/keys", r#"{"name":"bound-key","group":"bound"}"#)
@@ -543,7 +895,7 @@ fn class_of(case: &Case) -> Option<busbar_kernel::ratelimit::MutationClass> {
 }
 
 /// Cut `cases` into batches that stay inside one root's mutation budget, leaving room for the
-/// fixture's own writes (seven CRUD mutations).
+/// fixture's own writes (eight CRUD mutations); a case of another root shape opens a batch.
 fn batches(cases: &[Case]) -> Vec<Vec<Case>> {
     use busbar_kernel::ratelimit::MutationClass;
     let room = |class: MutationClass| match class {
@@ -555,7 +907,11 @@ fn batches(cases: &[Case]) -> Vec<Vec<Case>> {
     for case in cases {
         let class = class_of(case);
         let full = class.is_some_and(|k| spent.get(k.label()).copied().unwrap_or(0) >= room(k));
-        if out.is_empty() || full {
+        let other_root = out
+            .last()
+            .and_then(|batch| batch.first())
+            .is_some_and(|first| first.shape != case.shape);
+        if out.is_empty() || full || other_root {
             out.push(Vec::new());
             spent.clear();
         }
@@ -571,8 +927,15 @@ fn batches(cases: &[Case]) -> Vec<Vec<Case>> {
 async fn run_surface_batch(index: usize) {
     let all = batches(&surface_cases());
     let batch = &all[index];
-    let s = serve(&format!("p095-42-surface-{index}"), Shape::default()).await;
-    let (live, gone) = surface_fixture(&s).await;
+    let shape = batch.first().expect("a batch holds a case").shape;
+    let s = serve(&format!("p095-42-surface-{index}"), shape).await;
+    // Only the default root takes the fixture's writes: the other shapes have no disk base, no
+    // readable files, no key store or no signing key for them, and their cases need none.
+    let (live, gone) = if shape == BASE {
+        surface_fixture(&s).await
+    } else {
+        (String::new(), String::new())
+    };
     if index == 0 {
         let served = s.call("GET", "/openapi.json", None, None).await;
         assert_eq!(served.status, 200, "the root serves its document");
@@ -584,19 +947,21 @@ async fn run_surface_batch(index: usize) {
     }
     for case in batch {
         let path = case.path.replace("{live}", &live).replace("{gone}", &gone);
-        let answer = s
-            .call(case.method, &path, case.if_match, case.body.as_deref())
-            .await;
-        println!(
-            "{OBS}{}",
-            json::json!({
+        let body = case.body.as_deref().map(|body| s.filled(body));
+        let line = match s
+            .try_call(case.method, &path, case.if_match, body.as_deref())
+            .await
+        {
+            Ok(answer) => json::json!({
                 "label": case.label,
                 "status": answer.status,
                 "code": answer.code(),
                 "reason": answer.reason(),
                 "text": answer.text,
-            })
-        );
+            }),
+            Err(error) => json::json!({ "label": case.label, "status": 0, "text": error }),
+        };
+        println!("{OBS}{line}");
     }
     s.finish();
     println!("{DONE}{index}");
@@ -698,14 +1063,183 @@ async fn every_admin_error_surface_answers_its_declared_status() {
 
 /// The declared responses no case of [`surface_cases`] reaches, each with what reaching it needs.
 /// An entry here that the operation no longer declares fails the census, so the list cannot rot.
-const UNREACHED: &[(&str, &str, &str, &str)] = &[(
-    "POST",
-    "/plugins/reload",
-    "plugin_rejected",
-    "a reload whose configuration files read clean and whose rebuild an admitted plugin then \
-     refuses in its own words (an instance open it answers with a refusal); no fixture image \
-     of this build refuses its own open",
-)];
+const UNREACHED: &[(&str, &str, &str, &str)] = &[
+    (
+        "POST",
+        "/plugins/reload",
+        "plugin_rejected",
+        "a reload whose configuration files read clean and whose rebuild an admitted plugin then \
+         refuses in its own words (an instance open it answers with a refusal); no fixture image \
+         of this build refuses its own open",
+    ),
+    (
+        "PATCH",
+        "/hooks/{name}/settings",
+        "hook_no_ack",
+        "a hook that does not acknowledge a settings push; a settings PATCH commits without \
+         pushing to the hook, so no hook image is asked",
+    ),
+    (
+        "PATCH",
+        "/hooks/{name}/settings",
+        "settings_push",
+        "another configuration commit landing between the PATCH's read and its transaction: a \
+         race no single request makes",
+    ),
+    (
+        "POST",
+        "/ledger/recovery/resolve",
+        "recovery_conflict",
+        "a retained recovery item (a usage commit whose reply the Store lost) resolved against a \
+         stale fingerprint or revision; a served root over the actual Store loses no reply",
+    ),
+    (
+        "POST",
+        "/{term}/{name}/approve",
+        "invalid_config",
+        "a sighted plane member whose configuration refuses its approval; no plane is seated on \
+         these roots, so no member is sighted",
+    ),
+    (
+        "POST",
+        "/{term}/{name}/approve",
+        "plugin_rejected",
+        "a seated plane refusing a member approval in its own words; no plane is seated on these \
+         roots",
+    ),
+    (
+        "PUT",
+        "/config/settings",
+        "unknown_resource",
+        "an `instance_edit` naming no instance, sent with the current strong ETag and an \
+         `Idempotency-Key`; the census sends neither header",
+    ),
+    (
+        "PUT",
+        "/config/settings",
+        "restart_unreachable",
+        "a restart-only change over an overlay Store that reports ephemeral durability; these \
+         roots keep their overlay in the durable actual Store",
+    ),
+    (
+        "PUT",
+        "/config/settings",
+        "trust_ceiling_raise",
+        "a document patch raising a non-operator identity provider's `max_admin_scope`, which \
+         needs a second admitted auth image and a reload first; these roots admit the operator \
+         alone",
+    ),
+    (
+        "DELETE",
+        "/overlay/{section}",
+        "no_disk_base",
+        "a section reset on a root without config files whose overlay holds the section; an \
+         empty overlay answers before the disk check, and these roots seed none",
+    ),
+    (
+        "DELETE",
+        "/overlay/{section}",
+        "invalid_config",
+        "a section reset over config files that no longer read, with the section held in the \
+         overlay; these roots seed no overlay section",
+    ),
+    (
+        "DELETE",
+        "/overlay/{section}",
+        "still_referenced",
+        "an identity-providers reset while the base file's `auth.chain` names a provider only the \
+         overlay defines; these roots define none in the overlay",
+    ),
+    (
+        "POST",
+        "/keys",
+        "idempotency_in_flight",
+        "a mint sent while another with the same `Idempotency-Key` is in flight: a race, and the \
+         census sends no such header",
+    ),
+    (
+        "POST",
+        "/keys/{id}/rotate",
+        "idempotency_in_flight",
+        "a rotate sent while another with the same `Idempotency-Key` is in flight: a race, and the \
+         census sends no such header",
+    ),
+    (
+        "POST",
+        "/keys",
+        "at_key_cap",
+        "a mint into a group at `limits.max_keys_per_principal`; these roots keep the default cap",
+    ),
+    (
+        "PATCH",
+        "/keys/{id}",
+        "at_key_cap",
+        "a rebind into a group at `limits.max_keys_per_principal`; these roots keep the default cap",
+    ),
+    (
+        "POST",
+        "/keys",
+        "base_defined",
+        "a mint auto-provisioning a group the base file defines; a base group is always in the \
+         cost tree, so the mint binds to it and the provision refusal is never reached",
+    ),
+    (
+        "POST",
+        "/keys/{id}/rotate",
+        "key_expiry_fields",
+        "a rotate of a key whose binding the mint policy in force refuses (a key minted before \
+         the policy); rotate reads no body, and these roots set no mint policy",
+    ),
+    (
+        "GET",
+        "/keys/{id}/usage",
+        "unpriced",
+        "recorded usage of a class the rate card in force does not price; these roots carry no \
+         rate card and record no usage",
+    ),
+    (
+        "GET",
+        "/usage",
+        "unpriced",
+        "a metering row of a class the rate card in force does not price; these roots carry no \
+         rate card and record no usage",
+    ),
+    (
+        "GET",
+        "/groups/{name}/usage",
+        "unpriced",
+        "recorded usage of a limited group in a class the rate card in force does not price; \
+         these roots carry no rate card and record no usage",
+    ),
+    (
+        "POST",
+        "/plugins",
+        "untrusted_upload",
+        "an upload of an unsigned archive of a real plugin image, which the trust policy refuses; \
+         the census bodies carry no archive",
+    ),
+    (
+        "POST",
+        "/plugins",
+        "name_collision",
+        "an upload of the installed Store archive under another file name; the census bodies \
+         carry no archive",
+    ),
+    (
+        "POST",
+        "/plugins/rollback",
+        "not_loadable",
+        "a rollback to an unsigned archive staged in the plugins directory; these roots stage \
+         only the signed Store",
+    ),
+    (
+        "GET",
+        "/plugins/{file}/schema",
+        "not_loadable",
+        "a schema read of an archive in the plugins directory that does not unpack; these roots \
+         stage only the signed Store",
+    ),
+];
 
 #[tokio::test]
 async fn admin_error_surface_witnesses_every_declared_response() {
@@ -1178,8 +1712,8 @@ static PROBE: PlaneDecl = PlaneDecl {
     door: None,
 };
 
-/// Serve an actual root whose plane list holds [`PROBE`], its section configured.
-async fn serve_probe(tag: &str) -> Served {
+/// Serve an actual root of `shape` whose plane list holds [`PROBE`], its section configured.
+async fn serve_probe(tag: &str, shape: Shape) -> Served {
     crate::dist_root_install::install();
     busbar_kernel::plane_driver::registry::publish_planes(&[&PROBE]);
     assert!(
@@ -1192,192 +1726,271 @@ async fn serve_probe(tag: &str) -> Served {
         tag,
         Shape {
             probe_plane: true,
-            ..Shape::default()
+            ..shape
         },
     )
     .await
 }
 
-#[tokio::test]
-async fn named_map_error_surface_answers_its_declared_taxonomy() {
-    const CHILD: &str = "BUSBAR_P095_42_NAMED_MAP_TAXONOMY";
-    const WITNESS: &str = "P095-42 named-map taxonomy completed";
-    isolated!(CHILD, WITNESS);
-    let s = serve_probe("p095-42-named-map-taxonomy").await;
-    let item = format!("/{PROBE_SECTION}/{{name}}");
-    let settings = format!("/{PROBE_SECTION}/{{name}}/settings");
+/// The named-map routes' path templates (the fixture plane's section, [`PROBE_SECTION`]).
+const PROBE_ITEM: &str = "/p095-probe/{name}";
+const PROBE_SETTINGS: &str = "/p095-probe/{name}/settings";
+
+/// The named-map error cases, each with the root part that answers it. Every named-map write is
+/// the `config` mutation class (10 a minute per principal), so the writes are split over roots:
+/// `ephemeral` (no disk base), `writes` and `removes`.
+fn named_map_cases() -> Vec<(&'static str, Case)> {
+    assert!(
+        PROBE_ITEM.starts_with(&format!("/{PROBE_SECTION}/"))
+            && PROBE_SETTINGS.starts_with(PROBE_ITEM),
+        "the templates are the probe section's"
+    );
     let x = format!("/{PROBE_SECTION}/x");
     let ghost = format!("/{PROBE_SECTION}/ghost");
     let ghost_settings = format!("{ghost}/settings");
-    let def = r#"{"url":"https://probe.example/x"}"#;
-    let cases: Vec<(
-        &str,
-        &str,
-        &String,
-        &String,
-        Option<&str>,
-        Option<&str>,
-        u16,
-        &str,
-        &str,
-    )> = vec![
+    let def = Some(r#"{"url":"https://probe.example/x"}"#);
+    let settings = Some(r#"{"settings":{}}"#);
+    vec![
         (
-            "put_malformed_body",
-            "PUT",
-            &item,
-            &x,
-            None,
-            Some("{"),
-            BAD,
-            INVALID,
-            "malformed_body",
+            "ephemeral",
+            c!(
+                "put_no_disk_base",
+                "PUT",
+                PROBE_ITEM,
+                x.as_str(),
+                None,
+                def,
+                BAD,
+                INVALID,
+                "no_disk_base"
+            ),
         ),
         (
-            "put_bad_if_match",
-            "PUT",
-            &item,
-            &x,
-            Some(BAD_ETAG),
-            Some(def),
-            BAD,
-            INVALID,
-            "malformed_if_match",
+            "writes",
+            c!(
+                "put_malformed_body",
+                "PUT",
+                PROBE_ITEM,
+                x.as_str(),
+                None,
+                Some("{"),
+                BAD,
+                INVALID,
+                "malformed_body"
+            ),
         ),
         (
-            "put_stale_if_match",
-            "PUT",
-            &item,
-            &x,
-            Some(STALE),
-            Some(def),
-            CONFLICT,
-            VERSION,
-            "stale_if_match",
+            "writes",
+            c!(
+                "put_bad_if_match",
+                "PUT",
+                PROBE_ITEM,
+                x.as_str(),
+                Some(BAD_ETAG),
+                def,
+                BAD,
+                INVALID,
+                "malformed_if_match"
+            ),
         ),
         (
-            "put_no_disk_base",
-            "PUT",
-            &item,
-            &x,
-            None,
-            Some(def),
-            BAD,
-            INVALID,
-            "no_disk_base",
+            "writes",
+            c!(
+                "put_stale_if_match",
+                "PUT",
+                PROBE_ITEM,
+                x.as_str(),
+                Some(STALE),
+                def,
+                CONFLICT,
+                VERSION,
+                "stale_if_match"
+            ),
         ),
         (
-            "patch_malformed_body",
-            "PATCH",
-            &settings,
-            &ghost_settings,
-            None,
-            Some("{"),
-            BAD,
-            INVALID,
-            "malformed_body",
+            "writes",
+            c!(
+                "patch_malformed_body",
+                "PATCH",
+                PROBE_SETTINGS,
+                ghost_settings.as_str(),
+                None,
+                Some("{"),
+                BAD,
+                INVALID,
+                "malformed_body"
+            ),
         ),
         (
-            "patch_bad_if_match",
-            "PATCH",
-            &settings,
-            &ghost_settings,
-            Some(BAD_ETAG),
-            Some(r#"{"settings":{}}"#),
-            BAD,
-            INVALID,
-            "malformed_if_match",
+            "writes",
+            c!(
+                "patch_bad_if_match",
+                "PATCH",
+                PROBE_SETTINGS,
+                ghost_settings.as_str(),
+                Some(BAD_ETAG),
+                settings,
+                BAD,
+                INVALID,
+                "malformed_if_match"
+            ),
         ),
         (
-            "patch_stale_if_match",
-            "PATCH",
-            &settings,
-            &ghost_settings,
-            Some(STALE),
-            Some(r#"{"settings":{}}"#),
-            CONFLICT,
-            VERSION,
-            "stale_if_match",
+            "writes",
+            c!(
+                "patch_stale_if_match",
+                "PATCH",
+                PROBE_SETTINGS,
+                ghost_settings.as_str(),
+                Some(STALE),
+                settings,
+                CONFLICT,
+                VERSION,
+                "stale_if_match"
+            ),
         ),
         (
-            "patch_unknown",
-            "PATCH",
-            &settings,
-            &ghost_settings,
-            None,
-            Some(r#"{"settings":{}}"#),
-            MISSING,
-            NOT_FOUND,
-            "unknown_resource",
+            "writes",
+            c!(
+                "patch_unknown",
+                "PATCH",
+                PROBE_SETTINGS,
+                ghost_settings.as_str(),
+                None,
+                settings,
+                MISSING,
+                NOT_FOUND,
+                "unknown_resource"
+            ),
         ),
         (
-            "delete_bad_if_match",
-            "DELETE",
-            &item,
-            &ghost,
-            Some(BAD_ETAG),
-            None,
-            BAD,
-            INVALID,
-            "malformed_if_match",
+            "removes",
+            c!(
+                "delete_bad_if_match",
+                "DELETE",
+                PROBE_ITEM,
+                ghost.as_str(),
+                Some(BAD_ETAG),
+                None,
+                BAD,
+                INVALID,
+                "malformed_if_match"
+            ),
         ),
         (
-            "delete_stale_if_match",
-            "DELETE",
-            &item,
-            &ghost,
-            Some(STALE),
-            None,
-            CONFLICT,
-            VERSION,
-            "stale_if_match",
+            "removes",
+            c!(
+                "delete_stale_if_match",
+                "DELETE",
+                PROBE_ITEM,
+                ghost.as_str(),
+                Some(STALE),
+                None,
+                CONFLICT,
+                VERSION,
+                "stale_if_match"
+            ),
         ),
         (
-            "delete_unknown",
-            "DELETE",
-            &item,
-            &ghost,
-            None,
-            None,
-            MISSING,
-            NOT_FOUND,
-            "unknown_resource",
+            "removes",
+            c!(
+                "delete_unknown",
+                "DELETE",
+                PROBE_ITEM,
+                ghost.as_str(),
+                None,
+                None,
+                MISSING,
+                NOT_FOUND,
+                "unknown_resource"
+            ),
         ),
         (
-            "get_unknown",
-            "GET",
-            &item,
-            &ghost,
-            None,
-            None,
-            MISSING,
-            NOT_FOUND,
-            "unknown_resource",
+            "removes",
+            c!(
+                "get_unknown",
+                "GET",
+                PROBE_ITEM,
+                ghost.as_str(),
+                None,
+                None,
+                MISSING,
+                NOT_FOUND,
+                "unknown_resource"
+            ),
         ),
-    ];
+    ]
+}
+
+#[tokio::test]
+async fn named_map_error_surface_answers_its_declared_taxonomy() {
+    const VAR: &str = "BUSBAR_P095_42_NAMED_MAP_PART";
+    const PARTS: [&str; 3] = ["ephemeral", "writes", "removes"];
+    if let Ok(part) = std::env::var(VAR) {
+        let shape = Shape {
+            ephemeral: part == "ephemeral",
+            ..Shape::default()
+        };
+        let s = serve_probe(&format!("p095-42-named-map-{part}"), shape).await;
+        for (_, case) in named_map_cases().into_iter().filter(|(p, _)| *p == part) {
+            let answer = s
+                .try_call(case.method, &case.path, case.if_match, case.body.as_deref())
+                .await;
+            let line = match answer {
+                Ok(answer) => json::json!({
+                    "label": case.label,
+                    "status": answer.status,
+                    "code": answer.code(),
+                    "reason": answer.reason(),
+                    "text": answer.text,
+                }),
+                Err(error) => json::json!({ "label": case.label, "status": 0, "text": error }),
+            };
+            println!("{OBS}{line}");
+        }
+        s.finish();
+        println!("{DONE}{part}");
+        return;
+    }
+    let parts: Vec<String> = PARTS.iter().map(|p| p.to_string()).collect();
+    let answers: BTreeMap<String, json::Value> =
+        run_children(VAR, &parts, std::time::Duration::from_secs(120))
+            .into_iter()
+            .map(|o| {
+                (
+                    o["label"].as_str().expect("a labelled answer").to_string(),
+                    o,
+                )
+            })
+            .collect();
     let mut failures = Vec::new();
-    for (label, method, template, path, if_match, body, status, code, reason) in cases {
-        let answer = s.call(method, path, if_match, body).await;
-        if (answer.status, answer.code(), answer.reason()) != (status, Some(code), Some(reason)) {
+    for (_, case) in named_map_cases() {
+        let Some(answer) = answers.get(case.label) else {
+            failures.push(format!("{}: no answer", case.label));
+            continue;
+        };
+        let status = answer["status"].as_u64().unwrap_or_default() as u16;
+        let (code, reason) = (answer["code"].as_str(), answer["reason"].as_str());
+        if (status, code, reason) != (case.status, Some(case.code), Some(case.reason)) {
             failures.push(format!(
-                "{label}: expected {status} {code} {reason}, answered {} {}",
-                answer.status, answer.text
+                "{}: expected {} {} {}, answered {status} {}",
+                case.label, case.status, case.code, case.reason, answer["text"]
             ));
             continue;
         }
-        let declared = declared_errors(method_tag(method), template);
-        if !declares(declared, answer.status, answer.code(), answer.reason()) {
+        let declared = declared_errors(method_tag(case.method), case.template);
+        if !declares(declared, status, code, reason) {
             failures.push(format!(
-                "{label}: {method} {template} answered {status} {reason}, undeclared ({declared:?})"
+                "{}: {} {} answered {status} {reason:?}, undeclared ({declared:?})",
+                case.label, case.method, case.template
             ));
         }
     }
-    s.finish();
     assert!(
         failures.is_empty(),
         "the named-map routes off their declared taxonomy:\n  {}",
         failures.join("\n  ")
     );
-    println!("{WITNESS}");
 }
 
 #[tokio::test]
@@ -1385,7 +1998,7 @@ async fn named_map_section_routes_answer_wrong_method_unknown_name_and_bad_body(
     const CHILD: &str = "BUSBAR_P095_42_NAMED_MAP_ROUTES";
     const WITNESS: &str = "P095-42 named-map section routes completed";
     isolated!(CHILD, WITNESS);
-    let s = serve_probe("p095-42-named-map-routes").await;
+    let s = serve_probe("p095-42-named-map-routes", BASE).await;
     let root = format!("/{PROBE_SECTION}");
     let item = format!("{root}/served-surface-probe");
     let settings = format!("{item}/settings");
