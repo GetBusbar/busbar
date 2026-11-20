@@ -548,9 +548,17 @@ async fn surface_fixture(s: &Served) -> (String, String) {
     (live, gone)
 }
 
-/// The mutation budget class of one case (reads spend none).
+/// The mutation budget class of one case (reads spend none): the class the admin gate charges,
+/// a verb's declared class included (no plane is seated on these roots).
 fn class_of(case: &Case) -> Option<busbar_kernel::ratelimit::MutationClass> {
-    (case.method != "GET").then(|| busbar_kernel::ratelimit::classify_mutation(case.template))
+    busbar_core_admin::install();
+    (case.method != "GET").then(|| {
+        busbar_kernel::ratelimit::classify_admin_mutation(
+            &[],
+            case.method,
+            &format!("{ADMIN_PREFIX}{}", case.template),
+        )
+    })
 }
 
 /// Cut `cases` into batches that stay inside one root's mutation budget, leaving room for the
@@ -1783,10 +1791,12 @@ fn overlay_reset_doc_row_matches_the_section_set() {
 
 #[test]
 fn rate_limit_doc_table_matches_classifier() {
-    use busbar_kernel::ratelimit::{classify_mutation, MutationClass};
+    use busbar_kernel::ratelimit::{classify_admin_mutation, MutationClass};
     crate::dist_root_install::install();
+    busbar_core_admin::install();
     // Every served mutation passes the kernel admin gate, which spends the budget
-    // `classify_mutation` names before any handler (or the verb loop) answers.
+    // `classify_admin_mutation` names (a declared class, else the path's) before any handler
+    // (or the verb loop) answers.
     let row = ADMIN_API_DOC
         .lines()
         .find(|l| l.trim_start().starts_with("| config | 10/min |"))
@@ -1816,7 +1826,7 @@ fn rate_limit_doc_table_matches_classifier() {
         for (key, _) in item.as_object().expect("a path item") {
             let method = key.to_ascii_uppercase();
             if matches!(method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE")
-                && classify_mutation(rel) == MutationClass::Config
+                && classify_admin_mutation(&[], &method, path) == MutationClass::Config
             {
                 code_config.insert((method, rel.to_string()));
             }

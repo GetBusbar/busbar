@@ -72,7 +72,7 @@ pub fn validate_with_unset(cfg: &RootCfg, unset_env_vars: &[String]) -> Result<(
 /// ruling L1: refuse, give remedy, no auto-write).
 pub const OPEN_RELAY_REMEDY: &str = "add `auth: { chain: [anonymous] }` explicitly to serve \
      callers that present no credential, naming under `auth.role_bindings.anonymous` what such a \
-     caller may reach (each role an `allowed_<kind>s` grant; `[]` for none), or configure a chain \
+     caller may reach (each role an `allowed_<root term>` grant; `[]` for none), or configure a chain \
      (`auth: { chain: [keys] }` with virtual keys minted through the admin API)";
 
 /// #358 (PRD-5: refuse rather than default open): a configuration with no `auth:` block would serve
@@ -840,7 +840,7 @@ fn judge_with_plugins(
                             coded::config_role_binding_invalid(format!(
                                 "role_bindings.{module}.{role} names no scope, which would grant \
                                  a caller with no credential everything every plane serves; name \
-                                 what it may reach (`allowed_<kind>s: [...]` for a kind an \
+                                 what it may reach (`allowed_<root term>: [...]` for a plane an \
                                  installed plane declares; `[]` for none)"
                             ))
                             .into(),

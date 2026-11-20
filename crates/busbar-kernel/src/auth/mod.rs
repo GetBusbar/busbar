@@ -2909,10 +2909,11 @@ async fn auth_middleware_held(
             || method == axum::http::Method::PATCH
             || method == axum::http::Method::DELETE;
         if is_mutation {
-            let rel = path
-                .strip_prefix(crate::admin::gate::ADMIN_PREFIX)
-                .unwrap_or(path);
-            let class = crate::ratelimit::classify_mutation(rel);
+            let class = crate::ratelimit::classify_admin_mutation(
+                &app.port_seats,
+                method.as_str(),
+                path,
+            );
             let actor = principal.id.as_str();
             if let crate::ratelimit::RateCheck::Denied { first_in_window } =
                 app.mutation_limiter.check(actor, class, now)

@@ -539,7 +539,7 @@ async fn key_view_of(
 
 /// The one spelling of "every item of this kind" in a grant is `["*"]` (GRANT-SCOPE rule 3): `*`
 /// is legal only as the sole member of one kind's list, and no item of any kind is named `*`.
-/// `primary` is the `allowed_pools` member, `plane` every other `allowed_<kind>s` member.
+/// `primary` is the `allowed_pools` member, `plane` every plane grant (`allowed_<root term>`) member.
 fn wildcard_refusal(
     primary: Option<&[String]>,
     plane: Option<&[busbar_contract::records::ScopeRef]>,

@@ -45,9 +45,14 @@ impl ScopeRef {
 }
 
 /// THE SCOPE-KIND WIRE CONVENTION. A [`ScopeRef`] kind beyond the built-in `pool` (core's own
+///
+/// This is the STORED RECORD encoding of a kind (a store reads it back with no plane loaded), not
+/// the grant name an operator writes: the grant name is `allowed_<root term>` of the declaring
+/// plane, named only by the kernel's `plane_grants::grant` (ARCH-DECISIONS 7). So the field
+/// generator stays private to this module's record shape.
 pub mod scope_kinds {
-    /// The frozen wire-field name for a scope `kind` — `allowed_{kind}s`.
-    pub fn wire_field_for(kind: &str) -> String {
+    /// The frozen stored-record field for a scope `kind` — `allowed_{kind}s`.
+    pub(crate) fn wire_field_for(kind: &str) -> String {
         format!("allowed_{kind}s")
     }
 
