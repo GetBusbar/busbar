@@ -419,6 +419,7 @@ impl Fixture {
                 key,
                 day,
                 budget,
+                node: Arc::new(crate::root::plane_node::Node::new()),
             },
             startup,
             book,
