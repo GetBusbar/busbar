@@ -85,7 +85,8 @@ pub const PROVIDERS_TEXT: &str = "this config predates 1.6.0; the one-time upgra
 
 /// The upgrade report's one line on logging: 1.6.0 does not read `RUST_LOG`; the console filter
 /// is `log:` in config.yaml (reloadable) or `--log <filter>` for one run.
-pub const LOG_SURFACE_LINE: &str = "log filter: RUST_LOG is no longer read; set `log: <filter>` in \
+pub const LOG_SURFACE_LINE: &str =
+    "log filter: RUST_LOG is no longer read; set `log: <filter>` in \
      config.yaml (reloadable, default info) or pass `--log <filter>` for one run";
 
 /// Why the migration refused. Every text starts with its word; nothing was written.
