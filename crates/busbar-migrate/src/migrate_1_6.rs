@@ -34,6 +34,7 @@ pub(crate) fn run(
     crate::retired_carriers::drop_retired(root, resolved, report);
     migrate_plugin_trust(root, resolved, report)?;
     drop_overlay_selector(root, report);
+    move_login_client_to_settings(root, report)?;
     // `advanced.response_headers.route_policy` (true or false) is carried as written (owner, UD-34):
     // 1.6.0 reads it, and core moves the block to `telemetry.response_headers` at load.
     carry_worker_threads(root, resolved, report);
@@ -111,6 +112,81 @@ fn mapping_mut<'a>(m: &'a mut Pairs, key: &str) -> Option<&'a mut Pairs> {
         Some(Value::Map(inner)) => Some(inner),
         _ => None,
     }
+}
+
+/// The 1.5.5 login client keys under `identity-providers.<name>.browser_login`.
+const LOGIN_CLIENT_KEYS: [&str; 2] = ["client_id", "client_secret"];
+
+/// 1.5.5's hosted-login client credentials (`identity-providers.<name>.browser_login.client_id` /
+/// `.client_secret`) are the auth instance's own settings in 1.6.0 (KR-I9): core keeps no login
+/// client key. Each moves, as written (a secret stays the same reference, never resolved), into the
+/// definition's `settings`; the `browser_login` block stays, since its presence is the hosted-login
+/// button. A `settings` key of the same name that already holds the same value is kept; one that
+/// holds a different value is refused, naming the definition and the key, never a value, because
+/// either choice would silently change which client signs in.
+fn move_login_client_to_settings(
+    root: &mut Pairs,
+    report: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let Some(defs) = mapping_mut(root, "identity-providers") else {
+        return Ok(());
+    };
+    for (name, def) in defs.iter_mut() {
+        let Value::Map(def) = def else {
+            continue;
+        };
+        let name = name.as_str().unwrap_or_default();
+        let Some(login) = mapping_mut(def, "browser_login") else {
+            continue;
+        };
+        let moving: Vec<(&str, Value)> = LOGIN_CLIENT_KEYS
+            .iter()
+            .filter_map(|key| login.get_key(*key).map(|value| (*key, value.clone())))
+            .collect();
+        if moving.is_empty() {
+            continue;
+        }
+        if let Some(settings) = def.get_key("settings") {
+            if !settings.is_null() && settings.as_mapping().is_none() {
+                return Err(Refusal::Config(format!(
+                    "identity-providers.{name}.settings must be a mapping to receive the login \
+                     client keys that 1.6.0 reads there"
+                )));
+            }
+            for (key, value) in &moving {
+                if settings.get(*key).is_some_and(|held| held != value) {
+                    return Err(Refusal::Config(format!(
+                        "identity-providers.{name}: browser_login.{key} and settings.{key} differ; \
+                         1.6.0 reads the login client only from settings: keep one value under \
+                         settings.{key} and remove browser_login.{key}"
+                    )));
+                }
+            }
+        }
+        if let Some(login) = mapping_mut(def, "browser_login") {
+            for key in LOGIN_CLIENT_KEYS {
+                remove_kept(login, key);
+            }
+        }
+        if def.get_key("settings").is_some_and(Value::is_null) {
+            def.insert_key("settings", Value::Map(Pairs::new()));
+        }
+        let Value::Map(settings) = def.entry_or_insert_with("settings", || Value::Map(Pairs::new()))
+        else {
+            continue;
+        };
+        for (key, value) in moving {
+            report.push(format!(
+                "identity-providers.{name}.browser_login.{key} moved to \
+                 identity-providers.{name}.settings.{key}: the login client is the auth \
+                 instance's own setting in 1.6.0"
+            ));
+            if !settings.contains_key(key) {
+                settings.insert_key(key, value);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `config.overlay` selected 1.5.5's overlay file; the fold (1b, 1c) has read it by now, and 1.6.0
