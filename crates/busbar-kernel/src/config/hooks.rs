@@ -4,7 +4,6 @@
 use serde::{Deserialize, Serialize};
 
 use super::groups::GroupCfg;
-use super::pools::{STRATEGY_CHEAPEST, STRATEGY_FASTEST, STRATEGY_LEAST_BUSY, STRATEGY_USAGE};
 use super::PolicyOnError;
 
 /// One entry in the top-level `hooks:` NAMED-DEFINITION map (1.5.3). The map KEY is the hook

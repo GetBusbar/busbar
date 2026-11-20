@@ -132,6 +132,9 @@ pub type Targets = Arc<dyn Fn(&str, &str) -> Option<MemberTarget> + Send + Sync>
 pub struct SessionFacts {
     pub unit: busbar_contract::UnitKey,
     pub pending: Option<Arc<super::port_admission::Pending>>,
+    /// The request's deadline (its DATA binding's), where it has one: what the walk judges an attempt it
+    /// drops unfinished by.
+    pub deadline: Option<std::time::Instant>,
 }
 
 /// The production seam of `PortDriver::serve`: runs one session's walk. The seat holds it as a trait object, so this

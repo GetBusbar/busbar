@@ -1698,6 +1698,10 @@ async fn drive_session(
                         })
                         .unwrap_or(busbar_contract::UnitKey::new(0)),
                     pending: effects.admission.clone(),
+                    deadline: effects
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.binding().deadline()),
                 };
                 upstream.walk(facts, run).await
             }
