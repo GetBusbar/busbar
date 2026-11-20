@@ -32,8 +32,6 @@ async fn serve(
     settings: serde_json::Map<String, serde_json::Value>,
     role_bindings: serde_json::Value,
 ) -> native_admin::ServedAdmin {
-    // The served deployment's own log lines reach the case's report (the isolated child's output).
-    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let (module, directory, store_settings) = crate::distribution::rig::actual_store(tag);
     assert!(
         store_settings.is_object(),
