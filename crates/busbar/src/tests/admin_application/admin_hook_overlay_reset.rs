@@ -123,7 +123,7 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential")
         .expect("write actual provider input");
-    let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
         .next()
         .expect("a linked provider dialect");

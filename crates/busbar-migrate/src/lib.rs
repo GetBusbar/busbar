@@ -41,7 +41,7 @@ mod listen;
 mod lock;
 mod migrate_1_6;
 mod moves;
-pub use moves::{Adopted, KeysCarriers, LegacyPlane, Moves};
+pub use moves::{Adopted, GroupPaths, KeysCarriers, LegacyPlane, Moves};
 mod outbound_1_6;
 mod overlay;
 mod overlay_hooks;

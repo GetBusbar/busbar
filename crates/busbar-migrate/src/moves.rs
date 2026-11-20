@@ -16,6 +16,9 @@
 //!   class for refuses the upgrade naming it: a price is never dropped and never zeroed. Each class
 //!   the map names that a lane does not price is written at 0, as 1.5.5 billed an omitted tier. The
 //!   root `per_request_fee:` moves to `<term>.fees.per_request`.
+//! - **The one member shape** ([`GroupPaths`], `D_GROUP_PATH`): each group a plane declares is
+//!   written as the one group reader reads it (`{model: x}` members become `{name: x}`); a group that
+//!   reader refuses is removed with a warning, so an upgraded configuration is never refused for it.
 //! - **Ordering words** ([`Moves::strategy_words`]): a bare pool `hooks:` entry naming a word an
 //!   admitted hook image declares, and no hook of that name, is written `{strategy: <word>}`.
 //! - **Key carriers** ([`KeysCarriers`]): the fields 1.5.5's key reader took a key from (data the
@@ -72,6 +75,22 @@ pub struct Moves {
     /// Every module word an installed plugin answers to (identities and `former_names`); `None`
     /// when the boot cannot list them, and no line is reported.
     pub modules: Option<Vec<String>>,
+    /// Where each installed plane keeps its member groups and its registrations in its block
+    /// (`D_GROUP_PATH`, `D_UPSTREAM_PATH`): the groups [`Moves`] writes in the one member shape.
+    pub groups: Vec<GroupPaths>,
+}
+
+/// Where one plane's member groups and registrations sit inside its block (`D_GROUP_PATH`,
+/// `D_UPSTREAM_PATH`, RFC 6901 pointers each ending in its only `*`). A plane that declares no group
+/// path keeps its groups under the block's reserved `pools:` word.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupPaths {
+    /// The plane's root term.
+    pub term: String,
+    /// `D_GROUP_PATH`.
+    pub groups: Vec<String>,
+    /// `D_UPSTREAM_PATH`.
+    pub upstreams: Vec<String>,
 }
 
 /// One legacy root path a plane adopts (`D_ADOPTS_ROOT`).
@@ -142,6 +161,9 @@ pub(crate) fn run(
     }
     if let Some(legacy) = &moves.legacy {
         move_card(root, legacy, report)?;
+    }
+    for paths in &moves.groups {
+        member_shape(root, paths, report);
     }
     if !moves.strategy_words.is_empty() {
         structure_strategies(root, moves, report);
@@ -423,6 +445,154 @@ fn lane_units(lane: &str, fields: &Pairs, legacy: &LegacyPlane) -> Result<Pairs,
         .collect();
     ordered.append(&mut units);
     Ok(vec![(Value::from("units"), Value::Map(ordered))])
+}
+
+/// The decoded tokens above a pointer's final `*` (RFC 6901: `~0` is `~`, `~1` is `/`), or `None`
+/// when it is no pointer ending in its only `*` (the reader refuses it; nothing moves under it).
+fn pointer_parent(pointer: &str) -> Option<Vec<String>> {
+    let mut tokens = pointer
+        .strip_prefix('/')?
+        .split('/')
+        .map(|token| {
+            let mut decoded = String::with_capacity(token.len());
+            let mut chars = token.chars();
+            while let Some(c) = chars.next() {
+                decoded.push(match c {
+                    '~' => match chars.next()? {
+                        '0' => '~',
+                        '1' => '/',
+                        _ => return None,
+                    },
+                    c => c,
+                });
+            }
+            Some(decoded)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (tokens.pop()? == "*" && !tokens.iter().any(|token| token == "*")).then_some(tokens)
+}
+
+/// The mapping at `path` inside `block`, if every step is one.
+fn mapping_at_mut<'a>(block: &'a mut Pairs, path: &[String]) -> Option<&'a mut Pairs> {
+    let mut at = block;
+    for segment in path {
+        at = at.get_key_mut(segment.as_str())?.as_mapping_mut()?;
+    }
+    Some(at)
+}
+
+/// Why the one group reader (`declared_groups`) refuses `entry` as a group, if it does: judged by
+/// that reader itself over a block holding only this entry, so migrate and boot never disagree.
+fn group_refusal(name: &str, entry: &Value) -> Option<String> {
+    const AT: &str = "g";
+    let block = Value::Map(vec![(
+        Value::from(AT),
+        Value::Map(vec![(Value::from(name), entry.clone())]),
+    )]);
+    busbar_kernel::plane_driver::request_admission::declared_groups(&block, &["/g/*"], &[])
+        .err()
+        .map(|why| {
+            why.split_once(": ")
+                .map_or(why.as_str(), |(_, why)| why)
+                .to_owned()
+        })
+}
+
+/// THE ONE MEMBER SHAPE (ROOT-TERM-CUT; DESIGN E16): each group of `paths`' plane is written as every
+/// plane's group is read. A member written `{model: <x>, ..}` (the 1.5.5 llm spelling) becomes
+/// `{name: <x>, ..}` in place, its other keys as written. A group the one reader refuses (its
+/// `members` no list, a member naming no entry, a tier that is no `u32`) is one 1.5.5 skipped
+/// without a word: the upgrade removes it and says so, and the boot is never refused for it.
+fn member_shape(root: &mut Pairs, paths: &GroupPaths, report: &mut Vec<String>) {
+    use busbar_contract::section::{
+        PLANE_RESERVED_WORDS, POOL_MEMBERS_KEY, POOL_MEMBER_MODEL_KEY, POOL_MEMBER_NAME_KEY,
+        RESERVED_POOLS_KEY,
+    };
+    let term = paths.term.as_str();
+    let Some(Value::Map(block)) = root.get_key_mut(term) else {
+        return;
+    };
+    let parents: Vec<Vec<String>> = if paths.groups.is_empty() {
+        vec![vec![RESERVED_POOLS_KEY.to_owned()]]
+    } else {
+        paths
+            .groups
+            .iter()
+            .filter_map(|pointer| pointer_parent(pointer))
+            .collect()
+    };
+    let registrations: Vec<Vec<String>> = paths
+        .upstreams
+        .iter()
+        .filter_map(|pointer| pointer_parent(pointer))
+        .collect();
+    for parent in &parents {
+        let Some(entries) = mapping_at_mut(block, parent) else {
+            continue;
+        };
+        let leads_to_registrations = |name: &str| {
+            registrations.iter().any(|registration| {
+                registration.len() > parent.len()
+                    && registration.starts_with(parent)
+                    && registration[parent.len()] == name
+            })
+        };
+        let mut dropped: Vec<(String, String)> = Vec::new();
+        for (name, entry) in entries.iter_mut() {
+            let Some(name) = name.as_str() else { continue };
+            if (parent.is_empty() && PLANE_RESERVED_WORDS.contains(&name))
+                || leads_to_registrations(name)
+                || entry.get(POOL_MEMBERS_KEY).is_none()
+            {
+                continue;
+            }
+            let mut path: Vec<&str> = vec![term];
+            path.extend(parent.iter().map(String::as_str));
+            path.push(name);
+            let at = shown(&path);
+            let mut renamed = false;
+            if let Some(Value::Array(members)) = entry.get_mut(POOL_MEMBERS_KEY) {
+                for member in members.iter_mut() {
+                    let Some(fields) = member.as_mapping_mut() else {
+                        continue;
+                    };
+                    if fields.contains_key(POOL_MEMBER_NAME_KEY)
+                        || !fields
+                            .get_key(POOL_MEMBER_MODEL_KEY)
+                            .is_some_and(Value::is_string)
+                    {
+                        continue;
+                    }
+                    for (key, _) in fields.iter_mut() {
+                        if key.as_str() == Some(POOL_MEMBER_MODEL_KEY) {
+                            *key = Value::from(POOL_MEMBER_NAME_KEY);
+                        }
+                    }
+                    renamed = true;
+                }
+            }
+            if let Some(why) = group_refusal(name, entry) {
+                dropped.push((name.to_owned(), format!("{at}: {}", escape_control(&why))));
+                continue;
+            }
+            if renamed {
+                report.push(format!(
+                    "{at}.{POOL_MEMBERS_KEY}: each `{{{POOL_MEMBER_MODEL_KEY}: <entry>}}` member is \
+                     now `{{{POOL_MEMBER_NAME_KEY}: <entry>}}`, the one member shape every plane's \
+                     group is read in; its other settings are as written"
+                ));
+            }
+        }
+        for (name, why) in dropped {
+            remove_kept(entries, &name);
+            report.push(format!(
+                "WARNING {why}. The one group reader refuses this group and an upgraded \
+                 configuration is never refused for a group 1.5.5 held, so the upgrade removed \
+                 it; nothing else changed. Write it again in the shape `{POOL_MEMBERS_KEY}: [<entry>, {{{POOL_MEMBER_NAME_KEY}: \
+                 <entry>, tier: <n>}}]` to route over it"
+            ));
+        }
+    }
 }
 
 /// A bare pool `hooks:` entry naming a declared ordering word, in any plane block, becomes

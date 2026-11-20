@@ -100,7 +100,7 @@ fn make_provider(protocol: &str, base_url: &str, api_key_env: &str) -> config::P
 
 fn shipped_protocol(nth: usize) -> &'static str {
     crate::dist_root_install::install();
-    busbar_kernel::plane_driver::dispatch::provider_dialects()
+    crate::dist_root_install::provider_dialects()
         .into_iter()
         .nth(nth)
         .unwrap_or_else(|| {
@@ -191,7 +191,7 @@ fn test_validate_rejects_bad_protocol() {
         .iter()
         .find(|e| e.contains("unknown protocol 'nope'"))
         .unwrap_or_else(|| panic!("expected unknown-protocol error; got: {errs:?}"));
-    for proto in busbar_kernel::plane_driver::dispatch::provider_dialects() {
+    for proto in crate::dist_root_install::provider_dialects() {
         assert!(
             msg.contains(proto),
             "allowed-set list must include '{proto}'; got: {msg}"

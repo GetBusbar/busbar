@@ -155,7 +155,7 @@ async fn test_admin_v1_config_apply_refused_on_locked_config() {
     });
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual OpenAI dialect is linked");

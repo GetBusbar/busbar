@@ -208,3 +208,117 @@ fn the_chained_keys_instance_gains_its_carriers() {
     let (stated, _) = moved(kept, &moves).unwrap();
     assert_eq!(stated, doc(kept), "stated carriers are kept as written");
 }
+
+/// The plane `xyz` keeps its groups at the top of its block and its registrations under `models`.
+fn group_paths() -> GroupPaths {
+    GroupPaths {
+        term: "xyz".to_owned(),
+        groups: vec!["/*".to_owned()],
+        upstreams: vec!["/models/*".to_owned()],
+    }
+}
+
+/// ROOT-TERM-CUT (E16's member rewrite): a 1.5.5 member `{model: x, ..}` is written `{name: x, ..}` in
+/// place, its other settings as written; a bare name, a member already in the one shape, a
+/// registration and core's reserved words are left alone.
+#[test]
+fn a_model_member_is_written_in_the_one_member_shape() {
+    let moves = Moves {
+        groups: vec![group_paths()],
+        ..Moves::default()
+    };
+    let source = "xyz:\n  models:\n    m1: {provider: p}\n    m2: {provider: p}\n  hooks: [h]\n  \
+                  smart:\n    members:\n      - {model: m1, weight: 8}\n      - m2\n      - {name: m1, \
+                  tier: 2}\n";
+    let (after, report) = moved(source, &moves).unwrap();
+    let members = at(&after, &["xyz", "smart", "members"]).expect("the members stay");
+    assert_eq!(
+        members,
+        &doc("[{name: m1, weight: 8}, m2, {name: m1, tier: 2}]"),
+        "only the `model:` key is renamed, in place"
+    );
+    assert_eq!(
+        at(&after, &["xyz", "models"]),
+        at(&doc(source), &["xyz", "models"])
+    );
+    assert_eq!(
+        at(&after, &["xyz", "hooks"]),
+        at(&doc(source), &["xyz", "hooks"])
+    );
+    assert_eq!(report.len(), 1, "{report:?}");
+    assert!(report[0].starts_with("xyz.smart.members: "), "{report:?}");
+}
+
+/// ROOT-TERM-CUT: a group the one reader refuses is never a boot refusal after an upgrade: migrate
+/// removes it with a warning naming it and why, and every other group is kept.
+#[test]
+fn a_malformed_group_is_dropped_with_a_warning_and_never_refused() {
+    let moves = Moves {
+        groups: vec![group_paths()],
+        ..Moves::default()
+    };
+    for (written, why) in [
+        ("members: not-a-list", "is no list"),
+        ("members: [{weight: 3}, m2]", "member 0 names no entry"),
+        ("members: [{name: m1, tier: big}, m2]", "tier"),
+    ] {
+        let source = format!(
+            "xyz:\n  models:\n    m1: {{provider: p}}\n    m2: {{provider: p}}\n  bad:\n    {written}\n  \
+             good:\n    members: [m1, m2]\n"
+        );
+        let (after, report) = moved(&source, &moves)
+            .unwrap_or_else(|refusal| panic!("{written}: refused: {refusal:?}"));
+        assert!(
+            at(&after, &["xyz", "bad"]).is_none(),
+            "{written}: the group is removed"
+        );
+        assert_eq!(
+            at(&after, &["xyz", "good", "members"]),
+            Some(&doc("[m1, m2]")),
+            "{written}: the other group is kept"
+        );
+        let warned: Vec<&String> = report
+            .iter()
+            .filter(|line| line.starts_with("WARNING"))
+            .collect();
+        assert_eq!(warned.len(), 1, "{written}: {report:?}");
+        assert!(
+            warned[0].contains("xyz.bad") && warned[0].contains(why),
+            "{written}: the warning names the group and why: {warned:?}"
+        );
+        // The migrated block is one the boot's reader takes whole.
+        let block = at(&after, &["xyz"]).expect("the block").clone();
+        busbar_kernel::plane_driver::request_admission::declared_groups(
+            &block,
+            &["/*"],
+            &["/models/*"],
+        )
+        .unwrap_or_else(|why| panic!("{written}: the migrated block is still refused: {why}"));
+    }
+}
+
+/// A plane that declares no group path keeps its groups under its block's reserved `pools:`; only
+/// those are rewritten.
+#[test]
+fn a_plane_with_no_group_path_has_its_reserved_pools_rewritten() {
+    let moves = Moves {
+        groups: vec![GroupPaths {
+            term: "tools".to_owned(),
+            groups: Vec::new(),
+            upstreams: vec!["/servers/*".to_owned()],
+        }],
+        ..Moves::default()
+    };
+    let source = "tools:\n  servers:\n    a: {url: \"https://a.example\"}\n  pools:\n    p:\n      members: \
+                  [{model: a}, b]\n  other:\n    members: [{model: a}]\n";
+    let (after, _) = moved(source, &moves).unwrap();
+    assert_eq!(
+        at(&after, &["tools", "pools", "p", "members"]),
+        Some(&doc("[{name: a}, b]"))
+    );
+    assert_eq!(
+        at(&after, &["tools", "other"]),
+        at(&doc(source), &["tools", "other"]),
+        "outside the group path nothing is touched"
+    );
+}

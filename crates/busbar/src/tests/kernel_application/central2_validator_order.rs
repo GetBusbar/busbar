@@ -29,7 +29,7 @@ fn secrets_block_rejects_builtin_resolver_names() {
             settings.is_object(),
             "the actual store settings are an object"
         );
-        let dialect = busbar_kernel::plane_driver::dispatch::provider_dialects()
+        let dialect = crate::dist_root_install::provider_dialects()
             .into_iter()
             .next()
             .expect("the actual distribution declares a provider dialect");
@@ -114,7 +114,7 @@ fn one_validator_refuses_in_one_order() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let dialect = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let dialect = crate::dist_root_install::provider_dialects()
         .into_iter()
         .next()
         .expect("the actual distribution declares a provider dialect");

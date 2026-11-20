@@ -33,7 +33,7 @@ async fn boot_refuses_a_provider_api_key_that_does_not_resolve() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let dialect = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let dialect = crate::dist_root_install::provider_dialects()
         .into_iter()
         .next()
         .expect("the actual distribution declares a provider dialect");
@@ -125,7 +125,7 @@ async fn boot_starts_a_keyless_lane_declared_none() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let dialect = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let dialect = crate::dist_root_install::provider_dialects()
         .into_iter()
         .next()
         .expect("the actual distribution declares a provider dialect");
