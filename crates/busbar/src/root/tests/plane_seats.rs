@@ -1565,3 +1565,262 @@ fn a_plane_pool_refuses_each_field_its_plane_does_not_honour() {
         }
     }
 }
+
+// ---- Plane section pools: reading, tiers, breaker carry (P095-41; cut-root/TESTS.tsv rows 172, 173,
+// 265-268, 474). ----
+
+/// What the plane named `alias` is handed at open: its section as `plane_instances` serialises it.
+fn handed_to_plane(alias: &'static str, section: &str) -> serde_json::Value {
+    let value: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str(section).expect("the section parses");
+    let configured = super::super::min3_boot::plane_instances(
+        &[super::super::min3_boot::PlaneImage {
+            identity: format!("busbar-plane-{alias}"),
+            alias: alias.to_owned(),
+        }],
+        &BTreeMap::from([(alias, value)]),
+        &Default::default(),
+    )
+    .expect("the plane instance");
+    serde_json::from_slice(&configured[0].config).expect("the plane's section is JSON")
+}
+
+/// Each walked member of section pool `pool` on the `mcp` seat (registrations `alpha`, `beta`, the
+/// command `files`), in walk order: its lane name and its tier.
+fn walked_tiers(section: &str, pool: &str) -> Vec<(String, u32)> {
+    let read = read_pools("mcp", section).expect("the pools read");
+    let mut seat = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
+    extend_sections("mcp", &mut seat, &read["mcp"]).expect("the pools walk");
+    seat.pools[pool]
+        .members
+        .iter()
+        .map(|member| (member.name.as_str().to_owned(), member.tier))
+        .collect()
+}
+
+fn lane(member: &str) -> String {
+    format!("mcp{}{member}", busbar_kernel::governance::PLANE_LANE_SEP)
+}
+
+#[test]
+fn canonical_cross_plane_config_preserves_each_resolved_pool() {
+    let section = |text: &str| -> busbar_contract::yaml::Value {
+        busbar_contract::yaml::from_str(text).expect("the section parses")
+    };
+    let read = section_pools(&BTreeMap::from([
+        (
+            "tools",
+            section(
+                "pools:\n  search:\n    members: [search-us, search-eu]\n    on_exhausted: { \
+                 fallback_pool: backup }\n    member_granted: true\n  backup:\n    members: \
+                 [search-eu, search-us]\n",
+            ),
+        ),
+        (
+            "agents",
+            section("pools:\n  planner:\n    members: [planner-eu, planner-us]\n"),
+        ),
+    ]))
+    .expect("both sections' pools read");
+    assert_eq!(read.len(), 2, "each plane's pools under its own section");
+    assert_eq!(read["tools"].len(), 2);
+    assert_eq!(
+        read["tools"]["search"].pool,
+        SectionPool {
+            members: vec!["search-us".into(), "search-eu".into()],
+            fallback: Some("backup".into()),
+            member_granted: true,
+        },
+        "members in their written order, the fallback pool and member_granted"
+    );
+    assert_eq!(
+        read["tools"]["backup"].pool,
+        SectionPool {
+            members: vec!["search-eu".into(), "search-us".into()],
+            fallback: None,
+            member_granted: false,
+        }
+    );
+    assert_eq!(read["agents"].len(), 1);
+    assert_eq!(
+        read["agents"]["planner"].pool,
+        SectionPool {
+            members: vec!["planner-eu".into(), "planner-us".into()],
+            fallback: None,
+            member_granted: false,
+        },
+        "the agents plane's pool resolves onto its own section, never the tools one"
+    );
+}
+
+#[test]
+fn unreleased_tool_and_agent_pool_keys_are_left_for_admission_to_refuse() {
+    const SENTINEL: &str = "MIGRATION_PRIVATE_SENTINEL";
+    for (instance, key) in [("tools", "tool_pools"), ("agents", "agent_pools")] {
+        for value in [
+            SENTINEL.to_owned(),
+            format!("{{ {SENTINEL}: {{ members: [a] }} }}"),
+        ] {
+            let refused = read_pools(
+                instance,
+                &format!("pools:\n  p:\n    members: [a, b]\n    {key}: {value}\n"),
+            )
+            .expect_err("an unreleased pool key refuses the boot");
+            assert!(
+                refused.contains(&format!("`{key}`")),
+                "the refusal names `{key}`: {refused}"
+            );
+            assert!(
+                !refused.contains(SENTINEL),
+                "the refusal never echoes an authored value: {refused}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_pool_members_tier_is_read_off_its_member() {
+    let read = read_pools(
+        "mcp",
+        "pools:\n  t:\n    members: [{name: b, tier: 2}, a, {name: c, tier: 1}, {name: d}]\n",
+    )
+    .expect("the pool reads");
+    let t = &read["mcp"]["t"];
+    assert_eq!(t.pool.members, ["b", "a", "c", "d"]);
+    assert_eq!(
+        t.tiers,
+        [2, 0, 1, 0],
+        "a written tier is the member's; one written with none is at tier 0"
+    );
+    // ... and the walk offers each member at its tier.
+    assert_eq!(
+        walked_tiers(
+            "pools:\n  t:\n    members: [{name: beta, tier: 2}, alpha]\n",
+            "t"
+        ),
+        [(lane("beta"), 2), (lane("alpha"), 0)]
+    );
+}
+
+#[test]
+fn a_member_with_a_bad_tier_is_refused_at_the_section_build() {
+    for (what, member) in [
+        ("a word", "{name: a, tier: minus}"),
+        ("a negative", "{name: a, tier: -1}"),
+        ("a float", "{name: a, tier: 1.5}"),
+        ("wider than u32", "{name: a, tier: 4294967296}"),
+    ] {
+        let refused = read_pools("mcp", &format!("pools:\n  u:\n    members: [{member}, b]\n"))
+            .err()
+            .unwrap_or_else(|| panic!("{what}: a member written {member} built"));
+        assert!(
+            (refused.contains("mcp.pools.u") || refused.contains("pool 'u'"))
+                && refused.contains("member 'a'")
+                && refused.contains("tier"),
+            "{what}: the refusal names the pool, the member and its tier: {refused}"
+        );
+    }
+}
+
+#[test]
+fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_names() {
+    let section = "pools:\n  twins:\n    members: [{name: beta}, alpha]\n";
+    let read = read_pools("mcp", section).expect("the pool reads");
+    assert_eq!(read["mcp"]["twins"].tiers, [0, 1]);
+    assert_eq!(
+        walked_tiers(section, "twins"),
+        [(lane("beta"), 0), (lane("alpha"), 1)],
+        "a pool that writes no tier is walked in its declared order: the first is the primary"
+    );
+    let handed = handed_to_plane("mcp", section);
+    assert_eq!(
+        handed["pools"]["twins"]["members"],
+        serde_json::json!(["beta", "alpha"]),
+        "the plane is handed bare names: {handed}"
+    );
+    let tiered = handed_to_plane(
+        "mcp",
+        "canonical_uri: https://tools.example\npools:\n  t:\n    members: [{name: beta, tier: 2}, alpha]\n",
+    );
+    assert_eq!(
+        tiered,
+        serde_json::json!({
+            "canonical_uri": "https://tools.example",
+            "pools": {"t": {"members": ["beta", "alpha"]}},
+        }),
+        "a member's tier is the walk's, never the plane's; every other key as written"
+    );
+}
+
+#[test]
+fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
+    let section = "pools:\n  tuned:\n    members: [alpha, beta]\n    breaker: { base_cooldown_secs: 30, \
+                   max_cooldown_secs: 300 }\n  plain:\n    members: [alpha, beta]\n";
+    let read = read_pools("mcp", section).expect("the pools read");
+    let mut seat = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
+    extend_sections("mcp", &mut seat, &read["mcp"]).expect("the pools walk");
+    let policy = breaker_policy(&seat, None, &read["mcp"]);
+    let block = busbar_kernel::config::BreakerCfg {
+        base_cooldown_secs: 30,
+        max_cooldown_secs: 300,
+        ..Default::default()
+    };
+    assert_eq!(
+        policy.for_pool("tuned"),
+        Some(&busbar_kernel::store::pool_breaker_cfg(Some(&block))),
+        "the pool's own block, as stated, reaches its walk"
+    );
+    assert_eq!(
+        policy.for_pool("plain"),
+        Some(&busbar_kernel::store::pool_breaker_cfg(None)),
+        "no block: the defaults"
+    );
+    let handed = handed_to_plane("mcp", section);
+    assert_eq!(
+        handed["pools"]["tuned"], handed["pools"]["plain"],
+        "the plane is handed the same pool whether or not the host tunes its breaker: {handed}"
+    );
+    assert!(
+        !handed.to_string().contains("breaker"),
+        "the block is lifted off before the plane sees its section: {handed}"
+    );
+}
+
+#[test]
+fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
+    use busbar_contract::yaml::ValueExt as _;
+    crate::root::linked::register_stores();
+    let def: busbar_kernel::config::ProviderDef =
+        busbar_contract::yaml::from_str("protocol: dialect-a\nbase_url: http://127.0.0.1:9\n")
+            .expect("a provider");
+    let defs = std::collections::HashMap::from([("p".to_string(), def)]);
+    let deploy = busbar_kernel::config::deploy_from_yaml_str(
+        "providers:\n  p:\n    api_key: {env: BUSBAR_TEST_KEY}\nmodels:\n  m:\n    provider: p\n\
+         hooks:\n  g: {module: h, kind: gate}\n\
+         pools:\n  hooks: [g]\n  tier:\n    members: [{model: m, tier: large}]\n    breaker: \
+         {base_cooldown_secs: 30}\n  work:\n    members: [{model: m}]\n",
+        &crate::root::boot::axis_test_grammar(),
+    )
+    .expect("a deployment");
+    let cfg = busbar_kernel::config::resolve(&deploy, &defs).expect("resolves");
+    let sections = crate::root::door_steps::kernel_sections(&cfg).expect("projectable sections");
+    let pools = &sections[busbar_contract::section::RESERVED_POOLS_KEY];
+    let only_m: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str("members: [{model: m}]").expect("yaml");
+    assert_eq!(
+        pools.get("tier"),
+        Some(&only_m),
+        "a pool named after the member knob `tier` is a pool, its member's tier and its breaker \
+         dropped: {pools:?}"
+    );
+    assert_eq!(pools.get("work"), Some(&only_m), "{pools:?}");
+    assert!(
+        pools.get("hooks").is_none(),
+        "the all-pools knob `hooks` is no pool: {pools:?}"
+    );
+    assert_eq!(
+        pools.as_mapping().map(|pools| pools.len()),
+        Some(2),
+        "exactly the two pools: {pools:?}"
+    );
+}
