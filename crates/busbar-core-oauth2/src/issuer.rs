@@ -171,13 +171,7 @@ impl Carried {
 
 /// Core's custody of a secret at rest: what seals the issuer's generated signing key before it is
 /// kept in the store, and opens it again on any node holding the same at-rest key.
-pub(crate) trait KeyCustody: Send + Sync {
-    /// The sealed envelope of `plain`, as it is stored.
-    fn seal(&self, plain: &[u8]) -> Result<String, String>;
-    /// The plaintext of an envelope [`KeyCustody::seal`] wrote, or `None` when this custody did not
-    /// seal it (another at-rest key, or not an envelope at all).
-    fn open(&self, sealed: &str) -> Option<SecureString>;
-}
+pub(crate) use busbar_kernel::governance::at_rest::AtRestKeys as KeyCustody;
 
 /// The associated data the signing key is sealed under: names this one row, so an envelope moved
 /// to another row does not open.
@@ -198,17 +192,18 @@ fn signing_key_meta() -> busbar_contract::records::CredentialMeta {
     }
 }
 
-impl KeyCustody for busbar_kernel::governance::at_rest::AtRestKeys {
-    fn seal(&self, plain: &[u8]) -> Result<String, String> {
-        busbar_kernel::governance::at_rest::AtRestKeys::seal(self, &signing_key_meta(), plain)
-    }
+/// The sealed envelope of the signing key `plain`, as it is stored.
+pub(crate) fn seal_signing_key(custody: &KeyCustody, plain: &[u8]) -> Result<String, String> {
+    custody.seal(&signing_key_meta(), plain)
+}
 
-    fn open(&self, sealed: &str) -> Option<SecureString> {
-        if busbar_kernel::governance::at_rest::sealed_kid(sealed).is_none() {
-            return None;
-        }
-        busbar_kernel::governance::at_rest::open(Some(self), &signing_key_meta(), sealed)
+/// The plaintext of an envelope [`seal_signing_key`] wrote, or `None` when this custody did not
+/// seal it (another at-rest key, or not an envelope at all).
+pub(crate) fn open_signing_key(custody: &KeyCustody, sealed: &str) -> Option<SecureString> {
+    if busbar_kernel::governance::at_rest::sealed_kid(sealed).is_none() {
+        return None;
     }
+    busbar_kernel::governance::at_rest::open(Some(custody), &signing_key_meta(), sealed)
 }
 
 /// Why the issuer could not be built. Distinct from [`super::config::AsCfgError`] because these are
@@ -269,7 +264,7 @@ impl Issuer {
             identity,
             Some(crate::testkit::ADMIN_ORIGIN.to_string()),
             key_material,
-            Some(&custody as &dyn KeyCustody),
+            Some(&custody),
             resources,
             fetch,
             Arc::new(carried),
@@ -281,7 +276,7 @@ impl Issuer {
         identity: AsIdentity,
         admin_origin: Option<String>,
         key_material: Option<&str>,
-        custody: Option<&dyn KeyCustody>,
+        custody: Option<&KeyCustody>,
         resources: Vec<String>,
         fetch: Arc<dyn super::cimd::CimdFetch>,
         carried: Arc<Carried>,
@@ -534,10 +529,7 @@ type BuildFuture = std::pin::Pin<Box<dyn std::future::Future<Output = IssuerHand
 /// the at-rest keys core hands over ([`IssuerBuild::custody`]); with none and no `signing_key`, the
 /// generation stays dormant (fail closed): no private key is kept in the clear.
 pub(crate) fn seam_build<C: crate::Connections>(build: IssuerBuild) -> BuildFuture {
-    let custody = build
-        .custody
-        .clone()
-        .map(|keys| keys as Arc<dyn KeyCustody>);
+    let custody = build.custody.clone();
     Box::pin(async move { Arc::new(generation::<C>(build, custody).await) as IssuerHandle })
 }
 
@@ -553,7 +545,7 @@ enum Dormant {
 /// configured `signing_key` (or a key a predecessor already holds) can sign.
 pub(crate) async fn generation<C: crate::Connections>(
     build: IssuerBuild,
-    custody: Option<Arc<dyn KeyCustody>>,
+    custody: Option<Arc<KeyCustody>>,
 ) -> Generation {
     let IssuerBuild {
         block,

@@ -45,7 +45,7 @@ const LLM_TERM: &str = busbar_contract::section::RESERVED_POOLS_KEY;
 pub(crate) struct RateCard {
     /// The plane's `rate_card:` map, as the document writes it: model -> entry (`units:
     /// { input, output, cache_read, cache_write, .. }`).
-    pub(crate) lanes: serde_json::Value,
+    pub(crate) lanes: busbar_contract::json::Value,
     /// The plane's `fees: { per_request }` (flat cents per request).
     pub(crate) per_request_fee: i64,
 }
@@ -610,6 +610,7 @@ where
 /// `rate_card:` and `fees: { per_request }`), exactly as stated. A deployment that writes no llm
 /// block and prices nothing is handed back unchanged: a card alone never configures the plane.
 fn priced_sections(card: &RateCard, sections: &str) -> String {
+    use busbar_contract::json::JsonContainerTrait as _;
     use busbar_contract::yaml::{MappingExt as _, Pairs, Value};
     let priced =
         card.lanes.as_object().is_none_or(|lanes| !lanes.is_empty()) || card.per_request_fee != 0;
@@ -673,8 +674,10 @@ fn llm_lanes(
 }
 
 /// The rate card a test states, parsed as the document reads it.
-fn stated(lanes: &serde_json::Value) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
-    serde_json::from_value(lanes.clone()).expect("the stated rate card is a card")
+fn stated(
+    lanes: &busbar_contract::json::Value,
+) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
+    serde::Deserialize::deserialize(lanes).expect("the stated rate card is a card")
 }
 
 /// The fixture serves: its public liveness route answers over a real socket, the resolved rate
@@ -686,7 +689,7 @@ async fn native_listener_fixture() {
     // The prices this test states: the fixture configures no model, so its card prices no lane
     // (a rate entry is keyed by a configured model) and no request carries a flat fee.
     const PER_REQUEST_FEE: i64 = 0;
-    let lanes = serde_json::json!({});
+    let lanes = busbar_contract::json::json!({});
     let stated = stated(&lanes);
     with_native_fixture(
         Deployment::bare(RateCard {
@@ -789,7 +792,7 @@ const POOL: &str = "fixture";
 /// flat fee.
 fn plane_card() -> RateCard {
     RateCard {
-        lanes: serde_json::json!({ MODEL: {
+        lanes: busbar_contract::json::json!({ MODEL: {
             "units": {
                 "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000,
                 "search_units": 0, "classifications": 0, "web_fetch_requests": 0,
