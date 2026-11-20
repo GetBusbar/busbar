@@ -292,8 +292,23 @@ struct PendingState {
     decision: Option<Decision>,
 }
 
-/// A claim's (kind, token), made once per claim and shared by the gate map and its lease.
-type ClaimAddress = Arc<(String, String)>;
+/// A claim's stored kind and the SHA-256 of its token: the gate map's key, made on the stack per
+/// claim and copied into its lease.
+type ClaimAddress = (&'static str, [u8; 32]);
+
+/// The stored kind ([`kind`]) of claim `name`, from the fixed set this store claims under (the
+/// sweep's `replay`, `spent`, `shown`), so no text is made per claim.
+fn claim_kind(name: &str) -> &'static str {
+    let stored = match name {
+        "spent" => "\u{1}oauth_as\u{1}spent",
+        "shown" => "\u{1}oauth_as\u{1}shown",
+        "replay" => "\u{1}oauth_as\u{1}replay",
+        // Every caller names one of the above.
+        _ => LABEL,
+    };
+    debug_assert_eq!(stored, kind(name), "claim kind {name}");
+    stored
+}
 struct ClaimState {
     expires_at: u64,
     pending: Option<scoped::PendingClaim>,
@@ -806,15 +821,15 @@ impl Shared {
     }
 
     async fn claim(&self, name: &str, token: &str, expires_at: u64) -> Result<bool, StorageError> {
-        let address: ClaimAddress = Arc::new((kind(name), token.to_string()));
-        let kind = address.0.as_str();
+        let kind = claim_kind(name);
+        let address: ClaimAddress = (kind, busbar_contract::crypto::sha256(token.as_bytes()));
         self.store
             .register_claims(kind)
             .map_err(|error| failed("register claim cleanup", error))?;
         let state = {
             let mut claims = self.claims.lock().unwrap_or_else(|p| p.into_inner());
             claims
-                .entry(Arc::clone(&address))
+                .entry(address)
                 .or_insert_with(|| {
                     Arc::new(tokio::sync::Mutex::new(ClaimState {
                         expires_at,
@@ -826,7 +841,7 @@ impl Shared {
         };
         let lease = ClaimLease {
             entries: &self.claims,
-            address: Arc::clone(&address),
+            address,
             state,
         };
         // One delivery owner resolves this address at a time. A competing caller
