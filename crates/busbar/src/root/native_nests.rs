@@ -237,11 +237,14 @@ fn child_admission(
     {
         return Err(NEST_PARENT_GONE);
     }
+    // A child presents no credential and is never authenticated as its parent (#105): a route
+    // that requires a principal refuses it 401 before its plane runs, as 1.5.5 did. No explicit
+    // delegation exists for an ordinary child; the parent's key is only its money admission.
     Ok((
         Arc::clone(key),
         Credentials {
             bearer: None,
-            principal: Principal::Verified(Subject::Key(Arc::clone(key))),
+            principal: Principal::Anonymous,
             operator: false,
             signed: None,
         },
