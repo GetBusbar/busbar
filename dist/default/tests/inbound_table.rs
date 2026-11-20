@@ -323,7 +323,7 @@ models:
 pools:
   pool-a:
     members:
-      - name: test-model
+      - model: test-model
 {plugins}{planes}"#,
             signing = dir.join("signing.key").display(),
             admin_sha = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes())
