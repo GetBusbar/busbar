@@ -304,6 +304,10 @@ pub struct DeliveryLedger {
     last_stream: u64,
     identity: Option<(u64, u64, u64)>,
     retired: bool,
+    /// ONE TURN, ONE WRITE: `written` when the turn's first answer was placed ([`Self::answer`]).
+    /// Further answers of the same turn are placed after it ([`Self::answer_next`]) only while the
+    /// connection has taken nothing since, so every run of the turn is given in order, in one write.
+    turn: Option<u64>,
 }
 
 impl fmt::Debug for DeliveryLedger {
@@ -331,6 +335,7 @@ impl Default for DeliveryLedger {
             last_stream: 0,
             identity: None,
             retired: false,
+            turn: None,
         }
     }
 }
