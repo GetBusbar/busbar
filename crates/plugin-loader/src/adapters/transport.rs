@@ -250,7 +250,9 @@ impl TransportPort for TransportAdapter {
         bytes: &[u8],
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
-        self.call(s, Call::Ingest, sink, |s, out| session_calls::ingest(s, out, NOW, bytes))
+        self.call(s, Call::Ingest, sink, |s, out| {
+            session_calls::ingest(s, out, NOW, bytes)
+        })
     }
 
     /// Every piece, E_REFUSE and E_CLOSE included, goes to the framer as handed (§8.7); the answer's shape for
@@ -311,7 +313,9 @@ impl TransportPort for TransportAdapter {
         s: &mut TransportSession,
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
-        self.call(s, Call::Other, sink, |s, out| session_calls::timer(s, out, NOW))
+        self.call(s, Call::Other, sink, |s, out| {
+            session_calls::timer(s, out, NOW)
+        })
     }
 
     fn datagram(

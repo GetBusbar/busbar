@@ -221,7 +221,11 @@ pub fn emit_fixed<'o>(
     call::on_fixed(&mut session.s, EMIT, at, &frame, &[], buf)
 }
 
-pub fn timer<'o>(session: &mut SessionHandle, buf: &'o mut PooledOut, at: Mono) -> Result<Answer<'o>, CallError> {
+pub fn timer<'o>(
+    session: &mut SessionHandle,
+    buf: &'o mut PooledOut,
+    at: Mono,
+) -> Result<Answer<'o>, CallError> {
     call::on(&mut session.s, TIMER, at, &Frame::new((), [], []), &[], buf)
 }
 

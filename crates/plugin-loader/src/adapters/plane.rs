@@ -2194,7 +2194,8 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
         sync_out(max_out, |out| {
-            let answer = session_calls::rewrite(s, out, NOW, conversation).map_err(PortError::Call)?;
+            let answer =
+                session_calls::rewrite(s, out, NOW, conversation).map_err(PortError::Call)?;
             self.finish(Call::Rewrite, &answer, sink, None, None)
         })
     }
