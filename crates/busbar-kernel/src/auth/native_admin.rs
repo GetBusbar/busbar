@@ -18,11 +18,37 @@ use crate::state::{AdmissionLease, App, AppHandle, InvocationId};
 pub struct NativeAdmin {
     chains: BTreeMap<String, Arc<NativeChain>>,
     unset: BTreeSet<String>,
+    /// The chain an admin key's identity is prepared on: no instance and no instance policy, since
+    /// the built-in `keys` position is judged by core alone (`admin_keys_arm`). `None`: no admin
+    /// key is ever executed natively.
+    keys: Option<Arc<NativeChain>>,
 }
 
 impl NativeAdmin {
     pub fn new(chains: BTreeMap<String, Arc<NativeChain>>, unset: BTreeSet<String>) -> Self {
-        Self { chains, unset }
+        Self {
+            chains,
+            unset,
+            keys: None,
+        }
+    }
+
+    /// The chain the built-in `keys` position's identities are prepared on (see [`Self::keys`]).
+    #[must_use]
+    pub fn with_keys(mut self, chain: Arc<NativeChain>) -> Self {
+        self.keys = Some(chain);
+        self
+    }
+
+    /// The prepared identity of an admin key whose token core verified for `request`. `None`
+    /// when this node prepares no admin key natively.
+    pub(crate) fn keys_identity(
+        &self,
+        cx: CallCx,
+        request: Arc<ChargedRequestSnapshot>,
+        core: super::native_keys::CoreKey,
+    ) -> Option<Arc<PreparedIdentity>> {
+        (self.keys.as_ref()).map(|chain| chain.core_identity(cx, request, core))
     }
 
     pub fn prepare<'a>(
