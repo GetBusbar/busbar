@@ -359,13 +359,17 @@ async fn a_full_journal_answers_durability_unavailable_and_keeps_the_connection_
         retired(&fixture).await;
         step("retired", &journal);
 
-        drop(caller.send);
-        let _ = caller.connection.await;
         shutdown_tx.send(()).expect("signal the listener to stop");
         tokio::time::timeout(Duration::from_secs(2), serving)
             .await
             .expect("the listener stops once shutdown fires")
             .expect("the listener task joins");
+        step("listener stopped", &journal);
+        drop(caller.send);
+        let _ = tokio::time::timeout(Duration::from_secs(5), caller.connection)
+            .await
+            .expect("the caller's connection ends once the listener has stopped");
+        step("caller closed", &journal);
     })
     .await;
 }
