@@ -102,6 +102,34 @@ pub(crate) struct AdminReq {
 }
 
 impl CreateKeyReq {
+    /// Whether this mint asks for an issued credential beside the token, in either spelling.
+    fn issues_credential(&self) -> bool {
+        self.issue_aws_credential || !self.issue.is_empty()
+    }
+
+    /// The one issued kind this mint asks for, judged against the kind the admitted auth plugins
+    /// declare (`admitted`, their `D_ISSUED_KIND`). `Ok(None)`: no issued credential asked.
+    /// Refused: both spellings at once, more than one kind, or a kind no admitted plugin declares.
+    fn issued_kind<'a>(&self, admitted: Option<&'a str>) -> Result<Option<&'a str>, String> {
+        let wanted = match (self.issue.as_slice(), self.issue_aws_credential) {
+            ([], false) => return Ok(None),
+            ([], true) => None,
+            ([one], false) => Some(one.as_str()),
+            ([_], true) => {
+                return Err("`issue` and its 1.5.5 spelling cannot be combined; set one".into())
+            }
+            (_, _) => return Err("`issue` names more than one kind; a mint issues at most one".into()),
+        };
+        match (wanted, admitted) {
+            (None, Some(kind)) => Ok(Some(kind)),
+            (Some(want), Some(kind)) if want == kind => Ok(Some(kind)),
+            (Some(want), _) => Err(format!(
+                "`issue` names `{want}`, which no admitted auth plugin declares as its issued kind"
+            )),
+            (None, None) => Err("no admitted auth plugin declares an issued credential kind".into()),
+        }
+    }
+
     fn validate_audience(&self) -> Result<(), &'static str> {
         if self
             .audience
