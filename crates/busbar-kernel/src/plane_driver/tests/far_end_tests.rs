@@ -1027,6 +1027,62 @@ async fn an_undeclared_plane_and_a_passthrough_member_are_never_probed() {
     );
 }
 
+/// OWED-095 G:38 (cut-root/TESTS.tsv:493; docs/configuration.md "A provider declaring
+/// `api_key: none` ... is not probed regardless of the `health` block"): a member whose selected
+/// native row takes no credential (a keyless provider: `SelectedCredential::None`) is never probed,
+/// while the pool's keyed member (a required native credential) is; nothing is dialled.
+#[tokio::test]
+async fn a_keyless_lane_is_not_probed() {
+    use crate::auth_bindings::native::{NativeRouteBindings, SelectedCredential};
+    use crate::auth_bindings::native_tests::{native_binding, NativePort};
+    let second = Duration::from_secs(1);
+    let mut r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"ok"])),
+            ("b.test", Script::Answer(200, None, vec![b"ok"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    let keyed = native_binding(Arc::new(NativePort::default()), 0, 1);
+    r.egress.routes.get_mut(&DestinationId::new(1)).unwrap().auth =
+        Some(AuthBinding::Native(
+            NativeRouteBindings::new([(
+                POOL.into(),
+                "m0".into(),
+                DestinationId::new(1),
+                SelectedCredential::Required(keyed),
+            )])
+            .unwrap(),
+        ));
+    r.egress.routes.get_mut(&DestinationId::new(2)).unwrap().auth =
+        Some(AuthBinding::Native(
+            NativeRouteBindings::new([(
+                POOL.into(),
+                "m1".into(),
+                DestinationId::new(2),
+                SelectedCredential::None,
+            )])
+            .unwrap(),
+        ));
+    assert!(
+        r.egress
+            .probe_selected(POOL, "m0", DestinationId::new(1), second)
+            .is_some(),
+        "the keyed member is probed"
+    );
+    assert!(
+        r.egress
+            .probe_selected(POOL, "m1", DestinationId::new(2), second)
+            .is_none(),
+        "the keyless member is never probed"
+    );
+    assert!(
+        r.table.opened.lock().unwrap().is_empty(),
+        "nothing is dialled"
+    );
+}
+
 fn request() -> OutboundRequest {
     OutboundRequest {
         text: false,
