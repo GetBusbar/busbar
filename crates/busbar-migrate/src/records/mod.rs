@@ -783,6 +783,7 @@ pub fn run_with(
                             }
                         }
                         consume(&mut c, &mut next, other, held);
+                        report.legacy_rows += 1;
                         taken.insert(other.clone());
                     }
                     let native = Native::Usage(fold.cell());
@@ -825,6 +826,15 @@ pub fn run_with(
     });
     commit(store, c)?;
     Ok(Some(report))
+}
+
+/// One legacy row consumed by a page: held exactly, deleted, counted under `R0_ROW` (a legacy row
+/// folds to 1 source row).
+fn consume(c: &mut Candidate, next: &mut Summary, key: &[u8], value: SecureVec) {
+    next.tags[usize::from(ROW)][2] += 1;
+    next.tags[usize::from(ROW)][3] += 1;
+    c.exact.push((IMPORT_NS, key.to_vec(), value));
+    c.delete.push((IMPORT_NS, key.to_vec()));
 }
 
 /// One commit; a lost predicate is VERIFY with nothing of the page written.
