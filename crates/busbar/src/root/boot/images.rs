@@ -256,6 +256,11 @@ impl FileImages {
         crate::root::native_operator::NATIVE.publish_auth_names(
             crate::root::native_operator::auth_names_of(&self.images, &self.aliases),
         );
+        // The shapes core mints issued credentials with (IF §12.8): each admitted auth image's D_ISSUED_KIND and the
+        // D_ISSUED_SHAPE the loader decoded and checked at `add`, never a statement mark.
+        crate::root::native_operator::NATIVE.publish_issued(
+            busbar_kernel::issued::IssuedShapes::new(self.images.issued_shapes()),
+        );
     }
 
     /// Install these images' auth images as the kernel's native auth images (R16): what a principal
