@@ -106,7 +106,9 @@ fn a_33_byte_route_span_name_is_refused() {
 
 #[test]
 fn a_route_span_name_off_the_grammar_is_refused() {
-    for name in ["", "9named", "_named", "Named", "na-med", "na.med", "na med", "námed"] {
+    for name in [
+        "", "9named", "_named", "Named", "na-med", "na.med", "na med", "námed",
+    ] {
         let mut r = Reply::new();
         route(&mut r, 1, b"/v1/x");
         span(&mut r, 1, 0, name);
