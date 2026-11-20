@@ -2373,7 +2373,7 @@ pub async fn reauthorize(
                     expected: Expected::Absent,
                 },
                 Predicate {
-                    schema: receipt.witness.schema.clone(),
+                    schema: receipt.witness.schema.clone().into(),
                     key: witness_key,
                     expected: Expected::Bytes(witness_value),
                 },
@@ -2546,7 +2546,7 @@ async fn initialize_namespace(
             return Err("invalid namespace witness".into());
         }
         predicates.push(Predicate {
-            schema: witness.schema.clone(),
+            schema: witness.schema.clone().into(),
             key,
             expected: Expected::Bytes(value),
         });
