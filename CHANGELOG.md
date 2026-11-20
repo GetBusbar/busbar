@@ -6,6 +6,7 @@ All notable changes to Busbar are documented here. The format is based on
 
 
 ## [1.6.0], unreleased
+
 - **A key restricted on any kind is denied every kind it does not name (security).**
   1.6.0 Changed: a key or role binding that states any `allowed_<kind>s` list is scoped, and a kind it does not state is none; `["*"]` names every item of one kind, and a grant that states no list stays unscoped (everything). The 1.6.0 upgrade writes `["*"]` for the other kinds 1.5.5 served to a pool-scoped binding or key, so migrated access does not change.
 
