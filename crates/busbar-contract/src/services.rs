@@ -236,10 +236,10 @@ pub struct NestAsk {
 /// the host applies to it. The plugin names the key; nothing here comes from the plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskDest {
-    /// The declared settings key.
-    pub key: String,
-    /// The path the operator configured under it.
-    pub path: String,
+    /// The handle of the declared settings key the plugin names it by (`{"$dest": n}`).
+    pub handle: u32,
+    /// The path the operator configured under it, shared with the binding that holds it.
+    pub path: std::sync::Arc<str>,
     /// Rotate before an append that finds the file at least this many bytes long; `None` = never.
     pub rotate_at: Option<u64>,
     /// HOW the host rotates a due file. The host applies it; the plugin's manifest only states the

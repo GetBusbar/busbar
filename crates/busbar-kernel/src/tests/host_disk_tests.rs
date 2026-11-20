@@ -19,8 +19,8 @@ fn dir(name: &str) -> PathBuf {
 
 fn dest(path: &Path, rotate_at: Option<u64>) -> DiskDest {
     DiskDest {
-        key: "path".into(),
-        path: path.display().to_string(),
+        handle: 1,
+        path: path.display().to_string().into(),
         rotate_at,
         rotate: DiskRotate::Rename {
             keep: busbar_contract::services::DISK_KEEP,
