@@ -2813,12 +2813,22 @@ pub(super) async fn finish_with_store(
             answer,
         )?);
     }
+    // A plane that converted an older section holding the operator's root inline handed the root back;
+    // the normalization files it at `trust.<section>.<upstream>` (refusing one that differs from an
+    // approval the operator holds), and this boot admits those counterparties with it.
+    let settled_approvals = super::min3_trust::settled_approvals(&normalized)?;
     super::migrate::normalize_settled(
         normalization_source,
         normalized,
         Arc::new(move |text| settlement::candidate(text, &plane_checks)),
     )
     .await?;
+    for (section, approvals) in settled_approvals {
+        let held = steps.trust_approvals.entry(section).or_default();
+        for (upstream, approval) in approvals {
+            held.entry(upstream).or_insert(approval);
+        }
+    }
     let environment = environment.ok_or("serving composition has no candidate authority")?;
     let generation = generation.ok_or("serving composition has no generation authority")?;
     let selected_policy =
