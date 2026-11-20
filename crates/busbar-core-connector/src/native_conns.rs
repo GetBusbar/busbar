@@ -208,7 +208,7 @@ pub(crate) struct Exchange {
     /// The final failure charges the provider's breaker.
     pub(crate) charge: bool,
     /// A WebSocket upstream's states; `None` for an HTTP exchange.
-    pub(crate) ws: Option<crate::outbound::ws::Upstream>,
+    pub(crate) ws: Option<crate::outbound::upgraded::Upstream>,
     /// A WebSocket upstream only: the kind of the message the body piece last read belongs to
     /// (`NativeConnection::message_text` at that read).
     pub(crate) last_text: Option<bool>,
@@ -1137,7 +1137,7 @@ impl super::Connector {
                 sealed: None,
                 evidence: smallvec::SmallVec::new(),
                 charge: false,
-                ws: websocket.then(crate::outbound::ws::Upstream::new),
+                ws: websocket.then(crate::outbound::upgraded::Upstream::new),
                 last_text: None,
                 closed_with: None,
             };

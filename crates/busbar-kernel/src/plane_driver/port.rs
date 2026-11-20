@@ -1311,8 +1311,8 @@ pub struct ServeIn<'a> {
     pub carrier: Option<Arc<PortCarrier>>,
     /// What the plane's intents run against.
     pub intents: Arc<dyn IntentHost>,
-    /// The model names a ROUTE_CATALOG route lists (the principal's view, `endpoints::catalog_names`); empty for any
-    /// other route.
+    /// The members of the route's walk kind a ROUTE_CATALOG route lists (the principal's granted view,
+    /// `endpoints::catalog_names`); empty for any other route.
     pub models: Vec<String>,
 }
 
