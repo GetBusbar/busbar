@@ -139,13 +139,13 @@
     {
       "repo": "busbar-store-sqlite",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite",
-      "commit": "08d0e8d320a50e9ef5215e4d970ea320382974bc",
+      "commit": "2dce3218ab3156ae0880daf59bf516ab09f49921",
       "package": "busbar-store-sqlite-plugin",
       "kind": "store",
       "alias": "sqlite",
       "image": "libbusbar_store_sqlite_plugin.so",
       "declares": "store-sqlite/declares.json",
-      "lock_sha256": "e2c3c1f6e3925ffc2e88579af6c022e51aac5afddca15610ebb2e5525fdb34da",
+      "lock_sha256": "cf579c965370fd370ffe8c408d9cc1d96470fff728187f89640bc44f37c3407f",
       "former_names": [
         "busbar-store-sqlite-plugin"
       ]
@@ -330,13 +330,13 @@
     {
       "repo": "busbar-store-mysql",
       "url": "https://github.com/GetBusbar/busbar-store-mysql",
-      "commit": "828458222f78244720a8cdca58bdd8412dd1a1d6",
+      "commit": "8294e0d22e1a8baa1257b34be82ab7469d5e1be1",
       "package": "busbar-store-mysql-plugin",
       "kind": "store",
       "alias": "mysql",
       "image": "libbusbar_store_mysql_plugin.so",
       "declares": "store-mysql/declares.json",
-      "lock_sha256": "9064ecada5b50ffa2276e5c8933c1ab5435deae24c75147729f9c66fa5a8cf8c",
+      "lock_sha256": "d961e06ae0bac6e2562e663918897556b2ce0d616df3d9a6b13a8106f9b3b4cb",
       "former_names": [
         "busbar-store-mysql-plugin"
       ]

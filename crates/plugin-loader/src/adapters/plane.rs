@@ -927,7 +927,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::ATTEMPT => call == Call::Upstream || call == Call::Piece(p::FROM_UPSTREAM),
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::MINT | t::SIGN | t::CONNECT | t::TRUST => flow,
-        t::WORK | t::RENDEZVOUS | t::OBS_SCOPE | t::CH_READY => flow,
+        t::WORK | t::RENDEZVOUS | t::OBS_SCOPE | t::CH_READY | t::I_ISSUE_FOR_RESOURCE => flow,
         t::DEMUX => call == Call::Demux && !core::mem::replace(&mut s.demux, true),
         _ => return Err(FaultReason::UnknownTag(tag)),
     };
@@ -989,6 +989,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
             s.intent = true
         }
         t::WORK | t::CHANNEL | t::RENDEZVOUS | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
+        t::I_ISSUE_FOR_RESOURCE => s.intent = true,
         t::ATTEMPT => {
             let a: p::AttemptRec = rec.pod_tail::<p::AttemptRec>().map_err(fault)?.0;
             let decline = a.verdict == p::ATT_DECLINE;
@@ -1293,6 +1294,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         t::MINT => mint(rec)?,
+        t::I_ISSUE_FOR_RESOURCE => issue(rec)?,
         t::SIGN => {
             let (sg, payload) = rec.pod_tail::<p::SignRec>()?;
             check(sg.flags == p::SIGN_JWS_COMPACT || sg.flags == p::SIGN_JWS_DETACHED)?;
@@ -1605,6 +1607,31 @@ fn mint<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         scope,
         audience,
         prefix,
+        record,
+    })
+}
+
+/// I_ISSUE_FOR_RESOURCE: IssueRec, then nested IR_RESOURCE (TEXT `<kind>:<value>`, ≤ 256 bytes, both halves
+/// non-empty) and IR_RECORD? (≤ MAX_ISSUED_RECORD), nothing else; `flags` ⊆ ISSUE_ONCE. Whether the caller may
+/// hold a credential for the resource is core's judgement when it resolves the intent, not the adapter's.
+fn issue<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
+    let (i, tail) = rec.pod_tail::<p::IssueRec>()?;
+    check(i.flags & !p::ISSUE_ONCE == 0)?;
+    let mut n = Nested::new(tail);
+    let resource = n.bounded(t::IR_RESOURCE, 256)?;
+    check(
+        resource
+            .split_once(':')
+            .is_some_and(|(kind, value)| !kind.is_empty() && !value.is_empty()),
+    )?;
+    let record = n.one(t::IR_RECORD)?;
+    check(record.is_none_or(|r| r.len() as u64 <= p::MAX_ISSUED_RECORD))?;
+    n.done()?;
+    Ok(PlaneOut::IssueForResource {
+        check: i.check,
+        flags: i.flags,
+        ttl_s: i.ttl_s,
+        resource,
         record,
     })
 }

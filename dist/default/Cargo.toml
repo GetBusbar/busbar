@@ -594,7 +594,7 @@ members = ["."]
 # 4a91545 re-aims them onto the current root fixtures and hook model (the door-era bea7485 named removed root items);
 # line/all 5d10b41 ports admin_application onto the native path (the hook as the MIN-3 image test-libs builds).
 busbar-hook-webrequest = { git = "https://git.getbusbar.dev/GetBusbar/busbar-hook-webrequest", rev = "b3bcbf1ca1a373a16c07dba696addab51e30671c" }
-busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite", rev = "08d0e8d320a50e9ef5215e4d970ea320382974bc" }
+busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite", rev = "2dce3218ab3156ae0880daf59bf516ab09f49921" }
 busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "ffccef448125a178f0d1c1102d7a6440b2e898ea" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header.
 busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "1f90d74f5959acd8d565a64cdc9d723dcee17394" }
