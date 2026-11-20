@@ -24,7 +24,7 @@ mod e2e_support;
 
 use base64::Engine as _;
 use e2e_support::{
-    chat_answer, llm, llm_with, send, Node, Reply, Scripted, WEBHOOK_SIGNATURE_IMAGE,
+    chat_answer, llm_with, send, Node, Reply, Scripted, WEBHOOK_SIGNATURE_IMAGE,
 };
 
 /// The secret the sender and the deployment share: 32 bytes, written as the sender's console
@@ -229,7 +229,8 @@ fn a_replayed_delivery_is_refused_and_no_delivery_spends() {
 fn a_chain_naming_the_webhook_signature_plugin_resolves_to_the_linked_row() {
     const TWILIO_SECRET_ENV: &str = "E2E_TWILIO_SIGNING_SECRET";
     let upstream = Scripted::start(200, &chat_answer(1, 1));
-    let node = llm("webhook-signature-row", &upstream, None)
+    let routes = format!("  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [twilio] }}\n");
+    let node = llm_with("webhook-signature-row", &upstream, None, &routes)
         .staged_image("auth", WEBHOOK_SIGNATURE_IMAGE)
         .identity(
             "twilio",
@@ -239,9 +240,6 @@ fn a_chain_naming_the_webhook_signature_plugin_resolves_to_the_linked_row() {
             ),
         )
         .env(TWILIO_SECRET_ENV, "test-webhook-dropped-in-signing-secret")
-        .section(&format!(
-            "llm:\n  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [twilio] }}\n"
-        ))
         .boot();
     let log = node.log();
     assert!(
