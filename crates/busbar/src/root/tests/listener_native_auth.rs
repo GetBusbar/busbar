@@ -2197,3 +2197,508 @@ async fn saturated_data_terminal_storage_keeps_operator_reservations() {
     );
     println!("{TERMINAL_WITNESS}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// THE NATIVE AUTH IMAGES (OWED-095 P095-14 G:178 and G:180; TESTLIBS-SIGV4-MINT)
+//
+// Two separately built MIN-3 auth products are dropped in exactly as production admits them (the
+// image through the loader's `admit`, from the libraries `scripts/test-libs.sh` builds at the
+// product pins: the `sigv4` row, `BUSBAR_TEST_AUTH_SIGV4_CDYLIB`, and the `oauth` row,
+// `BUSBAR_TEST_AUTH_OAUTH_CDYLIB`) and opened through the real registry. Core's judgement is what
+// is under test: the kernel's own chain, the Store's own credential custody and the deployment's
+// one destination guard; neither plugin holds a rule of its own. An unset variable fails the
+// test, never skips it.
+// ---------------------------------------------------------------------------------------------
+mod native_images {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use busbar_kernel::auth::chain_run::ChainEnd;
+    use busbar_kernel::auth::native_chain::{AuthInstance, NativeChain, OpenedAuth};
+    use busbar_kernel::host_services::DestJudge;
+    use busbar_kernel::plane_grants::KeyRefresh;
+    use busbar_plugin_abi::host_side::caller::{Caller as NeedCaller, InstanceLimits};
+    use busbar_plugin_abi::host_side::needs::{
+        ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
+    };
+    use busbar_plugin_abi::types::{Bytes, Pair, Str};
+    use busbar_plugin_loader::instance::{
+        Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
+    };
+    use busbar_ports::auth::AuthIn;
+
+    use super::*;
+
+    /// The variables `scripts/test-libs.sh` exports for the two dropped-in images.
+    const SIGV4_IMAGE: &str = "BUSBAR_TEST_AUTH_SIGV4_CDYLIB";
+    const OAUTH_IMAGE: &str = "BUSBAR_TEST_AUTH_OAUTH_CDYLIB";
+    /// The identities the images' stamps state: the plugin scope the test trust admits them under.
+    const SIGV4: &str = "busbar-auth-sigv4";
+    const OAUTH: &str = "busbar-auth-oauth";
+
+    /// Every Need denied: neither image makes one at the calls these tests make (the sigv4 open
+    /// and verify touch no network, record or secret; oauth is only asked what it declares).
+    struct DeniedNeeds;
+
+    impl Needs for DeniedNeeds {
+        async fn open(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _n: OpenNeed<'_>,
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        async fn starttls(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _c: ConnId,
+            _tls: TlsMode<'_>,
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        async fn write(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _c: ConnId,
+            _bytes: &[u8],
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        async fn read(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _c: ConnId,
+            _max: u32,
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        async fn close(&self, _cx: &NeedCaller<'_>, _c: ConnId, _reusable: bool) {}
+        async fn fetch(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _n: FetchNeed<'_>,
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        async fn secret(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _handle: u32,
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        async fn record(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _n: RecordNeed<'_>,
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        async fn directory(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _n: DirNeed<'_>,
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        fn release(&self, _cx: &NeedCaller<'_>) {}
+    }
+
+    /// The settings hold no reference paths that resolve.
+    struct NoRefs;
+
+    impl busbar_ports::binder::RefSource for NoRefs {
+        fn resolve<'a>(
+            &'a self,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: &'a busbar_contract::secret_ref::SecretRef,
+        ) -> BoxFut<'a, Option<busbar_contract::secure::SecureVec>> {
+            Box::pin(std::future::ready(None))
+        }
+    }
+
+    /// The registry over the dropped-in image `variable` names, admitted as production admits it. A
+    /// missing library is the job's set-up failure, never a skipped test.
+    fn admitted(variable: &str, identity: &str, former_names: &[&str]) -> Registry {
+        let path = std::env::var_os(variable).unwrap_or_else(|| {
+            panic!("{variable} names no library: provision it with scripts/test-libs.sh")
+        });
+        let bytes = std::fs::read(&path)
+            .unwrap_or_else(|e| panic!("read the image {}: {e}", path.to_string_lossy()));
+        let process = busbar_plugin_loader::test_host::shared_process()
+            .unwrap_or_else(|e| panic!("the process resources: {e}"));
+        let manifest = busbar_plugin_loader::test_host::test_manifest(&bytes, former_names)
+            .expect("the image carries one stamp");
+        let image = busbar_plugin_loader::test_host::admit_bytes(&bytes, &manifest, identity)
+            .expect("the dropped-in image admits");
+        assert_eq!(image.identity(), identity, "the image is the named product");
+        let mut images = ImagesBuilder::new(
+            &busbar_plugin_abi::host_side::HOST,
+            Arc::clone(process.slots()),
+            Ceilings::DEFAULT,
+        );
+        images.admit(image).expect("the image is described");
+        let binder: Arc<dyn busbar_kernel::plugin_config::ConfigBinder> =
+            Arc::new(busbar_kernel::plugin_config::Binder::new(
+                Arc::new(busbar_contract::secret_ref::Sugars::default()),
+                Vec::new(),
+            ));
+        Registry::new(images.finish(), binder, Arc::clone(process.ids()))
+    }
+
+    fn spec<'a>(identity: &'a str, name: &'a str, config: &'a [u8]) -> InstanceSpec<'a> {
+        InstanceSpec {
+            purpose: OpenPurpose::Canonical,
+            identity,
+            name,
+            config_json: config,
+            limits: InstanceLimits::default(),
+            public_url: None,
+            caller_upstreams: &[],
+            store_migration: None,
+        }
+    }
+
+    // ---- the AWS4 signer: independent of the production one (RFC 2104 over core's SHA-256) ----
+
+    /// The request clock every case states, and the date it signs under (the AWS test-suite instant).
+    const NOW: u64 = 1_440_938_160;
+    const AMZDATE: &str = "20150830T123600Z";
+    const DATESTAMP: &str = "20150830";
+    const HOST: &str = "svc.us-east-1.amazonaws.com";
+    const PATH: &str = "/model/vendor.model/converse";
+
+    fn hmac(key: &[u8], message: &[u8]) -> [u8; 32] {
+        busbar_contract::crypto::HmacSha256Key::new(key)
+            .expect("a usable key")
+            .sign(message)
+    }
+
+    /// The head lines of a POST of `body` to [`PATH`] signed by `secret` as `akid`, declaring the payload
+    /// hash `declared` (the body's own unless a case says otherwise).
+    fn signed_lines(
+        akid: &str,
+        secret: &str,
+        body: &[u8],
+        declared: Option<&str>,
+    ) -> Vec<(String, String)> {
+        let payload = declared.map_or_else(
+            || hex::encode(busbar_contract::crypto::sha256(body)),
+            str::to_owned,
+        );
+        let names = "host;x-amz-content-sha256;x-amz-date";
+        let canonical_headers =
+            format!("host:{HOST}\nx-amz-content-sha256:{payload}\nx-amz-date:{AMZDATE}\n");
+        let request = format!("POST\n{PATH}\n\n{canonical_headers}\n{names}\n{payload}");
+        let request_hash = hex::encode(busbar_contract::crypto::sha256(request.as_bytes()));
+        let to_sign = format!(
+            "AWS4-HMAC-SHA256\n{AMZDATE}\n{DATESTAMP}/us-east-1/svc/aws4_request\n{request_hash}"
+        );
+        let date = hmac(format!("AWS4{secret}").as_bytes(), DATESTAMP.as_bytes());
+        let region = hmac(&date, b"us-east-1");
+        let service = hmac(&region, b"svc");
+        let key = hmac(&service, b"aws4_request");
+        let signature = hex::encode(hmac(&key, to_sign.as_bytes()));
+        vec![
+            (
+                "authorization".to_owned(),
+                format!(
+                    "AWS4-HMAC-SHA256 Credential={akid}/{DATESTAMP}/us-east-1/svc/aws4_request, \
+                     SignedHeaders={names}, Signature={signature}"
+                ),
+            ),
+            ("host".to_owned(), HOST.to_owned()),
+            ("x-amz-content-sha256".to_owned(), payload),
+            ("x-amz-date".to_owned(), AMZDATE.to_owned()),
+        ]
+    }
+
+    /// What the chain makes of one request.
+    async fn judged(chain: &NativeChain, lines: &[(String, String)], body: &[u8]) -> ChainEnd {
+        let pairs: Vec<Pair<'_>> = lines
+            .iter()
+            .map(|(name, value)| Pair {
+                name: Str::new(name),
+                value: Bytes::new(value.as_bytes()),
+            })
+            .collect();
+        chain
+            .verify(
+                CallCx {
+                    deadline: Instant::now() + Duration::from_secs(30),
+                    request_id: 1,
+                    stack: Default::default(),
+                    mono_ns: 0,
+                },
+                &AuthIn {
+                    method: "POST",
+                    path: PATH,
+                    query: "",
+                    authority: HOST,
+                    headers: &pairs,
+                    peer: "203.0.113.9:4000",
+                    tls_peer_cert: &[],
+                    body,
+                    now_s: NOW,
+                },
+            )
+            .await
+    }
+
+    fn refused_as_bad_credential(end: &ChainEnd) -> bool {
+        matches!(end, ChainEnd::Rejected { code, .. } if *code == busbar_plugin_abi::auth::BAD_CREDENTIAL)
+    }
+
+    /// OWED-095 G:178 (SECURITY-OWED row 35), on the native path. AWS4-HMAC-SHA256 is verified by the
+    /// dropped-in sigv4 image opened as a native auth instance, over the credential the application
+    /// Store issued and holds (core looks it up; the image never sees a secret it was not handed for
+    /// that id): no identity is admitted from a signed head whose body does not prove out, a signature
+    /// by any other secret or for an id core never issued is refused, a credential the operator did
+    /// not grant to this verifier is no credential, and a revoked credential is refused the next
+    /// time, whatever the signature says.
+    #[tokio::test]
+    async fn actual_signed_reader_preserves_credential_body_gate_and_revocation_custody() {
+        let base = crate::root::min3_auth::tests::physical_app().await;
+        let gov = base
+            .governance
+            .clone()
+            .expect("the application Store governs keys");
+        let registry = admitted(SIGV4_IMAGE, SIGV4, &["sigv4"]);
+        let needs = Arc::new(DeniedNeeds);
+        let refs: Arc<dyn busbar_ports::binder::RefSource> = Arc::new(NoRefs);
+        let config = spec(SIGV4, "sigv4", b"{}");
+        let prepared = registry.reserve(&config).expect("the instance reserves");
+        let who = Namespace {
+            plugin: Arc::from(prepared.identity()),
+            name: Arc::from(prepared.name()),
+            instance: prepared.id(),
+            slot: prepared.slot(),
+        };
+        let opening = registry
+            .open_auth_reserved_with_metadata(prepared, &needs, &refs)
+            .await
+            .unwrap_or_else(|e| panic!("the sigv4 image opens as a native auth instance: {e:?}"));
+        assert_eq!(
+            opening.port.issued_kind(),
+            Some("sigv4"),
+            "the image states the credential kind it verifies"
+        );
+        let opened = |who: &Namespace| OpenedAuth {
+            who: who.clone(),
+            port: Arc::clone(&opening.port),
+            methods: opening.methods,
+            limits: opening.limits,
+            out_of_process: false,
+        };
+        let instance = Arc::new(AuthInstance {
+            opened: opened(&who),
+            keys: Arc::new(KeyRefresh::new(Duration::from_secs(30))),
+            holds: Box::default(),
+        });
+        let records =
+            || async { Arc::new(StoreRecords::new(crate::root::real_store::core().await)) };
+        let granted = busbar_kernel::config::min3::Min3Config {
+            issued_kinds: BTreeMap::from([(
+                Box::<str>::from("sigv4"),
+                BTreeSet::from([Box::<str>::from("sigv4")]),
+            )]),
+            ..Default::default()
+        };
+        let chain_under = |owners| {
+            NativeChain::data(7, vec![Arc::clone(&instance)], Arc::new(owners))
+                .expect("the chain assembles over the opened instance")
+        };
+        let chain = chain_under(
+            crate::root::min3_admin_auth::owners(&base, &granted, &[opened(&who)], records().await)
+                .expect("the Store-backed credential owners resolve the grant"),
+        );
+        // The same verifier with no grant: core lends it no credential.
+        let ungranted = chain_under(
+            crate::root::min3_admin_auth::owners(
+                &base,
+                &busbar_kernel::config::min3::Min3Config::default(),
+                &[opened(&who)],
+                records().await,
+            )
+            .expect("the Store-backed owners with no grant"),
+        );
+
+        let now = busbar_kernel::store::now();
+        let shape = busbar_contract::auth_calls::IssuedShape {
+            id_prefix: "AKIA".into(),
+            id_len: 20,
+            id_alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".into(),
+            secret_len: 40,
+            secret_alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+                .into(),
+        };
+        let (key, _bearer, akid, secret) = gov
+            .mint_signed_with_credential_async(
+                NewKeySpec {
+                    name: "actual inbound signed reader".into(),
+                    ..Default::default()
+                },
+                now + 3600,
+                now,
+                "sigv4",
+                &shape,
+            )
+            .await
+            .expect("the application Store issues an encrypted recoverable credential");
+        let secret = secret.expose(&busbar_kernel::seal::lend()).clone();
+        let body = b"hello";
+
+        // The signed request, body proven: the verifier admits the AccessKeyId as the subject.
+        let lines = signed_lines(&akid, &secret, body, None);
+        match judged(&chain, &lines, body).await {
+            ChainEnd::Admitted { identity, .. } => {
+                assert_eq!(
+                    identity.subject(),
+                    akid,
+                    "the verified subject is the issued id"
+                );
+            }
+            other => panic!("the signed request with its own body was not admitted: {other:?}"),
+        }
+
+        // No identity from a signed head before its body proves out: a body other than the one the
+        // head states (a replaced, an empty, an extended one) admits nobody.
+        for other in [&b"hellO"[..], &b""[..], &b"hello!"[..]] {
+            let end = judged(&chain, &lines, other).await;
+            assert!(
+                refused_as_bad_credential(&end),
+                "a body that is not the signed one is refused: {end:?}"
+            );
+        }
+        // A head that declares no body proof at all admits nobody.
+        let unsigned = signed_lines(&akid, &secret, body, Some("UNSIGNED-PAYLOAD"));
+        let end = judged(&chain, &unsigned, body).await;
+        assert!(
+            refused_as_bad_credential(&end),
+            "an unbound payload is refused: {end:?}"
+        );
+
+        // Another secret, and an id core never issued, admit nobody.
+        let forged = signed_lines(
+            &akid,
+            "not/the+secret0000000000000000000000000000",
+            body,
+            None,
+        );
+        let end = judged(&chain, &forged, body).await;
+        assert!(
+            refused_as_bad_credential(&end),
+            "a forged signature: {end:?}"
+        );
+        let stranger = signed_lines("AKIAUNKNOWN0000000000", &secret, body, None);
+        let end = judged(&chain, &stranger, body).await;
+        assert!(
+            refused_as_bad_credential(&end),
+            "an id nobody issued: {end:?}"
+        );
+
+        // A verifier the operator granted no issued kind is lent no credential, so a perfect
+        // signature by the real secret still admits nobody.
+        let end = judged(&ungranted, &lines, body).await;
+        assert!(
+            refused_as_bad_credential(&end),
+            "no grant, no credential lent: {end:?}"
+        );
+        assert!(
+            !format!("{end:?}").contains(&secret),
+            "a refusal carries no credential"
+        );
+
+        // Revocation takes effect at the next judgement.
+        gov.revoke_async(&key.id, "actual signed reader revoke")
+            .await
+            .expect("the application Store revokes");
+        let end = judged(&chain, &lines, body).await;
+        assert!(
+            refused_as_bad_credential(&end),
+            "a revoked signed credential is refused: {end:?}"
+        );
+    }
+
+    /// OWED-095 G:180 (SECURITY-OWED row 38), on the native path. The mint need an auth image declares
+    /// (the oauth product's token endpoint, read from the dropped-in image's own `check`) is a FETCH
+    /// in the provider class, judged by the deployment's one destination guard: a private token
+    /// endpoint is refused `DEST_INTERNAL` (the provider's own host is no global grant, and the class
+    /// is neither open-web nor loopback-allowed, which 1.5.5's plaintext mint to a private endpoint
+    /// would have needed), and cloud metadata is refused whatever the endpoint is called.
+    #[tokio::test]
+    async fn every_linked_auth_plugins_outbound_need_is_refused_without_selected_route_authority() {
+        use busbar_contract::conn::codes::{
+            EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB, EGRESS_PROVIDER,
+        };
+        use busbar_contract::services::codes::{DEST_INTERNAL, DEST_METADATA};
+
+        let registry = admitted(OAUTH_IMAGE, OAUTH, &["oauth"]);
+        let config = br#"{"style":"oauth-client-credentials","credential":{"module":"env","settings":{"name":"OAUTH_CLIENT"}},"settings":{"token_url":"https://token.internal/token","scope":"read"}}"#;
+        let declared = registry
+            .check_endpoints(&spec(OAUTH, "oauth", config))
+            .await
+            .unwrap_or_else(|e| panic!("the oauth image's check answers: {e:?}"));
+        assert!(
+            !declared.is_empty(),
+            "the oauth image declares its token endpoint (the mint need), so this cell proves one"
+        );
+
+        let strict = crate::root::connector::guard_for(&busbar_kernel::config::Destinations {
+            block_private_addresses: true,
+            ..Default::default()
+        })
+        .expect("the owner-default guard");
+        let private = vec!["10.0.0.5".parse::<std::net::IpAddr>().unwrap()];
+        let imds = vec!["169.254.169.254".parse::<std::net::IpAddr>().unwrap()];
+        for (n, need) in declared.iter().enumerate() {
+            let class = (need.flags >> 16) & 0xF;
+            let host = need
+                .dest
+                .split("://")
+                .last()
+                .and_then(|rest| rest.split(['/', ':']).next())
+                .expect("the declared destination names a host");
+            assert_eq!(
+                need.op,
+                busbar_plugin_abi::need::op::FETCH,
+                "need {n} ({host}) is a token-endpoint fetch"
+            );
+            assert_eq!(
+                class, EGRESS_PROVIDER,
+                "need {n} ({host}) is judged in the provider class"
+            );
+            assert!(
+                ![EGRESS_OPEN_WEB, EGRESS_LOOPBACK_ALLOWED].contains(&class),
+                "need {n}: the mint is neither open-web nor loopback-allowed"
+            );
+            assert_eq!(
+                strict
+                    .judge_answer(host, &private, class)
+                    .err()
+                    .map(|refused| refused.verdict),
+                Some(DEST_INTERNAL),
+                "need {n} ({host}): a private token endpoint with no allow entry is refused"
+            );
+            assert_eq!(
+                strict
+                    .judge_answer(host, &imds, class)
+                    .err()
+                    .map(|refused| refused.verdict),
+                Some(DEST_METADATA),
+                "need {n} ({host}): metadata is refused whatever the endpoint is called"
+            );
+        }
+    }
+}
