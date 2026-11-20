@@ -558,7 +558,8 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
 /// from the admitted images and never from a table: every root term (`D_ROOT_TERM`); every legacy
 /// root a plane adopts (`D_ADOPTS_ROOT`, its dotted paths split into keys); the one plane that
 /// declares legacy names, with its map (`D_LEGACY_CLASS`, as [`legacy_map`] reads it); and where each
-/// plane keeps its member groups and registrations in its block (`D_GROUP_PATH`, `D_UPSTREAM_PATH`).
+/// plane keeps its member groups and registrations in its block (`D_GROUP_PATH`, `D_UPSTREAM_PATH`);
+/// and every route a plane states a signed-sender caller for (`D_ROUTE_CALLER` of `CALLER_SIGNED`).
 ///
 /// # Errors
 /// [`legacy_map`]'s refusals, and CONFIG for a plane that adopts a legacy root and declares no root
@@ -607,6 +608,16 @@ pub(crate) fn moves_of(
                         into: split(into),
                     }),
             );
+        moves.signed_routes.extend(
+            describe
+                .route_callers
+                .iter()
+                .filter(|(_, class)| *class == busbar_plugin_abi::plane::CALLER_SIGNED)
+                .map(|(route, _)| busbar_migrate::SignedRoute {
+                    term: term.to_owned(),
+                    route: *route,
+                }),
+        );
         moves.groups.push(busbar_migrate::GroupPaths {
             term: term.to_owned(),
             groups: describe
