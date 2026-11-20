@@ -610,6 +610,133 @@ fn the_delivery_tail_is_sealed_only_when_the_verdict_is() {
     assert_eq!(body["records"][2]["delivery_reason"], "caller_gone");
 }
 
+/// RED (OAC-10-N4, OAUTH-CORE S14): the client a token core's issuer minted is sealed into the
+/// unit's record. The minted-via tail stands last of the unit's facts, after any delivery tail, as
+/// the body text `minted_via` and then the issuing provider and the client. A records tail stands
+/// before it (empty when the record keeps neither user nor label), so the tail has one place. A
+/// body carrying it decodes, re-encodes to the same bytes, and digests both of its texts: the
+/// client cannot be dropped or changed without breaking the record's digest. The range read
+/// publishes them as `minted_via_issuer` and `minted_via_client`. Written against the documented
+/// body (docs/audit-chain-digest-v7.md), so it is red until the tail exists.
+#[test]
+fn the_minted_via_tail_is_sealed_journalled_and_digested() {
+    use busbar_kernel_audit::record::UnitFacts;
+    use busbar_kernel_audit::{Audit, DeliveryFacts, RecordFacts};
+    fn text(out: &mut Vec<u8>, value: &str) {
+        out.extend_from_slice(&u32::try_from(value.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(value.as_bytes());
+    }
+    let mut chain = AuditChain::new().sealing_as(SEALING_NODE);
+    let mut seal = |delivery: Option<DeliveryFacts>, unit: u64| {
+        let mut inputs = super::sign_tests::rich_inputs(unit);
+        inputs.unit = UnitFacts {
+            delivery,
+            ..UnitFacts::at(1_700_000_000_500 + unit)
+        };
+        Audit::seal(
+            &mut chain,
+            inputs,
+            &Pass::<AuditStep>::mint(&crate::seal::acquire()),
+        )
+    };
+    let bare = seal(None, 1);
+    let delivered = seal(DeliveryFacts::new("whole", None, 312), 2);
+    assert_eq!(
+        bare.recipe, delivered.recipe,
+        "both records seal under the recipe production seals under"
+    );
+    let minted = |record: &busbar_kernel_audit::AuditRecord, client: &str| {
+        let mut body = journal_body(record).unwrap();
+        if record.unit.delivery.is_none() {
+            // The records tail stands before a later tail, empty: no user, no label.
+            body.extend_from_slice(&0u64.to_be_bytes());
+            body.extend_from_slice(&0u64.to_be_bytes());
+        }
+        text(&mut body, "minted_via");
+        text(&mut body, "oauth_as");
+        text(&mut body, client);
+        body
+    };
+    let names = |record: &busbar_kernel_audit::AuditRecord| -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = super::digest_fields(record)
+            .iter()
+            .map(|field| field.name)
+            .collect();
+        if record.recipe.is_link() {
+            names.truncate(names.len() - 3);
+        }
+        names
+    };
+
+    let mut published = Vec::new();
+    for (record, before) in [
+        (&bare, "attempts_total"),
+        (&delivered, "delivery_body_bytes"),
+    ] {
+        let body = minted(record, "client-1");
+        let back = from_journal_body(&body, &declared)
+            .expect("a body carrying the minted-via tail decodes")
+            .expect("it is an audit record");
+        assert_eq!(
+            journal_body(&back).unwrap(),
+            body,
+            "the minted-via tail has one spelling"
+        );
+        assert_eq!(back.unit.delivery, record.unit.delivery);
+        let tail = names(&back);
+        assert_eq!(
+            &tail[tail.len() - 3..],
+            [before, "minted_via_issuer", "minted_via_client"],
+            "the minted-via tail is framed last of the unit's facts"
+        );
+        let fields = super::digest_fields(&back);
+        let client = fields
+            .iter()
+            .find(|field| field.name == "minted_via_client")
+            .expect("the client is a digest field");
+        assert_eq!(
+            client.value,
+            busbar_kernel_audit::recipe::DigestValue::Text("client-1".into())
+        );
+        let sealed = AuditChain::digest_of(&back);
+        assert_ne!(sealed, record.hash, "the tail cannot be dropped");
+        let other = from_journal_body(&minted(record, "client-2"), &declared)
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            AuditChain::digest_of(&other),
+            sealed,
+            "the client cannot be changed"
+        );
+        let mut torn = body.clone();
+        torn.pop();
+        assert!(
+            from_journal_body(&torn, &declared).is_err(),
+            "a torn minted-via tail"
+        );
+        published.push(back);
+    }
+    // A marker with nothing behind it, or an empty records tail with no later tail, is refused.
+    let mut lone = journal_body(&bare).unwrap();
+    lone.extend_from_slice(&0u64.to_be_bytes());
+    lone.extend_from_slice(&0u64.to_be_bytes());
+    text(&mut lone, "minted_via");
+    assert!(
+        from_journal_body(&lone, &declared).is_err(),
+        "a lone marker"
+    );
+
+    let body: json::Value =
+        json::parse_value(busbar_kernel_audit::expose::range_body(&published, 1, 2).as_bytes())
+            .unwrap();
+    for record in [&body["records"][0], &body["records"][1]] {
+        assert_eq!(record["minted_via_issuer"], "oauth_as", "{record}");
+        assert_eq!(record["minted_via_client"], "client-1", "{record}");
+    }
+    assert!(body["records"][0].get("delivery_state").is_none());
+    assert_eq!(body["records"][1]["delivery_state"], "whole");
+}
+
 #[test]
 fn unit_id_null_without_boot_nonce() {
     use busbar_kernel_audit::record::UnitId;
