@@ -360,25 +360,22 @@ fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, Strin
     // A keyed provider states its egress style (`auth: bearer`): the 1.6 shape the line refuses
     // without (BUSBAR-9007 "states no `auth:`"), as the other dist fixtures write it.
     let openai = "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n  auth: bearer\n";
-    let keyed = format!(
-        "providers:\n  mock:\n    api_key: {{ file: \"{path}\" }}\nmodels:\n  test-model:\n    \
-         provider: mock\n"
-    );
+    let keyed = format!("providers:\n  mock:\n    api_key: {{ file: \"{path}\" }}\n");
     match section {
         "pools" => (
             openai.to_owned(),
-            format!("{keyed}pools:\n  e2e:\n    members:\n      - {{ model: test-model }}\n"),
+            format!("{keyed}pools:\n  models:\n    test-model:\n      provider: mock\n  e2e:\n    members:\n      - {{ model: test-model }}\n"),
         ),
         "streams" => (
             openai.to_owned(),
             format!(
-                "{keyed}streams:\n  session:\n    model: test-model\n  context_window_tokens: 16384\n"
+                "{keyed}streams:\n  models:\n    test-model:\n      provider: mock\n  session:\n    model: test-model\n  context_window_tokens: 16384\n"
             ),
         ),
         "decisions" => (
             "typesafe:\n  protocol: jev\n  base_url: \"http://127.0.0.1:9\"\n".to_owned(),
             format!(
-                "providers:\n  typesafe:\n    api_key: {{ file: \"{path}\" }}\n    auth: bearer\nmodels: {{}}\n\
+                "providers:\n  typesafe:\n    api_key: {{ file: \"{path}\" }}\n    auth: bearer\n\
                  decisions:\n  ingress: {{ listen: \"127.0.0.1:{ingress}\" }}\n  \
                  insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n  \
                  catalog:\n    jev-1:\n      description: \"secret-source scan fixture\"\n      \
@@ -390,7 +387,7 @@ fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, Strin
         "tools" => (
             "{}\n".to_owned(),
             format!(
-                "providers: {{}}\nmodels: {{}}\ntools:\n  format: 2\n  \
+                "providers: {{}}\ntools:\n  format: 2\n  \
                  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  \
                  resource: {{ authorization_servers: [\"http://127.0.0.1:{admin}\"] }}\n  \
                  servers:\n    s1:\n      transport: stdio\n      pin: {{ mechanism: local_program, key: /bin/cat }}\n      \
