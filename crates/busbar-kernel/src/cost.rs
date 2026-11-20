@@ -215,10 +215,10 @@ impl CostModel {
                                     .token_micro_rate(class)
                                     .map(|price| ((*class).to_owned(), price))
                             })
-                        .chain(entry.units.iter().map(|(class, price)| {
-                            (class.clone(), price.nanos_per_unit() as f64 / 1_000.0)
-                        }))
-                        .collect();
+                            .chain(entry.units.iter().map(|(class, price)| {
+                                (class.clone(), price.nanos_per_unit() as f64 / 1_000.0)
+                            }))
+                            .collect();
                         (lane.clone(), prices)
                     })
                     .collect(),
