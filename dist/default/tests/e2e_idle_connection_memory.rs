@@ -66,6 +66,9 @@ const WARM_REQUESTS: usize = 200;
 /// The open-files limit the child asks for: two descriptors per connection (client and node) and room.
 const OPEN_FILES: u64 = 16_384;
 
+/// The node's allocator configuration (jemalloc, prefixed `_RJEM_`): freed pages go back at once.
+const ALLOCATOR_CONF: (&str, &str) = ("_RJEM_MALLOC_CONF", "dirty_decay_ms:0,muzzy_decay_ms:0");
+
 /// Set in the child: the name of the case it runs.
 const CHILD: &str = "BUSBAR_E2E_IDLE_CONNECTION_MEMORY_CHILD";
 
@@ -418,6 +421,12 @@ providers: {{}}
         let out = std::fs::File::create(dir.join("node.log")).expect("the node's log");
         let child = Command::new(common::boot::exe())
             .env("BUSBAR_CONFIG", &config)
+            // The workspace's test environment turns the allocator's decay off (`.cargo/config.toml`
+            // `_RJEM_MALLOC_CONF`, for the wipe proofs that read freed memory back), and the node
+            // would inherit it: then no freed page is ever given back and its resident size is the
+            // heap's high-water mark, not what its connections hold. The node here gives freed pages
+            // back at once, so each reading is what is held.
+            .env(ALLOCATOR_CONF.0, ALLOCATOR_CONF.1)
             .env_remove("BUSBAR_PROVIDERS")
             .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
             .env("RUST_LOG", "info")
