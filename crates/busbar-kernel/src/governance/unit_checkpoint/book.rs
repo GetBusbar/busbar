@@ -474,12 +474,15 @@ impl PendingGuard<'_> {
     }
 
     pub(super) fn memory_order(&self) -> Vec<Id> {
-        self.inner
-            .entries
-            .iter()
-            .filter(|(_, entry)| entry.memory_selected && entry.snapshot.ended)
-            .map(|(id, _)| *id)
-            .collect()
+        let mut order = Vec::new();
+        order.extend(
+            self.inner
+                .entries
+                .iter()
+                .filter(|(_, entry)| entry.memory_selected && entry.snapshot.ended)
+                .map(|(id, _)| *id),
+        );
+        order
     }
 
     /// Every entry's custody facts at exit: id, ended, persisted revision, staged revision,
