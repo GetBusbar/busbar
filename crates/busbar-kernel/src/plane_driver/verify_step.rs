@@ -155,22 +155,12 @@ fn judged(
 pub struct SeatVerify {
     /// The kernel's trust judge. `None` = no durable trust record is attached: no book holds a
     /// subject, so none is decided by one.
-    book: Option<Arc<TrustBook>>,
-    audit: Arc<TrustAudit>,
-    plane: Arc<str>,
+    pub(crate) book: Option<Arc<TrustBook>>,
+    pub(crate) audit: Arc<TrustAudit>,
+    pub(crate) plane: Arc<str>,
 }
 
 impl SeatVerify {
-    /// The Verify of plane instance `plane` over the kernel's trust judge `book`.
-    #[must_use]
-    pub fn new(book: Option<Arc<TrustBook>>, plane: &str) -> Self {
-        Self {
-            book,
-            audit: Arc::new(TrustAudit::tracing()),
-            plane: Arc::from(plane),
-        }
-    }
-
     /// THE VERIFY STEP for `subject`, a member the seat composed from config, attempted with the
     /// target's TGT_* `flags`.
     pub fn member(&self, subject: &str, flags: u32) -> Result<Origin, Unverified> {
