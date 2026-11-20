@@ -1350,20 +1350,20 @@ async fn create_key_owned(
 
 
 
-        let provision_record = provisioned.as_ref().map(|installed| {
+        let provision_names = provisioned.as_ref().map(|_| {
             (
-                installed.clone(),
                 want_group.clone().unwrap_or_default(),
                 want_parent.clone().unwrap_or_default(),
                 txn_actor.clone(),
             )
         });
 
-        let mint = async move {
+        // `installed`: the published generation that provisioned the group (none: no provision).
+        let mint = move |installed: Option<std::sync::Arc<busbar_kernel::state::App>>| async move {
             let identity_guard = gov.identity_mint_guard(spec.minted_by.as_deref().unwrap_or("")).await;
 
 
-            if let Some((installed, group, parent, actor)) = provision_record {
+            if let (Some(installed), Some((group, parent, actor))) = (installed, provision_names) {
                 audit::AUDIT.record_by(
                     "group.provision",
                     &format!("group:{group}"),
@@ -1404,21 +1404,41 @@ async fn create_key_owned(
             )))
         };
         match provisioned {
-
-
-            Some(installed) => {
+            // The judged copy only names the group tree; the published generation is built fresh
+            // over disk and the Store overlay (never the serving App's native owners).
+            Some(judged) => {
+                let groups = judged.groups_registry.clone();
                 let group = want_group.clone().unwrap_or_default();
-                Ok(crate::v1::json::Outcome::commit_async_then(
-                    installed.clone(),
-                    busbar_kernel::governance::group_provision::persist_provisioned_group_async(
-                        installed,
-                        group,
-                        txn_actor.clone(),
-                    ),
-                    mint,
-                ))
+                let actor = txn_actor.clone();
+                let origin = format!("group.provision by {txn_actor}");
+                let snapshot = current.clone();
+                Ok(txn.store_write_async(async move {
+                    let (next, rotate, limits) = Box::pin(crate::v1::service::build_with_groups(
+                        &snapshot,
+                        groups,
+                        "group.provision",
+                    ))
+                    .await?;
+                    let installed = std::sync::Arc::new(next);
+                    Ok(crate::v1::json::Outcome::commit_rates_async_then(
+                        installed.clone(),
+                        busbar_kernel::governance::group_provision::persist_provisioned_group_async(
+                            installed.clone(),
+                            group,
+                            actor,
+                        ),
+                        limits,
+                        origin,
+                        async move {
+                            if let Some(rotate) = rotate {
+                                rotate.await;
+                            }
+                            mint(Some(installed)).await
+                        },
+                    ))
+                }))
             }
-            None => Ok(txn.store_write_async(mint)),
+            None => Ok(txn.store_write_async(mint(None))),
         }
     })
     .await;
