@@ -784,6 +784,21 @@ impl Counted {
     }
 }
 
+/// The two ends of a streamed reply: the sink the session writes to (its head status kept in `status`), the head
+/// the response begins with, and the body that follows it.
+fn streamed(status: Arc<AtomicU16>) -> (Counted, oneshot::Receiver<(u16, HeadFields)>, PipeBody) {
+    let (head_tx, head_rx) = oneshot::channel();
+    let (body_tx, body_rx) = mpsc::unbounded_channel();
+    let sink = Counted {
+        inner: Mutex::new(Some(Pipe {
+            head: Mutex::new(Some(head_tx)),
+            body: body_tx,
+        })),
+        status,
+    };
+    (sink, head_rx, PipeBody(body_rx))
+}
+
 async fn answer(
     seat: &PortSeat,
     route: &Mounted,
@@ -927,17 +942,9 @@ async fn answer(
     } else {
         Vec::new()
     };
-    let (head_tx, mut head_rx) = oneshot::channel();
-    let (body_tx, body_rx) = mpsc::unbounded_channel();
     let status = Arc::new(AtomicU16::new(0));
+    let (pipe, mut head_rx, body_rx) = streamed(Arc::clone(&status));
     let route_step = route_seen();
-    let pipe = Counted {
-        inner: Mutex::new(Some(Pipe {
-            head: Mutex::new(Some(head_tx)),
-            body: body_tx,
-        })),
-        status: Arc::clone(&status),
-    };
     let client = seeing(Arc::new(pipe), route_step.as_ref());
     let served_route = route.route;
     let (seat, route) = (seat.clone(), route.clone());
@@ -995,13 +1002,13 @@ async fn answer(
     });
     let mut response = tokio::select! {
         head = &mut head_rx => match head {
-            Ok((status, fields)) => with_head(status, fields, Body::new(PipeBody(body_rx))),
+            Ok((status, fields)) => with_head(status, fields, Body::new(body_rx)),
             // The session ended without writing a head.
             Err(_) => finished(session.await),
         },
         done = &mut session => match head_rx.try_recv() {
             // It wrote its head and ended before this call looked: the whole body is queued.
-            Ok((status, fields)) => with_head(status, fields, Body::new(PipeBody(body_rx))),
+            Ok((status, fields)) => with_head(status, fields, Body::new(body_rx)),
             Err(_) => finished(done),
         },
     };

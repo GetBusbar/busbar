@@ -169,6 +169,104 @@ fn a_client_that_went_away_tells_the_session_to_stop() {
     );
 }
 
+/// STREAM-PIPE-BOUND (GetBusbar/busbar#392, P-05): a streamed reply's body is a window of one. Past the item the
+/// client has not read yet, the sink takes nothing more: the session's write waits (`Pending`) and the items it
+/// could not hand over stay the session's, so a client that stops reading cannot make core retain an upstream's
+/// whole stream. The client going away ends the waiting session.
+mod bounded_stream {
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
+
+    use super::super::*;
+
+    fn head(status: u16) -> ToClient {
+        ToClient::Head {
+            status,
+            fields: Vec::new(),
+        }
+    }
+
+    async fn next_frame(body: &mut PipeBody) -> Option<Vec<u8>> {
+        std::future::poll_fn(|cx| http_body::Body::poll_frame(std::pin::Pin::new(&mut *body), cx))
+            .await
+            .map(|frame| frame.unwrap().into_data().unwrap().to_vec())
+    }
+
+    #[tokio::test]
+    async fn an_unread_body_holds_one_item_and_the_session_waits_for_the_client() {
+        let (sink, head_rx, mut body) = streamed(Arc::new(AtomicU16::new(0)));
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut items = vec![
+            head(200),
+            ToClient::Body(b"a".to_vec()),
+            ToClient::Body(b"b".to_vec()),
+            ToClient::Body(b"c".to_vec()),
+        ];
+        assert_eq!(
+            sink.poll_items(&mut cx, &mut items),
+            Poll::Pending,
+            "the client read nothing: the session waits past the first body item"
+        );
+        assert_eq!(
+            items.len(),
+            2,
+            "the sink took the head and exactly one body item; the rest stay the session's"
+        );
+        assert_eq!(head_rx.await.unwrap().0, 200);
+        assert_eq!(next_frame(&mut body).await, Some(b"a".to_vec()));
+        assert_eq!(sink.poll_items(&mut cx, &mut items), Poll::Pending);
+        assert_eq!(items.len(), 1, "one read made room for exactly one item");
+        assert_eq!(next_frame(&mut body).await, Some(b"b".to_vec()));
+        drop(body);
+        assert_eq!(
+            sink.poll_items(&mut cx, &mut items),
+            Poll::Ready(false),
+            "the client went away: the session is told to stop"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_client_that_stops_reading_bounds_what_an_endless_upstream_retains() {
+        let (sink, head_rx, body) = streamed(Arc::new(AtomicU16::new(0)));
+        let sink = Arc::new(sink);
+        let writer = {
+            let sink = Arc::clone(&sink);
+            tokio::spawn(async move {
+                let mut items = vec![head(200)];
+                if !std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await {
+                    return false;
+                }
+                for _ in 0..1000 {
+                    let mut items = vec![ToClient::Body(vec![0u8; 1024])];
+                    if !std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await {
+                        return false;
+                    }
+                }
+                true
+            })
+        };
+        assert_eq!(head_rx.await.unwrap().0, 200);
+        let mut writer = writer;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut writer)
+                .await
+                .is_err(),
+            "the upstream's writes wait for a client that reads nothing"
+        );
+        assert!(
+            body.0.len() <= 1,
+            "an unread body retains at most one item, not {}",
+            body.0.len()
+        );
+        drop(body);
+        let ended = tokio::time::timeout(Duration::from_secs(5), writer)
+            .await
+            .expect("the waiting session ends once its client is gone")
+            .unwrap();
+        assert!(!ended, "the client went away: the session stops writing");
+    }
+}
+
 mod optional_principal {
     use busbar_contract::auth::Principal;
 
