@@ -403,7 +403,7 @@ impl MemIo {
     ///
     /// The tasks are dropped outside every lock (a dropped task may wake or spawn), until dropping spawns
     /// no more; a wake a dropped task gave is forgotten with the run queue.
-    pub fn retire_tasks(&mut self) {
+    fn retire_tasks(&mut self) {
         drop(std::mem::take(&mut self.tasks));
         loop {
             let spawned = std::mem::take(&mut lock(&self.shared.sched).inbox);

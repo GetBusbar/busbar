@@ -86,7 +86,7 @@ pub struct Ending {
 
 /// The host side: checks every answer of one transport session against the output model.
 #[derive(Default)]
-pub struct Checker {
+struct Checker {
     open: HashMap<u64, Open>,
     ended: Vec<Ending>,
     shutdown: bool,
@@ -112,7 +112,7 @@ impl Checker {
     }
 
     /// The engine emitted a HEAD on `stream` declaring sealed slots of these lengths, in order.
-    pub fn emitted_head(&mut self, stream: u64, sealed: &[u32]) {
+    fn emitted_head(&mut self, stream: u64, sealed: &[u32]) {
         if let Some(s) = self.open.get_mut(&stream) {
             s.slots = sealed.to_vec();
         }
@@ -126,17 +126,9 @@ impl Checker {
     }
 
     /// The engine emitted END on `stream`.
-    pub fn emitted_end(&mut self, stream: u64) {
+    fn emitted_end(&mut self, stream: u64) {
         if let Some(s) = self.open.get_mut(&stream) {
             s.engine_ended = true;
-        }
-    }
-
-    /// The engine emitted REFUSE on `stream`.
-    pub fn emitted_refuse(&mut self, stream: u64) {
-        if let Some(s) = self.open.get_mut(&stream) {
-            s.engine_ended = true;
-            s.refused = true;
         }
     }
 

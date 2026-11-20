@@ -144,7 +144,7 @@ impl Output {
     }
 
     /// The engine's END piece (`refusal`: its REFUSE piece). An end hyper reached first is stated now.
-    pub fn engine_end(&mut self, stream: u64, refusal: bool) {
+    fn engine_end(&mut self, stream: u64, refusal: bool) {
         let Some(w) = self.streams.get_mut(&stream) else {
             return;
         };
@@ -158,7 +158,7 @@ impl Output {
 
     /// The engine's RESET piece. A message that never reached hyper, or that hyper already finished, fails
     /// here; one hyper is still writing fails when hyper gives it up (its body is dropped, or RST_STREAM).
-    pub fn engine_reset(&mut self, stream: u64) {
+    fn engine_reset(&mut self, stream: u64) {
         if self
             .streams
             .get(&stream)
@@ -202,7 +202,7 @@ impl Output {
     }
 
     /// The engine ends the session: every stream still open ends failed.
-    pub fn fail_open(&mut self) {
+    fn fail_open(&mut self) {
         let open: Vec<u64> = self.streams.keys().copied().collect();
         for stream in open {
             self.close(stream, END_FAILED, 0);
@@ -210,7 +210,7 @@ impl Output {
     }
 
     /// Writes the end marks this session states itself. `false`: the answer is full; call again.
-    pub fn drain_ends<W: RecordPut>(&mut self, out: &mut W) -> bool {
+    fn drain_ends<W: RecordPut>(&mut self, out: &mut W) -> bool {
         while let Some(end) = self.ends.pop() {
             if end.put(out).is_err() {
                 self.ends.push(end);

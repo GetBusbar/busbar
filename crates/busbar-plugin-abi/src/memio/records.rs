@@ -98,7 +98,7 @@ pub mod piece {
 }
 
 /// The 8-byte record head.
-pub const REC_HEAD: usize = 8;
+const REC_HEAD: usize = 8;
 /// The most bytes one WIRE_PART carries (a longer run is several parts, in order).
 pub const PART_MAX: usize = 16 * 1024;
 
@@ -329,12 +329,12 @@ impl StreamReset {
 }
 
 /// Writes STREAM_BUSY (no body).
-pub fn put_stream_busy<W: RecordPut>(w: &mut W) -> Result<(), W::Full> {
+fn put_stream_busy<W: RecordPut>(w: &mut W) -> Result<(), W::Full> {
     w.put_parts(tag::STREAM_BUSY, &[])
 }
 
 /// Writes NO_NEW_STREAMS (no body).
-pub fn put_no_new_streams<W: RecordPut>(w: &mut W) -> Result<(), W::Full> {
+fn put_no_new_streams<W: RecordPut>(w: &mut W) -> Result<(), W::Full> {
     w.put_parts(tag::NO_NEW_STREAMS, &[])
 }
 
