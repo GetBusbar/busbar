@@ -58,6 +58,10 @@ pub(crate) enum Out {
     Full(u64),
     Writable(u64),
     SendTo(u32),
+    /// WAKE_AT this long after the call, on the host's monotonic clock (the clock WAKE_AT is in).
+    WakeIn(Duration),
+    /// The call itself fails (FAILED with this text) after the answer's other records.
+    Fails(&'static str),
 }
 
 type Respond = Box<dyn FnMut(&Seen) -> Vec<Out> + Send>;
@@ -173,7 +177,24 @@ impl Script {
                     secured: false,
                     bytes: b"dg",
                 }),
+                Out::WakeIn(after) => sink(TransportOut::WakeAt(
+                    busbar_plugin_abi::host_side::host_vt::vt::mono()
+                        .saturating_add(u64::try_from(after.as_nanos()).unwrap_or(u64::MAX)),
+                )),
+                Out::Fails(_) => {}
             }
+        }
+        if let Some(text) = outs.iter().find_map(|out| match out {
+            Out::Fails(text) => Some(*text),
+            _ => None,
+        }) {
+            return Err(PortError::Failed {
+                code: busbar_plugin_abi::fail::failed::F_INTERNAL,
+                text: text.into(),
+                retry_after_s: None,
+                backend_status: None,
+                error: None,
+            });
         }
         Ok(())
     }

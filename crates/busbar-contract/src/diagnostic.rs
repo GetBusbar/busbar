@@ -417,6 +417,7 @@ pub const CONFIG_RESERVED_NAME: Diagnostic = Diagnostic {
 pub static CONTRACT_TEXTS: &[ErrorText] = &[ErrorText {
     code: CONFIG_RESERVED_NAME.code,
     text: crate::section::RESERVED_NAME_TEXT,
-    example: "<section>:\n  hooks:            # a registration named `hooks`\n    members: [<member>]",
+    example:
+        "<section>:\n  hooks:            # a registration named `hooks`\n    members: [<member>]",
     example_detail: "a registration may not be named `hooks` (reserved in `<section>:`)",
 }];
