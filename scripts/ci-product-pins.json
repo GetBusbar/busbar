@@ -222,7 +222,7 @@
     {
       "repo": "busbar-auth-oidc",
       "url": "https://github.com/GetBusbar/busbar-auth-oidc",
-      "commit": "3096e58272140bebf2307107d55603bab5e50d20",
+      "commit": "85dbd987601199f56d97d4d7618e1c268445e12a",
       "package": "busbar-auth-oidc-plugin",
       "kind": "auth",
       "alias": "oidc",
