@@ -11,8 +11,10 @@
 //!
 //! One request of each class the inbound table sends, each under its own key, through the real
 //! binary: one served, one refused for the key's grant (403), one catalog read (the 502 family
-//! while it lasts), and one admitted request no upstream can take (503: the only provider's
-//! credential is never presented over plaintext). Two of the fixture's flush intervals after each
+//! while it lasts), and one admitted request no upstream can take (503: the only provider is keyed
+//! and served in clear from a host that is not loopback, and a credential is never sent in clear
+//! to such a host, whatever the acceptance says: docs/configuration.md "The plaintext rule",
+//! BUSBAR-3146; it is refused before any connection). Two of the fixture's flush intervals after each
 //! answer, the node has logged no unresolved checkpoint since the request, and each admitted
 //! unit's record is readable. Then the money reads: the group's budget holds exactly what the
 //! served call settled, and nothing for the others.
