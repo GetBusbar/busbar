@@ -346,7 +346,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-header"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=6dcf9e5203e2cdea9c30b1ddbb51560820e87f25#6dcf9e5203e2cdea9c30b1ddbb51560820e87f25"
+source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=c3d46096a6455b9d30f848c050c3a6fcef5fc268#c3d46096a6455b9d30f848c050c3a6fcef5fc268"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -356,7 +356,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oauth"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=be07386dd0bb628d9041a408220290938e30731f#be07386dd0bb628d9041a408220290938e30731f"
+source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=9bcf5a7c3aeb5d308d99112ee2f8f1ef2958309c#9bcf5a7c3aeb5d308d99112ee2f8f1ef2958309c"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
@@ -368,7 +368,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-sigv4"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=3bf587d7da3db4a482104e8d09d15f2a92ebf65f#3bf587d7da3db4a482104e8d09d15f2a92ebf65f"
+source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=b5b12e34152fc75460f16227f2059d549ac74b11#b5b12e34152fc75460f16227f2059d549ac74b11"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -620,7 +620,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-complexity"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-complexity?rev=266bc3fee48f13db82724add4bc430d26b1be356#266bc3fee48f13db82724add4bc430d26b1be356"
+source = "git+https://github.com/GetBusbar/busbar-hook-complexity?rev=037654cdc651b363eeda74634c0976ea366c15b5#037654cdc651b363eeda74634c0976ea366c15b5"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -944,7 +944,7 @@ dependencies = [
 [[package]]
 name = "busbar-secret-file"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=b9272aa8bf7d330f2b46aa2957b9cda8f714b9d9#b9272aa8bf7d330f2b46aa2957b9cda8f714b9d9"
+source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=7b4677dffceab9c9d64cb07900b898dc18282fae#7b4677dffceab9c9d64cb07900b898dc18282fae"
 dependencies = [
  "busbar-plugin-abi",
  "libc",
