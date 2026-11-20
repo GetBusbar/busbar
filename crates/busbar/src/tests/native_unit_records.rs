@@ -114,7 +114,7 @@ fn chat(addr: std::net::SocketAddr, key: &str, stream: bool) -> reqwest::Request
     reqwest::Client::new()
         .post(format!("http://{addr}/v1/chat/completions"))
         .bearer_auth(key)
-        .json(&serde_json::json!({
+        .json(&busbar_contract::json::json!({
             "model": MODEL,
             "stream": stream,
             "messages": [{"role": "user", "content": "ping"}],
@@ -175,7 +175,7 @@ async fn upstream(mode: Arc<std::sync::Mutex<Upstream>>) -> (String, tokio::task
                 }
                 match mode {
                     Upstream::Answer => {
-                        let body = serde_json::json!({
+                        let body = busbar_contract::json::json!({
                             "id": "chatcmpl-1",
                             "object": "chat.completion",
                             "model": MODEL,
@@ -359,8 +359,8 @@ async fn seals_exactly_one_record() {
     let (url, upstream_task) = upstream(Arc::clone(&mode)).await;
     let card = RateCard {
         // A present card prices every class the plane declares: the rest explicitly free.
-        lanes: serde_json::json!({ MODEL: { "units": the_rest_free(serde_json::json!({
-            "input": 1, "output": 1, "cache_read": 0, "cache_write": 1,
+        lanes: busbar_contract::json::json!({ MODEL: { "units": the_rest_free(busbar_contract::json::json!({
+            "input": 1, "output": 1, "cache_read": 0, "cache_write": 1
         })) } }),
         per_request_fee: PER_REQUEST_FEE,
     };

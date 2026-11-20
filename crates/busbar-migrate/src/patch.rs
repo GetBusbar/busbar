@@ -19,8 +19,9 @@
 //!   planned tree puts before it (so a top-level key a pass adds lands at the schema's position,
 //!   [`schema_insert`]);
 //! - an entry whose value changes kind: the entry re-emitted in place;
-//! - any edit inside a flow collection: that collection re-emitted in flow style, every unchanged
-//!   scalar and key copied from its source slice.
+//! - any edit inside a flow collection, including a flow item of a block sequence
+//!   (`- {model: x}`): that collection re-emitted in flow style, every unchanged scalar and key
+//!   copied from its source slice.
 //!
 //! Everything else is copied. An edit the writer cannot place refuses VERIFY naming the path.
 
@@ -653,7 +654,11 @@ impl Writer<'_> {
                     continue;
                 }
                 path.push(i.to_string());
-                if !(is_scalar(value) && is_scalar(kept)) {
+                // A scalar item is edited at its span; a flow item (`- {model: x}`) is re-emitted
+                // in flow style at its own offset. A block collection item has no line of its own
+                // to place its first key's edits on.
+                let flow_item = !is_scalar(value) && self.is_flow(starts[i]);
+                if !(flow_item || (is_scalar(value) && is_scalar(kept))) {
                     return Err(self.fail(path));
                 }
                 self.node(path, value, kept, item, regions[i].clone())?;

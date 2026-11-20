@@ -45,7 +45,7 @@ const LLM_TERM: &str = busbar_contract::section::RESERVED_POOLS_KEY;
 pub(crate) struct RateCard {
     /// The plane's `rate_card:` map, as the document writes it: model -> entry (`units:
     /// { input, output, cache_read, cache_write, .. }`).
-    pub(crate) lanes: serde_json::Value,
+    pub(crate) lanes: busbar_contract::json::Value,
     /// The plane's `fees: { per_request }` (flat cents per request).
     pub(crate) per_request_fee: i64,
 }
@@ -190,6 +190,10 @@ const CHILD: &str = "BUSBAR_NATIVE_LISTENER_FIXTURE_CHILD";
 const WITNESS: &str = "native-listener-fixture: exercised";
 /// How long one fixture child may run, boot included.
 const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long one fixture step (an answer, a join at teardown) may take, the bound this file's
+/// waits already use: well inside [`CHILD_TIMEOUT`], so a stuck step is named by its own
+/// refusal instead of timing the whole child out.
+const STEP: Duration = Duration::from_secs(10);
 
 /// A fixture boots one whole deployment, and a process boots once: its process-wide rows (the
 /// deployment id the host vtable keeps once, the connector's carrier hand-over) belong to that
@@ -197,6 +201,10 @@ const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
 /// test thread's name, [`CHILD`] set), and here judges the child: it must exit successfully
 /// within [`CHILD_TIMEOUT`] and print [`WITNESS`]. Returns `true` in the child, which runs the
 /// fixture.
+///
+/// The child's output is read while it runs, on its own thread: a child whose log outgrows the
+/// pipe would otherwise block on its next write and be judged timed out, and a child that does
+/// time out is judged with everything it printed, so the step it stopped at is named.
 fn in_own_process() -> bool {
     if std::env::var_os(CHILD).is_some() {
         return true;
@@ -220,34 +228,40 @@ fn in_own_process() -> bool {
             .spawn()
             .expect("start the fixture test in its own process"),
     );
+    let mut stdout = child.0.stdout.take().expect("the fixture child's output");
+    // Ends when the child's end of the pipe closes: at its exit, or once it is killed.
+    let reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut output = Vec::new();
+        stdout
+            .read_to_end(&mut output)
+            .expect("read the fixture child's output");
+        String::from_utf8_lossy(&output).into_owned()
+    });
     let until = std::time::Instant::now() + CHILD_TIMEOUT;
-    loop {
+    let status = loop {
         if let Some(status) = child.0.try_wait().expect("poll the fixture child") {
-            use std::io::Read;
-            let mut output = String::new();
-            child
-                .0
-                .stdout
-                .take()
-                .expect("the fixture child's output")
-                .read_to_string(&mut output)
-                .expect("read the fixture child's output");
-            assert!(
-                status.success(),
-                "the fixture child failed: {status}: {output}"
-            );
-            assert!(
-                output.contains(WITNESS),
-                "the fixture child did not complete its exercise: {output}"
-            );
-            return false;
+            break Some(status);
         }
-        assert!(
-            std::time::Instant::now() < until,
-            "the fixture child timed out"
-        );
+        if std::time::Instant::now() >= until {
+            child.0.kill().expect("stop the timed-out fixture child");
+            child.0.wait().expect("reap the timed-out fixture child");
+            break None;
+        }
         std::thread::park_timeout(Duration::from_millis(5));
-    }
+    };
+    let output = reader.join().expect("the fixture child's output reader");
+    let status = status
+        .unwrap_or_else(|| panic!("the fixture child timed out after {CHILD_TIMEOUT:?}: {output}"));
+    assert!(
+        status.success(),
+        "the fixture child failed: {status}: {output}"
+    );
+    assert!(
+        output.contains(WITNESS),
+        "the fixture child did not complete its exercise: {output}"
+    );
+    false
 }
 
 /// Stage the application Store, boot the deployment in the production order, bind its money
@@ -569,15 +583,23 @@ where
             .map_or(0, |fees| fees.per_request),
     })
     .await;
-    workers
-        .stop()
+    tracing::info!("native listener fixture: the exercise returned; tearing the deployment down");
+    tokio::time::timeout(STEP, workers.stop())
         .await
+        .expect("the fixture's generation workers join within a step")
         .expect("join the fixture's generation workers");
     flusher.abort();
     if let Some(budget_flusher) = budget_flusher {
+        // The shutdown drain's money order (`root::shutdown`): the stop broadcast starts the money
+        // driver's drain passes; once the requests are done it is told to stop (`money_stop`),
+        // runs the final budget and metering flushes and returns. Without the stop it would pass
+        // until the drain clock's budget expired.
         let _ = flusher_stop.send(());
-        budget_flusher
+        drain_clock.set_requests_done();
+        drain_clock.stop_money();
+        tokio::time::timeout(STEP, budget_flusher)
             .await
+            .expect("the budget flusher joins within a step")
             .expect("the budget flusher joins after its final flush");
     }
     drop(exports);
@@ -592,6 +614,7 @@ where
 /// `rate_card:` and `fees: { per_request }`), exactly as stated. A deployment that writes no llm
 /// block and prices nothing is handed back unchanged: a card alone never configures the plane.
 fn priced_sections(card: &RateCard, sections: &str) -> String {
+    use busbar_contract::json::JsonContainerTrait as _;
     use busbar_contract::yaml::{MappingExt as _, Pairs, Value};
     let priced =
         card.lanes.as_object().is_none_or(|lanes| !lanes.is_empty()) || card.per_request_fee != 0;
@@ -655,8 +678,10 @@ fn llm_lanes(
 }
 
 /// The rate card a test states, parsed as the document reads it.
-fn stated(lanes: &serde_json::Value) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
-    serde_json::from_value(lanes.clone()).expect("the stated rate card is a card")
+fn stated(
+    lanes: &busbar_contract::json::Value,
+) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
+    serde::Deserialize::deserialize(lanes).expect("the stated rate card is a card")
 }
 
 /// The fixture serves: its public liveness route answers over a real socket, the resolved rate
@@ -668,7 +693,7 @@ async fn native_listener_fixture() {
     // The prices this test states: the fixture configures no model, so its card prices no lane
     // (a rate entry is keyed by a configured model) and no request carries a flat fee.
     const PER_REQUEST_FEE: i64 = 0;
-    let lanes = serde_json::json!({});
+    let lanes = busbar_contract::json::json!({});
     let stated = stated(&lanes);
     with_native_fixture(
         Deployment::bare(RateCard {
@@ -694,13 +719,19 @@ async fn native_listener_fixture() {
 
             let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
             let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
-            let resp = reqwest::Client::new()
+            let probe = reqwest::Client::new()
                 .get(format!("http://{addr}{}", busbar_kernel::auth::LIVEZ_PATH))
-                .send()
+                .send();
+            let resp = tokio::time::timeout(STEP, probe)
                 .await
+                .expect("the native listener answers its liveness probe within a step")
                 .expect("the native listener answers a real HTTP request");
             assert_eq!(resp.status(), 200);
-            assert_eq!(resp.text().await.expect("the liveness body reads"), "ok");
+            let body = tokio::time::timeout(STEP, resp.text())
+                .await
+                .expect("the liveness body arrives within a step")
+                .expect("the liveness body reads");
+            assert_eq!(body, "ok");
             assert_eq!(
                 fixture.node.native_pending(),
                 0,
@@ -766,31 +797,34 @@ const POOL: &str = "fixture";
 /// class its plane declares or is refused at boot (fail closed, #42), so a test that bills only
 /// its own classes states the rest free through this call. The classes are read from the image,
 /// never listed here; a class the test priced keeps its rate.
-pub(crate) fn the_rest_free(units: serde_json::Value) -> serde_json::Value {
-    let serde_json::Value::Object(mut units) = units else {
-        panic!("a card entry's units are a mapping: {units}");
-    };
+pub(crate) fn the_rest_free(
+    mut units: busbar_contract::json::Value,
+) -> busbar_contract::json::Value {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueMutTrait as _};
     let planes = root::migrate::declared_units(None)
         .expect("the linked plane images describe the classes they bill");
     let llm = planes
         .iter()
         .find(|plane| plane.instance == LLM_INSTANCE)
         .expect("the llm plane image is linked");
+    let entry = units
+        .as_object_mut()
+        .expect("a card entry's units are a mapping");
     for class in llm.open_classes() {
-        units
-            .entry(class.to_owned())
-            .or_insert_with(|| serde_json::json!(0));
+        if !entry.contains_key(&class) {
+            entry.insert(&class, busbar_contract::json::json!(0));
+        }
     }
-    serde_json::Value::Object(units)
+    units
 }
 
 /// The card the plane deployment states: [`MODEL`] per token, every other declared class
 /// explicitly free ([`the_rest_free`]), no flat fee.
 fn plane_card() -> RateCard {
     RateCard {
-        lanes: serde_json::json!({ MODEL: {
-            "units": the_rest_free(serde_json::json!({
-                "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000,
+        lanes: busbar_contract::json::json!({ MODEL: {
+            "units": the_rest_free(busbar_contract::json::json!({
+                "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000
             })),
         } }),
         per_request_fee: 0,
