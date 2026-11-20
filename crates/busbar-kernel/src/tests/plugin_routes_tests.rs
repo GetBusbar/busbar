@@ -475,3 +475,52 @@ async fn response_body_wipes_when_the_last_http_chunk_retires_or_is_abandoned() 
         assert!(retired.load(Ordering::SeqCst), "live body retired unwiped");
     }
 }
+
+/// PLUG-NEEDS r47 (CC-40): only the admitted scrape sink's operator route (`GET`, `RouteAuth::Admin`,
+/// opened) at a path core serves on the admin listener answers its text scrape there; a data-plane
+/// scrape route, an unopened one, an ungranted instance's operator route and any other path never do.
+#[test]
+fn only_the_scrape_sinks_operator_route_answers_the_admin_text_scrape() {
+    let scrape = |path: &str, auth: RouteAuth, granted: bool, opened: bool| RouteDecl {
+        scrape: granted,
+        dispatch_available: opened,
+        ..decl(
+            "metrics",
+            RouteKind::Export,
+            path,
+            RouteMethod::Get,
+            auth,
+            "sink",
+        )
+    };
+    for path in ["/metrics", "/metrics/hooks"] {
+        let table = build_route_table(vec![scrape(path, RouteAuth::Admin, true, true)]).unwrap();
+        assert!(table.admin_scrape(path).is_some(), "{path}");
+        for auth in [RouteAuth::None, RouteAuth::Key] {
+            let table = build_route_table(vec![scrape(path, auth, true, true)]).unwrap();
+            assert!(
+                table.admin_scrape(path).is_none(),
+                "{path}: a data-plane route"
+            );
+        }
+        let unopened =
+            build_route_table(vec![scrape(path, RouteAuth::Admin, true, false)]).unwrap();
+        assert!(unopened.admin_scrape(path).is_none(), "{path}: unopened");
+    }
+    let own = build_route_table(vec![scrape(
+        "/exports/metrics/scrape",
+        RouteAuth::Admin,
+        false,
+        true,
+    )])
+    .unwrap();
+    assert!(own.admin_scrape("/exports/metrics/scrape").is_none());
+    let granted_elsewhere = build_route_table(vec![scrape(
+        "/exports/metrics",
+        RouteAuth::Admin,
+        true,
+        true,
+    )])
+    .unwrap();
+    assert!(granted_elsewhere.admin_scrape("/exports/metrics").is_none());
+}
