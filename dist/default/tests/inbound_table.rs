@@ -390,7 +390,7 @@ fn stage_prometheus(dir: &Path) -> String {
     std::fs::write(plugins.join(format!("{name}.tar.gz")), archive)
         .expect("stage the signed archive");
     format!(
-        "plugins: {}\n",
+        "plugins: {}\nexport:\n  metrics: {{ module: prometheus, settings: {{ buffer_seconds: 60 }} }}\n",
         common::plugins::trusted_config_document(&plugins)
     )
 }
