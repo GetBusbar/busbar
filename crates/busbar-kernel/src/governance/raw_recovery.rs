@@ -376,7 +376,7 @@ impl GovState {
         Ok(())
     }
 
-    pub(super) fn has_unsettled_raw_bucket(&self, bucket: &str) -> RecordStoreResult<bool> {
+    pub(crate) fn has_unsettled_raw_bucket(&self, bucket: &str) -> RecordStoreResult<bool> {
         for event in self.selected_recovery_events() {
             if event.kind == RecoveryKind::Usage && event.state != RecoveryState::Settled {
                 let custody: UsageCustody = decode(&event.payload)?;
