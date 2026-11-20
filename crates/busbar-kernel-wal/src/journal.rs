@@ -198,14 +198,6 @@ pub struct JournalRecord {
 }
 
 impl JournalRecord {
-    /// The bytes of this record: the fixed header, then the body.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = vec![0u8; JOURNAL_HEADER_BYTES + self.body.len()];
-        self.encode_onto(&mut bytes);
-        bytes
-    }
-
     /// [`JournalRecord::encode`] into `out`, reusing its allocation: `out` ends up holding exactly
     /// the encoded bytes.
     pub fn encode_into(&self, out: &mut Vec<u8>) {
@@ -228,7 +220,7 @@ impl JournalRecord {
     }
 
     /// Write the encoding over `bytes`, which is exactly header plus body long and zeroed.
-    fn encode_onto(&self, bytes: &mut [u8]) {
+    pub(crate) fn encode_onto(&self, bytes: &mut [u8]) {
         self.header_onto(bytes);
         bytes[JOURNAL_HEADER_BYTES..].copy_from_slice(&self.body);
     }
