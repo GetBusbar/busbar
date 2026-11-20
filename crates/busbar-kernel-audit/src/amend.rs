@@ -556,8 +556,8 @@ pub struct ReadFact<'a, F> {
 
 /// What the journal's one lock guards: the journal, and the sink its amendments go to.
 #[derive(Default)]
-struct Held {
-    journal: AmendJournal,
+pub(crate) struct Held {
+    pub(crate) journal: AmendJournal,
     sink: Option<std::sync::Arc<dyn AmendSink>>,
 }
 
@@ -589,7 +589,7 @@ impl NodeAmendments {
     }
 
     /// Poison-recovering: a panic under this lock (a sink that panicked) leaves an amendment that
-    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+    pub(crate) fn held(&self) -> std::sync::MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -707,12 +707,6 @@ impl NodeAmendments {
             confirmation
         };
         confirmation.await
-    }
-
-    /// The amendments the journal holds, oldest first.
-    #[must_use]
-    pub fn recent(&self) -> Vec<Amendment> {
-        crate::off_path::amend::copy_run(&self.held().journal)
     }
 }
 
