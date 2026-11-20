@@ -264,6 +264,7 @@ fn resolve_upstreams(
                     style: word.into(),
                     credential,
                     settings,
+                    provider_acceptance: None,
                 };
                 (
                     name.into(),

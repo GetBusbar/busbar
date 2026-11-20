@@ -3,19 +3,15 @@
 
 use crate::config::operator_provider;
 use busbar_kernel_identity::operator;
-use std::collections::{HashMap, HashSet};
 
 use crate::config::RootCfg;
 use crate::diagnostics::{
     coded, diag_warn, CONFIG_AUTH_CHAIN_FULL_SCOPE, CONFIG_OPEN_ADMIN_MINT, CONFIG_OPERATOR_INERT,
-    CONFIG_PASSTHROUGH_UNUSED_APIKEY, CONFIG_POOL_HETEROGENEOUS, CONFIG_RATE_CARD_ALL_ZERO,
-    CONFIG_RATE_CARD_MISSING,
+    CONFIG_PASSTHROUGH_UNUSED_APIKEY, CONFIG_RATE_CARD_ALL_ZERO, CONFIG_RATE_CARD_MISSING,
 };
 use crate::plane_driver::registry::plane_decl_for;
 use busbar_contract::abi::export::CheckPhase;
-use busbar_kernel_ledger::cost::{
-    flat_card_present, split_plane_lane, PER_REQUEST, PER_SESSION, PLANE_LANE_SEP,
-};
+use busbar_kernel_ledger::cost::{flat_card_present, split_plane_lane, PER_REQUEST, PER_SESSION};
 
 const MAX_AFFINITY_HEADER_NAME_LEN: usize = 64;
 
@@ -221,149 +217,7 @@ fn judge_with_plugins(
         errors.push(open_relay_by_omission(&cfg.listen));
     }
 
-    {
-        let b = cfg.limits.reasoning_effort_budgets;
-        if b.minimal == 0 || b.low == 0 || b.medium == 0 || b.high == 0 {
-            errors.push(
-                coded::config_setting_out_of_range(format!(
-                    "limits.reasoning_effort_budgets entries must be > 0 (got {}/{}/{}/{})",
-                    b.minimal, b.low, b.medium, b.high
-                ))
-                .into(),
-            );
-        }
-        if !(b.minimal <= b.low && b.low <= b.medium && b.medium <= b.high) {
-            errors.push(coded::config_setting_out_of_range(format!(
-                "limits.reasoning_effort_budgets must be ascending (minimal <= low <= medium <= high); got {}/{}/{}/{}",
-                b.minimal, b.low, b.medium, b.high
-            )).into());
-        }
-    }
-
     errors.extend(instance_ids::instance_id_collisions(cfg));
-
-    let provider_names: HashSet<&str> = cfg.providers.keys().map(|s| s.as_str()).collect();
-
-    let mut model_protocols: HashMap<&str, &str> = HashMap::new();
-    for (model_name, model_cfg) in &cfg.models {
-        if let Some(provider_name) = cfg.providers.get(&model_cfg.provider) {
-            model_protocols.insert(model_name.as_str(), provider_name.dialect());
-        } else {
-            errors.push(
-                coded::config_model_invalid(format!(
-                    "model '{}' references unknown provider '{}'",
-                    model_name, model_cfg.provider
-                ))
-                .into(),
-            );
-        }
-
-        if model_cfg.default_max_tokens == Some(0) {
-            errors.push(coded::config_model_invalid(format!(
-                "model '{}' has default_max_tokens: 0; must be > 0 (or omit it to use the {} fallback)",
-                model_name,
-                crate::config::limits::DEFAULT_MAX_TOKENS
-            )).into());
-        }
-
-        if model_cfg.max_concurrent == Some(0) {
-            errors.push(
-                coded::config_model_invalid(format!(
-                "model '{}' has max_concurrent: 0; must be >= 1, or omit it (default = unbounded)",
-                model_name
-            ))
-                .into(),
-            );
-        }
-
-        if let Some(mc_val) = model_cfg.max_concurrent {
-            if mc_val > MAX_SEMAPHORE_PERMITS {
-                errors.push(coded::config_model_invalid(format!(
-                    "model '{}' has max_concurrent: {mc_val}; must be <= {MAX_SEMAPHORE_PERMITS} \
-                     (tokio::sync::Semaphore's hard permit ceiling — a value above it panics at \
-                     build time instead of failing validation), or omit the field to mean unbounded",
-                    model_name
-                )).into());
-            }
-        }
-
-        if model_cfg.max_requests == 0 {
-            errors.push(coded::config_model_invalid(format!(
-                "model '{}' has max_requests: 0; a lane with a zero lifetime budget never admits a request — use a positive cap, or omit it (default -1 = unlimited)",
-                model_name
-            )).into());
-        }
-
-        if model_cfg.attempt_timeout_ms == Some(0) {
-            errors.push(coded::config_model_invalid(format!(
-                "model '{}' has attempt_timeout_ms: 0; a zero cap fails every attempt instantly — use a positive millisecond value, or omit it to disable the per-attempt cap",
-                model_name
-            )).into());
-        }
-
-        if let Some(ms) = model_cfg
-            .attempt_timeout_ms
-            .filter(|ms| *ms > MAX_DURATION_MS)
-        {
-            errors.push(coded::config_model_invalid(format!(
-                "model '{model_name}' has attempt_timeout_ms: {ms}, above the maximum of \
-                 {MAX_DURATION_MS} ms (30 years, the async runtime's own 'never' horizon); a larger \
-                 duration overflows the clock arithmetic it feeds — omit it to disable the cap"
-            )).into());
-        }
-
-        if let Some(um) = &model_cfg.upstream_model {
-            if um.trim().is_empty() {
-                errors.push(coded::config_model_invalid(format!(
-                    "model '{}' has an empty upstream_model; set a non-empty provider model id, or omit it to use the config key",
-                    model_name
-                )).into());
-            }
-        }
-
-        if reserved_legacy_admin_name(model_name) {
-            errors.push(coded::config_name_reserved_route(format!(
-                "model name '{}' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a model reachable via /{}/v1/messages is unreachable to clients and bypasses per-model governance; rename it",
-                model_name, model_name
-            )).into());
-        }
-        if reserved_admin_name(model_name) {
-            errors.push(coded::config_name_reserved_route(format!(
-                "model name '{}' is reserved: '{}' is the native-API root (the auth middleware routes /{} and /{}/* to the operator admin surface), so a model reachable via /{}/v1/messages is unreachable to clients and bypasses per-model governance; rename it",
-                model_name, admin_root_segment(), admin_root_segment(), admin_root_segment(), model_name
-            )).into());
-        }
-    }
-
-    let model_names: HashSet<&str> = cfg.models.keys().map(|s| s.as_str()).collect();
-
-    for pool_name in cfg.pools.keys() {
-        if provider_names.contains(pool_name.as_str()) {
-            errors.push(coded::config_name_conflict(format!(
-                "pool name '{}' conflicts with provider name '{}'; pools and providers must have distinct names",
-                pool_name, pool_name
-            )).into());
-        }
-        if model_names.contains(pool_name.as_str()) {
-            errors.push(coded::config_name_conflict(format!(
-                "pool name '{}' conflicts with model name '{}'; pools and models must have distinct names",
-                pool_name, pool_name
-            )).into());
-        }
-
-        if reserved_legacy_admin_name(pool_name) {
-            errors.push(coded::config_name_reserved_route(format!(
-                "pool name '{}' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a pool reachable via that path is unreachable to clients and bypasses per-pool governance; rename it",
-                pool_name
-            )).into());
-        }
-        if reserved_admin_name(pool_name) {
-            errors.push(coded::config_name_reserved_route(format!(
-                "pool name '{}' is reserved: '{}' is the native-API root (the auth middleware routes /{} and /{}/* to the operator admin surface), so a pool reachable via that path is unreachable to clients and bypasses per-pool governance; rename it",
-                pool_name, admin_root_segment(), admin_root_segment(), admin_root_segment()
-            )).into());
-        }
-    }
 
     for provider_name in cfg.providers.keys() {
         if reserved_legacy_admin_name(provider_name) {
@@ -382,213 +236,9 @@ fn judge_with_plugins(
 
     validate_providers_with(&[], cfg, unset_env_vars, &mut errors);
 
-    for (pool_name, pool_cfg) in &cfg.pools {
-        let mut member_protocols: HashSet<&str> = HashSet::new();
-
-        if pool_cfg.members.is_empty() {
-            errors.push(coded::config_pool_members_invalid(format!(
-                "pool '{}' has no members; a pool with an empty member list is un-routable — every request to it 503s with a misleading 'overloaded' message. Add at least one member, or remove the pool",
-                pool_name
-            )).into());
-        }
-
-        for member in &pool_cfg.members {
-            if member.weight == 0 {
-                errors.push(
-                    coded::config_pool_members_invalid(format!(
-                        "pool '{}' member '{}' weight must be >= 1 (got 0)",
-                        pool_name, member.model
-                    ))
-                    .into(),
-                );
-            }
-
-            if member.attempt_timeout_ms == Some(0) {
-                errors.push(coded::config_pool_members_invalid(format!(
-                    "pool '{}' member '{}' has attempt_timeout_ms: 0; a zero cap fails every attempt instantly — use a positive millisecond value, or omit it to inherit the model's setting",
-                    pool_name, member.model
-                )).into());
-            }
-            if let Some(ms) = member.attempt_timeout_ms.filter(|ms| *ms > MAX_DURATION_MS) {
-                errors.push(coded::config_pool_members_invalid(format!(
-                    "pool '{pool_name}' member '{}' has attempt_timeout_ms: {ms}, above the maximum \
-                     of {MAX_DURATION_MS} ms (30 years, the async runtime's own 'never' horizon); a \
-                     larger duration overflows the clock arithmetic it feeds",
-                    member.model
-                )).into());
-            }
-
-            if let Some(&protocol) = model_protocols.get(member.model.as_str()) {
-                member_protocols.insert(protocol);
-            } else if model_names.contains(member.model.as_str()) {
-                errors.push(coded::config_pool_members_invalid(format!(
-                    "pool '{}' member '{}' references model '{}', which is defined but whose provider is unresolvable; fix that model's provider reference (the model's 'references unknown provider' error is reported separately)",
-                    pool_name, member.model, member.model
-                )).into());
-            } else {
-                errors.push(
-                    coded::config_pool_members_invalid(format!(
-                        "pool '{}' references unknown model '{}'",
-                        pool_name, member.model
-                    ))
-                    .into(),
-                );
-            }
-        }
-
-        if member_protocols.len() > 1 {
-            let mut protocols: Vec<&str> = member_protocols.iter().copied().collect();
-            protocols.sort();
-            let (pool, protocols) = (pool_name.to_string(), protocols.join("+"));
-            advisories.raise(move || {
-                diag_warn!(
-                    CONFIG_POOL_HETEROGENEOUS,
-                    pool = %pool,
-                    protocols = %protocols,
-                    "heterogeneous pool: cross-protocol failover translates via the IR and may not preserve all provider features"
-                )
-            });
-        }
-
-        if let Some(breaker) = &pool_cfg.breaker {
-            check_pool_breaker(pool_name, breaker, &mut errors);
-        }
-
-        if let Some(failover) = &pool_cfg.failover {
-            if failover.timeout_secs == 0 {
-                errors.push(coded::config_pool_failover_invalid(format!(
-                    "pool '{pool_name}' failover.timeout_secs must be >= 1; a 0 budget rejects the primary attempt before it runs (every request 503s)"
-                )).into());
-            } else if failover.timeout_secs > crate::config::MAX_FAILOVER_DEADLINE_SECS {
-                errors.push(coded::config_pool_failover_invalid(format!(
-                    "pool '{}' failover.timeout_secs ({}) exceeds the maximum of {} s (24h); a per-request failover budget larger than a day is a fat-finger typo. Lower it to <= {} s",
-                    pool_name,
-                    failover.timeout_secs,
-                    crate::config::MAX_FAILOVER_DEADLINE_SECS,
-                    crate::config::MAX_FAILOVER_DEADLINE_SECS
-                )).into());
-            }
-
-            if let Some(exclusions) = &failover.exclusions {
-                let member_targets: HashSet<&str> =
-                    pool_cfg.members.iter().map(|m| m.model.as_str()).collect();
-                for excluded in exclusions {
-                    if !member_targets.contains(excluded.as_str()) {
-                        errors.push(coded::config_pool_failover_invalid(format!(
-                            "pool '{pool_name}' failover.exclusions references '{excluded}', which is not a member of the pool; an exclusion must name one of the pool's members (otherwise it silently benches nothing)"
-                        )).into());
-                    }
-                }
-            }
-        }
-
-        if let Some(crate::config::OnExhaustedCfg::FallbackPool(target)) = &pool_cfg.on_exhausted {
-            if !cfg.pools.contains_key(target) {
-                errors.push(
-                    coded::config_pool_on_exhausted_invalid(format!(
-                    "pool '{pool_name}' on_exhausted references unknown fallback pool '{target}'"
-                ))
-                    .into(),
-                );
-            } else if target == pool_name {
-                errors.push(coded::config_pool_on_exhausted_invalid(format!(
-                    "pool '{pool_name}' on_exhausted references itself as its fallback pool ('{target}'); a self-referential fallback never engages (the runtime loop guard terminates it on re-entry) so it 503s exactly as having no fallback would. Point it at a different pool or remove on_exhausted"
-                )).into());
-            }
-        }
-
-        if let Some(crate::config::OnExhaustedCfg::Queue { max_ms }) = &pool_cfg.on_exhausted {
-            let resolved_timeout_secs = pool_cfg
-                .failover
-                .as_ref()
-                .map(|f| f.timeout_secs)
-                .unwrap_or(crate::config::DEFAULT_FAILOVER_DEADLINE_SECS);
-            let budget_ms = resolved_timeout_secs.saturating_mul(1000);
-            if *max_ms == 0 {
-                errors.push(coded::config_pool_on_exhausted_invalid(format!(
-                    "pool '{pool_name}' on_exhausted.queue.max_ms must be > 0; a 0 wait never queues (it is just `reject` with extra machinery)"
-                )).into());
-            } else if *max_ms > budget_ms {
-                errors.push(coded::config_pool_on_exhausted_invalid(format!(
-                    "pool '{pool_name}' on_exhausted.queue.max_ms ({max_ms} ms) exceeds the resolved failover budget ({resolved_timeout_secs} s = {budget_ms} ms); a queue longer than the whole failover budget is clamped to it at runtime and never reaches its ceiling. Lower max_ms to <= {budget_ms} ms or raise failover.timeout_secs"
-                )).into());
-            }
-        }
-
-        if let Some(affinity) = &pool_cfg.affinity {
-            if let Some(header_name) = &affinity.header_name {
-                if header_name.is_empty() {
-                    errors.push(coded::config_pool_affinity_invalid(format!(
-                        "pool '{pool_name}' affinity.header_name must not be empty (an empty HTTP header field-name silently disables session affinity)"
-                    )).into());
-                }
-                if !header_name.is_ascii() {
-                    errors.push(coded::config_pool_affinity_invalid(format!(
-                        "pool '{pool_name}' affinity.header_name '{header_name}' must be ASCII (an HTTP header field-name cannot contain non-ASCII bytes)"
-                    )).into());
-                } else if !header_name.is_empty()
-                    && !busbar_contract::header::is_header_name_token(header_name.as_bytes())
-                {
-                    errors.push(
-                        coded::config_pool_affinity_invalid(format!(
-                        "pool '{pool_name}' affinity.header_name must be a valid HTTP field-name"
-                    ))
-                        .into(),
-                    );
-                }
-                if header_name.len() > MAX_AFFINITY_HEADER_NAME_LEN {
-                    errors.push(
-                        coded::config_pool_affinity_invalid(format!(
-                            "pool '{}' affinity.header_name is {} chars; must be <= {}",
-                            pool_name,
-                            header_name.len(),
-                            MAX_AFFINITY_HEADER_NAME_LEN
-                        ))
-                        .into(),
-                    );
-                }
-            }
-        }
-    }
-
     for (pool_name, pool_cfg) in cfg.plane_pools.values().flat_map(|pools| pools.iter()) {
         if let Some(breaker) = &pool_cfg.breaker {
             check_pool_breaker(pool_name, breaker, &mut errors);
-        }
-    }
-
-    for pool_name in cfg.pools.keys() {
-        let mut path: Vec<String> = Vec::new();
-        let mut cursor: String = pool_name.clone();
-        loop {
-            if path.contains(&cursor) {
-                let start = path.iter().position(|p| *p == cursor).unwrap_or(0);
-                let ring = &path[start..];
-                let min_member = ring
-                    .iter()
-                    .min()
-                    .map(String::as_str)
-                    .unwrap_or(cursor.as_str());
-                if pool_name.as_str() == min_member && ring.len() > 1 {
-                    let mut display: Vec<&str> = ring.iter().map(String::as_str).collect();
-                    display.push(cursor.as_str());
-                    errors.push(coded::config_pool_fallback_cycle(format!(
-                        "fallback_pool cycle detected: {}; on_exhausted fallback chains must not loop — the runtime loop guard terminates a cycle on re-entry, so every pool in the ring 503s instead of degrading. Break the cycle (point one pool at a non-looping pool or remove its on_exhausted)",
-                        display.join(" -> ")
-                    )).into());
-                }
-                break;
-            }
-
-            let Some(next) = resolve_fallback_target(cfg, &cursor) else {
-                break;
-            };
-            path.push(cursor);
-
-            if !cfg.pools.contains_key(&next) {
-                break;
-            }
-            cursor = next;
         }
     }
 
@@ -652,28 +302,6 @@ fn judge_with_plugins(
             ))
                 .into(),
             );
-        }
-    }
-
-    for (pool_name, pool_cfg) in &cfg.pools {
-        for hook_name in &pool_cfg.gates {
-            match cfg.hooks.get(hook_name) {
-                None => errors.push(
-                    coded::config_pool_hooks_invalid(format!(
-                    "pool '{pool_name}' references unknown hook '{hook_name}'; define it under \
-                     top-level `hooks:`"
-                ))
-                    .into(),
-                ),
-                Some(h) if h.kind != crate::config::HookKind::Gate => errors.push(
-                    coded::config_pool_hooks_invalid(format!(
-                    "pool '{pool_name}' hook '{hook_name}' is a tap, but a hook named in a pool's \
-                     `hooks:` list must be a gate (fire-and-wait); a tap cannot influence routing"
-                ))
-                    .into(),
-                ),
-                Some(_) => {}
-            }
         }
     }
 
@@ -776,13 +404,35 @@ fn judge_with_plugins(
             .as_deref()
             .and_then(|t| parse_policy_ttl("auth.policy.max_ttl", t, &mut errors));
         for (role, ceiling) in &policy.mint_ceilings {
-            if let Some(refusal) = ceiling.allowed_pools.as_deref().and_then(|list| {
-                grant_list_refusal(
-                    &format!("auth.policy.mint_ceilings.{role}.allowed_pools"),
-                    list,
-                )
-            }) {
-                errors.push(coded::config_auth_policy_invalid(refusal).into());
+            for field in ceiling.plane_grants.keys() {
+                if !plane_grant_declared(field) {
+                    errors.push(
+                        coded::config_auth_policy_invalid(format!(
+                            "auth.policy.mint_ceilings.{role}.{field} names no loaded plane's \
+                             grant: a plane grant is `allowed_<root term>`, the root term exactly \
+                             as the plane declares it; remove it, or install the plane it names"
+                        ))
+                        .into(),
+                    );
+                }
+            }
+            let lists = ceiling
+                .allowed_pools
+                .as_deref()
+                .map(|list| ("allowed_pools", list))
+                .into_iter()
+                .chain(
+                    ceiling
+                        .plane_grants
+                        .iter()
+                        .map(|(field, list)| (field.as_str(), list.as_slice())),
+                );
+            for (field, list) in lists {
+                if let Some(refusal) =
+                    grant_list_refusal(&format!("auth.policy.mint_ceilings.{role}.{field}"), list)
+                {
+                    errors.push(coded::config_auth_policy_invalid(refusal).into());
+                }
             }
             if let (Some(block), Some(modes)) = (&policy.binding_modes, &ceiling.binding_modes) {
                 for mode in modes.iter().filter(|m| !block.contains(m)) {
@@ -818,8 +468,40 @@ fn judge_with_plugins(
                 }
             }
         }
+        let issued = crate::auth::native_chain::ISSUED;
         for (module, roles) in &auth.role_bindings {
-            if !chain_modules.contains(module.as_str()) {
+            // The scopes of a credential core's issuer issued, bound under its reserved name. Only
+            // the data chain's built-in member `keys` admits such a credential, and never on the
+            // admin API.
+            if module == issued {
+                if !auth
+                    .chain
+                    .iter()
+                    .any(|e| e.module == crate::config::KEYS_MODULE)
+                {
+                    errors.push(
+                        coded::config_role_binding_invalid(format!(
+                            "role_bindings.{issued} binds the scopes of credentials core's issuer \
+                             issues, which only the built-in member `keys` admits, and auth.chain \
+                             does not name `keys`: the binding would grant nothing. Add `keys` \
+                             to auth.chain, or remove role_bindings.{issued}"
+                        ))
+                        .into(),
+                    );
+                }
+                for (role, binding) in roles {
+                    if binding.admin_scope.is_some() || binding.verbs.is_some() {
+                        errors.push(
+                            coded::config_role_binding_invalid(format!(
+                                "role_bindings.{issued}.{role} grants admin access; a credential \
+                                 core's issuer issues never reaches the admin API: remove \
+                                 `admin_scope` and `verbs`"
+                            ))
+                            .into(),
+                        );
+                    }
+                }
+            } else if !chain_modules.contains(module.as_str()) {
                 errors.push(
                     coded::config_role_binding_invalid(format!(
                     "role_bindings names module '{module}', which appears in neither auth.chain \
@@ -906,13 +588,7 @@ fn judge_with_plugins(
                 }
 
                 for field in binding.plane_grants.keys() {
-                    let declared =
-                        crate::governance::plane_grant_kinds(field).is_some_and(|kinds| {
-                            kinds
-                                .iter()
-                                .all(|kind| crate::governance::plane_declares_kind(kind))
-                        });
-                    if !declared {
+                    if !plane_grant_declared(field) {
                         errors.push(
                             coded::config_role_binding_invalid(format!(
                                 "role_bindings.{module}.{role}.{field} names no loaded plane's grant: \
@@ -1006,25 +682,6 @@ fn judge_with_plugins(
         }
     }
 
-    for (pool_name, pool_cfg) in &cfg.pools {
-        let name = pool_cfg.policy.native_name();
-        if !matches!(pool_cfg.policy, crate::config::PoolPolicy::Named(_))
-            && !plugins_enabled
-            && name.is_some_and(|n| !crate::preflight::builtin_ranking_known(n))
-        {
-            errors.push(
-                coded::config_pool_hooks_invalid(format!(
-                    "pool '{pool_name}' names the {:?} ranking strategy but this binary was built \
-                 WITHOUT the `hooks-ranking` feature — the built-in ranking strategies are absent. \
-                 Rebuild with default features, use `hooks: [weighted]` (or name no strategy), or \
-                 reference an external ranking hook.",
-                    pool_cfg.policy
-                ))
-                .into(),
-            );
-        }
-    }
-
     if let Some(auth) = &cfg.auth {
         let verifies_signed_keys = auth
             .chain
@@ -1057,11 +714,7 @@ fn judge_with_plugins(
             });
         }
 
-        let any_passthrough = cfg.upstream_credentials == crate::auth::UpstreamCreds::Passthrough
-            || cfg
-                .pools
-                .values()
-                .any(|p| p.upstream_credentials == Some(crate::auth::UpstreamCreds::Passthrough));
+        let any_passthrough = catalog_groups::any_passthrough(cfg);
         if any_passthrough {
             for (provider_name, provider_cfg) in &cfg.providers {
                 let resolved_key = crate::config::secret::resolve_linked_string_at_config(
@@ -1097,26 +750,9 @@ fn judge_with_plugins(
     validate_limits_with(&cfg.limits, &mut errors, sinks);
     check(&cfg.export, CheckPhase::Instances, &mut errors);
 
-    {
-        let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-        for pool_cfg in cfg.pools.values() {
-            for m in &pool_cfg.members {
-                if let Some(c) = m.context_max {
-                    match seen.get(m.model.as_str()) {
-                        Some(existing) if *existing != c => {
-                            errors.push(coded::config_model_invalid(format!(
-                                "model '{}' has conflicting context_max across pools ({} vs {}); a model maps to one lane and must declare a single context_max",
-                                m.model, existing, c
-                            )).into());
-                        }
-                        _ => {
-                            seen.insert(m.model.as_str(), c);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // Core's group grammar over every plane's groups (ROOT-TERM-CUT): the provider catalogs this
+    // configuration resolved hold each plane's own.
+    catalog_groups::judge(cfg, plugins_enabled, &mut errors, advisories);
 
     judge_cost_model(cfg, &mut errors, advisories);
 
@@ -1264,11 +900,6 @@ fn validate_limits_with(
                 ).into());
     }
 
-    if limits.default_max_tokens < 1 {
-        errors.push(coded::config_setting_out_of_range("limits.default_max_tokens must be >= 1 (0 would be injected verbatim and rejected upstream)"
-                ).into());
-    }
-
     if limits.default_probe_interval_secs < 1 {
         errors.push(
             coded::config_setting_out_of_range("health.default_probe_interval_secs must be >= 1")
@@ -1321,9 +952,6 @@ fn validate_limit_ceilings(limits: &crate::config::LimitsResolved, errors: &mut 
         max_auto_provisioned_groups: _,
         upstream_error_body_max_bytes: _,
         key_gauge_limit: _,
-
-        default_max_tokens: _,
-        reasoning_effort_budgets: _,
 
         upstream_http1_only: _,
         upstream_h2_prior_knowledge: _,
@@ -1405,34 +1033,24 @@ fn unnamed_lanes_refusal(
     missing: &[&str],
 ) -> String {
     let has = if missing.len() == 1 { " has" } else { "s have" };
-    // Both stubs come from the same declared-class seam, so every class a plane declares is in
-    // the paste-ready stub. The fallback (LLM) stub prints the reserved token tiers as `*_utok`
-    // fields, so only its open classes go under `units`.
-    let open = |c: &&str| !d.fallback || !busbar_contract::records::RESERVED_UNITS.contains(c);
+    // Every class the plane declares is in the paste-ready stub, under `units` (the 1.6.0 card:
+    // the token classes too, ROOT-TERM-CUT).
     let zero = priced_classes(d)
-        .filter(open)
         .map(|c| format!("{c}: 0"))
         .collect::<Vec<_>>()
         .join(", ");
+    let section = d.config_section;
     if d.fallback {
+        // The plane that carries 1.5.5's card keeps 1.5.5's sentence, at its card's path.
         let width = missing.iter().map(|m| m.len()).max().unwrap_or(0) + 1;
-        let units = Some(&zero)
-            .filter(|z| !z.is_empty())
-            .map(|z| format!(", units: {{ {z} }}"))
-            .unwrap_or_default();
         let stub: String = missing
             .iter()
-            .map(|m| {
-                format!(
-                    "    {:width$} {{ input_utok: 0, output_utok: 0, cache_read_utok: 0, cache_write_utok: 0{units} }}\n",
-                    format!("{m}:")
-                )
-            })
+            .map(|m| format!("    {:width$} {{ units: {{ {zero} }} }}\n", format!("{m}:")))
             .collect();
         return format!(
-            "rate_card is present but {} configured model{has} no rate entry (rate_card is \
+            "{section}.rate_card is present but {} configured model{has} no rate entry (rate_card is \
              AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
-             Paste these under rate_card and fill in your rates (micro-units per token):\n\n{stub}",
+             Paste these under {section}.rate_card and fill in your rates (micro-units per token):\n\n{stub}",
             missing.len()
         );
     }
@@ -1444,7 +1062,6 @@ fn unnamed_lanes_refusal(
         "{section}.rate_card is present but {n} {noun}{has} no rate entry (a present card is \
          AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
          Paste these under {section}.rate_card and fill in your rates:\n\n{stub}",
-        section = d.config_section,
         n = missing.len(),
         noun = d.subject_noun
     )
@@ -1517,10 +1134,20 @@ pub fn rate_card_advisories(cfg: &RootCfg) -> Vec<String> {
 /// Installed planes declare the classes, while their configured definitions enumerate the lanes
 /// whose counts can be priced.
 fn priced_lanes(cfg: &RootCfg) -> Vec<String> {
-    cfg.models
-        .keys()
-        .cloned()
+    catalog_lanes(cfg)
+        .into_iter()
         .chain(cfg.plane_defs.values().flat_map(|defs| defs.ledger_lanes()))
+        .collect()
+}
+
+/// Every member lane the provider catalogs serve, plane-qualified (`<instance><SEP><member>`, the
+/// lane its usage is ledgered and its card keyed by), each once.
+fn catalog_lanes(cfg: &RootCfg) -> std::collections::BTreeSet<String> {
+    cfg.grammar
+        .provider_catalogs()
+        .into_iter()
+        .flat_map(|catalogs| catalogs.values())
+        .flat_map(|plan| plan.targets().keys().map(|(_, lane)| lane.clone()))
         .collect()
 }
 
@@ -1532,17 +1159,15 @@ fn judge_plane_card(
     errors: &mut Vec<String>,
 ) -> Vec<UnpricedLane> {
     let mut gaps = Vec::new();
-    let own = if d.fallback { "" } else { d.key };
+    // A plane's lanes are qualified by its key; the plane carrying 1.5.5's card also owns an
+    // unqualified lane (a stored 1.5.5 card read back from rate history).
+    let owns = |plane: &str| plane == d.key || (d.fallback && plane.is_empty());
     let on: Vec<_> = card
         .iter()
-        .filter(|(k, _)| split_plane_lane(k).0 == own)
+        .filter(|(k, _)| owns(split_plane_lane(k).0))
         .collect();
     let declared = priced_classes(d);
-    let present = if d.fallback {
-        flat_card
-    } else {
-        !on.is_empty()
-    };
+    let present = !on.is_empty() || (d.fallback && flat_card);
     // Check every configured lane independently. A rate on a different lane cannot
     // price this lane's raw counts. Class parents are reporting/cap projections,
     // not inherited prices.
@@ -1550,7 +1175,7 @@ fn judge_plane_card(
         .iter()
         .map(String::as_str)
         .chain(on.iter().map(|(key, _)| key.as_str()))
-        .filter(|key| split_plane_lane(key).0 == own && !split_plane_lane(key).1.is_empty())
+        .filter(|key| owns(split_plane_lane(key).0) && !split_plane_lane(key).1.is_empty())
         .collect();
     let mut unnamed: Vec<&str> = Vec::new();
     for key in lanes {
@@ -1566,7 +1191,10 @@ fn judge_plane_card(
             .clone()
             .filter(|class| {
                 !rate.is_some_and(|rate| {
-                    busbar_contract::records::RESERVED_UNITS.contains(class)
+                    // A 1.5.5 lane prices every token class (an omitted tier at 0); a 1.6.0
+                    // lane prices only what it writes under `units`.
+                    (busbar_contract::records::RESERVED_UNITS.contains(class)
+                        && !rate.prices_tokens_by_units())
                         || rate.units.contains_key(*class)
                 })
             })
@@ -1679,14 +1307,15 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
                 }
             }
 
-            for class in r
-                .units
-                .keys()
-                .filter(|c| busbar_contract::records::RESERVED_UNITS.contains(&c.as_str()))
-            {
+            // One class, one price: a lane pricing a token class under `units` and as its 1.5.5
+            // `*_utok` field is refused, never one figure silently winning.
+            let twice = r.priced_twice();
+            if !twice.is_empty() {
                 errors.push(
                     coded::config_rate_card_invalid(format!(
-                        "{path}.units.{class} names a reserved class; price it with {class}_utok"
+                        "{path} prices {} twice, as `<class>_utok` and under `units`; write each \
+                         class once, under `units`",
+                        twice.join(", ")
                     ))
                     .into(),
                 );
@@ -1695,7 +1324,7 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
                 && tiers.iter().all(|(_, v)| v.is_finite() && *v == 0.0)
                 && r.units.values().all(|rate| rate.nanos_per_unit() == 0)
             {
-                let key = key.to_string();
+                let key = lane.to_string();
                 advisories.raise(move || {
                     diag_warn!(
                         CONFIG_RATE_CARD_ALL_ZERO,
@@ -1736,24 +1365,7 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
     }
     // After completeness, as 1.5.5 ordered it: the stub for unnamed models prints first.
     if let Some(card) = cfg.rate_card.as_ref() {
-        for model in card.keys().filter(|k| !k.contains(PLANE_LANE_SEP)) {
-            if !cfg.models.contains_key(model) {
-                errors.push(format!(
-                    "rate_card names model '{model}', which is not defined under models: \
-                     (a rate entry is keyed by the CONFIG model name); remove it or fix the name"
-                ));
-            }
-        }
-    }
-
-    if cfg.per_request_fee < 0 {
-        errors.push(
-            coded::config_rate_card_invalid(format!(
-                "per_request_fee must be >= 0 (got {}); a negative fee would credit every request",
-                cfg.per_request_fee
-            ))
-            .into(),
-        );
+        catalog_groups::card_lanes_name_members(cfg, card, errors);
     }
 
     let fee_decls = (cfg.plane_fees.iter()).filter_map(|(p, f)| Some((plane_decl_for(p)?, f)));
@@ -1761,7 +1373,11 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
         validate_plane_fees(&d.declaration, f, errors);
     }
 
-    crate::config::groups::validate_groups(&cfg.groups, &|p| cfg.pools.contains_key(p), errors);
+    crate::config::groups::validate_groups(
+        &cfg.groups,
+        &|p| catalog_groups::named_group_exists(cfg, p),
+        errors,
+    );
     for (name, g) in &cfg.groups {
         for limit in &g.limits {
             if limit.amount == 0 {
@@ -2034,13 +1650,6 @@ fn reserved_legacy_admin_name(name: &str) -> bool {
     name.split('/').next() == Some("admin")
 }
 
-fn resolve_fallback_target(cfg: &RootCfg, pool_name: &str) -> Option<String> {
-    match cfg.pools.get(pool_name)?.on_exhausted.as_ref()? {
-        crate::config::OnExhaustedCfg::FallbackPool(target) => Some(target.clone()),
-        _ => None,
-    }
-}
-
 fn reject_cidr_metadata_entries(key: &str, entries: &[String], errors: &mut Vec<String>) {
     for entry in entries {
         if entry.contains('/') {
@@ -2131,6 +1740,7 @@ pub fn metadata_enforced_entries() -> Vec<String> {
     entries
 }
 
+mod catalog_groups;
 pub mod deal;
 mod declared_units;
 mod destinations;
@@ -2299,6 +1909,16 @@ impl MetadataPosture {
 /// The metadata denylist judged with no carve-out: `url`'s blocked host, if it names one.
 fn metadata_blocked(url: &str, blocked: &[String]) -> Option<String> {
     ssrf_blocked_host(url, &[], false, blocked)
+}
+
+/// Whether a plane grant field (`allowed_<root term>`, on a role binding or a mint ceiling) names a
+/// loaded plane's grant: the root term is declared and every kind it grants is a declared kind.
+fn plane_grant_declared(field: &str) -> bool {
+    crate::governance::plane_grant_kinds(field).is_some_and(|kinds| {
+        kinds
+            .iter()
+            .all(|kind| crate::governance::plane_declares_kind(kind))
+    })
 }
 
 /// GRANT-SCOPE (ARCH-DECISIONS 7, deny by default): an `allowed_<kind>s` list is absent or `[]` (none of the

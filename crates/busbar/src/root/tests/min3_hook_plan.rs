@@ -7,11 +7,60 @@ fn config() -> RootCfg {
     let grammar =
         busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new());
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "store: {module: fixture-store, settings: {}}\nproviders: {}\nmodels: {}\n",
+        "store: {module: fixture-store, settings: {}}\nproviders: {}\n",
         &grammar,
     )
     .unwrap();
     busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap()
+}
+
+/// A configuration whose plane `instance` keeps its own members `m` and `n` and its own pool `gated`, which
+/// attaches the hook `guard`, with the provider catalog the configuration resolved for it.
+fn config_with_gated_pool(
+    instance: &str,
+) -> (
+    RootCfg,
+    busbar_kernel::plane_driver::provider_catalog::ProviderCatalogs,
+) {
+    use busbar_kernel::config::grammar::{Item, ItemKind, Standing};
+    use busbar_kernel::plane_driver::provider_catalog::ProviderPlane;
+    let grammar =
+        busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new())
+            .with_items(vec![Item {
+                kind: ItemKind::Section,
+                name: instance.to_owned(),
+                module: format!("stub-{instance}"),
+                image: "linked".to_owned(),
+                standing: Standing::Counts,
+            }]);
+    let definitions = busbar_kernel::config::providers::catalog_from_str(
+        "p:\n  protocol: wire\n  base_url: https://upstream.example/api\n",
+        &grammar,
+    )
+    .unwrap();
+    let deploy = busbar_kernel::config::deploy_from_yaml_str(
+        &format!(
+            "store: {{module: fixture-store, settings: {{}}}}\nproviders:\n  p: {{api_key: none}}\n\
+             {instance}:\n  models:\n    m: {{provider: p}}\n    n: {{provider: p}}\n  pools:\n    gated:\n      \
+             members: [m, n]\n      hooks: [guard]\n"
+        ),
+        &grammar,
+    )
+    .unwrap();
+    let resolved = busbar_kernel::config::resolve_with_provider_planes(
+        &deploy,
+        &definitions,
+        &[ProviderPlane {
+            instance: instance.to_owned(),
+            image: format!("stub-{instance}"),
+            dialects: ["wire".to_owned()].into(),
+            schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
+            member_paths: vec!["/models/*".to_owned()],
+            group_paths: Vec::new(),
+        }],
+    )
+    .unwrap_or_else(|errors| panic!("{errors:?}"));
+    (resolved.config, resolved.catalogs)
 }
 
 fn instance(kind: KindCode, name: &str) -> Configured {
@@ -62,15 +111,25 @@ fn duplicate_plane_names_refuse_capture_and_late_rebinding() {
 
 #[test]
 fn pool_attachment_requires_an_actual_plane_walk() {
-    let mut cfg = config();
-    cfg.pools
-        .entry("missing".into())
-        .or_default()
-        .gates
-        .push("guard".into());
-    let refusal = Plan::capture(&cfg, &[instance(KindCode::Hook, "missing")])
-        .err()
-        .unwrap();
+    // The gated pool is the plane's own (ROOT-TERM-CUT): only that plane's seat may walk it.
+    let (cfg, catalogs) = config_with_gated_pool("missing");
+    let refusal = Plan::capture_over(
+        &cfg,
+        Some(&catalogs),
+        &[instance(KindCode::Hook, "missing")],
+    )
+    .err()
+    .unwrap();
     assert!(refusal.contains("no configured plane walk"), "{refusal}");
-    Plan::capture(&cfg, &[instance(KindCode::Plane, "missing")]).unwrap();
+    assert!(refusal.contains("`gated`"), "{refusal}");
+    let refusal = Plan::capture_over(&cfg, Some(&catalogs), &[instance(KindCode::Plane, "other")])
+        .err()
+        .expect("another plane's seat never walks this plane's pool");
+    assert!(refusal.contains("no configured plane walk"), "{refusal}");
+    Plan::capture_over(
+        &cfg,
+        Some(&catalogs),
+        &[instance(KindCode::Plane, "missing")],
+    )
+    .unwrap();
 }
