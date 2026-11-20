@@ -424,14 +424,23 @@ impl Deployment {
         );
         let plugins = self.dir.join("plugins");
         std::fs::create_dir_all(&plugins).expect("the plugins directory");
+        let publisher = if release {
+            busbar_plugin_loader::sign::FIRST_PARTY_PUBLISHER
+        } else {
+            common::plugins::FIXTURE_PUBLISHER
+        };
         let manifest = common::plugins::native_manifest(kind, &library, publisher);
         let name = manifest.name.clone();
         let image = std::fs::read(&library).expect("the image reads");
-        let archive = common::plugins::signed(
-            &common::credentials::harness_release_key(),
-            manifest,
-            &image,
-        );
+        let key = common::credentials::harness_release_key();
+        let archive = if release {
+            common::plugins::package(
+                &busbar_plugin_loader::sign::seal_test_artifact(&key, manifest, &image),
+                &image,
+            )
+        } else {
+            common::plugins::signed(&key, manifest, &image)
+        };
         std::fs::write(plugins.join(format!("{name}.tar.gz")), archive)
             .expect("stage the signed archive");
         self.staged = true;

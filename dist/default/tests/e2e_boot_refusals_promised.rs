@@ -1,0 +1,847 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! BOOT REFUSALS THE WEBSITE PROMISES, proved on the real binary (PROOF-CORE-BOOT; the site is the
+//! specification). Each claim is quoted from the page that makes it:
+//!
+//! - C26, docs/security.md: "a network-exposed `admin_listen` without `admin_tls.client_ca` refuses
+//!   to boot unless `admin_require_mtls: false` is set deliberately: mTLS is required by default";
+//!   docs/deploy.md: "the **admin plane** always runs on its own listener (`127.0.0.1:8081` by
+//!   default) and refuses to boot on a network-exposed bind without mTLS (`admin_tls` with a
+//!   `client_ca`), unless you set the explicit `admin_require_mtls: false` waiver."
+//! - C27, docs/security.md: "the built-in `keys` verifier requires an explicit `auth.signing_key`
+//!   (a secret reference), and boot fails closed if the chain names `keys` without one";
+//!   docs/deploy/binary.md: "**`auth.signing_key` is a required, explicit secret reference whenever
+//!   `auth.chain` includes `keys`. Busbar does not auto-generate one; `--validate` and boot both
+//!   fail without it.**" (the `--validate` half is `cli_validate.rs`
+//!   `validate_fails_when_keys_chain_lacks_signing_key`; the boot half is proved here).
+//! - C94, docs/deploy/binary.md: "For configuration managed only through your deployment files:
+//!   `config: { locked: true }`"; docs/deploy/kubernetes.md: "The admin API still mints keys,
+//!   serves stats and reloads, but **refuses config changes** (hooks, `config/apply`,
+//!   `config/settings`)"; docs/admin-api.md: "`config.locked: true` refuses config-mutating admin
+//!   calls" and, for `POST /config/apply` and `PUT /admin-auth`, "A locked config
+//!   (`config.locked: true`) refuses with `400`".
+//! - C24, docs/deploy/binary.md: "The `SIGNATURE` column reads `first-party` for an intact Busbar
+//!   plugin. A modified tarball reads `tampered` and Busbar refuses to load it."; plugins/install:
+//!   "`plugins.min_versions` sets a version floor" and "The engine enforces configured minimum
+//!   versions and a per-plugin first-party high-water mark; deliberate downgrades use the
+//!   documented admin rollback action".
+//!
+//! Every test runs its positive control first: the same deployment with the promise's
+//! precondition removed (a loopback admin listener, a configured signing key, an unlocked config,
+//! an intact archive, a floor the image meets, a first install) does the opposite of the refusal,
+//! so the refusal asserted after it is the promised one and nothing else.
+
+#![cfg(all(unix, feature = "test-harness"))]
+
+mod common;
+mod e2e_support;
+
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_plugin_loader::sign::{seal_test_artifact, Manifest, FIRST_PARTY_PUBLISHER};
+use common::plugins;
+use e2e_support::{
+    abstain, bearer, send, Deployment, Node, Reply, Scripted, ADMIN_TOKEN, WEBREQUEST_HOOK_IMAGE,
+};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// The longest one start may take to serve or refuse, and to stop on SIGTERM.
+const DEADLINE: Duration = Duration::from_secs(60);
+
+/// The operator token of the nodes this file writes itself (its SHA-256 is what config holds).
+const OPERATOR: &str = "e2e-boot-refusals-promised-admin";
+
+/// The in-memory Store selection.
+const MEMORY: &str = "{module: memory}";
+
+fn scratch(tag: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-boot-promised-{tag}-{}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos()),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(dir.join("plugins")).expect("the deployment's plugins directory");
+    dir
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// Write `config.yaml` (and an empty `providers.yaml`): the data listener on loopback, the admin
+/// listener at `admin_listen`, plaintext accepted on both (a test node), the operator's admin
+/// token, a `keys` chain with `signing` as its key when one is given, the identity providers
+/// `identities` adds (indented entries), the Store `store`, and top-level `extra`.
+/// `admin_require_mtls` is never written: every node runs the default, mTLS required.
+fn config(
+    dir: &Path,
+    data: u16,
+    admin_listen: &str,
+    signing: Option<&Path>,
+    identities: &str,
+    store: &str,
+    extra: &str,
+) -> PathBuf {
+    let signing = signing.map_or_else(String::new, |key| {
+        format!("  signing_key: {{ file: \"{}\" }}\n", key.display())
+    });
+    std::fs::write(dir.join("providers.yaml"), "{}\n").expect("write providers.yaml");
+    let path = dir.join("config.yaml");
+    std::fs::write(
+        &path,
+        format!(
+            r#"config_version: 1
+listen: "127.0.0.1:{data}"
+admin_listen: "{admin_listen}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "test node" }}
+store: {store}
+public_url: "http://127.0.0.1:{data}"
+identity-providers:
+  admin-tokens:
+    module: admin-tokens
+    settings: {{ sha256: "{operator}" }}
+{identities}auth:
+  chain: [keys]
+{signing}  admin_auth: [admin-tokens]
+providers: {{}}
+{extra}"#,
+            operator = plugins::sha256(OPERATOR.as_bytes()),
+        ),
+    )
+    .expect("write config.yaml");
+    path
+}
+
+/// How one start of the binary ended.
+enum Start {
+    /// Both listeners served; the process was then stopped with SIGTERM. Its whole output.
+    Served(String),
+    /// The process exited on its own: its exit code and its whole output.
+    Exited(i32, String),
+}
+
+/// Start the binary on `config` (its working directory `dir`, its output in `dir/<name>.log`)
+/// until it exits or both listeners serve; a served node is stopped the way an operator stops
+/// it, so a durable Store is left as the next start finds it.
+fn start(dir: &Path, config: &Path, name: &str) -> Start {
+    let log = dir.join(format!("{name}.log"));
+    let out = std::fs::File::create(&log).expect("the node's log");
+    let mut child = common::boot::Reap(
+        Command::new(common::boot::exe())
+            .current_dir(dir)
+            .env("BUSBAR_CONFIG", config)
+            .env_remove("BUSBAR_PROVIDERS")
+            // `info`: a boot that served logs its `busbar listening` lines.
+            .env("RUST_LOG", "info")
+            .env(
+                common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
+                common::credentials::harness_release_key_hex(),
+            )
+            .stdin(Stdio::null())
+            .stdout(out.try_clone().expect("the node's log, twice"))
+            .stderr(out)
+            .spawn()
+            .expect("spawn busbar"),
+    );
+    let begun = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("poll busbar") {
+            return Start::Exited(status.code().unwrap_or(-1), read(&log));
+        }
+        if common::boot::log_shows_data_and_admin_listening(&read(&log)) {
+            break;
+        }
+        assert!(
+            begun.elapsed() < DEADLINE,
+            "busbar neither served nor exited within {DEADLINE:?}:\n{}",
+            read(&log)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = Command::new("kill")
+        .arg("-TERM")
+        .arg(child.id().to_string())
+        .status();
+    let stopping = Instant::now();
+    while child.try_wait().expect("poll busbar").is_none() {
+        assert!(
+            stopping.elapsed() < DEADLINE,
+            "busbar did not stop on SIGTERM:\n{}",
+            read(&log)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Start::Served(read(&log))
+}
+
+fn served(case: &str, outcome: Start) -> String {
+    match outcome {
+        Start::Served(log) => log,
+        Start::Exited(code, log) => panic!("{case}: the boot must serve, it exited {code}:\n{log}"),
+    }
+}
+
+fn refused(case: &str, outcome: Start) -> String {
+    match outcome {
+        Start::Served(log) => panic!("{case}: the boot served instead of refusing:\n{log}"),
+        Start::Exited(code, log) => {
+            assert_ne!(code, 0, "{case}: a refused boot exits non-zero:\n{log}");
+            assert!(
+                !log.contains("busbar listening"),
+                "{case}: a refused boot binds no listener:\n{log}"
+            );
+            log
+        }
+    }
+}
+
+fn contains_all(case: &str, log: &str, wants: &[&str]) {
+    for want in wants {
+        assert!(log.contains(want), "{case}: the refusal names `{want}`:\n{log}");
+    }
+}
+
+/// Nothing accepts a connection on this loopback port.
+fn nothing_listens(port: u16) -> bool {
+    std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+}
+
+// ---------------------------------------------------------------------------------------------
+// C26: the admin listener requires mTLS when it is network-exposed.
+
+/// docs/security.md: "a network-exposed `admin_listen` without `admin_tls.client_ca` refuses to
+/// boot unless `admin_require_mtls: false` is set deliberately: mTLS is required by default".
+/// docs/deploy.md: the admin plane "refuses to boot on a network-exposed bind without mTLS
+/// (`admin_tls` with a `client_ca`)". Control: the same deployment with `admin_listen` on loopback
+/// boots. Case: `admin_listen` on `0.0.0.0` with no `admin_tls` and no waiver exits non-zero,
+/// names `admin_listen` and `admin_tls.client_ca` (BUSBAR-3130), and bound no listener.
+#[test]
+fn c26_a_network_exposed_admin_listen_without_admin_tls_client_ca_refuses_to_boot() {
+    let dir = scratch("c26-loopback");
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let signing = common::chat_spend::signing_key(&dir);
+    let loopback = config(
+        &dir,
+        data,
+        &format!("127.0.0.1:{admin}"),
+        Some(&signing),
+        "",
+        MEMORY,
+        "",
+    );
+    served(
+        "control: admin_listen on loopback",
+        start(&dir, &loopback, "node"),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = scratch("c26-exposed");
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let signing = common::chat_spend::signing_key(&dir);
+    let exposed = config(
+        &dir,
+        data,
+        &format!("0.0.0.0:{admin}"),
+        Some(&signing),
+        "",
+        MEMORY,
+        "",
+    );
+    let log = refused(
+        "admin_listen on 0.0.0.0 without admin_tls.client_ca",
+        start(&dir, &exposed, "node"),
+    );
+    contains_all(
+        "C26",
+        &log,
+        &[
+            "BUSBAR-3130",
+            &format!("admin_listen '0.0.0.0:{admin}' is network-exposed"),
+            "admin_tls.client_ca",
+        ],
+    );
+    assert!(
+        nothing_listens(admin) && nothing_listens(data),
+        "C26: no listener was bound by the refused boot:\n{log}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------------------------
+// C27: a `keys` chain needs an explicit signing key; none is generated.
+
+/// docs/security.md: "the built-in `keys` verifier requires an explicit `auth.signing_key` (a
+/// secret reference), and boot fails closed if the chain names `keys` without one". docs/deploy/
+/// binary.md: "Busbar does not auto-generate one; `--validate` and boot both fail without it."
+/// Control: the chain `[keys]` with `auth.signing_key` boots. Case: the same chain with no
+/// `auth.signing_key` refuses at boot naming the key and the generate command, and nothing is
+/// written beside the deployment: no generated or default key.
+#[test]
+fn c27_a_keys_chain_without_auth_signing_key_fails_boot_closed() {
+    let dir = scratch("c27-keyed");
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let signing = common::chat_spend::signing_key(&dir);
+    let keyed = config(
+        &dir,
+        data,
+        &format!("127.0.0.1:{admin}"),
+        Some(&signing),
+        "",
+        MEMORY,
+        "",
+    );
+    served(
+        "control: a keys chain with auth.signing_key",
+        start(&dir, &keyed, "node"),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = scratch("c27-keyless");
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let keyless = config(
+        &dir,
+        data,
+        &format!("127.0.0.1:{admin}"),
+        None,
+        "",
+        MEMORY,
+        "",
+    );
+    let log = refused(
+        "a keys chain without auth.signing_key",
+        start(&dir, &keyless, "node"),
+    );
+    contains_all(
+        "C27",
+        &log,
+        &["auth.signing_key is required", "--generate-signing-key"],
+    );
+    let mut left: Vec<String> = std::fs::read_dir(&dir)
+        .expect("the deployment directory reads")
+        .map(|entry| {
+            entry
+                .expect("a directory entry reads")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        ["config.yaml", "node.log", "plugins", "providers.yaml"],
+        "C27: the refused boot wrote no generated or default key beside the deployment:\n{log}"
+    );
+    assert_eq!(
+        std::fs::read_dir(dir.join("plugins"))
+            .expect("the plugins directory reads")
+            .count(),
+        0,
+        "C27: nothing was written into the plugins directory either"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------------------------
+// C94: `config.locked: true` refuses admin config mutations and changes nothing.
+
+/// The hook every config-mutation attempt registers.
+const HOOK: &str = "c94-probe-gate";
+
+/// The group every config-mutation attempt creates.
+const GROUP: &str = "c94-probe-group";
+
+/// The host every settings attempt adds to `security.blocked_metadata_hosts`.
+const PROBE_HOST: &str = "c94-probe.metadata.example";
+
+fn c94_node(tag: &str, locked: bool) -> Node {
+    let deployment = Deployment::new(tag).staged_image("hook", WEBREQUEST_HOOK_IMAGE);
+    let deployment = if locked {
+        deployment.section("config:\n  locked: true\n")
+    } else {
+        deployment
+    };
+    deployment.boot()
+}
+
+/// The admin config mutations the site names (config apply, settings, admin auth, hooks, groups),
+/// each with a body a mutable deployment takes: the booted documents applied back unchanged, one
+/// root setting, the admin chain plus `keys`, one webrequest gate, one empty group.
+fn config_mutations(
+    node: &Node,
+    gate: &Scripted,
+) -> Vec<(&'static str, &'static str, &'static str, Value)> {
+    let booted: Value = busbar_contract::yaml::from_str(&read(&node.config_path()))
+        .expect("the booted config.yaml parses");
+    vec![
+        (
+            "config apply",
+            "POST",
+            "/api/v1/admin/config/apply",
+            json!({ "config": booted, "providers": {} }),
+        ),
+        (
+            "settings",
+            "PUT",
+            "/api/v1/admin/config/settings",
+            json!({ "security": { "blocked_metadata_hosts": [PROBE_HOST] } }),
+        ),
+        (
+            "admin auth",
+            "PUT",
+            "/api/v1/admin/admin-auth",
+            json!({ "admin_auth": ["admin-tokens", "keys"] }),
+        ),
+        (
+            "hooks",
+            "POST",
+            "/api/v1/admin/hooks",
+            json!({
+                "name": HOOK,
+                "config": {
+                    "module": "webrequest",
+                    "kind": "gate",
+                    "prompt": "ro",
+                    "timeout_ms": 2000,
+                    "on_error": "reject",
+                    "settings": { "url": gate.url("/decide") },
+                    "insecure_transport": { "accept": "plaintext", "reason": "loopback test gate" }
+                }
+            }),
+        ),
+        (
+            "groups",
+            "POST",
+            "/api/v1/admin/groups",
+            json!({ "name": GROUP, "config": {} }),
+        ),
+    ]
+}
+
+/// One operator config write, unconditional (`If-Match: *`).
+fn config_write(node: &Node, method: &str, path: &str, body: &Value) -> Reply {
+    let authorization = bearer(ADMIN_TOKEN);
+    send(
+        node.admin,
+        method,
+        path,
+        &[
+            ("Authorization", authorization.as_str()),
+            ("Content-Type", "application/json"),
+            ("If-Match", "*"),
+        ],
+        body.to_string().as_bytes(),
+    )
+}
+
+/// What the operator reads back: every read answers; the config generation's ETag, the admin
+/// chain's modules and the root settings.
+struct Reads {
+    etag: Option<String>,
+    modules: String,
+    settings: String,
+}
+
+fn reads(node: &Node, when: &str) -> Reads {
+    for path in [
+        "/api/v1/admin/config",
+        "/api/v1/admin/config/settings",
+        "/api/v1/admin/admin-auth",
+        "/api/v1/admin/hooks",
+        "/api/v1/admin/groups",
+        "/api/v1/admin/keys",
+    ] {
+        let reply = node.operator("GET", path, None);
+        assert_eq!(
+            reply.status,
+            200,
+            "C94 {when}: the read GET {path} answers: {}",
+            reply.text()
+        );
+    }
+    Reads {
+        etag: node
+            .operator("GET", "/api/v1/admin/config", None)
+            .header("etag")
+            .map(str::to_owned),
+        modules: node
+            .operator("GET", "/api/v1/admin/admin-auth", None)
+            .json()["modules"]
+            .to_string(),
+        settings: node
+            .operator("GET", "/api/v1/admin/config/settings", None)
+            .text(),
+    }
+}
+
+/// docs/deploy/kubernetes.md: "The admin API still mints keys, serves stats and reloads, but
+/// **refuses config changes** (hooks, `config/apply`, `config/settings`)"; docs/admin-api.md:
+/// "`config.locked: true` refuses config-mutating admin calls" and "A locked config
+/// (`config.locked: true`) refuses with `400`". Control: an unlocked deployment takes every config
+/// mutation and reads each back. Case: a locked one answers each the locked refusal (`400`, the
+/// Store-overlay refusal), its config generation, hooks, groups, admin chain and settings are
+/// unchanged, every read still answers, and it still mints a key and reloads as the page says.
+#[test]
+fn c94_config_locked_refuses_every_admin_config_mutation_and_changes_nothing() {
+    let gate = Scripted::start(200, &abstain());
+
+    let open = c94_node("c94-open", false);
+    for (verb, method, path, body) in config_mutations(&open, &gate) {
+        let reply = config_write(&open, method, path, &body);
+        assert!(
+            reply.status < 300,
+            "C94 control: an unlocked deployment takes the {verb} mutation ({method} {path}): {} {}",
+            reply.status,
+            reply.text()
+        );
+    }
+    for (what, path) in [
+        ("hook", format!("/api/v1/admin/hooks/{HOOK}")),
+        ("group", format!("/api/v1/admin/groups/{GROUP}")),
+    ] {
+        let reply = open.operator("GET", &path, None);
+        assert_eq!(
+            reply.status,
+            200,
+            "C94 control: the {what} the unlocked deployment took reads back: {}",
+            reply.text()
+        );
+    }
+    let taken = reads(&open, "control");
+    assert!(
+        taken.settings.contains(PROBE_HOST),
+        "C94 control: the setting the unlocked deployment took reads back: {}",
+        taken.settings
+    );
+    assert!(
+        taken.modules.contains("\"keys\""),
+        "C94 control: the admin chain the unlocked deployment took reads back: {}",
+        taken.modules
+    );
+    drop(open);
+
+    let locked = c94_node("c94-locked", true);
+    let before = reads(&locked, "before");
+    assert!(
+        before.etag.is_some(),
+        "C94: GET /config states the generation's ETag"
+    );
+    let refusal = busbar_kernel::config::overlay::NO_WRITABLE_OVERLAY_MSG;
+    for (verb, method, path, body) in config_mutations(&locked, &gate) {
+        let reply = config_write(&locked, method, path, &body);
+        assert_eq!(
+            reply.status,
+            400,
+            "C94: a locked deployment refuses the {verb} mutation ({method} {path}) with 400: {}",
+            reply.text()
+        );
+        assert!(
+            reply.text().contains(refusal),
+            "C94: the {verb} refusal is the locked-config refusal `{refusal}`: {}",
+            reply.text()
+        );
+    }
+    let after = reads(&locked, "after the refused mutations");
+    assert_eq!(
+        after.etag, before.etag,
+        "C94: the refused mutations published no config generation"
+    );
+    assert_eq!(
+        after.modules, before.modules,
+        "C94: the admin chain is the one it booted with"
+    );
+    assert!(
+        !after.settings.contains(PROBE_HOST),
+        "C94: the refused setting is not held: {}",
+        after.settings
+    );
+    for (what, path) in [
+        ("hook", format!("/api/v1/admin/hooks/{HOOK}")),
+        ("group", format!("/api/v1/admin/groups/{GROUP}")),
+    ] {
+        let reply = locked.operator("GET", &path, None);
+        assert_eq!(
+            reply.status,
+            404,
+            "C94: the refused {what} does not exist: {}",
+            reply.text()
+        );
+    }
+    let key = locked.mint(&json!({ "name": "c94-locked-mint" }));
+    assert!(
+        !key.token.is_empty(),
+        "C94: a locked deployment still mints keys"
+    );
+    let reloaded = locked.operator("POST", "/api/v1/admin/config/reload", None);
+    assert!(
+        reloaded.status < 300,
+        "C94: a locked deployment still reloads from its files: {} {}",
+        reloaded.status,
+        reloaded.text()
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// C24: tampered archives, version floors and the first-party high-water mark.
+
+/// The bytes every first-party fixture archive carries as its library.
+const LIB: &[u8] = b"proof-core-boot first-party image";
+
+/// A first-party `kind: auth` manifest for `name` at `version` over `lib`, under a real release
+/// seal rooted at the key this harness node takes as its first-party release key.
+fn first_party_manifest(name: &str, version: &str, lib: &[u8]) -> Manifest {
+    let mut manifest = plugins::manifest("auth", name, FIRST_PARTY_PUBLISHER);
+    manifest.version = version.to_owned();
+    seal_test_artifact(&common::credentials::harness_release_key(), manifest, lib)
+}
+
+fn drop_in(dir: &Path, name: &str, archive: &[u8]) {
+    std::fs::write(dir.join(format!("plugins/{name}.tar.gz")), archive)
+        .expect("drop the archive in");
+}
+
+/// The `plugins:` block over `dir/plugins`: on, every archive pinned by its exact SHA-256 (so no
+/// pin is what refuses an archive here), and the `min_versions` floors given.
+fn plugins_block(dir: &Path, floors: &[(&str, &str)]) -> String {
+    let mut cfg = plugins::trusted_config(&dir.join("plugins"));
+    cfg.min_versions = floors
+        .iter()
+        .map(|(name, floor)| ((*name).to_owned(), (*floor).to_owned()))
+        .collect();
+    format!("plugins: {}\n", plugins::config_document(&cfg))
+}
+
+/// `busbar --list-plugins` on `config`: its whole output.
+fn list_plugins(dir: &Path, config: &Path) -> String {
+    let out = Command::new(common::boot::exe())
+        .arg("--list-plugins")
+        .current_dir(dir)
+        .env("BUSBAR_CONFIG", config)
+        .env_remove("BUSBAR_PROVIDERS")
+        .env(
+            common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
+            common::credentials::harness_release_key_hex(),
+        )
+        .stdin(Stdio::null())
+        .output()
+        .expect("run busbar --list-plugins");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success(),
+        "--list-plugins inventories without loading: {text}"
+    );
+    text
+}
+
+/// The `--list-plugins` row of `file`.
+fn row<'a>(listing: &'a str, file: &str) -> &'a str {
+    listing
+        .lines()
+        .find(|line| line.starts_with(file))
+        .unwrap_or_else(|| panic!("--list-plugins lists {file}:\n{listing}"))
+}
+
+const TAMPER: &str = "c24-tamper-auth";
+
+/// docs/deploy/binary.md: "The `SIGNATURE` column reads `first-party` for an intact Busbar plugin.
+/// A modified tarball reads `tampered` and Busbar refuses to load it." Control: the intact sealed
+/// archive lists `first-party`, `ready`. Case: the same signed manifest packed over its library
+/// with one byte changed lists `tampered`, and a boot that names its module refuses it, naming
+/// the file and `tampered`.
+#[test]
+fn c24_a_signed_archive_with_one_byte_changed_lists_tampered_and_is_not_loaded() {
+    let file = format!("{TAMPER}.tar.gz");
+    let manifest = first_party_manifest(TAMPER, "1.0.0", LIB);
+
+    let dir = scratch("c24-intact");
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let signing = common::chat_spend::signing_key(&dir);
+    drop_in(&dir, TAMPER, &plugins::package(&manifest, LIB));
+    let intact = config(
+        &dir,
+        data,
+        &format!("127.0.0.1:{admin}"),
+        Some(&signing),
+        "",
+        MEMORY,
+        &plugins_block(&dir, &[]),
+    );
+    let listing = list_plugins(&dir, &intact);
+    let line = row(&listing, &file);
+    assert!(
+        line.split_whitespace().any(|word| word == "first-party") && line.contains("ready"),
+        "C24 control: the intact archive lists first-party and ready: {line}\n{listing}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = scratch("c24-tampered");
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let signing = common::chat_spend::signing_key(&dir);
+    let mut changed = LIB.to_vec();
+    let last = changed.len() - 1;
+    changed[last] ^= 0x01;
+    drop_in(&dir, TAMPER, &plugins::package(&manifest, &changed));
+    let tampered = config(
+        &dir,
+        data,
+        &format!("127.0.0.1:{admin}"),
+        Some(&signing),
+        &format!("  c24-tamper:\n    module: {TAMPER}\n"),
+        MEMORY,
+        &plugins_block(&dir, &[]),
+    );
+    let listing = list_plugins(&dir, &tampered);
+    let line = row(&listing, &file);
+    assert!(
+        line.split_whitespace().any(|word| word == "tampered") && !line.contains("ready"),
+        "C24: the archive with one byte changed lists tampered, not ready: {line}\n{listing}"
+    );
+    let log = refused(
+        "a boot naming the tampered archive's module",
+        start(&dir, &tampered, "node"),
+    );
+    contains_all(
+        "C24 tampered",
+        &log,
+        &[&format!("\"{file}\" (kind auth) was not admitted: tampered")],
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const FLOOR: &str = "c24-floor-auth";
+
+/// plugins/install: "`plugins.min_versions` sets a version floor"; "The engine enforces configured
+/// minimum versions". Control: `min_versions` at the image's own version lists it `first-party`,
+/// `ready`. Case: a floor above it lists the image `trusted (below floor)`, REJECTED, and a boot
+/// that names its module refuses it as below its version floor.
+#[test]
+fn c24_an_image_below_plugins_min_versions_is_refused() {
+    let file = format!("{FLOOR}.tar.gz");
+    let dir = scratch("c24-floor");
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let signing = common::chat_spend::signing_key(&dir);
+    drop_in(
+        &dir,
+        FLOOR,
+        &plugins::package(&first_party_manifest(FLOOR, "1.0.0", LIB), LIB),
+    );
+    let at_floor = config(
+        &dir,
+        data,
+        &format!("127.0.0.1:{admin}"),
+        Some(&signing),
+        "",
+        MEMORY,
+        &plugins_block(&dir, &[(FLOOR, "1.0.0")]),
+    );
+    let listing = list_plugins(&dir, &at_floor);
+    let line = row(&listing, &file);
+    assert!(
+        line.split_whitespace().any(|word| word == "first-party") && line.contains("ready"),
+        "C24 control: an image at its floor lists first-party and ready: {line}\n{listing}"
+    );
+
+    let below = config(
+        &dir,
+        data,
+        &format!("127.0.0.1:{admin}"),
+        Some(&signing),
+        &format!("  c24-floor:\n    module: {FLOOR}\n"),
+        MEMORY,
+        &plugins_block(&dir, &[(FLOOR, "1.0.1")]),
+    );
+    let listing = list_plugins(&dir, &below);
+    let line = row(&listing, &file);
+    assert!(
+        line.contains("trusted (below floor)") && line.contains("REJECTED"),
+        "C24: an image below plugins.min_versions is rejected: {line}\n{listing}"
+    );
+    let log = refused(
+        "a boot naming an image below plugins.min_versions",
+        start(&dir, &below, "node"),
+    );
+    contains_all(
+        "C24 min_versions",
+        &log,
+        &[&format!(
+            "\"{file}\" (kind auth) was not admitted: below its version floor (anti-downgrade)"
+        )],
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const HIGH_WATER: &str = "c24-high-water-auth";
+
+/// A start over the durable Store staged in `dir`, with whatever `dir/plugins` holds pinned.
+fn start_on_store(dir: &Path, name: &str) -> Start {
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let signing = dir.join("signing.key");
+    if !signing.exists() {
+        std::fs::rename(common::chat_spend::signing_key(dir), &signing)
+            .expect("keep the signing key");
+    }
+    let store = common::fresh_namespace::selection(dir).expect("the staged Store selection");
+    let config = config(
+        dir,
+        data,
+        &format!("127.0.0.1:{admin}"),
+        Some(&signing),
+        "",
+        &store.to_string(),
+        &plugins_block(dir, &[]),
+    );
+    start(dir, &config, name)
+}
+
+/// plugins/install: "The engine enforces configured minimum versions and a per-plugin first-party
+/// high-water mark; deliberate downgrades use the documented admin rollback action". Control: a
+/// first install of the older image on a fresh durable Store is not a downgrade and serves. Case:
+/// once the newer first-party image was admitted on a Store, the older one in its place is
+/// refused at the next start, naming both versions and the admin rollback.
+#[test]
+fn c24_after_a_newer_first_party_image_was_admitted_the_older_one_is_refused_at_the_next_start() {
+    let older = plugins::package(&first_party_manifest(HIGH_WATER, "1.0.0", LIB), LIB);
+    let newer = plugins::package(&first_party_manifest(HIGH_WATER, "1.0.1", LIB), LIB);
+
+    let fresh = scratch("c24-first-install");
+    common::fresh_namespace::stage(&fresh);
+    drop_in(&fresh, HIGH_WATER, &older);
+    served(
+        "control: a first install of the older image",
+        start_on_store(&fresh, "first-install"),
+    );
+    let _ = std::fs::remove_dir_all(&fresh);
+
+    let dir = scratch("c24-high-water");
+    common::fresh_namespace::stage(&dir);
+    drop_in(&dir, HIGH_WATER, &newer);
+    served(
+        "the newer first-party image admitted",
+        start_on_store(&dir, "newer"),
+    );
+    drop_in(&dir, HIGH_WATER, &older);
+    let log = refused(
+        "the older first-party image at the next start",
+        start_on_store(&dir, "older"),
+    );
+    contains_all(
+        "C24 high-water",
+        &log,
+        &[
+            &format!("the first-party plugin `{HIGH_WATER}` 1.0.0 is below 1.0.1"),
+            "plugins/rollback",
+        ],
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
