@@ -126,7 +126,7 @@ pub(crate) fn make_provider(
 
 fn shipped_protocol(nth: usize) -> &'static str {
     crate::dist_root_install::install();
-    crate::dist_root_install::provider_dialects()
+    crate::dist_root_install::llm_dialects()
         .into_iter()
         .nth(nth)
         .unwrap_or_else(|| {
