@@ -1043,11 +1043,21 @@ fn empty_chain_same_refusal_every_plane() {
             tools,
             agents,
         };
-        let (code, text) = validate(&format!("empty-{tag}"), &base, &shape);
-        if code == Some(0) {
-            failures.push(format!("{tag}: an empty chain loads:\n{text}"));
-        }
-        let lines: Vec<&str> = text.lines().filter(|line| line.contains("chain")).collect();
+        // The node itself, not `--validate`: the refusal is the one a boot gives, whatever else
+        // `--validate` would judge first.
+        let text = match boot(&format!("empty-{tag}"), &base, &shape) {
+            Ok(node) => {
+                failures.push(format!("{tag}: an empty chain loads and serves:\n{}", node.log()));
+                String::new()
+            }
+            Err(log) => log,
+        };
+        // The refusal lines only: log lines carry a timestamp of their own.
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("chain"))
+            .filter(|line| line.starts_with("[error]") || line.starts_with("  - "))
+            .collect();
         if lines.is_empty() {
             failures.push(format!(
                 "{tag}: the refusal does not name the chain:\n{text}"
