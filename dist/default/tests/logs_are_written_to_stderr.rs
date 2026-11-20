@@ -23,8 +23,14 @@ fn a_serving_gateway_logs_to_stderr_and_writes_nothing_to_stdout() {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            "listen: \"127.0.0.1:{data_port}\"\nadmin_listen: \"127.0.0.1:{admin_port}\"\n\
-             store: {{module: memory}}\nadmin_require_mtls: false\nauth:\n  chain: [anonymous]\nproviders: {{}}\nmodels: {{}}\n"
+            "config_version: 1\n\
+             listen: \"127.0.0.1:{data_port}\"\n\
+             listen_insecure_transport: {{accept: [plaintext], reason: \"loopback test listener\"}}\n\
+             admin_listen: \"127.0.0.1:{admin_port}\"\n\
+             admin_listen_insecure_transport: {{accept: [plaintext], reason: \"loopback test admin listener\"}}\n\
+             store: {{module: memory}}\nadmin_require_mtls: false\n\
+             auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{allowed_pools: [\"*\"]}}\n\
+             providers: {{}}\nmodels: {{}}\n"
         ),
     )
     .unwrap();
