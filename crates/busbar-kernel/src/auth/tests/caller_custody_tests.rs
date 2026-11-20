@@ -24,6 +24,7 @@ fn app() -> Arc<crate::state::App> {
     let mut app = crate::inbound::native::tests::app();
     Arc::get_mut(&mut app).expect("a fresh app").auth = Arc::new(AuthMiddleware {
         keys_in_chain: false,
+        native: false,
         chain: Vec::new(),
         readers: Vec::new(),
         reader_by_carrier: Default::default(),
