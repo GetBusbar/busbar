@@ -40,7 +40,9 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use e2e_support::{bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES};
+use e2e_support::{
+    bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES,
+};
 use serde_json::{json, Value};
 
 /// The operator's token, and its SHA-256 as the admin-tokens plugin's settings state it (the pair
@@ -283,7 +285,10 @@ fn boot(tag: &str, base: &Scripted, shape: &Shape<'_>) -> Result<Node, String> {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(status) = node.child.try_wait().expect("try_wait") {
-            return Err(format!("the node did not boot ({status:?}):\n{}", node.log()));
+            return Err(format!(
+                "the node did not boot ({status:?}):\n{}",
+                node.log()
+            ));
         }
         if common::boot::log_shows_data_and_admin_listening(&node.log())
             && common::boot::healthz_answers(node.data)
@@ -515,7 +520,10 @@ impl TlsServer {
     }
 }
 
-fn answer(mut conn: rustls::StreamOwned<rustls::ServerConnection, TcpStream>, seen: &Mutex<Vec<String>>) {
+fn answer(
+    mut conn: rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
+    seen: &Mutex<Vec<String>>,
+) {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         let mut byte = [0];
@@ -539,9 +547,10 @@ fn answer(mut conn: rustls::StreamOwned<rustls::ServerConnection, TcpStream>, se
     if conn.read_exact(&mut body).is_err() {
         return;
     }
-    seen.lock()
-        .expect("the requests")
-        .push(line.rsplit_once(' ').map_or(line.clone(), |(l, _)| l.to_owned()));
+    seen.lock().expect("the requests").push(
+        line.rsplit_once(' ')
+            .map_or(line.clone(), |(l, _)| l.to_owned()),
+    );
     let req: Value = serde_json::from_slice(&body).unwrap_or_default();
     let id = req.get("id").cloned().unwrap_or_default();
     let answer = match req.get("method").and_then(Value::as_str) {
@@ -752,7 +761,11 @@ fn verify_every_plane() {
 fn approve_same_grammar_every_plane() {
     let base = Scripted::start(200, &chat_answer(1, 1));
     let kinds: [(&str, &str, &[&str]); 3] = [
-        ("allowed_pools: [e2e]", "pool", &["llm", "decisions", "streaming"]),
+        (
+            "allowed_pools: [e2e]",
+            "pool",
+            &["llm", "decisions", "streaming"],
+        ),
         ("allowed_agents: [conformance-agent]", "agent", &["a2a"]),
         ("allowed_mcp_servers: [probe]", "mcp_server", &["mcp"]),
     ];
@@ -800,11 +813,7 @@ fn records(node: &Node, planes: &[&str]) -> Result<Vec<Value>, String> {
         let missing: Vec<&str> = planes
             .iter()
             .copied()
-            .filter(|plane| {
-                !items
-                    .iter()
-                    .any(|r| r["instance"].as_str() == Some(*plane))
-            })
+            .filter(|plane| !items.iter().any(|r| r["instance"].as_str() == Some(*plane)))
             .collect();
         if missing.is_empty() {
             return Ok(items);
@@ -842,10 +851,15 @@ fn admit_audit_same_row_every_plane() {
     let mut failures = Vec::new();
     let mut shapes = BTreeSet::new();
     for plane in PLANES {
-        for record in items.iter().filter(|r| r["instance"].as_str() == Some(plane)) {
+        for record in items
+            .iter()
+            .filter(|r| r["instance"].as_str() == Some(plane))
+        {
             shapes.insert(keys(record).into_iter().collect::<Vec<_>>().join(","));
             if record.get("model").is_some() {
-                failures.push(format!("{plane}: the record has a `model` column: {record}"));
+                failures.push(format!(
+                    "{plane}: the record has a `model` column: {record}"
+                ));
             }
             let pairs = record["usage"].as_array().cloned().unwrap_or_default();
             let unit_count = |u: &Value| {
@@ -864,7 +878,10 @@ fn admit_audit_same_row_every_plane() {
         }
     }
     if shapes.len() != 1 {
-        failures.push(format!("the planes' records have {} shapes: {shapes:?}", shapes.len()));
+        failures.push(format!(
+            "the planes' records have {} shapes: {shapes:?}",
+            shapes.len()
+        ));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -883,7 +900,10 @@ fn route_one_walk_every_plane() {
     let items = records(&node, &PLANES).unwrap_or_else(|why| panic!("{why}"));
     let mut failures = Vec::new();
     for plane in PLANES {
-        for record in items.iter().filter(|r| r["instance"].as_str() == Some(plane)) {
+        for record in items
+            .iter()
+            .filter(|r| r["instance"].as_str() == Some(plane))
+        {
             let lane = record["target"].as_str().unwrap_or("");
             let member = lane.strip_prefix(&format!("{plane}/")).unwrap_or("");
             if member.is_empty() {
@@ -939,17 +959,19 @@ fn empty_chain_same_refusal_every_plane() {
         if code == Some(0) {
             failures.push(format!("{tag}: an empty chain loads:\n{text}"));
         }
-        let lines: Vec<&str> = text
-            .lines()
-            .filter(|line| line.contains("chain"))
-            .collect();
+        let lines: Vec<&str> = text.lines().filter(|line| line.contains("chain")).collect();
         if lines.is_empty() {
-            failures.push(format!("{tag}: the refusal does not name the chain:\n{text}"));
+            failures.push(format!(
+                "{tag}: the refusal does not name the chain:\n{text}"
+            ));
         }
         refusals.insert(lines.join("\n"));
     }
     if refusals.len() != 1 {
-        failures.push(format!("the empty chain is refused {} ways: {refusals:?}", refusals.len()));
+        failures.push(format!(
+            "the empty chain is refused {} ways: {refusals:?}",
+            refusals.len()
+        ));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
