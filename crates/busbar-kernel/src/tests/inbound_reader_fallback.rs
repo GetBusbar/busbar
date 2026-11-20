@@ -12,9 +12,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[path = "inbound_single_path.rs"]
 mod single_path;
 
-#[path = "inbound_caller_secret.rs"]
-mod caller_secret;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Seen {
     name: &'static str,
