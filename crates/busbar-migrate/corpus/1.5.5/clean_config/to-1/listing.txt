@@ -1,5 +1,4 @@
 busbar-overlay.json/
 config.yaml
 config.yaml.1.5.5
-providers.busbar-1.6.yaml
 providers.yaml

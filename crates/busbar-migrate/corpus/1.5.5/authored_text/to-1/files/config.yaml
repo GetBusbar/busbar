@@ -4,7 +4,6 @@
 config_version: 1
 listen: "${BUSBAR_LISTEN}"   # the data listener, per host
 admin_listen: '127.0.0.1:8081'
-providers_file: providers.busbar-1.6.yaml
 
 identity-providers:
   admin-tokens: {module: admin-tokens, settings: {sha256: e128c9f699f7001271dd416294593f0d4216983db396a11a56007f658696fe8a}}

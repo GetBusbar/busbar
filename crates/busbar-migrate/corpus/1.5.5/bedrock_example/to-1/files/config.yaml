@@ -2,7 +2,6 @@
 # The agent speaks Anthropic; Busbar translates to Bedrock Converse and back.
 config_version: 1
 listen: "127.0.0.1:8080"
-providers_file: providers.busbar-1.6.yaml
 
 # Signed-key auth: mint a key via the admin API (POST /api/v1/admin/keys) and give it to the
 # agent as its bearer token. An empty chain would be an open relay (dev only).

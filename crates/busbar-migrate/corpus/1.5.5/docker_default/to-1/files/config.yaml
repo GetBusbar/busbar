@@ -21,7 +21,6 @@ listen_insecure_transport:
   accept:
   - plaintext
   reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade
-providers_file: providers.busbar-1.6.yaml
 
 # 1.5.3: an identity provider is DEFINED once here and REFERENCED by bare name from the chains.
 identity-providers:
