@@ -823,3 +823,186 @@ async fn authenticated_route_lookup_is_bounded_by_the_request_deadline() {
     assert!(host.within.lock().unwrap().is_empty());
     assert_eq!(*plane.looked.lock().unwrap(), [true]);
 }
+
+/// What a plane states in its `request` answer on a route that binds no hook, as plane-mcp does
+/// for a session it opens and for a retry that redeems the state of its caller's ask
+/// (CF8-MCP-HOOKPREREQ).
+#[derive(Clone, Copy)]
+enum Opening {
+    /// A session revision's `initialize`: the handle it mints (HANDLE), the session record in that
+    /// scope (STORE) and the answer naming it (RESPOND), in one answer.
+    HandleStoreRespond,
+    /// A `prompts/get` retry carrying `inputResponses` and `requestState`: the ask's record is
+    /// redeemed once (a predicated COMMIT in the caller's scope) and the plane answers when it is
+    /// told the outcome; nothing else is stated yet.
+    Redeem,
+}
+
+/// A plane that answers a request from its own state: no FORWARD, nothing dialled.
+struct Opener {
+    opening: Opening,
+    upstreams: AtomicUsize,
+}
+
+impl Opener {
+    fn new(opening: Opening) -> Self {
+        Self {
+            opening,
+            upstreams: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Calls for Opener {
+    type Session = ();
+
+    fn request(
+        &self,
+        _: &PlaneIn<'_>,
+        _: &[u8],
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, Reply};
+        match self.opening {
+            Opening::HandleStoreRespond => {
+                sink(PlaneOut::Handle(MINE));
+                sink(PlaneOut::Store {
+                    flags: LK_CALLER,
+                    ttl_s: 3600,
+                    key: b"session/mine",
+                    value: b"rec",
+                });
+                sink(PlaneOut::Respond { status: 200 });
+            }
+            Opening::Redeem => {
+                let mut ops = Reply::new();
+                ops.put_pod_tail(
+                    tag::REC_PRED,
+                    &RecPredRec {
+                        flags: commit::PRED_PRESENT | commit::REC_CALLER,
+                        key_len: 9,
+                    },
+                    b"ask/state",
+                )
+                .unwrap();
+                ops.put_pod_tail(
+                    tag::REC_DEL,
+                    &RecDelRec {
+                        flags: commit::REC_CALLER,
+                        _r: 0,
+                    },
+                    b"ask/state",
+                )
+                .unwrap();
+                sink(PlaneOut::Commit {
+                    check: 1,
+                    ops: busbar_plugin_abi::records::Records::new(ops.as_bytes()),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn piece(
+        &self,
+        _: &mut (),
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn rewrite(&self, _: &mut (), _: &[u8], _: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn end(&self, _: (), _: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn probe(&self, _: &TargetIn<'_>, _: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
+        Err(nope())
+    }
+
+    fn render(
+        &self,
+        _: &PlaneIn<'_>,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        Err(nope())
+    }
+
+    fn upstream(
+        &self,
+        _: &mut (),
+        _: &TargetIn<'_>,
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.upstreams.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// One session of `plane` for `request` on a route that binds no hook.
+async fn open(plane: &Opener, request: &mut Request, resolver: &Resolver<'_>) -> Result<Ran, SessionError> {
+    let effects = Admitting(&request.pending);
+    let refusals = CoreRefusals::new();
+    let mut far = Dials::default();
+    let drive = Drive {
+        resolver,
+        members: Some(&mut request.walk),
+        send: Some(&mut far),
+        dialect: "wire",
+        refusals: &refusals,
+        effects: &effects,
+        books: &request.pending,
+        carrier: None,
+    };
+    let ran = crate::plane_driver::port_serve::run_session(plane, &req(), b"{}", drive).await;
+    assert_eq!(far.0, 0, "nothing is dialled");
+    ran
+}
+
+/// A route with no hook: a request the plane answers from its own state reaches its one admission.
+/// The screen answers no write before the unit is open (the record host panics on any write, and
+/// the money here refuses, so none is ever made); it does not refuse the request as a hook
+/// prerequisite, since no hook is waiting to be shown it. The walk is local (no FORWARD was stated)
+/// and the money is asked once for it.
+#[tokio::test]
+async fn a_route_with_no_hook_admits_a_session_opening_that_writes_its_scoped_record() {
+    let anonymous = crate::auth::native_chain::ANONYMOUS;
+    let plane = Opener::new(Opening::HandleStoreRespond);
+    let host = Records::default();
+    let resolver = Resolver::new(&host, None).with_principal(anonymous, &[]);
+    let mut request = request(70, key(anonymous, every_pool()));
+    let result = open(&plane, &mut request, &resolver).await;
+    assert!(
+        matches!(&result, Err(SessionError::AdmissionRefused(refusal)) if refusal.status == 402),
+        "the HANDLE goes with the write it scopes, held to the admission: {result:?}"
+    );
+    assert_eq!(asked(&request), ["money Local"], "admitted once, locally");
+    assert_eq!(plane.upstreams.load(Ordering::SeqCst), 0);
+}
+
+/// The same for a retry that redeems its ask's record and says nothing until it learns the
+/// outcome: the redeem is held to the admission, and the request is admitted once, locally.
+#[tokio::test]
+async fn a_route_with_no_hook_admits_a_retry_that_redeems_its_ask_before_answering() {
+    let plane = Opener::new(Opening::Redeem);
+    let host = Records::default();
+    let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
+    let mut request = request(71, key("alice", every_pool()));
+    let result = open(&plane, &mut request, &resolver).await;
+    assert!(
+        matches!(&result, Err(SessionError::AdmissionRefused(refusal)) if refusal.status == 402),
+        "a held redeem is no hook prerequisite on a route with no hook: {result:?}"
+    );
+    assert_eq!(asked(&request), ["money Local"], "admitted once, locally");
+    assert!(host.asked.lock().unwrap().is_empty(), "nothing was read");
+    assert_eq!(plane.upstreams.load(Ordering::SeqCst), 0);
+}

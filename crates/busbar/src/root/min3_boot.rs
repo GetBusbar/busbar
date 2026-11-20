@@ -3173,10 +3173,28 @@ impl ValidateOpened {
             Ok(instances) => instances,
             Err(refused) => return vec![refused],
         };
-        if let Err(refused) = declared_planes(registry, &mut instances) {
-            return vec![refused];
-        }
+        let declared = match declared_planes(registry, &mut instances) {
+            Ok(declared) => declared,
+            Err(refused) => return vec![refused],
+        };
+        let section_of = |name: &'_ str| -> String {
+            cfg.grammar()
+                .map_or(name, |grammar| grammar.section_key_of(name))
+                .to_owned()
+        };
         let mut refusals = Vec::new();
+        // The `trust:` approvals judged as admit judges them ([`Steps::admit_trust`]): one for an upstream its
+        // plane does not configure refuses here as it refuses the boot.
+        for (name, split) in &declared {
+            let section = section_of(name);
+            if let Err(refused) = super::min3_trust::counterparties(
+                &section,
+                split.definitions.names(),
+                cfg.min3.trust.get(&section),
+            ) {
+                refusals.push(refused);
+            }
+        }
         for one in &instances {
             let spec = InstanceSpec {
                 store_migration: None,
@@ -3189,9 +3207,7 @@ impl ValidateOpened {
                 caller_upstreams: &[],
             };
             if let Err(error) = registry.check(&spec).await {
-                let section = cfg
-                    .grammar()
-                    .map_or(one.name.as_str(), |grammar| grammar.section_key_of(&one.name));
+                let section = section_of(&one.name);
                 refusals.push(format!(
                     "`{section}`: {}",
                     super::boot::walk::OpenText(&error)

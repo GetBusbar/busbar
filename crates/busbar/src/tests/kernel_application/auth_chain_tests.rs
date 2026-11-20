@@ -257,7 +257,11 @@ async fn test_nonempty_chain_fails_closed_on_all_pass() {
 /// presents (the open relay reads no credential).
 #[tokio::test]
 async fn test_empty_chain_is_open_front_door() {
-    let opened = open("auth-ordinary-chain-test_empty_chain_is_open_front_door", Vec::new()).await;
+    let opened = open(
+        "auth-ordinary-chain-test_empty_chain_is_open_front_door",
+        Vec::new(),
+    )
+    .await;
     assert_eq!(
         opened.chain(&[]).err().as_deref(),
         Some(busbar_kernel::auth::native_chain::EMPTY_CHAIN_REFUSED),
