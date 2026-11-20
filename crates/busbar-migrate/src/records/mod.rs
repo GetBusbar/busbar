@@ -486,7 +486,7 @@ struct Survey {
 
 /// The IMPORT rows of one table tag 1-7 or a legacy row; SUMMARY, heads and attempts are not.
 fn is_row(key: &[u8]) -> bool {
-    matches!(cells::tag_of(key), Some(t) if (1..=table::LAST).contains(&t) || t == ROW)
+    matches!(cells::tag_of(key), Some(t) if (1..=table::LAST).contains(&t))
         && !key.starts_with(ATTEMPT_PREFIX)
 }
 
