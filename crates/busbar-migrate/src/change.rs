@@ -7,6 +7,7 @@
 //! ([`crate::patch::rewrite_claimed`]), so a key cannot disappear, move or change without a line.
 
 use crate::migrate_1_6::escape_control;
+use crate::version::Grammar;
 
 /// What a change did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,8 +35,8 @@ pub enum Owner {
 /// One change of one step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
-    /// The format the step reads (step `v` takes format `v` to `v + 1`).
-    pub step: u64,
+    /// The grammar the step reads.
+    pub step: Grammar,
     /// The path the change is at, one key per segment (empty for a pass's line).
     pub path: Vec<String>,
     /// What it did.
@@ -51,7 +52,7 @@ pub struct Change {
 impl Change {
     /// A typed pass's own report line.
     #[must_use]
-    pub fn pass(step: u64, line: String) -> Self {
+    pub fn pass(step: Grammar, line: String) -> Self {
         Self {
             step,
             path: Vec::new(),
