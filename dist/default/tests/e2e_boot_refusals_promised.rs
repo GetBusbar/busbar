@@ -684,41 +684,83 @@ fn row<'a>(listing: &'a str, file: &str) -> &'a str {
         .unwrap_or_else(|| panic!("--list-plugins lists {file}:\n{listing}"))
 }
 
-const TAMPER: &str = "c24-tamper-auth";
+/// A real native image built with the busbar SDK (the webrequest hook the harness builds): process
+/// start refuses a library that carries no compatibility stamp before it reads the configuration,
+/// so every C24 archive a node boots over is this image, sealed as Busbar's own release.
+fn native_image() -> Vec<u8> {
+    let path = std::env::var_os(WEBREQUEST_HOOK_IMAGE).unwrap_or_else(|| {
+        panic!("{WEBREQUEST_HOOK_IMAGE} names the native webrequest hook image (this test never skips)")
+    });
+    std::fs::read(&path).expect("the native image reads")
+}
 
-/// Stage `TAMPER` in a new deployment directory: its sealed first-party manifest packed over
-/// `LIB`, with the last byte of the library flipped when `changed`.
-fn tamper_fixture(tag: &str, changed: bool) -> PathBuf {
+/// `image` with the version its compatibility stamp states replaced by `version`: the same plugin,
+/// released as another version (the stamp is the version the engine reads, IF §7.4 offset 152).
+fn restamped(image: &[u8], version: &str) -> Vec<u8> {
+    const VERSION_AT: usize = 152;
+    const VERSION_LEN: usize = 32;
+    let magic = busbar_plugin_abi::stamp::STAMP_MAGIC;
+    let at = image
+        .windows(magic.len())
+        .position(|window| window == magic)
+        .expect("the native image carries its stamp");
+    let mut bytes = image.to_vec();
+    let field = &mut bytes[at + VERSION_AT..at + VERSION_AT + VERSION_LEN];
+    field.fill(0);
+    field[..version.len()].copy_from_slice(version.as_bytes());
+    bytes
+}
+
+/// The plugin name and the version its stamp states.
+fn identity(image: &[u8]) -> (String, String) {
+    let (name, version, _) =
+        busbar_plugin_loader::pack_native::identity(image).expect("a native image's identity");
+    (name, version)
+}
+
+/// `image` as Busbar's own release archive: its manifest completed from its stamp and header, under
+/// a real release seal rooted at the key this harness node takes as its first-party release key,
+/// packed over `lib` (the image itself, or the image with bytes changed after it was sealed).
+fn release_archive(image: &[u8], lib: &[u8]) -> Vec<u8> {
+    let (name, version, former) =
+        busbar_plugin_loader::pack_native::identity(image).expect("a native image's identity");
+    let mut manifest = plugins::manifest("hook", &name, FIRST_PARTY_PUBLISHER);
+    manifest.version = version;
+    manifest.alias = former
+        .first()
+        .cloned()
+        .expect("a native image states its alias among its former_names");
+    let manifest = busbar_plugin_loader::pack_native::complete(image, manifest, None)
+        .expect("the native manifest completes from its stamp and header");
+    plugins::package(
+        &seal_test_artifact(&common::credentials::harness_release_key(), manifest, image),
+        lib,
+    )
+}
+
+/// Stage the native image as a release archive in a new deployment directory, the last byte of
+/// its library flipped after it was sealed when `changed`. Its archive file name.
+fn tamper_fixture(tag: &str, changed: bool) -> (PathBuf, String) {
     let dir = scratch(tag);
-    let mut lib = LIB.to_vec();
+    let image = native_image();
+    let mut lib = image.clone();
     if changed {
         let last = lib.len() - 1;
         lib[last] ^= 0x01;
     }
-    drop_in(
-        &dir,
-        TAMPER,
-        &plugins::package(&first_party_manifest(TAMPER, "1.0.0", LIB), &lib),
-    );
-    dir
+    let (name, _) = identity(&image);
+    drop_in(&dir, &name, &release_archive(&image, &lib));
+    (dir, format!("{name}.tar.gz"))
 }
 
 /// docs/deploy/binary.md: "A modified tarball reads `tampered` and Busbar refuses to load it."
-/// (the refusal half). Control: a deployment over the intact sealed archive, its module unnamed,
-/// boots. Case: the same signed manifest packed over its library with one byte changed, its module
-/// named by an identity provider: the boot refuses, naming the archive, and serves nothing.
+/// (the refusal half). Control: a deployment over the intact sealed release archive boots. Case:
+/// the same deployment over the same sealed manifest packed with one library byte changed refuses
+/// at start, naming the archive, and serves nothing.
 #[test]
 fn e2e_boot_refusals_promised_c24_one_changed_byte_is_not_loaded() {
-    let file = format!("{TAMPER}.tar.gz");
-    for (tag, changed, identities) in [
-        ("c24-intact-boot", false, String::new()),
-        (
-            "c24-tampered-boot",
-            true,
-            format!("  c24-tamper:\n    module: {TAMPER}\n"),
-        ),
-    ] {
-        let dir = tamper_fixture(tag, changed);
+    for (tag, changed) in [("c24-intact-boot", false), ("c24-tampered-boot", true)] {
+        let (dir, file) = tamper_fixture(tag, changed);
         let (data, admin) = (common::boot::free_port(), common::boot::free_port());
         let signing = common::chat_spend::signing_key(&dir);
         let deployment = config(
@@ -726,7 +768,7 @@ fn e2e_boot_refusals_promised_c24_one_changed_byte_is_not_loaded() {
             data,
             &format!("127.0.0.1:{admin}"),
             Some(&signing),
-            &identities,
+            "",
             MEMORY,
             &plugins_block(&dir, &[]),
         );
@@ -747,12 +789,11 @@ fn e2e_boot_refusals_promised_c24_one_changed_byte_is_not_loaded() {
 /// byte changed is listed, its SIGNATURE `tampered`, never `ready`.
 #[test]
 fn e2e_boot_refusals_promised_c24_one_changed_byte_lists_tampered() {
-    let file = format!("{TAMPER}.tar.gz");
     for (tag, changed, signature) in [
         ("c24-intact-list", false, "first-party"),
         ("c24-tampered-list", true, "tampered"),
     ] {
-        let dir = tamper_fixture(tag, changed);
+        let (dir, file) = tamper_fixture(tag, changed);
         let listing = list_plugins(&dir, &inventory_config(&dir, &plugins_block(&dir, &[])));
         let line = row(&listing, &file);
         assert!(
@@ -773,15 +814,9 @@ fn e2e_boot_refusals_promised_c24_one_changed_byte_lists_tampered() {
 /// `auth.signing_key` a `{ file: }` reference) lists the same archive.
 #[test]
 fn e2e_boot_refusals_promised_c24_list_plugins_reads_the_deployment_it_boots() {
-    let file = format!("{TAMPER}.tar.gz");
-    let dir = scratch("c24-list-deployment");
+    let (dir, file) = tamper_fixture("c24-list-deployment", false);
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
     let signing = common::chat_spend::signing_key(&dir);
-    drop_in(
-        &dir,
-        TAMPER,
-        &plugins::package(&first_party_manifest(TAMPER, "1.0.0", LIB), LIB),
-    );
     let block = plugins_block(&dir, &[]);
     let control = list_plugins(&dir, &inventory_config(&dir, &block));
     row(&control, &file);
@@ -861,8 +896,6 @@ fn e2e_boot_refusals_promised_c24_an_image_below_plugins_min_versions_is_refused
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-const HIGH_WATER: &str = "c24-high-water-auth";
-
 /// A start over the durable Store staged in `dir`, with whatever `dir/plugins` holds pinned.
 fn start_on_store(dir: &Path, name: &str) -> Start {
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
@@ -893,12 +926,22 @@ fn start_on_store(dir: &Path, name: &str) -> Start {
 /// refused at the next start, naming both versions and the admin rollback.
 #[test]
 fn e2e_boot_refusals_promised_c24_older_first_party_image_after_newer_refused_at_restart() {
-    let older = plugins::package(&first_party_manifest(HIGH_WATER, "1.0.0", LIB), LIB);
-    let newer = plugins::package(&first_party_manifest(HIGH_WATER, "1.0.1", LIB), LIB);
+    const OLDER: &str = "1.0.0";
+    let image = native_image();
+    let (name, current) = identity(&image);
+    let previous = restamped(&image, OLDER);
+    assert_eq!(
+        identity(&previous),
+        (name.clone(), OLDER.to_owned()),
+        "the older release states its own version"
+    );
+    assert_ne!(current, OLDER, "the newer release is another version");
+    let older = release_archive(&previous, &previous);
+    let newer = release_archive(&image, &image);
 
     let fresh = scratch("c24-first-install");
     common::fresh_namespace::stage(&fresh);
-    drop_in(&fresh, HIGH_WATER, &older);
+    drop_in(&fresh, &name, &older);
     served(
         "control: a first install of the older image",
         start_on_store(&fresh, "first-install"),
@@ -907,17 +950,17 @@ fn e2e_boot_refusals_promised_c24_older_first_party_image_after_newer_refused_at
 
     let dir = scratch("c24-high-water");
     common::fresh_namespace::stage(&dir);
-    drop_in(&dir, HIGH_WATER, &newer);
+    drop_in(&dir, &name, &newer);
     served(
         "the newer first-party image admitted",
         start_on_store(&dir, "newer"),
     );
-    drop_in(&dir, HIGH_WATER, &older);
+    drop_in(&dir, &name, &older);
     let log = refused(
         "the older first-party image at the next start",
         start_on_store(&dir, "older"),
     );
-    let below = format!("the first-party plugin `{HIGH_WATER}` 1.0.0 is below 1.0.1");
+    let below = format!("the first-party plugin `{name}` {OLDER} is below {current}");
     contains_all(
         "C24 high-water",
         &log,
