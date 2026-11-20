@@ -2130,7 +2130,7 @@ impl NativeDataPending {
                 .is_none_or(|selected| selected.request().route() == route)
     }
 
-    /// The governed key this request was admitted as ([`governed_key`]: a registry key, a ticket's issuer key, or
+    /// The governed key this request was admitted as (`governed_key`: a registry key, a ticket's issuer key, or
     /// the key a role binding grants the verified identity), held from admission for ENTITLE.
     pub fn admitted_key(&self) -> &Arc<VirtualKey> {
         &self.key
