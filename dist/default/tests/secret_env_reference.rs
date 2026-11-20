@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-const ADMIN_TOKEN: &str = "secret-envref-admin";
+/// The SHA-256 of the operator token "secret-envref-admin": the config carries the digest, never the token.
+const ADMIN_TOKEN_SHA256: &str = "62c9af0689622c6e6cff00a417e735f2e891c29bf3c08a73b8b22d6f4a357ae0";
 const KEY_VAR: &str = "BUSBAR_SECRET_ENVREF_PROVIDER_KEY";
 const UNSET_VAR: &str = "BUSBAR_SECRET_ENVREF_NEVER_SET";
 const NOT_OPEN: &str = "no secret instance is open yet";
@@ -51,13 +52,15 @@ fn write_configs(dir: &Path, api_key: &str, data: u16, admin: u16, decisions: u1
         dir.join("config.yaml"),
         format!(
             r#"listen: "127.0.0.1:{data}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test listener" }}
 admin_listen: "127.0.0.1:{admin}"
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test listener" }}
 store: {{module: memory}}
 admin_require_mtls: false
 identity-providers:
   admin-tokens:
     module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+    settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
 auth:
   chain:
     - keys
@@ -95,8 +98,7 @@ fn busbar(dir: &Path) -> Command {
         .env("BUSBAR_CONFIG", dir.join("config.yaml"))
         .env_remove("BUSBAR_PROVIDERS")
         .env_remove(UNSET_VAR)
-        .env(KEY_VAR, "secret-envref-provider-key")
-        .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN);
+        .env(KEY_VAR, "secret-envref-provider-key");
     command
 }
 
