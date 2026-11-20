@@ -130,9 +130,13 @@ fn self_signed(name: &str, ca: bool) -> Issued {
 /// What one connection to the far end saw: whether its handshake completed, and every request byte it was sent.
 type Saw = (bool, Vec<u8>);
 
+/// What one connection to a far end saw: whether its handshake completed, the client leaf presented in it, and
+/// every request byte it was sent.
+type Seen = (bool, Option<Vec<u8>>, Vec<u8>);
+
 /// A TLS far end at `127.0.0.1` serving `leaf`: each request head is answered 200 `ok`; each connection reports
 /// what it saw when it ends.
-fn far_end(leaf: &Issued) -> (SocketAddr, Receiver<Saw>) {
+fn far_end(leaf: &Issued) -> (SocketAddr, Receiver<Seen>) {
     let config = busbar_contract::crypto::tls::server_config(|b| {
         b.with_no_client_auth().with_single_cert(
             vec![rustls::pki_types::CertificateDer::from(leaf.der.clone())],
@@ -141,6 +145,34 @@ fn far_end(leaf: &Issued) -> (SocketAddr, Receiver<Saw>) {
         )
     })
     .expect("the far end's TLS configuration");
+    listen(config)
+}
+
+/// A mutual-TLS far end at `127.0.0.1` serving `leaf` and REQUIRING of every client a certificate issued under
+/// `clients` (a client presenting none is refused at the handshake).
+fn mutual_far_end(leaf: &Issued, clients: &Pki) -> (SocketAddr, Receiver<Seen>) {
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from(
+            clients.ca.der.clone(),
+        ))
+        .expect("the client root");
+    let verifier = busbar_contract::crypto::tls::client_verifier(Arc::new(roots), |b| b)
+        .expect("a client verifier that refuses a certless client");
+    let config = busbar_contract::crypto::tls::server_config(|b| {
+        b.with_client_cert_verifier(verifier).with_single_cert(
+            vec![rustls::pki_types::CertificateDer::from(leaf.der.clone())],
+            rustls::pki_types::PrivateKeyDer::try_from(leaf.key_der.clone())
+                .expect("the leaf key DER"),
+        )
+    })
+    .expect("the far end's TLS configuration");
+    listen(config)
+}
+
+/// Serve `config` at `127.0.0.1`: each request head is answered 200 `ok`; each connection reports what it saw
+/// when it ends.
+fn listen(config: Arc<rustls::ServerConfig>) -> (SocketAddr, Receiver<Seen>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind the far end");
     let addr = listener.local_addr().expect("its address");
     let (tx, rx) = channel();
@@ -151,15 +183,19 @@ fn far_end(leaf: &Issued) -> (SocketAddr, Receiver<Saw>) {
             std::thread::spawn(move || {
                 let _ = conn.set_read_timeout(Some(Duration::from_secs(20)));
                 let Ok(mut session) = rustls::ServerConnection::new(config) else {
-                    let _ = tx.send((false, Vec::new()));
+                    let _ = tx.send((false, None, Vec::new()));
                     return;
                 };
                 while session.is_handshaking() {
                     if session.complete_io(&mut conn).is_err() {
-                        let _ = tx.send((false, Vec::new()));
+                        let _ = tx.send((false, None, Vec::new()));
                         return;
                     }
                 }
+                let presented = session
+                    .peer_certificates()
+                    .and_then(|chain| chain.first())
+                    .map(|cert| cert.to_vec());
                 let mut tls = rustls::StreamOwned::new(session, conn);
                 let mut got = Vec::new();
                 let mut chunk = [0_u8; 4096];

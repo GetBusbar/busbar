@@ -543,19 +543,19 @@ impl RequestAllocation {
     /// ([`GovState::budget_downgrade`]), the walk moves to the `downgrade_to` pool, so its
     /// members, its hooks and its one admission are that pool's and the charge lands on that
     /// pool's buckets. A hop is taken only to a pool this seat routes whose walk the key's
-    /// grants reach with at least one member (`grants`, the same rule the asked walk passed):
-    /// a downgrade never routes a key into a pool it may not use, nor into one with no member
-    /// it may reach. A hop to a pool the chain already walked ends it (cycle-bounded: each hop
-    /// names a pool not walked before). Where the chain ends, the unit stays: if that pool is
-    /// still exhausted, its admission refuses it with the plain budget refusal naming it, and
-    /// nothing is charged. `None`: the walk stays on the pool it asked for.
+    /// grants reach with at least one member ([`RequestRoutes::walk_grants`], the same rule the
+    /// asked walk passed): a downgrade never routes a key into a pool it may not use, nor into
+    /// one with no member it may reach. A hop to a pool the chain already walked ends it
+    /// (cycle-bounded: each hop names a pool not walked before). Where the chain ends, the unit
+    /// stays: if that pool is still exhausted, its admission refuses it with the plain budget
+    /// refusal naming it, and nothing is charged. `None`: the walk stays on the pool it asked for.
     fn downgraded(
         &self,
         routes: &RequestRoutes,
-        grants: &MemberGrants,
         asked: &RequestDomain,
     ) -> Option<(RequestDomain, String)> {
         let governance = self.downgrades.as_ref()?;
+        let selection = self.selection.as_deref();
         let mut walked = vec![asked.name().to_owned()];
         let mut moved: Option<(RequestDomain, String)> = None;
         loop {
@@ -572,7 +572,9 @@ impl RequestAllocation {
                 break;
             };
             if walked.iter().any(|name| name == next.name())
-                || !grants.contains_key(next_walk.as_str())
+                || !routes
+                    .walk_grants(&self.key, selection, &next)
+                    .contains_key(next_walk.as_str())
             {
                 break;
             }
