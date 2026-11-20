@@ -16,3 +16,7 @@
 #[path = "../durable_documents.rs"]
 pub(crate) mod durable_documents;
 pub(crate) mod export_pump;
+#[deny(unsafe_code)]
+pub(crate) mod highwater;
+#[deny(unsafe_code)]
+pub(crate) mod rows;
