@@ -432,7 +432,7 @@ fn plaintext_lines(report: &[String]) -> Vec<&String> {
 #[test]
 fn a_1_5_5_network_plaintext_listener_gains_its_acceptance_and_a_warning() {
     use busbar_contract::yaml::ValueExt as _;
-    let (doc, report) = planned_plaintext("listen: 0.0.0.0:8080\n");
+    let (text, doc, report) = planned_plaintext("listen: 0.0.0.0:8080\n");
     let accepted = doc
         .get("listen_insecure_transport")
         .unwrap_or_else(|| panic!("the acceptance is written: {doc:?}"));
@@ -466,7 +466,6 @@ fn a_1_5_5_network_plaintext_listener_gains_its_acceptance_and_a_warning() {
     assert!(lines[0].contains("`listen` 0.0.0.0:8080"), "{lines:?}");
 
     // The migrated file boots: its acceptance resolves and no listener is refused.
-    let text = busbar_contract::yaml::to_string(&doc).expect("emit");
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
         &text,
         &busbar_kernel::config::Grammar::empty(),
