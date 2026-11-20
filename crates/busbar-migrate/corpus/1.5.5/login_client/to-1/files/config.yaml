@@ -1,0 +1,31 @@
+# 1.5.5: people sign in through the company IdP (browser login) beside signed keys; the IdP's
+# principals have no role binding, so 1.5.5 admitted each on every pool.
+config_version: 1
+listen: "127.0.0.1:8080"
+providers_file: providers.busbar-1.6.yaml
+identity-providers:
+  admin-tokens: {module: admin-tokens, settings: {sha256: e128c9f699f7001271dd416294593f0d4216983db396a11a56007f658696fe8a}}
+  sso:
+    module: oidc
+    settings: {issuer: "https://idp.example", client_id: busbar-web, client_secret: {env: SSO_SECRET}}
+    browser_login: {max_failures: 3}
+auth:
+  chain: [keys, sso]
+  signing_key: { file: /var/lib/busbar/signing.key }
+  admin_auth: [admin-tokens]
+  role_bindings:
+    sso:
+      "*":
+        allowed_pools:
+        - "*"
+providers:
+  anthropic:
+    api_key: { env: ANTHROPIC_KEY }
+models:
+  claude:
+    provider: anthropic
+pools:
+  default:
+    members:
+      - model: claude
+store: { module: memory }

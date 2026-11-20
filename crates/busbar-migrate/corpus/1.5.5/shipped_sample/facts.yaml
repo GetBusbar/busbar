@@ -1,4 +1,10 @@
 # v1.5.5 shipped this file as config.yaml, with its providers.yaml.
 operator_modules: [admin-tokens]
 env:
+  ZAI_KEY: "corpus-zai-key"
+  VAR: "corpus-var"
+  OPENAI_KEY: "corpus-openai-key"
+  GEMINI_KEY: "corpus-gemini-key"
+  AWS_BEDROCK_CREDS: "AKIACORPUSTEST:corpus-secret"
+  ANTHROPIC_KEY: "corpus-anthropic-key"
   BUSBAR_ADMIN_TOKEN: corpus-admin-token
