@@ -101,7 +101,7 @@ The thousands digit is the area.
 | [BUSBAR-3117](/docs/1.6/errors/BUSBAR-3117/) | A global limit or timing setting is out of range | 1.6.0 |
 | [BUSBAR-3118](/docs/1.6/errors/BUSBAR-3118/) | A rate card or fee is invalid | 1.6.0 |
 | [BUSBAR-3119](/docs/1.6/errors/BUSBAR-3119/) | A group's limits are invalid | 1.6.0 |
-| [BUSBAR-3120](/docs/1.6/errors/BUSBAR-3120/) | The store block is missing or names no module | 1.6.0 |
+| [BUSBAR-3120](/docs/1.6/errors/BUSBAR-3120/) | A feature needs a store the config does not name, or the store block names no module | 1.6.0 |
 | [BUSBAR-3121](/docs/1.6/errors/BUSBAR-3121/) | A secret reference or secret module setting is invalid | 1.6.0 |
 | [BUSBAR-3122](/docs/1.6/errors/BUSBAR-3122/) | A metadata host list entry can never match | 1.6.0 |
 | [BUSBAR-3123](/docs/1.6/errors/BUSBAR-3123/) | A provider definition is invalid | 1.6.0 |

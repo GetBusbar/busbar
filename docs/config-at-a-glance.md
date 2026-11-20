@@ -142,7 +142,7 @@ and of each other; absent = that plane's traffic bills `0`, no refusal.
 ## Durability: [`store`](configuration.md#store)
 
 ```yaml
-store:                          # REQUIRED (no default; BUSBAR-3120 when absent)
+store:                          # optional: absent = no store (features that keep records are refused, BUSBAR-3120)
   module: memory                # compiled-in, EPHEMERAL
   # module: <store-plugin>      # a durable store = a signed kind:store plugin tarball
   # settings: { }               #   (needs plugins.enabled + the tarball in plugins.dir); the plugin's own settings
