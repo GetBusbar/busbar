@@ -37,19 +37,32 @@ pub(crate) fn www_authenticate(
     out
 }
 
-/// A refused request's challenge head fields: the JSON content type and the challenge itself
-/// (the bare `Bearer` when the challenge is not a valid header value).
+/// A refused request's challenge, rendered: `status`, the head fields (the JSON content type and
+/// the challenge itself, the bare `Bearer` when the challenge is not a valid header value) and the
+/// JSON body. Spelled only on a refusal.
 #[cold]
-pub(crate) fn challenge_fields(challenge: String) -> crate::plane_driver::HeadFields {
+#[inline(never)]
+pub(crate) fn challenge_rendered(
+    status: u32,
+    challenge: String,
+    body: &crate::auth::challenge::ChallengeBody<'_>,
+) -> crate::plane_driver::Rendered {
     let www_authenticate = if axum::http::HeaderValue::from_str(&challenge).is_ok() {
         challenge.into_bytes()
     } else {
         b"Bearer".to_vec()
     };
-    vec![
-        (b"content-type".to_vec(), b"application/json".to_vec()),
-        (b"www-authenticate".to_vec(), www_authenticate),
-    ]
+    let mut rendered = crate::plane_driver::Rendered {
+        status,
+        fields: vec![
+            (b"content-type".to_vec(), b"application/json".to_vec()),
+            (b"www-authenticate".to_vec(), www_authenticate),
+        ],
+        body: Vec::with_capacity(128),
+    };
+    busbar_contract::json::to_writer(&mut rendered.body, body)
+        .expect("the challenge is a JSON value");
+    rendered
 }
 
 /// The personal budget group a self-serve key charges through (`user:<sub>`).
@@ -60,21 +73,6 @@ pub(crate) fn self_group(principal_id: &str) -> String {
         crate::governance::SELF_KEY_GROUP_PREFIX,
         principal_id
     )
-}
-
-/// What one self-serve mint owns: the minted key's allowed scopes, kept by the key record. The
-/// subject and the provider are lent, not copied.
-#[cold]
-pub(crate) fn self_mint_scopes(
-    allowed_scopes: Option<&[busbar_contract::records::ScopeRef]>,
-) -> Option<Vec<busbar_contract::records::ScopeRef>> {
-    allowed_scopes.map(<[busbar_contract::records::ScopeRef]>::to_vec)
-}
-
-/// A self-serve mint's store failure, as its `MintFailed` detail.
-#[cold]
-pub(crate) fn mint_store_failed(error: &dyn std::fmt::Display) -> String {
-    error.to_string()
 }
 
 /// The audit row of a token exchange refused because its verified principal is held (`auth:<module>`
@@ -88,20 +86,4 @@ pub(crate) fn exchange_principal_held(module: &str) {
         busbar_contract::vocab::OUTCOME_REFUSED,
         crate::audit::auditlog::PLUGIN_REFUSAL_PRINCIPAL,
     );
-}
-
-/// `auth::self_keys`: the persist of a self-serve key's personal budget group, which a subject's
-/// first mint installs once (every later mint finds it installed and persists nothing). The leaf is
-/// handed in; the actor is named once here, for the persist that outlives the transaction.
-#[cold]
-pub(crate) fn first_self_group_persist(
-    installed: &std::sync::Arc<crate::state::App>,
-    leaf: String,
-    actor: &str,
-) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
-    crate::governance::group_provision::persist_provisioned_group_async(
-        std::sync::Arc::clone(installed),
-        leaf,
-        actor.to_owned(),
-    )
 }

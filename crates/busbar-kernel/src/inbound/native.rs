@@ -7,7 +7,6 @@
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
-use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::route::RouteAuth;
 use busbar_contract::secure::SecureVec;
 use busbar_contract::services::Caller;
@@ -70,9 +69,9 @@ pub enum ArrivalRefusal {
 /// Full native class metadata beside the exact opened plane Caller. A GuestList's
 /// LineAuth projection cannot replace the route's effective class or credential header.
 pub struct NativeTarget {
-    caller: Caller,
-    mounted: Mounted,
-    auth_instances: Vec<Box<str>>,
+    pub(crate) caller: Caller,
+    pub(crate) mounted: Mounted,
+    pub(crate) auth_instances: Box<[Box<str>]>,
 }
 impl NativeTarget {
     pub fn caller(&self) -> &Caller {
@@ -100,34 +99,10 @@ pub const UNROUTED: &str = "core/unrouted";
 /// Opaque token for one sealed route. Equality of paths or wire route numbers is not
 /// equality of this binding; final completion retains this exact Arc.
 pub struct RouteBinding {
-    line: Line,
-    target: RouteTarget,
+    pub(crate) line: Line,
+    pub(crate) target: RouteTarget,
 }
 impl RouteBinding {
-    pub fn plane(
-        line: Line,
-        caller: Caller,
-        mounted: Mounted,
-        auth_instances: Vec<Box<str>>,
-    ) -> Result<Self, BindError> {
-        if caller.kind() != KindCode::Plane
-            || !matches!(&line.claimant, Claimant::Plane(name) if name.as_str() == caller.namespace().as_ref())
-            || line.route.rung != mounted.route
-            || line.route.path != mounted.pattern.as_ref()
-            || line.route.methods != mounted.methods
-        {
-            return Err(BindError::Routes);
-        }
-        Ok(Self {
-            line,
-            target: RouteTarget::Plane(NativeTarget {
-                caller,
-                mounted,
-                auth_instances,
-            }),
-        })
-    }
-
     /// Core routes keep their actual route authentication class, including admin. This
     /// constructor grants no native data authority to a core/admin route.
     pub fn core(line: Line, auth: RouteAuth) -> Result<Self, BindError> {
@@ -171,12 +146,12 @@ impl RouteBinding {
 /// Constructed with the candidate's actual immutable route and transport owners. This
 /// contains no App reference: an App may own its PreparedListener without a cycle.
 pub struct PhysicalPlan {
-    slot: Box<str>,
-    transport: Arc<dyn TransportPort>,
-    guests: GuestList,
-    routes: Vec<Arc<RouteBinding>>,
+    pub(crate) slot: Box<str>,
+    pub(crate) transport: Arc<dyn TransportPort>,
+    pub(crate) guests: GuestList,
+    pub(crate) routes: Box<[Arc<RouteBinding>]>,
     /// Where a head no line matches is bound ([`Self::with_unrouted`]); `None` = refused at arrival.
-    unrouted: Option<Arc<RouteBinding>>,
+    pub(crate) unrouted: Option<Arc<RouteBinding>>,
 }
 impl PhysicalPlan {
     /// Bind a head no sealed line matches (no route, or a route without that method) to one
@@ -191,48 +166,6 @@ impl PhysicalPlan {
     pub fn routes(&self) -> &[Arc<RouteBinding>] {
         &self.routes
     }
-    pub fn new(
-        slot: Box<str>,
-        transport: Arc<dyn TransportPort>,
-        guests: GuestList,
-        routes: Vec<RouteBinding>,
-    ) -> Result<Self, BindError> {
-        if slot.is_empty() {
-            return Err(BindError::Slot);
-        }
-        if routes.len() != guests.lines().len() {
-            return Err(BindError::Routes);
-        }
-        // Match complete sealed lines, including predicates, auth and upgrades. Every
-        // sealed line has exactly one binding; no partial candidate is published.
-        let mut ordered = Vec::with_capacity(routes.len());
-        // The bindings not yet ordered: a taken one leaves the set, so a later line matches only
-        // among the rest (order within the set does not matter, only how many match).
-        let mut remaining = routes;
-        for line in guests.lines() {
-            let at = {
-                let mut matches = remaining
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, route)| &route.line == line)
-                    .map(|(at, _)| at);
-                let at = matches.next().ok_or(BindError::Routes)?;
-                if matches.next().is_some() {
-                    return Err(BindError::Routes);
-                }
-                at
-            };
-            ordered.push(Arc::new(remaining.swap_remove(at)));
-        }
-        Ok(Self {
-            slot,
-            transport,
-            guests,
-            routes: ordered,
-            unrouted: None,
-        })
-    }
-
     fn route(&self, head: &Head) -> Result<Arc<RouteBinding>, ArrivalRefusal> {
         // The head's fields as borrowed pairs, on the stack for any ordinary head (as the framed
         // path lends them): the route match reads them and keeps nothing.

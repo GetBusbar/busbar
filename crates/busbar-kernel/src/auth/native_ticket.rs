@@ -180,7 +180,8 @@ impl Unredeemed {
             }
         }
         if self.total >= self.caps.per_node {
-            self.prune_expired(now_s);
+            // The full node's sweep, out of line: it runs only when the node's book is full.
+            self.prune_all(now_s);
             if self.total >= self.caps.per_node {
                 let earliest = self
                     .by_key
@@ -193,13 +194,14 @@ impl Unredeemed {
                 });
             }
         }
-        *self
-            .by_key
-            .entry(Box::from(key))
-            .or_default()
-            .entry(expires_at)
-            .or_insert(0) += 1;
-        self.total += 1;
+        match self.by_key.get_mut(key) {
+            Some(held) => {
+                *held.entry(expires_at).or_insert(0) += 1;
+                self.total += 1;
+            }
+            // The key's first unredeemed ticket: its name is keyed once, out of line.
+            None => self.first_hold(key, expires_at),
+        }
         Ok(())
     }
 
@@ -252,6 +254,46 @@ struct Held {
     ambiguous: bool,
 }
 
+/// A served principal's seat (plane instance, subject) as the `held` map is asked for it: the
+/// owned key the map holds and a lent `(instance, &str)` hash and compare alike, so a lookup
+/// never boxes the subject.
+trait SeatKey {
+    fn seat(&self) -> (u64, &str);
+}
+
+impl SeatKey for (u64, Box<str>) {
+    fn seat(&self) -> (u64, &str) {
+        (self.0, &self.1)
+    }
+}
+
+impl SeatKey for (u64, &str) {
+    fn seat(&self) -> (u64, &str) {
+        (self.0, self.1)
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn SeatKey + 'a> for (u64, Box<str>) {
+    fn borrow(&self) -> &(dyn SeatKey + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn SeatKey + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.seat() == other.seat()
+    }
+}
+
+impl Eq for dyn SeatKey + '_ {}
+
+/// The same hash as the owned `(u64, Box<str>)` key: the instance, then the subject as a `str`.
+impl std::hash::Hash for dyn SeatKey + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.seat(), state);
+    }
+}
+
 fn same_key(a: &VirtualKey, b: &VirtualKey) -> bool {
     a.id == b.id && a.generation_hash == b.generation_hash
 }
@@ -297,8 +339,8 @@ impl Issuers {
     /// being served there, or two are under different keys.
     fn issuer(&self, instance: u64, subject: &str) -> Option<Arc<VirtualKey>> {
         let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        // The lookup key borrows nothing from the map: the subject is boxed once per mint.
-        held.get(&(instance, Box::<str>::from(subject)))
+        // The lookup key is lent: the subject is never boxed to ask.
+        held.get(&(instance, subject) as &dyn SeatKey)
             .filter(|entry| !entry.ambiguous)
             .map(|entry| Arc::clone(&entry.key))
     }
@@ -357,39 +399,45 @@ impl Drop for Serving {
 }
 
 /// What a ticket's row says of its issue, beside the plane's own record.
-struct Binding<'d> {
+struct Binding<'a> {
     /// The issuer's governed key, as it was judged when the ticket was minted.
     key: VirtualKey,
-    /// The audience the ticket was minted for: the door it opens.
-    door: &'d str,
+    /// The audience the ticket was minted for: the door it opens. Lent by the mint, or by the row
+    /// it was read from.
+    door: &'a str,
     expires_at: u64,
 }
 
-impl<'d> Binding<'d> {
-    /// The row: the mark, the expiry, the door, the key record, then the plane's record.
+impl Binding<'_> {
+    /// The row: the mark, the expiry, the door, the key record, then the plane's record. The key
+    /// record is written into the row in place; its length word is filled in after it.
     fn seal(&self, plane_record: &[u8]) -> Option<Vec<u8>> {
-        let key = busbar_contract::json::to_vec(&self.key).ok()?;
         let door = self.door.as_bytes();
-        if key.len() + door.len() + BINDING_MARK.len() + 8 + 2 + 4 > BINDING_ROOM
-            || plane_record.len() > PLANE_RECORD_MAX
-        {
+        if plane_record.len() > PLANE_RECORD_MAX {
             return None;
         }
-        let mut row = Vec::with_capacity(
-            BINDING_MARK.len() + 8 + 2 + door.len() + 4 + key.len() + plane_record.len(),
-        );
+        let mut row = Vec::with_capacity(BINDING_ROOM + plane_record.len());
         row.extend_from_slice(BINDING_MARK);
         row.extend_from_slice(&self.expires_at.to_be_bytes());
         row.extend_from_slice(&u16::try_from(door.len()).ok()?.to_be_bytes());
         row.extend_from_slice(door);
-        row.extend_from_slice(&u32::try_from(key.len()).ok()?.to_be_bytes());
-        row.extend_from_slice(&key);
+        let len_at = row.len();
+        row.extend_from_slice(&[0; 4]);
+        busbar_contract::json::to_writer(&mut row, &self.key).ok()?;
+        let key_len = row.len() - len_at - 4;
+        if key_len + door.len() + BINDING_MARK.len() + 8 + 2 + 4 > BINDING_ROOM {
+            return None;
+        }
+        row.get_mut(len_at..len_at + 4)?
+            .copy_from_slice(&u32::try_from(key_len).ok()?.to_be_bytes());
         row.extend_from_slice(plane_record);
         Some(row)
     }
+}
 
+impl<'r> Binding<'r> {
     /// The binding of `row` and the plane's record after it; `None` for a row no bound mint wrote.
-    fn open(row: &'d [u8]) -> Option<(Self, &'d [u8])> {
+    fn open(row: &'r [u8]) -> Option<(Self, &'r [u8])> {
         let rest = row.strip_prefix(BINDING_MARK.as_slice())?;
         let (expires_at, rest) = rest.split_at_checked(8)?;
         let expires_at = u64::from_be_bytes(expires_at.try_into().ok()?);
