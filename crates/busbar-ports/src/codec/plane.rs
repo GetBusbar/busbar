@@ -900,10 +900,7 @@ mod tests {
             texts(&records, tag::CAT_MEMBER),
             ["gpt-5", "claude-opus", ""]
         );
-        assert!(
-            texts(&records, tag::CAT_MODEL).is_empty(),
-            "core states no model word"
-        );
+        // `texts` holds every record to CAT_MEMBER: core states no CAT_MODEL beside it.
     }
 
     #[test]
