@@ -1540,24 +1540,24 @@
     "number": 4005,
     "class": "auth",
     "slug": "auth-offload-saturated",
-    "title": "Auth chain offload saturated (permit not acquired; request denied fail-closed)",
+    "title": "Auth chain offload saturated (permit not acquired; request denied fail-closed) — RETIRED",
     "severity": "actionable",
-    "summary": "The auth chain could not obtain a blocking-offload permit within the wait window because the offload budget is fully in flight — an auth plugin is wedged and not returning. The chain never ran, so the credential is unverified and busbar denies fail-closed. Warned once on entry to the saturated state; recurrence logs at debug.",
-    "action": "Investigate the auth plugin — it is blocking past its timeout and starving the offload budget. Restore or restart it; the saturation clears once chain calls return within budget.",
+    "summary": "RETIRED. Nothing emits this code: it came from the kernel router auth chain, which waited for a blocking-offload permit before running the chain. That chain is deleted; the native data chain runs on the async path with no offload permit, so this state cannot occur. A login plugin that is not returning still reports as BUSBAR-4002.",
+    "action": "Nothing emits this code. See BUSBAR-4002.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-4006",
     "number": 4006,
     "class": "auth",
     "slug": "auth-chain-panicked",
-    "title": "Auth chain panicked (request denied fail-closed)",
+    "title": "Auth chain panicked (request denied fail-closed) — RETIRED",
     "severity": "actionable",
-    "summary": "The auth chain's blocking task panicked, so busbar denies the request fail-closed rather than admit an unverified credential. A panicking chain is a plugin bug. Warned once on entry to the panicking state; recurrence logs at debug.",
-    "action": "Fix the auth plugin — a panic in the chain is a bug in one of its modules. Capture the logged error and the plugin's own logs; requests are denied until it is corrected.",
+    "summary": "RETIRED. Nothing emits this code: it came from the join of the kernel router auth chain's blocking task, which is deleted. The native data chain runs on the async path with no such task to join. A panicking login plugin still reports as BUSBAR-4003.",
+    "action": "Nothing emits this code. See BUSBAR-4003.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-4007",

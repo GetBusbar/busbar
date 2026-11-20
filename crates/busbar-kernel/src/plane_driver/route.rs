@@ -21,7 +21,7 @@ pub struct SessionInput {
 }
 
 /// The operator's name of a member: the part of its lane key after the plane's separator.
-pub(super) fn operator_name(key: &[u8]) -> &[u8] {
+pub(crate) fn operator_name(key: &[u8]) -> &[u8] {
     let sep = crate::governance::PLANE_LANE_SEP as u8;
     key.iter()
         .position(|b| *b == sep)
@@ -231,6 +231,13 @@ pub trait FarEnd: Sync {
 
     fn constrain(&self, token: &Pass<Route>, constraint: super::hooks::Constraint) {
         let _ = (token, constraint);
+    }
+
+    /// The needs (W_NEEDS) the walk's next picks are made under: from now on only a member whose
+    /// capacity meets every one is taken, and the hooks are shown only those. A far end that walks no
+    /// capacities (the default) takes none.
+    fn need(&self, token: &Pass<Route>, needs: &[super::port_upstream::Need]) {
+        let _ = (token, needs);
     }
 
     fn attempt_span(&self, token: &Pass<Route>) -> tracing::Span {

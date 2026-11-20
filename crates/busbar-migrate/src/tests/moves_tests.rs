@@ -137,6 +137,58 @@ fn the_card_moves_by_the_declared_map_with_every_class_explicit_and_exact() {
     assert_eq!(report.len(), 3, "{report:?}");
 }
 
+/// UPG-FIX-2: a plane's legacy map names its 1.5.5 fee (`per_request_fee`) as its fee class, as
+/// plane-llm declares it. The fee is priced by `fees`, never by a card lane: the moved card holds no
+/// fee class (a card naming one is refused BUSBAR-3118 at boot), and the fee figure moves exactly.
+#[test]
+fn the_moved_card_prices_no_fee_class_and_the_fee_moves_exactly() {
+    let mut plane = legacy();
+    plane.classes.extend([
+        (
+            "per_request_fee".to_owned(),
+            busbar_contract::plane::PER_REQUEST.to_owned(),
+        ),
+        (
+            "per_session_fee".to_owned(),
+            busbar_contract::plane::PER_SESSION.to_owned(),
+        ),
+    ]);
+    let moves = Moves {
+        legacy: Some(plane),
+        ..Moves::default()
+    };
+    let (after, _) = moved(
+        "rate_card:\n  m: {a_utok: 3, input_utok: 2}\n  n: {b_utok: 4}\nper_request_fee: 7\n",
+        &moves,
+    )
+    .unwrap();
+    let exact = |n: i32| crate::migrate_1_6::exact_rate(&Value::from(n)).map(|(v, _)| v);
+    for lane in ["m", "n"] {
+        let units = at(&after, &["xyz", "rate_card", lane, "units"]).expect("lane units");
+        for fee in [
+            busbar_contract::plane::PER_REQUEST,
+            busbar_contract::plane::PER_SESSION,
+        ] {
+            assert!(
+                units.get(fee).is_none(),
+                "lane {lane} must not price the fee class {fee}: {units:?}"
+            );
+        }
+    }
+    let m = at(&after, &["xyz", "rate_card", "m", "units"]).expect("m");
+    assert_eq!(m.get("a").cloned(), exact(3));
+    assert_eq!(m.get("in").cloned(), exact(2));
+    assert_eq!(m.get("w").cloned(), exact(2));
+    assert_eq!(m.get("b").cloned(), Some(Value::from(0)));
+    let n = at(&after, &["xyz", "rate_card", "n", "units"]).expect("n");
+    assert_eq!(n.get("b").cloned(), exact(4));
+    assert_eq!(n.get("a").cloned(), Some(Value::from(0)));
+    assert_eq!(
+        at(&after, &["xyz", "fees", "per_request"]).and_then(ValueExt::as_u64),
+        Some(7)
+    );
+}
+
 #[test]
 fn an_undeclared_card_field_a_class_priced_twice_or_a_templated_rate_refuses() {
     let moves = Moves {

@@ -684,7 +684,10 @@ fn tls_server_signed_with(
 }
 
 /// STARTTLS over a plain conn, then the upgraded conn's channel binding.
-async fn upgraded_binding(ca: Vec<u8>, acceptor: TlsAcceptor) -> Box<[u8]> {
+async fn upgraded_binding(
+    ca: Vec<u8>,
+    acceptor: TlsAcceptor,
+) -> crate::tls::client::EndPointBinding {
     let (l, addr) = listener().await;
     serve_tls_echo(l, acceptor);
     let io = test_io();
