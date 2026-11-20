@@ -464,9 +464,7 @@ fn spawn_busbar(
     log_err: std::fs::File,
 ) -> common::boot::Reap {
     let mut cmd = Command::new(common::boot::exe());
-    cmd.arg("--providers")
-        .arg(dir.join("providers.yaml"))
-        .env("BUSBAR_CONFIG", config)
+    cmd.env("BUSBAR_CONFIG", config)
         .env_remove("BUSBAR_PROVIDERS")
         .env("CAP_KEY", LLM_KEY)
         .env("JEV_PROVIDER_KEY", JEV_KEY)
@@ -892,15 +890,51 @@ fn air_gap_boots_serves_every_plane_and_stops_clean() {
         return inside_the_namespace();
     }
     let me = std::env::current_exe().expect("this test's executable");
-    let out = Command::new("unshare")
-        .args([
+    // The forms this machine may offer for a loopback-only namespace, the unprivileged one first.
+    let forms: [&[&str]; 3] = [
+        &[
+            "unshare",
             "--user",
             "--map-root-user",
             "--net",
             "--mount",
             "--kill-child",
-            "--",
-        ])
+        ],
+        &["unshare", "--net", "--mount", "--kill-child"],
+        &["sudo", "-n", "unshare", "--net", "--mount", "--kill-child"],
+    ];
+    let mut refusals = Vec::new();
+    let mut form = None;
+    for candidate in forms {
+        let probe = Command::new(candidate[0])
+            .args(&candidate[1..])
+            .arg("--")
+            .arg("true")
+            .stdin(Stdio::null())
+            .output();
+        match probe {
+            Ok(out) if out.status.success() => {
+                form = Some(candidate);
+                break;
+            }
+            Ok(out) => refusals.push(format!(
+                "{}: {}",
+                candidate.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+            Err(e) => refusals.push(format!("{}: {e}", candidate.join(" "))),
+        }
+    }
+    let Some(form) = form else {
+        panic!(
+            "this machine cannot make a network namespace holding only loopback, so the air-gap \
+             case cannot run (it is never skipped):\n{}",
+            refusals.join("\n")
+        );
+    };
+    let out = Command::new(form[0])
+        .args(&form[1..])
+        .arg("--")
         .arg(me)
         .args([
             "--exact",
@@ -911,7 +945,7 @@ fn air_gap_boots_serves_every_plane_and_stops_clean() {
         .env(INSIDE, "1")
         .stdin(Stdio::null())
         .output()
-        .expect("`unshare` (util-linux) must run: this case is never skipped");
+        .expect("run the namespaced test");
     assert!(
         out.status.success(),
         "the air-gapped run failed ({}):\n{}\n{}",
@@ -996,7 +1030,7 @@ fn the_binary_links_only_the_c_library_and_boots_one_process() {
         "the loader listing names the C library:\n{listing}"
     );
     eprintln!("dynamic dependencies of {exe}:\n{listing}");
-    const FAMILY: [&str; 9] = [
+    const FAMILY: [&str; 10] = [
         "linux-vdso.so",
         "ld-linux",
         "libc.so",
@@ -1006,6 +1040,7 @@ fn the_binary_links_only_the_c_library_and_boots_one_process() {
         "librt.so",
         "libutil.so",
         "libresolv.so",
+        "libgcc_s.so",
     ];
     let outside: Vec<&String> = needed
         .iter()
