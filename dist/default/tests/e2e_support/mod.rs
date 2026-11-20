@@ -310,6 +310,8 @@ pub struct Deployment {
     /// The `public_url` written instead of the loopback `http://` default (an `https` origin a
     /// plane publishes callbacks under, while the listener itself stays plaintext loopback).
     public_url_override: Option<String>,
+    /// `auth.role_bindings` written as block YAML (two-space indented under `role_bindings:`).
+    role_bindings: String,
 }
 
 impl Deployment {
@@ -338,6 +340,7 @@ impl Deployment {
             chain: "[keys]".to_owned(),
             admin_auth: "[admin-tokens]".to_owned(),
             public_url_override: None,
+            role_bindings: String::new(),
         }
     }
 
@@ -412,6 +415,14 @@ impl Deployment {
         if !self.sections.ends_with('\n') {
             self.sections.push('\n');
         }
+        self
+    }
+
+    /// An `auth.role_bindings` entry for the identity provider `provider`: every role of it is
+    /// bound to `binding` (flow YAML, e.g. `{ allowed_streams: ["*"] }`).
+    pub fn role_binding(mut self, provider: &str, binding: &str) -> Deployment {
+        self.role_bindings
+            .push_str(&format!("    {provider}:\n      \"*\": {binding}\n"));
         self
     }
 
@@ -541,7 +552,7 @@ limits:
   chain: {chain}
   signing_key: {{ file: "{signing}" }}
   admin_auth: {admin_auth}
-{providers}{sections}"#,
+{role_bindings}{providers}{sections}"#,
                 data = self.data,
                 admin = self.admin,
                 public_url = self.public_url(),
@@ -550,6 +561,11 @@ limits:
                 sections = self.sections,
                 chain = self.chain,
                 admin_auth = self.admin_auth,
+                role_bindings = if self.role_bindings.is_empty() {
+                    String::new()
+                } else {
+                    format!("  role_bindings:\n{}", self.role_bindings)
+                },
             ),
         )
         .expect("write config.yaml");
@@ -817,6 +833,22 @@ pub fn realtime_section(extra: &str) -> String {
     format!(
         "streams:\n  models:\n    test-model:\n      provider: rt\n  session:\n    model: \
          test-model\n  context_window_tokens: 16384\n{extra}"
+    )
+}
+
+/// The streaming plane's one Gemini Live provider `gm` at `base_url`, which only that plane
+/// reaches; the model `test-gemini` the Gemini door's sessions dial is the plane's own member,
+/// written in its section by [`gemini_section`].
+pub fn gemini_live(deployment: Deployment, base_url: &str) -> Deployment {
+    deployment.non_llm_provider("gm", "gemini", base_url)
+}
+
+/// The streaming plane's section for the Gemini Live door: its one member, `test-gemini` on the
+/// provider `gm` of [`gemini_live`], is the session's model; `extra` is appended inside it.
+pub fn gemini_section(extra: &str) -> String {
+    format!(
+        "streams:\n  models:\n    test-gemini:\n      provider: gm\n  session:\n    model: \
+         test-gemini\n  context_window_tokens: 16384\n{extra}"
     )
 }
 
