@@ -67,7 +67,7 @@ impl RecordRows for AtomicRows {
         for predicate in &request.predicates {
             let held = state
                 .rows
-                .get(&(predicate.schema.clone(), predicate.key.clone()));
+                .get(&(predicate.schema.to_string(), predicate.key.clone()));
             let matches = match &predicate.expected {
                 Expected::Absent => held.is_none(),
                 Expected::Bytes(bytes) => held == Some(bytes),
@@ -85,10 +85,10 @@ impl RecordRows for AtomicRows {
                 Mutation::Put { schema, key, value } => {
                     state
                         .rows
-                        .insert((schema.clone(), key.clone()), value.clone());
+                        .insert((schema.to_string(), key.clone()), value.clone());
                 }
                 Mutation::Delete { schema, key } => {
-                    state.rows.remove(&(schema.clone(), key.clone()));
+                    state.rows.remove(&(schema.to_string(), key.clone()));
                 }
                 Mutation::DeleteRange {
                     schema,
