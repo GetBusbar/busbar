@@ -580,8 +580,8 @@ members = ["."]
 # 4a91545 re-aims them onto the current root fixtures and hook model (the door-era bea7485 named removed root items);
 # line/all 5d10b41 ports admin_application onto the native path (the hook as the MIN-3 image test-libs builds).
 busbar-hook-webrequest = { git = "https://git.getbusbar.dev/GetBusbar/busbar-hook-webrequest", rev = "089dce92c88b6ecc883ce2e2c0010ecd04e84e6d" }
-busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite", rev = "2ca84cce797d58f4b9464f1cea203a4bdf4f8a82" }
-busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "3d4c38d7a0c7f7386eebc51bbee643bc5dc61ded" }
+busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite", rev = "08d0e8d320a50e9ef5215e4d970ea320382974bc" }
+busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "ffccef448125a178f0d1c1102d7a6440b2e898ea" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header.
 busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "1f90d74f5959acd8d565a64cdc9d723dcee17394" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
@@ -647,7 +647,7 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # (upgrade cell BOOT-W15). d7a62c4 is 5927d5e plus the upsert-by-id fix (492c728, busbar-store-memory fj#44):
 # a parented upserted plane record is keyed on its own id, so get/delete by (kind, id) reach it.
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
-busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "01db3f64708d576305fe623188766d0d99fd2314" }
+busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "d3b87b2aaab54b4dcf3c8857f47e04bb1169fee3" }
 # Published MIN-3 MCP implementation, linked through its PLUGIN header.
 busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "47ebc2c818ae52f0dddf98cc9035f74b35cf8d7f" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header.
