@@ -1649,8 +1649,8 @@ async fn a_member_down_verdict_on_the_callers_own_credential_never_takes_the_sha
     ] {
         let r = rig(
             &[
-                ("a.test", Script::Answer(500, None, vec![b"down"])),
-                ("b.test", Script::Answer(500, None, vec![b"down"])),
+                ("a.test", Script::Answer(400, None, vec![b"down"])),
+                ("b.test", Script::Answer(400, None, vec![b"down"])),
             ],
             OnExhausted::Status503,
             None,
