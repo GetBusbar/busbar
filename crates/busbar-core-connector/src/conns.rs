@@ -1770,7 +1770,7 @@ impl Conns for Connector {
     ) -> Result<usize, ConnError> {
         let (_, held) = self.slab.get(caller, conn)?;
         let native = held.native.as_ref().ok_or(ConnError::Closed)?;
-        // A WebSocket upstream carries messages after its open: the write's `end` and `text` are the
+        // A message-framing upstream carries messages after its open: the write's `end` and `text` are the
         // message's. An HTTP exchange handed its whole request over at the open.
         if native.carries_messages() {
             return self.write_native_message(
