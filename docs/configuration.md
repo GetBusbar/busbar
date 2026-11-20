@@ -74,7 +74,6 @@ The environment variables Busbar reads by design (excluding test-only `BUSBAR_T_
 | Variable | Where read | Purpose / default |
 |---|---|---|
 | `BUSBAR_CONFIG` | boot (config path) | Path to `config.yaml`. Default: `/etc/busbar/config.yaml`. **The one bootstrap env var**: it locates config.yaml itself. Overridden by the `-c`/`--config` flag. |
-| `RUST_LOG` | logging init | Console log filter; logs always go to stderr. A bare level (`error`, `warn`, `info`, `debug`, `trace`, or `off`) or comma-separated per-target directives over a default level, e.g. `busbar=debug,hyper=warn` or `info,busbar::request=debug` (the per-request `request finished` summary alone). Default: `info`. A value that is not a filter stops boot with `BUSBAR-9007`. See [Observability](observability.md). |
 | *(each provider's `api_key: { env: VAR }` reference)* | secret resolution at boot | The env var **named by** the secret reference holds that provider's upstream credential. Resolved once at boot per provider; unset is a fatal boot error (use `api_key: none` for a keyless upstream). |
 | *(any `${VAR}` in `config.yaml`)* | config load | Expanded before YAML is parsed. Unset → fatal boot error. |
 
