@@ -37,6 +37,9 @@ pub enum PlaneOut<'o> {
         carrier: u32,
         outbound: u32,
     },
+    /// 1.6 growth, T_PROTOCOL: the protocol word of the exchange the UpCarrier or UpNew right before it opened
+    /// (that exchange's carrier is CARRIER_DEFAULT). Core picks the client transport whose D_PROTOCOL is the word.
+    UpProtocol(&'o str),
     /// Factual echo of the host-selected descriptor; never an execution admission.
     ResourceEcho(busbar_plugin_abi::resource_admission::DescriptorEcho<'o>),
     UpMethod(&'o str),
