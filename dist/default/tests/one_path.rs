@@ -152,22 +152,27 @@ fn yaml_text(text: &str) -> String {
     serde_json::to_string(text).expect("a YAML-compatible string")
 }
 
-/// The registration body every plane's destination is written with: the URL, the key pin and the
-/// CA, the same core fields for every plane (ARCH-PLAN D2, D2a).
-fn registration(indent: &str, d: &Destination, path: &str) -> String {
+/// The TLS identity of a destination as core's upstream grammar writes it, the same keys for every
+/// plane's registration and every providers-library entry (ARCH-PLAN D2, D2a): the operator's CA
+/// (`tls.trust`) and, when written, the key pin (`tls.pin_spki`).
+fn tls_block(indent: &str, d: &Destination) -> String {
     let pin = d.pin.as_ref().map_or_else(String::new, |pin| {
-        format!(
-            "{indent}  pin: {{ mechanism: cert_spki, key: \"{}\" }}\n",
-            pin.tagged
-        )
+        format!("{indent}  pin_spki: [\"{}\"]\n", pin.spki)
     });
     format!(
-        "{indent}{name}:\n{indent}  url: \"https://{host}:{port}{path}\"\n{pin}\
-         {indent}  tls: {{ ca_cert_pem: {ca} }}\n",
+        "{indent}tls:\n{pin}{indent}  trust: {ca}\n",
+        ca = yaml_text(&d.ca_pem)
+    )
+}
+
+/// One plane registration: the URL and its TLS identity.
+fn registration(indent: &str, d: &Destination, path: &str) -> String {
+    format!(
+        "{indent}{name}:\n{indent}  url: \"https://{host}:{port}{path}\"\n{tls}",
         name = d.name,
         host = d.host,
         port = d.port,
-        ca = yaml_text(&d.ca_pem),
+        tls = tls_block(&format!("{indent}  "), d),
     )
 }
 

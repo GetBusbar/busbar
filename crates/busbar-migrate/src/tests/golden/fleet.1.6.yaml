@@ -8,7 +8,9 @@ auth:
   chain: [keys, sso]
   role_bindings:
     sso:
-      "*": {}
+      "*":
+        allowed_pools:
+        - "*"
 
 models:
   claude:
