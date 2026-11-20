@@ -16,7 +16,6 @@ use crate::plane_driver::port_session::{Calls, Effects, UpExchange};
 use crate::plane_driver::port_upstream::{
     Candidate, ProbeOutcome, SendFailed, UpOpen, UpReply, UpSend, Whole,
 };
-use crate::probe::ProbeTarget;
 
 struct Live;
 
