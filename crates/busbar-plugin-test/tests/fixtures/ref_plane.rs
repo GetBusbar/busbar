@@ -101,7 +101,12 @@ impl Open for RefPlane {
 }
 
 /// The client's answer: RESPOND `status`, the PAIRs, the body, END.
-fn respond(out: &mut Out<'_>, status: u32, pairs: &[(&str, &[u8])], body: &[u8]) -> Result<(), Fail> {
+fn respond(
+    out: &mut Out<'_>,
+    status: u32,
+    pairs: &[(&str, &[u8])],
+    body: &[u8],
+) -> Result<(), Fail> {
     out.put_pod(t::RESPOND, &p::Respond { status, flags: 0 })?;
     for (name, value) in pairs {
         out.put_pair(record::PAIR, name, value)?;
@@ -158,7 +163,9 @@ impl Plane for RefPlane {
         let offer = std::str::from_utf8(body.get())
             .ok()
             .filter(|offer| !offer.is_empty())
-            .ok_or_else(|| Fail::refused_because(R_INVALID, "the body is not a session description"))?;
+            .ok_or_else(|| {
+                Fail::refused_because(R_INVALID, "the body is not a session description")
+            })?;
         out.put_pod_tail(
             t::RENDEZVOUS,
             &p::RendezvousRec {
@@ -208,9 +215,10 @@ impl Plane for RefPlane {
                 Ok(())
             }
             p::FROM_CLIENT if s.answered && flags & (p::P_TEXT | p::P_BINARY) != 0 => {
-                let (stream, payload) = bytes
-                    .split_first_chunk::<STREAM_ID>()
-                    .ok_or_else(|| Fail::refused_because(R_INVALID, "a message has no stream id"))?;
+                let (stream, payload) =
+                    bytes.split_first_chunk::<STREAM_ID>().ok_or_else(|| {
+                        Fail::refused_because(R_INVALID, "a message has no stream id")
+                    })?;
                 out.put_pod_tail(
                     t::EX_MSG,
                     &p::ExMsg {
