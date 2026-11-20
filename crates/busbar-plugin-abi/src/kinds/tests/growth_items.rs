@@ -178,13 +178,8 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
         &[],
     );
     assert_eq!(
-        (
-            hook::S_CONTENT_TYPE,
-            hook::S_STAGE_MEMBER,
-            hook::S_GROUP,
-            hook::S_PLANE
-        ),
-        (0x116, 0x117, 0x118, 0x119)
+        (hook::S_CONTENT_TYPE, hook::S_STAGE_MEMBER, hook::S_GROUP),
+        (0x116, 0x117, 0x118)
     );
 
     use transport::tag as t;
