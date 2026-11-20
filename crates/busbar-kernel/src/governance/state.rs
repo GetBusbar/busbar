@@ -394,15 +394,18 @@ impl GovState {
         self.denylist.contains(sub)
     }
 
-    /// Have `cut` fired when `sub` is revoked (at once, if it already is), for as long as the
-    /// returned watch is held: how a live connection learns that a credential or grant one of its
-    /// requests was admitted on was revoked, here or on a peer (read by the revocation re-sync).
+    /// Have `cut` fired when `key` is revoked, when its row is published disabled, rotated or
+    /// deleted, or when `until` (the admitted standing's expiry, Unix seconds) passes (at once, if
+    /// any already has), for as long as the returned watch is held: how a live connection learns
+    /// that a key one of its requests was admitted on no longer stands, here or on a peer (read
+    /// by the revocation re-sync).
     pub fn watch_revocation(
         &self,
-        sub: &str,
+        key: &Arc<VirtualKey>,
+        until: Option<u64>,
         cut: &Arc<super::revocation::RevocationCut>,
     ) -> super::revocation::RevocationWatch {
-        self.denylist.watch(sub, cut)
+        self.denylist.watch(&key.id, Some(key), until, cut)
     }
 
     #[must_use]

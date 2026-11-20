@@ -26,7 +26,7 @@ use busbar_contract::export_calls::{
     Delivered as Queued, ExportCalls, ExportCustodyLevel, ExportDropReason, ExportLossKind,
     ExportObservation, ExportObserver, Family, RecorderRequirements, ServeRequest, Served,
 };
-use busbar_contract::route::{Route, RouteAuth, RouteMethod};
+use busbar_contract::route::Route;
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::fail::CallError;
 use busbar_plugin_abi::host_side::caller::{CallStack, InstanceLimits};
@@ -114,14 +114,7 @@ pub fn mint_delivery() -> u64 {
     }
 }
 
-/// The streams of a D_STREAMS mask, ascending (`ExportStream::ALL` order).
-#[must_use]
-pub fn stream_ids(mask: u32) -> Vec<u8> {
-    (0..x::STREAM_COUNT)
-        .filter(|s| mask & (1 << s) != 0)
-        .map(|s| s as u8)
-        .collect()
-}
+pub use crate::off_path::export_pump::stream_ids;
 
 struct Line {
     stream: u8,
@@ -180,16 +173,18 @@ struct Shared {
 }
 
 impl Shared {
+    /// The host clock's present moment as an `Instant`: its one reading, converted, never an OS read here.
+    fn now(&self) -> Instant {
+        self.clock.instant(Deadline::at(self.clock.now().mono_ns))
+    }
+
     fn lifecycle(&self) -> MutexGuard<'_, Lifecycle> {
         self.lifecycle.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn expired(&self) -> bool {
         self.abort.load(Ordering::Acquire)
-            || self
-                .lifecycle()
-                .deadline
-                .is_some_and(|d| Instant::now() >= d)
+            || self.lifecycle().deadline.is_some_and(|d| self.now() >= d)
     }
 
     fn abort(&self) {
@@ -208,14 +203,14 @@ impl Shared {
     }
 
     fn wait_retry(&self, wait: Duration) {
-        let until = Instant::now() + wait;
+        let until = self.now() + wait;
         let mut queue = self.lock();
         loop {
             if self.expired() {
                 return;
             }
             let deadline = self.lifecycle().deadline.map_or(until, |d| d.min(until));
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            let Some(left) = deadline.checked_duration_since(self.now()) else {
                 return;
             };
             let (next, _) = self
@@ -530,7 +525,7 @@ impl PortDoor {
         let mut life = self.shared.lifecycle();
         while !life.finished {
             let until = life.deadline.unwrap_or(deadline);
-            let Some(left) = until.checked_duration_since(Instant::now()) else {
+            let Some(left) = until.checked_duration_since(self.shared.now()) else {
                 break;
             };
             let (next, _) = self
@@ -598,20 +593,8 @@ impl PortDoor {
             ms => Duration::from_millis(u64::from(ms)),
         };
         let streams = stream_ids(port.streams());
-        let routes = port
-            .scopes()
-            .iter()
-            .map(|scope| Route {
-                path: scope.path.to_string(),
-                method: RouteMethod::Get,
-                auth: RouteAuth::None,
-            })
-            .collect();
-        let public_routes = port
-            .scopes()
-            .iter()
-            .map(|scope| scope.path.to_string())
-            .collect();
+        let routes = crate::off_path::export_pump::routes(port.scopes());
+        let public_routes = crate::off_path::export_pump::public_routes(port.scopes());
         let shared = Arc::new(Shared {
             binding: ArcSwap::from_pointee(ExportBinding { port, disk }),
             observer,
@@ -647,15 +630,14 @@ impl PortDoor {
         let mut pump = self.pump.lock().unwrap_or_else(|p| p.into_inner());
         let mut life = self.shared.lifecycle();
         if pump.is_some() || self.shared.stop.load(Ordering::Acquire) {
-            return Err(format!(
-                "the export pump for `{}` is already started or stopped",
-                self.shared.label
+            return Err(crate::cold::export_pump::already_started(
+                &self.shared.label,
             ));
         }
         life.finished = false;
         let shared = Arc::clone(&self.shared);
         match std::thread::Builder::new()
-            .name(format!("export-{}", shared.label))
+            .name(crate::cold::export_pump::thread_name(&shared.label))
             .spawn(move || shared.pump())
         {
             Ok(worker) => {
@@ -664,9 +646,9 @@ impl PortDoor {
             }
             Err(error) => {
                 life.finished = true;
-                Err(format!(
-                    "the export pump for `{}` could not start: {error}",
-                    self.shared.label
+                Err(crate::cold::export_pump::start_failed(
+                    &self.shared.label,
+                    &error,
                 ))
             }
         }
@@ -744,13 +726,7 @@ impl PortDoor {
                     body.extend_from_slice(bytes)
                 })
         })
-        .map_err(|e| {
-            format!(
-                "export instance `{}` did not render ({})",
-                self.shared.label,
-                why(&e)
-            )
-        })?;
+        .map_err(|e| crate::cold::export_pump::render_failed(&self.shared.label, &e))?;
         Ok(body)
     }
 }
@@ -834,13 +810,7 @@ impl ExportCalls for PortDoor {
                     response.body.extend_from_slice(bytes);
                 })
         })
-        .map_err(|error| {
-            format!(
-                "export instance `{}` did not render ({})",
-                self.shared.label,
-                why(&error)
-            )
-        })?;
+        .map_err(|error| crate::cold::export_pump::render_failed(&self.shared.label, &error))?;
         Ok(response)
     }
 
@@ -887,7 +857,7 @@ impl ExportCalls for PortDoor {
             .iter()
             .any(|s| s.scope == x::SCOPE_HOOKS)
         {
-            return Err("this instance renders no hook families".to_string());
+            return Err(crate::cold::export_pump::no_hook_families());
         }
         self.render(&binding, x::SCOPE_HOOKS, families)
     }
@@ -897,7 +867,7 @@ impl ExportCalls for PortDoor {
     }
 
     fn serve(&self, _req: &ServeRequest<'_>) -> Result<Served, String> {
-        Err("a MIN-3 export instance serves no routes of its own".to_string())
+        Err(crate::cold::export_pump::serves_no_routes())
     }
 
     fn shed(&self, kind: ExportLossKind) {
@@ -932,15 +902,6 @@ fn same_shape(served: &dyn ExportPort, next: &dyn ExportPort) -> bool {
             .iter()
             .zip(next.scopes())
             .all(|(a, b)| a.scope == b.scope && a.path == b.path)
-}
-
-/// Core's words for a port error: the code only, never the plugin's text (§12.16).
-fn why(e: &PortError) -> String {
-    match e {
-        PortError::Refused { code, .. } => format!("refused, code {code}"),
-        PortError::Failed { code, .. } => format!("failed, code {code}"),
-        PortError::Call(c) => format!("{c:?}"),
-    }
 }
 
 /// The FAMILY_* of a recorder family kind. Untyped families render as gauges: the MIN-3 snapshot has no

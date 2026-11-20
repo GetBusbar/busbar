@@ -31,15 +31,11 @@ pub(crate) enum Does {
     Writes,
 }
 
-/// One row of the conversion.
+/// One row of the conversion (each row's `was`/`now` is a comment beside it).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Row {
     /// The row's name in reports and tests.
     pub(crate) id: &'static str,
-    /// What v1.5.5 did.
-    pub(crate) was: &'static str,
-    /// What 1.6.0 does, for every install.
-    pub(crate) now: &'static str,
     /// What the upgrade does.
     pub(crate) does: Does,
 }
@@ -48,58 +44,58 @@ pub(crate) struct Row {
 pub(crate) const TABLE: &[Row] = &[
     Row {
         id: "proxy-name-lookup",
-        was: "behind HTTPS_PROXY / HTTP_PROXY / ALL_PROXY the proxy looked up the provider's name",
-        now: "the engine looks the name up, checks every address, and asks the proxy to connect \
-              to the checked address; `outbound.proxy_resolution: proxy` is an operator's \
-              deliberate choice and is never written by the upgrade",
+        // was: "behind HTTPS_PROXY / HTTP_PROXY / ALL_PROXY the proxy looked up the provider's name",
+        // now: "the engine looks the name up, checks every address, and asks the proxy to connect \
+        //   to the checked address; `outbound.proxy_resolution: proxy` is an operator's \
+        //   deliberate choice and is never written by the upgrade",
         does: Does::Reports,
     },
     Row {
         id: "proxy-over-tls",
-        was: "a proxy address written https:// was reached over TLS",
-        now: "the same: the engine runs its own TLS session to the proxy",
+        // was: "a proxy address written https:// was reached over TLS",
+        // now: "the same: the engine runs its own TLS session to the proxy",
         does: Does::Nothing,
     },
     Row {
         id: "proxy-exemptions",
-        was: "NO_PROXY exempted the hosts it listed",
-        now: "the same list; a host that does not read back unchanged is never exempt",
+        // was: "NO_PROXY exempted the hosts it listed",
+        // now: "the same list; a host that does not read back unchanged is never exempt",
         does: Does::Nothing,
     },
     Row {
         id: "plaintext-provider",
-        was: "a provider whose base_url is http:// on a private or loopback host was sent to in \
-              the clear, credential included, with no setting",
-        now: "no address is exempt: plaintext to a provider needs the dialling plane's \
-              `insecure_transport: { accept: plaintext, reason: \"...\" }`; the upgrade writes it \
-              on each plane that serves a 1.5.5 http:// provider (owner, UD-60), with a warning \
-              and an audit row per provider, except for a credential to a host that is not \
-              loopback, which 1.6.0 never sends in clear: that provider is reported",
+        // was: "a provider whose base_url is http:// on a private or loopback host was sent to in \
+        //   the clear, credential included, with no setting",
+        // now: "no address is exempt: plaintext to a provider needs the dialling plane's \
+        //   `insecure_transport: { accept: plaintext, reason: \"...\" }`; the upgrade writes it \
+        //   on each plane that serves a 1.5.5 http:// provider (owner, UD-60), with a warning \
+        //   and an audit row per provider, except for a credential to a host that is not \
+        //   loopback, which 1.6.0 never sends in clear: that provider is reported",
         does: Does::Writes,
     },
     Row {
         id: "idle-connections",
-        was: "`limits.pool_max_idle_per_host` was divided across the worker threads",
-        now: "the same figure, divided across the cores, at least one per core",
+        // was: "`limits.pool_max_idle_per_host` was divided across the worker threads",
+        // now: "the same figure, divided across the cores, at least one per core",
         does: Does::Nothing,
     },
     Row {
         id: "idle-timeout",
-        was: "`limits.pool_idle_timeout_secs` closed an idle connection",
-        now: "the same",
+        // was: "`limits.pool_idle_timeout_secs` closed an idle connection",
+        // now: "the same",
         does: Does::Nothing,
     },
     Row {
         id: "upstream-protocol",
-        was: "`advanced.upstream_h2_prior_knowledge` and `advanced.upstream_http1_only` chose the \
-              upstream protocol",
-        now: "the same two settings, read by the HTTP transport",
+        // was: "`advanced.upstream_h2_prior_knowledge` and `advanced.upstream_http1_only` chose the \
+        //   upstream protocol",
+        // now: "the same two settings, read by the HTTP transport",
         does: Does::Nothing,
     },
     Row {
         id: "request-timeout",
-        was: "`limits.upstream_request_timeout_secs` bounded a whole upstream request",
-        now: "the same",
+        // was: "`limits.upstream_request_timeout_secs` bounded a whole upstream request",
+        // now: "the same",
         does: Does::Nothing,
     },
 ];
@@ -420,9 +416,122 @@ pub(crate) fn carry_plaintext_providers(
     }
 }
 
-/// The audit row a completed write owes for one report line of [`carry_plaintext_providers`]: the
-/// action [`crate::LISTENER_ACCEPTED_ACTION`] (the one action of an acceptance the upgrade wrote) and
-/// the resource `plane:<term>:provider:<name>:accept=plaintext`; `None` for any other line. The row
+/// The reason the upgrade writes in a provider's own acceptance for its 1.5.5 plaintext token endpoint on
+/// loopback (UD-60 shape): one printable line that says who wrote it and why.
+pub const CARRIED_TOKEN_URL_REASON: &str =
+    "1.5.5 fetched this provider's tokens from its loopback http:// token_url, carried by the 1.6.0 upgrade";
+
+/// The warning line of a carried token-endpoint acceptance reads `BUSBAR-3162: providers.<name>` then this.
+const CARRIED_TOKEN_URL_MARK: &str =
+    ".insecure_transport was written by the migration for its plaintext token_url";
+
+/// The effective `token_url` of provider `name` (the entry's own over the catalog 1.5.5 read).
+fn token_url_of<'a>(entry: &'a Value, catalog: &'a Value, name: &str) -> Option<&'a str> {
+    entry
+        .at("token_url")
+        .as_str()
+        .or_else(|| catalog.at(name).at("token_url").as_str())
+}
+
+/// Whether provider `name`'s `auth` (the entry's own over the catalog's) is an outbound style core binds
+/// for it, the binding that reads its `token_url`: set, and naming no `identity-providers:` instance.
+fn styled_auth(resolved: &Value, entry: &Value, catalog: &Value, name: &str) -> bool {
+    entry
+        .at("auth")
+        .as_str()
+        .or_else(|| catalog.at(name).at("auth").as_str())
+        .is_some_and(|word| resolved.at("identity-providers").get(word).is_none())
+}
+
+/// `plaintext-provider`, the token endpoint half (UPG-FIX-5): 1.5.5 fetched a provider's tokens from its
+/// `token_url` over http:// with no setting. For a provider config.yaml deploys whose effective `token_url`
+/// is http:// on a loopback host, whose `auth` is a style core binds for it, and which an installed plane
+/// dials, the upgrade WRITES `providers.<name>.insecure_transport: { accept: plaintext, reason:
+/// CARRIED_TOKEN_URL_REASON }` (the acceptance of the outbound binding core opens for the provider) and
+/// reports one BUSBAR-3162 line; the boot that completes the write records one audit row
+/// ([`carried_provider_audit`]). A plaintext `token_url` on any other host is never accepted (the credential
+/// goes to it): it is reported (BUSBAR-3160) and nothing is written. An acceptance the operator wrote is theirs.
+pub(crate) fn carry_plaintext_token_urls(
+    root: &mut Pairs,
+    resolved: &Value,
+    catalog: &Value,
+    moves: &Moves,
+    report: &mut Vec<String>,
+) {
+    if row("plaintext-provider").is_none_or(|row| row.does != Does::Writes) {
+        return;
+    }
+    let Some(providers) = resolved.at("providers").as_mapping() else {
+        return;
+    };
+    let accepted = busbar_kernel::diagnostics::CONFIG_INSECURE_TRANSPORT_ACCEPTED.banner();
+    let refused = busbar_kernel::diagnostics::CONFIG_PLAINTEXT_ENDPOINT_REFUSED.banner();
+    for (key, entry) in providers {
+        let Some(raw) = key.as_str() else { continue };
+        let Some(url) = token_url_of(entry, catalog, raw).filter(|url| is_plaintext(url)) else {
+            continue;
+        };
+        if entry
+            .get(ACCEPTANCE)
+            .is_some_and(|written| !written.is_null())
+            || !styled_auth(resolved, entry, catalog, raw)
+        {
+            continue;
+        }
+        let name = printable(raw);
+        let host = host_of(url);
+        if !loopback_host(url) {
+            report.push(format!(
+                "{refused}: `providers.{name}.token_url` is plaintext (http://{host}) and the provider's \
+                 credential is sent to it. 1.5.5 fetched tokens from it in the clear; 1.6.0 accepts \
+                 plaintext for a token endpoint on loopback only, so the upgrade wrote no acceptance for it \
+                 and its token fetches are refused. Serve the token endpoint over https://"
+            ));
+            continue;
+        }
+        if dialling_planes(resolved, moves, raw).is_empty() {
+            continue;
+        }
+        let acceptance = Value::Map(vec![
+            (Value::from("accept"), Value::from("plaintext")),
+            (Value::from("reason"), Value::from(CARRIED_TOKEN_URL_REASON)),
+        ]);
+        let written = match root
+            .get_key_mut("providers")
+            .and_then(|providers| match providers {
+                Value::Map(pairs) => pairs.get_key_mut(raw),
+                _ => None,
+            }) {
+            Some(Value::Map(block)) => {
+                block.insert_key(ACCEPTANCE, acceptance);
+                true
+            }
+            _ => false,
+        };
+        report.push(if written {
+            format!(
+                "{accepted}: providers.{name}{CARRIED_TOKEN_URL_MARK} (http://{host}), which 1.5.5 fetched \
+                 tokens from in the clear with no setting and 1.6.0 refuses without an acceptance, so the \
+                 upgrade wrote `providers.{name}.insecure_transport: {{ accept: plaintext, reason: \
+                 \"{CARRIED_TOKEN_URL_REASON}\" }}` to keep it answering. The provider's credential is sent \
+                 to it in the clear on loopback: serve the token endpoint over https:// and remove the \
+                 acceptance"
+            )
+        } else {
+            format!(
+                "{refused}: `providers.{name}.token_url` is plaintext (http://{host}) and 1.5.5 fetched \
+                 tokens from it in the clear, but `providers.{name}` is not a mapping the upgrade can write \
+                 `insecure_transport` into, so its token fetches are refused until you use https://, or add \
+                 `insecure_transport: {{ accept: plaintext, reason: \"<why>\" }}` to it with your real reason"
+            )
+        });
+    }
+}
+
+/// The audit row a completed write owes for one report line of [`carry_plaintext_providers`] or
+/// [`carry_plaintext_token_urls`]: the action [`crate::LISTENER_ACCEPTED_ACTION`] (the one action of an
+/// acceptance the upgrade wrote) and the resource `plane:<term>:provider:<name>:accept=plaintext`, or
+/// `provider:<name>:token_url:accept=plaintext` for a provider's own; `None` for any other line. The row
 /// names the plane and the provider, never the address or the reason.
 #[must_use]
 pub fn carried_provider_audit(line: &str) -> Option<(&'static str, String)> {
@@ -430,9 +539,17 @@ pub fn carried_provider_audit(line: &str) -> Option<(&'static str, String)> {
         "{}: ",
         busbar_kernel::diagnostics::CONFIG_INSECURE_TRANSPORT_ACCEPTED.banner()
     );
-    let (term, rest) = line
-        .strip_prefix(banner.as_str())?
-        .split_once(CARRIED_PROVIDER_MARK)?;
+    let rest = line.strip_prefix(banner.as_str())?;
+    if let Some((name, _)) = rest
+        .strip_prefix("providers.")
+        .and_then(|rest| rest.split_once(CARRIED_TOKEN_URL_MARK))
+    {
+        return Some((
+            crate::LISTENER_ACCEPTED_ACTION,
+            format!("provider:{name}:token_url:accept=plaintext"),
+        ));
+    }
+    let (term, rest) = rest.split_once(CARRIED_PROVIDER_MARK)?;
     let (name, _) = rest.split_once("`: ")?;
     Some((
         crate::LISTENER_ACCEPTED_ACTION,
@@ -657,6 +774,159 @@ mod tests {
             .all(|line| line.starts_with("BUSBAR-3160: ") && line.contains("wrote no")));
     }
 
+    fn carried_tokens(text: &str, catalog: &str, moves: &Moves) -> (Value, Vec<String>) {
+        let resolved = doc(text);
+        let Value::Map(mut root) = resolved.clone() else {
+            panic!("a mapping");
+        };
+        let mut report = Vec::new();
+        carry_plaintext_token_urls(&mut root, &resolved, &doc(catalog), moves, &mut report);
+        (Value::Map(root), report)
+    }
+
+    /// UPG-FIX-5 (cell egress.auth|oauth-cc|mint-refresh): a 1.5.5 provider's loopback http:// token_url (here
+    /// the catalog's) gets the provider's own acceptance, with one BUSBAR-3162 line and its audit row.
+    #[test]
+    fn a_loopback_http_token_url_is_carried_on_the_provider() {
+        let (after, lines) = carried_tokens(
+            "providers:\n  p:\n    api_key: { env: CAP_KEY }\nmodels:\n  m: { provider: p }\n",
+            "p: { protocol: openai, base_url: \"http://127.0.0.1:7/v1\", auth: oauth-client-credentials, \
+             token_url: \"http://127.0.0.1:7/token\" }\n",
+            &legacy_moves(),
+        );
+        assert_eq!(
+            after.at("providers").at("p").at("insecure_transport"),
+            &doc(&format!(
+                "{{accept: plaintext, reason: \"{CARRIED_TOKEN_URL_REASON}\"}}"
+            ))
+        );
+        assert_eq!(
+            after.at("providers").at("p").at("api_key"),
+            &doc("{env: CAP_KEY}"),
+            "the entry is kept"
+        );
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with(
+            "BUSBAR-3162: providers.p.insecure_transport was written by the migration for its plaintext \
+             token_url (http://127.0.0.1:7)"
+        ));
+        assert_eq!(
+            carried_provider_audit(&lines[0]),
+            Some((
+                crate::LISTENER_ACCEPTED_ACTION,
+                "provider:p:token_url:accept=plaintext".to_owned()
+            ))
+        );
+        // The entry's own token_url wins over the catalog's.
+        let (after, lines) = carried_tokens(
+            "providers:\n  p:\n    api_key: { env: CAP_KEY }\n    auth: oauth-client-credentials\n    \
+             token_url: \"http://[::1]:7/token\"\nmodels:\n  m: { provider: p }\n",
+            "p: { token_url: \"https://login.example.com/token\" }\n",
+            &legacy_moves(),
+        );
+        assert!(after
+            .at("providers")
+            .at("p")
+            .get("insecure_transport")
+            .is_some());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
+    /// A plaintext token_url on a host that is not loopback is never accepted: reported (BUSBAR-3160), nothing
+    /// written. Nothing is written for https, for a provider no plane dials, for an `auth` naming an
+    /// identity-providers instance, or over the operator's own acceptance.
+    #[test]
+    fn a_token_url_off_loopback_is_reported_and_nothing_else_is_written() {
+        for host in [
+            "10.0.0.5:8000",
+            "token.example.com",
+            "127.0.0.1.example.com",
+        ] {
+            let (after, lines) = carried_tokens(
+                &format!(
+                    "providers:\n  p:\n    api_key: {{ env: K }}\n    auth: oauth-client-credentials\n    \
+                     token_url: \"http://user:pw@{host}/token\"\nmodels:\n  m: {{ provider: p }}\n"
+                ),
+                "{}",
+                &legacy_moves(),
+            );
+            assert!(
+                after
+                    .at("providers")
+                    .at("p")
+                    .get("insecure_transport")
+                    .is_none(),
+                "{host}"
+            );
+            assert_eq!(lines.len(), 1, "{host}: {lines:?}");
+            assert!(
+                lines[0].starts_with("BUSBAR-3160: `providers.p.token_url` is plaintext"),
+                "{lines:?}"
+            );
+            assert!(
+                !lines[0].contains("pw@"),
+                "userinfo is left out: {}",
+                lines[0]
+            );
+            assert!(carried_provider_audit(&lines[0]).is_none());
+        }
+        let quiet = |text: &str, moves: &Moves| {
+            let (after, lines) = carried_tokens(text, "{}", moves);
+            assert!(lines.is_empty(), "{text}: {lines:?}");
+            after
+        };
+        let loopback =
+            "providers:\n  p:\n    api_key: { env: K }\n    auth: oauth-client-credentials\n    \
+                        token_url: \"http://127.0.0.1:7/token\"\n";
+        let after = quiet(
+            &format!("{loopback}models:\n  m: {{ provider: p }}\n"),
+            &Moves::default(),
+        );
+        assert!(after
+            .at("providers")
+            .at("p")
+            .get("insecure_transport")
+            .is_none());
+        let after = quiet(
+            &format!(
+                "{}models:\n  m: {{ provider: p }}\n",
+                loopback.replace("http://", "https://")
+            ),
+            &legacy_moves(),
+        );
+        assert!(after
+            .at("providers")
+            .at("p")
+            .get("insecure_transport")
+            .is_none());
+        let after = quiet(
+            &format!(
+                "{loopback}identity-providers:\n  oauth-client-credentials: {{ module: oauth }}\nmodels:\n  m: {{ provider: p }}\n"
+            ),
+            &legacy_moves(),
+        );
+        assert!(after
+            .at("providers")
+            .at("p")
+            .get("insecure_transport")
+            .is_none());
+        let after = quiet(
+            &format!(
+                "{loopback}    insecure_transport: {{ accept: plaintext, reason: \"lab\" }}\nmodels:\n  m: {{ provider: p }}\n"
+            ),
+            &legacy_moves(),
+        );
+        assert_eq!(
+            after
+                .at("providers")
+                .at("p")
+                .at("insecure_transport")
+                .at("reason")
+                .as_str(),
+            Some("lab")
+        );
+    }
+
     #[test]
     fn an_operator_acceptance_is_theirs() {
         let text = format!(
@@ -687,14 +957,11 @@ mod tests {
     }
 
     #[test]
-    fn every_row_states_what_it_was_what_it_is_and_what_the_upgrade_does() {
+    fn every_row_is_named_once_and_states_what_the_upgrade_does() {
         let mut ids: Vec<&str> = TABLE.iter().map(|row| row.id).collect();
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), TABLE.len(), "row names are distinct");
-        assert!(TABLE
-            .iter()
-            .all(|row| !row.was.is_empty() && !row.now.is_empty()));
         let acting = |does: Does| -> Vec<&str> {
             TABLE
                 .iter()

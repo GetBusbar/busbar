@@ -78,6 +78,9 @@ pub struct Moves {
     /// Where each installed plane keeps its member groups and its registrations in its block
     /// (`D_GROUP_PATH`, `D_UPSTREAM_PATH`): the groups [`Moves`] writes in the one member shape.
     pub groups: Vec<GroupPaths>,
+    /// The routes the installed planes state a signed-sender caller for (`D_ROUTE_CALLER` of
+    /// `CALLER_SIGNED`): the door a 1.5.5 chain's signature verifier is bound to.
+    pub signed_routes: Vec<crate::SignedRoute>,
 }
 
 /// Where one plane's member groups and registrations sit inside its block (`D_GROUP_PATH`,
@@ -283,7 +286,7 @@ pub(crate) fn lookup<'a>(root: &'a Pairs, path: &[&str]) -> Option<&'a Value> {
     Some(at)
 }
 
-/// THE MOVE EXECUTOR, shared by every step's op table ([`crate::ops`]) and the adopted roots: the
+/// THE MOVE EXECUTOR, shared by every step's op table (`crate::ops`, test builds) and the adopted roots: the
 /// value at `from` moves, as written, to `to` (the mappings on the way made, every mapping `from`
 /// leaves empty removed). The caller has checked that `from` holds a value; a destination that
 /// holds one refuses CONFIG naming it (`from_text` names the source), never overwritten or merged.
