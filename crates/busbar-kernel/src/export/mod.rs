@@ -12,7 +12,6 @@ pub use scrape::{
 pub mod traces;
 
 use crate::export::projection::{ProjectedRecord, Rendered};
-#[cfg(any(test, feature = "test-support"))]
 
 /// Host-owned user configuration capabilities (the admin configuration schema), built off the
 /// request path.

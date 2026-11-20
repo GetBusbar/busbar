@@ -499,7 +499,7 @@ impl PortDriver {
         // The entry span the route states (D_ROUTE_SPAN), around the whole arrival: its admission
         // and its session, whose `forward` opens beneath it.
         let entry = self.spans.entry(input.route, input.http.path());
-        self.serve_entered(input, data, ticket)
+        Box::pin(self.serve_entered(input, data, ticket))
             .instrument(entry)
             .await
     }
@@ -1099,7 +1099,7 @@ async fn line_session(
         Err(refusal) => {
             let lowest = route.effective & route.effective.wrapping_neg();
             let req = build(lowest, &[], &[]);
-            return line_of(refuse(&*seated.port, &req, &refusal, &effects));
+            return line_of(refuse(seated.port, &req, &refusal, &effects));
         }
     };
     let req = build(
