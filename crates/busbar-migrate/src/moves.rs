@@ -125,11 +125,18 @@ impl LegacyPlane {
             .map(|(_, class)| class.as_str())
     }
 
-    /// Every class the map names, in first-declared order.
+    /// Every class the map names that a card lane prices, in first-declared order. A fee unit
+    /// (`per_request`, `per_session`: core vocabulary) the map names for a 1.5.5 fee (its stored
+    /// column, its API member) is priced by the plane's `fees`, never by a lane, and a card naming
+    /// one is refused (BUSBAR-3118); the 1.5.5 fee itself moves to `fees` exactly.
     fn classes(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         for (_, class) in &self.classes {
-            if !out.contains(&class.as_str()) {
+            let fee = matches!(
+                class.as_str(),
+                busbar_contract::plane::PER_REQUEST | busbar_contract::plane::PER_SESSION
+            );
+            if !fee && !out.contains(&class.as_str()) {
                 out.push(class);
             }
         }
