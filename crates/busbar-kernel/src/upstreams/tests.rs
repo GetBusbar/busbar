@@ -105,6 +105,39 @@ fn a_network_upstream_types_its_url_pins_identity_and_trust() {
     assert!(def.auth.is_none(), "no `auth` is no credential");
 }
 
+/// R34 (NEEDS 960): the documented key pin spelling (`sha256/<base64>`, as
+/// `busbar_contract::transport::trust::key_pin` writes it, and its plain base64 alias) is the same pin as
+/// the hex spelling; a 1.5.5 `mcp:` pin written that way must not refuse the upgrade.
+#[test]
+fn a_pin_written_sha256_slash_base64_or_bare_base64_is_the_same_pin() {
+    use base64::Engine as _;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(digest());
+    let def = typed(
+        "planner",
+        json!({
+            "url": "https://agent.example/a2a",
+            "tls": { "pin_spki": [format!("sha256/{encoded}"), encoded, PIN_HEX] },
+        }),
+    )
+    .expect("the documented pin spelling is accepted");
+    assert_eq!(
+        def.tls.pin_spki,
+        vec![digest()],
+        "every spelling decodes to one pin"
+    );
+    for bad in [
+        "sha256/AAAA".to_owned(),
+        format!("sha256/{}", &PIN_HEX[..43]),
+        format!("sha256:{encoded}"),
+    ] {
+        let why = refusals(
+            "x",
+            json!({"url": "https://a.example", "tls": {"pin_spki": [bad]}}),
+        );
+        assert!(why.contains("`tls.pin_spki[0]`"), "{why}");
+    }
+}
+
 #[test]
 fn a_stdio_upstream_types_argv_env_and_cwd_and_defaults_idle_and_pin() {
     let def = typed(
