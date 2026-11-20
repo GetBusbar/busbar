@@ -69,9 +69,11 @@ pub mod table {
 /// USAGE flag bit 0: the cell had no head row (what the missing head held reads as zero).
 pub const HEADLESS: i64 = 1;
 
-/// The SUMMARY row's cells before the core-maintained tail: 2 versions, 3 counters for each of the
-/// 7 tables, `headless_cells`, `ignored` and the digest.
-pub const SUMMARY_CELLS: usize = 2 + 3 * table::LAST as usize + 3;
+/// The SUMMARY row's cells before the core-maintained tail, as a store with legacy rows writes it
+/// (NEEDS 358): 2 versions, 3 counters for each tag 1..=8 (the 7 tables and the legacy row,
+/// `store::R0_ROW` = 8; heads are not counted), `headless_cells`, `ignored` and the digest. A store
+/// with no legacy rows may still write tags 1..=[`table::LAST`]; core reads both.
+pub const SUMMARY_CELLS: usize = 2 + 3 * (table::LAST as usize + 1) + 3;
 
 /// One cell, borrowed from the bytes it was read from.
 #[derive(Clone, Copy, PartialEq)]
