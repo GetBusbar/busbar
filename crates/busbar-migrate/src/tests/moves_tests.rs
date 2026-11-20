@@ -15,7 +15,11 @@ fn doc(text: &str) -> Value {
 fn moved(source: &str, moves: &Moves) -> Result<(Value, Vec<String>), Refusal> {
     let mut after = doc(source);
     let mut report = Vec::new();
-    run(after.as_mapping_mut().expect("a mapping"), moves, &mut report)?;
+    run(
+        after.as_mapping_mut().expect("a mapping"),
+        moves,
+        &mut report,
+    )?;
     Ok((after, report))
 }
 
@@ -34,7 +38,8 @@ fn block(from: &[&str], term: &str) -> Adopted {
 
 #[test]
 fn nothing_declared_moves_nothing() {
-    let source = "models: {m: {provider: p}}\nrate_card: {m: {input_utok: 1}}\nper_request_fee: 3\n";
+    let source =
+        "models: {m: {provider: p}}\nrate_card: {m: {input_utok: 1}}\nper_request_fee: 3\n";
     let (after, report) = moved(source, &Moves::default()).unwrap();
     assert_eq!(after, doc(source));
     assert!(report.is_empty());
@@ -55,12 +60,22 @@ fn an_adopted_root_moves_into_the_plane_block_and_an_emptied_parent_goes() {
     )
     .unwrap();
     assert!(after.get("models").is_none() && after.get("limits").is_none());
-    assert_eq!(at(&after, &["xyz", "models", "m", "provider"]).and_then(Value::as_str), Some("p"));
     assert_eq!(
-        at(&after, &["xyz", "limits", "reasoning_effort_budgets", "low"]).and_then(ValueExt::as_u64),
+        at(&after, &["xyz", "models", "m", "provider"]).and_then(Value::as_str),
+        Some("p")
+    );
+    assert_eq!(
+        at(
+            &after,
+            &["xyz", "limits", "reasoning_effort_budgets", "low"]
+        )
+        .and_then(ValueExt::as_u64),
         Some(1)
     );
-    assert_eq!(at(&after, &["xyz", "other"]).and_then(ValueExt::as_u64), Some(1));
+    assert_eq!(
+        at(&after, &["xyz", "other"]).and_then(ValueExt::as_u64),
+        Some(1)
+    );
     assert_eq!(report.len(), 2, "{report:?}");
 }
 
@@ -97,7 +112,11 @@ fn an_adopted_block_becomes_an_auth_instance_bound_to_a_route_and_the_chain() {
         Some("sig-module")
     );
     assert_eq!(
-        at(&after, &["identity-providers", "sig", "settings", "secret", "env"]).and_then(Value::as_str),
+        at(
+            &after,
+            &["identity-providers", "sig", "settings", "secret", "env"]
+        )
+        .and_then(Value::as_str),
         Some("SECRET")
     );
     let bound: Vec<&str> = at(&after, &["xyz", "routes", "hook", "auth_instances"])
@@ -132,7 +151,10 @@ fn a_whole_block_instance_refuses_when_the_instance_exists() {
         &moves,
     )
     .unwrap_err();
-    assert!(refusal.to_string().contains("`identity-providers.as`"), "{refusal}");
+    assert!(
+        refusal.to_string().contains("`identity-providers.as`"),
+        "{refusal}"
+    );
 }
 
 #[test]
@@ -150,14 +172,31 @@ fn the_card_moves_with_every_tier_explicit_and_exact() {
     assert!(after.get("rate_card").is_none() && after.get("per_request_fee").is_none());
     let m = at(&after, &["xyz", "rate_card", "m", "units"]).expect("m");
     let rate = |units: &Value, class: &str| units.get(class).cloned();
-    assert_eq!(rate(m, "input"), crate::migrate_1_6::exact_rate(&Value::from(3)).map(|(v, _)| v));
-    assert_eq!(rate(m, "output"), crate::migrate_1_6::exact_rate(&Value::from(15)).map(|(v, _)| v));
+    assert_eq!(
+        rate(m, "input"),
+        crate::migrate_1_6::exact_rate(&Value::from(3)).map(|(v, _)| v)
+    );
+    assert_eq!(
+        rate(m, "output"),
+        crate::migrate_1_6::exact_rate(&Value::from(15)).map(|(v, _)| v)
+    );
     assert_eq!(rate(m, "cache_read"), Some(Value::from(0)));
-    assert_eq!(rate(m, "cache_write"), rate(m, "input"), "omitted write prices at input");
-    assert_eq!(rate(m, "web_search"), Some(Value::from(2)), "open classes kept");
+    assert_eq!(
+        rate(m, "cache_write"),
+        rate(m, "input"),
+        "omitted write prices at input"
+    );
+    assert_eq!(
+        rate(m, "web_search"),
+        Some(Value::from(2)),
+        "open classes kept"
+    );
     assert!(at(&after, &["xyz", "rate_card", "m", "input_utok"]).is_none());
     let n = at(&after, &["xyz", "rate_card", "n", "units"]).expect("n");
-    assert_eq!(rate(n, "cache_write"), crate::migrate_1_6::exact_rate(&Value::from(4)).map(|(v, _)| v));
+    assert_eq!(
+        rate(n, "cache_write"),
+        crate::migrate_1_6::exact_rate(&Value::from(4)).map(|(v, _)| v)
+    );
     assert_eq!(rate(n, "output"), Some(Value::from(0)));
     assert_eq!(
         at(&after, &["xyz", "fees", "per_request"]).and_then(ValueExt::as_u64),
@@ -172,7 +211,11 @@ fn a_class_priced_twice_or_a_templated_rate_refuses() {
         card_term: Some("xyz".to_owned()),
         ..Moves::default()
     };
-    let twice = moved("rate_card: {m: {input_utok: 3, units: {input: 3}}}\n", &moves).unwrap_err();
+    let twice = moved(
+        "rate_card: {m: {input_utok: 3, units: {input: 3}}}\n",
+        &moves,
+    )
+    .unwrap_err();
     assert!(twice.to_string().contains("twice"), "{twice}");
     let templated = moved("rate_card: {m: {input_utok: \"${RATE}\"}}\n", &moves).unwrap_err();
     assert_eq!(templated.word(), "CONFIG", "{templated}");
@@ -190,9 +233,15 @@ fn a_bare_declared_word_becomes_a_structured_strategy_unless_it_names_a_hook() {
         &moves,
     )
     .unwrap();
-    let hooks = at(&after, &["xyz", "p", "hooks"]).and_then(ValueExt::as_sequence).unwrap();
+    let hooks = at(&after, &["xyz", "p", "hooks"])
+        .and_then(ValueExt::as_sequence)
+        .unwrap();
     assert_eq!(hooks[0], doc("{strategy: cheapest}"));
-    assert_eq!(hooks[1].as_str(), Some("mine"), "a defined hook keeps its name");
+    assert_eq!(
+        hooks[1].as_str(),
+        Some("mine"),
+        "a defined hook keeps its name"
+    );
     assert_eq!(hooks[2].as_str(), Some("g"));
     assert_eq!(
         at(&after, &["xyz", "hooks"]),
@@ -214,7 +263,10 @@ fn the_chained_keys_instance_gains_its_carriers() {
     };
     let (after, _) = moved("auth: {chain: [keys]}\n", &moves).unwrap();
     assert_eq!(
-        at(&after, &["identity-providers", "keys", "settings", "carriers"]),
+        at(
+            &after,
+            &["identity-providers", "keys", "settings", "carriers"]
+        ),
         Some(&doc("[authorization, x-corp-key]"))
     );
     let (unchained, report) = moved("auth: {chain: [sso]}\n", &moves).unwrap();

@@ -64,7 +64,11 @@ fn columns(units: &Units) -> [(&'static str, u64); 4] {
 /// # Errors
 /// UNKNOWN for a non-zero count in a column the map does not name; BOUNDS when two columns summed
 /// into one unit exceed what 1.6.0 stores.
-pub fn of_units(lane: &str, units: &Units, legacy: &LegacyColumns<'_>) -> Result<UnitCounts, Refusal> {
+pub fn of_units(
+    lane: &str,
+    units: &Units,
+    legacy: &LegacyColumns<'_>,
+) -> Result<UnitCounts, Refusal> {
     let lane = qualified(legacy.term, lane);
     let mut out: Vec<(String, u64)> = Vec::new();
     for (column, count) in columns(units) {
