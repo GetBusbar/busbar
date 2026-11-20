@@ -460,6 +460,13 @@ pub trait PlanePort: Send + Sync + 'static {
     fn checked_kinds(&self) -> &[Box<str>] {
         &[]
     }
+    /// D_MOUNT: the path below core's `public_url` at which the plane instance is one protected
+    /// resource. Core binds the instance's routes to `<public_url><mount>` unless the operator wrote
+    /// its audience, and mounts no route that reads a caller's credential where it cannot name that
+    /// resource. Additive: a port that predates the item states none.
+    fn mount(&self) -> Option<&str> {
+        None
+    }
     /// D_REFUSAL_ENVELOPE: whether the plane renders every refusal on `route` in its dialect, those
     /// core decides before any caller is verified included. Additive: a port that predates the item
     /// renders none of them, and core writes its own envelope there.
