@@ -146,7 +146,7 @@ identity-providers:
 models:
   test-model:
     provider: mock
-"#,
+{served}"#,
                 operator = self.operator,
                 idps = self.idps,
                 auth = self.auth,

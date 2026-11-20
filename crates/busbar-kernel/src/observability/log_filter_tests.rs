@@ -107,7 +107,7 @@ const TARGETS: &[&str] = &[
 ];
 
 #[test]
-fn an_unset_or_blank_rust_log_is_info_for_every_target() {
+fn an_absent_or_blank_filter_is_info_for_every_target() {
     for raw in [None, Some(""), Some("   ")] {
         let t = console_filter(raw).expect("unset is the default");
         assert_eq!(hint(&t), LevelFilter::INFO, "{raw:?}");
@@ -120,14 +120,14 @@ fn an_unset_or_blank_rust_log_is_info_for_every_target() {
 
 #[test]
 fn every_bare_level_1_5_x_accepted_reads_exactly_as_it_did() {
-    // 1.5.x: `RUST_LOG.trim().parse::<tracing::Level>()`, the one level for every target.
+    // 1.5.x read a bare level as `.trim().parse::<tracing::Level>()`, the one level for every target.
     for raw in [
         "error", "warn", "info", "debug", "trace", "DEBUG", "Info", " warn ", "1", "2", "3", "4",
         "5",
     ] {
         let was: Level = raw.trim().parse().expect("1.5.x accepted it");
         let t = console_filter(Some(raw)).expect("still accepted");
-        assert_eq!(hint(&t), LevelFilter::from_level(was), "RUST_LOG={raw}");
+        assert_eq!(hint(&t), LevelFilter::from_level(was), "log: {raw}");
         for target in TARGETS {
             for level in [
                 Level::ERROR,
@@ -139,7 +139,7 @@ fn every_bare_level_1_5_x_accepted_reads_exactly_as_it_did() {
                 assert_eq!(
                     t.would_enable(target, &level),
                     level <= was,
-                    "RUST_LOG={raw} target={target} level={level}"
+                    "log: {raw} target={target} level={level}"
                 );
             }
         }
@@ -150,7 +150,7 @@ fn every_bare_level_1_5_x_accepted_reads_exactly_as_it_did() {
 fn off_is_now_honoured_rather_than_read_as_info() {
     for raw in ["off", "OFF", "0"] {
         let t = console_filter(Some(raw)).expect("off is a level");
-        assert_eq!(hint(&t), LevelFilter::OFF, "RUST_LOG={raw}");
+        assert_eq!(hint(&t), LevelFilter::OFF, "log: {raw}");
         assert!(!t.would_enable("busbar::proxy::engine", &Level::ERROR));
     }
 }
