@@ -115,6 +115,24 @@ fn a_section_hook_reference_is_judged_against_the_top_level_hooks() {
     );
 }
 
+/// E07 ruling (G2): `trust.<x>` is written under the plane's section key (its root term), like the
+/// section itself; the instance name is refused with the key to write.
+#[test]
+fn trust_approvals_are_keyed_by_the_section_key() {
+    let keyed = grammar(&["mcp"]).with_section_keys([("tools".to_owned(), "mcp".to_owned())]);
+    let deploy = deploy_from_yaml_str(&format!("tools: {{}}\ntrust:\n  tools: {{}}\n{BASE}"), &keyed)
+        .expect("trust under the section key parses");
+    assert!(deploy.trust.contains_key("tools"), "{:?}", deploy.trust);
+    let error = deploy_from_yaml_str(&format!("tools: {{}}\ntrust:\n  mcp: {{}}\n{BASE}"), &keyed)
+        .expect_err("the instance name is not a trust key")
+        .to_string();
+    assert!(
+        error.contains("`trust.mcp`: `mcp` is not an admitted plane's section key")
+            && error.contains("write it as `trust.tools`"),
+        "{error}"
+    );
+}
+
 /// DESIGN-REFINE G2: a plane's top-level key is its root term (images::with_http_instances records
 /// it); the instance name stays the instance's identity, which the section's bag and core's lifted
 /// pricing are keyed by, and is never a key.
