@@ -25,9 +25,14 @@ use busbar_contract::persistence::{
     Mutation, NamespaceId, Predicate, PreparedCandidate, Read, ReadResult, Scan, CANDIDATE_VERSION,
 };
 use busbar_contract::plugin::KernelSeal;
+use busbar_contract::secret_ref::SecretRef;
+use busbar_contract::secure::SecureVec;
 use busbar_contract::work_count::Tally;
 use busbar_contract::Secret;
-use busbar_plugin_abi::host_side::caller::InstanceLimits;
+use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_ports::binder::{
+    BindError, ConfigBinder, DestDef, NetworkEndpoint, RefSource, TrustAnchor,
+};
 use busbar_ports::store::StoreHandle;
 
 use crate::instance::{InstanceSpec, OpenPurpose, StoreSeal};
@@ -217,7 +222,11 @@ fn spec(name: &str) -> InstanceSpec<'_> {
 struct TallyBinder;
 
 impl ConfigBinder for TallyBinder {
-    fn freeze_network(&self, _instance: u64, endpoints: &[NetworkEndpoint]) -> Result<(), BindError> {
+    fn freeze_network(
+        &self,
+        _instance: u64,
+        endpoints: &[NetworkEndpoint],
+    ) -> Result<(), BindError> {
         if endpoints.is_empty() {
             Ok(())
         } else {
