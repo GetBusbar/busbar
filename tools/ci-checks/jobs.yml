@@ -128,3 +128,14 @@ c-alias:
   stage: check
   script:
     - cargo run --locked --quiet -p busbar-ci-checks -- c-alias "$HEADERS"
+
+# ORPHAN-TESTS: every .rs under dist/default/tests and crates/*/tests is compiled by a Cargo target.
+no-uncompiled-tests:
+  stage: check
+  tags: [size-s]
+  extends: .cache-all
+  rules: !reference [.checked, rules]
+  script:
+    - if green_skip; then green_exit; fi
+    - k cargo run --locked --quiet -p busbar-ci-checks -- no-uncompiled-tests
+    - k_done
