@@ -31,15 +31,11 @@ pub(crate) enum Does {
     Writes,
 }
 
-/// One row of the conversion.
+/// One row of the conversion (each row's `was`/`now` is a comment beside it).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Row {
     /// The row's name in reports and tests.
     pub(crate) id: &'static str,
-    /// What v1.5.5 did.
-    pub(crate) was: &'static str,
-    /// What 1.6.0 does, for every install.
-    pub(crate) now: &'static str,
     /// What the upgrade does.
     pub(crate) does: Does,
 }
@@ -48,58 +44,58 @@ pub(crate) struct Row {
 pub(crate) const TABLE: &[Row] = &[
     Row {
         id: "proxy-name-lookup",
-        was: "behind HTTPS_PROXY / HTTP_PROXY / ALL_PROXY the proxy looked up the provider's name",
-        now: "the engine looks the name up, checks every address, and asks the proxy to connect \
-              to the checked address; `outbound.proxy_resolution: proxy` is an operator's \
-              deliberate choice and is never written by the upgrade",
+        // was: "behind HTTPS_PROXY / HTTP_PROXY / ALL_PROXY the proxy looked up the provider's name",
+        // now: "the engine looks the name up, checks every address, and asks the proxy to connect \
+        //   to the checked address; `outbound.proxy_resolution: proxy` is an operator's \
+        //   deliberate choice and is never written by the upgrade",
         does: Does::Reports,
     },
     Row {
         id: "proxy-over-tls",
-        was: "a proxy address written https:// was reached over TLS",
-        now: "the same: the engine runs its own TLS session to the proxy",
+        // was: "a proxy address written https:// was reached over TLS",
+        // now: "the same: the engine runs its own TLS session to the proxy",
         does: Does::Nothing,
     },
     Row {
         id: "proxy-exemptions",
-        was: "NO_PROXY exempted the hosts it listed",
-        now: "the same list; a host that does not read back unchanged is never exempt",
+        // was: "NO_PROXY exempted the hosts it listed",
+        // now: "the same list; a host that does not read back unchanged is never exempt",
         does: Does::Nothing,
     },
     Row {
         id: "plaintext-provider",
-        was: "a provider whose base_url is http:// on a private or loopback host was sent to in \
-              the clear, credential included, with no setting",
-        now: "no address is exempt: plaintext to a provider needs the dialling plane's \
-              `insecure_transport: { accept: plaintext, reason: \"...\" }`; the upgrade writes it \
-              on each plane that serves a 1.5.5 http:// provider (owner, UD-60), with a warning \
-              and an audit row per provider, except for a credential to a host that is not \
-              loopback, which 1.6.0 never sends in clear: that provider is reported",
+        // was: "a provider whose base_url is http:// on a private or loopback host was sent to in \
+        //   the clear, credential included, with no setting",
+        // now: "no address is exempt: plaintext to a provider needs the dialling plane's \
+        //   `insecure_transport: { accept: plaintext, reason: \"...\" }`; the upgrade writes it \
+        //   on each plane that serves a 1.5.5 http:// provider (owner, UD-60), with a warning \
+        //   and an audit row per provider, except for a credential to a host that is not \
+        //   loopback, which 1.6.0 never sends in clear: that provider is reported",
         does: Does::Writes,
     },
     Row {
         id: "idle-connections",
-        was: "`limits.pool_max_idle_per_host` was divided across the worker threads",
-        now: "the same figure, divided across the cores, at least one per core",
+        // was: "`limits.pool_max_idle_per_host` was divided across the worker threads",
+        // now: "the same figure, divided across the cores, at least one per core",
         does: Does::Nothing,
     },
     Row {
         id: "idle-timeout",
-        was: "`limits.pool_idle_timeout_secs` closed an idle connection",
-        now: "the same",
+        // was: "`limits.pool_idle_timeout_secs` closed an idle connection",
+        // now: "the same",
         does: Does::Nothing,
     },
     Row {
         id: "upstream-protocol",
-        was: "`advanced.upstream_h2_prior_knowledge` and `advanced.upstream_http1_only` chose the \
-              upstream protocol",
-        now: "the same two settings, read by the HTTP transport",
+        // was: "`advanced.upstream_h2_prior_knowledge` and `advanced.upstream_http1_only` chose the \
+        //   upstream protocol",
+        // now: "the same two settings, read by the HTTP transport",
         does: Does::Nothing,
     },
     Row {
         id: "request-timeout",
-        was: "`limits.upstream_request_timeout_secs` bounded a whole upstream request",
-        now: "the same",
+        // was: "`limits.upstream_request_timeout_secs` bounded a whole upstream request",
+        // now: "the same",
         does: Does::Nothing,
     },
 ];
@@ -687,14 +683,11 @@ mod tests {
     }
 
     #[test]
-    fn every_row_states_what_it_was_what_it_is_and_what_the_upgrade_does() {
+    fn every_row_is_named_once_and_states_what_the_upgrade_does() {
         let mut ids: Vec<&str> = TABLE.iter().map(|row| row.id).collect();
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), TABLE.len(), "row names are distinct");
-        assert!(TABLE
-            .iter()
-            .all(|row| !row.was.is_empty() && !row.now.is_empty()));
         let acting = |does: Does| -> Vec<&str> {
             TABLE
                 .iter()
