@@ -3196,9 +3196,7 @@ impl AcceptParts {
         let progress = self.io.progress();
         let wiring = Wiring {
             delivery,
-            registrations: self.registrations,
-            feeds: self.feeds,
-            inbound: self.inbound,
+            lanes: SessionLanes::made(self.registrations, self.feeds, self.inbound),
             close: self.close,
             write_timeout: Duration::from_secs(5),
             drain_grace: Duration::from_secs(5),
