@@ -7,6 +7,8 @@
 use busbar_contract::route::{METHOD_GET, METHOD_POST};
 use busbar_plugin_abi::plane::{AUTH_OPERATOR, ROUTE_ADMIN};
 
+use crate::plane_driver::port_egress::OperatorEgress;
+
 use super::*;
 
 fn admin(route: u32, methods: u32, pattern: &str) -> Mounted {
