@@ -116,7 +116,10 @@ fn boot(node: &Written) -> Result<(), String> {
             child.wait().expect("reap the node");
             return Ok(());
         }
-        assert!(Instant::now() < deadline, "busbar neither served nor exited");
+        assert!(
+            Instant::now() < deadline,
+            "busbar neither served nor exited"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }

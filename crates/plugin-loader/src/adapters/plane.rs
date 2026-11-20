@@ -2488,11 +2488,16 @@ mod tests {
 
         let mut out = Reply::new();
         out.put_pair(t::PROJECT_FIELD, "model", b"m-1").unwrap();
-        out.put_pair(t::PROJECT_FIELD, "message_count", b"7").unwrap();
+        out.put_pair(t::PROJECT_FIELD, "message_count", b"7")
+            .unwrap();
         out.put(t::CONTENT, b"{\"messages\":[]}").unwrap();
         assert_eq!(
             decode(declaration, Call::Request, &out).unwrap(),
-            ["field model=m-1", "field message_count=7", "content chat1 15"]
+            [
+                "field model=m-1",
+                "field message_count=7",
+                "content chat1 15"
+            ]
         );
         // Only in a `request` answer.
         assert!(decode(declaration, Call::Upstream, &out).is_err());

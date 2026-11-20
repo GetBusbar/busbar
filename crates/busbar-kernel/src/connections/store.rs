@@ -353,11 +353,37 @@ impl<R: PluginRecords> StoreConnections<R> {
             .await
     }
 
-    /// Takes the login row of `state_key` once: read, then read-and-delete in one commit, so exactly one
-    /// callback on any replica redeems it. `None` = unknown, expired, spent or not openable.
-    async fn take_login(&self, state_key: &str, deadline: Instant) -> Option<LoginRow> {
-        let ns = named_caller(LOGIN_PLUGIN, LOGIN_NAME, deadline);
-        let key = state_key.as_bytes();
+    /// Keeps `plain` sealed under `binding` as row `key` of core's own namespace `name`, for `ttl_s` seconds.
+    async fn put_sealed(
+        &self,
+        name: &str,
+        key: &str,
+        binding: &[u8],
+        plain: &[u8],
+        deadline: Instant,
+    ) -> Result<(), RecordsDenied> {
+        let sealed = self
+            .seal
+            .seal(binding, plain)
+            .ok_or(RecordsDenied::Unavailable)?;
+        let ns = named_caller(LOGIN_PLUGIN, name, deadline);
+        self.records
+            .put(&ns, Scope::default(), key.as_bytes(), &sealed, LOGIN_TTL_S)
+            .await
+    }
+
+    /// Takes row `key` of core's own namespace `name` once: read, then read-and-delete in one commit, so
+    /// exactly one caller on any replica redeems it; opened under `binding`. `None` = unknown, expired, spent or
+    /// not openable.
+    async fn take_sealed(
+        &self,
+        name: &str,
+        key: &str,
+        binding: &[u8],
+        deadline: Instant,
+    ) -> Option<SecureVec> {
+        let ns = named_caller(LOGIN_PLUGIN, name, deadline);
+        let key = key.as_bytes();
         let mut row = None::<Vec<u8>>;
         let found = self
             .records
@@ -382,7 +408,15 @@ impl<R: PluginRecords> StoreConnections<R> {
             CommitOutcome::Applied => {}
             CommitOutcome::Conflict { .. } => return None,
         }
-        let plain = self.seal.open(&login_binding(state_key)?, &row)?;
+        self.seal.open(binding, &row)
+    }
+
+    /// Takes the login row of `state_key` once ([`Self::take_sealed`]).
+    async fn take_login(&self, state_key: &str, deadline: Instant) -> Option<LoginRow> {
+        let binding = login_binding(state_key)?;
+        let plain = self
+            .take_sealed(LOGIN_NAME, state_key, &binding, deadline)
+            .await?;
         LoginRow::decode(&plain)
     }
 
