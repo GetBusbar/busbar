@@ -91,3 +91,33 @@ fn a_mint_ceiling_reads_every_kind_through_one_grammar() {
         Some(&["planner".to_string()][..])
     );
 }
+
+/// KR-B9 (E02's NEEDS to E03): the `keys` reader's carriers are the `keys` entry's own settings,
+/// never a list core keeps; absent = `authorization: Bearer`; a malformed list refuses.
+#[test]
+fn key_carriers_come_from_the_keys_entry_settings() {
+    use crate::config::{AuthCfg, AuthChainEntry, KEYS_MODULE};
+    use crate::issued::KeyCarriers;
+    let entry = |settings: &str| AuthChainEntry {
+        settings: busbar_contract::yaml::from_str(settings).expect("settings parse"),
+        ..AuthChainEntry::bare(KEYS_MODULE)
+    };
+    assert_eq!(
+        AuthCfg::with_chain(vec![AuthChainEntry::bare(KEYS_MODULE)]).key_carriers(),
+        Ok(KeyCarriers::default())
+    );
+    assert_eq!(
+        AuthCfg::with_chain(vec![entry("carriers: [authorization, x-api-key]\n")]).key_carriers(),
+        KeyCarriers::configured(&["authorization", "x-api-key"])
+    );
+    for bad in [
+        "carriers: []\n",
+        "carriers: [X-Api-Key]\n",
+        "carriers: x-api-key\n",
+    ] {
+        let err = AuthCfg::with_chain(vec![entry(bad)])
+            .key_carriers()
+            .expect_err("a malformed carrier list is refused");
+        assert!(err.contains("settings.carriers"), "{bad}: {err}");
+    }
+}

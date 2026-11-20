@@ -906,7 +906,7 @@ pub(super) async fn prepare_for(
             return Err(InputError::Invalid);
         };
         let mut output_authority = None;
-        let (response, status, ran, work, retirement) = match head {
+        let (mut response, status, ran, work, retirement) = match head {
             Ok((status, headers, credit)) => {
                 let mut response = Response::new(Body::new(DataBody {
                     receiver: body_rx,
@@ -953,6 +953,8 @@ pub(super) async fn prepare_for(
                 }
             }
         };
+        // Whole, streamed or refused, the answer names its unit (an upstream's own id is replaced).
+        crate::root::port_mount::stamp_request_id(response.headers_mut(), unit_id);
         if output_authority.is_none() && pending.execution().is_none() {
             return Err(InputError::Invalid);
         }
