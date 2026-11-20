@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use busbar_contract::services::codes::service as svc;
-use busbar_contract::services::{HostServices, Later, Ran, Stored};
+use busbar_contract::services::{Later, Ran, Stored};
 use busbar_kernel::config::Destinations;
 use busbar_kernel::host_services::KernelServices;
 

@@ -54,7 +54,7 @@ fn a_door() -> crate::root::units_admin::AdminDoorFn {
 /// A bound-custody kernel admitting the agent `billing` at the A2A instance `a2a`, its card sighted
 /// at [`FINGERPRINT`] the way `connect` sights it (the agent and its `card` item).
 async fn a_kernel_that_sighted_the_card() -> Arc<busbar_kernel::host_services::KernelServices> {
-    use busbar_contract::services::{Caller, HostServices, Ran};
+    use busbar_contract::services::{Caller, Ran};
     use busbar_kernel::host_services::InstanceFacts;
     use busbar_kernel::trust::reverify::Policy;
     use busbar_kernel::trust::section::TrustEntry;
