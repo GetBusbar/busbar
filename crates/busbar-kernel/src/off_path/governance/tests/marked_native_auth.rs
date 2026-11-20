@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use super::{guard_native, requirements_of, NativeAuthImage, FORMAT_ANNOTATION};
+use super::{guard_native, requirements_of, NativeAuthImage, DOMAIN_ANNOTATION, FORMAT_ANNOTATION};
 use crate::config::{IdentityProviderCfg, IdentityProviders};
 
 const MODULE: &str = "native-idp";
