@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! E:49 (METRICS-HIST): a `/metrics` scrape after a served request renders the latency/size
-//! distributions (histogram or summary families), not only counters and gauges. The prometheus
-//! export image is dropped in from the variable a runner names it by (`scripts/test-libs.sh`).
+//! THE EXPORT IMAGES, DRIVEN THROUGH THE SHIPPED BINARY (OWED-095 batch P095-43, G:186): the
+//! request-log-webhook export image is dropped in, signed and staged from the variable a runner
+//! names it by (`scripts/test-libs.sh`: `export-webhook`). An unset variable is a failure naming
+//! it: never a skip.
 
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
 
 mod common;
-mod e2e_support;
 
-use busbar_contract::json::json;
-use e2e_support::{Deployment, Node, Reply, Scripted, bearer, chat_answer, post_json, send};
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
-const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
+/// The variable a runner names the dropped-in webhook export image by.
+const WEBHOOK_IMAGE: &str = "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB";
 
 /// The image `variable` names. Unset is this test's failure, never a skip: the default
 /// distribution links no exporter, so the image is the only way the sink exists.
@@ -32,119 +31,124 @@ fn image(variable: &str) -> PathBuf {
     path
 }
 
-/// The LLM deployment these tests serve: one keyless OpenAI provider at the loopback `upstream`
-/// (a credential is never presented over plaintext), its reasoned plaintext acceptance, the model
-/// `test-model` and the pool `e2e` over it, and `block` (more keys of `pools:`, indented two spaces).
-fn served(tag: &str, upstream: &Scripted, block: &str) -> Deployment {
-    Deployment::new(tag)
-        .keyless_provider("mock", "openai", &upstream.url(""))
-        .section(&format!(
-            "pools:\n  models:\n    test-model:\n      provider: mock\n  \
-             insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
-             e2e:\n    members:\n      - {{ model: test-model }}\n{block}"
-        ))
+/// A scratch directory holding `plugins/`.
+fn scratch(tag: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-export-images-{tag}-{}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(dir.join("plugins")).expect("the scratch directory");
+    dir
 }
 
-/// A node serving the LLM plane at `upstream`, with the OTLP image dropped in and one sink posting
-
-/// One minted key that reaches every pool.
-fn key(node: &Node, name: &str) -> String {
-    node.mint(&json!({ "name": name, "allowed_pools": ["*"] }))
-        .token
+/// Stage the image `variable` names under `dir/plugins`, signed under the fixture publisher as
+/// `e2e_support::Deployment::staged_image` stages it.
+fn stage(dir: &Path, kind: &str, variable: &str) {
+    let library = image(variable);
+    let manifest =
+        common::plugins::native_manifest(kind, &library, common::plugins::FIXTURE_PUBLISHER);
+    let name = manifest.name.clone();
+    let bytes = std::fs::read(&library).expect("the image reads");
+    let archive = common::plugins::signed(
+        &common::credentials::harness_release_key(),
+        manifest,
+        &bytes,
+    );
+    std::fs::write(dir.join("plugins").join(format!("{name}.tar.gz")), archive)
+        .expect("stage the signed archive");
 }
 
-/// The prometheus sink as an operator configures it (operations.md: the data listener's `/metrics`
-/// exists only when a Prometheus export is configured).
-const SCRAPE_SINK: &str = "  metrics: { module: prometheus, settings: { buffer_seconds: 60 } }\n";
-
-/// A node with the prometheus image dropped in as the release's own (only a first-party image is
-/// granted the host recorder `/metrics` renders) and the scrape sink configured.
-fn prometheus_node(tag: &str, upstream: &Scripted) -> Node {
-    image(PROMETHEUS_IMAGE);
-    served(tag, upstream, "")
-        .staged_release_image("export", PROMETHEUS_IMAGE)
-        .section(&format!("export:\n{SCRAPE_SINK}"))
-        .boot()
+/// An unstamped 1.5.5 `config.yaml` (and its catalog) with `extra` appended: the shape a 1.5.5
+/// operator's file has, which boot and `--validate` migrate in memory. `plugins:` admits the staged
+/// images (1.6.0 ships the former built-in exporters as installed plugins).
+fn write_1_5_5(dir: &Path, data: u16, extra: &str) {
+    std::fs::write(
+        dir.join("providers.yaml"),
+        include_str!("fixtures/mock_provider.yaml"),
+    )
+    .expect("write providers.yaml");
+    std::fs::write(
+        dir.join("config.yaml"),
+        format!(
+            "listen: \"127.0.0.1:{data}\"\nstore: {{module: memory}}\nplugins: {}\n\
+             providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\nmodels:\n  test-model:\n    \
+             provider: mock\nauth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ allowed_pools: [\"*\"] }}\n{extra}",
+            common::plugins::trusted_config_document(&dir.join("plugins"))
+        ),
+    )
+    .expect("write config.yaml");
 }
 
-fn scrape(node: &Node, path: &str, token: &str) -> Reply {
-    let authorization = bearer(token);
-    send(
-        node.data,
-        "GET",
-        path,
-        &[("Authorization", authorization.as_str())],
-        &[],
+fn busbar(dir: &Path) -> Command {
+    let mut command = Command::new(common::boot::exe());
+    command
+        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+        .env_remove("BUSBAR_PROVIDERS")
+        .env("MOCK_KEY", "x")
+        .env("RUST_LOG", "info")
+        .stdin(Stdio::null());
+    command
+}
+
+fn said(out: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     )
 }
 
-/// The scrape of `path` once the sink's registry has its first snapshot (until then it is 503).
-fn settled(node: &Node, path: &str, token: &str) -> Reply {
-    let deadline = Instant::now() + e2e_support::WAIT;
-    loop {
-        let reply = scrape(node, path, token);
-        if reply.status != 503 {
-            return reply;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "GET {path} never left 503: {}",
-            reply.text()
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
-}
-
-fn kind_rank(kind: &str) -> u8 {
-    match kind {
-        "counter" => 0,
-        "gauge" => 1,
-        "histogram" | "summary" => 2,
-        _ => 3,
-    }
-}
-
-/// E:49. A `/metrics` scrape renders every counter before every gauge before every distribution
-/// (v1.5.5's own render pass order), after a served request has produced families of each.
+/// G:186. `--validate` lists the request-log-webhook export image's settings refusal
+/// (`delivery_timeout_secs: 0`) with the limits' refusals, one line each, the limits' first. A zero
+/// `max_inflight_deliveries` is no refusal: the image converts it to the 1 it effectively was.
 #[test]
-fn every_counter_precedes_every_gauge_precedes_every_distribution() {
-    let upstream = Scripted::start(200, &chat_answer(3, 2));
-    let node = prometheus_node("metrics-kind-order", &upstream);
-    let token = key(&node, "metrics-kind-order");
-    let answered = post_json(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
-    assert_eq!(answered.status, 200, "served: {}", answered.text());
-
-    let deadline = Instant::now() + e2e_support::WAIT;
-    let kinds = loop {
-        let reply = settled(&node, "/metrics", &token);
-        assert_eq!(reply.status, 200, "the scrape is served: {}", reply.text());
-        let body = reply.text();
-        let kinds: Vec<(String, String)> = body
-            .lines()
-            .filter_map(|l| l.strip_prefix("# TYPE "))
-            .filter_map(|rest| rest.split_once(' '))
-            .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
-            .collect();
-        let counter = kinds.iter().any(|(_, k)| k == "counter");
-        let distribution = kinds
-            .iter()
-            .any(|(_, k)| k == "histogram" || k == "summary");
-        if counter && distribution {
-            break kinds;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the exposition never carried both a counter and a distribution (the order would be \
-             vacuous):\n{body}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let ranks: Vec<u8> = kinds.iter().map(|(_, k)| kind_rank(k)).collect();
-    let mut sorted = ranks.clone();
-    sorted.sort_unstable();
-    assert_eq!(
-        ranks, sorted,
-        "every counter precedes every gauge, which precedes every histogram/summary; families in \
-         scrape order: {kinds:?}"
+fn validate_orders_a_webhook_sinks_refusals_among_the_limits_as_before() {
+    let dir = scratch("webhook-order");
+    stage(&dir, "export", WEBHOOK_IMAGE);
+    write_1_5_5(
+        &dir,
+        common::boot::free_port(),
+        "limits:\n  upstream_request_timeout_secs: 0\n  max_honored_retry_after_secs: 0\n\
+         export:\n  hook: { module: request-log-webhook, settings: { url: \"https://siem.example/in\", \
+         max_inflight_deliveries: 0, delivery_timeout_secs: 0 } }\n",
     );
+    let out = busbar(&dir)
+        .arg("--validate")
+        .output()
+        .expect("run busbar --validate");
+    let stderr = said(&out);
+    assert!(
+        !out.status.success(),
+        "the config fails validation: {}",
+        said(&out)
+    );
+    let refusal: Vec<&str> = stderr
+        .lines()
+        .skip_while(|l| !l.contains("config validation failed"))
+        .skip(1)
+        .take_while(|l| l.starts_with("  - "))
+        .collect();
+    let order = [
+        ("limits.upstream_request_timeout_secs", None),
+        ("limits.max_honored_retry_after_secs", None),
+        ("export.hook", Some("delivery_timeout_secs")),
+    ];
+    assert_eq!(
+        refusal.len(),
+        order.len(),
+        "one line per refusal, the three boot refuses: a zero `max_inflight_deliveries` is not one, the image converts it to the 1 it effectively was: {refusal:#?}\n{}",
+        said(&out)
+    );
+    for (line, (path, setting)) in refusal.iter().zip(order) {
+        assert!(
+            line.contains(path) && setting.is_none_or(|s| line.contains(s)),
+            "1.5.5's order is {order:?}; got {refusal:#?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

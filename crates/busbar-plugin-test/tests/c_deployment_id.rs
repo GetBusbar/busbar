@@ -75,7 +75,16 @@ mod root_boot_walk;
 fn the_2a_and_2b_recheck_sees_the_id_before_any_2c_open() {
     own_process(
         "c_deployment_id::the_2a_and_2b_recheck_sees_the_id_before_any_2c_open",
-        || recheck_arm(true),
+        || recheck_arm(true, false),
+    );
+}
+
+/// The bootstrap stage alone: its leases keep the 2a and 2b owners and the id, and no 2c instance opens.
+#[test]
+fn the_bootstrap_hands_over_its_leases_without_opening_a_2c_instance() {
+    own_process(
+        "c_deployment_id::the_bootstrap_hands_over_its_leases_without_opening_a_2c_instance",
+        || recheck_arm(true, true),
     );
 }
 
@@ -84,7 +93,7 @@ fn the_2a_and_2b_recheck_sees_the_id_before_any_2c_open() {
 fn a_wrong_install_binding_refuses_the_2b_recheck() {
     own_process(
         "c_deployment_id::a_wrong_install_binding_refuses_the_2b_recheck",
-        || recheck_arm(false),
+        || recheck_arm(false, false),
     );
 }
 
@@ -115,11 +124,14 @@ fn own_process(name: &str, arm: impl FnOnce()) {
     );
 }
 
-/// `ids`: the first half (what each instance saw); else the second (the refused re-check).
-fn recheck_arm(ids: bool) {
+/// `ids`: the first half (what each instance saw), or with `handover` the bootstrap stage alone (its leases, no
+/// 2c open); else the second half (the refused re-check).
+fn recheck_arm(ids: bool, handover: bool) {
     use std::sync::Mutex;
 
-    use self::root_boot_walk::{walk, BootRefused, BootSteps, DeploymentRead, RegistryBoot};
+    use self::root_boot_walk::{
+        bootstrap, deployment_bytes, walk, BootRefused, BootSteps, DeploymentRead, RegistryBoot,
+    };
     use busbar_plugin_abi::fail::refused::R_CONFIG;
     use busbar_plugin_abi::host_side::caller::BoxFut;
     use busbar_plugin_abi::types::KindCode;
@@ -234,10 +246,42 @@ fn recheck_arm(ids: bool) {
             },
             calls: Mutex::new(Vec::new()),
         };
+        if handover {
+            let kept = format!("dep_{}", hex::encode(ID));
+            assert_eq!(deployment_bytes(&kept), Ok(ID));
+            let leases = h
+                .block_on(bootstrap(&plan, &steps))
+                .unwrap_or_else(|e| panic!("{e}"))
+                .into_leases();
+            assert_eq!(leases.deployment, ID);
+            assert_eq!(
+                leases
+                    .opened
+                    .iter()
+                    .map(|(index, _, _)| *index)
+                    .collect::<Vec<_>>(),
+                [0, 1],
+                "the bootstrap retains the 2a and 2b owners and opens no 2c instance"
+            );
+            assert_eq!(
+                steps.calls(),
+                [
+                    "open 0",
+                    "open 1",
+                    "deployment",
+                    "publish",
+                    "check 0",
+                    "check 1"
+                ],
+                "the handover publishes and re-checks, and opens nothing after the store"
+            );
+            return;
+        }
         let booted = h
             .block_on(walk(&plan, &steps))
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(booted.deployment, ID);
+        assert_eq!(booted.opened.len(), 3, "every plan step opened");
         assert_eq!(
             steps.calls(),
             [
