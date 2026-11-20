@@ -39,7 +39,8 @@ pub mod verdicts;
 #[cfg(test)]
 use crate::off_path::auth::chain::admin_head;
 use crate::off_path::auth::chain::{
-    admin_door_of_key, admin_head_with, admin_keys_arm, admin_verbs_named, module_scope_cap,
+    admin_door_of_key, admin_head_with, admin_key_principal, admin_keys_arm, admin_verbs_named,
+    module_scope_cap,
 };
 pub use admitted::{admitted_context, AdmittedContext, AdmittedRefusal};
 
