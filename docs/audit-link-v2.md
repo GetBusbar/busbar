@@ -100,7 +100,10 @@ Recovered unresolved fees remain unknown without rewriting the terminal disposit
 Journal fields use existing u32 big-endian byte lengths, and u64 big-endian
 numbers. Header: text `audit.v9`, text `busbar.audit.link.v2`, seq, raw prev32,
 raw hash32, linked_ms. Then existing V8 journal content through attempts_total,
-mandatory records block, billing tables, EOF. The recipe domain is supplied by
+mandatory records block, billing tables, the optional delivery tail, the optional
+minted-via tail (text `minted_via`, then `minted_via_issuer` and
+`minted_via_client`, each at most 4096 bytes, framed in the digest after the
+delivery tail as in V7), EOF. The recipe domain is supplied by
 the header, not duplicated in the journal content. Wrong recipe/tag pairing,
 extra bytes, noncanonical options or invalid bounds refuse the entire record.
 
