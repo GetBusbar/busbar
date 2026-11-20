@@ -7,7 +7,7 @@
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
 use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply};
+use busbar_plugin_abi::records::{Records, Reply, Writer};
 
 const POST: u32 = 1 << 2;
 const BAD: DescribeInvalid = DescribeInvalid("describe.route_span");
