@@ -130,7 +130,7 @@ impl CatalogPlan {
 pub type ProviderCatalogs = BTreeMap<String, CatalogPlan>;
 
 /// Resolved once per configuration (off the request path).
-pub use crate::off_path::plane_provider_catalog::resolve;
+pub use crate::off_path::plane_provider_catalog::{reached_providers, resolve};
 
 /// A target's (walk key, qualified member) as borrowed text, so a lookup needs no owned key.
 trait TargetKey {

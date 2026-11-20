@@ -59,7 +59,7 @@ async fn serve_with_effect(
     std::fs::write(&operator_token, "admintok").unwrap();
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
-        "providers": {}, "models": {},
+        "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key },
                   "require_if_match": require_if_match },
         "store": { "module": module, "settings": settings },
