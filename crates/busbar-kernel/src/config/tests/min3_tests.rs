@@ -1239,7 +1239,9 @@ hooks:
 /// BUSBAR-3162: an export sink's acceptance is logged and audited.
 #[test]
 fn an_export_acceptance_is_logged_and_audited() {
-    let rows = announced(
+    // No export plugin is installed in a kernel unit test, so the resolve refuses the sink (BUSBAR-3131): the
+    // export block is read as written and the rest of the configuration resolved without it.
+    let written = deploy(
         r#"
 providers: {}
 export:
@@ -1248,6 +1250,14 @@ export:
     insecure_transport: { accept: plaintext, reason: "collector sidecar" }
 "#,
     );
+    let mut cfg = crate::config::resolve(
+        &deploy("providers: {}\n"),
+        &std::collections::HashMap::new(),
+    )
+    .expect("resolves");
+    cfg.min3 = parse_min3(&written).expect("the acceptance parses");
+    cfg.export_defs = written.export.clone();
+    let rows = instance_acceptances(&cfg);
     assert_one_announced(&rows, "export.siem", "otlp", "export:siem:accept=plaintext");
 }
 
