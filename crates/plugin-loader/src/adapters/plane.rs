@@ -147,10 +147,6 @@ fn bits_of_class(class: u32) -> u32 {
         p::CALLER_SIGNED => p::AUTH_PRINCIPAL | p::AUTH_SIGNED_INGRESS,
         _ => p::AUTH_PRINCIPAL | p::AUTH_TICKET | p::AUTH_OPERATOR,
     }
-}| p::AUTH_PUBLIC => p::CALLER_ANYONE,
-        p::AUTH_SIGNED_INGRESS => p::CALLER_SIGNED,
-        _ => p::CALLER_HOLDER,
-    }
 }
 
 /// The AUTH_* mask a stated caller class stands for while core still reads the mask (phase 1 of the
