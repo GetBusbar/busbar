@@ -1360,6 +1360,7 @@ fn test_auth_policy_valid_block_passes() {
             max_ttl: Some("7d".to_string()),
             allowed_pools: Some(vec!["growth".to_string()]),
             binding_modes: Some(vec![config::BindingMode::TimeBound]),
+            plane_grants: std::collections::BTreeMap::new(),
         },
     );
     let policy = config::AuthPolicyCfg {
