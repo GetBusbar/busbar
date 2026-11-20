@@ -367,7 +367,10 @@ async fn refused_terminal_stage(fixture: &NativeFixture, addr: std::net::SocketA
     );
 }
 
-#[tokio::test]
+// A multi-thread runtime, as `main` boots on: the `{file:}` signing key is resolved by a
+// synchronous reader that hands the resolve to the boot's runtime and waits for it
+// (`BootSecrets::resolve_blocking`), which a current-thread runtime could never run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn seals_exactly_one_record() {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let mode = Arc::new(std::sync::Mutex::new(Upstream::Answer));
