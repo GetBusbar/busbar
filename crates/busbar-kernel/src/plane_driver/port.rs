@@ -1733,7 +1733,15 @@ async fn drive_session(
     .with_route(route)
     .with_admission(effects.admission.as_deref())
     // A LOOKUP never waits past the request's own deadline, whatever admitted it.
-    .with_deadline(effects.request_deadline());
+    .with_deadline(effects.request_deadline())
+    // ENTITLE judges a DATA request's principal by the key its admission admitted it as (a role-bound
+    // principal holds no registry key to be found by its subject).
+    .with_admitted_key(
+        effects
+            .data
+            .as_deref()
+            .map(crate::auth::native_data::NativeDataPending::admitted_key),
+    );
     let session = carrier.map(|carrier| {
         carrier
             .session_with_budget(

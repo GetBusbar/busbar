@@ -703,6 +703,16 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                         flags: target.flags,
                         params: target.params,
                     };
+                    // VERIFY (ONE-PATH step 2): a member the operator's approval does not cover is
+                    // never dialled (audited `destination_unverified`); the walk moves on.
+                    if s.verify
+                        .member(&candidate.upstream, candidate.flags)
+                        .is_err()
+                    {
+                        s.untrusted.set(true);
+                        continue;
+                    }
+                    s.verified.set(true);
                     // A member whose lane the request's rate card cannot price is never dialled:
                     // the call is refused before it is served, never served as free (#42).
                     if s.pending
