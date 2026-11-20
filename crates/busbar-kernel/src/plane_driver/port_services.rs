@@ -35,7 +35,7 @@ pub struct Services {
     /// SIGHT and TRUST (§12.14).
     pub trust: Option<Arc<crate::trust::plane_book::CoreTrustBook>>,
     /// RENDEZVOUS (§12.13).
-    pub media: Option<Arc<dyn MediaRendezvous>>,
+    pub media: Option<Arc<MediaRendezvous>>,
     /// OBS_SCOPE and OBSERVE (§12.4).
     pub observations: Option<Arc<dyn UsageObservations>>,
 }

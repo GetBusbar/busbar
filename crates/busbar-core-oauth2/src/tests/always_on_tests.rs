@@ -364,9 +364,10 @@ async fn generated_key_is_store_kept_and_never_read_back() {
     assert_eq!(serving_of(&second).server().jwks(), published);
 
     // A node whose at-rest key cannot open it serves nothing rather than minting a second key.
-    let stranger: Arc<dyn crate::issuer::KeyCustody> = Arc::new(
-        busbar_kernel::governance::at_rest::AtRestKeys::new(&[9_u8; 32], None),
-    );
+    let stranger = Arc::new(busbar_kernel::governance::at_rest::AtRestKeys::new(
+        &[9_u8; 32],
+        None,
+    ));
     let refused = crate::issuer::generation::<crate::NoConnections>(
         awake(None, vec![RESOURCE.to_string()], None, Arc::clone(&store)),
         Some(stranger),
