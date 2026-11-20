@@ -234,7 +234,7 @@ fn e2e_budget_refusal_a_token_cap_refuses_before_dispatch_naming_its_bucket_and_
         &upstream.url(""),
         "{ tokens: 4, per: day }",
     );
-    let key = node.mint(&json!({ "name": "budget-tokens", "group": "capped" }));
+    let key = mint(&node, "budget-tokens", Some("capped"));
 
     let served = post_json(node.data, "/v1/chat/completions", &key.token, &chat());
     assert_eq!(
@@ -253,7 +253,7 @@ fn e2e_budget_refusal_a_money_cap_refuses_before_dispatch_naming_its_bucket_and_
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
     // A budget of one minor unit: one call costs two, so the next request is refused.
     let node = capped("budget-money", &upstream.url(""), "{ budget: 1, per: day }");
-    let key = node.mint(&json!({ "name": "budget-money", "group": "capped" }));
+    let key = mint(&node, "budget-money", Some("capped"));
 
     let served = post_json(node.data, "/v1/chat/completions", &key.token, &chat());
     assert_eq!(
@@ -335,7 +335,7 @@ fn e2e_budget_refusal_a_concurrency_cap_refuses_before_dispatch_naming_its_bucke
     assert_call_price();
     let upstream = Held::start();
     let node = capped("budget-concurrent", &upstream.url(), "{ concurrent: 1 }");
-    let key = node.mint(&json!({ "name": "budget-concurrent", "group": "capped" }));
+    let key = mint(&node, "budget-concurrent", Some("capped"));
 
     // The key's one in-flight request, held at the provider.
     let (data, token) = (node.data, key.token.clone());
