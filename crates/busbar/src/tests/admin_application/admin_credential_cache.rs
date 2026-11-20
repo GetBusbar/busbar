@@ -131,12 +131,12 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
             busbar_contract::auth_calls::Verified::Identity(_)
         ));
     }
-    let verdict = tokio::time::timeout(
+    let (verdict, _, _) = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        busbar_kernel::auth::AuthMiddleware::run_chain_on_request_path(
+        busbar_kernel::auth::AuthMiddleware::judge_chain_on_request_path_naming(
             &app.auth,
-            Some(target_token),
-            Default::default(),
+            Some(&target_token),
+            &Default::default(),
             app.governance.clone(),
             None,
         ),
@@ -145,7 +145,7 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
     .unwrap();
     assert!(matches!(
         verdict,
-        busbar_kernel::auth::ChainVerdict::Identified { .. }
+        Ok(busbar_kernel::auth::ChainVerdict::Identified { .. })
     ));
     let router = busbar_kernel::build_router(app);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
