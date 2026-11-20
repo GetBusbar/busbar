@@ -220,7 +220,11 @@ impl SecretCalls for Calls {
             .resolve_blocking(&self.opened.runtime, reference)
             .map_err(|refused| SecretRefused {
                 error_kind: refused.error_kind,
-                text: format!("{} cannot resolve: {}", self.authored(settings_bytes), refused.text),
+                text: format!(
+                    "{} cannot resolve: {}",
+                    self.authored(settings_bytes),
+                    refused.text
+                ),
             })
     }
 }
