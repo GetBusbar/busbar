@@ -15,6 +15,8 @@ mod common;
 
 use std::path::PathBuf;
 
+use busbar_contract::yaml::prelude::{Value, ValueExt as _};
+
 fn workdir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "busbar-providers-only-{name}-{}-{}",
@@ -89,14 +91,13 @@ fn a_1_5_5_providers_only_config_boots_and_serves_chat() {
         .unwrap_or_else(|log| panic!("the 1.5.5 document boots migrated; log:\n{log}"));
 
     let migrated = std::fs::read_to_string(&config).expect("config.yaml");
-    let doc: busbar_contract::yaml::Value =
-        busbar_contract::yaml::from_str(&migrated).expect("the migrated YAML");
+    let doc: Value = busbar_contract::yaml::from_str(&migrated).expect("the migrated YAML");
     assert!(
         doc.get("config_version").is_some(),
         "the first boot stamped the migrated document:\n{migrated}"
     );
     assert!(
-        matches!(doc.get("pools"), Some(busbar_contract::yaml::Value::Map(_))),
+        matches!(doc.get("pools"), Some(Value::Map(_))),
         "the upgrade wrote the LLM plane's section, so LAW 7 opens it:\n{migrated}"
     );
 
