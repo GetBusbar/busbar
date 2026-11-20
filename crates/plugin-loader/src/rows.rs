@@ -57,28 +57,15 @@ impl PluginRows for PluginRegistry {
     }
 
     fn secret_slots(&self, name_or_alias: &str) -> Vec<String> {
-        let Some(image) = PluginRegistry::resolve(self, name_or_alias) else {
-            return Vec::new();
-        };
-        match image.statement() {
-            Some(bytes) => busbar_contract::rendering::read(&bytes)
-                .map(|stated| stated.secret_refs)
-                .unwrap_or_default(),
-            None => declared(&image.manifest.sha256, tag::D_SECRET_PATH),
-        }
+        PluginRegistry::resolve(self, name_or_alias)
+            .map(secret_slots)
+            .unwrap_or_default()
     }
 
     fn reference_slots(&self, name_or_alias: &str) -> Vec<String> {
-        let Some(image) = PluginRegistry::resolve(self, name_or_alias) else {
-            return Vec::new();
-        };
-        match image.statement() {
-            Some(bytes) => busbar_contract::rendering::read(&bytes)
-                .ok()
-                .and_then(|stated| stated.reference_fields().ok())
-                .unwrap_or_default(),
-            None => declared(&image.manifest.sha256, tag::D_REF_PATH),
-        }
+        PluginRegistry::resolve(self, name_or_alias)
+            .map(reference_slots)
+            .unwrap_or_default()
     }
 
     fn as_any(&self) -> &dyn Any {
