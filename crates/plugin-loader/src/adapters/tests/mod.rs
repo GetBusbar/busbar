@@ -6,6 +6,7 @@
 mod growth_describe;
 mod pull_scopes;
 mod retain_max;
+mod route_charges;
 mod route_span;
 mod t_protocol;
 mod transport_declares;

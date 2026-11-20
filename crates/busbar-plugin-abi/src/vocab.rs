@@ -364,9 +364,128 @@ pub mod route1 {
         out.put_pod(tag::D_ROUTE_CALLER, &caller).map_err(full)
     }
 
+    /// Why a route's money-units item (the plane's D_ROUTE_CHARGES) refuses its plugin at load.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum ChargesFault {
+        /// The body is shorter than the route id, or a name's length byte runs past the body.
+        Body,
+        /// The route states no MONEY_UNIT admission: a route that moves no money charges nothing.
+        NotMoneyUnit,
+        /// A name is empty, not text, or not one of the plane's declared usage classes.
+        Undeclared,
+        /// A name is stated twice.
+        Repeated,
+    }
+
+    /// The names of a D_ROUTE_CHARGES body after its route id, in the order the plane wrote them.
+    #[derive(Clone, Copy, Debug)]
+    pub struct ChargeNames<'a>(&'a [u8]);
+
+    impl<'a> Iterator for ChargeNames<'a> {
+        type Item = Result<&'a str, ChargesFault>;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            let (&len, rest) = self.0.split_first()?;
+            let Some((name, rest)) = rest.split_at_checked(usize::from(len)) else {
+                self.0 = &[];
+                return Some(Err(ChargesFault::Body));
+            };
+            self.0 = rest;
+            Some(core::str::from_utf8(name).map_err(|_| ChargesFault::Undeclared))
+        }
+    }
+
+    /// The load rules of one route's money units (DESIGN-REFINE MONEY-DECLARED-UNITS point 5): the
+    /// route's stated admission moves money (`money` is its D_ROUTE_ADMISSION money word, `None` when
+    /// the route states none), and every name is a class `declared` holds, none twice. The engine's
+    /// loader and the conformance suite call this one function. `Ok`: the route id and its names.
+    pub fn charges<'a>(
+        body: &'a [u8],
+        money: Option<u32>,
+        declared: &dyn Fn(&str) -> bool,
+    ) -> Result<(u32, ChargeNames<'a>), ChargesFault> {
+        let (route, tail) = body.split_at_checked(4).ok_or(ChargesFault::Body)?;
+        let route = u32::from_le_bytes([route[0], route[1], route[2], route[3]]);
+        if money != Some(MONEY_UNIT) {
+            return Err(ChargesFault::NotMoneyUnit);
+        }
+        let names = ChargeNames(tail);
+        for (at, name) in names.enumerate() {
+            let name = name?;
+            if name.is_empty() || !declared(name) {
+                return Err(ChargesFault::Undeclared);
+            }
+            if names.take(at).any(|earlier| earlier == Ok(name)) {
+                return Err(ChargesFault::Repeated);
+            }
+        }
+        Ok((route, names))
+    }
+
+    /// The body of one route's D_ROUTE_CHARGES item: `route`, then each of `names` as one length
+    /// byte and its text. `None`: a name is longer than a length byte can state.
+    pub fn charges_body(route: u32, names: &[&str]) -> Option<Vec<u8>> {
+        let mut body = Vec::with_capacity(4 + names.iter().map(|n| 1 + n.len()).sum::<usize>());
+        body.extend_from_slice(&route.to_le_bytes());
+        for name in names {
+            body.push(u8::try_from(name.len()).ok()?);
+            body.extend_from_slice(name.as_bytes());
+        }
+        Some(body)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// The classes the charges tests' plane declares.
+        fn declared(class: &str) -> bool {
+            matches!(class, "input" | "output" | "per_request")
+        }
+
+        #[test]
+        fn a_route_charges_only_declared_classes_once_and_only_where_money_moves() {
+            let body = charges_body(7, &["input", "per_request"]).unwrap();
+            let (route, names) = charges(&body, Some(MONEY_UNIT), &declared).unwrap();
+            assert_eq!(route, 7);
+            assert_eq!(
+                names.collect::<Result<Vec<_>, _>>(),
+                Ok(vec!["input", "per_request"])
+            );
+            // A counted unit: the route states the item with no name.
+            let none = charges_body(7, &[]).unwrap();
+            let (_, names) = charges(&none, Some(MONEY_UNIT), &declared).unwrap();
+            assert_eq!(names.count(), 0);
+            // Charges on a route that moves no money, or states no admission, refuse the image.
+            assert_eq!(
+                charges(&body, Some(MONEY_NONE), &declared).err(),
+                Some(ChargesFault::NotMoneyUnit)
+            );
+            assert_eq!(
+                charges(&none, None, &declared).err(),
+                Some(ChargesFault::NotMoneyUnit)
+            );
+            // A class the plane never declared, an empty name, a repeat and a short body.
+            for (names, fault) in [
+                (&["input", "images"][..], ChargesFault::Undeclared),
+                (&[""][..], ChargesFault::Undeclared),
+                (&["output", "output"][..], ChargesFault::Repeated),
+            ] {
+                let body = charges_body(7, names).unwrap();
+                assert_eq!(
+                    charges(&body, Some(MONEY_UNIT), &declared).err(),
+                    Some(fault)
+                );
+            }
+            assert_eq!(
+                charges(&[7, 0, 0], Some(MONEY_UNIT), &declared).err(),
+                Some(ChargesFault::Body)
+            );
+            assert_eq!(
+                charges(&[7, 0, 0, 0, 9, b'i'], Some(MONEY_UNIT), &declared).err(),
+                Some(ChargesFault::Body)
+            );
+        }
 
         const DATA: RouteRec = RouteRec {
             route: 1,

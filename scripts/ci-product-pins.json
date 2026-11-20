@@ -95,7 +95,7 @@
     {
       "repo": "busbar-plane-llm",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm",
-      "commit": "ada0133f45a9a69a71a15615441aa0092038eb29",
+      "commit": "cea002cfd85a64f5b930bf20ddec9a40a5c989e1",
       "package": "busbar-plane-llm-plugin",
       "kind": "plane",
       "alias": "llm",
