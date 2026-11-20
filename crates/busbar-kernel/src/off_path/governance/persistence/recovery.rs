@@ -39,6 +39,18 @@ use std::{
 #[path = "recovery_import.rs"]
 pub(crate) mod imported;
 
+#[cfg(test)]
+thread_local! {
+    static OWN_DECODES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Own originals read back by carried evidence and decoded on this thread (SPEED-USAGECUST count
+/// tests).
+#[cfg(test)]
+fn own_decodes_on_this_thread() -> u64 {
+    OWN_DECODES.with(std::cell::Cell::get)
+}
+
 const RECOVERY: NamespaceId = NamespaceId(*b"busbar.recover1\0");
 const TAG: &str = "usage.recovery.v1";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -686,6 +698,8 @@ impl<'a> History<'a> {
         if let (Some(live), Some(carried)) = (self.live, self.carried_hash(at.node, at.sequence)) {
             let record = live.record(carried).await.map_err(carried_error)?;
             self.own_read = true;
+            #[cfg(test)]
+            OWN_DECODES.with(|count| count.set(count.get().wrapping_add(1)));
             return Self::decode_candidate(&record).map(|(candidate, _)| candidate);
         }
         let proof = self.proof(at.node).await?;
