@@ -388,6 +388,19 @@ pub trait PlanePort: Send + Sync + 'static {
         let _ = route;
         None
     }
+    /// The entry-span name `route` states (D_ROUTE_SPAN), if it states one: core builds one
+    /// callsite for it when it binds the route and reads no word of it. Additive: a port that
+    /// predates the item states none, and its routes open core's `forward` span alone.
+    fn route_span(&self, route: u32) -> Option<&str> {
+        let _ = route;
+        None
+    }
+    /// The fact keys the plane declares (D_FACT_KEY), in describe order: (key, FK_* flags, name).
+    /// Core copies an FK_LABEL fact, opaque, under its declared name. Additive: a port that
+    /// predates the item declares none.
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        &[]
+    }
     /// Declared kinds for this route; empty means no native resource-admission producer.
     fn resource_kinds(&self, route: u32) -> &[Box<str>] {
         self.routes()

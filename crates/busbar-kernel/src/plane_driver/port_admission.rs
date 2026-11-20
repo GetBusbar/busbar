@@ -445,9 +445,9 @@ impl Books for Pending {
     fn running(&self, usage: &super::usage::SessionUsage) -> Option<super::Checkpoint> {
         self.ordinary_books()?.running(usage)
     }
-    fn refused(&self, why: super::usage::UsageInvalid) {
+    fn refused(&self, why: super::usage::UsageInvalid, usage: &super::usage::SessionUsage) {
         if let Some(books) = self.ordinary_books() {
-            books.refused(why);
+            books.refused(why, usage);
         }
     }
     fn dialled(&self) {
