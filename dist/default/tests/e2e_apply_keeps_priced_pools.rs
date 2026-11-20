@@ -87,7 +87,12 @@ fn topology(node: &Node) -> (String, String) {
     assert_eq!(reply.status, 200, "the config read: {}", reply.text());
     let etag = reply
         .header("etag")
-        .unwrap_or_else(|| panic!("the config read carries the config ETag: {:?}", reply.headers))
+        .unwrap_or_else(|| {
+            panic!(
+                "the config read carries the config ETag: {:?}",
+                reply.headers
+            )
+        })
         .to_owned();
     let config = reply.json();
     let shape = format!(
@@ -145,7 +150,12 @@ fn guarded_post(node: &Node, path: &str, etag: &str, body: &[u8]) -> Reply {
 /// One chat call naming `target` (the model or the pool): it must be served.
 fn priced_call(node: &Node, key: &Key, target: &str, phase: &str) {
     let chat = format!(r#"{{"model":"{target}","messages":[{{"role":"user","content":"ping"}}]}}"#);
-    let reply = post_json(node.data, "/v1/chat/completions", &key.token, chat.as_bytes());
+    let reply = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &key.token,
+        chat.as_bytes(),
+    );
     assert_eq!(
         reply.status,
         200,
@@ -195,11 +205,7 @@ fn assert_priced(node: &Node, key: &Key, calls: usize, phase: &str) {
         Some(calls as u128),
         "{phase}: {usage}"
     );
-    assert_eq!(
-        exact(&row["spend_micros"]),
-        Some(want),
-        "{phase}: {usage}"
-    );
+    assert_eq!(exact(&row["spend_micros"]), Some(want), "{phase}: {usage}");
     let key_row = usage["by_key"]
         .as_array()
         .and_then(|rows| {
@@ -216,13 +222,7 @@ fn assert_priced(node: &Node, key: &Key, calls: usize, phase: &str) {
 
 /// Serve one call to the model and one to the pool, then prove every served call so far reached
 /// the one upstream once and is priced exactly; the data listener stays healthy.
-fn serve_and_price(
-    node: &Node,
-    key: &Key,
-    upstream: &Scripted,
-    served: &mut usize,
-    phase: &str,
-) {
+fn serve_and_price(node: &Node, key: &Key, upstream: &Scripted, served: &mut usize, phase: &str) {
     priced_call(node, key, MODEL, phase);
     priced_call(node, key, POOL, phase);
     *served += 2;
