@@ -117,8 +117,7 @@ async fn without_the_config_block_the_plane_serves_nothing() {
     );
     let served = served_paths(&app);
 
-    let id = AsIdentity::from_cfg(&cfg()).expect("valid");
-    for path in inventory(&id) {
+    for path in inventory(&identity(&cfg())) {
         assert!(
             !served.contains(&path),
             "`oauth_as:` is absent, so `{path}` must not be mounted. A deployment that did not \
@@ -142,7 +141,7 @@ async fn the_inventory_is_exactly_what_the_mount_registers() {
     let without = served_paths(&baseline);
 
     let block = cfg();
-    let app = application(Some(&block), Some(&baseline)).await;
+    let app = application(Some(deployed(&block)), Some(&baseline)).await;
     assert!(
         app.oauth_as_any().is_some(),
         "the config block was given, so the plane must exist"
@@ -151,9 +150,7 @@ async fn the_inventory_is_exactly_what_the_mount_registers() {
 
     let added: std::collections::BTreeSet<String> = with.difference(&without).cloned().collect();
     let expected: std::collections::BTreeSet<String> =
-        inventory(&AsIdentity::from_cfg(&block).expect("valid"))
-            .into_iter()
-            .collect();
+        inventory(&identity(&block)).into_iter().collect();
 
     assert_eq!(
         added, expected,
