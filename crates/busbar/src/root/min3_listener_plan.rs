@@ -471,13 +471,28 @@ fn route_chains(
                 use busbar_kernel::auth::route_record::Who;
                 route.record.who.has(Who::TICKET) && !route.record.who.has(Who::PRINCIPAL)
             };
+            let caller = seat.driver.port().route_caller(route.route);
             let unserved = if signed_unbound(
-                seat.driver.port().route_caller(route.route),
+                caller,
                 &seat.instance,
                 route.route,
                 &config.route_auth_instances,
             ) {
                 Some(signed_unbound_line(
+                    &seat.instance,
+                    route.route,
+                    &route.pattern,
+                ))
+            } else if signed_billed_ungrouped(
+                caller,
+                route.record.money == busbar_kernel::auth::route_record::Money::Unit,
+                config
+                    .route_auth_instances
+                    .get(&(Box::from(seat.instance.as_str()), route.route))
+                    .map_or(&[][..], Vec::as_slice),
+                &app.role_bindings,
+            ) {
+                Some(signed_ungrouped_line(
                     &seat.instance,
                     route.route,
                     &route.pattern,
