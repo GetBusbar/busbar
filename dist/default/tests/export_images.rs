@@ -103,8 +103,9 @@ fn said(out: &std::process::Output) -> String {
     )
 }
 
-/// (`max_inflight_deliveries`, `delivery_timeout_secs`) among the limits' refusals in 1.5.5's order:
-/// the limits' own checks and the sink's interleave as 1.5.5 judged them, one line each.
+/// G:186. `--validate` lists the request-log-webhook export image's settings refusal
+/// (`delivery_timeout_secs: 0`) with the limits' refusals, one line each, the limits' first. A zero
+/// `max_inflight_deliveries` is no refusal: the image converts it to the 1 it effectively was.
 #[test]
 fn validate_orders_a_webhook_sinks_refusals_among_the_limits_as_before() {
     let dir = scratch("webhook-order");
@@ -134,14 +135,13 @@ fn validate_orders_a_webhook_sinks_refusals_among_the_limits_as_before() {
         .collect();
     let order = [
         ("limits.upstream_request_timeout_secs", None),
-        ("export.hook", Some("max_inflight_deliveries")),
         ("limits.max_honored_retry_after_secs", None),
         ("export.hook", Some("delivery_timeout_secs")),
     ];
     assert_eq!(
         refusal.len(),
         order.len(),
-        "one line per refusal, the four 1.5.5 gave: {refusal:#?}\n{}",
+        "one line per refusal, the three boot refuses: a zero `max_inflight_deliveries` is not one, the image converts it to the 1 it effectively was: {refusal:#?}\n{}",
         said(&out)
     );
     for (line, (path, setting)) in refusal.iter().zip(order) {
