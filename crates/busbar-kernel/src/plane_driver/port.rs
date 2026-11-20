@@ -1469,15 +1469,6 @@ impl NativeTaskRetirement {
             .is_some_and(|custody| custody.matches(binding))
             && Arc::ptr_eq(self.pending.binding(), binding)
     }
-    /// The hooks that ran for the refused request, in the order they ran, the refusing hook's
-    /// record among them (head `veto`): what the refusal's audit record names its hook from.
-    /// Empty before [`Self::refuse`] took the refusal, and for a request no hook ran for.
-    pub fn refused_hooks(&self) -> &[busbar_kernel_audit::record::HookApplied] {
-        match &self.refusal {
-            Some(custody) => custody.hooks(),
-            None => &[],
-        }
-    }
     pub fn refuse(
         mut self,
     ) -> Result<crate::inbound::native::PhysicalRefusal, crate::auth::native_data::DataRefused>

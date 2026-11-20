@@ -694,7 +694,7 @@ impl<'a> ChainHead<'a> {
         )
     }
 
-    pub fn of_parts(method: &'a str, target: &'a str, headers: &'a HeaderMap) -> Self {
+    fn of_parts(method: &'a str, target: &'a str, headers: &'a HeaderMap) -> Self {
         Self {
             method,
             target,
