@@ -97,7 +97,9 @@ fn operator_def(doc: &Yaml) -> &Yaml {
 
 /// The red of R34 (NEEDS 864): the 1.5.5 fixture is planned, written and stamped with the digest in
 /// place of the reference, and the restarted boot reads the stamped file (nothing to upgrade, the
-/// strict read accepts it), so it boots and the token its clients present still matches.
+/// strict read accepts it), so it boots and the token its clients present still matches. The
+/// reference resolves only at the write (the converting boot has opened its secret instances by
+/// then), and the write's strict read is the one that refuses a `token:`.
 #[test]
 fn admin_token_of_the_1_5_5_fixture_becomes_its_digest_and_the_restart_reads_it() {
     let scratch = Scratch::new();
@@ -105,7 +107,7 @@ fn admin_token_of_the_1_5_5_fixture_becomes_its_digest_and_the_restart_reads_it(
     let facts = admitted();
     let digest = busbar_contract::redacted::sha256_hex(TOKEN.as_bytes());
 
-    let planned = plan(&Inputs::new(&path, &facts, &as_1_6_reads))
+    let planned = plan(&Inputs::new(&path, &facts, &accept))
         .expect("a 1.5.5 operator token is migrated, never refused");
     assert!(
         planned
@@ -179,15 +181,16 @@ fn admin_token_in_block_style_is_rewritten_in_place() {
     let scratch = Scratch::new();
     let path = scratch.deployment(BLOCK);
     let facts = admitted();
-    let planned = plan(&Inputs::new(&path, &facts, &as_1_6_reads))
+    let planned = plan(&Inputs::new(&path, &facts, &accept))
         .expect("a 1.5.5 operator token is migrated, never refused");
-    let text = planned.planned();
+    assert_eq!(write(&planned, &as_1_6_reads), Ok(Written::Stamped));
+    let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("# the operator credential"), "{text}");
     assert!(
         !text.contains(VARIABLE) && !text.contains("launcher"),
         "{text}"
     );
-    let doc: Yaml = busbar_contract::yaml::from_str(text).unwrap();
+    let doc: Yaml = busbar_contract::yaml::from_str(&text).unwrap();
     assert_eq!(
         operator_def(&doc)
             .get("settings")
@@ -204,7 +207,9 @@ fn admin_token_in_block_style_is_rewritten_in_place() {
 fn admin_token_an_unresolvable_reference_refuses_and_writes_nothing() {
     let scratch = Scratch::new();
     let path = scratch.deployment(&FIXTURE.replace(VARIABLE, "UNSET_ADMIN_TOKEN"));
-    let refused = plan(&Inputs::new(&path, &admitted(), &accept)).unwrap_err();
+    let facts = admitted();
+    let planned = plan(&Inputs::new(&path, &facts, &accept)).unwrap();
+    let refused = write(&planned, &accept).unwrap_err();
     assert_eq!(refused.word(), "CONFIG", "{refused}");
     let text = refused.to_string();
     assert!(
