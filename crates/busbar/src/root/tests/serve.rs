@@ -221,14 +221,21 @@ async fn constructed_services_sign_and_write_trust_changes_down() {
         (svc::TRUST_DRIFTED, true),
         "drift is written down"
     );
-    let demoted = complete_custody.list().await;
+    let demoted = complete_custody
+        .read()
+        .await
+        .expect("the custody store answers");
     assert_eq!(demoted.len(), 1, "one demotion row");
     assert_eq!(
         demoted[0].upstream,
         busbar_kernel::host_services::demotion_key("owner", "peer")
     );
     assert!(
-        original_custody.list().await.is_empty(),
+        original_custody
+            .read()
+            .await
+            .expect("the custody store answers")
+            .is_empty(),
         "another source's drift is not written into the original's custody"
     );
     let signed = c.sign(&owner(), b"data");
@@ -241,7 +248,14 @@ async fn constructed_services_sign_and_write_trust_changes_down() {
         (svc::TRUST_SAME, true),
         "the clearing is written first"
     );
-    assert!(complete_custody.list().await.is_empty(), "cleared");
+    assert!(
+        complete_custody
+            .read()
+            .await
+            .expect("the custody store answers")
+            .is_empty(),
+        "cleared"
+    );
 
     // The original is still the original, and still holds no signing authority.
     assert!(Arc::ptr_eq(&original.kernel().expect("original"), &k));
@@ -260,5 +274,12 @@ async fn constructed_services_sign_and_write_trust_changes_down() {
         (svc::TRUST_DRIFTED, true),
         "the original's drift is written down"
     );
-    assert_eq!(original_custody.list().await.len(), 1);
+    assert_eq!(
+        original_custody
+            .read()
+            .await
+            .expect("the custody store answers")
+            .len(),
+        1
+    );
 }
