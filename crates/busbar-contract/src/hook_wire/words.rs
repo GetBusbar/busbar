@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 #[cfg(test)]
 #[path = "tests/no_reserved_words.rs"]
-mod tests;
+mod no_reserved_words;
 
 /// Every word the admitted hook images declare, with the images that declare it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
