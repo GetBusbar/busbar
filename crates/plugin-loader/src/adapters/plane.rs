@@ -118,7 +118,14 @@ pub struct PlaneDescribe {
     pub legacy_classes: Vec<(Box<str>, Box<str>)>,
     /// D_GROUP_PATH*: RFC 6901 pointers to this plane's member groups (`*`-final), at most four.
     pub group_paths: Vec<Box<str>>,
+    /// D_ROUTE_SPAN*: (route, entry-span name), at most one per declared route. Core builds one callsite
+    /// per name at bind and reads no word of it. Empty: the plane states none (a describe written before
+    /// the item), and its routes open core's `forward` span alone.
+    pub route_spans: Vec<(u32, Box<str>)>,
 }
+
+/// The spans core opens itself: a plane may not state either as a route's entry span.
+const CORE_SPANS: [&str; 2] = ["forward", "forward_once"];
 
 /// A 1.6 name: `[a-z]` then up to `max - 1` of `[a-z0-9]` and `extra`.
 fn name_ok(w: &str, max: usize, extra: &[u8]) -> bool {
@@ -453,6 +460,19 @@ pub fn decode_describe(
                 }
                 d.refusal_envelope_routes.push(h.route);
             }
+            t::D_ROUTE_SPAN => {
+                let bad = DescribeInvalid("describe.route_span");
+                let (h, tail) = rec.pod_tail::<p::RouteHeaderRec>().map_err(|_| bad)?;
+                let name = core::str::from_utf8(tail).map_err(|_| bad)?;
+                if h._r != 0
+                    || !name_ok(name, 32, b"_")
+                    || CORE_SPANS.contains(&name)
+                    || d.route_spans.iter().any(|(r, _)| *r == h.route)
+                {
+                    return Err(bad);
+                }
+                d.route_spans.push((h.route, name.into()));
+            }
             t::D_LEGACY_CLASS => {
                 let bad = DescribeInvalid("describe.legacy_class");
                 let mut parts = Records::new(rec.body);
@@ -544,6 +564,13 @@ pub fn decode_describe(
         .all(|route| d.routes.iter().any(|r| r.route == *route))
     {
         return Err(DescribeInvalid("describe.refusal_envelope"));
+    }
+    if !d
+        .route_spans
+        .iter()
+        .all(|(route, _)| d.routes.iter().any(|r| r.route == *route))
+    {
+        return Err(DescribeInvalid("describe.route_span"));
     }
     for (route, name) in headers {
         let r = d.routes.iter_mut().find(|r| r.route == route);
