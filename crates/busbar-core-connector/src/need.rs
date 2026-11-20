@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::custody::SecretCustody;
 use busbar_kernel::directory::PluginDirectory;
+use busbar_kernel::hook_child;
 use busbar_kernel::plugin_config::{ConfigBinder, TrustAnchor};
 use busbar_kernel::plugin_records::{CommitOutcome, PluginRecords, RecordsDenied, Scope};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
@@ -1143,3 +1144,90 @@ where
         Err(NeedErr::Invalid)
     }
 }
+
+/// THE CHILD ARM (DESIGN-REFINE section 23, `need::op::CHILD`): the one child request the asking
+/// hook instance's grant names, run as a child of the parent unit core bound to this hook call
+/// ([`hook_child::serving`]). The plugin names nothing but the payload: the plane, route, member,
+/// principal and limits are core's.
+///
+/// DENIED: outside a hook call bound to a unit, from any instance but the one the call was made to,
+/// with no grant (or one outside its bounds), for an anonymous parent, and for a hook asking from a
+/// unit it initiated. A payload over the grant's `max_input_bytes` is LIMIT before anything opens.
+/// One child per hook per parent unit: a later ask answers the first child's outcome (retries and
+/// failover included) and the nest route is called once. The child's one deadline is the grant's,
+/// from the child's one clock reading, and never later than the asking chain's.
+pub(crate) async fn child_answer(
+    cx: &Caller<'_>,
+    payload: &[u8],
+) -> Result<hook_child::ChildReply, NeedErr> {
+    use busbar_plugin_abi::types::KindCode;
+    use futures::future::{select, Either};
+    use hook_child::Turn;
+
+    let parent = hook_child::parent().ok_or(NeedErr::Denied)?;
+    if cx.kind != KindCode::Hook || *parent.hook != *cx.name {
+        return Err(NeedErr::Denied);
+    }
+    let grant = parent.grant.clone().ok_or(NeedErr::Denied)?;
+    if grant.validate().is_err() {
+        return Err(NeedErr::Denied);
+    }
+    let principal = parent.principal.clone().ok_or(NeedErr::Denied)?;
+    if parent.ancestry.iter().any(|hook| *hook == parent.hook) {
+        return Err(NeedErr::Denied);
+    }
+    if payload.len() > grant.max_input_bytes {
+        return Err(NeedErr::Limit);
+    }
+    let slot = parent.children.slot(&parent.hook);
+    let timeout = Duration::from_millis(grant.timeout_ms);
+    let deadline = match slot.turn(|| (Instant::now() + timeout).min(cx.deadline)) {
+        Turn::Done(outcome) => return outcome,
+        Turn::Wait(deadline) => deadline,
+        Turn::Run(deadline) => {
+            let mut ancestry = parent.ancestry.clone();
+            ancestry.push(Arc::clone(&parent.hook));
+            let nest = busbar_kernel::host_services::Nest {
+                parent: parent.unit,
+                depth: parent.depth.saturating_add(1),
+                principal: Some(principal),
+                ask: busbar_contract::services::NestAsk {
+                    verb: grant.operation.clone(),
+                    target: grant.target.clone(),
+                    body: payload.to_vec(),
+                },
+                ancestry,
+                constraints: Some(hook_child::Constraints {
+                    grant: Arc::clone(&grant),
+                    deadline,
+                    cancellation: Arc::clone(&parent.cancellation),
+                }),
+            };
+            let settled = Arc::clone(&slot);
+            let max_output = grant.max_output_bytes;
+            parent.route.nest(
+                nest,
+                Box::new(move |reply| {
+                    settled.settle(hook_child::outcome(reply, max_output));
+                }),
+            );
+            deadline
+        }
+    };
+    let outcome = std::pin::pin!(slot.outcome());
+    let cancelled = std::pin::pin!(parent.cancellation.cancelled());
+    match tokio::time::timeout_at(
+        tokio::time::Instant::from_std(deadline),
+        select(outcome, cancelled),
+    )
+    .await
+    {
+        Ok(Either::Left((outcome, _))) => outcome,
+        Ok(Either::Right(((), _))) => slot.settle(Err(NeedErr::Unavailable)),
+        Err(_) => slot.settle(Err(NeedErr::Timeout)),
+    }
+}
+
+#[cfg(test)]
+#[path = "need/tests/child.rs"]
+mod need_child;
