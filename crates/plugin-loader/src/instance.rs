@@ -1558,6 +1558,30 @@ impl Described {
         })
     }
 
+    /// Where this image's registration-walk members sit in its block: its D_UPSTREAM_PATH pointers,
+    /// unless it states dialects (D_DIALECT). A plane that states dialects walks provider-backed
+    /// members, and the members at its D_UPSTREAM_PATH are resolved by the provider catalog
+    /// ([`Self::member_paths`]), never split as registrations (ROOT-TERM-CUT G4).
+    pub fn registration_paths(&self) -> impl Iterator<Item = &str> {
+        let walks_registrations = self
+            .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
+            .next()
+            .is_none();
+        self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+            .filter(move |_| walks_registrations)
+    }
+
+    /// Where a plane that states dialects keeps its provider-backed members (its D_UPSTREAM_PATH
+    /// pointers), for the provider catalog; none for any other image (ROOT-TERM-CUT G4).
+    pub fn member_paths(&self) -> impl Iterator<Item = &str> {
+        let walks_members = self
+            .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
+            .next()
+            .is_some();
+        self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+            .filter(move |_| walks_members)
+    }
+
     /// The values core hands an instance in its bag (§12.7 core values): `public_url` at each
     /// D_PUBLIC_URL_PATH and the caller-mode upstream names at each D_CALLER_UPSTREAMS_PATH the
     /// image declared (only a plane declares them). The same writes for the open and for a

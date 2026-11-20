@@ -787,7 +787,7 @@ pub(crate) fn declared_planes(
             .described(&instance.identity)
             .ok_or_else(|| format!("{}: the plane image has not been admitted", instance.name))?;
         let pointers: Vec<_> = described
-            .paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+            .registration_paths()
             .collect();
         let authored = busbar_contract::json::parse_value(&instance.config)
             .map_err(|e| format!("{}: its authored config is invalid: {e}", instance.name))?;
@@ -833,6 +833,9 @@ pub(crate) fn declared_paths(
                     .paths(D_UPSTREAM_PATH)
                     .map(str::to_owned)
                     .collect(),
+                // A plane that states dialects has its members and groups resolved by the
+                // provider catalog (ROOT-TERM-CUT G4): no section walk reads them twice.
+                catalog: described.member_paths().next().is_some(),
             };
             Ok((instance.name.clone(), paths))
         })
@@ -2440,7 +2443,7 @@ pub(super) async fn finish_with_store(
                 plane_checks.push((
                     instance.name.clone(),
                     described
-                        .paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+                        .registration_paths()
                         .map(str::to_owned)
                         .collect(),
                 ));
@@ -2556,7 +2559,7 @@ pub(super) async fn finish_with_store(
             plane_checks.push((
                 instance.name.clone(),
                 described
-                    .paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+                    .registration_paths()
                     .map(str::to_owned)
                     .collect(),
             ));

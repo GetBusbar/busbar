@@ -508,6 +508,24 @@ impl DeliveryLedger {
         self.answers.iter().any(|answer| answer.cell.is_some())
     }
 
+    /// Whether the connection carries nothing: no stream the transport announced (admitted or not)
+    /// is waiting for its verdict and no credit is owed.
+    pub(crate) fn is_quiet(&self) -> bool {
+        self.answers.is_empty() && self.owed.is_empty()
+    }
+
+    /// IDLE RELEASE (owner's ruling: keep while active, release when idle): on a quiet connection
+    /// ([`Self::is_quiet`]) the emptied arrays go, the driver's with them; the next stream makes
+    /// them again. A connection that still carries anything keeps all of it.
+    pub(crate) fn release_idle(&mut self) {
+        if !self.is_quiet() {
+            return;
+        }
+        self.answers = Vec::new();
+        self.owed = Vec::new();
+        self.wire.release_idle();
+    }
+
     /// Whether the engine may still emit a piece on `stream`: the transport announced (or opened) it,
     /// has not ended it, and the engine has not reset it.
     pub(crate) fn takes_pieces(&self, stream: u64) -> bool {

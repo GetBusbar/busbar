@@ -590,6 +590,15 @@ impl Ledger {
             .and_then(|entry| entry.verdict)
     }
 
+    /// IDLE RELEASE (owner's ruling: keep while active, release when idle): with no stream left,
+    /// the emptied entry array goes; the next stream makes one again. Entries still open stay.
+    pub(crate) fn release_idle(&mut self) {
+        if self.entries.is_empty() {
+            self.entries = Vec::new();
+            self.last = 0;
+        }
+    }
+
     /// The message's owner reads its verdict: the entry is released. `None` while it is not final.
     pub(crate) fn take(&mut self, stream: u64) -> Option<Delivery> {
         let at = self.find(stream)?;
