@@ -198,7 +198,7 @@ pub enum KernelVerb {
     GetTrust,
     TrustApprove,
     TrustRevoke,
-    AgentApprove,
+    MemberApprove,
 
     GetLedgerTotals,
     GetLedgerCheckpoints,
@@ -298,7 +298,7 @@ pub const TABLE: &[VerbRow] = table! {
     New GetTrust "GET" "/api/v1/admin/trust" "get_trust";
     New TrustApprove "POST" "/api/v1/admin/trust/approve" "trust_approve";
     New TrustRevoke "POST" "/api/v1/admin/trust/revoke" "trust_revoke";
-    New AgentApprove "POST" "/api/v1/admin/agents/{name}/approve" "agent_approve";
+    New MemberApprove "POST" "/api/v1/admin/{term}/{name}/approve" "member_approve";
     Ledger GetLedgerTotals "GET" "/api/v1/admin/ledger/totals" "get_ledger_totals";
     Ledger GetLedgerCheckpoints "GET" "/api/v1/admin/ledger/checkpoints" "get_ledger_checkpoints";
     Ledger GetLedgerReconciliation "GET" "/api/v1/admin/ledger/reconciliation" "get_ledger_reconciliation";
@@ -371,9 +371,10 @@ pub fn row_of(verb: KernelVerb) -> Option<&'static VerbRow> {
 /// (docs/admin-api.md, "Mutation rate limits"). The kernel's admin gate applies a declared class
 /// through the verb-table seam, and [`crate::verbs`] spends the same class, so both limiters charge
 /// one class. A trust approval that reaches the estate by an operator-named registration takes the
-/// config budget: it can move a registration into service. A verb listed nowhere spends its path's.
+/// config budget: it can move a registration into service (`POST /{term}/{name}/approve`). A verb
+/// listed nowhere spends its path's.
 const DECLARED_CLASS: &[(KernelVerb, busbar_kernel::ratelimit::MutationClass)] = &[(
-    KernelVerb::AgentApprove,
+    KernelVerb::MemberApprove,
     busbar_kernel::ratelimit::MutationClass::Config,
 )];
 

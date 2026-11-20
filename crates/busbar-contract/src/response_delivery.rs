@@ -56,24 +56,6 @@ pub trait CarrierProgressReader: Send + Sync {
     fn snapshot(&self) -> CarrierProgress;
 }
 
-/// Classification supplied at actual protocol serialization, before transport buffering.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WireClass {
-    /// Headers, trailers, framing, padding and connection control; never application payload.
-    Control,
-    /// Encoded application body or message payload, excluding its protocol envelope.
-    Payload,
-}
-
-/// Actual carrier operation required after a response's complete ordered wire prefix.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompletionRequirement {
-    /// The finite prefix must be committed and its real carrier flush must succeed.
-    Flush,
-    /// In addition to flush, actual carrier shutdown must succeed (close-delimited output).
-    Shutdown,
-}
-
 /// The root-admitted identity of one response; constructing these facts grants no authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResponseKey {

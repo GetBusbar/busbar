@@ -645,7 +645,6 @@ fn test_validate_limits_boundary_fields_reject_zero_accept_one() {
         upstream_error_body_max_bytes,
         "upstream_error_body_max_bytes"
     );
-    check_floor_one!(default_max_tokens, "default_max_tokens");
     check_floor_one!(default_probe_interval_secs, "default_probe_interval_secs");
     check_floor_one!(default_probe_timeout_secs, "default_probe_timeout_secs");
 
@@ -870,6 +869,55 @@ fn anonymous_is_no_admin_member_and_no_identity_provider() {
     }
     // Writing it in the data chain is the one way in.
     assert!(resolve_auth_errors("auth:\n  chain: [anonymous]\n").is_empty());
+}
+
+/// OAUTH-CORE section 3 (OAC-3), under DESIGN-REFINE R22: the scopes of a credential core's issuer
+/// issued are the roles it asserts under the reserved provider name `oauth_as`, bound like any
+/// provider's under `auth.role_bindings.oauth_as.<scope>`. Only the built-in member `keys` admits
+/// such a credential, so the binding loads where `auth.chain` names `keys` and is refused where it
+/// does not (it would grant nothing). No identity provider may be named, or be a module called,
+/// `oauth_as`: its principals would earn the issued scopes' bindings.
+#[test]
+fn issued_is_a_reserved_provider_name() {
+    const RESERVED: &str = "oauth_as";
+    for yaml in [
+        "identity-providers:\n  oauth_as:\n    module: oidc-plugin\n",
+        "identity-providers:\n  oauth_as:\n    module: oidc-plugin\nauth:\n  chain: [oauth_as]\n",
+        "identity-providers:\n  sso:\n    module: oauth_as\nauth:\n  chain: [sso]\n",
+    ] {
+        let errors = resolve_auth_errors(yaml);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("identity-providers.") && e.contains(RESERVED)),
+            "{yaml}: {errors:?}"
+        );
+    }
+    let bound = |chain: &str| {
+        let yaml = format!(
+            "auth:\n  chain: {chain}\n  role_bindings:\n    oauth_as:\n      read: {{ allowed_pools: [chat] }}\n"
+        );
+        let mut cfg = make_root_cfg(HashMap::new());
+        cfg.auth = Some(parse_auth(&yaml));
+        validate(&cfg)
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e.contains("role_bindings"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        bound("[keys]"),
+        Vec::<String>::new(),
+        "role_bindings.oauth_as binds the issued scopes where `keys` admits them"
+    );
+    let refused = bound("[anonymous]");
+    assert!(
+        refused
+            .iter()
+            .any(|e| e.contains("role_bindings.oauth_as") && e.contains("keys")),
+        "a chain without `keys` admits no issued credential, so the binding is refused: {refused:?}"
+    );
 }
 
 /// ANON-E2E (NEEDS row 17): a role binding is judged before any plane mounts, so the kinds a loaded
@@ -1304,6 +1352,53 @@ fn test_auth_policy_role_modes_outside_the_block_modes_fail() {
     );
 }
 
+/// A mint ceiling's plane grant is judged as a role binding's is: a field naming no loaded plane's
+/// root term is refused (fail closed: a typo'd grant field must never sit inert), and its list
+/// may not mix `*` with names.
+#[test]
+fn test_auth_policy_ceiling_plane_grant_rules() {
+    let ceiling = |yaml: &str| -> config::MintCeilingCfg {
+        busbar_contract::yaml::from_str(yaml).expect("a mint ceiling takes `allowed_<root term>`")
+    };
+    let errs_of = |c: config::MintCeilingCfg| {
+        let mut ceilings = std::collections::BTreeMap::new();
+        ceilings.insert("app-admin".to_string(), c);
+        policy_errors(&root_with_auth_policy(config::AuthPolicyCfg {
+            mint_ceilings: ceilings,
+            ..Default::default()
+        }))
+    };
+
+    let errs = errs_of(ceiling("allowed_e05nowhere: [x]\n"));
+    assert!(
+        errs.iter().any(
+            |e| e.contains("auth.policy.mint_ceilings.app-admin.allowed_e05nowhere")
+                && e.contains("names no loaded plane's grant")
+        ),
+        "a ceiling grant naming no loaded plane must fail validation: {errs:?}"
+    );
+
+    // A loaded plane image's describe checks one kind: its root term now names a grant.
+    let checked: [Box<str>; 1] = ["e05_checked".into()];
+    crate::plane_driver::port_routes::declare_described_kinds(
+        Some("e05checked"),
+        &[],
+        &[],
+        &checked,
+    );
+    let errs = errs_of(ceiling("allowed_e05checked: ['*', a]\n"));
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("auth.policy.mint_ceilings.app-admin.allowed_e05checked")),
+        "a ceiling grant mixing `*` with names must fail validation: {errs:?}"
+    );
+    let errs = errs_of(ceiling("allowed_e05checked: [a]\n"));
+    assert!(
+        errs.is_empty(),
+        "a well-formed plane grant passes: {errs:?}"
+    );
+}
+
 #[test]
 fn test_auth_policy_valid_block_passes() {
     let mut ceilings = std::collections::BTreeMap::new();
@@ -1313,6 +1408,7 @@ fn test_auth_policy_valid_block_passes() {
             max_ttl: Some("7d".to_string()),
             allowed_pools: Some(vec!["growth".to_string()]),
             binding_modes: Some(vec![config::BindingMode::TimeBound]),
+            plane_grants: std::collections::BTreeMap::new(),
         },
     );
     let policy = config::AuthPolicyCfg {

@@ -157,8 +157,6 @@ impl ConfiguredView {
                 tls_handshake_timeout_secs,
                 request_body_read_timeout_secs,
                 max_honored_retry_after_secs,
-                default_max_tokens,
-                reasoning_effort_budgets,
             )
         );
         put!(
