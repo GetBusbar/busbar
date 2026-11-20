@@ -18,7 +18,8 @@ fn fixtures() -> PathBuf {
 }
 
 fn vocab() -> Vocab {
-    let yaml = std::fs::read_to_string(fixtures().join("plugins.yaml")).expect("the fixture registry");
+    let yaml =
+        std::fs::read_to_string(fixtures().join("plugins.yaml")).expect("the fixture registry");
     Vocab::new(&yaml, "")
 }
 
@@ -59,7 +60,10 @@ fn core_scan_words_split_at_case_and_punctuation() {
     assert_eq!(words_of("MCPServer"), ["mcp", "server"]);
     assert_eq!(words_of("a2a_task"), ["a2a", "task"]);
     assert_eq!(words_of("A2aTask"), ["a2a", "task"]);
-    assert_eq!(words_of("// the x-goog header"), ["the", "x", "goog", "header"]);
+    assert_eq!(
+        words_of("// the x-goog header"),
+        ["the", "x", "goog", "header"]
+    );
 }
 
 #[test]
@@ -79,7 +83,9 @@ fn core_scan_a_listed_word_spans_whole_words_only() {
 #[test]
 fn core_scan_vocabulary_comes_from_the_registry_and_leaves_core_words_alone() {
     let vocab = vocab();
-    for word in ["llm", "model", "models", "mcp", "tools", "a2a", "agents", "card", "sigv4"] {
+    for word in [
+        "llm", "model", "models", "mcp", "tools", "a2a", "agents", "card", "sigv4",
+    ] {
         assert!(vocab.concept.contains_key(word), "{word}");
         assert!(vocab.branch.contains(word), "{word}");
     }
@@ -196,7 +202,11 @@ fn core_scan_s7_finds_a_plane_stating_bearer() {
         ["src/lib.rs:4", "src/lib.rs:7"],
         "{found:#?}"
     );
-    assert_eq!(found.len(), 3, "bearer, resource_metadata, .auth: {found:#?}");
+    assert_eq!(
+        found.len(),
+        3,
+        "bearer, resource_metadata, .auth: {found:#?}"
+    );
     // The twin's `bearer` sits in a third-party payload module.
     clean(&plugin("s7_plane_states_bearer", "good"));
 }

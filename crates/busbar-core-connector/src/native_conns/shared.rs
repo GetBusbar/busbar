@@ -337,10 +337,10 @@ impl Riding<'_> {
 impl Exchange {
     /// CALLED by the connector's native wrappers after a poll (`read_native`, `landed_native`): an
     /// exchange that owns a connection whose session multiplexes shares it from now on, so later
-    /// opens to the same key on this core ride it instead of dialling. A WebSocket connection, a
+    /// opens to the same key on this core ride it instead of dialling. A message-framing connection, a
     /// connection that is never kept (no key) and one with no stream yet are not shared.
     pub(super) fn share(&mut self, set: &mut InUse<PoolKey, Arc<Shared>>) {
-        let shares = self.ws.is_none()
+        let shares = self.upgraded.is_none()
             && self.key.is_some()
             && self.stream.is_some()
             && matches!(&self.state, State::Dialled(conn) if conn.multiplexes());
