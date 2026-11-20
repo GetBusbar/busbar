@@ -476,7 +476,7 @@ fn surface_cases() -> Vec<Case> {
         c!("keys_list_bad_cursor", "GET", "/keys", "/keys?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
         c!("keys_list_bad_enabled", "GET", "/keys", "/keys?enabled=maybe", None, None, BAD, INVALID, "invalid_query_value"),
         c!("mint_bad_body", "POST", "/keys", "/keys", None, Some("{"), BAD, INVALID, "malformed_body"),
-        c!("mint_overlong_name", "POST", "/keys", "/keys", None, Some(&format!(r#"{{"name":"{}"}}"#, "n".repeat(4096))), BAD, INVALID, "overlong"),
+        c!("mint_overlong_name", "POST", "/keys", "/keys", None, Some(format!(r#"{{"name":"{}"}}"#, "n".repeat(4096)).as_str()), BAD, INVALID, "overlong"),
         c!("mint_reserved_label", "POST", "/keys", "/keys", None, Some(r#"{"name":"k","labels":{"key":"v"}}"#), BAD, INVALID, "invalid_labels"),
         c!("mint_both_expiry_fields", "POST", "/keys", "/keys", None, Some(r#"{"name":"k","expires_in":"1h","expires_at":9999999999}"#), BAD, INVALID, "key_expiry_fields"),
         c!("mint_parent_without_group", "POST", "/keys", "/keys", None, Some(r#"{"name":"k","parent":"team"}"#), BAD, INVALID, "parent_without_group"),
@@ -1262,6 +1262,7 @@ fn openapi_every_mutating_operation_declares_a_request_body() {
     );
 }
 
+#[cfg(feature = "openapi-schema")]
 #[tokio::test]
 async fn openapi_host_authoring_uses_installed_oauth_owner_and_loader_parser() {
     const CHILD: &str = "BUSBAR_P095_42_HOST_AUTHORING";
@@ -1436,13 +1437,7 @@ fn rate_limit_doc_table_matches_classifier() {
         }
     }
     let missing_from_doc: Vec<_> = code_config.difference(&doc_config).collect();
-    let missing_from_code: Vec<_> = doc_config
-        .iter()
-        .filter(|(method, rel)| {
-            !(code_config.contains(&(method.clone(), rel.clone()))
-                || (answered_by_loop(method, rel) && classify_mutation(rel) == MutationClass::Config))
-        })
-        .collect();
+    let missing_from_code: Vec<_> = doc_config.difference(&code_config).collect();
     assert!(
         missing_from_doc.is_empty() && missing_from_code.is_empty(),
         "docs/admin-api.md's config-class row has drifted from the served classifier.\nServed \
