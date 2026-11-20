@@ -272,7 +272,15 @@ pub(crate) struct Prepared {
 /// writes the document, and [`prepare`] calls it otherwise; a later call returns the same key.
 pub(crate) fn bind_operator(plugins: &busbar_kernel::config::PluginsCfg) -> &'static str {
     static BOUND: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    BOUND.get_or_init(|| crate::root::test_plugins::bind_operator_with_plugins(plugins))
+    BOUND.get_or_init(|| {
+        // A caller that ran the start stage itself (`bind_operator_with_plugins`) bound already.
+        let bound = busbar_kernel::config::operator_provider();
+        if bound.is_empty() {
+            crate::root::test_plugins::bind_operator_with_plugins(plugins)
+        } else {
+            bound
+        }
+    })
 }
 
 /// Boot `serving` in the production order and serve it on its native listeners.
