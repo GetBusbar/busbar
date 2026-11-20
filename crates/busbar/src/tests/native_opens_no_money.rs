@@ -117,7 +117,7 @@ async fn an_unrouted_request_is_refused_before_admission_and_opens_no_hold() {
     };
     let url = format!("http://127.0.0.1:{}", upstream.port);
     with_native_fixture_serving(card, MODEL, &url, |fixture| async move {
-        let (key, bearer) = fixture.mint_key("p081-unrouted").await;
+        let (key, bearer) = fixture.mint_key("p081-unrouted", &[SERVING_POOL]).await;
         let before = usage(&fixture, &key.id).await;
         assert_eq!(before.requests, 0, "precondition: nothing admitted yet");
 
@@ -224,7 +224,7 @@ async fn an_ungrouped_key_is_authed_but_unlimited_and_admission_never_blocks() {
             fixture.per_request_fee, FEE_CENTS,
             "the stated fee is resolved"
         );
-        let (key, bearer) = fixture.mint_key("p081-ungrouped").await;
+        let (key, bearer) = fixture.mint_key("p081-ungrouped", &[SERVING_POOL]).await;
         assert!(
             key.group.is_none(),
             "precondition: the key under test carries no group"
