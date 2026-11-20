@@ -596,6 +596,20 @@ pub fn resolve_auth(
                 .into(),
             );
         }
+        // The issued credentials' reserved provider name: a provider answering to it would earn
+        // the scopes bound under `role_bindings.oauth_as`.
+        let issued = crate::auth::native_chain::ISSUED;
+        if name == issued || def.module.trim() == issued {
+            errors.push(
+                coded::config_auth_chain_invalid(format!(
+                    "identity-providers.{name}: `{issued}` is the reserved provider name of the \
+                     credentials core's issuer issues (their scopes are bound under \
+                     role_bindings.{issued}); no identity provider may be named or be a module \
+                     called `{issued}`. Name `keys` in auth.chain to admit those credentials."
+                ))
+                .into(),
+            );
+        }
     }
     let mut resolve_one = |plane: &str, name: &String| -> AuthChainEntry {
         match providers.get(name) {
