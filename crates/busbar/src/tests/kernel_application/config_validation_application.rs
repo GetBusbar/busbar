@@ -59,7 +59,7 @@ pub(crate) fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> 
             .into_iter()
             .map(|(name, p)| (name, p.into()))
             .collect(),
-        upstream_credentials: busbar_kernel::auth::UpstreamCreds::Own,
+        rate_card: None,
         hooks: HashMap::new(),
         admin_auth: config::default_admin_auth_names(),
         groups: std::collections::BTreeMap::new(),
@@ -1440,13 +1440,11 @@ fn test_validate_passthrough_warns_on_nonempty_configured_key() {
             vendor_b_env,
         ),
     );
-    let mut cfg = make_root_cfg(providers);
+    let mut cfg = passthrough_cfg(providers);
     cfg.auth = Some(make_auth_chain(
         &[],
         busbar_kernel::auth::UpstreamCreds::Passthrough,
     ));
-
-    cfg.upstream_credentials = busbar_kernel::auth::UpstreamCreds::Passthrough;
 
     let cap = WarnCapture::default();
     let subscriber = tracing_subscriber::registry().with(cap.clone());
@@ -1472,6 +1470,24 @@ fn test_validate_passthrough_warns_on_nonempty_configured_key() {
     );
 }
 
+/// `providers` served under the llm plane's all-pools `upstream_credentials: passthrough` (ROOT-TERM-CUT:
+/// the default is a word of the plane's block, and each member the catalog serves carries it): one
+/// model per provider in the block, read and resolved as boot reads it, then given `providers` as
+/// configured (each provider's own api_key reference).
+fn passthrough_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
+    let mut names: Vec<&String> = providers.keys().collect();
+    names.sort();
+    let mut doc = Doc::new().block("upstream_credentials", serde_json::json!("passthrough"));
+    for name in names {
+        doc = doc
+            .provider(name, proto_a(), "https://api.example.com")
+            .model(&format!("{name}-model"), make_model(name, 10));
+    }
+    let mut cfg = doc.cfg();
+    cfg.providers = make_root_cfg(providers).providers;
+    cfg
+}
+
 #[test]
 fn test_validate_passthrough_no_warn_when_all_keys_empty() {
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -1484,13 +1500,11 @@ fn test_validate_passthrough_no_warn_when_all_keys_empty() {
         "p".to_string(),
         make_provider(proto_a(), "https://api.example.com", empty_env),
     );
-    let mut cfg = make_root_cfg(providers);
+    let mut cfg = passthrough_cfg(providers);
     cfg.auth = Some(make_auth_chain(
         &[],
         busbar_kernel::auth::UpstreamCreds::Passthrough,
     ));
-
-    cfg.upstream_credentials = busbar_kernel::auth::UpstreamCreds::Passthrough;
 
     let cap = WarnCapture::default();
     let subscriber = tracing_subscriber::registry().with(cap.clone());

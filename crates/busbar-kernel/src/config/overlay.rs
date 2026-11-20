@@ -3,7 +3,7 @@
 
 pub use super::overlay_native::{migration_rows, MigrationRows};
 pub use super::overlay_store::OverlayStore;
-use super::{ConfigMgmtCfg, DeployCfg, GroupCfg, HookCfg, RateEntryCfg, RootCfg, StoreCfg, TlsCfg};
+use super::{ConfigMgmtCfg, DeployCfg, GroupCfg, HookCfg, RootCfg, StoreCfg, TlsCfg};
 use crate::diagnostics::{diag_error, CONFIG_OVERLAY_PATCH_UNPARSABLE};
 use busbar_contract::plugin::Kind;
 use serde::{Deserialize, Serialize};
@@ -61,10 +61,6 @@ pub struct RootSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_require_mtls: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rate_card: Option<BTreeMap<String, RateEntryCfg>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub per_request_fee: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<StoreCfg>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security: Option<crate::config::patch::SecurityPatch>,
@@ -116,10 +112,6 @@ impl RootSettings {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             admin_require_mtls: &'a Option<bool>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
-            rate_card: &'a Option<BTreeMap<String, RateEntryCfg>>,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            per_request_fee: &'a Option<i64>,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
             store: Option<F2>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             security: &'a Option<crate::config::patch::SecurityPatch>,
@@ -138,8 +130,6 @@ impl RootSettings {
             admin_listen: &self.admin_listen,
             admin_tls: self.admin_tls.as_ref().map(|value| value.authoring(seal)),
             admin_require_mtls: &self.admin_require_mtls,
-            rate_card: &self.rate_card,
-            per_request_fee: &self.per_request_fee,
             store: self.store.as_ref().map(|value| value.authoring(seal)),
             security: &self.security,
             limits: &self.limits,
@@ -158,8 +148,6 @@ impl RootSettings {
             admin_listen,
             admin_tls,
             admin_require_mtls,
-            rate_card,
-            per_request_fee,
             store,
             security,
             limits,
@@ -172,8 +160,6 @@ impl RootSettings {
             && admin_listen.is_none()
             && admin_tls.is_none()
             && admin_require_mtls.is_none()
-            && rate_card.is_none()
-            && per_request_fee.is_none()
             && store.is_none()
             && security.is_none()
             && limits.is_none()
@@ -189,8 +175,6 @@ impl RootSettings {
             admin_listen,
             admin_tls,
             admin_require_mtls,
-            rate_card,
-            per_request_fee,
             store,
             security,
             limits,
@@ -223,12 +207,6 @@ impl RootSettings {
         }
         if let Some(v) = admin_require_mtls {
             deploy.admin_require_mtls = *v;
-        }
-        if rate_card.is_some() {
-            deploy.rate_card.clone_from(rate_card);
-        }
-        if let Some(v) = per_request_fee {
-            deploy.per_request_fee = *v;
         }
         if store.is_some() {
             deploy.store.clone_from(store);
@@ -346,7 +324,7 @@ pub struct OverlayDoc {
     #[serde(default)]
     pub deleted_groups: Vec<String>,
     /// The `root` section (1.5.0 full-config coverage): API-set single-value config overrides
-    /// (`listen`/`tls`/`rate_card`/`store`/`security`/`limits`/…). `None` = no root override (base
+    /// (`listen`/`tls`/`store`/`security`/`limits`/…). `None` = no root override (base
     /// `config.yaml` stands). Applied at the `DeployCfg` level BEFORE `resolve` — see
     /// `RootSettings::apply_to_deploy`. No tombstones: a single-value field is present-or-absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
