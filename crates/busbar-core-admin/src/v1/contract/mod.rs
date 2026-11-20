@@ -322,7 +322,7 @@ pub struct InfoCrypto {
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct InfoWarning {
-    /// What the warning is, an extensible set: `overlay_ignored` (booted with `--ignore-overlay`:
+    /// What the warning is, an extensible set: `overlay_ignored` (booted with `--config-only`:
     /// the persisted config overlay was not merged; a later reload or apply re-merges it).
     pub code: &'static str,
     /// Core-written English for an operator; never parsed.

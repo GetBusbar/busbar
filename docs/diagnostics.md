@@ -409,15 +409,15 @@ An admin apply found the config overlay was written by a NEWER busbar than this 
 **What to do:** Apply config mutations from a busbar at least as new as the one that wrote the overlay, or roll the overlay back to a version this binary understands. This binary serves on the overlay it can read but cannot persist changes to it.
 
 <a id="config-overlay-corrupt-base-only"></a>
-### BUSBAR-3005 — Config overlay corrupt at boot (starting on base config.yaml alone)
+### BUSBAR-3005 — Config overlay corrupt at boot (boot refused)
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `config-overlay-corrupt-base-only`
 
-At boot the config overlay is present but unreadable/corrupt, so busbar fails soft and starts on the base config.yaml ALONE — API-applied hooks (INCLUDING security GATES that enforce admission control), groups, and plugin version pins are NOT restored. Any gate registered only via the admin API is now ABSENT until re-applied. busbar never bricks boot on a corrupt overlay, but it must not disarm those gates silently.
+At boot the config overlay is present but unreadable, corrupt or written by a newer busbar, so busbar REFUSES to start rather than silently boot without the API-applied hooks (INCLUDING security GATES that enforce admission control), groups and plugin version pins it holds. The overlay in the Store is untouched.
 
-**What to do:** Fix or remove the corrupt overlay file to restore durability, then restart so the API-applied hooks and gates are re-loaded. Until then, re-apply any admin-API gates the deployment depends on, or run on base config.yaml deliberately.
+**What to do:** Fix or remove the corrupt overlay, then restart so the API-applied hooks and gates are re-loaded. Or start once with `--config-only` to boot on the base config.yaml alone (the overlay is left untouched): the API-applied hooks and gates are then NOT restored, so re-apply any admin-API gates the deployment depends on.
 
 <a id="config-overlay-version-too-new"></a>
 ### BUSBAR-3006 — Config overlay written by a newer busbar (boot refuses to start)
@@ -1231,7 +1231,7 @@ An `insecure_transport` block was refused at load: it is not a map, its `accept`
 
 The configuration was read under the grammar its admitted modules declared at that moment. A secret shorthand word, a core grammar role, a plane section or an outbound auth style the configuration uses is declared differently by what admission now gives (plugins.dir changed after the read), or by the Store's plugin version pins at boot, or would be at the next start after a pin. Busbar refuses rather than read a value under one declaration and resolve it under another: a reload or apply is refused and the running generation keeps serving, a boot exits, and a pin is not written. The message names the item and both owners with their files. A module upgraded with an equal declaration never refuses, and an item the configuration does not use never refuses.
 
-**What to do:** Reload (or restart) to read the configuration again. At boot, make config.yaml's plugins: block admit the same module, write the canonical `{ module: ..., settings: ... }` reference, or start once with --ignore-overlay and remove the pin with POST /api/v1/admin/plugins/rollback.
+**What to do:** Reload (or restart) to read the configuration again. At boot, make config.yaml's plugins: block admit the same module, write the canonical `{ module: ..., settings: ... }` reference, or start once with --config-only and remove the pin with POST /api/v1/admin/plugins/rollback.
 
 <a id="config-reserved-key"></a>
 ### BUSBAR-3171 — A reserved configuration key was written
@@ -2757,9 +2757,9 @@ A budget flush tick could not persist one or more group-budget buckets to the st
 - **Since:** 1.6.0
 - **Slug:** `safe-mode-overlay-quarantined`
 
-busbar was booted with `--ignore-overlay`, so the persisted config overlay (API-registered hooks) was NOT merged and busbar is running on the operator-owned base config.yaml/providers.yaml alone. This is the intentional escape hatch for an applied hook that harms traffic and re-applies itself every boot. The overlay in the Store is untouched, not deleted. `GET /api/v1/admin/info` reports `overlay_ignored: true`.
+busbar was booted with `--config-only`, so the persisted config overlay (API-registered hooks) was NOT merged and busbar is running on the operator-owned base config.yaml/providers.yaml alone. This is the intentional escape hatch for an applied hook that harms traffic and re-applies itself every boot. The overlay in the Store is untouched, not deleted. `GET /api/v1/admin/info` reports `overlay_ignored: true`.
 
-**What to do:** Operator-requested state. Repair or remove the offending overlay entry, then boot WITHOUT `--ignore-overlay`. An admin reload, apply or config write in this process re-merges the Store overlay and persists to it.
+**What to do:** Operator-requested state. Repair or remove the offending overlay entry, then boot WITHOUT `--config-only`. An admin reload, apply or config write in this process re-merges the Store overlay and persists to it.
 
 <a id="provider-api-key-unresolved"></a>
 ### BUSBAR-8013 — Provider api_key did not resolve (degraded to an empty key) — RETIRED, see BUSBAR-8020 *(retired)*
