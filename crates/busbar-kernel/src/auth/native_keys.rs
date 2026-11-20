@@ -302,7 +302,7 @@ pub(crate) async fn as_standing(
     chain: &NativeChain,
     audience: &str,
 ) -> Result<bool, DataRefused> {
-    let Some(issuer) = app.oauth_as.as_ref() else {
+    let Some(issuer) = app.issuer.as_ref() else {
         return Ok(false);
     };
     if chain.is_open() {

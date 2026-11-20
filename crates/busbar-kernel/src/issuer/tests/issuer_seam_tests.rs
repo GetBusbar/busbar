@@ -81,7 +81,7 @@ static OWNER: std::sync::Once = std::sync::Once::new();
 pub(crate) fn owner() -> IssuerHandle {
     OWNER.call_once(|| {
         install(IssuerSeam {
-            input_schema: || serde_json::json!({"type": "object"}),
+            input_schema: || busbar_contract::json::json!({"type": "object"}),
             check: |_| Ok(Vec::new()),
             build: owner_build,
             mount: same,

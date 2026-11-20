@@ -418,6 +418,60 @@ fn e2e_health_after_apply_is_200_and_503_only_while_the_upstream_is_down() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The documented outage answer with no apply at all: the booted node's probes see the upstream
+/// go down (503 "no usable lanes") and come back (200), with no data request in between.
+#[test]
+fn e2e_health_without_an_apply_is_503_only_while_the_upstream_is_down() {
+    let upstream = Upstream::start(0);
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-e2e-health-no-apply-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("the deployment's directory");
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let _ = deployment(&dir, data, admin, &upstream);
+
+    let log = dir.join("node.log");
+    let out = std::fs::File::create(&log).expect("the node's log");
+    let mut node = Node {
+        child: Command::new(common::boot::exe())
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env_remove("BUSBAR_PROVIDERS")
+            .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
+            .env("MOCK_KEY", "k")
+            .stdin(Stdio::null())
+            .stdout(out.try_clone().expect("the node's log, twice"))
+            .stderr(out)
+            .spawn()
+            .expect("spawn busbar"),
+        log: log.clone(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !(common::boot::log_shows_data_and_admin_listening(
+        &std::fs::read_to_string(&log).unwrap_or_default(),
+    ) && common::boot::healthz_answers(data))
+    {
+        assert!(
+            node.child.try_wait().expect("try_wait").is_none(),
+            "busbar exited before serving"
+        );
+        assert!(Instant::now() < deadline, "busbar never served");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let port = upstream.stop();
+    healthz_becomes(data, 503, OUTAGE_BODY, "the upstream is down, no apply");
+    let upstream = Upstream::start(port);
+    healthz_becomes(data, 200, "ok", "the upstream is back, no apply");
+
+    drop(node);
+    drop(upstream);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A node serving only the decisions plane (no `llm` block, no root model): one decisions model
 /// over a keyed provider on a reachable loopback upstream, no `health:` block (so never probed),
 /// and no data request at all. Its seat's breaker suppresses nothing, so the node is healthy and

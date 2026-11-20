@@ -561,10 +561,12 @@ fn honoured(
     }
     let marked = marks.iter().map(|(setting, _)| setting.clone()).collect();
     let view = settings.public_view(&crate::seal::acquire(), &marked);
-    let stated = match serde_json::to_value(&view).map_err(|e| e.to_string())? {
-        serde_json::Value::Object(stated) => stated,
-        _ => serde_json::Map::new(),
-    };
+    use busbar_contract::json::JsonContainerTrait as _;
+    let stated = busbar_contract::json::to_value(&view)
+        .map_err(|e| e.to_string())?
+        .as_object()
+        .cloned()
+        .unwrap_or_else(busbar_contract::json::Map::new);
     recorder.with_settings(&marks, &stated).map(Some)
 }
 
