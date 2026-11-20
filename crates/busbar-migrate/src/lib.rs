@@ -43,6 +43,7 @@ mod migrate_1_6;
 mod moves;
 pub use moves::{Adopted, GroupPaths, KeysCarriers, LegacyPlane, Moves};
 mod outbound_1_6;
+pub use outbound_1_6::{carried_provider_audit, CARRIED_PROVIDER_REASON};
 mod overlay;
 mod overlay_hooks;
 pub mod patch;
@@ -859,9 +860,9 @@ fn where_plans_differ(
 }
 
 /// The outbound settings conversion's lines for an install upgraded from 1.5.5
-/// ([`outbound_1_6::TABLE`]): the name look-up behind a proxy, and each provider reached in
-/// plaintext. Read from the planned document as written (a templated `base_url` is judged by the
-/// boot, which sees its value); writes nothing.
+/// ([`outbound_1_6::TABLE`]): the name look-up behind a proxy (each provider reached in plaintext is
+/// carried, or reported, by the 1.5.5 step itself). Read from the planned document as written;
+/// writes nothing.
 fn outbound_lines(planned: &str, facts: &Facts) -> Vec<String> {
     let Ok(doc) = busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(planned) else {
         return Vec::new();

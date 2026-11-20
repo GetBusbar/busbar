@@ -96,6 +96,13 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         work.report,
         &mut work.marks,
     )?;
+    crate::outbound_1_6::carry_plaintext_providers(
+        root,
+        template.resolved(),
+        &listed,
+        &work.facts.moves,
+        work.report,
+    );
     let patched = patch::rewrite(text, template.tree(), &after, "config.yaml")?;
     if patched != text {
         template.parity(&patched, &after, work.facts.env, "config.yaml")?;

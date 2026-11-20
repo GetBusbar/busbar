@@ -606,10 +606,7 @@ fn an_https_provider_gets_no_acceptance() {
          https://127.0.0.1:11434/v1\n",
         "  big:\n    provider: cloud\n  llama:\n    provider: ollama\n",
     ));
-    assert!(
-        at(&doc, &[TERM, "insecure_transport"]).is_none(),
-        "{doc:?}"
-    );
+    assert!(at(&doc, &[TERM, "insecure_transport"]).is_none(), "{doc:?}");
     assert!(lines_naming(&report, "cloud").is_empty(), "{report:?}");
     assert!(
         lines_naming(&report, "ollama").is_empty(),

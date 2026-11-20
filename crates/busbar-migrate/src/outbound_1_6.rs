@@ -210,7 +210,8 @@ const ACCEPTANCE: &str = "insecure_transport";
 
 /// The warning line of a carried provider acceptance reads `BUSBAR-3162: <term>` then this, then the
 /// provider's name and a backtick.
-const CARRIED_PROVIDER_MARK: &str = ".insecure_transport was written by the migration for `providers.";
+const CARRIED_PROVIDER_MARK: &str =
+    ".insecure_transport was written by the migration for `providers.";
 
 /// One deployed 1.5.5 provider whose effective `base_url` is plaintext.
 struct Plain<'a> {
@@ -512,7 +513,10 @@ mod tests {
             "{}",
             &legacy_moves(),
         );
-        assert!(after.get("xyz").is_none() && report.is_empty(), "{report:?}");
+        assert!(
+            after.get("xyz").is_none() && report.is_empty(),
+            "{report:?}"
+        );
     }
 
     #[test]
@@ -558,7 +562,9 @@ mod tests {
         );
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].starts_with("BUSBAR-3162: xyz.insecure_transport was written"));
-        assert!(lines[0].contains("`providers.ollama`") && lines[0].contains("http://localhost:11434"));
+        assert!(
+            lines[0].contains("`providers.ollama`") && lines[0].contains("http://localhost:11434")
+        );
         assert!(lines[1].contains("`providers.lan`") && lines[1].contains("10.0.0.5:8080"));
         assert!(
             !lines[1].contains("pw") && !lines[1].contains("/v1"),
@@ -613,7 +619,10 @@ mod tests {
             &moves,
         );
         assert!(after.at("deci").get("insecure_transport").is_some());
-        assert!(after.at("deci").at("models").get("d").is_some(), "the block is kept");
+        assert!(
+            after.at("deci").at("models").get("d").is_some(),
+            "the block is kept"
+        );
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].starts_with("BUSBAR-3162: deci.insecure_transport"));
     }
@@ -655,7 +664,11 @@ mod tests {
         );
         let (after, lines) = carried(&text, "{}", &legacy_moves());
         assert_eq!(
-            after.at("xyz").at("insecure_transport").at("reason").as_str(),
+            after
+                .at("xyz")
+                .at("insecure_transport")
+                .at("reason")
+                .as_str(),
             Some("lab")
         );
         assert!(lines.is_empty(), "{lines:?}");
