@@ -123,6 +123,8 @@ pub(crate) struct SeatShared {
     pub(crate) catalogs: BTreeMap<String, Arc<CatalogSeat>>,
     /// Root-retained stable instance accounts, shared with every serving/draining generation.
     pub(crate) channel_budgets: BTreeMap<String, InstanceBudget>,
+    /// Root-retained instance breakers, shared the same way: learned health survives an apply.
+    pub(crate) breakers: BTreeMap<String, Arc<super::adapters::RetainedBreaker>>,
     pub(crate) signals: Arc<SignalRegistry>,
     pub(crate) secrets: Arc<dyn SpawnSecrets>,
     pub(crate) kernel: Arc<Kernel>,
