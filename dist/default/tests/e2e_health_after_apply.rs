@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{bearer, chat_answer, send, Reply, ADMIN_TOKEN, WAIT};
 
 /// The SHA-256 of [`ADMIN_TOKEN`]: the operator credential the admin-tokens plugin holds.

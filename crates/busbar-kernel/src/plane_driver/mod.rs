@@ -82,7 +82,7 @@ pub use money::{
     UnitMoney, UsageFold, UsageView,
 };
 pub use needs::{resolve_member_needs, MemberAuth, NeedRefusal};
-pub use route::{CallerEnd, FarEnd, FarPiece, OutboundRequest, Pick, RoutedScope, SessionInput};
+pub use route::{FarEnd, FarPiece, OutboundRequest, Pick, RoutedScope, SessionInput};
 
 use crate::auth::CallerRefKey;
 
