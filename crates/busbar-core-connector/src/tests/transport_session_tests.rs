@@ -1766,6 +1766,154 @@ async fn an_answer_is_whole_when_its_end_mark_is_out_and_the_engine_holds_the_la
     );
 }
 
+/// A connection that reads from a duplex and counts every write it is given (a vectored write is
+/// one), keeping the bytes.
+struct CountedWrites {
+    read: tokio::io::DuplexStream,
+    wrote: Arc<Mutex<Vec<u8>>>,
+    writes: Arc<AtomicU64>,
+}
+
+impl AsyncRead for CountedWrites {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().read).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for CountedWrites {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        self.wrote
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Poll::Ready(Ok(bytes.len()))
+    }
+    fn poll_write_vectored(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        slices: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        let mut wrote = self.wrote.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut took = 0;
+        for slice in slices {
+            wrote.extend_from_slice(slice);
+            took += slice.len();
+        }
+        Poll::Ready(Ok(took))
+    }
+    fn is_write_vectored(&self) -> bool {
+        true
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// ONE WRITE PER ANSWER: a small answer core has ready whole (a healthz-sized head and body and
+/// its end, all queued before the session takes any of it) leaves in exactly one socket write,
+/// each of its pieces still answered and checked on its own, and its record is `whole`.
+#[tokio::test]
+async fn a_small_answer_ready_whole_leaves_in_one_socket_write() {
+    use busbar_contract::response_delivery::DeliveryTerminal;
+    let s = scripted(Box::new(serving), None, false);
+    let mut r = rig();
+    let (registration, registrations) = mpsc::channel(1);
+    r.wiring.registrations = registrations;
+    let (mut peer, server) = tokio::io::duplex(64);
+    let wrote = Arc::new(Mutex::new(Vec::new()));
+    let writes = Arc::new(AtomicU64::new(0));
+    let io = CountedWrites {
+        read: server,
+        wrote: Arc::clone(&wrote),
+        writes: Arc::clone(&writes),
+    };
+    let mut inbound = r.inbound;
+    let feeds = r.feeds;
+    let close = r.close;
+    let body = async move {
+        peer.write_all(b"open").await.unwrap();
+        assert_eq!(inbound.recv().await, Some(head(1)));
+        let key = response_key(1);
+        let (admitted, acknowledged) = oneshot::channel();
+        registration
+            .send(RegisterResponse { key, admitted })
+            .await
+            .unwrap();
+        let handles = acknowledged.await.unwrap().unwrap();
+        // The whole answer is queued before the session is given its feed.
+        let (pieces, receiver) = mpsc::channel(3);
+        pieces.send(piece(E_HEAD, b"head")).await.unwrap();
+        pieces.send(piece(E_BODY, b"ok")).await.unwrap();
+        handles.release.freeze(key, 1).unwrap();
+        handles.release.publish(key, 1).unwrap();
+        pieces.send(piece(E_END, b"")).await.unwrap();
+        handles.input.producer_ended();
+        feeds
+            .send(Feed {
+                stream: 1,
+                pieces: receiver,
+                opened: None,
+            })
+            .await
+            .unwrap();
+        let snapshot = handles.watch.terminal().await;
+        assert_eq!(snapshot.terminal, Some(DeliveryTerminal::Complete));
+        let record = handles.watch.record().expect("the delivery record");
+        assert_eq!(
+            (record.state, record.reason, record.body_bytes),
+            ("whole", None, 2)
+        );
+        close.send(CR_NORMAL).unwrap();
+        (peer, inbound, feeds, pieces)
+    };
+    let (outcome, _kept) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(Box::pin(drive(s.conn, Vec::new(), io, r.wiring)), body)
+    })
+    .await
+    .expect("the answer is delivered");
+    assert!(
+        matches!(outcome, Outcome::CoreClosed(CR_NORMAL)),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        wrote.lock().unwrap_or_else(PoisonError::into_inner).as_slice(),
+        b"HokE"
+    );
+    assert_eq!(
+        writes.load(Ordering::Relaxed),
+        1,
+        "the answer's head, body and end mark leave in one socket write"
+    );
+    // Each piece was still its own emit, in order.
+    let emits: Vec<u32> = seen(&s.seen)
+        .iter()
+        .filter_map(|call| match call {
+            Seen::Emit { piece, .. } => Some(*piece),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(emits, [E_HEAD, E_BODY, E_END, E_CLOSE]);
+}
+
 #[tokio::test]
 async fn a_breach_of_the_output_model_writes_nothing_charges_the_instance_and_fails_every_open_answer(
 ) {
