@@ -3,7 +3,7 @@
 
 //! The boot's configuration reader and its one application build (MIGRATE-ON-BOOT r42 §3 step 2).
 //!
-//! [`ConfigRules`] are the rules every boot read of config.yaml and its providers catalog runs under:
+//! [`ConfigRules`] are the rules every boot read of config.yaml and its providers library document runs under:
 //! an unstamped boot reads the document the migrate seam planned in memory ([`crate::root::migrate::held`]),
 //! every other read reads the file. The gateway reads only current bytes: conversion runs in the seam, before
 //! the re-exec. [`BootApp`] builds the one `App` over the store admission the boot holds and retains the
@@ -37,7 +37,7 @@ use tokio::{
 use crate::root::{durability::NodeBook, linked::Compose};
 
 /// The rules of the boot's configuration reads: the held plan in place of config.yaml (and of the planned
-/// providers catalog) on an unstamped boot, the file otherwise. The build judges the configuration itself.
+/// providers library document) on an unstamped boot, the file otherwise. The build judges the configuration itself.
 pub(crate) struct ConfigRules {
     pub(crate) process: Arc<busbar_plugin_loader::process::ProcessResources>,
 }
