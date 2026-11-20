@@ -149,7 +149,7 @@ fn read_config_surfaces(admin: u16, when: &str, names: &[&str]) {
 }
 
 #[test]
-fn an_interpolated_provider_credential_is_held_as_its_reference_at_open_and_reload_never_its_bytes()
+fn an_interpolated_credential_of_a_provider_is_held_as_its_reference_at_open_and_reload_never_its_bytes()
 {
     let dir = fixture_dir();
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
