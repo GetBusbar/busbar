@@ -554,7 +554,7 @@ impl ConfigBinder for MemBinder {
         )
     }
 
-    fn unbind_refs(&self, instance: u64, bound: &[u8]) -> Result<Vec<u8>, BindError> {
+    fn unbind_refs(&self, instance: u64, bound: &[u8]) -> Result<SecureVec, BindError> {
         let mut doc: Value = facade::parse_value(bound)
             .map_err(|_| BindError::NotAReference { pointer: "".into() })?;
         {
@@ -562,7 +562,9 @@ impl ConfigBinder for MemBinder {
             let empty = Bound::default();
             restore(&mut doc, "", table.get(&instance).unwrap_or(&empty))?;
         }
-        facade::to_vec(&doc).map_err(|_| BindError::TooMany)
+        facade::to_vec(&doc)
+            .map(SecureVec::from)
+            .map_err(|_| BindError::TooMany)
     }
 
     fn secret(

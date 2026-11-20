@@ -6,7 +6,7 @@ use axum::extract::Path;
 use axum::http::{header::CONTENT_TYPE, StatusCode};
 use axum::response::{IntoResponse, Response};
 use busbar_contract::redacted::Secret;
-use busbar_contract::secure::SecureVec;
+use busbar_contract::secure::{push_json_string, SecureVec};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
@@ -781,50 +781,51 @@ pub(crate) struct IssuedAnswer<'s> {
     pub(crate) secret: &'s str,
 }
 
-/// A mint or rotate answer: `view` (the key's fields) with `token` and, for a mint that issued a
-/// credential, `issued`. `None` only when `view` is not an object or the memory cannot be had.
+/// A mint or rotate answer, WRITTEN STRAIGHT INTO CUSTODY (#436): `view` (the key's fields, no
+/// secret in it) as JSON, then `token` and, for a mint that issued a credential, `issued`, each
+/// secret escaped by [`push_json_string`] into the same wiped buffer. No `Value` tree, `String` or
+/// encoder temporary ever holds a secret, so nothing is freed in the clear. `None` only when `view`
+/// is not an object or the memory cannot be had.
 pub(crate) fn secret_key_answer<V: serde::Serialize + ?Sized>(
     view: &V,
     token: &str,
     issued: Option<IssuedAnswer<'_>>,
 ) -> Option<SecureVec> {
-    let mut body: Value = serde_json::to_value(view).ok()?;
-    if !body.is_object() {
+    fn put(out: &mut SecureVec, bytes: &[u8]) -> Option<()> {
+        out.extend(bytes).ok()
+    }
+    let mut out = SecureVec::new();
+    busbar_contract::json::to_writer(&mut out, view).ok()?;
+    if out.as_slice().first() != Some(&b'{') || out.as_slice().last() != Some(&b'}') {
         return None;
     }
-    body["token"] = json!(token);
+    out.truncate(out.len() - 1);
+    if out.as_slice() != b"{" {
+        put(&mut out, b",")?;
+    }
+    put(&mut out, b"\"token\":")?;
+    push_json_string(&mut out, token).ok()?;
     if let Some(issued) = issued {
-        body["issued"] = json!([{ "kind": issued.kind, "public_id": issued.public_id, "secret": issued.secret }]);
+        put(&mut out, b",\"issued\":[{\"kind\":")?;
+        busbar_contract::json::to_writer(&mut out, issued.kind).ok()?;
+        put(&mut out, b",\"public_id\":")?;
+        busbar_contract::json::to_writer(&mut out, issued.public_id).ok()?;
+        put(&mut out, b",\"secret\":")?;
+        push_json_string(&mut out, issued.secret).ok()?;
+        put(&mut out, b"}]")?;
     }
-    key_answer(&body)
+    put(&mut out, b"}")?;
+    Some(out)
 }
 
-/// The key answer serialized straight into wiped custody, reserved to its exact size first, so no
-/// intermediate `Vec` or `String` holds the token. `None` only when the memory cannot be had.
-fn key_answer(body: &Value) -> Option<SecureVec> {
-    struct Measure(usize);
-    impl std::io::Write for Measure {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self.0.saturating_add(bytes.len());
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut measure = Measure(0);
-    busbar_contract::json::to_writer(&mut measure, body).ok()?;
-    let mut answer = SecureVec::with_capacity(measure.0).ok()?;
-    busbar_contract::json::to_writer(&mut answer, body).ok()?;
-    Some(answer)
-}
-
-/// A held key answer as the response body, byte for byte: no re-parse and no `Value` tree.
+/// A key answer as the response body, its bytes in custody of their own: the body owns a wiped
+/// copy, so the bytes the caller is sent are wiped when the response is done with them. No
+/// re-parse and no `Value` tree.
 pub(crate) fn answer_response(status: StatusCode, answer: &SecureVec) -> Response {
     (
         status,
         [(CONTENT_TYPE, busbar_contract::protocol::APPLICATION_JSON)],
-        answer.as_slice().to_vec(),
+        Bytes::from_owner(answer.clone()),
     )
         .into_response()
 }
