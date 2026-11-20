@@ -2075,16 +2075,17 @@ async fn a_sender_constraint_refusal_without_resource_metadata_names_its_reason_
             .await
             .unwrap();
         let body: json::Value = json::parse_value(&bytes).unwrap();
-        let named = match ingress {
-            crate::plane_driver::dispatch::Ingress::Mounted(_) => {
-                assert_eq!(body["error"]["code"], -32600, "{body}");
-                body["error"]["message"].as_str()
-            }
-            crate::plane_driver::dispatch::Ingress::Fallback(_) => body
-                .to_string()
-                .contains(description)
-                .then_some(description),
-        };
-        assert_eq!(named, Some(description), "{ingress:?}: {body}");
+        // Core writes its own neutral envelope on a mounted path as on a fallback one; a plane
+        // renders its protocol's refusals on its own routes (D_REFUSAL_ENVELOPE).
+        assert_eq!(
+            body["error"]["type"],
+            busbar_contract::protocol::KIND_AUTHENTICATION,
+            "{ingress:?}: {body}"
+        );
+        assert_eq!(
+            body["error"]["message"].as_str(),
+            Some(description),
+            "{ingress:?}: {body}"
+        );
     }
 }

@@ -586,9 +586,9 @@ pub(super) fn plane_instances(
         let Some(section) = sections.get(name) else {
             continue;
         };
-        // The section reaches the plane as written but for its pools' core-owned words
-        // (`plane_seats::plane_section`: a pool's `breaker:` and a member's tier are the
-        // walk's): the plane owns and validates the rest of its documented block,
+        // The section reaches the plane as written but for core's words
+        // (`plane_seats::plane_section`: the section's `hooks:` and `usage_observations:`,
+        // a pool's `breaker:` and a member's tier): the plane owns and validates the rest of its documented block,
         // `canonical_uri` included (core also reads the audience off it, [`plane_audiences`]).
         // A credential `${VAR}` fill is bound back to its reference (`filled::plane_bound`), so
         // the plane is handed a handle at a position it declared and never the bytes (F:154).
@@ -1062,7 +1062,7 @@ struct Steps<'r> {
     /// what [`Steps::admit_trust`] admits each instance's counterparties with.
     trust_approvals: busbar_kernel::config::min3::TrustEntries,
     /// The opened auth instances a caller connection logs in through; set once they are open, before any plane.
-    logins: Option<Arc<dyn ConnectLogins>>,
+    logins: Option<Arc<ConnectLogins>>,
     /// Every seat's caller connections, by instance: what core's connect and callback routes answer through.
     connects: Mutex<super::connect_mount::Seats>,
 }
@@ -2815,12 +2815,22 @@ pub(super) async fn finish_with_store(
             answer,
         )?);
     }
+    // A plane that converted an older section holding the operator's root inline handed the root back;
+    // the normalization files it at `trust.<section>.<upstream>` (refusing one that differs from an
+    // approval the operator holds), and this boot admits those counterparties with it.
+    let settled_approvals = super::min3_trust::settled_approvals(&normalized)?;
     super::migrate::normalize_settled(
         normalization_source,
         normalized,
         Arc::new(move |text| settlement::candidate(text, &plane_checks)),
     )
     .await?;
+    for (section, approvals) in settled_approvals {
+        let held = steps.trust_approvals.entry(section).or_default();
+        for (upstream, approval) in approvals {
+            held.entry(upstream).or_insert(approval);
+        }
+    }
     let environment = environment.ok_or("serving composition has no candidate authority")?;
     let generation = generation.ok_or("serving composition has no generation authority")?;
     let selected_policy =
@@ -2840,9 +2850,7 @@ pub(super) async fn finish_with_store(
         )?
         .reading_keys_from(key_carriers),
     );
-    steps.logins = Some(Arc::new(super::connect_mount::AuthLogins(Arc::clone(
-        &auth,
-    ))));
+    steps.logins = Some(Arc::new(super::connect_mount::auth_logins(&auth)));
     use busbar_kernel::retry::{RetryPolicy, RetrySite};
     let retry = RetryPolicyImpl::default();
     let cache = Arc::new(busbar_kernel::custody::CredCache::new(

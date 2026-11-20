@@ -294,7 +294,7 @@
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "045e4714e271626f39d85d602f06a2dcd10ca523",
+      "commit": "ea29166c54802d2e712ab4212dc77dcd9375cff3",
       "package": "busbar-plane-mcp-plugin",
       "kind": "plane",
       "alias": "mcp",

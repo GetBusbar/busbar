@@ -1751,7 +1751,7 @@ fn a_plane_pool_refuses_each_field_its_plane_does_not_honour() {
 // 265-268, 474). ----
 
 /// What the plane named `alias` is handed at open: its section as `plane_instances` serialises it.
-fn handed_to_plane(alias: &'static str, section: &str) -> serde_json::Value {
+fn handed_to_plane(alias: &'static str, section: &str) -> busbar_contract::json::Value {
     let value: busbar_contract::yaml::Value =
         busbar_contract::yaml::from_str(section).expect("the section parses");
     let configured = super::super::min3_boot::plane_instances(
@@ -1763,7 +1763,7 @@ fn handed_to_plane(alias: &'static str, section: &str) -> serde_json::Value {
         &Default::default(),
     )
     .expect("the plane instance");
-    serde_json::from_slice(&configured[0].config).expect("the plane's section is JSON")
+    busbar_contract::json::parse_value(&configured[0].config).expect("the plane's section is JSON")
 }
 
 /// Each walked member of section pool `pool` on the `mcp` seat (registrations `alpha`, `beta`, the
@@ -1921,7 +1921,7 @@ fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_n
     let handed = handed_to_plane("mcp", section);
     assert_eq!(
         handed["pools"]["twins"]["members"],
-        serde_json::json!(["beta", "alpha"]),
+        json!(["beta", "alpha"]),
         "the plane is handed bare names: {handed}"
     );
     let tiered = handed_to_plane(
@@ -1930,7 +1930,7 @@ fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_n
     );
     assert_eq!(
         tiered,
-        serde_json::json!({
+        json!({
             "canonical_uri": "https://tools.example",
             "pools": {"t": {"members": ["beta", "alpha"]}},
         }),
@@ -1970,6 +1970,27 @@ fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
     assert!(
         !handed.to_string().contains("breaker"),
         "the block is lifted off before the plane sees its section: {handed}"
+    );
+}
+
+#[test]
+fn a_sections_core_hooks_and_usage_observations_never_reach_the_plane() {
+    // G1: a plane's bag is its root block with core's words lifted. The all-section `hooks:` attach
+    // list and `usage_observations:` are core's alone (a plane with a closed grammar, such as
+    // plane-streaming's `deny_unknown_fields`, refused the boot on them: BUSBAR-9007). Core still
+    // reads both from its own view of the section; the plane's own keys reach it as written.
+    let section = "session:\n  model: test-model\nhooks: [gate]\nusage_observations:\n  m1: \
+                   { accounting_namespace: ns, classes: [calls], reserve_nanos: 1 }\n\
+                   upstream_credentials: own\ncontext_window_tokens: 16384\n";
+    let handed = handed_to_plane("streaming", section);
+    assert_eq!(
+        handed,
+        json!({
+            "session": {"model": "test-model"},
+            "upstream_credentials": "own",
+            "context_window_tokens": 16384,
+        }),
+        "core's `hooks` and `usage_observations` are lifted; every plane key as written: {handed}"
     );
 }
 

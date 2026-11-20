@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
+use busbar_contract::json::JsonContainerTrait as _;
 use busbar_kernel::issuer::seam::{IssuerBuild, IssuerHandle, IssuerVerdict, Presentation};
 
 use crate::config::{
@@ -107,8 +108,8 @@ async fn judged(handle: &IssuerHandle, token: &str, url: &str) -> IssuerVerdict 
     .await
 }
 
-fn json_of(body: &str) -> serde_json::Value {
-    serde_json::from_str(body).expect("a JSON document")
+fn json_of(body: &str) -> busbar_contract::json::Value {
+    busbar_contract::json::parse_value(body.as_bytes()).expect("a JSON document")
 }
 
 #[tokio::test]
@@ -364,7 +365,7 @@ async fn generated_key_is_store_kept_and_never_read_back() {
     assert_eq!(serving_of(&second).server().jwks(), published);
 
     // A node whose at-rest key cannot open it serves nothing rather than minting a second key.
-    let stranger: Arc<dyn crate::issuer::KeyCustody> = Arc::new(
+    let stranger: Arc<crate::issuer::KeyCustody> = Arc::new(
         busbar_kernel::governance::at_rest::AtRestKeys::new(&[9_u8; 32], None),
     );
     let refused = crate::issuer::generation::<crate::NoConnections>(
