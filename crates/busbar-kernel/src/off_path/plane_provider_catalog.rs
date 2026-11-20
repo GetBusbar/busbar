@@ -489,44 +489,69 @@ pub fn resolve(
     let sugars = deploy.grammar.get().map_or(&empty_sugars, |g| &g.sugars);
     let mut projections = BTreeMap::<(String, String), Arc<str>>::new();
     for (name, provider) in providers {
-        let reached: Vec<_> = schemas
+        // An entry belongs to the admitted plane declaring its protocol (D_DIALECT), and that plane's provider
+        // schema judges every plane-owned key of it, referenced or not (DESIGN-REFINE PROVIDERS). Until a word is
+        // unique across admitted planes (refused at admission), each plane declaring it is a judge.
+        let protocol = provider.dialect();
+        let owners: Vec<&PlaneSchema<'_>> = schemas
             .iter()
-            .filter(|s| {
-                owned
-                    .get(s.plane.instance.as_str())
-                    .into_iter()
-                    .flat_map(|own| own.models.values())
-                    // A plane reaches a provider through a member it serves (its dialect).
-                    .any(|model| {
-                        model.provider == *name
-                            && dialect(model, providers)
-                                .is_some_and(|d| s.plane.dialects.contains(d))
-                    })
-            })
+            .filter(|s| s.plane.dialects.contains(protocol))
             .collect();
-        let unknown = |key: &str| !CORE_PROVIDER_KEYS.contains(&key);
-        if reached.is_empty() {
-            for key in deploy.providers[name]
-                .authored
-                .keys
-                .iter()
-                .filter(|k| unknown(k))
-            {
+        let mut referenced = false;
+        for schema in &schemas {
+            let Some(own) = owned.get(schema.plane.instance.as_str()) else {
+                continue;
+            };
+            for (member, model) in own.models.iter().filter(|(_, m)| m.provider == *name) {
+                referenced = true;
+                // A member whose word its plane does not speak was refused above; one that names its own
+                // plane's word beside `provider:` still reaches only an entry its plane owns.
+                let spoken =
+                    dialect(model, providers).is_some_and(|d| schema.plane.dialects.contains(d));
+                if !spoken || schema.plane.dialects.contains(protocol) {
+                    continue;
+                }
+                let at =
+                    own.written_at.get(member).cloned().unwrap_or_else(|| {
+                        format!("{}.{member}", section_key(deploy, schema.plane))
+                    });
+                let owner = owners.first().map_or_else(
+                    || "which no admitted plane declares".to_owned(),
+                    |o| {
+                        format!(
+                            "which the plane of `{}` declares",
+                            section_key(deploy, o.plane)
+                        )
+                    },
+                );
                 errors.push(format!(
-                    "config.yaml providers.{name}.{key}: provider is not reached"
+                    "{at}.provider names `providers.{name}`, which speaks protocol `{protocol}`, {owner}: \
+                     a member of `{}` references only an entry its own plane speaks",
+                    section_key(deploy, schema.plane)
                 ));
+            }
+        }
+        if owners.is_empty() {
+            // Inert: no admitted plane speaks it, and no member reaches it (a reference is refused above).
+            if !referenced && !protocol.is_empty() {
+                tracing::warn!(
+                    "providers.{name} speaks protocol `{protocol}`, which no admitted plane declares; it is \
+                     inert until a plane speaking it is installed"
+                );
             }
             continue;
         }
+        let unknown = |key: &str| !CORE_PROVIDER_KEYS.contains(&key);
         for key in provider.table.keys().filter(|k| unknown(k)) {
-            if !reached.iter().any(|s| s.owns(key)) {
+            if !owners.iter().any(|s| s.owns(key)) {
                 errors.push(format!(
-                    "{} providers.{name}.{key}: no reached image owns this property",
+                    "{} providers.{name}.{key}: the plane declaring protocol `{protocol}` owns no such \
+                     provider key",
                     source(deploy, name, key)
                 ));
             }
         }
-        for schema in reached {
+        for schema in owners {
             let mut projection = serde_json::Map::new();
             for (key, value) in provider
                 .table
