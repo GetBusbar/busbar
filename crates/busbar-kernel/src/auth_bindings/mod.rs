@@ -91,13 +91,8 @@ pub struct ProviderView<'a> {
     pub name: &'a str,
     /// The resolved `protocol`.
     pub protocol: &'a str,
-    pub base_url: Option<&'a str>,
     pub auth: ProviderAuth<'a>,
     pub has_api_key: bool,
-    /// The forwarded keys (§8.6 item 2), for a catalog-styled binding.
-    pub token_url: Option<&'a str>,
-    pub scope: Option<&'a str>,
-    pub subject: Option<&'a str>,
 }
 
 /// One pool member as the serving plane reaches it.
@@ -162,15 +157,8 @@ fn row_of<'r>(
             passthrough_header: passthrough_header.as_deref(),
             families,
         },
-        PresentationOwned::Sign {
-            service,
-            region_after,
-            region_default,
-        } => Row::Sign {
-            service,
-            region_after,
-            region_default,
-        },
+        // The row's region labels are not read: core derives no signing region (ARCH-PLAN E06).
+        PresentationOwned::Sign { service, .. } => Row::Sign { service },
     })
 }
 
