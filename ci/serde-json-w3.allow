@@ -18,8 +18,6 @@ crates/busbar-contract/src/services.rs                                          
 crates/busbar-contract/tests/architecture_surface.rs                                       # W3-D-CONTRACT
 crates/busbar-core-admin/src/keys.rs                                                       # W3-D-CONTRACT
 crates/busbar-core-admin/src/v1/json/contract_metadata.rs                                  # W3-D-CONTRACT
-crates/busbar-core-admin/src/v1/json/plane_input_schemas.rs                                # W3-D-CONTRACT
-crates/busbar-core-admin/src/v1/json/tests/plane_input_schemas.rs                          # W3-D-CONTRACT
 crates/busbar-core-admin/src/v1/tests/service_tests.rs                                     # W3-D-CONTRACT
 crates/busbar-core-oauth2/src/cimd.rs                                                      # W3-D-CONTRACT
 crates/busbar-core-oauth2/src/tests/cimd_tests.rs                                          # W3-D-CONTRACT
