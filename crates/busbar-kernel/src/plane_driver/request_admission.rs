@@ -244,27 +244,29 @@ impl RequestRoutes {
             .map(Held::Member)
     }
 
-    /// The key's grants with the walk `walk_key` resolved for `domain` as that walk reaches it:
-    /// a member walked on its own reaches that member alone, judged on the member's own name
-    /// (and the unit's selection), whatever the key holds of the registration walk.
+    /// The key's grants with the walk resolved for `domain` as that walk reaches it: a member
+    /// walked on its own walks the registration walk confined to that member alone, judged on
+    /// the member's own name (and the unit's selection), whatever the key holds of the
+    /// registration walk's own name.
     fn walk_grants(
         &self,
         key: &VirtualKey,
         selection: Option<&SelectedResources>,
         domain: &RequestDomain,
-        walk_key: &str,
     ) -> MemberGrants {
         let mut grants = self.member_grants(key, selection);
-        if let Some(Held::Member(at)) = self.held(domain.name()) {
+        if let (Some(Held::Member(at)), Some((walk, _))) =
+            (self.held(domain.name()), &self.registration_lanes)
+        {
             let lanes = &self.member_lanes[at];
             let reached = self.scope_admits(key, selection, domain.name())
                 && lanes.iter().all(|lane| {
-                    selection.is_none_or(|selected| selected.grants_member(walk_key, lane))
+                    selection.is_none_or(|selected| selected.grants_member(walk, lane))
                 });
             if reached {
-                grants.insert(shared(walk_key), Arc::clone(lanes));
+                grants.insert(walk.clone(), Arc::clone(lanes));
             } else {
-                grants.remove(walk_key);
+                grants.remove(walk.as_str());
             }
         }
         grants

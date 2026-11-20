@@ -139,9 +139,9 @@ pub struct KeysCarriers {
     pub carriers: Vec<String>,
 }
 
-/// The moves, in order: adopted roots, the price table, ordering words, key carriers. `resolved` is
-/// the interpolated document, read where 1.5.5 decided on resolved values (none of these do: every
-/// move is a move of the template text).
+/// The moves, in order: adopted roots, the price table, ordering words, key carriers. Every move
+/// edits the template tree only: a value moves with its `${VAR}` references, and nothing is
+/// decided on an interpolated value.
 pub(crate) fn run(root: &mut Pairs, moves: &Moves, report: &mut Vec<String>) -> Result<(), Refusal> {
     for adopted in &moves.adopted {
         adopt(root, adopted, report)?;
