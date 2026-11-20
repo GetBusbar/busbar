@@ -276,8 +276,40 @@ pub(crate) fn capture(
             identity: implicit.module.to_string(),
             name: implicit.name.to_string(),
             config: implicit.config_json(credential.as_deref()).into_bytes(),
-            limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+            // No config block names an implicit binding: a catalog-styled `<p>-outbound` takes the
+            // provider's own `providers.<p>.insecure_transport` (loopback token endpoints only, judged at
+            // config load); every other one opens with verified TLS only.
+            limits: implicit.provider_acceptance.as_deref().map_or_else(
+                busbar_plugin_abi::host_side::caller::InstanceLimits::default,
+                |provider| {
+                    busbar_kernel::appbuild::instance_limits(
+                        cfg,
+                        busbar_kernel::config::min3::PROVIDERS_SECTION,
+                        provider,
+                    )
+                },
+            ),
         });
+    }
+    // A provider acceptance no binding reads would sit unused: refused, as the loader refuses an
+    // acceptance none of an instance's declared endpoints needs (BUSBAR-3163).
+    for (section, provider) in cfg.min3.insecure_transport.keys() {
+        if &**section != busbar_kernel::config::min3::PROVIDERS_SECTION
+            || !selections.contains_key(&**provider)
+        {
+            continue;
+        }
+        if !bindings
+            .implicit
+            .iter()
+            .any(|one| one.provider_acceptance.as_deref() == Some(&**provider))
+        {
+            return Err(format!(
+                "BUSBAR-3163: providers.{provider}.insecure_transport is set, but the provider's auth is \
+                 no outbound style core binds for it (its own `auth:` style with a token_url), so nothing \
+                 reads the acceptance. Remove it, or set insecure_transport on the auth instance it names"
+            ));
+        }
     }
     Ok(Plan {
         bindings,
