@@ -218,12 +218,14 @@ block (BUSBAR-8014).
 
 The one-time upgrade does not write an `auth:` block for you. It reports the missing block as an
 action item (BUSBAR-8014) and the first 1.6.0 boot refuses it. Both give the same remedy: add
-`auth: { chain: [] }` explicitly to run an open relay, or configure a chain
+`auth: { chain: [anonymous] }` explicitly to serve callers that present no credential, naming under
+`auth.role_bindings.anonymous` what such a caller may reach, or configure a chain
 (`auth: { chain: [keys] }` with virtual keys minted through the admin API).
 
-`auth: { chain: [] }` is the one explicit open-relay acknowledgement. It is bannered on stderr and
-logged at ERROR at every boot, and audited as `open_relay` in the `node.boot` event. The MCP
-plane refuses to boot behind it.
+An empty chain (`auth: { chain: [] }`) is refused at boot. `auth: { chain: [anonymous] }` with a
+scoped `auth.role_bindings.anonymous` is the one explicit open acknowledgement. It is bannered on
+stderr and logged at ERROR at every boot, and audited as `open_relay` in the `node.boot` event.
+The MCP plane refuses to boot behind it.
 
 ### Grants and hooks
 
