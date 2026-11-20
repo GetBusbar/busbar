@@ -519,7 +519,7 @@ impl Node {
                 let prepared = held.prepare_line(inputs);
                 if let Err(back) = held.stage_kept(prepared, &pass, &self.durability_token) {
                     refused = true;
-                    drop(back);
+                    pulled.kept.push(*back);
                 }
             }
             for count in refusals {
