@@ -407,12 +407,13 @@ fn boot(tag: &str, upstream: &Upstream) -> Node {
 /// A key granted the server and exactly these of its tools.
 async fn mint(node: &Node, name: &str, tools: &[&str]) -> String {
     let tools: Vec<String> = tools.iter().map(|tool| published(tool)).collect();
+    let granted: Vec<String> = [vec![SERVER.to_owned()], tools].concat();
     let resp = client()
         .post(node.admin_url("/api/v1/admin/keys"))
         .bearer_auth(ADMIN_TOKEN)
         .json(&json!({
             "name": name,
-            "allowed_tools": [vec![SERVER.to_owned()], tools].concat(),
+            "allowed_tools": granted,
         }))
         .send()
         .await

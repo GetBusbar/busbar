@@ -3177,11 +3177,10 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 [[package]]
 name = "tungstenite"
 version = "0.29.0"
-source = "git+https://github.com/MattJackson/tungstenite-rs?rev=893a21f1f98011a2665840231330c473836c9a0a#893a21f1f98011a2665840231330c473836c9a0a"
+source = "git+https://github.com/MattJackson/tungstenite-rs?rev=357a1896b7bb87f4c446262d0cb48272de8c0c46#357a1896b7bb87f4c446262d0cb48272de8c0c46"
 dependencies = [
  "bytes",
  "log",
- "rand",
  "thiserror",
 ]
 
