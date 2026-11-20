@@ -2083,6 +2083,11 @@ mod distribution;
 #[path = "tests/native_listener_fixture.rs"]
 pub(crate) mod native_listener_fixture;
 
+/// MONEY, LEDGER M-7 (PROOF-084): every native unit seals exactly one record, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_unit_records.rs"]
+mod native_unit_records;
+
 #[cfg(all(test, unix))]
 #[test]
 fn root_listeners_keep_the_connector_connection_bound() {
