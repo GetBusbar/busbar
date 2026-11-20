@@ -89,24 +89,7 @@ pub fn admin_conflict(seats: &[PortSeat]) -> Result<(), String> {
     let Err(GuestRefusal::EqualPrecedence(pair)) = GuestList::seal(lines) else {
         return Ok(());
     };
-    let named = |line: &Line| {
-        let verbs = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
-            .into_iter()
-            .filter(|verb| line.route.methods & method_bit(verb) != 0)
-            .collect::<Vec<_>>()
-            .join("|");
-        let instance = match &line.claimant {
-            Claimant::Plane(instance) => instance.as_str(),
-            Claimant::Need(instance, _) | Claimant::Clean(instance) => instance.as_str(),
-        };
-        format!("plane `{instance}` {verbs} {}", line.route.path)
-    };
-    Err(format!(
-        "the admin listener: admin route conflict between {} and {}; one operator request would \
-         reach only the first. Disable one of the two plane instances",
-        named(&pair.0),
-        named(&pair.1)
-    ))
+    Err(crate::cold::money::admin_route_conflict(&pair.0, &pair.1))
 }
 
 /// Whether an installed plane declares an admin route this request names (so the caller reads the body and asks
@@ -169,9 +152,13 @@ pub struct AdminRequest {
 /// credential already and the plane is told only that the caller is the operator
 /// (`Credentials::operator`) and who the gate admitted ([`AdminRequest::principal`]); the secret
 /// itself never crosses to the plane.
-pub(crate) fn plane_headers(mut headers: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
-    headers.retain(|(name, _)| !super::port::is_client_credential(name));
+pub(crate) fn plane_headers(
+    headers: impl IntoIterator<Item = (String, Vec<u8>)>,
+) -> Vec<(String, Vec<u8>)> {
     headers
+        .into_iter()
+        .filter(|(name, _)| !super::port::is_client_credential(name))
+        .collect()
 }
 
 /// A plane's answer: status, head fields, body.
@@ -203,8 +190,7 @@ pub async fn answer(seats: &[PortSeat], request: AdminRequest) -> Option<AdminAn
     }
     let headers = headers
         .iter()
-        .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
-        .collect();
+        .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()));
     // A FORWARD the admin route states is the operator's own egress (`OperatorUpstream`): walked
     // only to the one member the plane names, under no unit, billed to no one, recorded under the
     // instance and the admitted operator.
