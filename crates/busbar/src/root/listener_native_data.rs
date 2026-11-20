@@ -410,6 +410,12 @@ impl Sink {
                 status,
                 fields: values,
             } => {
+                // A head the HTTP wire cannot carry is the plane's fault: nothing of it is
+                // published and its plane is charged, once.
+                if !wire_fit(status, &values) {
+                    (self.fault)(busbar_plugin_abi::fail::FaultReason::OnceRule);
+                    return Err(());
+                }
                 let (headers, credit) = fields(&self.source, values)?;
                 state
                     .head
