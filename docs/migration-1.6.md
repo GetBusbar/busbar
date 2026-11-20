@@ -609,8 +609,13 @@ address is derived only from a loopback `admin_listen` (`http(s)://127.0.0.1:808
   reads `BUSBAR-NNNN: <what is wrong>. See <link>`, under a header that carries its own code (for
   example `BUSBAR-3131` on an export definition, under `BUSBAR-3015`). Update scripts that match
   the bare 1.5.5 text.
-- `RUST_LOG` is read strictly: an invalid value stops boot with `BUSBAR-9007`, where 1.5.5
-  silently logged at `info`.
+- The log filter is Busbar's own: `log: <filter>` in config.yaml (reloadable without a restart)
+  or `--log <filter>` for one run, which a reload does not replace. `RUST_LOG` is not read; when
+  it is set, the start says once that it is ignored. Nothing in a 1.5.5 file names a filter, so the
+  upgrade rewrites nothing and its report says once where the filter now lives. A filter that does
+  not read is one warning and `info` (1.5.5 also fell back to `info`, silently); it never stops
+  the boot, and a reload with one keeps the filter in force. Per-target directives such as
+  `busbar=debug,hyper=warn` work and `off` is honoured.
 - A provider `api_key` reference that does not resolve refuses boot and any apply or reload.
   An upstream that needs no credential declares `api_key: none`; the migration does not insert it.
 - `auth.policy.require_if_match` is spelled `auth.require_if_match`, and the browser-login

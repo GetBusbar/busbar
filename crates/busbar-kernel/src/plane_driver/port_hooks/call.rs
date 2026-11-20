@@ -78,6 +78,11 @@ pub(super) enum Failed {
     Port,
 }
 
+/// `CandidateRec.flags` presence bit 32: `error_rate_ppm` holds a breaker sample. The wire number
+/// hook 3.0 had retired, restored with `candidate_error_rate` (owner decision UD-07); the hook ABI
+/// (`busbar-plugin-abi` kinds/hook.rs) is to name it again (NEEDS row UD-07-ERRRATE).
+const C_HAS_ERROR_RATE: u32 = 32;
+
 fn ppm(value: f64) -> u32 {
     if !value.is_finite() {
         return 0;
