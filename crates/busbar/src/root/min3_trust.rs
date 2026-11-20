@@ -43,6 +43,40 @@ pub(crate) fn counterparties<'a>(
     Ok(out)
 }
 
+/// The TRUST_APPROVAL fragments a stamped boot's planes handed back beside the conversion of their older sections
+/// (the operator's root once written inline), read by the one reader of an approval
+/// ([`busbar_kernel::config::min3::trust_entries`]) and keyed as the document files them: by the block's section
+/// key, then upstream. What the boot admits those counterparties with once the normalization filed them.
+///
+/// # Errors
+/// The first approval the reader refuses.
+pub(crate) fn settled_approvals(
+    settled: &[busbar_migrate::Settled],
+) -> Result<busbar_kernel::config::min3::TrustEntries, String> {
+    let mut written: BTreeMap<String, BTreeMap<String, busbar_contract::yaml::Value>> =
+        BTreeMap::new();
+    for answer in settled {
+        let [section] = answer.path.as_slice() else {
+            continue;
+        };
+        for fragment in &answer.core_cfg {
+            if fragment.section == busbar_migrate::core_cfg_section::TRUST_APPROVAL {
+                written
+                    .entry(section.clone())
+                    .or_default()
+                    .insert(fragment.name.clone(), fragment.value.clone());
+            }
+        }
+    }
+    written
+        .iter()
+        .map(|(section, approvals)| {
+            busbar_kernel::config::min3::trust_entries(section, approvals)
+                .map(|entries| (section.clone(), entries))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "tests/min3_trust.rs"]
 mod tests;

@@ -28,11 +28,11 @@ use crate::need::ChainBytes;
 use crate::types::{Bytes, Pair, Slice, Str};
 
 /// The most head bytes a packer holds (the largest method today states 40).
-pub const HEAD_MAX: usize = 64;
+const HEAD_MAX: usize = 64;
 /// The most texts a packer holds (the largest method today states 5).
-pub const TEXTS_MAX: usize = 8;
+const TEXTS_MAX: usize = 8;
 /// The most blobs a packer holds (the largest method today states 4).
-pub const BLOBS_MAX: usize = 8;
+const BLOBS_MAX: usize = 8;
 
 /// The next offset at or after `at` that is a multiple of `size` (4 or 8).
 const fn aligned(at: usize, size: usize) -> usize {
