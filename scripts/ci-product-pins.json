@@ -95,7 +95,7 @@
     {
       "repo": "busbar-plane-llm",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm",
-      "commit": "79944a7084f2f614d8acaf95a6ba30499fe6ec25",
+      "commit": "ada0133f45a9a69a71a15615441aa0092038eb29",
       "package": "busbar-plane-llm-plugin",
       "kind": "plane",
       "alias": "llm",
@@ -283,7 +283,7 @@
     {
       "repo": "busbar-plane-decisions",
       "url": "https://github.com/GetBusbar/busbar-plane-decisions",
-      "commit": "cdac0da081687340e258c055cee9ffdc1ab00df1",
+      "commit": "31efc3de3dbef925dcc865bc1f807e0bac57036b",
       "package": "busbar-plane-decisions-plugin",
       "kind": "plane",
       "alias": "decisions",
@@ -294,13 +294,13 @@
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "ea29166c54802d2e712ab4212dc77dcd9375cff3",
+      "commit": "aca323bebcb2075baf6838f02762a5a36210230e",
       "package": "busbar-plane-mcp-plugin",
       "kind": "plane",
       "alias": "mcp",
       "image": "libbusbar_plane_mcp_plugin.so",
       "declares": "plane-mcp/declares.json",
-      "lock_sha256": "2f1f5b833e056779090d341cc811744f2ac26db19499f19e4e8be809bd07cc28"
+      "lock_sha256": "41302526d4bf7da4cd3c4d1ebd9e4d0c1bb8429e6d43ffb1de07bb77c9b0273b"
     },
     {
       "repo": "busbar-plane-streaming",
@@ -344,13 +344,13 @@
     {
       "repo": "busbar-store-postgres",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres",
-      "commit": "99ce11cd9877983fcbf9ebe1c97fd9ffcea2c62c",
+      "commit": "af810f4ab8152068aedfc4608f5207aaa826d618",
       "package": "busbar-store-postgres-plugin",
       "kind": "store",
       "alias": "postgres",
       "image": "libbusbar_store_postgres_plugin.so",
       "declares": "store-postgres/declares.json",
-      "lock_sha256": "bbc4ae79f5723b2e661455489eab730791eb8c442e945303d88015ca7908d858",
+      "lock_sha256": "da2f407e3d9a1d8001da1a34fbea1c03793216c903c44e531d0125fd39b72e08",
       "former_names": [
         "busbar-store-postgres-plugin"
       ]

@@ -333,7 +333,7 @@ impl Walk {
                                 Ok(members) => Step::Wait(Wait {
                                     pool: name,
                                     max_ms: *max_ms,
-                                    members: members.into_owned(),
+                                    members: crate::cold::owned_members(members),
                                 }),
                                 Err(shed) => Step::Shed(shed),
                             };
@@ -571,7 +571,7 @@ impl<'p> Parked<'p> {
                 }
                 Err(_) => {
                     drop(permit);
-                    self.waiting.retain(|d| *d != destination);
+                    crate::cold::drop_waiting(&mut self.waiting, destination);
                 }
             }
         };

@@ -694,10 +694,23 @@ fn with_http_instances(
                 .map(|identity| (identity.to_owned(), name.to_owned()))
         })
         .collect();
+    // Where each instance's registrations sit in its block (its describe's D_UPSTREAM_PATH, for a
+    // plane that states no dialect): the read takes core's words off them there.
+    let registrations: Vec<(String, Vec<String>)> = sections
+        .names()
+        .filter_map(|name| {
+            let described = images.described(sections.identity_of_section(name)?)?;
+            let paths: Vec<String> = described.registration_paths().map(str::to_owned).collect();
+            (!paths.is_empty()).then(|| (name.to_owned(), paths))
+        })
+        .collect();
     let grammar = name_sections(grammar, &by_identity, |identity| {
         proofs.get(identity).and_then(|proof| proof.digest)
     });
-    Ok(grammar.with_http_instances(serving).with_section_keys(keys))
+    Ok(grammar
+        .with_http_instances(serving)
+        .with_section_keys(keys)
+        .with_registration_paths(registrations))
 }
 
 /// The recognizer's strict-parse Section items are the planes' instance names. A plane the
