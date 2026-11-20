@@ -151,6 +151,15 @@ impl Wire {
         self.streams.iter().position(|one| one.id == stream)
     }
 
+    /// IDLE RELEASE (owner's ruling: keep while active, release when idle): with no stream left,
+    /// the emptied stream array and the ledger's entry array go; the next stream makes them again.
+    pub(crate) fn release_idle(&mut self) {
+        if self.streams.is_empty() {
+            self.streams = Vec::new();
+        }
+        self.ledger.release_idle();
+    }
+
     /// The head about to be emitted (`emit(0, HEAD)`) seals these values. The caller has applied
     /// [`Slots::admit`]. They are bound to the stream the transport opens.
     pub(crate) fn offer(&mut self, slots: Slots) {

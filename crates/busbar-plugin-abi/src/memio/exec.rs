@@ -369,6 +369,55 @@ impl MemIo {
         p.read.len() + p.write.len()
     }
 
+    /// Nothing is under way on this conn as far as its executor can tell: `run`'s budget did not run out, no
+    /// task is woken and waiting, none was spawned and not yet run, no byte waits in either pipe, and no
+    /// label or end mark waits to leave. What a protocol library keeps inside its own task (a head it has
+    /// read part of) is not visible here: the image judges that.
+    pub fn is_settled(&self) -> bool {
+        if self.budget_out || self.pending_end.is_some() {
+            return false;
+        }
+        {
+            let s = lock(&self.shared.sched);
+            if !s.ready.is_empty() || !s.inbox.is_empty() {
+                return false;
+            }
+        }
+        let p = lock(&self.shared.pipes);
+        p.read.is_empty() && p.write.is_empty() && p.labels.is_empty() && !p.fault
+    }
+
+    /// Drops every task spawned on this conn (the connection driver and whatever it spawned) with the sleeps
+    /// they held and the wakers they left in the pipes, and gives back the storage the task slab, the run
+    /// queue and the timer table grew to. The conn stays: its pipes, its clock and its label sink are kept,
+    /// and a task spawned afterwards serves it. `spawn` hands out no handle, so this is how an image ends
+    /// its protocol library's connection and keeps the conn (the idle notice, `E_IDLE`).
+    ///
+    /// The tasks are dropped outside every lock (a dropped task may wake or spawn), until dropping spawns
+    /// no more; a wake a dropped task gave is forgotten with the run queue.
+    pub fn retire_tasks(&mut self) {
+        drop(std::mem::take(&mut self.tasks));
+        loop {
+            let spawned = std::mem::take(&mut lock(&self.shared.sched).inbox);
+            if spawned.is_empty() {
+                break;
+            }
+            drop(spawned);
+        }
+        self.free = Vec::new();
+        self.live = 0;
+        self.budget_out = false;
+        let ready = std::mem::take(&mut lock(&self.shared.sched).ready);
+        drop(ready);
+        let wakers = {
+            let mut p = lock(&self.shared.pipes);
+            (p.reader.take(), p.writer.take())
+        };
+        drop(wakers);
+        // Each sleep removed its own slot when its task went; only the table's storage is left.
+        lock(&self.shared.timers).live.shrink_to_fit();
+    }
+
     /// Moves spawned futures into the slab and queues each for its first poll.
     fn admit(&mut self) {
         let fresh = std::mem::take(&mut lock(&self.shared.sched).inbox);
@@ -833,6 +882,66 @@ mod tests {
         m.run(1_500, 16);
         assert!(fired.load(Ordering::Acquire));
         assert_eq!(m.next_wake(), None);
+    }
+
+    /// Retired tasks leave the conn and the conn stays: what they held is freed, the sleep they awaited asks
+    /// for no wake, the read they left pending is not woken, and a task spawned afterwards reads the bytes
+    /// fed next.
+    #[test]
+    fn retired_tasks_go_with_their_sleeps_and_a_new_task_serves_the_conn() {
+        use hyper::rt::{Read as _, Timer as _};
+        let mut m = MemIo::new();
+        let timer = m.timer();
+        let mut io = m.io();
+        let held = Arc::new(());
+        let witness = Arc::downgrade(&held);
+        m.spawn(async move {
+            let _held = held;
+            let mut bytes = [0u8; 4];
+            let mut buf = hyper::rt::ReadBuf::new(&mut bytes);
+            let _ = poll_fn(|cx| Pin::new(&mut io).poll_read(cx, buf.unfilled())).await;
+            timer.sleep(Duration::from_secs(30)).await;
+        });
+        let timer = m.timer();
+        m.spawn(async move {
+            timer.sleep(Duration::from_nanos(500)).await;
+        });
+        assert_eq!(m.run(1, 16), Ran::Idle);
+        assert_eq!(m.next_wake(), Some(501));
+        assert!(m.is_settled());
+        m.retire_tasks();
+        assert_eq!(witness.strong_count(), 0, "a task outlived retire_tasks");
+        assert_eq!(m.next_wake(), None, "a sleep outlived its task");
+        assert_eq!(m.run(600, 16), Ran::Idle);
+        // The conn serves on.
+        m.feed(b"abc");
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let into = got.clone();
+        let mut io = m.io();
+        m.spawn(async move {
+            let mut bytes = [0u8; 8];
+            let mut buf = hyper::rt::ReadBuf::new(&mut bytes);
+            let read = poll_fn(|cx| Pin::new(&mut io).poll_read(cx, buf.unfilled())).await;
+            assert!(read.is_ok());
+            lock(&into).extend_from_slice(buf.filled());
+        });
+        m.run(700, 16);
+        assert_eq!(*lock(&got), b"abc");
+        assert_eq!(m.held(), 0);
+    }
+
+    /// A conn with a woken task, or with bytes in a pipe, is not settled.
+    #[test]
+    fn a_conn_with_work_waiting_is_not_settled() {
+        let mut m = MemIo::new();
+        assert!(m.is_settled());
+        m.feed(b"x");
+        assert!(!m.is_settled(), "a byte waits to be read");
+        let mut m = MemIo::new();
+        m.spawn(async {});
+        assert!(!m.is_settled(), "a task waits for its first poll");
+        m.run(1, 16);
+        assert!(m.is_settled());
     }
 
     /// A label sink for hyper over the conn's labels: HTTP/1 messages are named 1, 2, 3 in order.

@@ -1226,7 +1226,9 @@ impl NativeConnection {
         let mut handed = false;
         let mut chunk = [0_u8; READ_CHUNK];
         loop {
-            if self.eof || self.socket_connecting() {
+            // After the framer's CLOSE the session takes no further call: what the far end sends after it
+            // (its own end included) is never read, and the answers it came with stand.
+            if self.eof || self.closing || self.socket_connecting() {
                 break;
             }
             // A multiplexed session is always read: the windows it stated bound what can arrive, and a slow
@@ -1399,6 +1401,10 @@ impl NativeConnection {
             return Ok(false);
         }
         self.wake = None;
+        if self.closing {
+            // The framer's CLOSE ended the session: its timer is not called.
+            return Ok(false);
+        }
         let before = self.inbox_pieces();
         let at = self.now().0;
         if let Some(session) = self.session.as_mut() {

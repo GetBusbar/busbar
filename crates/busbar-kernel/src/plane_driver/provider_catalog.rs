@@ -19,6 +19,14 @@ pub struct ProviderPlane {
     pub image: String,
     pub dialects: BTreeSet<String>,
     pub schema: String,
+    /// Where the plane keeps its own provider-backed members in its block (its D_UPSTREAM_PATH
+    /// pointers, RFC 6901, each ending in its only `*`): each entry there is one member, read with
+    /// core's member grammar and served by this plane alone (ROOT-TERM-CUT G4). Empty: the plane
+    /// keeps none of its own.
+    pub member_paths: Vec<String>,
+    /// Where the plane keeps its member groups in its block (D_GROUP_PATH; the block's reserved
+    /// `pools:` when it states none), read with core's group grammar for its own members.
+    pub group_paths: Vec<String>,
 }
 
 /// Internal walk identity is separate from the configured scope used by admission/hooks.

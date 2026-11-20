@@ -1986,6 +1986,7 @@ fn a_plane_declaring_its_group_path_has_its_groups_read_there() {
     let declared = DeclaredPaths {
         groups: vec!["/*".into()],
         upstreams: vec!["/models/*".into()],
+        catalog: false,
     };
     let read = section_pools(
         &BTreeMap::from([("llm", block.clone())]),
