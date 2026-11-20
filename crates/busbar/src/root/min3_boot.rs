@@ -3034,6 +3034,10 @@ mod tests;
 #[path = "tests/refusal_text.rs"]
 mod refusal_text_tests;
 
+#[cfg(test)]
+#[path = "tests/plane_instances_tests.rs"]
+mod plane_instances_tests;
+
 /// The transport arm (W2-SW-TRANSPORT): every admitted MIN-3 transport image opened through
 /// `Registry::open_transport` and published for the connector.
 #[path = "min3_transports.rs"]
