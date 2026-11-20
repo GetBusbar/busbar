@@ -114,6 +114,17 @@ pub(crate) fn mod_grant_scopes(
     Some(list)
 }
 
+/// `mod`: the scope kinds a plane grant field grants, listed once per configuration parse,
+/// validation, binding load or key mint (control plane).
+pub(crate) fn mod_plane_grant_kinds(field: &str) -> Option<Vec<String>> {
+    let kinds: Vec<String> = crate::plane_grants::grant::grant_kinds(field)?
+        .iter()
+        .filter(|kind| **kind != "pool")
+        .map(|kind| (*kind).to_string())
+        .collect();
+    (!kinds.is_empty()).then_some(kinds)
+}
+
 /// `mod`: a self-serve key's pool grant, built once per mint (control plane).
 pub(crate) fn mod_pool_scopes(list: Vec<String>) -> Vec<ScopeRef> {
     list.into_iter().map(ScopeRef::pool).collect()

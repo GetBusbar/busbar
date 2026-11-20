@@ -77,7 +77,8 @@ impl GovState {
         // cannot be kept fresh is not served: the build is refused, with the refresher's reason.
         crate::refresh::keep(
             Arc::downgrade(&denylist) as std::sync::Weak<dyn crate::refresh::Refreshable>,
-            std::time::Instant::now()
+            // The same build reading: its monotonic origin, as the refresher's Instant.
+            busbar_contract::mono_instant::instant_at(built.mono_ns)
                 + std::time::Duration::from_secs(crate::governance::REVOCATION_SYNC_TTL_SECS),
         )
         .map_err(|why| RecordStoreError(why.into()))?;
