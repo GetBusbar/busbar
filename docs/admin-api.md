@@ -891,7 +891,7 @@ A read-only config directory does not prevent Store persistence.
 
 An unavailable, incomplete, corrupt or newer Store overlay refuses recovery. Boot with
 `--config-only` to skip it and run on the base configuration alone, leaving the overlay records in the Store untouched (`GET /info` then carries the warning `overlay_ignored`; a later reload or apply re-merges the overlay).
-`config.overlay` file and boolean selectors are refused by current parsing, and serving never reads `BUSBAR_CONFIG_OVERLAY`. Upgrading an existing config: see [the upgrade guide](migration-1.6.md#your-saved-config-overlay).
+`config.overlay` file and boolean selectors are refused by current parsing, and serving never reads `BUSBAR_CONFIG_OVERLAY`. Upgrading an existing config: see [the upgrade guide](migration-1.6.md#the-old-overlay-moves-into-the-store).
 
 ### The config plane
 
