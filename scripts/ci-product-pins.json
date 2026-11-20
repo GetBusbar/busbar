@@ -73,13 +73,13 @@
     {
       "repo": "busbar-export-prometheus",
       "url": "https://github.com/GetBusbar/busbar-export-prometheus",
-      "commit": "e8129235c356d3b7b2554731ef3fcdb3a049aa61",
+      "commit": "8e3f98fa3f9648ae0a7300a1d19fc627e672cd7f",
       "package": "busbar-export-prometheus-plugin",
       "kind": "export",
       "alias": "prometheus",
       "image": "libbusbar_export_prometheus_plugin.so",
       "declares": "export-prometheus/declares.json",
-      "lock_sha256": "713de39e6e1ddc6fbc72cda289540cf7afad56a2d709a434aee41e9cdab09900"
+      "lock_sha256": "ed5058e7dda4ecd4be88803fe78d5d7aae34b1c784543fa2b83d39cab2f36fa5"
     },
     {
       "repo": "busbar-hook-ranking",
@@ -247,13 +247,13 @@
     {
       "repo": "busbar-export-webhook",
       "url": "https://github.com/GetBusbar/busbar-export-webhook",
-      "commit": "f6ab83b1ce8058056f26521e287cf5e1fbd8cffd",
+      "commit": "c1834a20b134eaff6281d272b072c6ca6ab29b22",
       "package": "busbar-export-webhook-plugin",
       "kind": "export",
       "alias": "request-log-webhook",
       "image": "libbusbar_export_webhook_plugin.so",
       "declares": "export-webhook/declares.json",
-      "lock_sha256": "bb1563464fb2ad55cbf4ed06cace579054b0f64f33912cf1d2bafbc6cac13b77"
+      "lock_sha256": "2288716b7504c025263c6c7d8e242078de6cf1c3da33733678620999555cf367"
     },
     {
       "repo": "busbar-hook-webrequest",
