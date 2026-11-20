@@ -156,6 +156,9 @@ pub struct RequestRoutes {
     catalog_lanes: Vec<WalkLanes>,
     /// The registration pool with its members' qualified names.
     registration_lanes: Option<WalkLanes>,
+    /// Each registered member's own one-lane walk, index for index with the registration pool's
+    /// `members`: what a selector naming that member alone walks.
+    member_lanes: Vec<Arc<[Text]>>,
     /// The section pools, in `section_pools` order, each with its members' qualified names
     /// (index for index with the pool's `members`).
     section_lanes: Vec<WalkLanes>,
@@ -194,6 +197,11 @@ impl RequestRoutes {
             let members = seat.members.iter().map(|member| &*member.upstream);
             (shared(&seat.pool), lanes_of(instance, members))
         });
+        let member_lanes = registration_lanes
+            .as_ref()
+            .map_or_else(Vec::new, |(_, lanes)| {
+                lanes.iter().map(|lane| Arc::from([lane.clone()])).collect()
+            });
         Ok(Self {
             identity: Arc::new(()),
             instance: instance.into(),
