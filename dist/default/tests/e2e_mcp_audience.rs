@@ -412,148 +412,148 @@ fn assert_refused_at_mcp(node: &Node, reply: &Reply, what: &str) {
 
 /// The cases live under the target's own name, so the target's name selects every one of them.
 mod e2e_mcp_audience {
-use super::*;
+    use super::*;
 
-#[test]
-fn the_migrated_document_binds_the_audience_on_routes_2_3_and_4_and_restarts() {
-    let node = boot("routes");
-    let doc: Yaml = busbar_contract::yaml::from_str(&node.migrated).expect("the migrated YAML");
-    for id in AUDIENCE_ROUTES {
-        assert_eq!(
-            route_audience(&doc, id),
-            Some(node.audience()),
-            "route {id} carries the 1.5.5 `canonical_uri` as its audience:\n{}",
-            node.migrated
-        );
+    #[test]
+    fn the_migrated_document_binds_the_audience_on_routes_2_3_and_4_and_restarts() {
+        let node = boot("routes");
+        let doc: Yaml = busbar_contract::yaml::from_str(&node.migrated).expect("the migrated YAML");
+        for id in AUDIENCE_ROUTES {
+            assert_eq!(
+                route_audience(&doc, id),
+                Some(node.audience()),
+                "route {id} carries the 1.5.5 `canonical_uri` as its audience:\n{}",
+                node.migrated
+            );
+        }
+        // The restart wrote nothing new: the document is the one the first boot settled.
+        let rewritten = std::fs::read_to_string(node.dir.join("config.yaml")).expect("config.yaml");
+        let after: Yaml = busbar_contract::yaml::from_str(&rewritten).expect("the restarted YAML");
+        for id in AUDIENCE_ROUTES {
+            assert_eq!(
+                route_audience(&after, id),
+                Some(node.audience()),
+                "route {id}"
+            );
+        }
     }
-    // The restart wrote nothing new: the document is the one the first boot settled.
-    let rewritten = std::fs::read_to_string(node.dir.join("config.yaml")).expect("config.yaml");
-    let after: Yaml = busbar_contract::yaml::from_str(&rewritten).expect("the restarted YAML");
-    for id in AUDIENCE_ROUTES {
-        assert_eq!(
-            route_audience(&after, id),
-            Some(node.audience()),
-            "route {id}"
+
+    #[test]
+    fn a_key_minted_for_the_mcp_audience_is_admitted_at_mcp_and_served_a_tool_call() {
+        let node = boot("mcp-right");
+        let token = node.mint(&json!({ "name": "e2e-mcp", "audience": node.audience() }));
+
+        let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
+        assert!(
+            reply.admitted(),
+            "a key minted for the plane's audience: answered {} {}",
+            reply.status,
+            reply.text()
         );
-    }
-}
+        assert_eq!(
+            reply.header("www-authenticate"),
+            None,
+            "an admitted caller is not challenged"
+        );
 
-#[test]
-fn a_key_minted_for_the_mcp_audience_is_admitted_at_mcp_and_served_a_tool_call() {
-    let node = boot("mcp-right");
-    let token = node.mint(&json!({ "name": "e2e-mcp", "audience": node.audience() }));
-
-    let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
-    assert!(
-        reply.admitted(),
-        "a key minted for the plane's audience: answered {} {}",
-        reply.status,
-        reply.text()
-    );
-    assert_eq!(
-        reply.header("www-authenticate"),
-        None,
-        "an admitted caller is not challenged"
-    );
-
-    let name = format!("{SERVER}_{TOOL}");
-    let authorization = e2e_support::bearer(&token);
-    let body = json!({
-        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-        "params": {
-            "name": name,
-            "arguments": { "label": "migrated" },
-            "_meta": {
-                "io.modelcontextprotocol/protocolVersion": PROTOCOL,
-                "io.modelcontextprotocol/clientCapabilities": {},
+        let name = format!("{SERVER}_{TOOL}");
+        let authorization = e2e_support::bearer(&token);
+        let body = json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {
+                "name": name,
+                "arguments": { "label": "migrated" },
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": PROTOCOL,
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
             },
-        },
-    })
-    .to_string();
-    let before = node.tools.calls();
-    let called = send(
-        node.gateway.data,
-        "POST",
-        "/mcp",
-        &[
-            ("Authorization", authorization.as_str()),
-            ("Content-Type", "application/json"),
-            ("mcp-method", "tools/call"),
-            ("mcp-protocol-version", PROTOCOL),
-            ("Mcp-Name", name.as_str()),
-        ],
-        body.as_bytes(),
-    );
-    assert_eq!(
-        called.status,
-        200,
-        "the migrated registration serves a tool call: {}\n{}",
-        called.text(),
-        node.gateway.log()
-    );
-    assert!(
-        called.text().contains("ping: migrated"),
-        "the tool server's answer came back: {}",
-        called.text()
-    );
-    assert_eq!(
-        node.tools.calls(),
-        before + 1,
-        "the call reached the moved registration's tool server exactly once"
-    );
-}
+        })
+        .to_string();
+        let before = node.tools.calls();
+        let called = send(
+            node.gateway.data,
+            "POST",
+            "/mcp",
+            &[
+                ("Authorization", authorization.as_str()),
+                ("Content-Type", "application/json"),
+                ("mcp-method", "tools/call"),
+                ("mcp-protocol-version", PROTOCOL),
+                ("Mcp-Name", name.as_str()),
+            ],
+            body.as_bytes(),
+        );
+        assert_eq!(
+            called.status,
+            200,
+            "the migrated registration serves a tool call: {}\n{}",
+            called.text(),
+            node.gateway.log()
+        );
+        assert!(
+            called.text().contains("ping: migrated"),
+            "the tool server's answer came back: {}",
+            called.text()
+        );
+        assert_eq!(
+            node.tools.calls(),
+            before + 1,
+            "the call reached the moved registration's tool server exactly once"
+        );
+    }
 
-#[test]
-fn a_key_minted_for_no_audience_is_refused_at_mcp() {
-    let node = boot("mcp-plain");
-    let token = node.mint(&json!({ "name": "e2e-plain" }));
+    #[test]
+    fn a_key_minted_for_no_audience_is_refused_at_mcp() {
+        let node = boot("mcp-plain");
+        let token = node.mint(&json!({ "name": "e2e-plain" }));
 
-    let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
+        let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
 
-    assert_refused_at_mcp(&node, &reply, "a key minted for the data plane");
-}
+        assert_refused_at_mcp(&node, &reply, "a key minted for the data plane");
+    }
 
-#[test]
-fn a_key_minted_for_another_resource_is_refused_at_mcp() {
-    let node = boot("mcp-other");
-    // Another resource of the same origin, one path segment away: equality, never a prefix.
-    let token = node.mint(&json!({
-        "name": "e2e-other",
-        "audience": format!("http://127.0.0.1:{}/mcp-staging", node.gateway.data),
-    }));
+    #[test]
+    fn a_key_minted_for_another_resource_is_refused_at_mcp() {
+        let node = boot("mcp-other");
+        // Another resource of the same origin, one path segment away: equality, never a prefix.
+        let token = node.mint(&json!({
+            "name": "e2e-other",
+            "audience": format!("http://127.0.0.1:{}/mcp-staging", node.gateway.data),
+        }));
 
-    let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
+        let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
 
-    assert_refused_at_mcp(&node, &reply, "a key minted for another resource");
-}
+        assert_refused_at_mcp(&node, &reply, "a key minted for another resource");
+    }
 
-#[test]
-fn a_key_minted_for_the_mcp_audience_is_refused_on_the_llm_plane() {
-    let node = boot("mcp-elsewhere");
-    let token = node.mint(&json!({ "name": "e2e-mcp", "audience": node.audience() }));
+    #[test]
+    fn a_key_minted_for_the_mcp_audience_is_refused_on_the_llm_plane() {
+        let node = boot("mcp-elsewhere");
+        let token = node.mint(&json!({ "name": "e2e-mcp", "audience": node.audience() }));
 
-    let reply = post_json(node.gateway.data, "/v1/chat/completions", &token, CHAT_BODY);
+        let reply = post_json(node.gateway.data, "/v1/chat/completions", &token, CHAT_BODY);
 
-    assert!(
-        reply.is_the_unverified_answer(),
-        "an MCP key on a plane that binds no audience: answered {} {}",
-        reply.status,
-        reply.text()
-    );
-    assert_eq!(reply.header("www-authenticate"), Some("Bearer"));
-    assert_eq!(
-        node.chat.posts("chat/completions"),
-        0,
-        "a refused request reached the provider"
-    );
-    // The same node serves the same request to a key minted for this plane.
-    let plain = node.mint(&json!({ "name": "e2e-plain" }));
-    let served = post_json(node.gateway.data, "/v1/chat/completions", &plain, CHAT_BODY);
-    assert_eq!(
-        served.status,
-        200,
-        "the data plane's own key: {}",
-        served.text()
-    );
-}
+        assert!(
+            reply.is_the_unverified_answer(),
+            "an MCP key on a plane that binds no audience: answered {} {}",
+            reply.status,
+            reply.text()
+        );
+        assert_eq!(reply.header("www-authenticate"), Some("Bearer"));
+        assert_eq!(
+            node.chat.posts("chat/completions"),
+            0,
+            "a refused request reached the provider"
+        );
+        // The same node serves the same request to a key minted for this plane.
+        let plain = node.mint(&json!({ "name": "e2e-plain" }));
+        let served = post_json(node.gateway.data, "/v1/chat/completions", &plain, CHAT_BODY);
+        assert_eq!(
+            served.status,
+            200,
+            "the data plane's own key: {}",
+            served.text()
+        );
+    }
 }
