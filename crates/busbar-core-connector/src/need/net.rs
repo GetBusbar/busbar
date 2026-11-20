@@ -352,6 +352,54 @@ impl ConnectorIo {
         self.state.carried.get().is_some()
     }
 
+    /// The handed-over transport a FETCH of `url` rides, by the process's scheme table: `None` until the root
+    /// hands this owner its transports ([`Self::carry`]); then the carrier the URL's scheme resolves to and the
+    /// account its session is charged to. `Invalid` = the scheme has no row, or its row is not secured as
+    /// `https` says; `Unavailable` = no handed-over transport carries the scheme (core has no client of its own
+    /// to fall back on).
+    pub(super) fn carried_for(
+        &self,
+        url: &str,
+        https: bool,
+    ) -> Option<
+        Result<
+            (
+                &crate::native_dial::NativeCarrier,
+                &Carried,
+                busbar_kernel::config_validate::schemes::DialScheme,
+            ),
+            NeedErr,
+        >,
+    > {
+        let held = self.state.carried.get()?;
+        Some((|| {
+            let row = busbar_kernel::config_validate::schemes::dial_scheme_of_url(url)
+                .map_err(|_| NeedErr::Invalid)?;
+            if row.secured != https {
+                return Err(NeedErr::Invalid);
+            }
+            let number = row
+                .carrier(busbar_plugin_abi::plane::CARRIER_DEFAULT)
+                .map_err(|_| NeedErr::Unavailable)?;
+            let carrier = held
+                .carriers
+                .iter()
+                .find(|one| one.carrier == number)
+                .ok_or(NeedErr::Unavailable)?;
+            Ok((carrier, held, row))
+        })())
+    }
+
+    /// A carried FETCH's handshake to `dest` failed: recorded as a dial's TLS failure is ([`Self::secure`]).
+    pub(super) fn tls_refused(&self, dest: &str, instance: u64) {
+        self.state.observations.record(
+            dest,
+            Some(instance),
+            None,
+            super::observations::Outcome::Tls,
+        );
+    }
+
     /// [`Self::carry`], each session framed by `framer` in place of the one a port's `begin` makes (tests).
     #[cfg(test)]
     pub(crate) fn carry_framed(
