@@ -279,8 +279,9 @@ fn e2e_plugin_signature_a_sha256_pin_naming_other_bytes_is_refused_at_boot() {
     );
 }
 
-/// The refusal process start answers for an archive whose bytes are not the pinned ones.
-const PIN_FIRST: &str = "plugins.fetch failed at process start";
+/// The refusal the scan of plugins.dir answers, before it reads an archive whose bytes are not
+/// the pinned ones.
+const PIN_FIRST: &str = "plugins.fetch failed before plugins.dir was scanned";
 
 #[test]
 fn e2e_plugin_signature_a_wrong_pin_refuses_the_archive_before_it_is_admitted_or_loaded() {
