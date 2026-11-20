@@ -299,8 +299,8 @@ pub(crate) fn guest_refusal(listener: &str, refusal: busbar_kernel::guest::Guest
     };
     let tail = match refusal {
         GuestRefusal::EqualPrecedence(pair) => format!(
-            "{listener}: route conflict between {:?} {} {} and {:?} {} {}; both match at equal precedence. \
-             Disable one conflicting plugin",
+            "{listener}: route conflict between {:?} {} {} and {:?} {} {}; both match at equal precedence; \
+             disable one conflicting plugin",
             pair.0.claimant, methods(&pair.0), pair.0.route.path,
             pair.1.claimant, methods(&pair.1), pair.1.route.path
         ),
