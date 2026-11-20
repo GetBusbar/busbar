@@ -256,7 +256,11 @@ fn agents_lease_lapse() {
             port = agent.port,
         ))
         .boot();
-    let report = operator_json(&node, &format!("/api/v1/admin/agents/{AGENT}/connect"), None);
+    let report = operator_json(
+        &node,
+        &format!("/api/v1/admin/agents/{AGENT}/connect"),
+        None,
+    );
     let fingerprint = report["fingerprint"]
         .as_str()
         .unwrap_or_else(|| panic!("connect states the card's fingerprint: {report}"))
@@ -286,7 +290,10 @@ fn agents_lease_lapse() {
         agent.calls.load(Ordering::SeqCst),
         "every hop carried the agent's own credential"
     );
-    assert!(agent.calls.load(Ordering::SeqCst) >= 1, "the hop reached the agent");
+    assert!(
+        agent.calls.load(Ordering::SeqCst) >= 1,
+        "the hop reached the agent"
+    );
 
     // The source goes away: the next renewal reads not-found twice and the credential is dropped.
     std::fs::remove_file(&secret).expect("remove the agent's credential");
