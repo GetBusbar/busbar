@@ -27,7 +27,7 @@ use super::port_auth::{
     admit, catalog, refuse, Admitted, Credentials, NoTickets, Principal, Subject, TicketDoor,
 };
 use super::port_carrier::PortCarrier;
-use super::port_channels::{decode_tick, TickOut};
+use super::port_channels::TickAnswer;
 use super::port_charge::charge;
 use super::port_egress::{PortUpstream, SessionFacts};
 use super::port_intents::{IntentHost, Namespace, Resolver};
@@ -229,8 +229,8 @@ impl PortSeat {
         };
         let who = self.who.caller();
         let mut queued = 0;
-        for (ttl_s, recs) in &out.pushes {
-            match queue.enqueue(&who, *ttl_s, recs).await {
+        for (ttl_s, recs) in out.tick().pushes() {
+            match queue.enqueue(&who, ttl_s, recs).await {
                 Ok(()) => queued += 1,
                 Err(denied) => {
                     tracing::warn!(instance = %self.instance, ?denied, "a plane push was not queued");
@@ -339,17 +339,21 @@ impl PortDriver {
     /// member's lane (#21).
     #[must_use]
     pub fn fee_units(&self) -> Arc<[u32]> {
-        self.usage
-            .iter()
-            .enumerate()
-            .filter(|(_, class)| {
-                matches!(
-                    class.as_str(),
-                    busbar_contract::plane::PER_REQUEST | busbar_contract::plane::PER_SESSION
-                )
-            })
-            .filter_map(|(at, _)| u32::try_from(at).ok())
-            .collect()
+        // Laid out in this call's frame (two fee units, each declared once), then shared whole.
+        let mut fee = smallvec::SmallVec::<[u32; 2]>::new();
+        fee.extend(
+            self.usage
+                .iter()
+                .enumerate()
+                .filter(|(_, class)| {
+                    matches!(
+                        class.as_str(),
+                        busbar_contract::plane::PER_REQUEST | busbar_contract::plane::PER_SESSION
+                    )
+                })
+                .filter_map(|(at, _)| u32::try_from(at).ok()),
+        );
+        Arc::from(fee.as_slice())
     }
 
     /// The routes this instance declares, sorted by where core mounts them.
@@ -714,7 +718,7 @@ impl PortDriver {
     ///
     /// # Errors
     /// The plane refused, failed or faulted, or its answer is not records.
-    async fn tick(&self, mono_ns: u64) -> Result<TickOut, PortError> {
+    async fn tick(&self, mono_ns: u64) -> Result<TickAnswer, PortError> {
         let cx = CallCx {
             deadline: busbar_contract::mono_instant::instant_at(mono_ns) + TICK_GRACE,
             request_id: 0,
@@ -722,17 +726,17 @@ impl PortDriver {
             mono_ns,
         };
         let answer = self.port.admin(cx, ADMIN_TICK, &[]).await?;
-        let out = decode_tick(&answer).map_err(|_| PortError::Failed {
+        let out = TickAnswer::read(answer).map_err(|_| PortError::Failed {
             code: F_INTERNAL,
             text: "the plane tick answer is not records".into(),
             retry_after_s: None,
             backend_status: None,
             error: None,
         })?;
-        for (carrier, bytes) in &out.emits {
+        for (carrier, bytes) in out.tick().emits() {
             self.services.line_carriers().emit_from_plane(
                 self.caller.incarnation(),
-                *carrier,
+                carrier,
                 bytes,
             );
         }
@@ -1193,30 +1197,37 @@ pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
 /// request, so no plane is lent one, on a route whose chain never read it as on one that did. Additive for the
 /// process, like the stated kinds (`port_routes`): a carrier is never withdrawn, so a reload that drops an instance
 /// keeps withholding its carrier (closed, never open). Read lock-free on every lent field.
-static DECLARED_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Box<[Box<str>]>>> =
-    std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(Box::default()));
+static DECLARED_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Vec<Box<str>>>> =
+    std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(Vec::new()));
 
 /// Declare the credential carriers of one admitted auth instance (its `D_CRED_HEADER*`), before any route is
-/// served under the generation that admits it. A name that is not a header field name declares nothing.
-pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
-    let named: Vec<Box<str>> = carriers
-        .into_iter()
-        .filter_map(|carrier| http::HeaderName::from_bytes(carrier.as_bytes()).ok())
-        .map(|name| Box::from(name.as_str()))
-        .collect();
+/// served under the generation that admits it. A name that is not a header field name declares nothing. The
+/// names are read off `carriers` where they are compared; only a name not yet known is copied, into the grown
+/// list that replaces the known one.
+pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str> + Clone) {
+    let named = || {
+        carriers
+            .clone()
+            .into_iter()
+            .filter_map(|carrier| http::HeaderName::from_bytes(carrier.as_bytes()).ok())
+    };
+    let held = |list: &[Box<str>], name: &http::HeaderName| {
+        list.iter().any(|known| &**known == name.as_str())
+    };
     let known = DECLARED_CARRIERS.load();
-    if named.iter().all(|name| known.contains(name)) {
+    if named().all(|name| held(&known, &name)) {
         return;
     }
     drop(known);
     DECLARED_CARRIERS.rcu(|known| {
-        let mut grown: Vec<Box<str>> = known.iter().cloned().collect();
-        for name in &named {
-            if !grown.contains(name) {
-                grown.push(name.clone());
+        let mut grown: Vec<Box<str>> = Vec::with_capacity(known.len() + 1);
+        grown.extend_from_slice(known);
+        for name in named() {
+            if !held(&grown, &name) {
+                grown.push(Box::from(name.as_str()));
             }
         }
-        grown.into_boxed_slice()
+        grown
     });
 }
 
