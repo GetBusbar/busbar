@@ -84,6 +84,8 @@ impl ConnectorPushSink {
                             .put_pair(tag::PAIR, name, value)
                             .map_err(|_| invalid())?;
                     }
+                    // Core's own bookkeeping (the outcome is reported under it); never sent.
+                    plane::PUSH_REF => {}
                     plane::BODY => body = Some(rec.body),
                     _ => return Err(invalid()),
                 }
