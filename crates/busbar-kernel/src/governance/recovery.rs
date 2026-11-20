@@ -239,8 +239,21 @@ impl RecoveryResolution {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static FINGERPRINTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Recovery event fingerprints computed on this thread (SPEED-USAGECUST count tests).
+#[cfg(test)]
+pub(crate) fn fingerprints_on_this_thread() -> u64 {
+    FINGERPRINTS.with(std::cell::Cell::get)
+}
+
 impl RecoveryEvent {
     pub fn fingerprint(&self) -> Result<[u8; 32], RecoveryError> {
+        #[cfg(test)]
+        FINGERPRINTS.with(|count| count.set(count.get().wrapping_add(1)));
         let mut digest = crate::hashing::Sha256::new();
         digest.update(b"busbar.usage-recovery.event.v1\0");
         busbar_contract::json::to_writer(super::DigestWriter(&mut digest), self).map_err(
