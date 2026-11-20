@@ -1985,7 +1985,7 @@ fn a_sections_core_hooks_and_usage_observations_never_reach_the_plane() {
     let handed = handed_to_plane("streaming", section);
     assert_eq!(
         handed,
-        serde_json::json!({
+        json!({
             "session": {"model": "test-model"},
             "upstream_credentials": "own",
             "context_window_tokens": 16384,
