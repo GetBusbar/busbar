@@ -44,7 +44,9 @@ async fn serve(
         .expect("write the actual configured signing key");
     // The battery's identity provider is a loopback JWKS: the one allowance 1.6.0 has for a
     // private identity provider is the private-address refusal off (docs/configuration.md
-    // `outbound.block_private_addresses`).
+    // `outbound.block_private_addresses`). The data chain is `keys` alone (an empty chain is
+    // refused, and these cases judge the admin gate only). Every case serves on a multi-thread
+    // runtime, as the binary does: a synchronous secret read (`auth.signing_key`) waits on it.
     let document = serde_json::json!({
         "providers": {},
         "outbound": { "block_private_addresses": false },
@@ -52,7 +54,7 @@ async fn serve(
             (provider): { "module": oidc_module, "max_admin_scope": max_admin_scope, "settings": settings }
         },
         "auth": {
-            "chain": [], "admin_auth": [provider], "signing_key": { "file": signing },
+            "chain": ["keys"], "admin_auth": [provider], "signing_key": { "file": signing },
             "key_ttl": "1h",
             "role_bindings": role_bindings
         },
@@ -110,7 +112,7 @@ async fn call(
     (status, text)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admin_plugin_full_binding_allows_mutation() {
     const CHILD: &str = "BUSBAR_AUTH_ADMIN_FULL_BINDING_CHILD";
     const WITNESS: &str = "actual root case admin_plugin_full_binding_allows_mutation completed";
@@ -146,7 +148,7 @@ async fn admin_plugin_full_binding_allows_mutation() {
     println!("{WITNESS}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admin_max_admin_scope_caps_binding() {
     const CHILD: &str = "BUSBAR_AUTH_ADMIN_SCOPE_CAP_CHILD";
     const WITNESS: &str = "actual root case admin_max_admin_scope_caps_binding completed";
@@ -181,7 +183,7 @@ async fn admin_max_admin_scope_caps_binding() {
     println!("{WITNESS}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admin_plugin_readonly_binding_get_ok_post_403() {
     const CHILD: &str = "BUSBAR_AUTH_ADMIN_READONLY_BINDING_CHILD";
     const WITNESS: &str =
@@ -227,7 +229,7 @@ async fn admin_plugin_readonly_binding_get_ok_post_403() {
     println!("{WITNESS}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn roleless_external_admin_principal_denied() {
     const CHILD: &str = "BUSBAR_AUTH_ADMIN_ROLELESS_CHILD";
     const WITNESS: &str = "actual root case roleless_external_admin_principal_denied completed";
@@ -257,7 +259,7 @@ async fn roleless_external_admin_principal_denied() {
     println!("{WITNESS}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forbidden_admin_requests_audit_once_per_window() {
     const CHILD: &str = "BUSBAR_AUTH_ADMIN_FORBIDDEN_AUDIT_CHILD";
     const WITNESS: &str =
@@ -308,7 +310,7 @@ async fn forbidden_admin_requests_audit_once_per_window() {
     println!("{WITNESS}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_admin_gate_admits_only_the_listed_verbs() {
     const CHILD: &str = "BUSBAR_AUTH_ADMIN_LISTED_VERBS_CHILD";
     const WITNESS: &str = "actual root case the_admin_gate_admits_only_the_listed_verbs completed";
@@ -724,7 +726,7 @@ fn a_slow_admin_door_does_not_stall_healthz() {
 /// Bearer is the only admin carrier (UD-17, owner ruling: Bearer only with a clear refusal): the
 /// external verifier judges the credential an `Authorization: Bearer` field presents, and the
 /// retired `x-admin-token` field reaches no verifier, whatever it carries.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn external_admin_verifier_receives_bearer_and_admin_header_candidates() {
     const CHILD: &str = "BUSBAR_AUTH_ADMIN_CANDIDATES_CHILD";
     const WITNESS: &str = "actual root case external_admin_verifier_receives_bearer_and_admin_header_candidates completed";
