@@ -305,6 +305,7 @@ fn arch_1_6_moves_a_1_5_5_ledger_round_trips_with_identical_totals() {
             key_group_at_use: "g".to_owned(),
             pricing_version: "v1".to_owned(),
             units: counts(3, 1_250_000_000, 2_000_000, 7_000_000, 0),
+            classes: Vec::new(),
         },
         Metering {
             bucket: "b1".to_owned(),
@@ -314,6 +315,7 @@ fn arch_1_6_moves_a_1_5_5_ledger_round_trips_with_identical_totals() {
             key_group_at_use: "g".to_owned(),
             pricing_version: "v1".to_owned(),
             units: counts(1, u64::MAX / 4, 1, 0, 9_000_000),
+            classes: Vec::new(),
         },
     ];
     let usage = UsageCell {
@@ -325,6 +327,7 @@ fn arch_1_6_moves_a_1_5_5_ledger_round_trips_with_identical_totals() {
             ("gemini".to_owned(), counts(3, 5, 6, 7, 8)),
             ("flash".to_owned(), counts(1, 1, 0, 0, 2)),
         ],
+        classes: vec![Vec::new(), Vec::new()],
     };
     let mut rows: Vec<UnitCounts> = metering
         .iter()
@@ -360,4 +363,255 @@ fn arch_1_6_moves_a_1_5_5_ledger_round_trips_with_identical_totals() {
     assert_eq!(total("output"), column(|u| u.tokens_output));
     assert_eq!(total("cache_read"), column(|u| u.tokens_cache_read));
     assert_eq!(total("cache_write"), column(|u| u.tokens_cache_write));
+}
+
+// R3 (DESIGN-REFINE §1): legacy rows are read only through their table's head, by name and role.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use busbar_contract::persistence::cells::{self, Cell, IMPORT_NS};
+use busbar_contract::persistence::NamespaceId;
+use busbar_contract::secure::SecureVec;
+use busbar_migrate::records::{
+    self, Candidate, Committed, Native, Page, RecordStore, StoreFail, HEAD, ROW,
+};
+
+/// An IMPORT namespace in memory that applies a candidate only when its exact predicates hold.
+#[derive(Default)]
+struct Import {
+    rows: RefCell<BTreeMap<Vec<u8>, Vec<u8>>>,
+    written: RefCell<Vec<Native>>,
+}
+
+impl RecordStore for Import {
+    fn scan(&self, ns: NamespaceId, after: Option<&[u8]>, limit: u32) -> Result<Page, StoreFail> {
+        assert_eq!(ns.0, IMPORT_NS.0);
+        let rows = self.rows.borrow();
+        let mut rest = rows
+            .iter()
+            .filter(|(k, _)| after.is_none_or(|a| k.as_slice() > a));
+        let page: Vec<_> = rest
+            .by_ref()
+            .take(limit as usize)
+            .map(|(k, v)| (k.clone(), SecureVec::from(v.clone())))
+            .collect();
+        let next = match (page.last(), rest.next()) {
+            (Some((last, _)), Some(_)) => Some(last.clone()),
+            _ => None,
+        };
+        Ok(Page { rows: page, next })
+    }
+
+    fn read(&self, _: NamespaceId, key: &[u8]) -> Result<Option<SecureVec>, StoreFail> {
+        Ok(self.rows.borrow().get(key).map(|v| SecureVec::from(v.clone())))
+    }
+
+    fn commit(&self, c: Candidate) -> Result<Committed, StoreFail> {
+        let mut rows = self.rows.borrow_mut();
+        if !c
+            .exact
+            .iter()
+            .all(|(_, k, v)| rows.get(k).map(Vec::as_slice) == Some(&v[..]))
+        {
+            return Ok(Committed::Conflict);
+        }
+        for (_, k) in &c.delete {
+            rows.remove(k);
+        }
+        for (_, k, v) in &c.put {
+            rows.insert(k.clone(), v.to_vec());
+        }
+        self.written.borrow_mut().extend(c.records);
+        Ok(Committed::Applied)
+    }
+
+    fn register(&self) -> Result<(), StoreFail> {
+        Ok(())
+    }
+}
+
+/// The 1.5.5 role of a metering table (its R0 tag in 1.5.5).
+const METERING_ROLE: i64 = 6;
+
+/// A store's IMPORT for one metering table named `table` whose columns are `names` (a head unless
+/// `headless`), one row per `values`, and the SUMMARY counting tags 1..=8.
+fn import(table: &str, names: &[&str], values: &[Vec<Cell<'_>>], headless: bool) -> Import {
+    let store = Import::default();
+    {
+        let mut rows = store.rows.borrow_mut();
+        if !headless {
+            let mut head = vec![
+                Cell::Text(table),
+                Cell::Int(METERING_ROLE),
+                Cell::Int(1),
+            ];
+            head.extend(names.iter().map(|name| Cell::Text(name)));
+            rows.insert(cells::key(HEAD, &[Cell::Text(table)]), cells::value(&head));
+        }
+        for (at, row) in values.iter().enumerate() {
+            let pk = i64::try_from(at).unwrap();
+            let mut cells_of = vec![Cell::Text(table)];
+            cells_of.extend(row.iter().copied());
+            rows.insert(
+                cells::key(ROW, &[Cell::Text(table), Cell::Int(pk)]),
+                cells::value(&cells_of),
+            );
+        }
+        let n = i64::try_from(values.len()).unwrap();
+        let mut summary = vec![Cell::Int(6), Cell::Int(7)];
+        for tag in 1..=8u8 {
+            let counted = if tag == ROW { n } else { 0 };
+            summary.extend([Cell::Int(counted), Cell::Int(counted), Cell::Int(0)]);
+        }
+        let digest = [0u8; 32];
+        summary.extend([Cell::Int(0), Cell::Int(0), Cell::Blob(&digest)]);
+        rows.insert(records::SUMMARY_KEY.to_vec(), cells::value(&summary));
+    }
+    store
+}
+
+const STAMPED: records::Inputs<'static> = records::Inputs {
+    seal: None,
+    self_id: None,
+    stamped: true,
+};
+
+fn token_columns() -> Vec<(&'static str, &'static str)> {
+    LEGACY
+        .iter()
+        .copied()
+        .filter(|(from, _)| from.starts_with("tokens_"))
+        .collect()
+}
+
+/// The metering rows written, as `(model, requests, classes)`.
+fn written(store: &Import) -> Vec<(String, u64, Vec<(String, u64)>)> {
+    let mut out: Vec<_> = store
+        .written
+        .borrow()
+        .iter()
+        .filter_map(|native| match native {
+            Native::Metering(row) => {
+                let mut classes = row.classes.clone();
+                classes.sort();
+                Some((row.model.clone(), row.units.requests, classes))
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn legacy_columns_read_by_name() {
+    let columns = token_columns();
+    let legacy = LegacyColumns {
+        term: TERM,
+        columns: &columns,
+    };
+    let first = [
+        "bucket", "key_id", "provider", "model", "key_group_at_use", "pricing_version",
+        "requests", "billable_requests", "tokens_input", "tokens_output", "tokens_cache_read",
+        "tokens_cache_write",
+    ];
+    let row = |model: &'static str, input: i64, output: i64| {
+        vec![
+            Cell::Text("1700"),
+            Cell::Text("k1"),
+            Cell::Text("vertex"),
+            Cell::Text(model),
+            Cell::Text("g"),
+            Cell::Text("v1"),
+            Cell::Int(2),
+            Cell::Int(2),
+            Cell::Int(input),
+            Cell::Int(output),
+            Cell::Int(0),
+            Cell::Int(7),
+        ]
+    };
+    let rows = [row("gemini", 5, 9), row("flash", 1, 0)];
+    // The same data with the columns in another order: the head says which is which.
+    let order: [usize; 12] = [11, 3, 8, 0, 6, 1, 9, 2, 10, 4, 7, 5];
+    let second: Vec<&str> = order.iter().map(|at| first[*at]).collect();
+    let shuffled: Vec<Vec<Cell<'_>>> = rows
+        .iter()
+        .map(|cells| order.iter().map(|at| cells[*at]).collect())
+        .collect();
+    let a = import("usage_metering", &first, &rows, false);
+    let b = import("api_metering", &second, &shuffled, false);
+    records::run_with(&a, &STAMPED, Some(&legacy)).expect("converts");
+    records::run_with(&b, &STAMPED, Some(&legacy)).expect("converts");
+    let converted = written(&a);
+    assert_eq!(converted, written(&b), "one meaning whatever the column order");
+    let s6 = |n: u64| n * 1_000_000;
+    assert_eq!(
+        converted,
+        [
+            (
+                "flash".to_owned(),
+                2,
+                vec![("cache_write".to_owned(), s6(7)), ("input".to_owned(), s6(1))]
+            ),
+            (
+                "gemini".to_owned(),
+                2,
+                vec![
+                    ("cache_write".to_owned(), s6(7)),
+                    ("input".to_owned(), s6(5)),
+                    ("output".to_owned(), s6(9))
+                ]
+            ),
+        ]
+    );
+    assert!(a.rows.borrow().is_empty(), "rows, head and SUMMARY consumed");
+}
+
+#[test]
+fn legacy_row_without_head_refused() {
+    let columns = token_columns();
+    let legacy = LegacyColumns {
+        term: TERM,
+        columns: &columns,
+    };
+    let store = import(
+        "usage_metering",
+        &["bucket"],
+        &[vec![Cell::Text("1700")]],
+        true,
+    );
+    let refusal = records::run_with(&store, &STAMPED, Some(&legacy)).expect_err("no head");
+    assert_eq!(refusal.word(), "BOUNDS", "{refusal}");
+    assert!(store.written.borrow().is_empty(), "nothing written");
+}
+
+#[test]
+fn unknown_legacy_column_refused() {
+    let columns = token_columns();
+    let legacy = LegacyColumns {
+        term: TERM,
+        columns: &columns,
+    };
+    let names = [
+        "bucket", "key_id", "provider", "model", "key_group_at_use", "pricing_version",
+        "requests", "billable_requests", "tokens_mystery",
+    ];
+    let row = vec![
+        Cell::Text("1700"),
+        Cell::Text("k1"),
+        Cell::Text("vertex"),
+        Cell::Text("gemini"),
+        Cell::Text("g"),
+        Cell::Text("v1"),
+        Cell::Int(1),
+        Cell::Int(1),
+        Cell::Int(0),
+    ];
+    let store = import("usage_metering", &names, &[row], false);
+    let refusal = records::run_with(&store, &STAMPED, Some(&legacy)).expect_err("unknown");
+    assert_eq!(refusal.word(), "UNKNOWN", "{refusal}");
+    assert!(refusal.to_string().contains("`tokens_mystery`"), "{refusal}");
+    assert!(store.written.borrow().is_empty(), "nothing written");
 }
