@@ -723,11 +723,17 @@ fn walk_links(schema: &Value, config: &Value, out: &mut Vec<Value>) {
     }
 }
 
-/// `runtime.plane` (§5.3): what core holds about a plane instance, read off the registry and the
-/// refresh report. `routes` stays in the shape and is empty: the table of door-era admin routes it
-/// listed is gone, and no native seat ever published into it.
+/// `runtime.plane` (§5.3): what core holds about a plane instance, read off the registry, the
+/// instance's served seat and the refresh report. `routes` is the engine's own route listing
+/// (ARCH-DECISIONS 3): the routes core mounted on the data listeners for this instance, as its
+/// plane declared them; empty when no seat of the instance is served.
 pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
-    let routes: Vec<Value> = Vec::new();
+    let routes = app
+        .port_seats
+        .iter()
+        .find(|seat| seat.instance == decl.key)
+        .map(|seat| mounted_routes(seat.driver.routes()))
+        .unwrap_or_default();
     let refresh = app
         .plane_refresh
         .snapshot()
@@ -744,6 +750,59 @@ pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
     plane.insert("last_refresh", refresh);
     plane.insert("egress", Value::from(Vec::<Value>::new()));
     Value::from(plane)
+}
+
+/// One row per route a plane instance is served on by the data listeners: its data routes and its
+/// ROUTE_UPGRADE routes (`surface`), each with the HTTP methods it is mounted on, its path pattern as
+/// the plane declared it and the auth classes it runs under (§12.11). Admin, line and recovery
+/// routes are not on the data listeners and are not listed here.
+fn mounted_routes(routes: &busbar_kernel::plane_driver::port_routes::PortRoutes) -> Vec<Value> {
+    use busbar_contract::route::{
+        METHOD_DELETE, METHOD_GET, METHOD_PATCH, METHOD_POST, METHOD_PUT,
+    };
+    use busbar_plugin_abi::plane::{
+        AUTH_OPERATOR, AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_SIGNED_INGRESS, AUTH_TICKET,
+    };
+    // The five verbs a data route is mounted on (the root's `port_mount::methods_of`).
+    const METHODS: [(u32, &str); 5] = [
+        (METHOD_GET, "GET"),
+        (METHOD_POST, "POST"),
+        (METHOD_PUT, "PUT"),
+        (METHOD_PATCH, "PATCH"),
+        (METHOD_DELETE, "DELETE"),
+    ];
+    const CLASSES: [(u32, &str); 6] = [
+        (AUTH_PRINCIPAL, "principal"),
+        (AUTH_OPTIONAL, "optional"),
+        (AUTH_PUBLIC, "public"),
+        (AUTH_TICKET, "ticket"),
+        (AUTH_SIGNED_INGRESS, "signed_ingress"),
+        (AUTH_OPERATOR, "operator"),
+    ];
+    let named = |mask: u32, table: &[(u32, &'static str)]| {
+        Value::from(
+            table
+                .iter()
+                .filter(|(bit, _)| mask & bit != 0)
+                .map(|(_, word)| Value::from(*word))
+                .collect::<Vec<_>>(),
+        )
+    };
+    routes
+        .data
+        .iter()
+        .map(|mounted| ("data", mounted))
+        .chain(routes.upgrade.iter().map(|mounted| ("upgrade", mounted)))
+        .map(|(surface, mounted)| {
+            let mut row = Map::new();
+            row.insert("route", Value::from(mounted.route));
+            row.insert("surface", Value::from(surface));
+            row.insert("methods", named(mounted.methods, &METHODS[..]));
+            row.insert("path", Value::from(&*mounted.pattern));
+            row.insert("auth", named(mounted.effective, &CLASSES[..]));
+            Value::from(row)
+        })
+        .collect()
 }
 
 /// A plane's declaration (what `/plane-facts` served before 1.6.0).
