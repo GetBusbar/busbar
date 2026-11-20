@@ -45,16 +45,26 @@ pub struct Min3Config {
     /// operator's explicit effective chain of one plane route, by (plane instance, route id), in the
     /// order written. Checked against the opened auth instances where routes are assembled.
     pub route_auth_instances: RouteAuthInstances,
+    /// `<plane instance>.routes.<id>.audience` (D6, DESIGN-REFINE §17): the RFC 8707 resource a route is
+    /// bound to, by (plane instance, route id); the only place core reads a plane's audience from. A
+    /// plane's migrate states an older audience word here (plane-mcp: the 1.5.5 `mcp.canonical_uri`).
+    pub route_audiences: RouteAudiences,
 }
 
 /// `routes.<id>.auth_instances` by (plane instance name, route id).
 pub type RouteAuthInstances = BTreeMap<(Box<str>, u32), Vec<Box<str>>>;
 
-/// One `routes.<id>` entry as written: only `auth_instances` is core's today.
+/// `routes.<id>.audience` by (plane instance name, route id).
+pub type RouteAudiences = BTreeMap<(Box<str>, u32), Box<str>>;
+
+/// One `routes.<id>` entry as written: core's two route keys, each optional.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RouteKeys {
-    auth_instances: Vec<String>,
+    #[serde(default)]
+    auth_instances: Option<Vec<String>>,
+    #[serde(default)]
+    audience: Option<String>,
 }
 
 /// The top-level key plane instance `instance`'s section is written under (its root term, DESIGN-REFINE
