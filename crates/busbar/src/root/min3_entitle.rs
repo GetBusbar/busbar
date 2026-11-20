@@ -38,7 +38,7 @@ pub(super) fn install(services: Services, standing: Option<Standing>) -> Service
 
 /// Core's ENTITLE: the verified principal's grants, read from the governed key registry as it
 /// stands at the check.
-pub(super) struct CoreGrants {
+struct CoreGrants {
     /// A key as it stands now, or `None` once it no longer does.
     standing: Standing,
     /// UNIX seconds: the standing re-check's clock, read once per check.
