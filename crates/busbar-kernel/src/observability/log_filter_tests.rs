@@ -280,7 +280,7 @@ fn generation_view(text: &str) -> crate::config::readback::ConfiguredView {
     crate::config::readback::ConfiguredView::from_root(&cfg, &crate::config::PluginsCfg::default())
 }
 
-const DOC: &str = "providers: {}\nmodels: {}\n";
+const DOC: &str = "providers: {}\n";
 
 #[test]
 fn log_filter_key_in_the_config_yields_that_filter() {
