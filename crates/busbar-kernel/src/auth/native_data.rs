@@ -23,6 +23,8 @@ use crate::inbound::native::{
     AuthorizedPhysicalData, DataPreparation, DataPreparationDenied, DataPreparationSuccess,
     PhysicalExecutionOwner, RequestBinding, RouteBinding, RouteTarget,
 };
+pub(crate) use crate::off_path::auth::native_data::instance_challenge;
+pub use crate::off_path::auth::native_data::withheld_carriers;
 use crate::plane_driver::port::PortSeat;
 use crate::plane_driver::port_admission::{AdmittedUnit, Pending};
 use crate::plane_driver::port_routes::Mounted;
@@ -910,54 +912,6 @@ pub(crate) fn governed_key(
     Ok(resolved)
 }
 
-/// An auth instance's `D_CHALLENGE` written for one route (KA-F9/F45): `{public_url}` becomes core's
-/// public base URL (trailing `/` dropped) and `{mount}` the route's plane mount, the part of the
-/// seat's public URL below that base (`""` at the root). `None` when the text needs a URL the
-/// operator did not configure, a written URL could break the header's quoting, or the result is not
-/// a header value: the route then keeps its plane's own challenge.
-pub(crate) fn instance_challenge(
-    text: &str,
-    public_url: Option<&str>,
-    seat_url: Option<&str>,
-) -> Option<Box<str>> {
-    let quotable = |url: &str| {
-        url.bytes()
-            .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
-    };
-    let header_value = |text: &str| {
-        text.bytes()
-            .all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic())
-    };
-    if !text.contains("{public_url}") && !text.contains("{mount}") {
-        return header_value(text).then(|| Box::<str>::from(text));
-    }
-    let base = public_url?.trim_end_matches('/');
-    let mount = match seat_url {
-        Some(seat) => seat.trim_end_matches('/').strip_prefix(base)?,
-        None => "",
-    };
-    if !quotable(base) || !quotable(mount) {
-        return None;
-    }
-    // `{public_url}` first, then `{mount}` in what that wrote, each piece written in place.
-    let mut based = String::with_capacity(text.len() + base.len());
-    replace_into(&mut based, text, "{public_url}", base);
-    let mut written = String::with_capacity(based.len() + mount.len());
-    replace_into(&mut written, &based, "{mount}", mount);
-    header_value(&written).then(|| Box::<str>::from(written.as_str()))
-}
-
-/// `text` with every `from` (left to right, never overlapping) written as `to`, onto `out`.
-fn replace_into(out: &mut String, text: &str, from: &str, to: &str) {
-    let mut rest = text;
-    while let Some(at) = rest.find(from) {
-        out.push_str(&rest[..at]);
-        out.push_str(to);
-        rest = &rest[at + from.len()..];
-    }
-    out.push_str(rest);
-}
-
 /// The audience check of a plane bound to one (MCP's `canonical_uri`, RFC 8707), on the head and
 /// before any verifier runs, exactly as the request path it replaces judged it (`auth/mod.rs`,
 /// the `audience::Binding` match): a bearer must be bound to this plane. A JWT whose `aud` names
@@ -1016,29 +970,6 @@ pub(crate) fn refuse_foreign_audience(
             Ok(())
         })
         .map_err(|_| DataRefused::Capacity)?
-}
-
-/// The credential carriers a native route is judged on, lowercase and once each: `authorization` (the
-/// bearer the scan below reads), every D_CRED_HEADER its chain's instances declare, and the route's own
-/// D_ROUTE_CRED_HEADER. Built once when the route is bound and kept by the route's completion (released
-/// with its slot); every request on the route withholds exactly these from the plane.
-pub fn withheld_carriers(chain: &NativeChain, cred_header: Option<&str>) -> Arc<[Box<str>]> {
-    let mut carriers: Vec<Box<str>> = Vec::new();
-    for name in std::iter::once("authorization")
-        .chain(chain.carriers())
-        .chain(chain.key_carriers())
-        .chain(cred_header)
-    {
-        if !carriers
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(name))
-        {
-            let mut lowered = Box::<str>::from(name);
-            lowered.make_ascii_lowercase();
-            carriers.push(lowered);
-        }
-    }
-    carriers.into()
 }
 
 /// The restrictive scan of every credential carrier a native route reads (`authorization`, the

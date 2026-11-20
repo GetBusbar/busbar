@@ -58,13 +58,6 @@ where
     map.insert(K::from(key), value);
 }
 
-/// A form component whose percent-escapes decoded to bytes that are not UTF-8: replaced.
-#[cold]
-#[inline(never)]
-pub(crate) fn lossy_form_component(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 /// The page that shows an authorization refusal the server answered as JSON: its error code (or
 /// the HTTP status when it names none) and its description, escaped.
 #[cold]

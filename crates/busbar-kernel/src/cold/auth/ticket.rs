@@ -1,22 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Cold code for `auth::native_ticket`: the capacity sweep of the node's book of unredeemed
-//! tickets, which runs only when the node already holds as many as it may.
+//! Cold code for `auth::native_ticket`: the node's book of unredeemed tickets keys an issuer once,
+//! on its first ticket, and sweeps every issuer only when the book is full.
+
+use std::collections::BTreeMap;
 
 use crate::auth::native_ticket::Unredeemed;
 
 impl Unredeemed {
-    /// `auth::native_ticket`: the full book's sweep: let go of every ticket of every key that has
-    /// expired at `now_s`, and of every key left holding none.
+    /// The full book's sweep: let go of every ticket of every issuer that has expired at `now_s`,
+    /// and of every issuer left holding none.
     #[cold]
-    pub(crate) fn prune_expired(&mut self, now_s: u64) {
-        let mut expired = 0usize;
+    pub(crate) fn prune_all(&mut self, now_s: u64) {
+        let after = now_s.saturating_add(1);
+        let mut expired = 0;
         for held in self.by_key.values_mut() {
-            let live = held.split_off(&now_s.saturating_add(1));
+            let live = held.split_off(&after);
             expired += std::mem::replace(held, live).values().sum::<usize>();
         }
         self.total -= expired;
         self.by_key.retain(|_, held| !held.is_empty());
+    }
+
+    /// The first unredeemed ticket of issuer `key`, expiring at `expires_at`: the issuer is keyed
+    /// once, here, and held by name until its last ticket is redeemed or expires.
+    #[cold]
+    pub(crate) fn first_hold(&mut self, key: &str, expires_at: u64) {
+        let mut held = BTreeMap::new();
+        held.insert(expires_at, 1);
+        self.by_key.insert(Box::from(key), held);
+        self.total += 1;
     }
 }

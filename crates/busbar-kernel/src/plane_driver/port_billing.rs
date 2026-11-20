@@ -261,7 +261,7 @@ impl PortBilling {
                 classes: Arc::clone(&classes),
                 arrived,
                 mode,
-                fee: FeeRefund::PlaneFeeUnits(Arc::from(Vec::new())),
+                fee: FeeRefund::PlaneFeeUnits(Arc::default()),
                 charge,
             },
             Arc::new(grant),
@@ -311,7 +311,7 @@ impl PortBilling {
             child,
             super::money::instance_lane(instance),
             Arc::clone(&classes),
-            FeeRefund::PlaneFeeUnits(Arc::from([])),
+            FeeRefund::PlaneFeeUnits(Arc::default()),
         )?;
         Ok(Unit {
             money: PortMoney::new(
