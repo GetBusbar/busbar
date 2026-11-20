@@ -124,6 +124,85 @@ fn a_narrowed_key_loses_a_single_member_walk_on_the_current_check() {
     );
 }
 
+fn block(text: &str) -> busbar_contract::yaml::Value {
+    busbar_contract::yaml::from_str(text).unwrap()
+}
+
+fn group_members(groups: &BTreeMap<String, DeclaredGroup>) -> Vec<(&str, Vec<&str>)> {
+    groups
+        .iter()
+        .map(|(name, group)| {
+            let members = group.pool.members.iter().map(String::as_str).collect();
+            (name.as_str(), members)
+        })
+        .collect()
+}
+
+/// ONE-PATH step 5 for every plane: core reads a plane's member groups where the PLANE declares they
+/// sit (D_GROUP_PATH), never at a key core names. A plane whose root block is itself its groups
+/// (`/*`, registrations at `/models/*`) has each group read off the block's top level; the
+/// registration map, core's reserved words and the plane's own settings are no group.
+#[test]
+fn groups_are_read_where_the_plane_declares_them() {
+    let llm_shaped = block(
+        "models:\n  m1: {provider: a}\n  m2: {provider: b}\n\
+         q:\n  members: [m1, {name: m2, tier: 1}]\n  on_exhausted: {fallback_pool: r}\n\
+         r:\n  members: [m2]\n  member_granted: true\n\
+         hooks: [h]\n\
+         rate_card: {m1: {units: {input: 1}}}\n\
+         default_max_tokens: 4096\n\
+         reasoning_effort_budgets: {low: 1024}\n",
+    );
+    let groups = declared_groups(&llm_shaped, &["/*"], &["/models/*"]).expect("groups read");
+    assert_eq!(
+        group_members(&groups),
+        [("q", vec!["m1", "m2"]), ("r", vec!["m2"])]
+    );
+    let q = &groups["q"];
+    assert_eq!(q.pool.fallback.as_deref(), Some("r"));
+    assert!(!q.pool.member_granted);
+    assert_eq!(q.tiers, [0, 1], "a member writing no tier is at tier 0");
+    assert!(groups["r"].pool.member_granted);
+    assert_eq!(groups["r"].tiers, [0], "no tier written: declared order");
+}
+
+/// A plane that declares no group path keeps its groups under the reserved `pools:` word of its
+/// block, as every plane section did in 1.5.5; there nothing outside that word is a group.
+#[test]
+fn a_plane_declaring_no_group_path_keeps_its_reserved_groups() {
+    let section = block(
+        "upstreams:\n  m1: {url: 'https://a.example'}\n\
+         pools:\n  q:\n    members: [m1]\n\
+         other:\n  members: [m1]\n",
+    );
+    let groups = declared_groups(&section, &[], &["/upstreams/*"]).expect("groups read");
+    assert_eq!(group_members(&groups), [("q", vec!["m1"])]);
+    let declared = declared_groups(&section, &["/other/*"], &["/upstreams/*"]);
+    assert_eq!(
+        declared.expect("an empty path holds no group"),
+        BTreeMap::new(),
+        "a declared path replaces the default one"
+    );
+}
+
+/// What is wrongly written at a group is refused, never skipped: a group whose walk would reach no
+/// member it names, or a name two of the plane's group paths both hold.
+#[test]
+fn a_malformed_group_is_refused_naming_where_it_is() {
+    for (text, why) in [
+        ("q: {members: m1}\n", "members"),
+        ("q: {members: [{weight: 1}]}\n", "names no entry"),
+        ("q: {members: [{name: m1, tier: -1}]}\n", "tier"),
+    ] {
+        let refused = declared_groups(&block(text), &["/*"], &[]).expect_err(text);
+        assert!(refused.contains("/q") && refused.contains(why), "{refused}");
+    }
+    let twice = block("a: {q: {members: [m1]}}\nb: {q: {members: [m2]}}\n");
+    let refused = declared_groups(&twice, &["/a/*", "/b/*"], &[]).expect_err("held twice");
+    assert!(refused.contains("`q`"), "{refused}");
+    assert!(declared_groups(&twice, &["/a/x"], &[]).is_err(), "no `*`-final pointer");
+}
+
 /// Whether a seat routes at all is read off the one walk, not off a model catalog: a seat whose walk
 /// holds a registered member routes, one with no walk does not.
 #[test]
