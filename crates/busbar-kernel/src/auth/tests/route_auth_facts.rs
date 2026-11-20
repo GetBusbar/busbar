@@ -121,9 +121,11 @@ fn each_route_states_its_bound_members_carriers_and_challenge() {
     let anonymous = "{\"instance\":\"anonymous\",\"carriers\":[]}";
     let hooks =
         "{\"instance\":\"hooks\",\"carriers\":[{\"place\":\"header\",\"field\":\"x-signature\"}]}";
+    // Compared as JSON values: the members of an object are unordered (RFC 8259 §4).
+    let expected = format!("{{\"1\":[{oidc},{keys},{anonymous}],\"2\":[{hooks}],\"6\":[{hooks}]}}");
     assert_eq!(
-        json::to_string(&facts).expect("text"),
-        format!("{{\"1\":[{oidc},{keys},{anonymous}],\"2\":[{hooks}],\"6\":[{hooks}]}}")
+        facts,
+        json::parse_value(expected.as_bytes()).expect("expected facts")
     );
 }
 
