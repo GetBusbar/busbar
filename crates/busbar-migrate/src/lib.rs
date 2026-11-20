@@ -26,6 +26,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 mod absent_store;
+mod admin_token;
+pub use admin_token::Operator;
 mod attempt;
 mod catalog;
 #[cfg(any(test, feature = "counted"))]
@@ -225,6 +227,9 @@ pub struct Facts {
     /// What the installed plugins declare about the 1.5.5 shapes they take over (ARCH-PLAN E16): the
     /// boundary moves ([`Moves`]). [`Moves::default`] moves nothing.
     pub moves: Moves,
+    /// The operator credential: which `identity-providers` definitions are the admitted operator
+    /// row's, and core's resolution of a 1.5.5 `token:` to its digest (ADMIN-TOKEN-MIGRATE).
+    pub operator: Operator,
 }
 
 impl Facts {
@@ -241,6 +246,7 @@ impl Facts {
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             ephemeral_stores: None,
             moves: Moves::default(),
+            operator: Operator::of_process(),
         }
     }
 }
