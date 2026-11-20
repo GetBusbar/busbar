@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use busbar_contract::yaml::Value;
+use busbar_kernel::config::Grammar;
 
 use super::{plane_instances, PlaneImage};
 
@@ -35,6 +36,7 @@ fn an_image_with_no_section_makes_no_instance() {
         ],
         &sections,
         &Default::default(),
+        &Grammar::empty(),
     )
     .expect("the instances");
     assert_eq!(
@@ -49,7 +51,8 @@ fn an_image_with_no_section_makes_no_instance() {
         plane_instances(
             &[image("busbar-plane-a2a", "a2a")],
             &BTreeMap::new(),
-            &Default::default()
+            &Default::default(),
+            &Grammar::empty()
         )
         .expect("a document with no plane section")
         .is_empty(),
@@ -69,6 +72,7 @@ fn an_empty_section_opens_it() {
         ],
         &sections,
         &Default::default(),
+        &Grammar::empty(),
     )
     .expect("the instances");
     assert_eq!(planes.len(), 1, "the empty section opens its plane alone");
@@ -89,6 +93,7 @@ fn two_images_on_one_name_are_refused_with_no_section_written() {
         ],
         &BTreeMap::new(),
         &Default::default(),
+        &Grammar::empty(),
     )
     .err()
     .expect("one instance name, two images");
