@@ -314,9 +314,10 @@ impl RequestRoutes {
     }
 
     /// Whether `key` may use the operator domain `name` (K2). A declared kind checks the
-    /// key's grant of that kind. With no declared kind, a keyed unit is admitted only by an
-    /// unscoped key or by its own non-empty authorized selection, which then narrows
-    /// the walk to the selected tuples; `None` never means allow.
+    /// key's grant of that kind (deny by default: a kind the key is not granted reaches
+    /// nothing). With no declared kind, a keyed unit is admitted only by its own non-empty
+    /// authorized selection, which then narrows the walk to the selected tuples; `None` never
+    /// means allow.
     /// The admission walk and the current-key re-check both use this one rule, and it is the
     /// one Approve judgement ENTITLE answers by ([`crate::plane_grants::grant`]).
     fn scope_admits(
