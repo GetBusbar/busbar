@@ -484,8 +484,9 @@ fn admit_dropped_images(
         }
         // Owner rule (drop in or compiled in is the same to core): an image that does not admit refuses the boot
         // exactly as a linked one does (`admit_linked_images`). There is no other path for it to stay on.
-        let image = busbar_plugin_loader::admit::admit_bytes(&row.lib_bytes, &row.manifest, &policy)
-            .map_err(|refusal| format!("plugin `{}`: {refusal}", row.manifest.name))?;
+        let image =
+            busbar_plugin_loader::admit::admit_bytes(&row.lib_bytes, &row.manifest, &policy)
+                .map_err(|refusal| format!("plugin `{}`: {refusal}", row.manifest.name))?;
         admitted.push((image, row.manifest.alias.clone()));
     }
     Ok(())
