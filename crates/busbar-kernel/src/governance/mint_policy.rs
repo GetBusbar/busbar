@@ -22,14 +22,47 @@ pub const DEFAULT_KEY_TTL_SECS: u64 = 90 * 86_400;
 
 /// One role's RESOLVED mint ceiling (`auth.policy.mint_ceilings.<role>`), durations pre-parsed at
 /// boot. All fields optional; a `None` is "no restriction from this role for that dimension".
+///
+/// The grant cap is kind-generic: a ceiling that caps grants allows only the scope kinds it names
+/// (`allowed_<kind>s`, over the kinds the loaded planes declare) and, under each, only the listed
+/// values; a kind it does not name is refused. Read through [`RoleCeiling::caps`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RoleCeiling {
     /// Longest TTL (secs) this role may mint. `None` = no per-role TTL cap (block cap still applies).
     pub max_ttl_secs: Option<u64>,
-    /// Pools this role may mint against — 3-state (`None` = all / `Some([])` = none / `Some(list)`).
+    /// The ceiling's `allowed_pools` grant, its one named `allowed_<kind>s` field, read as the
+    /// `allowed_<kind>s` cap of the kind its wire field carries (`scope_kinds`), like every other
+    /// kind: 3-state (`None` = this field caps nothing / `Some([])` = none / `Some(list)`).
     pub allowed_pools: Option<Vec<String>>,
     /// Binding modes (wire spellings) this role may mint. `None` = no per-role mode restriction.
     pub binding_modes: Option<Vec<String>>,
+}
+
+/// The wire field of the ceiling's one named grant ([`RoleCeiling::allowed_pools`]); its kind is the
+/// one the `allowed_<kind>s` convention reads from it, never a kind core names itself.
+const NAMED_GRANT_FIELD: &str = "allowed_pools";
+
+impl RoleCeiling {
+    /// Each scope kind this ceiling caps, with the values it allows under that kind. Empty = the
+    /// ceiling caps no grant.
+    fn caps(&self) -> impl Iterator<Item = (String, &[String])> {
+        self.allowed_pools.as_deref().into_iter().filter_map(|list| {
+            busbar_contract::records::scope_kinds::kind_for_wire_field(NAMED_GRANT_FIELD)
+                .map(|kind| (kind, list))
+        })
+    }
+
+    /// The values this ceiling allows under `kind`, or `None` when it does not name the kind.
+    fn cap(&self, kind: &str) -> Option<&[String]> {
+        self.caps()
+            .find(|(capped, _)| capped == kind)
+            .map(|(_, list)| list)
+    }
+
+    /// Whether this ceiling caps grants at all.
+    fn caps_grants(&self) -> bool {
+        self.caps().next().is_some()
+    }
 }
 
 /// Split a mint's requested scopes into the pool grant check_mint reads and whether any scope of

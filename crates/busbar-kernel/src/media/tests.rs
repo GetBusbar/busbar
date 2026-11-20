@@ -11,7 +11,10 @@ use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
 use futures::executor::block_on;
 
-use super::{resolve, Carried, DialOpening, Lines, Rendezvous, DatagramCarrier, DatagramLeg, DatagramRendezvous};
+use super::{
+    resolve, Carried, DatagramCarrier, DatagramLeg, DatagramRendezvous, DialOpening, Lines,
+    Rendezvous,
+};
 use crate::plugin_records::RecordsDenied;
 
 fn lines(media: &[&str], channels: &[&str]) -> Lines {

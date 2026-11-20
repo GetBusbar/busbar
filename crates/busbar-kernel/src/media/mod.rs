@@ -21,7 +21,8 @@ use crate::plugin_records::RecordsDenied;
 
 /// RENDEZVOUS(RV_ACCEPT), a datagram UP_NEW and RENDEZVOUS(RV_REMOTE). Core picks the datagram listener (the
 /// route's core config, CORE_CFG(ROUTE_MEDIA), §12.10), the admitted datagram transport (by the protocol word
-/// the route names), and the session; it never tells the plane which transport or listener served it, nor the transport which plane asked.
+/// the route names), and the session; it never tells the plane which transport or listener served it, nor the
+/// transport which plane asked.
 pub trait DatagramRendezvous: Send + Sync + 'static {
     /// A client's offer: bind/choose the listener, `TransportPort::begin(ROLE_DATAGRAM, CONN_ACCEPT)`,
     /// `event(Rendezvous(offer))`, return the transport's RENDEZVOUS text and a bridge that carries the datagram
