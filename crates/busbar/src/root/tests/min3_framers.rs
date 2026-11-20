@@ -295,15 +295,24 @@ fn the_installed_table_names_each_transport_by_the_words_it_declares() {
     let built = super::declared_table(&carriers, declares)
         .expect("valid declarations")
         .expect("a transport states a scheme");
-    assert_eq!(built.carrier_of_protocol("x-proto"), Some(CARRIER_WEBSOCKET));
+    assert_eq!(
+        built.carrier_of_protocol("x-proto"),
+        Some(CARRIER_WEBSOCKET)
+    );
     assert_eq!(built.carrier_of_protocol("x-stream"), None);
     assert!(built.dial_scheme("x-session").is_ok());
 
     let schemeless = super::declared_table(&carriers, |_| {
-        Some(Ok((TransportDeclares::default(), Box::from([Box::from("x-proto")]))))
+        Some(Ok((
+            TransportDeclares::default(),
+            Box::from([Box::from("x-proto")]),
+        )))
     })
     .expect("valid declarations");
-    assert!(schemeless.is_none(), "no scheme stated: nothing is installed");
+    assert!(
+        schemeless.is_none(),
+        "no scheme stated: nothing is installed"
+    );
 
     let protocol = busbar_plugin_abi::transport::tag::D_PROTOCOL;
     let items: [(u16, &[u8]); 3] = [
