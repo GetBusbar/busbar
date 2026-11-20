@@ -616,17 +616,28 @@ async fn refuse_retired_route(
     node: &Arc<AdminNode>,
     req: axum::http::Request<axum::body::Body>,
 ) -> axum::response::Response {
-    note_retired_header(req.uri().path());
     let (mut parts, _) = req.into_parts();
+    let at_s = parts
+        .extensions
+        .get::<Arc<busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot>>()
+        .map_or_else(busbar_kernel::store::now_s, |snapshot| snapshot.now_s());
+    note_retired_header(parts.uri.path(), at_s);
     let Some(carrier) = parts
         .extensions
         .remove::<busbar_kernel::inbound::native::AdminPhysicalRequest>()
     else {
         return http_response(retired_header_answer());
     };
-    let Ok(pending) = carrier.take() else {
-        no_authority("the retired header's refusal found no pending owner", 0, 401);
-        return http_response(door_answer());
+    let pending = match carrier.take() {
+        Ok(pending) => pending,
+        Err(why) => {
+            tracing::warn!(
+                ?why,
+                "a native admin request's pending owner was already taken; its answer has no \
+                 output authority and will not be delivered"
+            );
+            return http_response(door_answer());
+        }
     };
     let ended = Outcome::Refused(
         busbar_contract::caps::StepName::Authenticate,
