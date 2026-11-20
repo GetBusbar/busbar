@@ -674,7 +674,7 @@ impl ThreadBank {
 thread_local! {
     /// This thread's bank. Created on first emission; the registry keeps a second `Arc` so the
     /// aggregator can read a dead thread's final totals (counters are cumulative — dropping a dead
-    /// thread's cells unread would make the exposed totals REGRESS, which Prometheus rejects).
+    /// thread's cells unread would make the exposed totals REGRESS, which a counter consumer rejects).
     ///
     /// A bank whose thread has exited is RELEASED at the next flush, not kept: its counters are
     /// folded into each slot's `retired` base and its histogram buffers drained, and then the
