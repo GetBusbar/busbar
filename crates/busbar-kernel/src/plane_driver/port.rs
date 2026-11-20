@@ -18,6 +18,7 @@ use busbar_plugin_abi::plane::{ADMIN_CARRIER_END, ADMIN_TICK, RQ_PROJECT};
 use busbar_plugin_abi::records::{tag as g, Reply, U64Rec, Writer};
 use busbar_ports::plane::{PlaneIn, PlanePort};
 use busbar_ports::{CallCx, PortError};
+use tracing::Instrument as _;
 
 use crate::channels::line_carriers::{CarrierSink, LineCarriers};
 use crate::host_services::{KernelServices, RecoveryWork};
@@ -1666,6 +1667,9 @@ async fn drive_session(
         None => resolver,
     };
     let dialect = port.dialects().first().map_or("", |d| &**d);
+    // Core's `forward` span: the admitted session runs inside it, beneath the arrival's entry
+    // span where there is one, and each attempt's `forward_once` opens beneath it.
+    let forward = super::timing::forward_span(req.request_id);
     let ran = {
         let unit_books = unit.map(|u| {
             UnitBooks::new(&u.money, &u.ctx, principal).with_journal(u.journal.as_deref())
@@ -1707,11 +1711,24 @@ async fn drive_session(
                         .as_ref()
                         .and_then(|data| data.binding().deadline()),
                 };
-                upstream.walk(facts, run).await
+                upstream.walk(facts, run).instrument(forward.clone()).await
             }
-            None => run.alone().await,
+            None => run.alone().instrument(forward.clone()).await,
         }
     };
+    if !forward.is_disabled() {
+        // The member group the walk resolved for the admitted unit, once the walk has run.
+        if let Some(admitted) = effects
+            .admission
+            .as_deref()
+            .and_then(super::port_admission::Pending::admitted)
+        {
+            let pool = admitted.request.pool();
+            if !pool.is_empty() {
+                forward.record("pool", pool);
+            }
+        }
+    }
     match ran {
         Ok(ran) => Ok(Served::Ran(ran)),
         Err(SessionError::CoreRefused(code)) => {
