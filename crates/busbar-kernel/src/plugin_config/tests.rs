@@ -500,7 +500,7 @@ mod anchor {
     use busbar_contract::crypto::testing::rcgen;
 
     /// A validity window in force today.
-    const IN_FORCE: ((i32, u8, u8), (i32, u8, u8)) = ((2020, 1, 1), (2045, 1, 1));
+    pub(super) const IN_FORCE: ((i32, u8, u8), (i32, u8, u8)) = ((2020, 1, 1), (2045, 1, 1));
 
     pub enum Kind {
         /// `CA:TRUE`, no keyUsage.
@@ -558,7 +558,7 @@ mod anchor {
     }
 
     /// A `CA:FALSE` certificate for `name` that `ca` issued.
-    fn issued_by(ca: Made, name: &str) -> Made {
+    pub(super) fn issued_by(ca: Made, name: &str) -> Made {
         let key = rcgen::KeyPair::generate().expect("a key");
         let params = params(name, &Kind::Leaf, IN_FORCE);
         let issuer = rcgen::Issuer::new(ca.params, ca.key);

@@ -50,6 +50,7 @@ pub enum Breach {
 /// The retired plain write of transport 1.
 const RETIRED_WRITE: u16 = 0x0100;
 
+#[cfg(test)]
 #[derive(Default)]
 struct Open {
     /// The engine's END or REFUSE piece was emitted.
@@ -65,6 +66,7 @@ struct Open {
     covered: u32,
 }
 
+#[cfg(test)]
 impl Open {
     fn slots_covered(&self) -> bool {
         self.slot == self.slots.len()
@@ -84,6 +86,7 @@ pub struct Ending {
     pub payload: u64,
 }
 
+#[cfg(test)]
 /// The host side: checks every answer of one transport session against the output model.
 #[derive(Default)]
 struct Checker {
@@ -98,6 +101,7 @@ struct Checker {
     control_zero: u64,
 }
 
+#[cfg(test)]
 impl Checker {
     /// A checker for a session about to begin.
     pub fn new() -> Self {
