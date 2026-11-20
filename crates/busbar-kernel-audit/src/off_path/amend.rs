@@ -53,7 +53,11 @@ pub(crate) fn stage_unjournalled(
     Ok(pending)
 }
 
-/// The run `journal` holds, oldest first, copied out whole to hand to a restore.
-pub(crate) fn copy_run(journal: &AmendJournal) -> Vec<Amendment> {
-    journal.recent().cloned().collect()
+impl crate::amend::NodeAmendments {
+    /// The amendments the journal holds, oldest first, copied out whole to hand to a restore
+    /// ([`AmendJournal::restore`]); no request reads it.
+    #[must_use]
+    pub fn recent(&self) -> Vec<Amendment> {
+        self.held().journal.recent().cloned().collect()
+    }
 }

@@ -8,7 +8,7 @@ use super::unit_checkpoint::UnitCheckpoint;
 use super::*;
 
 impl GovState {
-    pub(super) fn unit_terminal_events(
+    pub(crate) fn unit_terminal_events(
         &self,
         snapshot: &UnitCheckpoint,
     ) -> RecordStoreResult<Vec<RecoveryEvent>> {
@@ -175,7 +175,7 @@ impl GovState {
         Ok(events)
     }
 
-    pub(super) fn validate_selected_terminal(
+    pub(crate) fn validate_selected_terminal(
         &self,
         snapshot: &UnitCheckpoint,
     ) -> RecordStoreResult<()> {
@@ -221,141 +221,6 @@ impl GovState {
         // sealed record itself is not built: its size is the snapshot's with the children in place.
         let events = Self::selected_terminal_events(snapshot, crate::store::now_ms())?;
         super::unit_checkpoint::partitions::check_sealed_size(snapshot, &events)
-    }
-
-    /// Once a recovered unit's durable receipts settle, reload its exact targets before allowing
-    /// further admission. Active ordinary flushes retain ownership and postpone this refresh.
-    pub(super) async fn refresh_recovered_unit_targets(
-        &self,
-        snapshot: &UnitCheckpoint,
-    ) -> RecordStoreResult<()> {
-        // Capture the entire hot value, then release every shard/flush guard
-        // before crossing Store. Publish only if that same value still owns it.
-        let shards = crate::off_path::governance::runtime::unit_checkpoint_counts_shards(
-            snapshot
-                .targets
-                .iter()
-                .map(|t| self.budget.shard_index(&t.bucket)),
-        );
-        // Each target's captured hot cell, beside the durable cell its reload publishes.
-        let capture = || -> RecordStoreResult<Vec<(Option<BudgetCell>, Option<BudgetCell>)>> {
-            let guards: smallvec::SmallVec<[_; 4]> = shards
-                .iter()
-                .map(|&index| self.budget.shard_at(index).read())
-                .collect();
-            let flights = self
-                .budget_flushes
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            crate::off_path::governance::runtime::unit_checkpoint_counts_try_collect(
-                snapshot.targets.iter().map(|target| {
-                    let index = shards
-                        .binary_search(&self.budget.shard_index(&target.bucket))
-                        .expect("target shard held");
-                    let cell = guards[index].get(target.bucket.as_str());
-                    if cell.is_some_and(|cell| {
-                        cell.dirty || cell.flushing != 0 || cell.correction.is_some()
-                    }) || crate::off_path::governance::runtime::unit_checkpoint_counts_in_flight(
-                        &flights,
-                        &target.bucket,
-                    ) {
-                        return Err(RecordStoreError(
-                            "recovered unit target still has ordinary raw custody".into(),
-                        ));
-                    }
-                    Ok((cell.cloned(), None))
-                }),
-            )
-        };
-        let mut before = capture()?;
-        let epoch = self.recovery_selection_epoch();
-        let store = self.core_store()?;
-        let check_pending = || -> RecordStoreResult<()> {
-            for target in &snapshot.targets {
-                let namespace = crate::persistence::partition::namespace(
-                    super::persistence::ledger::USAGE,
-                    &[&target.window.to_be_bytes()],
-                );
-                if store.has_pending_namespace(namespace).map_err(|e| {
-                    rendered_error(
-                        RecordStoreError::from,
-                        format_args!("checkpoint ledger custody: {e:?}"),
-                    )
-                })? {
-                    return Err(RecordStoreError(
-                        "recovered unit target has an unresolved native candidate".into(),
-                    ));
-                }
-            }
-            Ok(())
-        };
-        check_pending()?;
-        let touched = crate::store::now();
-        for (target, (previous, refreshed)) in snapshot.targets.iter().zip(before.iter_mut()) {
-            if previous
-                .as_ref()
-                .is_some_and(|cell| cell.window_start > target.window)
-            {
-                continue;
-            }
-            let (plain, dated) = store
-                .ledger()
-                .get_usage_pair(&target.bucket, &era_bucket(&target.bucket), target.window)
-                .await?;
-            let mut cell = super::state::durable_cell(&target.bucket, plain, dated, target.window)?;
-            cell.last_touch = touched;
-            if let Some(previous) = previous {
-                cell.group_owners.clone_from(&previous.group_owners);
-            }
-            if let Some(group) = &target.group {
-                cell.group_owners.insert(group.clone());
-            }
-            *refreshed = Some(cell);
-        }
-        check_pending()?;
-        if self.recovery_selection_epoch() != epoch {
-            return Err(RecordStoreError(
-                "recovery selection changed during unit reload".into(),
-            ));
-        }
-        let mut guards: smallvec::SmallVec<[_; 4]> = shards
-            .iter()
-            .map(|&index| self.budget.shard_at(index).write())
-            .collect();
-        let flights = self
-            .budget_flushes
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        for (target, (previous, _)) in snapshot.targets.iter().zip(&before) {
-            let index = shards
-                .binary_search(&self.budget.shard_index(&target.bucket))
-                .expect("target shard held");
-            if !same_checkpoint_cell(previous.as_ref(), guards[index].get(target.bucket.as_str()))
-                || crate::off_path::governance::runtime::unit_checkpoint_counts_in_flight(
-                    &flights,
-                    &target.bucket,
-                )
-            {
-                return Err(RecordStoreError(
-                    "running money target changed during durable reload".into(),
-                ));
-            }
-        }
-        check_pending()?;
-        if self.recovery_selection_epoch() != epoch {
-            return Err(RecordStoreError(
-                "recovery selection changed before unit reload publication".into(),
-            ));
-        }
-        for (target, (_, cell)) in snapshot.targets.iter().zip(before) {
-            if let Some(cell) = cell {
-                let index = shards
-                    .binary_search(&self.budget.shard_index(&target.bucket))
-                    .expect("target shard held");
-                crate::governance::sharded::put(&mut guards[index], &target.bucket, cell);
-            }
-        }
-        Ok(())
     }
 
     /// The durable checkpoint owns the new counts; move hot counts and both flush watermarks
@@ -707,40 +572,5 @@ impl CountTarget for super::unit_checkpoint::UnitTarget {
     }
     fn group(&self) -> Option<&str> {
         self.group.as_deref()
-    }
-}
-
-// Exact hot-snapshot comparison is the publication revision check. No partial
-// comparison of only totals can hide a concurrent fee, era, watermark or owner.
-fn same_checkpoint_cell(a: Option<&BudgetCell>, b: Option<&BudgetCell>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => {
-            a.correction.is_none()
-                && b.correction.is_none()
-                && a.group_owners == b.group_owners
-                && a.flushing == b.flushing
-                && a.flushing_windows == b.flushing_windows
-                && a.window_start == b.window_start
-                && a.requests == b.requests
-                && a.billable_requests == b.billable_requests
-                && a.flushed_requests == b.flushed_requests
-                && a.flushed_billable_requests == b.flushed_billable_requests
-                && a.fee_eras == b.fee_eras
-                && a.flushed_fee_eras == b.flushed_fee_eras
-                && a.rolled == b.rolled
-                && a.rolled_eras == b.rolled_eras
-                && a.dirty == b.dirty
-                && a.last_touch == b.last_touch
-                && a.models.len() == b.models.len()
-                && a.models.iter().zip(&b.models).all(|(a, b)| {
-                    a.model == b.model
-                        && a.era == b.era
-                        && a.cur == b.cur
-                        && a.flushed == b.flushed
-                        && a.flushed_era == b.flushed_era
-                })
-        }
-        _ => false,
     }
 }
