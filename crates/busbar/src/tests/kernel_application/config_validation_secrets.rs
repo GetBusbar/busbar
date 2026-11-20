@@ -130,8 +130,11 @@ fn validate_rejects_an_empty_canonical_file_secret_ref() {
     let mut provider = make_provider(proto_a(), "https://api.acme.example.com", "IGNORED");
     provider.api_key = empty_file;
     providers.insert("acme".to_string(), provider);
-    let errs = validate(&make_root_cfg(providers, HashMap::new(), HashMap::new()))
-        .expect_err("an empty canonical file path must fail validation");
+    let mut cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    // The grammar a real read has: the linked secret images' declared words (core names no module; the
+    // image that answers `file` declares its own required setting).
+    cfg.grammar = busbar_kernel::config::GrammarField::bound(crate::root::boot::linked_grammar());
+    let errs = validate(&cfg).expect_err("an empty canonical file path must fail validation");
     assert!(
         errs.iter().any(|e| e.contains("providers.acme.api_key")
             && e.contains("'file'")
