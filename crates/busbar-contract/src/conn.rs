@@ -656,8 +656,8 @@ pub fn origin_of(url: &str) -> &str {
 /// THE FRAMER'S OWN HEAD, located at a target ([`PollConns::head_defaults`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HeadDefaults {
-    /// Its own head lines, `(name, value)`, in the framer's order.
-    pub lines: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Its own head lines, `(name, value)`, in the framer's order: shared, made once per framer.
+    pub lines: std::sync::Arc<[(Vec<u8>, Vec<u8>)]>,
     /// Whether its head states the body's length (`LocateOut::states_length`): the framer renders
     /// no length of its own, so the host states `content-length` for a non-empty body, last,
     /// before the auth signs the head ([`HeadDefaults::completing`]).
