@@ -40,19 +40,12 @@ const COUNTS: &str = "busbar: 1 models, 1 pools";
 const GROUP: &str = "apply-group-1";
 const SECOND_GROUP: &str = "apply-group-2";
 
-/// The rate card and fees of the `pools:` block: the model priced per token (an unwritten write
-/// tier at the input rate, as 1.5.5 billed it), every open class explicit 0, no flat fee.
+/// The rate card and fees of the `pools:` block: the model priced per token, every declared class
+/// at the figure 1.5.5 billed it at (`common::llm_card`), no flat fee.
 fn rate_card() -> String {
     format!(
-        "  rate_card:\n    {MODEL}: {{ units: {{ input: {INPUT_UTOK}, output: {OUTPUT_UTOK}, \
-         cache_read: 0, cache_write: {INPUT_UTOK}, search_units: 0, classifications: 0, \
-         web_fetch_requests: 0, unitemized_tokens: 0, \
-         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }}\n  fees: {{ per_request: 0 }}\n"
+        "  rate_card:\n{}  fees: {{ per_request: 0 }}\n",
+        common::llm_card::lane(MODEL, INPUT_UTOK, OUTPUT_UTOK)
     )
 }
 

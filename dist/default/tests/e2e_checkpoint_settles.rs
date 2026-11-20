@@ -66,20 +66,10 @@ const CALL_MICROS: u64 = 20_000;
 /// The group's daily budget, in minor units.
 const BUDGET_CENTS: u64 = 1000;
 
-/// One `pools.rate_card:` entry: the model priced per token (an unwritten write tier at the input
-/// rate, as 1.5.5 billed it), every open class explicit 0.
+/// One `pools.rate_card:` entry: the model priced per token, every declared class at the figure
+/// 1.5.5 billed it at (`common::llm_card`).
 fn rate_entry(model: &str) -> String {
-    format!(
-        "    {model}: {{ units: {{ input: {UTOK}, output: {UTOK}, cache_read: 0, \
-         cache_write: {UTOK}, search_units: 0, classifications: 0, web_fetch_requests: 0, \
-         unitemized_tokens: 0, \
-         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }}\n"
-    )
+    common::llm_card::lane(model, UTOK, UTOK)
 }
 
 fn chat(pool: &str) -> Vec<u8> {
