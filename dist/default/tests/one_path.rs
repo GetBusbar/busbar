@@ -616,7 +616,7 @@ fn tool_digest(name: &str, description: &str, schema: &Value) -> String {
 
 /// The grant naming every target the cases use, by the kind each plane declares.
 const FULL_BINDING: &str =
-    "{ allowed_pools: [e2e, good, renewed, moved, elsewhere], allowed_agents: [conformance-agent, good, renewed, moved, elsewhere, unapproved], allowed_mcp_servers: [probe, good, renewed, moved, elsewhere, unapproved] }";
+    "{ allowed_pools: [e2e, good, renewed, moved, elsewhere], allowed_agents: [conformance-agent, good, renewed, moved, elsewhere, unapproved], allowed_tools: [probe, good, renewed, moved, elsewhere, unapproved] }";
 
 /// The registration of a checked-kind plane the operator never approves (Verify case).
 const UNAPPROVED: &str = "unapproved";
@@ -830,7 +830,7 @@ fn approve_same_grammar_every_plane() {
             &["llm", "decisions", "streaming"],
         ),
         ("allowed_agents: [conformance-agent]", "agent", &["a2a"]),
-        ("allowed_mcp_servers: [probe]", "mcp_server", &["mcp"]),
+        ("allowed_tools: [probe]", "mcp_server", &["mcp"]),
     ];
     let mut failures = Vec::new();
     for (left_out, kind, planes_of_kind) in kinds {

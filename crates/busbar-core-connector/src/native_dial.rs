@@ -1833,7 +1833,7 @@ fn class_of(status: u32) -> WireStatusClass {
 fn fault_of(status: u32) -> Option<WireFault> {
     match status {
         401 | 403 => Some(WireFault::Hard),
-        408 | 500..=599 => Some(WireFault::Transient),
+        300..=399 | 408 | 500..=599 => Some(WireFault::Transient),
         429 => Some(WireFault::RateLimit),
         400..=499 => Some(WireFault::Caller),
         _ => None,
