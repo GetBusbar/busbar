@@ -520,6 +520,7 @@ impl Calls<'_> {
             on_empty: gate_on_empty(hook),
             fallbacks: Vec::new(),
             strategy: None,
+            child_dispatch: hook.child_dispatch.clone().map(Arc::new),
         })
     }
 
@@ -613,6 +614,11 @@ impl Calls<'_> {
             on_empty: PolicyOnError::Reject,
             fallbacks: Vec::new(),
             strategy: Some(Arc::from(word)),
+            child_dispatch: self
+                .hooks
+                .get(binding.instance)
+                .and_then(|hook| hook.child_dispatch.clone())
+                .map(Arc::new),
         }))
     }
 }
