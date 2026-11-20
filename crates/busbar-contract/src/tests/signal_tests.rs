@@ -191,12 +191,16 @@ fn the_retired_signal_loads_with_a_warning_and_is_gone() {
         assert!(line.contains("dropped"), "and says what was done: {line}");
     }
 
-    // The same through a config document: it loads, and the two are not in what was loaded.
+    // The same through a config document: it loads, the retired one is not in what was loaded,
+    // and the restored `candidate_error_rate` is, where the config named it.
     let stated: Stated = crate::json::parse_str(
         r#"{"signals": ["candidate_error_rate", "candidate_breaker_state", "response_tokens_out"]}"#,
     )
     .expect("an old config that names a retired signal still loads");
-    assert_eq!(stated.signals, [Signal::CandidateBreakerState]);
+    assert_eq!(
+        stated.signals,
+        [Signal::CandidateErrorRate, Signal::CandidateBreakerState]
+    );
     let only_retired: Stated =
         crate::json::parse_str(r#"{"signals": ["response_tokens_out"]}"#).unwrap();
     assert!(only_retired.signals.is_empty());
