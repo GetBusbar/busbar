@@ -585,7 +585,7 @@ async fn native_host_callbacks_write_and_read_without_legacy_rows_or_blocking_po
         abi::{host::service, mechanism::KindCode},
         ids::RecordSchemaId,
         kinds::RecordBytes,
-        services::{Caller, HostServices, Ran},
+        services::{Caller, Ran},
     };
     let backend = Arc::new(Backend::default());
     let store = Arc::new(attach(backend).await);
@@ -620,7 +620,7 @@ async fn native_host_callbacks_write_and_read_without_legacy_rows_or_blocking_po
     assert_eq!(received.await.unwrap(), Ok(()));
     let (sent, received) = tokio::sync::oneshot::channel();
     assert!(matches!(
-        HostServices::records_get(
+        KernelServices::records_get(
             &kernel,
             &caller,
             "schema",
