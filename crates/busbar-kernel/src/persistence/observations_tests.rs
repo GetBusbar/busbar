@@ -315,7 +315,7 @@ async fn correction_quarantine_after_close_restores_durable_reconciliation_liabi
         vec![scope.id()]
     );
     let mut new_component = final_usage(scope.id(), 1, 2);
-    new_component.component_key = b"unapproved-late-component".to_vec();
+    new_component.component_key = b"unapproved-late-component".to_vec().into();
     assert!(matches!(
         restarted.submit(&scope, &new_component, 130).await,
         Err(Error::Closed)
