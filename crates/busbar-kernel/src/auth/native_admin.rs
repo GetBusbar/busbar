@@ -254,43 +254,24 @@ impl ExecutionAdmission {
 
     pub(super) fn door_for(&self, app: &App) -> Option<super::AdminDoor> {
         let (_, prepared) = self.native()?;
-        let identity = prepared.identity();
-        Some(super::admin_door_of(
-            app,
-            super::ChainVerdict::Identified {
-                module: prepared.provider_text(),
-                principal: super::Principal {
-                    id: identity.subject().to_owned(),
-                    name: None,
-                    roles: identity.groups().map(str::to_owned).collect(),
-                    ttl_secs: identity.cache_s().map(u64::from),
-                },
-                resolved: None,
-                signed_authority: None,
-            },
-            super::module_admin_scope_cap(app, prepared.provider()),
-        ))
+        let (verdict, cap) = admitted_verdict(app, prepared);
+        Some(super::admin_door_of(app, verdict, cap))
     }
 
     pub(super) fn who(&self) -> Option<super::AdminWho> {
         let (lease, prepared) = self.native()?;
-        let identity = prepared.identity();
+        let (verdict, cap) = admitted_verdict(lease.generation(), prepared);
         super::admin_who_of(
             lease.generation(),
-            super::ChainVerdict::Identified {
-                module: prepared.provider_text(),
-                principal: super::Principal {
-                    id: identity.subject().to_owned(),
-                    name: None,
-                    roles: identity.groups().map(str::to_owned).collect(),
-                    ttl_secs: identity.cache_s().map(u64::from),
-                },
-                resolved: None,
-                signed_authority: None,
-            },
-            super::module_admin_scope_cap(lease.generation(), prepared.provider()),
-            identity.expires_at_s(),
+            verdict,
+            cap,
+            prepared.identity().expires_at_s(),
         )
+    }
+
+    /// The selected generation's own invocation this admission was completed for.
+    pub(super) fn invocation(&self) -> Option<&Invocation> {
+        self.origin.as_ref()
     }
 
     pub(super) fn matches_http(
