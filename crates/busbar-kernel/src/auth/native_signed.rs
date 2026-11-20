@@ -303,8 +303,10 @@ pub struct ChainRequest {
     pub snapshot: Arc<ChargedRequestSnapshot>,
 }
 
-impl Received for ChainRequest {
-    fn raw_body(&self) -> &[u8] {
+impl ChainRequest {
+    /// The body, byte for byte as it arrived: the one source of the bytes that are verified and,
+    /// after that, parsed.
+    pub fn raw_body(&self) -> &[u8] {
         self.snapshot.body()
     }
 }
