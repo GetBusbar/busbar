@@ -13,12 +13,15 @@ use busbar_plugin_abi::records::tag;
 use crate::registry::{LoadablePlugin, PluginRegistry, SkippedPlugin};
 use crate::sign::Verdict;
 
+/// Each image's declared slots: its digest, then its `(slot, name)` rows.
+type DeclaredSlots = BTreeMap<[u8; 32], Vec<(u16, String)>>;
+
 /// The D_SECRET_PATH and D_REF_PATH positions each admitted native image stated in its describe, as
 /// settings paths, by the SHA-256 of its bytes. A native image carries no Statement (its manifest may
 /// not: its operational metadata is the signed image's own), so these are what its `secret_slots` and
 /// `reference_slots` answer: what the image itself declared, for exactly those bytes. An image no
 /// admission described declares nothing, so a reference in its settings stays refused.
-static DECLARED: Mutex<BTreeMap<[u8; 32], Vec<(u16, String)>>> = Mutex::new(BTreeMap::new());
+static DECLARED: Mutex<DeclaredSlots> = Mutex::new(BTreeMap::new());
 
 /// Record the declared positions of the admitted native image of `sha256` from its describe
 /// (`ImagesBuilder::admit`, the one describe every admitted image passes through).

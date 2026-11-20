@@ -64,9 +64,9 @@ impl Grant {
 pub trait ServingPlanes {
     /// Whether a serving plane declared `term` as its root term.
     fn declares_term(&self, term: &str) -> bool;
-    /// One entry per route the plane of `term` declares that serves `operation` at `target`: the
-    /// members that route's walk can reach.
-    fn routes_serving(&self, term: &str, operation: &str, target: &str) -> Vec<Vec<String>>;
+    /// One entry per route the plane of `term` declares that serves `operation` at `target`:
+    /// whether that route's walk can reach the member `member`.
+    fn routes_serving(&self, term: &str, operation: &str, target: &str, member: &str) -> Vec<bool>;
 }
 
 /// THE GRANT CHECK (DESIGN-REFINE section 23): `plane` is the root term of a serving plane,
@@ -82,8 +82,13 @@ pub fn check_grant(hook: &str, grant: &Grant, planes: &dyn ServingPlanes) -> Res
             grant.plane
         ));
     }
-    let routes = planes.routes_serving(&grant.plane, &grant.operation, &grant.target);
-    let [members] = routes.as_slice() else {
+    let routes = planes.routes_serving(
+        &grant.plane,
+        &grant.operation,
+        &grant.target,
+        &grant.target_binding,
+    );
+    let [reaches] = routes.as_slice() else {
         return Err(format!(
             "{at}: `{} {}` selects {} routes of plane `{}`; exactly one is required",
             grant.operation,
@@ -92,7 +97,7 @@ pub fn check_grant(hook: &str, grant: &Grant, planes: &dyn ServingPlanes) -> Res
             grant.plane
         ));
     };
-    if !members.iter().any(|m| *m == grant.target_binding) {
+    if !reaches {
         return Err(format!(
             "{at}.target_binding `{}` is no member the route `{} {}` can reach",
             grant.target_binding, grant.operation, grant.target

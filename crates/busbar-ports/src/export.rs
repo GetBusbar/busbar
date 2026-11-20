@@ -27,6 +27,27 @@ pub struct ScopeInfo {
     pub path: Box<str>,
 }
 
+/// A pull scope a metric producer declares: the id core hands `render` and the path core serves it at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PullScope {
+    pub scope: u32,
+    pub path: &'static str,
+}
+
+/// The pull scopes core's metric producers declare, in scope order: the recorder's general registry and the
+/// families the configured hooks report (IF §12.17). An export image stating D_SCOPES_PATH is handed exactly
+/// these at open and serves them; it names no scope of its own.
+pub const PRODUCER_SCOPES: &[PullScope] = &[
+    PullScope {
+        scope: busbar_plugin_abi::export::SCOPE_METRICS,
+        path: "/metrics",
+    },
+    PullScope {
+        scope: busbar_plugin_abi::export::SCOPE_HOOKS,
+        path: "/metrics/hooks",
+    },
+];
+
 pub struct RecorderNeeds {
     pub retention_s: u64,
     pub key_gauge_limit: u64,

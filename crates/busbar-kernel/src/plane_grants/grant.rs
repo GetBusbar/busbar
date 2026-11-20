@@ -234,7 +234,7 @@ pub fn declare_root_term<'a>(term: &str, kinds: impl IntoIterator<Item = &'a str
     let mut merged: Vec<&'static str> = held.map_or_else(Vec::new, |at| described[at].1.to_vec());
     let before = merged.len();
     for kind in kinds {
-        if !merged.iter().any(|held| *held == kind) {
+        if !merged.contains(&kind) {
             let leaked: &'static str = Box::leak(Box::<str>::from(kind));
             merged.push(leaked);
         }
@@ -277,12 +277,6 @@ fn declared_planes() -> impl Iterator<Item = (&'static str, &'static [&'static s
 #[must_use]
 pub fn grant_field(kind: &str) -> Option<String> {
     grant_field_in(declared_planes(), kind)
-}
-
-/// [`grant_kind_in`] over the loaded planes.
-#[must_use]
-pub fn grant_kind(field: &str) -> Option<&'static str> {
-    grant_kind_in(declared_planes(), field)
 }
 
 /// [`grant_kinds_in`] over the loaded planes: the one place a grant field is read back.
