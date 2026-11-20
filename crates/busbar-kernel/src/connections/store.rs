@@ -548,7 +548,7 @@ impl<R: PluginRecords> StoreConnections<R> {
                 deadline: who.deadline,
                 request_id: 0,
                 stack: who.stack,
-                mono_ns: crate::store::monotonic_ns(),
+                mono_ns: who.reading(crate::store::monotonic_ns),
             };
             let answer = port
                 .login(
