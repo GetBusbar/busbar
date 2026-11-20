@@ -14,6 +14,7 @@ pub const PLANE_RESERVED_WORDS: &[&str] = &[
     UPSTREAM_CREDENTIALS_KEY,
     USAGE_OBSERVATIONS_KEY,
     PLANE_ROUTES_KEY,
+    PLANE_INSECURE_TRANSPORT_KEY,
     RESERVED_POOLS_KEY,
     "breaker",
     "on_exhausted",
@@ -25,7 +26,6 @@ pub const PLANE_RESERVED_WORDS: &[&str] = &[
     ENTRY_TIMEOUT_KEY,
     "rate_card",
     "fees",
-    PLANE_INSECURE_TRANSPORT_KEY,
 ];
 
 /// Reserved host configuration keys at every plane section's top level: the head of

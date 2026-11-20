@@ -217,25 +217,6 @@ fn judge_with_plugins(
         errors.push(open_relay_by_omission(&cfg.listen));
     }
 
-    {
-        let b = cfg.limits.reasoning_effort_budgets;
-        if b.minimal == 0 || b.low == 0 || b.medium == 0 || b.high == 0 {
-            errors.push(
-                coded::config_setting_out_of_range(format!(
-                    "limits.reasoning_effort_budgets entries must be > 0 (got {}/{}/{}/{})",
-                    b.minimal, b.low, b.medium, b.high
-                ))
-                .into(),
-            );
-        }
-        if !(b.minimal <= b.low && b.low <= b.medium && b.medium <= b.high) {
-            errors.push(coded::config_setting_out_of_range(format!(
-                "limits.reasoning_effort_budgets must be ascending (minimal <= low <= medium <= high); got {}/{}/{}/{}",
-                b.minimal, b.low, b.medium, b.high
-            )).into());
-        }
-    }
-
     errors.extend(instance_ids::instance_id_collisions(cfg));
 
     for provider_name in cfg.providers.keys() {
@@ -887,11 +868,6 @@ fn validate_limits_with(
                 ).into());
     }
 
-    if limits.default_max_tokens < 1 {
-        errors.push(coded::config_setting_out_of_range("limits.default_max_tokens must be >= 1 (0 would be injected verbatim and rejected upstream)"
-                ).into());
-    }
-
     if limits.default_probe_interval_secs < 1 {
         errors.push(
             coded::config_setting_out_of_range("health.default_probe_interval_secs must be >= 1")
@@ -944,9 +920,6 @@ fn validate_limit_ceilings(limits: &crate::config::LimitsResolved, errors: &mut 
         max_auto_provisioned_groups: _,
         upstream_error_body_max_bytes: _,
         key_gauge_limit: _,
-
-        default_max_tokens: _,
-        reasoning_effort_budgets: _,
 
         upstream_http1_only: _,
         upstream_h2_prior_knowledge: _,
