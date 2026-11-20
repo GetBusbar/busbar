@@ -102,7 +102,10 @@ async fn stop(
 /// LEDGER M-1: a keyed chat call naming a model no route serves is refused not-found before
 /// admission. No upstream is dialled, nothing is counted against the key (its request count is
 /// unchanged), and no money unit or node hold is left open.
-#[tokio::test]
+// A multi-thread runtime, as `main` boots on: the serving fixture's `{file:}` signing key is
+// resolved by a synchronous reader that hands the resolve to the boot's runtime and waits
+// (`BootSecrets::resolve_blocking`), which a current-thread runtime could never run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unrouted_request_is_refused_before_admission_and_opens_no_hold() {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let upstream = ScriptedUpstream::start(CHAT_ANSWER.to_owned());
@@ -200,7 +203,8 @@ async fn an_anonymous_unit_on_an_open_claim_routes_and_opens_no_money() {
 /// `keys` chain and every call it makes is admitted and served. Each admission is counted (its
 /// request count is the number of calls) and each request fee accrues to its spend with no cap
 /// blocking it; every unit's money closes at its end.
-#[tokio::test]
+// A multi-thread runtime, for the serving fixture's signing key (as above).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_ungrouped_key_is_authed_but_unlimited_and_admission_never_blocks() {
     /// The calls the key makes.
     const CALLS: u64 = 5;
