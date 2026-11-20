@@ -12,7 +12,8 @@ use busbar_contract::json::{self, json, JsonType, JsonValueTrait as _, Value};
 use busbar_core_oauth2::config::{OauthAsCfg, StaticClientCfg, StaticClientJwk, StaticClientJwks};
 
 use super::browser::{
-    answer_consent, encode_component, location, path_of, percent_decode, query_param, send, Jar,
+    answer_consent_as, encode_component, location, path_of, percent_decode, query_param, send,
+    send_as, Jar,
 };
 
 const REDIRECT_URI: &str = "http://127.0.0.1:9999/cb";
@@ -302,6 +303,10 @@ impl Subject {
 const CHILD: &str = "BUSBAR_FAPI2_SERVED_CASE";
 const WITNESS: &str = "FAPI2 served case completed";
 
+/// The operator's credential: the approval pages are admin pages, so the operator's browser
+/// presents it to the admin listener.
+const OPERATOR: &str = "fapi2-operator";
+
 /// A loopback address with a port no listener holds now: the deployment binds it, because it
 /// publishes it (`public_url`, the approval pages' origin on `admin_listen`).
 fn loopback_address() -> String {
@@ -338,7 +343,7 @@ async fn serve(fapi2: bool) -> Subject {
     let trusted = || crate::root::test_plugins::trusted_config(&directory);
     let operator = crate::distribution::rig::native_admin::bind_operator(&trusted());
     let operator_token = directory.join("operator-token");
-    std::fs::write(&operator_token, "fapi2-operator").expect("write the operator input");
+    std::fs::write(&operator_token, OPERATOR).expect("write the operator input");
     // The deployment's signing input: core's at-rest key derives from it, and the issuer seals the
     // signing key it generates under that key (it never keeps a private key in the clear).
     let signing_key = directory.join("signing-key");
@@ -512,9 +517,18 @@ async fn consent(s: &Subject, jar: &mut Jar, authorize: &str, answer: &str) -> S
     );
     let screen = s.reached(&headers);
     assert_eq!(path_of(&screen), "/oauth/consent", "{screen}");
-    let (status, _, page) = send(&s.client, jar, reqwest::Method::GET, &screen, None).await;
+    let (status, _, page) = send_as(
+        &s.client,
+        jar,
+        reqwest::Method::GET,
+        &screen,
+        None,
+        Some(OPERATOR),
+    )
+    .await;
     assert_eq!(status, 200, "the consent screen renders: {page}");
-    let (status, headers, body) = answer_consent(&s.client, jar, &screen, &page, answer).await;
+    let (status, headers, body) =
+        answer_consent_as(&s.client, jar, &screen, &page, answer, Some(OPERATOR)).await;
     assert_eq!(status, 302, "the answer redirects back: {body}");
     let back = s.reached(&headers);
     assert_eq!(path_of(&back), "/authorize");
@@ -720,8 +734,15 @@ async fn showing_the_consent_screen_does_not_spend_the_pushed_request() {
             send(&s.client, &mut jar, reqwest::Method::GET, &authorize, None).await;
         assert_eq!(status, 302, "visit {visit}: {body}");
         let screen = s.reached(&headers);
-        let (status, _, page) =
-            send(&s.client, &mut jar, reqwest::Method::GET, &screen, None).await;
+        let (status, _, page) = send_as(
+            &s.client,
+            &mut jar,
+            reqwest::Method::GET,
+            &screen,
+            None,
+            Some(OPERATOR),
+        )
+        .await;
         assert_eq!(status, 200, "visit {visit}: {page}");
         assert!(
             page.contains(&format!("<code>{SCOPE}</code>")),
@@ -757,7 +778,15 @@ async fn a_pushed_request_naming_no_scope_is_shown_the_default_it_is_granted() {
         "an undecided pushed request goes to consent: {body}"
     );
     let screen = s.reached(&headers);
-    let (status, _, page) = send(&s.client, &mut jar, reqwest::Method::GET, &screen, None).await;
+    let (status, _, page) = send_as(
+        &s.client,
+        &mut jar,
+        reqwest::Method::GET,
+        &screen,
+        None,
+        Some(OPERATOR),
+    )
+    .await;
     assert_eq!(status, 200, "the consent screen renders: {page}");
     assert!(
         page.contains(&format!("<p>Requesting: <code>{SCOPE}</code></p>")),
