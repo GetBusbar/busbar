@@ -428,12 +428,8 @@ impl<R: PluginRecords> StoreConnections<R> {
     pub async fn callback(&self, path: &str, query: &str) -> CallbackAnswer {
         // The callback's one reading of the node's monotonic clock: the deadline is set from it
         // and the plane is handed it.
-        let mono_ns = crate::store::monotonic_ns();
-        let deadline = busbar_contract::mono_instant::instant_at(mono_ns) + CALLBACK_DEADLINE;
-        let Some(state_key) = url::form_urlencoded::parse(query.as_bytes())
-            .find(|(k, _)| k == "state")
-            .map(|(_, v)| v.into_owned())
-        else {
+        let (mono_ns, deadline) = browser_deadline();
+        let Some(state_key) = query_field(query, "state") else {
             return CallbackAnswer::SecurityCheck;
         };
         let Some(row) = self.take_login(&state_key, deadline).await else {
