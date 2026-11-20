@@ -185,6 +185,7 @@ pub fn decode_describe(
     let mut headers: Vec<(u32, &str)> = Vec::new();
     let mut resource_routes: Vec<(u32, Vec<Box<str>>)> = Vec::new();
     let (mut public_url_path, mut caller_upstreams_path) = (false, false);
+    let mut route_auth_path = false;
     for rec in describe {
         let rec = rec.map_err(|_| DescribeInvalid("describe"))?;
         match rec.tag {
@@ -354,13 +355,18 @@ pub fn decode_describe(
                 }
                 d.checked_kinds.push(kind.into());
             }
-            // Plane 2.0: the positions core writes `public_url` and the caller's upstreams at
-            // (`chains::prepare_with_id`): an RFC 6901 pointer to a member, each at most once.
-            t::D_PUBLIC_URL_PATH | t::D_CALLER_UPSTREAMS_PATH => {
+            // Plane 2.0: the positions core writes `public_url`, the caller's upstreams and (1.6 growth) its
+            // route auth facts at (`chains::prepare_with_id`): an RFC 6901 pointer to a member, each at most once.
+            t::D_PUBLIC_URL_PATH | t::D_CALLER_UPSTREAMS_PATH | t::D_ROUTE_AUTH_PATH => {
                 let (bad, seen) = if rec.tag == t::D_PUBLIC_URL_PATH {
                     (
                         DescribeInvalid("describe.public_url_path"),
                         &mut public_url_path,
+                    )
+                } else if rec.tag == t::D_ROUTE_AUTH_PATH {
+                    (
+                        DescribeInvalid("describe.route_auth_path"),
+                        &mut route_auth_path,
                     )
                 } else {
                     (
@@ -2844,6 +2850,29 @@ mod tests {
             ])
             .err(),
             Some(callers)
+        );
+    }
+
+    /// PLUG-NEEDS-2 r24: D_ROUTE_AUTH_PATH, the position core writes its route auth facts at, is an
+    /// RFC 6901 pointer to a member, at most once.
+    #[test]
+    fn a_plane_stating_its_route_auth_path_loads_and_a_bad_or_second_position_refuses() {
+        let stated = |items: &[(u16, &str)]| {
+            let mut r = Reply::new();
+            route(&mut r, 1, POST, 0, p::AUTH_PRINCIPAL, "/v1/message");
+            for (tag, text) in items {
+                r.put_text(*tag, text).unwrap();
+            }
+            describe(&r, p::ALL, 0)
+        };
+        assert!(stated(&[(t::D_ROUTE_AUTH_PATH, "/route_auth")]).is_ok());
+        let bad_path = DescribeInvalid("describe.route_auth_path");
+        for bad in ["", "route_auth", "/a~2b"] {
+            assert_eq!(stated(&[(t::D_ROUTE_AUTH_PATH, bad)]).err(), Some(bad_path));
+        }
+        assert_eq!(
+            stated(&[(t::D_ROUTE_AUTH_PATH, "/a"), (t::D_ROUTE_AUTH_PATH, "/b")]).err(),
+            Some(bad_path)
         );
     }
 

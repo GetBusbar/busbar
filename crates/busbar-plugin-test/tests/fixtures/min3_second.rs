@@ -753,6 +753,7 @@ pub fn spec<'a>(module: &'a str, name: &'a str, config: &'a [u8]) -> InstanceSpe
         limits: InstanceLimits::default(),
         public_url: None,
         caller_upstreams: &[],
+        route_auth: None,
     }
 }
 

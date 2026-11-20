@@ -924,6 +924,7 @@ impl AuthRig {
             limits: InstanceLimits::default(),
             public_url: None,
             caller_upstreams: &[],
+            route_auth: None,
             store_migration: None,
         }
     }

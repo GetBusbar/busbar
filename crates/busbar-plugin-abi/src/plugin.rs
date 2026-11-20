@@ -274,6 +274,11 @@ impl Describe<'_> {
     pub fn caller_upstreams_path(&mut self, pointer: &'static str) -> &mut Self {
         self.write(|w| w.put_text(crate::plane::tag::D_CALLER_UPSTREAMS_PATH, pointer))
     }
+    /// 1.6 growth, plane only: the config position where core writes the auth facts its configuration binds
+    /// to this instance's routes (D_ROUTE_AUTH_PATH). D_SCHEMA states `{"type": "object"}` there.
+    pub fn route_auth_path(&mut self, pointer: &'static str) -> &mut Self {
+        self.write(|w| w.put_text(crate::plane::tag::D_ROUTE_AUTH_PATH, pointer))
+    }
     /// A metric this plugin reports through METRIC records (D_METRIC, §12.17). kind = metric::MX_*.
     pub fn metric(
         &mut self,
