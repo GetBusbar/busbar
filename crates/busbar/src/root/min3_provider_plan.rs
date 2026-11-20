@@ -301,6 +301,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn refusal_text_unadmitted_auth_module_with_plugins_off_is_the_v155_text() {
+        let cfg = RootCfg::default();
+        assert!(!cfg.plugins.enabled);
+        let text = unadmitted_auth_refusal(&cfg, "corp-sso", "oidc-sso");
+        assert_eq!(
+            text,
+            busbar_kernel::preflight::identity_providers_need_plugins(
+                &[("corp-sso", "oidc-sso")],
+                &cfg.plugins.dir
+            )
+        );
+        assert!(text.starts_with(
+            "identity-providers.corp-sso (module 'oidc-sso') require(s) the plugin subsystem, \
+             but plugins.enabled is false (the default). With plugins off, a provider's \
+             `module:` must be one of the built-ins: keys"
+        ));
+        assert!(text.contains("Set plugins.enabled: true and place the signed `kind: auth`"));
+    }
+
+    #[test]
+    fn refusal_text_unadmitted_auth_module_with_plugins_on_stays_the_admission_refusal() {
+        let mut cfg = RootCfg::default();
+        cfg.plugins.enabled = true;
+        assert_eq!(
+            unadmitted_auth_refusal(&cfg, "corp-sso", "oidc-sso"),
+            "configured auth image is not admitted"
+        );
+    }
+
+    #[test]
     fn fills_preserve_operator_values_and_credential_reference() {
         let mut config = json::json!({"style":"bearer","credential":{"file":"key"},"settings":{"audience":"authored"}});
         fill_config(
