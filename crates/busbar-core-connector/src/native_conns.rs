@@ -479,6 +479,20 @@ pub(crate) fn dial_at(
     })
 }
 
+/// A credential in clear whose dial the operator's proxy would carry: refused as the credential's refusal
+/// ([`loopback_clear`] judges a direct dial only), nothing shown to the proxy.
+fn proxied_credential_refused(dial: &PendingDial, why: &mut Option<NeedRefusal>) -> ConnError {
+    crate::conns::egress_audit::dial_refused(
+        &dial.located.authority,
+        Some(dial.egress_class),
+        "plaintext",
+        None,
+        &mut None,
+    );
+    *why = Some(NeedRefusal::Policy(super::refusal_text::PLAINTEXT));
+    ConnError::AuthRefused
+}
+
 /// What a native failure answers the connection's caller.
 pub(crate) fn error_of(failure: &NativeFailure) -> ConnError {
     if failure.cause.stage == stage::DEADLINE {
