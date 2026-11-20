@@ -185,6 +185,7 @@ pub fn decode_describe(
     let mut headers: Vec<(u32, &str)> = Vec::new();
     let mut resource_routes: Vec<(u32, Vec<Box<str>>)> = Vec::new();
     let (mut public_url_path, mut caller_upstreams_path) = (false, false);
+    let mut route_auth_path = false;
     for rec in describe {
         let rec = rec.map_err(|_| DescribeInvalid("describe"))?;
         match rec.tag {
@@ -354,13 +355,18 @@ pub fn decode_describe(
                 }
                 d.checked_kinds.push(kind.into());
             }
-            // Plane 2.0: the positions core writes `public_url` and the caller's upstreams at
-            // (`chains::prepare_with_id`): an RFC 6901 pointer to a member, each at most once.
-            t::D_PUBLIC_URL_PATH | t::D_CALLER_UPSTREAMS_PATH => {
+            // Plane 2.0: the positions core writes `public_url`, the caller's upstreams and (1.6 growth) its
+            // route auth facts at (`chains::prepare_with_id`): an RFC 6901 pointer to a member, each at most once.
+            t::D_PUBLIC_URL_PATH | t::D_CALLER_UPSTREAMS_PATH | t::D_ROUTE_AUTH_PATH => {
                 let (bad, seen) = if rec.tag == t::D_PUBLIC_URL_PATH {
                     (
                         DescribeInvalid("describe.public_url_path"),
                         &mut public_url_path,
+                    )
+                } else if rec.tag == t::D_ROUTE_AUTH_PATH {
+                    (
+                        DescribeInvalid("describe.route_auth_path"),
+                        &mut route_auth_path,
                     )
                 } else {
                     (

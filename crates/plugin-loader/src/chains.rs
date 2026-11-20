@@ -520,6 +520,7 @@ pub(crate) struct OwnedSpec {
     limits: busbar_plugin_abi::host_side::caller::InstanceLimits,
     public_url: Option<String>,
     caller_upstreams: Vec<Box<str>>,
+    route_auth: Option<json::Value>,
 }
 
 impl OwnedSpec {
@@ -539,6 +540,7 @@ impl OwnedSpec {
             limits: s.limits,
             public_url: s.public_url.map(str::to_owned),
             caller_upstreams: s.caller_upstreams.to_vec(),
+            route_auth: s.route_auth.cloned(),
         }
     }
 
@@ -552,6 +554,7 @@ impl OwnedSpec {
             limits: self.limits,
             public_url: self.public_url.as_deref(),
             caller_upstreams: &self.caller_upstreams,
+            route_auth: self.route_auth.as_ref(),
         }
     }
 }
@@ -808,8 +811,9 @@ impl Registry {
     }
 
     /// Cold: the admitted image `s.identity` names, the config bound and its references resolved (§11.2 `open`:
-    /// `bind`, `resolve_refs`, the core values at D_PUBLIC_URL_PATH and D_CALLER_UPSTREAMS_PATH). The D_SCHEMA
-    /// check is the plugin's own `open`/`check` (the engine graph carries no JSON Schema validator).
+    /// `bind`, `resolve_refs`, the core values at D_PUBLIC_URL_PATH, D_CALLER_UPSTREAMS_PATH and
+    /// D_ROUTE_AUTH_PATH). The D_SCHEMA check is the plugin's own `open`/`check` (the engine graph carries no
+    /// JSON Schema validator).
     async fn prepare_with_id(
         &self,
         s: &InstanceSpec<'_>,
@@ -898,26 +902,37 @@ impl Registry {
             busbar_plugin_abi::export::tag::D_DEST_PATH,
         );
         let write_urls = s.public_url.is_some() && !urls.is_empty();
+        let write_auth = s.route_auth.is_some()
+            && !kind_paths(
+                KindCode::Plane,
+                busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH,
+            )
+            .is_empty();
         let marked = !marks.is_empty();
-        let (bound, dests) = if write_urls || !ups.is_empty() || !dest_paths.is_empty() || marked {
-            let mut v: json::Value = json::parse_value(resolved.as_slice()).map_err(|e| {
-                plan_error(format!("{}: the bound config is not JSON: {e}", s.name))
-            })?;
-            if marked {
-                insert_marker(&mut v, &marks, s.name)?;
-            }
-            entry
-                .described
-                .write_core_values(&mut v, s.public_url, s.caller_upstreams, s.name)?;
-            let dests = count_dests(&v);
-            if write_urls || !ups.is_empty() || marked {
-                (SecureVec::from(json::to_vec(&v).unwrap_or_default()), dests)
+        let (bound, dests) =
+            if write_urls || write_auth || !ups.is_empty() || !dest_paths.is_empty() || marked {
+                let mut v: json::Value = json::parse_value(resolved.as_slice()).map_err(|e| {
+                    plan_error(format!("{}: the bound config is not JSON: {e}", s.name))
+                })?;
+                if marked {
+                    insert_marker(&mut v, &marks, s.name)?;
+                }
+                entry.described.write_core_values(
+                    &mut v,
+                    s.public_url,
+                    s.caller_upstreams,
+                    s.route_auth,
+                    s.name,
+                )?;
+                let dests = count_dests(&v);
+                if write_urls || write_auth || !ups.is_empty() || marked {
+                    (SecureVec::from(json::to_vec(&v).unwrap_or_default()), dests)
+                } else {
+                    (resolved, dests)
+                }
             } else {
-                (resolved, dests)
-            }
-        } else {
-            (resolved, 0)
-        };
+                (resolved, 0)
+            };
         Ok(Prepared {
             id,
             header,
