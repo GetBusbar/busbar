@@ -624,6 +624,15 @@ pub fn resolve(
     let mut catalogs = BTreeMap::new();
     for schema in &schemas {
         let plane = schema.plane;
+        // LAW 7 (ONE-PATH.md:26-28): a plane whose section the document does not write is not
+        // opened, so it has no catalog for a request to select.
+        if !deploy
+            .instance_sections
+            .get(plane.instance.as_str())
+            .is_some_and(|section| !section.is_null())
+        {
+            continue;
+        }
         let mut plan = CatalogPlan {
             instance: plane.instance.clone(),
             image: plane.image.clone(),

@@ -333,9 +333,6 @@ mod kernel_application_central2_rate_apply;
 #[path = "kernel_application/central2_root_rules.rs"]
 mod kernel_application_central2_root_rules;
 
-#[path = "kernel_application/central2_router_boundaries.rs"]
-mod kernel_application_central2_router_boundaries;
-
 #[path = "kernel_application/central2_validator_order.rs"]
 mod kernel_application_central2_validator_order;
 

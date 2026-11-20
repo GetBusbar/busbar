@@ -524,3 +524,87 @@ fn only_the_scrape_sinks_operator_route_answers_the_admin_text_scrape() {
     .unwrap();
     assert!(granted_elsewhere.admin_scrape("/exports/metrics").is_none());
 }
+
+/// The sink that answers a handed-off scrape and keeps the headers it was handed.
+#[derive(Default)]
+struct ScrapeSink {
+    headers: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+impl PluginHttpDispatch for ScrapeSink {
+    fn handle_http(&self, req: &EndpointRequest) -> EndpointResponse {
+        *self.headers.lock().unwrap() = req.headers.clone();
+        EndpointResponse {
+            status: 200,
+            headers: vec![("content-type".into(), "text/plain; version=0.0.4".into())],
+            body: format!("sink_scrape{{path=\"{}\"}} 1\n", req.path).into_bytes(),
+        }
+    }
+}
+
+/// PLUG-NEEDS r47 (CC-40): core's admin handler hands the text scrape of `/metrics` and
+/// `/metrics/hooks` to the admitted scrape sink's operator route, which receives the caller's
+/// `Accept` and no other header; with no such route core keeps the scrape (`None`).
+#[tokio::test]
+async fn admin_text_scrape_hands_the_scrape_to_the_admitted_route_with_accept_only() {
+    let sink = Arc::new(ScrapeSink::default());
+    let routes = |auth: RouteAuth| {
+        build_route_table(
+            ["/metrics", "/metrics/hooks"]
+                .into_iter()
+                .map(|path| RouteDecl {
+                    scrape: true,
+                    dispatch: sink.clone(),
+                    ..decl(
+                        "metrics",
+                        RouteKind::Export,
+                        path,
+                        RouteMethod::Get,
+                        auth,
+                        "x",
+                    )
+                })
+                .collect(),
+        )
+        .unwrap()
+    };
+    let accept = axum::http::HeaderValue::from_static("application/openmetrics-text");
+    for path in ["/metrics", "/metrics/hooks"] {
+        let mut app = crate::inbound::native::tests::app();
+        Arc::get_mut(&mut app).expect("a fresh app").plugin_routes =
+            Arc::new(routes(RouteAuth::Admin));
+        let answer = admin_text_scrape(app, path, Some(&accept))
+            .await
+            .expect("the admitted scrape route answers");
+        assert_eq!(answer.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        assert_eq!(
+            body,
+            format!("sink_scrape{{path=\"{path}\"}} 1\n").as_bytes()
+        );
+        assert_eq!(
+            *sink.headers.lock().unwrap(),
+            [(
+                "accept".to_owned(),
+                "application/openmetrics-text".to_owned()
+            )],
+            "the sink sees the caller's Accept and nothing else"
+        );
+        for auth in [RouteAuth::None, RouteAuth::Key] {
+            let mut app = crate::inbound::native::tests::app();
+            Arc::get_mut(&mut app).expect("a fresh app").plugin_routes = Arc::new(routes(auth));
+            assert!(
+                admin_text_scrape(app, path, Some(&accept)).await.is_none(),
+                "{path}: a data-listener scrape route leaves the admin scrape to core"
+            );
+        }
+        assert!(
+            admin_text_scrape(crate::inbound::native::tests::app(), path, Some(&accept))
+                .await
+                .is_none(),
+            "{path}: no scrape route, core encodes it"
+        );
+    }
+}
