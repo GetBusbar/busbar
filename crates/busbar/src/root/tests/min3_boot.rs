@@ -867,3 +867,220 @@ fn a_marked_instance_changes_nothing_outside_its_marked_slots() {
         );
     }
 }
+
+/// P095 (cut-root/TESTS.tsv:90): a root unit's book step runs only when the unit opens the book; a
+/// unit that opens none and still carries a step would make a second boot-time read of what the
+/// serving path already reads. The node unit is always linked and carries one, so the walk is not
+/// empty.
+#[test]
+fn only_a_unit_that_opens_the_book_has_a_book_step() {
+    assert!(
+        crate::ROOT_UNITS.iter().any(|unit| unit.on_book.is_some()),
+        "the node unit's book step is linked"
+    );
+    for unit in crate::ROOT_UNITS {
+        assert!(
+            unit.on_book.is_none() || unit.opens_book,
+            "a root unit that opens no book carries a book step"
+        );
+    }
+}
+
+/// P095 (cut-root/TESTS.tsv:371): a plane's inbound need binds at the `listen` of the settings block
+/// its `target_from` names inside the plane's section; an outbound need binds nothing; a plane whose
+/// section is absent binds nothing; a bad or unset `listen` refuses naming the setting.
+#[test]
+fn a_planes_inbound_need_binds_at_the_listen_its_block_states() {
+    use crate::root::loader::boot::{select, BindOwner, Candidate, Origin, Uses};
+    use busbar_contract::conn::codes::{DIRECTION_INBOUND, DIRECTION_OUTBOUND};
+    use busbar_contract::rendering::{ReadBlob, ReadNeed};
+    fn need(direction: u32, transport: &str, target_from: &str) -> ReadNeed {
+        ReadNeed {
+            direction,
+            egress_class: 0,
+            transport: transport.into(),
+            auth: String::new(),
+            target_from: target_from.into(),
+            trust_from: String::new(),
+            details: ReadBlob {
+                fmt: 0,
+                flags: 0,
+                bytes: Vec::new(),
+            },
+            timeout_ms: 0,
+            keep_mode: busbar_contract::conn::codes::KEEP_NAMED,
+            keep_response_headers: Vec::new(),
+            deny_response_headers: Vec::new(),
+        }
+    }
+    fn plane_with(needs: Vec<ReadNeed>) -> Vec<Candidate> {
+        vec![Candidate {
+            kind: KindCode::Plane,
+            name: "inst".into(),
+            version: "1.0.0".into(),
+            aliases: Vec::new(),
+            sugar: Vec::new(),
+            verbs: vec!["a-section".into()],
+            selecting: Vec::new(),
+            schemes: Vec::new(),
+            needs,
+            stated: Vec::new(),
+            origin: Origin::Dropped {
+                file: "inst.tar.gz".into(),
+                bytes: Arc::new(Vec::new()),
+            },
+            disk: false,
+            orders: true,
+        }]
+    }
+    fn plan(
+        doc: &serde_json::Value,
+        candidates: &[Candidate],
+    ) -> Result<crate::root::boot::ListenerNeeds, String> {
+        let selected = select(&Uses::of(doc), candidates);
+        crate::root::boot::listener_needs(doc, candidates, &selected, Vec::new())
+    }
+    let needs = vec![
+        need(DIRECTION_OUTBOUND, "out-t", "far"),
+        need(DIRECTION_INBOUND, "in-t", "media"),
+    ];
+    let doc = serde_json::json!({"a-section": {
+        "far": {"listen": "127.0.0.1:7000"},
+        "media": {"listen": "127.0.0.1:7001"},
+        "quiet": {},
+    }});
+    let bound = plan(&doc, &plane_with(needs.clone())).expect("binds");
+    assert_eq!(
+        bound.binds.len(),
+        1,
+        "only the inbound need binds: {:?}",
+        bound.binds
+    );
+    let bind = &bound.binds[0];
+    assert_eq!(bind.transport, "in-t");
+    assert_eq!(bind.at, "a-section.media");
+    assert_eq!(bind.listen, "127.0.0.1:7001".parse().unwrap());
+    assert!(
+        matches!(&bind.owner, BindOwner::Need { instance, kind: KindCode::Plane, need: 1 } if instance == "inst"),
+        "{:?}",
+        bind.owner
+    );
+    assert_eq!(bound.needs.len(), 1);
+    assert_eq!(
+        (bound.needs[0].at.as_str(), bound.needs[0].need),
+        ("a-section.media", 1)
+    );
+
+    let absent = plan(&serde_json::json!({}), &plane_with(needs.clone())).expect("no section");
+    assert!(
+        absent.binds.is_empty() && absent.needs.is_empty(),
+        "a plane whose section is absent binds nothing: {absent:?}"
+    );
+
+    assert_eq!(
+        plan(
+            &serde_json::json!({"a-section": {"media": {"listen": "nowhere"}}}),
+            &plane_with(needs.clone()),
+        )
+        .unwrap_err(),
+        "a-section.media.listen: not an ip:port address"
+    );
+    let mut incomplete = needs.clone();
+    incomplete.push(need(DIRECTION_INBOUND, "quiet-t", "quiet"));
+    assert_eq!(
+        plan(&doc, &plane_with(incomplete)).unwrap_err(),
+        "a-section.quiet.listen: not set"
+    );
+    assert_eq!(
+        plan(&doc, &plane_with(vec![need(DIRECTION_INBOUND, "lone-t", "elsewhere")]))
+            .unwrap_err(),
+        "a-section.elsewhere: not set; an inbound listener needs `listen`"
+    );
+    let undeclared = plan(&doc, &plane_with(vec![need(DIRECTION_INBOUND, "bare-t", "")]))
+        .unwrap_err();
+    assert!(
+        undeclared.starts_with("a-section.") && undeclared.contains("names no settings block"),
+        "{undeclared}"
+    );
+}
+
+/// P095 (cut-root/TESTS.tsv:630, docs/plugins.md "Plane sections ... are process-lifetime"): a plane
+/// image dropped into `plugins.dir` after process start was not loaded by this process, so a read
+/// that writes its first section is refused whole with the restart refusal (the refusal comes before
+/// the typed parse, so nothing is changed); at the next start the same image is registered, its
+/// section counts, and the plane is one served instance configured with that section.
+#[test]
+fn a_first_section_of_an_unloaded_plane_is_refused_whole_and_served_after_a_restart() {
+    use crate::root::test_plugins;
+    use busbar_kernel::config::grammar::{ItemKind, Standing};
+    const FILE: &str = "unloaded-plane.tar.gz";
+    const MODULE: &str = "unloaded-plane-module";
+    let release = test_plugins::key(0x5b);
+    let policy = test_plugins::release_policy(&release);
+    let dir = test_plugins::scratch("unloaded-plane-first-section");
+    let first_start = test_plugins::boot_with(&dir, &policy);
+    assert!(first_start.loadable().is_empty(), "nothing to load at start");
+    let running = crate::root::boot::Registered {
+        planes: Vec::new(),
+        start: Some(&first_start),
+    };
+    std::fs::write(
+        dir.join(FILE),
+        test_plugins::signed(
+            &release,
+            test_plugins::manifest("plane", MODULE, "busbar"),
+            b"the dropped-in image",
+        ),
+    )
+    .unwrap();
+    let read = test_plugins::boot_with(&dir, &policy);
+    assert_eq!(read.loadable().len(), 1, "the dropped-in plane is admitted");
+    let section = |items: &[busbar_kernel::config::grammar::Item]| {
+        items
+            .iter()
+            .find(|item| item.kind == ItemKind::Section && item.name == MODULE)
+            .cloned()
+            .expect("the plane's section is judged")
+    };
+    let items = crate::root::boot::classify_against(&running, &read, None);
+    assert_eq!(section(&items).standing, Standing::Unregistered);
+    let refusal = busbar_kernel::config::Grammar::empty()
+        .with_items(items)
+        .item_refusal(ItemKind::Section, MODULE)
+        .expect("a first section of a plane this process did not load is refused");
+    assert_eq!(
+        refusal,
+        format!(
+            "`{MODULE}:` is the section of `{MODULE}`, which this process did not load at start; \
+             a first `{MODULE}:` cannot take effect on a running process, so the change was \
+             refused and nothing was changed: write it in the config file and restart."
+        )
+    );
+
+    let restarted = crate::root::boot::Registered {
+        planes: vec![(MODULE.to_owned(), Some(FILE.to_owned()))],
+        start: Some(&read),
+    };
+    let items = crate::root::boot::classify_against(&restarted, &read, None);
+    assert_eq!(section(&items).standing, Standing::Counts);
+    assert_eq!(
+        busbar_kernel::config::Grammar::empty()
+            .with_items(items)
+            .item_refusal(ItemKind::Section, MODULE),
+        None,
+        "after the restart its section counts"
+    );
+    let mut sections = std::collections::BTreeMap::new();
+    sections.insert(
+        MODULE,
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>("entry: {}\n").unwrap(),
+    );
+    let planes = plane_instances(&[plane(MODULE, "")], &sections, &Default::default()).unwrap();
+    assert_eq!(planes.len(), 1);
+    assert_eq!(
+        (planes[0].name.as_str(), planes[0].config.as_slice()),
+        (MODULE, &br#"{"entry":{}}"#[..]),
+        "served after the restart, configured with the section"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
