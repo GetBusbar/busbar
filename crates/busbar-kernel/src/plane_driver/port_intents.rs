@@ -1207,12 +1207,10 @@ impl<'h> Resolver<'h> {
             let Intent::Entitle { check, grant } = intent else {
                 continue;
             };
-            let granted = self
-                .principal
-                .is_some_and(|p| {
-                    self.host
-                        .entitle_admitted(p.identity, self.admitted, lent.text(*grant))
-                });
+            let granted = self.principal.is_some_and(|p| {
+                self.host
+                    .entitle_admitted(p.identity, self.admitted, lent.text(*grant))
+            });
             let put =
                 encode_entitle_answers(reply.get_or_insert_with(Reply::new), &[(*check, granted)]);
             debug_assert!(put.is_ok(), "ENTITLE_ANS records fit a Reply");
@@ -1486,7 +1484,9 @@ impl<'h> Resolver<'h> {
             let granted = match self.principal {
                 Some(p)
                     if !self.anonymous
-                        && self.host.entitle_admitted(p.identity, self.admitted, resource) =>
+                        && self
+                            .host
+                            .entitle_admitted(p.identity, self.admitted, resource) =>
                 {
                     Some(p)
                 }
