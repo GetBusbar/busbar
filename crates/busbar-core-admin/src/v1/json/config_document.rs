@@ -540,8 +540,6 @@ fn shadowed_path(doc: &OverlayDoc, patch: &DocumentPatch) -> Result<Option<Strin
             admin_listen,
             admin_tls,
             admin_require_mtls,
-            rate_card,
-            per_request_fee,
             store
         );
         macro_rules! fields { ($($field:ident),+ $(,)?) => { $(
