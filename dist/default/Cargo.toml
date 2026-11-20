@@ -398,10 +398,6 @@ node = "plane_node"
 [package.metadata.busbar.root-test-sources]
 source_file = "busbar-secret-file"
 
-[package.metadata.busbar.test-source-contexts]
-admin_application = "busbar-hook-webrequest"
-migration_table_hook = "busbar-hook-webrequest"
-
 [package.metadata.busbar.test-linked]
 # The secret sources the cross-plane tests read references through: the native secret images the
 # root links, so a test reads the source shorthand those sources declare.
@@ -428,7 +424,6 @@ busbar-transport-stdio = "since 1.6.0 the engine itself runs and frames `transpo
 serde_json = { workspace = true }
 
 [dev-dependencies]
-busbar-hook-webrequest = { workspace = true }
 busbar-store-sqlite = { workspace = true }
 busbar-store-postgres = { workspace = true }
 busbar-hook-ranking = { workspace = true }
@@ -590,10 +585,6 @@ resolver = "2"
 members = ["."]
 
 [workspace.dependencies]
-# Test-only (dev-dependency): its admin_application and migration_table_hook root test sources. house/oss-green
-# 4a91545 re-aims them onto the current root fixtures and hook model (the door-era bea7485 named removed root items);
-# line/all 5d10b41 ports admin_application onto the native path (the hook as the MIN-3 image test-libs builds).
-busbar-hook-webrequest = { git = "https://git.getbusbar.dev/GetBusbar/busbar-hook-webrequest", rev = "5346d94875392ef82ad0ccf67c1871b82ed3bb81" }
 busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite", rev = "29dc44abfe76205f919ca6f044b8006a6d7a70a1" }
 busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "dcc867e2a15a6c550e31aae1d990e9d586a563e3" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
