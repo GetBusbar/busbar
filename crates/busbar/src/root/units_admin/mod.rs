@@ -677,6 +677,8 @@ pub(crate) struct CoreGovernance {
     /// Host-only, per request: the kernel wrote this request's typed trust audit row (A-C4b).
     trust_audited: Arc<std::sync::atomic::AtomicBool>,
     effect: Option<(busbar_kernel::auth::effect::Context, EffectAdmission)>,
+    /// The dated rate-card history `amend-rate-history` corrects: the root's own card.
+    history: &'static crate::root::kernel::RootHistory,
 }
 
 impl CoreGovernance {
@@ -710,7 +712,17 @@ impl CoreGovernance {
             resolved_principal: None,
             trust_audited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             effect: None,
+            history: &*crate::root::kernel::ROOT_CARD,
         }
+    }
+
+    /// A history of the test's own in place of the root card, so a route-level test amends a
+    /// history nothing else shares.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn correcting(mut self, history: &'static crate::root::kernel::RootHistory) -> Self {
+        self.history = history;
+        self
     }
 
     #[must_use]
@@ -847,7 +859,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
         };
         if verb == KernelVerb::AmendRateHistory {
             return amend_rate_history_effect(
-                &crate::root::kernel::ROOT_CARD,
+                self.history,
                 self.amendments.as_deref(),
                 request,
                 self.request.at(),
