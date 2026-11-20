@@ -16,6 +16,7 @@ use super::provider_catalog::{CatalogPlan, RouteKind};
 use crate::cost::CostModel;
 use crate::governance::{AdmitGrant, GovState, PLANE_LANE_SEP};
 use crate::host_services::InvocationContext;
+use crate::plane_grants::grant::approves;
 use crate::resource_admission::SelectedResources;
 
 #[path = "request_registration.rs"]
@@ -314,9 +315,10 @@ impl RequestRoutes {
 
     /// Whether `key` may use the operator domain `name` (K2). A declared kind checks the
     /// key's grant of that kind. With no declared kind, a keyed unit is admitted only by an
-    /// unrestricted key or by its own non-empty authorized selection, which then narrows
+    /// unscoped key or by its own non-empty authorized selection, which then narrows
     /// the walk to the selected tuples; `None` never means allow.
-    /// The admission walk and the current-key re-check both use this one rule.
+    /// The admission walk and the current-key re-check both use this one rule, and it is the
+    /// one Approve judgement ENTITLE answers by ([`crate::plane_grants::grant`]).
     fn scope_admits(
         &self,
         key: &VirtualKey,
@@ -328,20 +330,17 @@ impl RequestRoutes {
                 selected.scope_allowed(key)
                     && self
                         .scope_kind
-                        .as_ref()
-                        .is_none_or(|kind| key.scope_allowed(kind, name))
+                        .as_deref()
+                        .is_none_or(|kind| approves(key, Some(kind), name))
             }
             None => self.key_admits(key, name),
         }
     }
 
     /// The key's own grant of `name` in this seat's declared kind. With no declared kind,
-    /// only an unrestricted key holds it.
+    /// only an unscoped key holds it.
     fn key_admits(&self, key: &VirtualKey, name: &str) -> bool {
-        match &self.scope_kind {
-            Some(kind) => key.scope_allowed(kind, name),
-            None => key.allowed_scopes.is_none(),
-        }
+        approves(key, self.scope_kind.as_deref(), name)
     }
 
     // Catalog and registration walks are ordinary pool/direct scope. Member-granted pools are
