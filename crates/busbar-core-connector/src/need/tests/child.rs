@@ -135,7 +135,11 @@ fn caller(name: &'static str, kind: KindCode, deadline: Instant) -> Caller<'stat
 }
 
 fn hook() -> Caller<'static> {
-    caller(HOOK, KindCode::Hook, Instant::now() + Duration::from_secs(30))
+    caller(
+        HOOK,
+        KindCode::Hook,
+        Instant::now() + Duration::from_secs(30),
+    )
 }
 
 fn answered() -> Result<ChildReply, NeedErr> {
@@ -268,18 +272,14 @@ async fn concurrent_asks_share_the_one_child() {
     let p = parent(&route, Some(grant()), true);
     let cx = hook();
     let (a, b, ()) = hook_child::serving(Some(Arc::clone(&p)), async {
-        tokio::join!(
-            child_answer(&cx, b"a"),
-            child_answer(&cx, b"b"),
-            async {
-                tokio::task::yield_now().await;
-                route.release(NestReply::Answered {
-                    status: 200,
-                    fields: Vec::new(),
-                    body: ANSWER.to_vec(),
-                });
-            }
-        )
+        tokio::join!(child_answer(&cx, b"a"), child_answer(&cx, b"b"), async {
+            tokio::task::yield_now().await;
+            route.release(NestReply::Answered {
+                status: 200,
+                fields: Vec::new(),
+                body: ANSWER.to_vec(),
+            });
+        })
     })
     .await;
     assert_eq!(a, answered());

@@ -73,11 +73,7 @@ pub trait ServingPlanes {
 /// `operation` and `target` select exactly one route that plane declares, and `target_binding` is
 /// one member that route's walk can reach. Anything else is refused, naming the hook. The hook's
 /// own settings are never read.
-pub fn check_grant(
-    hook: &str,
-    grant: &Grant,
-    planes: &dyn ServingPlanes,
-) -> Result<(), String> {
+pub fn check_grant(hook: &str, grant: &Grant, planes: &dyn ServingPlanes) -> Result<(), String> {
     let at = format!("hooks.{hook}.child_dispatch");
     grant.validate().map_err(|why| format!("{at}: {why}"))?;
     if !planes.declares_term(&grant.plane) {

@@ -63,7 +63,12 @@ fn readme_grant() -> Grant {
 
 /// Planes as declared: (root term, [(operation, target, members)]). A target is served by a route
 /// whose pattern is that exact path or ends in `/*` over it.
-struct Declared(Vec<(&'static str, Vec<(&'static str, &'static str, Vec<&'static str>)>)>);
+struct Declared(
+    Vec<(
+        &'static str,
+        Vec<(&'static str, &'static str, Vec<&'static str>)>,
+    )>,
+);
 
 impl ServingPlanes for Declared {
     fn declares_term(&self, term: &str) -> bool {
@@ -92,13 +97,17 @@ fn decisions() -> Declared {
             "decisions",
             vec![("POST", "/classify", vec!["classifier", "small"])],
         ),
-        ("pools", vec![("POST", "/v1/chat/completions", vec!["large"])]),
+        (
+            "pools",
+            vec![("POST", "/v1/chat/completions", vec!["large"])],
+        ),
     ])
 }
 
 #[test]
 fn need_child_the_readme_block_loads_and_its_grant_is_admitted() {
-    let defs: HookDefs = busbar_contract::yaml::from_str(README_BLOCK).expect("the README block loads");
+    let defs: HookDefs =
+        busbar_contract::yaml::from_str(README_BLOCK).expect("the README block loads");
     let def = &defs["complexity"];
     assert_eq!(def.child_dispatch.as_ref(), Some(&readme_grant()));
     // Core's key, never the hook's settings: the settings carry no grant field.
@@ -108,7 +117,11 @@ fn need_child_the_readme_block_loads_and_its_grant_is_admitted() {
         .iter()
         .any(|key| key == "child_dispatch"));
     let cfg = super::super::hook_cfg_from_def(def).expect("lowered");
-    assert_eq!(cfg.child_dispatch, Some(readme_grant()), "the runtime hook keeps the grant");
+    assert_eq!(
+        cfg.child_dispatch,
+        Some(readme_grant()),
+        "the runtime hook keeps the grant"
+    );
     check_grant("complexity", &readme_grant(), &decisions()).expect("the README grant is admitted");
 }
 
@@ -121,7 +134,10 @@ fn need_child_a_hook_without_child_dispatch_has_no_grant() {
 
 #[test]
 fn need_child_an_unknown_key_in_the_grant_is_refused() {
-    let block = README_BLOCK.replace("    max_children: 1\n", "    max_children: 1\n    url: https://x\n");
+    let block = README_BLOCK.replace(
+        "    max_children: 1\n",
+        "    max_children: 1\n    url: https://x\n",
+    );
     assert!(busbar_contract::yaml::from_str::<HookDefs>(&block).is_err());
 }
 
@@ -174,7 +190,10 @@ fn need_child_a_binding_that_is_no_member_is_refused() {
         ..readme_grant()
     };
     let err = check_grant("complexity", &grant, &decisions()).expect_err("refused");
-    assert!(err.contains("hooks.complexity.child_dispatch.target_binding"), "{err}");
+    assert!(
+        err.contains("hooks.complexity.child_dispatch.target_binding"),
+        "{err}"
+    );
     assert!(err.contains("`large`"), "{err}");
 }
 
