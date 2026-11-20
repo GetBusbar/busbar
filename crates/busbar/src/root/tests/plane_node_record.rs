@@ -470,7 +470,10 @@ async fn a_served_unit_seals_the_dials_its_walk_reported() {
     let key = rig.open(1);
     rig.answered(key, 200, Some(1_000_000), 2_000_000, 2);
     let record = rig.seal(key, Outcome::Completed).await;
-    assert_eq!(record.unit.status, 200, "the status the caller was answered");
+    assert_eq!(
+        record.unit.status, 200,
+        "the status the caller was answered"
+    );
     assert_eq!(record.unit.attempts_total, 2, "two dials, two attempts");
     let kinds: Vec<_> = record
         .unit

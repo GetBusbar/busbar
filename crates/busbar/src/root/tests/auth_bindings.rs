@@ -110,9 +110,10 @@ fn the_kernel_answers_to_the_root_words_once_handed_in() {
         words.principal_id
     );
 
+    // ADMIN-API r5 section 2.1: with `auth.admin_auth` absent the admin chain is `[<operator>, keys]`.
     assert_eq!(
         busbar_kernel::config::default_admin_auth_names(),
-        [words.provider]
+        [words.provider, "keys"]
     );
     assert_eq!(
         busbar_kernel::config::builtin_identity_providers(),

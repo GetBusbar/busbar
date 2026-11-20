@@ -383,12 +383,15 @@ fn etag_basis(k: &VirtualKey) -> Value {
         .flatten()
         .filter(|s| s.kind != "pool")
     {
-        by_kind
-            .entry(busbar_contract::records::scope_kinds::wire_field_for(
-                &s.kind,
-            ))
-            .or_default()
-            .push(s.value.as_str());
+        // Each kind under its plane's grant name, `allowed_<root term>`: the kinds of one plane
+        // share it, each item stated once. A kind no loaded plane declares has no name to state.
+        let Some(field) = busbar_kernel::plane_grants::grant::grant_field(&s.kind) else {
+            continue;
+        };
+        let values = by_kind.entry(field).or_default();
+        if !values.contains(&s.value.as_str()) {
+            values.push(s.value.as_str());
+        }
     }
     for (field, values) in by_kind {
         meta[field] = json!(values);
@@ -536,7 +539,7 @@ async fn key_view_of(
 
 /// The one spelling of "every item of this kind" in a grant is `["*"]` (GRANT-SCOPE rule 3): `*`
 /// is legal only as the sole member of one kind's list, and no item of any kind is named `*`.
-/// `primary` is the `allowed_pools` member, `plane` every other `allowed_<kind>s` member.
+/// `primary` is the `allowed_pools` member, `plane` every plane grant (`allowed_<root term>`) member.
 fn wildcard_refusal(
     primary: Option<&[String]>,
     plane: Option<&[busbar_contract::records::ScopeRef]>,
@@ -566,16 +569,19 @@ fn lift_plane_grants(
     let Value::Object(mut fields) = body else {
         return Some((body, None));
     };
-    let grant_fields: Vec<(String, String)> = fields
+    let grant_fields: Vec<(String, Vec<String>)> = fields
         .keys()
         .filter_map(|field| {
-            busbar_kernel::governance::plane_grant_kind(field).map(|kind| (field.clone(), kind))
+            busbar_kernel::governance::plane_grant_kinds(field).map(|kinds| (field.clone(), kinds))
         })
         .collect();
     let mut plane: Option<Vec<busbar_contract::records::ScopeRef>> = None;
-    for (field, kind) in grant_fields {
+    for (field, kinds) in grant_fields {
         let value = fields.remove(&field)?;
-        if !busbar_kernel::governance::plane_declares_kind(&kind) {
+        if !kinds
+            .iter()
+            .all(|kind| busbar_kernel::governance::plane_declares_kind(kind))
+        {
             return None;
         }
         if value.is_null() {
@@ -583,11 +589,13 @@ fn lift_plane_grants(
         }
         let names = value.as_array()?;
         let list = plane.get_or_insert_with(Vec::new);
-        for name in names {
-            list.push(busbar_contract::records::ScopeRef {
-                kind: kind.clone(),
-                value: name.as_str()?.to_string(),
-            });
+        for kind in &kinds {
+            for name in names {
+                list.push(busbar_contract::records::ScopeRef {
+                    kind: kind.clone(),
+                    value: name.as_str()?.to_string(),
+                });
+            }
         }
     }
     Some((Value::Object(fields), plane))

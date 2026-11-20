@@ -54,24 +54,35 @@ fn every_kind_is_judged_by_the_same_rule() {
     }
 }
 
-/// The grant key is built only as `allowed_` + the declared kind + `s`: a plane declaring a kind
-/// core never heard of (`zed`) is judged by `allowed_zeds`, read like every other kind; and the
+/// The grant key is built only as `allowed_` + the declaring plane's root term: a plane whose root
+/// term is `zeta` declaring a kind core never heard of (`zed`) is judged by `allowed_zeta`, read
+/// like every other kind, and never by the kind with an `s` appended (`allowed_zeds`); and the
 /// authz files of this package name no kind of their own.
 #[test]
 fn grant_key_has_no_literal() {
+    crate::plane_grants::grant::declare_root_term("zeta", ["zed"]);
     let mut binding = crate::config::RoleBindingCfg::default();
     binding
         .plane_grants
-        .insert("allowed_zeds".to_owned(), vec!["z1".to_owned()]);
+        .insert("allowed_zeta".to_owned(), vec!["z1".to_owned()]);
     assert_eq!(
         binding.kind_grant("zed"),
         Some(&["z1".to_owned()][..]),
-        "kind `zed` is granted by `allowed_zeds`"
+        "kind `zed` is granted by `allowed_zeta`"
+    );
+    let mut misspelt = crate::config::RoleBindingCfg::default();
+    misspelt
+        .plane_grants
+        .insert("allowed_zeds".to_owned(), vec!["z1".to_owned()]);
+    assert_eq!(
+        misspelt.kind_grant("zed"),
+        None,
+        "`allowed_zeds` is not the grant name of kind `zed`"
     );
     assert_eq!(
         binding.kind_grant("other"),
         None,
-        "an absent field grants every value"
+        "an absent field states no list"
     );
 
     // The word is assembled so this file does not hold it either.

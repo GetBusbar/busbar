@@ -515,10 +515,10 @@ pub(crate) fn probe(
 ) -> Option<Probed> {
     let axis = axis()?;
     let (streams, problems, recorder) = match sink_settings(axis, module, settings) {
-        Ok(cfg) => axis.probe(module, name, &cfg)?,
+        Ok(cfg) => axis.probe(module, name, &cfg, read)?,
         Err(e) => {
             let written = settings.prepare();
-            let (streams, _, _) = axis.probe(module, name, &written)?;
+            let (streams, _, _) = axis.probe(module, name, &written, read)?;
             (streams, vec![format!("export.{name}.settings: {e}")], None)
         }
     };
@@ -587,8 +587,10 @@ pub(crate) fn declared_streams(bytes: &[u8]) -> Vec<ExportStream> {
         .collect()
 }
 
-pub(crate) fn linked_modules() -> Vec<String> {
-    axis().map(|axis| axis.linked_modules()).unwrap_or_default()
+pub(crate) fn linked_modules(read: Option<&(dyn std::any::Any + Send + Sync)>) -> Vec<String> {
+    axis()
+        .map(|axis| axis.linked_modules(read))
+        .unwrap_or_default()
 }
 
 pub(crate) fn one_instance(module: &str) -> bool {

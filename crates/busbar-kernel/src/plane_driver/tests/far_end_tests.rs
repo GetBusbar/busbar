@@ -42,6 +42,9 @@ enum Script {
     /// the transport's fault reading of it); a success then completes, any other status then FAILS
     /// the stream, as such a transport reports a non-success end.
     Ended(u32, WireStatusClass, Option<WireFault>, Vec<&'static [u8]>),
+    /// An answer of this status, with this fault reading, whose head carries these field lines
+    /// (`name: value\r\n` each) and no body.
+    Headed(u32, Option<WireFault>, &'static [u8]),
     Silent,
     Refused,
     /// The open answers this error, after the dial was asked for.
@@ -238,6 +241,16 @@ impl Conns for Table {
                 }
                 (pieces, bytes)
             }
+            Script::Headed(status, fault, fields) => (
+                VecDeque::from([
+                    Piece {
+                        fault,
+                        ..piece(PieceKind::Fields, fields.len(), Some((status, None)))
+                    },
+                    piece(PieceKind::Completion, 0, None),
+                ]),
+                VecDeque::from([fields.to_vec(), Vec::new()]),
+            ),
             Script::Broken(status, chunks) => {
                 self.broken.lock().unwrap().insert(id);
                 let mut pieces = VecDeque::new();
@@ -1556,6 +1569,57 @@ async fn an_answered_failure_of_an_at_most_once_operation_is_not_retried_elsewhe
             .any(|(_, o)| matches!(o, Outcome::Transient { .. })),
         "the breaker still records the answered failure: {observed:?}"
     );
+}
+
+/// C31 (docs/security.md:288-290): a redirect's target never reaches the plane. An at-most-once
+/// operation's answered failure is relayed as it came, but a failing answer's `location` names a
+/// destination the guard never judged and is never kept; a success's `location` (a created resource)
+/// is kept as the plane's keep rule says, and the rule's other fields reach the plane either way.
+#[tokio::test]
+async fn a_failing_answers_location_never_reaches_the_plane() {
+    const HEAD: &[u8] = b"location: http://elsewhere.test/v1/chat\r\nx-request-id: r1\r\n";
+    for (status, fault, location_kept) in
+        [(302, Some(WireFault::Transient), false), (201, None, true)]
+    {
+        let mut r = rig(
+            &[("a.test", Script::Headed(status, fault, HEAD))],
+            OnExhausted::Status503,
+            None,
+        );
+        for route in r.egress.routes.values_mut() {
+            route.keep = super::ResponseKeep {
+                mode: busbar_contract::abi::host::conn::connector::KEEP_ALL_EXCEPT_DENIED,
+                ..super::ResponseKeep::default()
+            };
+        }
+        let t = token();
+        let far = r.egress.unit(UnitRoute {
+            once: true,
+            ..route()
+        });
+        let Pick::Member { .. } = far.member(&t, 1).await else {
+            panic!("a member")
+        };
+        assert!(far.send(&t, request()).await);
+        let head = far.next(&t).await.expect("a piece");
+        assert!(!head.fail_over, "{status}: {head:?}");
+        assert_eq!(head.status.map(|s| s.0), Some(status));
+        let names: Vec<&[u8]> = head.head.iter().map(|(n, _)| n.as_slice()).collect();
+        assert!(
+            names.contains(&b"x-request-id".as_slice()),
+            "{status}: the plane's keep rule still holds: {names:?}"
+        );
+        assert_eq!(
+            names.contains(&b"location".as_slice()),
+            location_kept,
+            "{status}: {names:?}"
+        );
+        assert_eq!(
+            r.table.opened.lock().unwrap().len(),
+            1,
+            "{status}: one dial, the location's target is never dialled"
+        );
+    }
 }
 
 #[tokio::test]

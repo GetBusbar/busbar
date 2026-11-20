@@ -1752,7 +1752,7 @@ pub fn resolve_export_in(
             projection,
             axis.map(|(_, problems, _)| problems),
             scrape,
-            crate::export::plugin::linked_modules,
+            || crate::export::plugin::linked_modules(out.read.get()),
             errors,
         ) {
             if scrape {

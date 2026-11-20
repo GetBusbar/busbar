@@ -548,9 +548,17 @@ async fn surface_fixture(s: &Served) -> (String, String) {
     (live, gone)
 }
 
-/// The mutation budget class of one case (reads spend none).
+/// The mutation budget class of one case (reads spend none): the class the admin gate charges,
+/// a verb's declared class included (no plane is seated on these roots).
 fn class_of(case: &Case) -> Option<busbar_kernel::ratelimit::MutationClass> {
-    (case.method != "GET").then(|| busbar_kernel::ratelimit::classify_mutation(case.template))
+    busbar_core_admin::install();
+    (case.method != "GET").then(|| {
+        busbar_kernel::ratelimit::classify_admin_mutation(
+            &[],
+            case.method,
+            &format!("{ADMIN_PREFIX}{}", case.template),
+        )
+    })
 }
 
 /// Cut `cases` into batches that stay inside one root's mutation budget, leaving room for the
@@ -1783,10 +1791,12 @@ fn overlay_reset_doc_row_matches_the_section_set() {
 
 #[test]
 fn rate_limit_doc_table_matches_classifier() {
-    use busbar_kernel::ratelimit::{classify_mutation, MutationClass};
+    use busbar_kernel::ratelimit::{classify_admin_mutation, MutationClass};
     crate::dist_root_install::install();
+    busbar_core_admin::install();
     // Every served mutation passes the kernel admin gate, which spends the budget
-    // `classify_mutation` names before any handler (or the verb loop) answers.
+    // `classify_admin_mutation` names (a declared class, else the path's) before any handler
+    // (or the verb loop) answers.
     let row = ADMIN_API_DOC
         .lines()
         .find(|l| l.trim_start().starts_with("| config | 10/min |"))
@@ -1816,7 +1826,7 @@ fn rate_limit_doc_table_matches_classifier() {
         for (key, _) in item.as_object().expect("a path item") {
             let method = key.to_ascii_uppercase();
             if matches!(method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE")
-                && classify_mutation(rel) == MutationClass::Config
+                && classify_admin_mutation(&[], &method, path) == MutationClass::Config
             {
                 code_config.insert((method, rel.to_string()));
             }
@@ -1830,4 +1840,68 @@ fn rate_limit_doc_table_matches_classifier() {
          and classified config but not in the doc: {missing_from_doc:?}\nIn the doc but not a \
          served config-class mutation: {missing_from_code:?}"
     );
+}
+
+/// APPROVE-RATE (P095-42 E:150), security: `POST /agents/{name}/approve` is a trust verb, and
+/// docs/admin-api.md holds it to the config budget (10/min), not the 6x-looser CRUD one. On the
+/// served actual root, one principal's approves in one window are admitted up to the config budget
+/// (each answered by the route itself, refused or not: failed attempts spend too) and the next is
+/// shed `429 rate_limited` before the route runs; the CRUD budget of the same principal in the same
+/// window was never spent by them, so a CRUD mutation is still admitted.
+#[tokio::test]
+async fn agent_approve_is_held_at_the_config_budget() {
+    use busbar_kernel::ratelimit::{MutationClass, MUTATION_RATE_WINDOW_SECS};
+    const CHILD: &str = "BUSBAR_APPROVE_RATE_CONFIG_BUDGET";
+    const WITNESS: &str = "APPROVE-RATE config budget completed";
+    isolated!(CHILD, WITNESS);
+    let s = serve("approve-rate-config-budget", Shape::default()).await;
+    let budget = MutationClass::Config.limit();
+    // The budget is per fixed window: start the run where every request below lands in one
+    // window (a local root answers the eleven in well under the margin left).
+    let into = busbar_kernel::store::now() % MUTATION_RATE_WINDOW_SECS;
+    if into + 20 > MUTATION_RATE_WINDOW_SECS {
+        tokio::time::sleep(std::time::Duration::from_secs(
+            MUTATION_RATE_WINDOW_SECS - into + 1,
+        ))
+        .await;
+    }
+    let window = busbar_kernel::store::now() / MUTATION_RATE_WINDOW_SECS;
+    let body = format!(r#"{{"fingerprint":"{}"}}"#, "a".repeat(64));
+    for attempt in 1..=budget {
+        let answer = s
+            .call("POST", "/agents/billing/approve", None, Some(&body))
+            .await;
+        assert_ne!(
+            answer.status, 429,
+            "approve {attempt} of a {budget}/min budget was shed: {}",
+            answer.text
+        );
+    }
+    let over = s
+        .call("POST", "/agents/billing/approve", None, Some(&body))
+        .await;
+    let crud = s
+        .call("POST", "/keys", None, Some(r#"{"name":"after-approves"}"#))
+        .await;
+    assert_eq!(
+        busbar_kernel::store::now() / MUTATION_RATE_WINDOW_SECS,
+        window,
+        "the run stayed inside one budget window"
+    );
+    assert_eq!(
+        (over.status, over.code()),
+        (429, Some("rate_limited")),
+        "approve {} in one window must be shed by the {budget}/min config budget: {}",
+        budget + 1,
+        over.text
+    );
+    assert!(
+        (200..300).contains(&crud.status),
+        "the approves spent the config budget, not CRUD: a CRUD mutation in the same window is \
+         admitted: {} {}",
+        crud.status,
+        crud.text
+    );
+    s.finish();
+    println!("{WITNESS}");
 }

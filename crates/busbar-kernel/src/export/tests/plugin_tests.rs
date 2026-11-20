@@ -661,6 +661,7 @@ impl ExportAxis for DeclaringAxis {
         _: &str,
         _: &str,
         _: &busbar_contract::plugin_settings::ResolvedSettings,
+        _: Option<&(dyn std::any::Any + Send + Sync)>,
     ) -> Option<busbar_contract::export_calls::Probed> {
         None
     }
@@ -1418,6 +1419,7 @@ impl ExportAxis for FirstPartyOnly {
         _: &str,
         _: &str,
         _: &busbar_contract::plugin_settings::ResolvedSettings,
+        _: Option<&(dyn std::any::Any + Send + Sync)>,
     ) -> Option<busbar_contract::export_calls::Probed> {
         let metrics = ExportStream::ALL
             .iter()

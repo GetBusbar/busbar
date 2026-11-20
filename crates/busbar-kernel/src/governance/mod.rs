@@ -1238,9 +1238,26 @@ pub fn grant_scopes(
     crate::off_path::governance::state::mod_grant_scopes(pools, plane)
 }
 
-pub fn plane_grant_kind(field: &str) -> Option<String> {
-    busbar_contract::records::scope_kinds::kind_for_wire_field(field)
-        .filter(|kind| !kind.is_empty() && kind != "pool")
+/// The scope kinds a plane grant field grants: `allowed_<root term>` of a loaded plane grants every
+/// kind that plane declares ([`crate::plane_grants::grant::grant_kinds`]). `allowed_pools` is the
+/// named pool grant, never a plane grant here; any other spelling grants nothing (`None`).
+pub fn plane_grant_kinds(field: &str) -> Option<Vec<String>> {
+    let kinds: Vec<String> = crate::plane_grants::grant::grant_kinds(field)?
+        .iter()
+        .filter(|kind| **kind != "pool")
+        .map(|kind| (*kind).to_string())
+        .collect();
+    (!kinds.is_empty()).then_some(kinds)
+}
+
+/// Whether `field` has the shape of a plane grant: `allowed_` and a nonempty root term, other than
+/// the named `allowed_pools`. What a configuration parse holds before any plane is loaded; whether a
+/// loaded plane's root term is named is validation's to say ([`plane_grant_kinds`]).
+pub fn is_plane_grant_field(field: &str) -> bool {
+    field != "allowed_pools"
+        && field
+            .strip_prefix("allowed_")
+            .is_some_and(|term| !term.is_empty())
 }
 
 pub fn plane_declares_kind(kind: &str) -> bool {
@@ -2205,7 +2222,7 @@ pub struct NewKeySpec {
     /// Pool grants with the intent carried intact: `None` = the mint body OMITTED
     /// `allowed_pools` = ALL pools; `Some(list)` = exactly those; `Some([])` = NO pools.
     pub allowed_pools: Option<Vec<String>>,
-    /// Plane-kind grants (`allowed_{kind}s` at mint, W9): `None` = the mint named no plane-kind
+    /// Plane-kind grants (`allowed_<root term>` at mint, W9): `None` = the mint named no plane-kind
     /// field; `Some(list)` = it named at least one (the list possibly empty). Combined with
     /// `allowed_pools` by [`grant_scopes`]: naming any grant field makes the key's grant exactly
     /// the scopes named, across every kind.

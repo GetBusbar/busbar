@@ -206,7 +206,7 @@ impl BreakerUnit {
     }
 
     /// [`Self::with_limits`] on a unit already in service: the next hard-down arms the new sticky
-    pub(crate) fn set_limits(
+    pub fn set_limits(
         &self,
         hard_down_cooldown_secs: u64,
         max_honored_retry_after_secs: u64,
