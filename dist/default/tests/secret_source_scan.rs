@@ -34,11 +34,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use busbar_contract::crypto::ed25519::SigningKey;
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
-use e2e_support::{post_json, Deployment, Node, Reply};
+use busbar_contract::json::{JsonValueTrait as _, Value, json};
+use e2e_support::{Deployment, Node, Reply, post_json};
 
 include!(concat!(env!("OUT_DIR"), "/source_scan_needles.rs"));
 
@@ -353,7 +353,9 @@ const ADMIN_TOKEN_SHA256: &str = "fedf2a2125e6a9e22b46439590e96f5d7cfc26d513b398
 
 /// The catalog and the plane part of one deployment whose member's credential is `{file: <path>}`.
 fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, String) {
-    let openai = "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n";
+    // A keyed provider states its egress style (`auth: bearer`): the 1.6 shape the line refuses
+    // without (BUSBAR-9007 "states no `auth:`"), as the other dist fixtures write it.
+    let openai = "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n  auth: bearer\n";
     let keyed = format!(
         "providers:\n  mock:\n    api_key: {{ file: \"{path}\" }}\nmodels:\n  test-model:\n    \
          provider: mock\n"
