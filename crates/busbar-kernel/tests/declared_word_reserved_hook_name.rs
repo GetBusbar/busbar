@@ -16,7 +16,14 @@ fn only_terminals_and_declared_words_are_reserved_hook_names() {
     core.sort_unstable();
     assert_eq!(core, ["first", "nothing", "reject", "weighted"]);
 
-    for word in ["cheapest", "fastest", "least_busy", "usage", "tokens", "x-rank"] {
+    for word in [
+        "cheapest",
+        "fastest",
+        "least_busy",
+        "usage",
+        "tokens",
+        "x-rank",
+    ] {
         assert!(
             !is_reserved_hook_name(word),
             "with no hook image admitted, `{word}` is an ordinary hook name"
