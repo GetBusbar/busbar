@@ -171,44 +171,32 @@ fn a_client_that_went_away_tells_the_session_to_stop() {
 
 mod optional_principal {
     use busbar_contract::auth::Principal;
-    use busbar_kernel::auth::IdentityRefusal;
-    use busbar_kernel::governance::GovCtx;
 
     use super::super::*;
 
-    fn principal(id: &str) -> busbar_kernel::auth::AuthPrincipal {
-        busbar_kernel::auth::AuthPrincipal(Some(Principal {
+    fn principal(id: &str) -> Principal {
+        Principal {
             id: id.into(),
             name: None,
             roles: Vec::new(),
             ttl_secs: None,
-        }))
+        }
     }
 
     #[test]
-    fn a_credential_the_chain_identifies_is_the_verified_principal() {
+    fn a_credential_the_native_chain_identifies_is_the_verified_principal() {
         assert_eq!(
-            seen_of(Ok((principal("alice"), GovCtx::default()))),
-            Seen::Verified(Principal {
-                id: "alice".into(),
-                name: None,
-                roles: Vec::new(),
-                ttl_secs: None,
-            })
+            seen_of(Some(principal("alice")), true, false),
+            Seen::Verified(principal("alice"))
         );
     }
 
     #[test]
-    fn an_open_chain_or_no_identity_is_anonymous_and_a_refused_credential_is_rejected() {
-        assert_eq!(
-            seen_of(Ok((
-                busbar_kernel::auth::AuthPrincipal(None),
-                GovCtx::default()
-            ))),
-            Seen::Anonymous
-        );
-        assert_eq!(seen_of(Err(IdentityRefusal::Denied)), Seen::Rejected);
-        assert_eq!(seen_of(Err(IdentityRefusal::NoGrant)), Seen::Rejected);
+    fn no_credential_or_an_open_chain_is_anonymous_and_an_unresolved_credential_is_rejected() {
+        assert_eq!(seen_of(None, false, false), Seen::Anonymous);
+        assert_eq!(seen_of(None, true, true), Seen::Anonymous);
+        // A presented credential the native chain did not resolve is never downgraded to anonymous.
+        assert_eq!(seen_of(None, true, false), Seen::Rejected);
     }
 
     #[test]
