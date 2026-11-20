@@ -316,6 +316,34 @@ fn two_plane_images_answering_one_instance_name_are_refused() {
     assert!(refusal.contains("`dup`"), "{refusal}");
 }
 
+/// P095-44 F:151 (cut-root/TESTS.tsv:420), LAW 7 (DESIGN-REFINE 16): of the five planes a default
+/// build links, only the one whose section the document writes is opened; a native plane image
+/// whose section is absent stays admitted and unopened, at no default and with no `{}` bag.
+#[test]
+fn a_door_plane_whose_section_is_absent_stays_unopened() {
+    let mut sections = std::collections::BTreeMap::new();
+    sections.insert(
+        "llm",
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(
+            "models: { m: { provider: p } }\n",
+        )
+        .unwrap(),
+    );
+    let linked = [
+        plane("busbar-plane-llm", "llm"),
+        plane("busbar-plane-mcp", "mcp"),
+        plane("busbar-plane-a2a", "a2a"),
+        plane("busbar-plane-decisions", "decisions"),
+        plane("busbar-plane-streaming", "streaming"),
+    ];
+    let planes = plane_instances(&linked, &sections, &Default::default()).unwrap();
+    assert_eq!(
+        planes.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["llm"],
+        "a plane whose section is absent is not opened"
+    );
+}
+
 /// #297, TRANSPORT-SECURITY-POLICY §4 (AGREED 2026-11-16 ~19:05Z): a plane instance's acceptance is its own
 /// section's `insecure_transport`, keyed (instance, instance); a plane whose section states none is verified TLS
 /// only. The key is core's, so the bag the plane is bound from never carries it.
