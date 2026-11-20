@@ -80,6 +80,11 @@ impl CoreKey {
         self.authority.original_key()
     }
 
+    /// The token's expiry (`exp`, Unix seconds).
+    pub(crate) fn expires_at(&self) -> u64 {
+        self.authority.expires_at()
+    }
+
     /// The key as it stands now, re-judged with no verifier call: the token unexpired, its
     /// audience still the route's, its signer still this engine's, the key not revoked, not held,
     /// not expired, not rotated and not deleted. Disabled is a verified caller whose key the

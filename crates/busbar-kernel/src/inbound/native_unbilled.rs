@@ -159,7 +159,8 @@ impl CompletingPhysicalRequest {
             return Err(ArrivalRefusal::Class);
         }
         self.enter_unbilled(PreparationState::Authorized)?;
-        self.binding.watch_revocation(&authorization.key().id);
+        self.binding
+            .watch_revocation(authorization.key(), authorization.standing_until());
         self.cancel_on_drop = false;
         Ok(PhysicalUnbilledExecution {
             binding: self.binding.clone(),
@@ -320,6 +321,8 @@ impl CompletingPhysicalRequest {
 pub struct CoreKeyAuthorization {
     binding: Arc<RequestBinding>,
     key: Arc<busbar_contract::records::VirtualKey>,
+    /// When the admitted standing ends (Unix seconds; `None` = no expiry).
+    until: Option<u64>,
     _lease: AdmissionLease,
 }
 
@@ -329,11 +332,13 @@ impl CoreKeyAuthorization {
     pub(crate) fn new(
         binding: Arc<RequestBinding>,
         key: Arc<busbar_contract::records::VirtualKey>,
+        until: Option<u64>,
         lease: AdmissionLease,
     ) -> Self {
         Self {
             binding,
             key,
+            until,
             _lease: lease,
         }
     }
@@ -420,7 +425,8 @@ impl CompletingPhysicalRequest {
             return Err(ArrivalRefusal::ForeignInput);
         }
         self.enter_unbilled(PreparationState::Unused)?;
-        self.binding.watch_revocation(&authorization.key.id);
+        self.binding
+            .watch_revocation(&authorization.key, authorization.until);
         self.cancel_on_drop = false;
         Ok(PhysicalKeyExecution { authorization })
     }
