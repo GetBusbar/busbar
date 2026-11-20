@@ -908,7 +908,7 @@ crate::kind! {
             /// D_CHALLENGE. With no `public_url` configured no resource can be named, and a route that
             /// reads a caller's credential is not mounted: it is never served unbound. Absent: the plane
             /// states no resource. A describe written without it still loads.
-            D_MOUNT = 0x01AD;
+            D_MOUNT = 0x01AE;
             /// 1.6 growth (OBS-HEADER-ENTRY), describe: one head-field rule of the entry-span choice, which
             /// reads head fields first, then the path (docs/observability.md). Nested, in order: HS_FIELD
             /// (TEXT: a head field name, `[a-z0-9-]`, 1..=128 bytes), HS_PREFIX? (TEXT, 1..=128 bytes: the
@@ -920,11 +920,11 @@ crate::kind! {
             /// D_ROUTE_SPAN; no rule deciding, the route's D_ROUTE_SPAN. Core reads no word of a name, field
             /// or prefix, and records no field of a rule's span. At most 64. A describe written without it
             /// still loads, and its routes open their D_ROUTE_SPAN alone.
-            D_HEAD_SPAN = 0x01AD;
-            HS_FIELD = 0x01AE;
-            HS_PREFIX = 0x01AF;
-            HS_SPAN = 0x01B0;
-            HS_ROUTE = 0x01B1;
+            D_HEAD_SPAN = 0x01AF;
+            HS_FIELD = 0x01B0;
+            HS_PREFIX = 0x01B1;
+            HS_SPAN = 0x01B2;
+            HS_ROUTE = 0x01B3;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
