@@ -205,6 +205,114 @@ fn arch_1_6_moves_a_1_5_5_config_to_the_plane_owned_shapes() {
     assert!(at(&doc, &["identity-providers", "vertex-outbound"]).is_none());
 }
 
+// OAC-5 under DESIGN-REFINE R22: the documented `oauth_as:` block stays the top-level `oauth_as:` (no
+// `auth.issuance`, no `identity-providers.oauth-as` instance, no chain member, no `public_url`
+// derived from its `issuer`). The upgrade writes nothing for it, whatever its keys, and running it
+// a second time changes nothing.
+
+/// A 1.5.5 config with `public_url` (when given) and an `oauth_as:` block naming `issuer`.
+fn with_oauth_as(public_url: Option<&str>, issuer: &str) -> String {
+    let public_url = public_url.map_or_else(String::new, |url| format!("public_url: {url}\n"));
+    format!(
+        "listen: 0.0.0.0:8080\n{public_url}auth:\n  chain: [keys]\noauth_as:\n  issuer: {issuer}\n  \
+         key_id: as-1\n  default_grant: [read]\n  access_token_ttl_secs: 600\n  fapi2: true\n\
+         store:\n  module: memory\n"
+    )
+}
+
+/// The upgrade of `text`: the planned document, its report, and the proof that a second run over
+/// the planned file changes nothing (it is stamped, so the upgrade refuses with nothing to do).
+fn upgraded_once(text: &str) -> (Value, Vec<String>) {
+    let dir = Dir::new();
+    let path = dir.deployment(text);
+    let facts = declared(&LEGACY);
+    let planned = plan(&Inputs::new(&path, &facts, &accept))
+        .unwrap_or_else(|refusal| panic!("the 1.5.5 config upgrades: {refusal}"));
+    let doc: Value = yaml::from_str(planned.planned()).expect("the planned document parses");
+    std::fs::write(&path, planned.planned()).expect("the planned config.yaml");
+    let again = plan(&Inputs::new(&path, &facts, &accept)).expect_err("a second run is a no-op");
+    assert_eq!(again.word(), "CONFIG", "{again}");
+    assert!(again.to_string().contains("nothing to upgrade"), "{again}");
+    (doc, planned.report().to_vec())
+}
+
+/// Nothing the cancelled moves would have written is present, and no report line names the block.
+fn nothing_written_for_oauth_as(doc: &Value, report: &[String]) {
+    assert!(at(doc, &["auth", "issuance"]).is_none(), "no auth.issuance");
+    assert!(
+        at(doc, &["identity-providers", "oauth-as"]).is_none()
+            && at(doc, &["identity-providers", "oauth_as"]).is_none(),
+        "no auth instance for the authorization server"
+    );
+    assert_eq!(
+        at(doc, &["auth", "chain"]),
+        Some(&yaml::from_str::<Value>("[keys]").unwrap()),
+        "the chain is unchanged"
+    );
+    assert!(
+        at(doc, &["auth", "role_bindings"]).is_none(),
+        "no role binding written"
+    );
+    assert!(
+        report.iter().all(|line| !line.contains("oauth_as")),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn oauth_as_block_loads_unchanged() {
+    let source = with_oauth_as(Some("https://gw.example.com"), "https://gw.example.com");
+    let (doc, report) = upgraded_once(&source);
+    let before: Value = yaml::from_str(&source).expect("the source parses");
+    assert_eq!(
+        doc.get("oauth_as"),
+        before.get("oauth_as"),
+        "every key of the block kept as written"
+    );
+    assert_eq!(doc.get("public_url"), before.get("public_url"));
+    nothing_written_for_oauth_as(&doc, &report);
+}
+
+#[test]
+fn oauth_as_issuer_is_not_written_to_public_url_when_absent() {
+    let (doc, report) = upgraded_once(&with_oauth_as(None, "https://gw.example.com"));
+    assert!(doc.get("public_url").is_none(), "no public_url derived");
+    assert_eq!(
+        at(&doc, &["oauth_as", "issuer"]).and_then(Value::as_str),
+        Some("https://gw.example.com"),
+        "the issuer identity is kept"
+    );
+    nothing_written_for_oauth_as(&doc, &report);
+}
+
+#[test]
+fn oauth_as_issuer_that_differs_is_kept_and_writes_nothing() {
+    let (doc, report) = upgraded_once(&with_oauth_as(
+        Some("https://gw.example.com"),
+        "https://as.example.com/tenant",
+    ));
+    assert_eq!(
+        doc.get("public_url").and_then(Value::as_str),
+        Some("https://gw.example.com"),
+        "public_url unchanged"
+    );
+    assert_eq!(
+        at(&doc, &["oauth_as", "issuer"]).and_then(Value::as_str),
+        Some("https://as.example.com/tenant"),
+        "the issuer identity is never changed: clients keep discovering it and issued tokens keep verifying"
+    );
+    nothing_written_for_oauth_as(&doc, &report);
+}
+
+#[test]
+fn oauth_as_absent_writes_nothing() {
+    let (doc, report) =
+        upgraded_once("listen: 0.0.0.0:8080\nauth:\n  chain: [keys]\nstore:\n  module: memory\n");
+    assert!(doc.get("oauth_as").is_none(), "no block created");
+    assert!(doc.get("public_url").is_none(), "no public_url created");
+    nothing_written_for_oauth_as(&doc, &report);
+}
+
 /// A destination an operator already uses is never overwritten: a pool named like an adopted root
 /// refuses CONFIG naming the path, and nothing is planned.
 #[test]
