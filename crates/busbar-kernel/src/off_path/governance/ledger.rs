@@ -10,62 +10,102 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use busbar_contract::count::{Count, COUNT_SCALE};
 use busbar_contract::records::correction::{UsageAddress, UsageChange, SLOT_SEP};
-use busbar_contract::records::{MeteringRow, RecordStoreError, RecordStoreResult, UsageLedger};
+use busbar_contract::records::{RecordStoreError, RecordStoreResult, UsageLedger};
 use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
 
 use crate::governance::recovery::RecoveryChild;
 use crate::governance::UsageAdjustment;
 
-/// `ledger_adjust`: an adjustment's raw slot name, `key SEP lane SEP era`, rendered once per
-/// operator adjustment or adjustment-view row.
-pub(crate) fn ledger_adjust_slot(key_id: &str, lane: &str, era_tag: &str) -> String {
+/// `ledger_adjust`: an adjustment's raw slot name, `key SEP lane SEP era`. Off the request path:
+/// rendered once per operator usage correction (`correct_usage_with_parent`, `check_metered`).
+pub(crate) fn adjustment_slot(key_id: &str, lane: &str, era: impl Into<RawRateEra>) -> String {
+    let era_tag = crate::governance::era_tag(era.into());
     format!("{key_id}{SLOT_SEP}{lane}{SLOT_SEP}{era_tag}")
 }
 
-/// `ledger_adjust`: a named plane's metering lane, `plane SEP model` (operator adjustments and the
-/// admin usage view).
-pub(crate) fn ledger_adjust_plane_lane(plane: &str, model: &str) -> String {
-    format!("{plane}{}{model}", crate::governance::PLANE_LANE_SEP)
+/// `ledger_adjust`: the metering lane a row of `model` served by `provider` is recorded under: a
+/// named plane's lane is `plane SEP model`; any other row is its model name, borrowed. Off the
+/// request path: read by the operator usage adjustments and the admin usage view.
+#[must_use]
+pub fn metering_lane<'a>(model: &'a str, provider: &str) -> std::borrow::Cow<'a, str> {
+    if model.contains(crate::governance::PLANE_LANE_SEP) {
+        return std::borrow::Cow::Borrowed(model);
+    }
+    match crate::plane_driver::registry::plane_decl_for(provider) {
+        Some(decl) if !decl.fallback => std::borrow::Cow::Owned(format!(
+            "{}{}{model}",
+            decl.key,
+            crate::governance::PLANE_LANE_SEP
+        )),
+        _ => std::borrow::Cow::Borrowed(model),
+    }
 }
 
-/// `ledger_adjust`: an operator's whole-unit delta as exact counts.
-pub(crate) fn ledger_adjust_whole_delta(delta: &BTreeMap<String, i64>) -> BTreeMap<String, Count> {
-    delta
-        .iter()
-        .map(|(class, value)| {
-            (
-                class.clone(),
-                Count::from_integer(i128::from(*value)).expect("i64 whole count fits"),
-            )
-        })
-        .collect()
-}
-
-/// `ledger_adjust`: the admin usage-adjustment view in whole units; a fractional net is refused.
-pub(crate) fn ledger_adjust_whole_adjustments(
-    rows: Vec<UsageAdjustment<Count>>,
-) -> RecordStoreResult<Vec<UsageAdjustment>> {
-    rows.into_iter()
-        .map(|row| {
-            let delta = row
-                .delta
-                .into_iter()
-                .map(|(class, count)| {
-                    if count.micros() % 1_000_000 != 0 {
-                        return Err(RecordStoreError("fractional whole-unit adjustment".into()));
-                    }
-                    Ok((class, count.micros() / 1_000_000))
-                })
-                .collect::<RecordStoreResult<_>>()?;
-            Ok(UsageAdjustment {
-                key_id: row.key_id,
-                lane: row.lane,
-                era: row.era,
-                entry_id: row.entry_id,
-                delta,
+impl crate::governance::GovState {
+    /// `ledger_adjust`: an operator's whole-unit usage adjustment, as exact counts. Off the
+    /// request path: an operator-issued control-plane correction.
+    pub async fn adjust_usage_async(
+        &self,
+        cost: &crate::cost::CostModel,
+        adj: &crate::governance::Adjustment<'_>,
+    ) -> RecordStoreResult<Result<(), crate::governance::AdjustRefused>> {
+        let delta: BTreeMap<String, Count> = adj
+            .delta
+            .iter()
+            .map(|(class, value)| {
+                (
+                    class.clone(),
+                    Count::from_integer(i128::from(*value)).expect("i64 whole count fits"),
+                )
             })
-        })
-        .collect()
+            .collect();
+        self.adjust_usage_exact_async(
+            cost,
+            &crate::governance::Adjustment {
+                key_id: adj.key_id,
+                pool: adj.pool,
+                model: adj.model,
+                entry_era: adj.entry_era,
+                entry_id: adj.entry_id,
+                card_epoch_ms: adj.card_epoch_ms,
+                delta: &delta,
+                now: adj.now,
+            },
+        )
+        .await
+    }
+
+    /// `ledger_adjust`: the admin usage-adjustment view of `day` in whole units; a fractional net
+    /// is refused. Off the request path: the admin control plane.
+    pub async fn usage_adjustments_async(
+        &self,
+        day: u64,
+    ) -> RecordStoreResult<Vec<UsageAdjustment>> {
+        let rows = self.usage_adjustments_exact_async(day).await?;
+        rows.into_iter()
+            .map(|row| {
+                let delta = row
+                    .delta
+                    .into_iter()
+                    .map(|(class, count)| {
+                        if count.micros() % 1_000_000 != 0 {
+                            return Err(RecordStoreError(
+                                "fractional whole-unit adjustment".into(),
+                            ));
+                        }
+                        Ok((class, count.micros() / 1_000_000))
+                    })
+                    .collect::<RecordStoreResult<_>>()?;
+                Ok(UsageAdjustment {
+                    key_id: row.key_id,
+                    lane: row.lane,
+                    era: row.era,
+                    entry_id: row.entry_id,
+                    delta,
+                })
+            })
+            .collect()
+    }
 }
 
 /// `ledger_adjust`: one day's net adjustment per (key, lane, era) from its up and down rows (the
@@ -139,22 +179,6 @@ pub(crate) fn ledger_corrections_any<T>(
     corrections.values().any(matches)
 }
 
-/// `ledger_correction`: a snapshot of every retained correction, for the flush tick's retry pass.
-pub(crate) fn ledger_corrections_snapshot<T: Clone>(
-    corrections: &foldhash::HashMap<String, T>,
-) -> Vec<T> {
-    corrections.values().cloned().collect()
-}
-
-/// `ledger_correction`: a settled correction's selected raw cuts, keyed by (bucket, window).
-pub(crate) fn ledger_correction_cuts_by_target<C>(
-    cuts: Vec<(String, u64, C)>,
-) -> BTreeMap<(String, u64), C> {
-    cuts.into_iter()
-        .map(|(bucket, window, cell)| ((bucket, window), cell))
-        .collect()
-}
-
 /// `ledger_correction`: the budget shards a correction's targets live on, in lock order (ascending,
 /// each once).
 pub(crate) fn ledger_correction_shard_order(shards: impl Iterator<Item = usize>) -> Vec<usize> {
@@ -162,14 +186,6 @@ pub(crate) fn ledger_correction_shard_order(shards: impl Iterator<Item = usize>)
     order.sort();
     order.dedup();
     order
-}
-
-/// `ledger_correction`: hold each shard of `order`, in that order, for one correction step.
-pub(crate) fn ledger_correction_hold_shards<G>(
-    order: &[usize],
-    mut hold: impl FnMut(usize) -> G,
-) -> Vec<(usize, G)> {
-    order.iter().map(|shard| (*shard, hold(*shard))).collect()
 }
 
 /// `ledger_correction`: a correction step's staging buffer, sized once to what the step can stage
@@ -199,16 +215,6 @@ pub(crate) fn ledger_correction_targets<'a>(
     targets.sort();
     targets.dedup();
     targets
-}
-
-/// `ledger_correction`: the corrected key's metering rows of the day.
-pub(crate) fn ledger_correction_key_metering(
-    rows: impl IntoIterator<Item = MeteringRow>,
-    key_id: &str,
-) -> Vec<MeteringRow> {
-    rows.into_iter()
-        .filter(|row| row.key_id == key_id)
-        .collect()
 }
 
 /// `ledger_correction`: the candidate replacement rows, starting as copies of the expected rows.
@@ -253,37 +259,11 @@ pub(crate) fn ledger_correction_baselines(
     (cur.clone(), cur.clone())
 }
 
-/// `ledger_correction`: a raw row model's counts normalized to the exact scale; a bad stored scale
-/// or a negative count is refused.
-pub(crate) fn ledger_correction_normalized_units(
-    units: &BTreeMap<String, i128>,
-    scale: u32,
-) -> Result<BTreeMap<String, i128>, &'static str> {
-    units
-        .iter()
-        .map(|(k, n)| {
-            let count = Count::from_stored(*n, scale).map_err(|_| "invalid stored count scale")?;
-            if count.is_negative() {
-                return Err("negative stored usage count");
-            }
-            Ok((k.clone(), count.micros()))
-        })
-        .collect::<Result<BTreeMap<_, _>, _>>()
-}
-
 /// `ledger_correction`: a new raw model's unit counts, holding one unit.
 pub(crate) fn ledger_correction_unit_map(unit: &str, count: i128) -> BTreeMap<String, i128> {
     let mut units = BTreeMap::new();
     units.insert(unit.into(), count);
     units
-}
-
-/// `ledger_correction_recovery`: a retained correction's custody record, encoded for its recovery
-/// event.
-pub(crate) fn ledger_correction_recovery_encode<T: serde::Serialize>(
-    custody: &T,
-) -> Option<Vec<u8>> {
-    busbar_contract::json::to_vec(custody).ok()
 }
 
 /// `ledger_correction_recovery`: the child operation `owns` picks among a custody's handoffs.
@@ -297,130 +277,6 @@ pub(crate) fn ledger_correction_recovery_handoff(
 /// `ledger_correction_recovery`: the custody's copy of a cell's group owners.
 pub(crate) fn ledger_correction_recovery_owners(owners: &BTreeSet<String>) -> BTreeSet<String> {
     owners.clone()
-}
-
-/// `ledger_correction_recovery`: one live model cell, borrowed for its custody copy.
-pub(crate) struct ModelRef<'a> {
-    pub(crate) model: &'a str,
-    pub(crate) era: RawRateEra,
-    pub(crate) current: &'a BTreeMap<String, Count>,
-    pub(crate) flushed: &'a BTreeMap<String, Count>,
-    pub(crate) flushed_era: &'a BTreeMap<String, Count>,
-}
-
-/// `ledger_correction_recovery`: the custody's copy of a cell's models.
-pub(crate) fn ledger_correction_recovery_models<'a>(
-    models: impl Iterator<Item = ModelRef<'a>>,
-) -> Vec<RawModel> {
-    models
-        .map(|model| RawModel {
-            model: model.model.to_owned(),
-            era: model.era.into(),
-            current: model.current.clone(),
-            flushed: model.flushed.clone(),
-            flushed_era: model.flushed_era.clone(),
-        })
-        .collect()
-}
-
-/// `ledger_correction_recovery`: the custody's copy of a fee split's non-zero dated eras.
-pub(crate) fn ledger_correction_recovery_fee_eras(
-    dated: &[(RawRateEra, u64)],
-) -> Vec<(RawEra, u64)> {
-    dated
-        .iter()
-        .filter(|(_, count)| *count != 0)
-        .map(|(era, count)| ((*era).into(), *count))
-        .collect()
-}
-
-/// `ledger_correction_recovery`: the custody's copy of a cell's rolled windows' debts.
-pub(crate) fn ledger_correction_recovery_capture_rolled<D>(
-    rolled: &[(u64, D)],
-    capture: impl Fn(&D) -> RecordStoreResult<RawDebt>,
-) -> RecordStoreResult<Vec<(u64, RawDebt)>> {
-    rolled
-        .iter()
-        .map(|(window, debt)| Ok((*window, capture(debt)?)))
-        .collect()
-}
-
-/// `ledger_correction_recovery`: a custody cell's rolled windows' debts read back.
-pub(crate) fn ledger_correction_recovery_restore_rolled<D>(
-    rolled: Vec<(u64, RawDebt)>,
-    restore: impl Fn(RawDebt) -> RecordStoreResult<D>,
-) -> RecordStoreResult<Vec<(u64, D)>> {
-    rolled
-        .into_iter()
-        .map(|(window, debt)| Ok((window, restore(debt)?)))
-        .collect()
-}
-
-/// `ledger_correction_recovery`: a custody cell's models read back, without the unnamed-lane rows
-/// that hold no count (`None`), and how many of those were dropped.
-pub(crate) fn ledger_correction_recovery_named_models<M>(
-    models: impl Iterator<Item = RecordStoreResult<Option<M>>>,
-) -> RecordStoreResult<(Vec<M>, usize)> {
-    let mut dropped = 0usize;
-    let models = models
-        .filter_map(|row| match row {
-            Ok(None) => {
-                dropped += 1;
-                None
-            }
-            Ok(Some(row)) => Some(Ok(row)),
-            Err(e) => Some(Err(e)),
-        })
-        .collect::<RecordStoreResult<_>>()?;
-    Ok((models, dropped))
-}
-
-/// `ledger_correction_recovery`: a custody's targets captured from the live cells, in target order.
-pub(crate) fn ledger_correction_recovery_capture_targets(
-    targets: &[(String, u64)],
-    capture: impl Fn(&String, u64) -> RecordStoreResult<RawTarget>,
-) -> RecordStoreResult<Vec<RawTarget>> {
-    targets
-        .iter()
-        .map(|(bucket, window)| capture(bucket, *window))
-        .collect()
-}
-
-/// `ledger_correction_recovery`: a restored custody's (bucket, window) targets, each target's two
-/// cells first checked by `check`.
-pub(crate) fn ledger_correction_recovery_restore_targets(
-    targets: Vec<RawTarget>,
-    check: impl Fn(RawCell, &str) -> RecordStoreResult<()>,
-) -> RecordStoreResult<Vec<(String, u64)>> {
-    targets
-        .into_iter()
-        .map(|target| {
-            check(target.before, &target.bucket)?;
-            check(target.accepted, &target.bucket)?;
-            Ok((target.bucket, target.window))
-        })
-        .collect()
-}
-
-/// `ledger_correction_recovery`: a settled custody's selected cut per target (the accepted cells
-/// when `applied`, else the original ones), read back by `restore`.
-pub(crate) fn ledger_correction_recovery_cuts<C>(
-    targets: Vec<RawTarget>,
-    applied: bool,
-    restore: impl Fn(RawCell, &str) -> RecordStoreResult<C>,
-) -> RecordStoreResult<Vec<(String, u64, C)>> {
-    targets
-        .into_iter()
-        .map(|target| {
-            let cut = if applied {
-                target.accepted
-            } else {
-                target.before
-            };
-            let cell = restore(cut, &target.bucket)?;
-            Ok((target.bucket, target.window, cell))
-        })
-        .collect()
 }
 
 /// A count era as correction custody stores it.
@@ -565,10 +421,4 @@ pub(crate) struct RawTarget {
     pub(crate) absorbed_plain: Option<RawDebt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) absorbed_dated: Option<RawDebt>,
-}
-
-/// Operator provenance (actor, reason) copied into a recovery verdict or its retained resolution:
-/// once per operator-issued recovery decision, never per request.
-pub(crate) fn operator_provenance(actor: &str, reason: &str) -> (String, String) {
-    (actor.to_owned(), reason.to_owned())
 }
