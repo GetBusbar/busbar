@@ -1,5 +1,5 @@
 {
-  "sdk": "62ff750c1549c311316c03cf7069c071e45b1ced",
+  "sdk": "564d92172898f0920a0dfd952fde708dadf1e39a",
   "products": [
     {
       "repo": "busbar-auth-admin-tokens",
@@ -51,35 +51,35 @@
     {
       "repo": "busbar-auth-webhook-signature",
       "url": "https://github.com/GetBusbar/busbar-auth-webhook-signature",
-      "commit": "c110ca52888bff3a63198d3dbce1a9b664b982bf",
+      "commit": "867841b6b9dd5518c6353b40336197400a96d2b2",
       "package": "busbar-auth-webhook-signature-plugin",
       "kind": "auth",
       "alias": "webhook-signature",
       "image": "libbusbar_auth_webhook_signature_plugin.so",
       "declares": "auth-webhook-signature/declares.json",
-      "lock_sha256": "009ed9ffef4d05333bfcfb1380104d6bc990ef44a1b14bde1a3f19b20c5063b5"
+      "lock_sha256": "073c11c14292eab4f06db1bded8fb9b623bae5c72fd27ce03be5faca209fc58a"
     },
     {
       "repo": "busbar-export-file",
       "url": "https://github.com/GetBusbar/busbar-export-file",
-      "commit": "ec0ec4459025b414f86bebcaffaf2705e8976591",
+      "commit": "763dc49595d02f8eacfcd34b049fe8335d535963",
       "package": "busbar-export-file-plugin",
       "kind": "export",
       "alias": "request-log-file",
       "image": "libbusbar_export_file_plugin.so",
       "declares": "export-file/declares.json",
-      "lock_sha256": "a007d5e972fa9d507846941901cedfd6ba54316dfbffc52223fa0c5deac69ca0"
+      "lock_sha256": "340ba156b9c5e6de3bf26edcc5f9f826b97b2cf0e7f97be8b278784f80b3606a"
     },
     {
       "repo": "busbar-export-prometheus",
       "url": "https://github.com/GetBusbar/busbar-export-prometheus",
-      "commit": "73dc70c380031f19a45a7d79c3cf8e8b560aac01",
+      "commit": "034fed2e54526e120887cc50a782cfad11dfcde0",
       "package": "busbar-export-prometheus-plugin",
       "kind": "export",
       "alias": "prometheus",
       "image": "libbusbar_export_prometheus_plugin.so",
       "declares": "export-prometheus/declares.json",
-      "lock_sha256": "98a987c2fd54565e13e2e7fc41d7b4e97d51fedb423c76b5134cbcdffe558973"
+      "lock_sha256": "5857665e203ed1fcd2036fd91ce465b4e674195294b64268584fd2b7421b5e73"
     },
     {
       "repo": "busbar-hook-ranking",
@@ -117,13 +117,13 @@
     {
       "repo": "busbar-secret-file",
       "url": "https://github.com/GetBusbar/busbar-secret-file",
-      "commit": "ce476335de94fdc6dfc9b8da27249bf506888a4d",
+      "commit": "6de6f178e27509493f9c9361c5428ebfadd1242c",
       "package": "busbar-secret-file-plugin",
       "kind": "secret",
       "alias": "file",
       "image": "libbusbar_secret_file_plugin.so",
       "declares": "secret-file/declares.json",
-      "lock_sha256": "8c09bf26be843710ec9cd0ae6d2f85e5b647902d70986735d38bf6b77a66f70c"
+      "lock_sha256": "273af8691945898aa8cd91939dd880a1808c8da7535dabe7f2a056b7fa278710"
     },
     {
       "repo": "busbar-store-memory",
@@ -222,13 +222,13 @@
     {
       "repo": "busbar-auth-oidc",
       "url": "https://github.com/GetBusbar/busbar-auth-oidc",
-      "commit": "69939f0c8b6428e325fb74aba7b1686ca8268456",
+      "commit": "4851521474482a3262ed33549992d66ae83414f9",
       "package": "busbar-auth-oidc-plugin",
       "kind": "auth",
       "alias": "oidc",
       "image": "libbusbar_auth_oidc_plugin.so",
       "declares": "auth-oidc/declares.json",
-      "lock_sha256": "5a49dfa38a6de66e6ddf425adea9aac94ea4349e16d32afcea09d0f9b1726058",
+      "lock_sha256": "70f95c71b5eefe76f9bbcfa014416a09d24dacbf5a8ff27e86db142a55ca7e96",
       "former_names": [
         "busbar-auth-oidc-plugin"
       ]
@@ -236,35 +236,35 @@
     {
       "repo": "busbar-export-otlp",
       "url": "https://github.com/GetBusbar/busbar-export-otlp",
-      "commit": "851d16c559c037dcbc6f95b7afbff0d9f95945f7",
+      "commit": "603821f8663f9acd0c55c565f2e8c75f8fd44b68",
       "package": "busbar-export-otlp-plugin",
       "kind": "export",
       "alias": "otlp",
       "image": "libbusbar_export_otlp_plugin.so",
       "declares": "export-otlp/declares.json",
-      "lock_sha256": "f890a7b2041b9d0a6f45c2079cb7647562f09b11527fdecc0b9e65583ee1d298"
+      "lock_sha256": "107389570ef80e5410f296287c723a4ec935192317849c5065f90c6c68b067cf"
     },
     {
       "repo": "busbar-export-webhook",
       "url": "https://github.com/GetBusbar/busbar-export-webhook",
-      "commit": "9142b58e5136706c17716337f890d7c3a4210793",
+      "commit": "bbe95be726584528ceed54152de0706da2481ec4",
       "package": "busbar-export-webhook-plugin",
       "kind": "export",
       "alias": "request-log-webhook",
       "image": "libbusbar_export_webhook_plugin.so",
       "declares": "export-webhook/declares.json",
-      "lock_sha256": "d137e310f4df6d0c73cb770573c28fe3c3793dd78a777a2264c6be44113f49b5"
+      "lock_sha256": "24034d54057e1ab65991fdf93c4b6376ec7e0984861bba649eb6f42c38feca8f"
     },
     {
       "repo": "busbar-hook-webrequest",
       "url": "https://github.com/GetBusbar/busbar-hook-webrequest",
-      "commit": "089dce92c88b6ecc883ce2e2c0010ecd04e84e6d",
+      "commit": "b3bcbf1ca1a373a16c07dba696addab51e30671c",
       "package": "busbar-hook-webrequest-plugin",
       "kind": "hook",
       "alias": "webrequest",
       "image": "libbusbar_hook_webrequest_plugin.so",
       "declares": "hook-webrequest/declares.json",
-      "lock_sha256": "075dd683d860b6919fae5bbfe3617700cc4a4670c6abe596f97983a1e3f3f007",
+      "lock_sha256": "7ece657935e70eb67432d030e50c6e3027f01ac2f0b4feb71c7eade71c9db754",
       "former_names": [
         "busbar-webrequest"
       ]
@@ -316,13 +316,13 @@
     {
       "repo": "busbar-secret-vault",
       "url": "https://github.com/GetBusbar/busbar-secret-vault",
-      "commit": "17b9bcf8eee69236d6ca53aa1cc4461012e84425",
+      "commit": "e46e57d43c9ebd81492a1c762bc7d4a13507a607",
       "package": "busbar-secret-vault-plugin",
       "kind": "secret",
       "alias": "vault",
       "image": "libbusbar_secret_vault_plugin.so",
       "declares": "secret-vault/declares.json",
-      "lock_sha256": "4653848c254c8c4ddecef60f544e8b2f72d9d8e9196b9acbe54ed1e119ccc119",
+      "lock_sha256": "d9362e9540bd542e9b271634482f957c28e85eb5293c895346fc8584d8c4049f",
       "former_names": [
         "busbar-hashicorp-vault"
       ]
