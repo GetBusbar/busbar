@@ -258,6 +258,12 @@ impl ExecutionAdmission {
         Some(super::admin_door_of(app, verdict, cap))
     }
 
+    /// The original invocation this admission was completed for: its generation, request and
+    /// call context. `None` for a legacy admission.
+    pub fn invocation(&self) -> Option<&Invocation> {
+        self.origin.as_ref()
+    }
+
     pub(super) fn who(&self) -> Option<super::AdminWho> {
         let (lease, prepared) = self.native()?;
         let (verdict, cap) = admitted_verdict(lease.generation(), prepared);
