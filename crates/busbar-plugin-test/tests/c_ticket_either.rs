@@ -137,13 +137,14 @@ fn ticket_either_arms() {
     use std::sync::Arc;
 
     use busbar_contract::records::VirtualKey;
-    use busbar_kernel::auth::admission_table::{decide, Admission, Decision, Target, Verified};
+    use busbar_kernel::auth::admission_table::{decide, Decision, Target, Verified};
     use busbar_kernel::auth::native_ticket::{
         IssuerBound, Issuers, NativeTicketVerifier, Redeem, TicketJudged, TicketRefused,
         TICKET_DOOR,
     };
-    use busbar_kernel::auth::reference_plane::route_of;
-    use busbar_kernel::auth::route_record::{RouteRecord, Who};
+    use busbar_kernel::auth::route_record::{
+        CallerState, Money, RouteClass, RouteRecord, Scope, Who,
+    };
     use busbar_kernel::persistence::facade::CoreStore;
     use busbar_kernel::plane_grants::{SealedTickets, TicketMint, Tickets};
     use busbar_kernel::plugin_records::StoreRecords;
@@ -204,9 +205,17 @@ fn ticket_either_arms() {
             .expect("a served principal mints");
         ticket.into()
     };
-    let either: RouteRecord = route_of(Admission::Ticket)
-        .expect("the reference plane has a ticket route")
-        .record;
+    // The reference plane's ticket route record (busbar-kernel auth/reference_plane.rs, test-only there).
+    let either = RouteRecord {
+        class: RouteClass::Data,
+        who: Who::PRINCIPAL.with(Who::TICKET),
+        cred_header: None,
+        challenge: None,
+        scope: Scope::none(),
+        scope_stated: true,
+        money: Money::Unit,
+        caller_state: CallerState::Shared,
+    };
     assert!(
         either.who.has(Who::PRINCIPAL) && either.who.has(Who::TICKET),
         "the route under test offers both classes"
