@@ -528,6 +528,10 @@ impl Drop for HeldBody {
 pub(crate) type SectionPoolsByInstance =
     BTreeMap<String, Arc<BTreeMap<String, ConfiguredSectionPool>>>;
 
+/// A section pool's core-owned `breaker:` block (the top-level pools' key), lifted off before the
+/// plane sees its section ([`plane_section`]).
+const SECTION_POOL_BREAKER_KEY: &str = "breaker";
+
 /// One plane section pool as configured: what its walk and its request admission read, and its
 /// `breaker:` block, which goes to its walk (never to the plane).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

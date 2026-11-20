@@ -995,16 +995,96 @@ fn judge(plugins: &PluginsCfg) -> Result<Judged, String> {
 
 /// The registry build's scan, alone: no data dir (the high-water marks are neither read nor
 /// written), no native-image record, no admission.
+///
+/// Pin first (docs/plugins.md, "Bootstrap artifacts need an operator archive pin"): every archive
+/// in the directory that `plugins.fetch` pins is compared with its pin, by the `plugins.fetch`
+/// check itself, before the scan reads it. An archive whose bytes are not the pinned ones refuses
+/// the scan there: its signature is never checked, and nothing of it is described, probed,
+/// opened or listed as admitted. Order per archive: pin, then signature, then load. Nothing is
+/// fetched or written here.
 fn scanned_registry(plugins: &PluginsCfg) -> Result<PluginRegistry, String> {
-    let scan = Scan {
-        policy: trust_policy(plugins, env!("CARGO_PKG_VERSION"))
-            .map_err(|e| format!("plugins.trust is invalid: {e}"))?,
-        data_dir: None,
-        dir: plugins
-            .enabled
-            .then_some(std::path::Path::new(&plugins.dir)),
-    };
-    super::loader::boot::registry(Build { scan: Some(scan) }, &mut |_| {})
+    let policy = trust_policy(plugins, env!("CARGO_PKG_VERSION"))
+        .map_err(|e| format!("plugins.trust is invalid: {e}"))?;
+    let dir = plugins
+        .enabled
+        .then_some(std::path::Path::new(&plugins.dir));
+    let mut pinned = Vec::new();
+    if let Some(dir) = dir {
+        let mut refused = Vec::new();
+        let targets = plugins
+            .fetch_targets()
+            .map_err(|e| format!("plugins.fetch is invalid: {e}"))?;
+        for target in targets {
+            if target.sha256.is_none() || !dir.join(&target.filename).is_file() {
+                continue;
+            }
+            let file = target.filename.escape_debug().to_string();
+            let spec = super::loader::FetchSpec {
+                url: target.url,
+                sha256: target.sha256,
+                filename: target.filename,
+            };
+            // The pinned branch answers from the installed bytes alone when they match the pin;
+            // only a mismatch reaches the download, which process start never makes.
+            let not_fetched = |_: &str| -> Result<Vec<u8>, String> {
+                Err(format!(
+                    "the installed \"{file}\" is not the archive its sha256 pin names, and \
+                     process start fetches nothing: remove it so plugins.fetch downloads the \
+                     pinned archive, or install the intended signed archive and update its \
+                     sha256 pin together"
+                ))
+            };
+            match super::loader::fetch_plugins(dir, std::slice::from_ref(&spec), true, &not_fetched)
+            {
+                Ok(_) => pinned.push(spec.filename),
+                Err(errors) => refused.extend(
+                    errors
+                        .into_iter()
+                        .map(|error| format!("\"{file}\": {error}")),
+                ),
+            }
+        }
+        if !refused.is_empty() {
+            return Err(format!(
+                "plugins.fetch failed at process start: an archive in plugins.dir is not the one \
+                 its sha256 pin names, so it is refused before its signature is checked and \
+                 nothing of it is read further:\n  - {}",
+                refused.join("\n  - ")
+            ));
+        }
+    }
+    let registry = super::loader::boot::registry(
+        Build {
+            scan: Some(Scan {
+                policy,
+                data_dir: None,
+                dir,
+            }),
+        },
+        &mut |_| {},
+    )?;
+    // The scan keeps each archive's own bytes: a pinned file replaced between its pin check and
+    // the scan is refused by the digest of the bytes the scan retained.
+    for row in registry
+        .loadable()
+        .iter()
+        .filter(|row| pinned.contains(&row.file))
+    {
+        busbar_kernel::appbuild::validate_bootstrap_archive(
+            &row.manifest.name,
+            &row.file,
+            row.archive_sha256.as_deref(),
+            plugins,
+        )
+        .map_err(|refusal| {
+            format!(
+                "plugins.fetch failed at process start: \"{}\" changed after its sha256 pin was \
+                 checked, so it is refused: {refusal}",
+                row.file.escape_debug()
+            )
+        })?;
+    }
+    Ok(registry)
 }
 
 /// Test fixtures that read a document outside any read path: the words the live secret axis
