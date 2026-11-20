@@ -169,55 +169,6 @@ impl Proxy {
     }
 }
 
-/// The calls on a live transport session. A trait so the session type can live wherever the ports name it.
-pub trait OnSession: Sized {
-    fn ingest<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        bytes: &[u8],
-    ) -> Result<Answer<'o>, CallError>;
-    #[allow(clippy::too_many_arguments)]
-    fn emit<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        stream: u64,
-        pieces: u32,
-        arg: u32,
-        credit: u64,
-        parts: Pieces<'_>,
-    ) -> Result<Answer<'o>, CallError>;
-    #[allow(clippy::too_many_arguments)]
-    fn emit_fixed<'o>(
-        &mut self,
-        buf: &'o mut [u8],
-        at: Mono,
-        stream: u64,
-        pieces: u32,
-        arg: u32,
-        credit: u64,
-        parts: Pieces<'_>,
-    ) -> Result<(Answer<'o>, usize), CallError>;
-    fn timer<'o>(&mut self, buf: &'o mut PooledOut, at: Mono) -> Result<Answer<'o>, CallError>;
-    fn datagram<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        path: u32,
-        flags: u32,
-        bytes: &[u8],
-    ) -> Result<Answer<'o>, CallError>;
-    fn event<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        ev: u32,
-        arg: &[u8],
-    ) -> Result<Answer<'o>, CallError>;
-}
-
-impl OnSession for SessionHandle {
     fn ingest<'o>(
         &mut self,
         buf: &'o mut PooledOut,
@@ -307,7 +258,6 @@ impl OnSession for SessionHandle {
             buf,
         )
     }
-}
 
 #[cfg(test)]
 mod tests {
