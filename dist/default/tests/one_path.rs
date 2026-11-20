@@ -43,9 +43,10 @@ use std::time::{Duration, Instant};
 use e2e_support::{bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES};
 use serde_json::{json, Value};
 
-/// The operator's token, and its SHA-256 as the admin-tokens plugin's settings state it.
-const ADMIN_TOKEN: &str = "one-path-test-admin-token";
-const ADMIN_TOKEN_SHA256: &str = "9e5b1c3f0d1d0b5d1e5f7f5b0d8f2b1c6c0e7a4d4b0f6f1e3c2b9a8d7e6f5a4b";
+/// The operator's token, and its SHA-256 as the admin-tokens plugin's settings state it (the pair
+/// `anonymous_profile.rs` boots with).
+const ADMIN_TOKEN: &str = "front-door-test-admin-token";
+const ADMIN_TOKEN_SHA256: &str = "d321b271cf1b9bdf54eb40c5011b7168a5e8ccb42cb18a60bbc0697fed3e6d84";
 
 /// The MCP session revision the tests open, and the tool every registration serves.
 const REVISION: &str = "2025-06-18";

@@ -195,3 +195,30 @@ fn recv_side_from_std_failure_releases_the_sender_increment() {
         "a from_std-failure continue must release the sender's increment, not strand it"
     );
 }
+
+/// A listener that subscribes to the shutdown broadcast after it was sent has missed the edge; it still stops
+/// within the drain grace because `recv_shutdown` also watches the worker's shutdown LEVEL. Without that level
+/// the late subscriber waits out the whole grace, so the level is what ends it.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_listener_subscribed_after_the_shutdown_broadcast_observes_the_level() {
+    let grace = busbar_kernel::detached::DETACHED_DRAIN_GRACE;
+    let (broadcast, _earlier) = tokio::sync::broadcast::channel::<()>(1);
+    broadcast
+        .send(())
+        .expect("the earlier receiver holds the broadcast open");
+
+    let missed = tokio::time::timeout(grace, crate::recv_shutdown(broadcast.subscribe())).await;
+    assert!(
+        missed.is_err(),
+        "with no worker shutdown level, a receiver subscribed after the broadcast sees nothing"
+    );
+
+    let (shutdown, stopped) = tokio::sync::watch::channel(false);
+    busbar_kernel::detached::set_worker_shutdown(stopped);
+    shutdown
+        .send(true)
+        .expect("the worker's shutdown receiver is held");
+    tokio::time::timeout(grace, crate::recv_shutdown(broadcast.subscribe()))
+        .await
+        .expect("a late listener cannot miss the process shutdown");
+}
