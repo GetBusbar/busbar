@@ -2222,6 +2222,17 @@ pub(crate) mod native_listener_fixture;
 #[path = "tests/native_unit_records.rs"]
 mod native_unit_records;
 
+/// MONEY, LEDGER M-1, M-2 and the ungrouped key (PROOF-081): what opens no money, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_opens_no_money.rs"]
+mod native_opens_no_money;
+
+/// MONEY, LEDGER F-8 (PROOF-107): a full journal is answered durability unavailable, never a
+/// silent close of the caller's connection, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_full_journal.rs"]
+mod native_full_journal;
+
 #[cfg(all(test, unix))]
 #[test]
 fn root_listeners_keep_the_connector_connection_bound() {

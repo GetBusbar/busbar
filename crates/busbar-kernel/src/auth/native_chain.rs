@@ -707,6 +707,19 @@ impl PreparedNativeIdentity {
     pub(crate) fn core_key(&self) -> Option<&super::native_keys::CoreKey> {
         self.core.as_ref()
     }
+    /// When the standing of `key`, the governed key this identity earned, ends (Unix seconds;
+    /// `None` = no expiry): the row's `expires_at`, or the expiry of the core-signed token that
+    /// admitted it, whichever is first.
+    pub(crate) fn standing_until(&self, key: &busbar_contract::records::VirtualKey) -> Option<u64> {
+        let token = self
+            .core
+            .as_ref()
+            .map(super::native_keys::CoreKey::expires_at);
+        match (key.expires_at, token) {
+            (Some(row), Some(token)) => Some(row.min(token)),
+            (row, token) => row.or(token),
+        }
+    }
     pub fn identity(&self) -> &busbar_ports::auth::Identity {
         &self.identity
     }
