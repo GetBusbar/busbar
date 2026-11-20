@@ -62,7 +62,7 @@ fn signed_card(version: &str, signer: &SigningKey) -> Value {
             { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
         ],
     });
-    // serde_json's map is ordered by key: the compact text is the card's canonical (RFC 8785) form,
+    // a built object keeps its members in key order (the JSON facade's `sort_keys`): the compact text is the card's canonical (RFC 8785) form,
     // every member here being ASCII text, an array or an object.
     let payload = card.to_string();
     let protected =
@@ -113,9 +113,9 @@ impl Agent {
                         common::upstream::respond(&mut conn, 200, &card);
                     } else if line.starts_with("POST ") {
                         posts.fetch_add(1, Ordering::SeqCst);
-                        let id = serde_json::from_slice::<Value>(&body)
+                        let id = busbar_contract::json::parse_value(&body)
                             .map(|request| request["id"].clone())
-                            .unwrap_or(Value::Null);
+                            .unwrap_or_default();
                         let answer = json!({
                             "jsonrpc": "2.0",
                             "id": id,
