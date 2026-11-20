@@ -642,7 +642,7 @@ fn records_name_the_client_a_core_issued_token_was_minted_for() {
     text(&mut body, "minted_via");
     text(&mut body, "oauth_as");
     text(&mut body, "client-7f3a");
-    let minted = busbar_kernel_audit::from_journal_body(&body, &|_| None)
+    let minted = busbar_kernel_audit::from_journal_body(&body, &|_: &str| None)
         .expect("a body carrying the minted-via tail decodes")
         .expect("it is an audit record");
     let served = busbar_contract::json::to_string(&project(&minted, &no_plane).0).unwrap();
