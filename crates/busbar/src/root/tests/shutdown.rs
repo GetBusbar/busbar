@@ -151,6 +151,14 @@ async fn governed_checkpoint_and_usage_originals_survive_retention_pressure() {
     assert!(tokio::time::timeout(WAIT, flushing).await.unwrap().unwrap() > 0);
     assert_eq!(fixture.seen.requests().await, 1);
     assert!(fixture.seen.gov.finish_unit_checkpoint(unit));
+    assert!(
+        fixture.seen.gov.flush_unit_checkpoints().await.is_err(),
+        "terminal custody waits for its sealed audit line"
+    );
+    let sink = fixture.checkpoint_sink();
+    let terminal = sink.replay().await.unwrap().pop().unwrap();
+    assert!(terminal.ended);
+    sink.recover_audit(&terminal).await.unwrap();
     fixture.seen.gov.flush_unit_checkpoints().await.unwrap();
     assert_eq!(
         journal.locate_truncated(),
