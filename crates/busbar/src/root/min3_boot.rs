@@ -775,6 +775,108 @@ pub(crate) fn declared_planes(
     Ok(declarations)
 }
 
+/// Every plane instance's registration `auth:` bindings resolved against the admitted auth images
+/// (IF §12.18 upstream bindings, `upstreams::Declared::resolve_bindings`): each registration's
+/// definition takes its binding (the auth instance, the caller/scoped/per-request flags its style
+/// declares), and each core-vocabulary form (`bearer`, `api_key`, `token_exchange`, `connection`) is
+/// answered with the implicit auth instance it needs, configured as the provider bindings' are: its
+/// credential is the form's secret REFERENCE, which the auth instance resolves through custody when
+/// it opens. No credential value is read here, and none reaches a plane. Also answered: each implicit
+/// instance's admitted style flags, keyed by its name. `operator_names` = the authored auth
+/// instances among `instances` (the ones a registration may name).
+///
+/// # Errors
+/// A registration whose binding names no configured instance, an instance whose module declares no
+/// such style, a form no admitted auth image declares the style of, or a refused credential mode:
+/// the boot is refused (an `auth:` is never dropped and its upstream dialled bare).
+pub(crate) fn registration_bindings(
+    registry: &MinRegistry,
+    instances: &[Configured],
+    operator_names: &std::collections::BTreeSet<String>,
+    declared: &mut std::collections::BTreeMap<String, busbar_kernel::upstreams::Declared>,
+) -> Result<
+    (
+        Vec<Configured>,
+        std::collections::BTreeMap<Box<str>, super::min3_outbound_auth::AdmittedStyle>,
+    ),
+    String,
+> {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    struct Operator {
+        name: String,
+        module: String,
+        style: Option<String>,
+        settings_keys: Vec<String>,
+    }
+    let operators = instances
+        .iter()
+        .filter(|one| one.kind == KindCode::Auth && operator_names.contains(&one.name))
+        .map(|one| {
+            let config = busbar_contract::json::parse_value(&one.config)
+                .map_err(|_| format!("auth.{}: its settings are not valid JSON", one.name))?;
+            Ok(Operator {
+                name: one.name.clone(),
+                module: one.identity.clone(),
+                style: config
+                    .get("style")
+                    .and_then(|style| style.as_str())
+                    .map(str::to_owned),
+                settings_keys: config
+                    .get("settings")
+                    .and_then(|settings| settings.as_object())
+                    .map(|settings| settings.iter().map(|(key, _)| key.to_owned()).collect())
+                    .unwrap_or_default(),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let views: Vec<_> = operators
+        .iter()
+        .map(|one| busbar_kernel::auth_bindings::OperatorAuth {
+            name: &one.name,
+            module: &one.module,
+            style: one.style.as_deref(),
+            settings_keys: one.settings_keys.iter().map(String::as_str).collect(),
+        })
+        .collect();
+    let styles = registry.outbound_styles();
+    let flags = |module: &str, style: &str| registry.style_flags(module, style);
+    let seal = busbar_kernel::seal::acquire();
+    let mut opened = Vec::new();
+    let mut admitted = std::collections::BTreeMap::new();
+    for (plane, split) in declared.iter_mut() {
+        let implicit = split
+            .resolve_bindings(&styles, &views, &flags)
+            .map_err(|errors| format!("plane `{plane}`: {}", errors.join("; ")))?;
+        for one in implicit {
+            let credential = one
+                .credential
+                .as_ref()
+                .map(|reference| serde_json::to_string(&reference.authoring(&seal)))
+                .transpose()
+                .map_err(|_| {
+                    format!(
+                        "plane `{plane}`: the credential reference of registration `{}` cannot be encoded",
+                        one.upstream
+                    )
+                })?;
+            admitted.insert(
+                one.spec.name.clone(),
+                super::min3_outbound_auth::AdmittedStyle {
+                    flags: registry.style_flags(&one.spec.module, &one.spec.style),
+                },
+            );
+            opened.push(Configured {
+                kind: KindCode::Auth,
+                identity: one.spec.module.to_string(),
+                name: one.spec.name.to_string(),
+                config: one.spec.config_json(credential.as_deref()).into_bytes(),
+                limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+            });
+        }
+    }
+    Ok((opened, admitted))
+}
+
 /// Each plane instance's declared group and registration paths (D_GROUP_PATH, D_UPSTREAM_PATH), read
 /// off its admitted image's description: where the one group reader finds the instance's member
 /// groups ([`super::plane_seats::section_pools`]).
@@ -1280,6 +1382,7 @@ impl Steps<'_> {
             table: self.seat.table.clone(),
             section_pools: self.seat.section_pools.clone(),
             trust: self.seat.trust.clone(),
+            registration_auth: self.seat.registration_auth.clone(),
         };
         let wiring = compose_seat(
             &seat,
@@ -1799,6 +1902,9 @@ pub(crate) struct ServingReady {
     built: Built,
     instances: Vec<Configured>,
     declared: std::collections::BTreeMap<String, busbar_kernel::upstreams::Declared>,
+    /// Each registration's selected auth rows ([`super::plane_seats::registration_rows`]), sealed with
+    /// the catalogs' rows once this generation's auth set is open.
+    registration_rows: Vec<super::min3_outbound_auth::SelectedRow>,
     /// The secret instances the boot opened for a shorthand alone (`{ env: .. }`), with no `secrets.<name>` block in the
     /// document: a conversion has no block of theirs to settle.
     shorthand_only: std::collections::BTreeSet<String>,
@@ -2061,7 +2167,7 @@ fn prepare_serving_owned(
         .filter(|instance| instance.kind == KindCode::Auth)
         .map(|instance| instance.name.clone())
         .collect();
-    let implicit_auth = provider_plan
+    let mut implicit_auth: std::collections::BTreeSet<String> = provider_plan
         .auth
         .iter()
         .filter(|instance| !authored_auth.contains(&instance.name))
@@ -2072,11 +2178,19 @@ fn prepare_serving_owned(
     if !converting {
         instances.extend(transports::configured(cfg, &registry, &transports)?);
     }
-    let declared = if converting {
+    let mut declared = if converting {
         Default::default()
     } else {
         declared_planes(&registry, &mut instances)?
     };
+    // Each registration's `auth:` is bound before any seat composes over its table, and the
+    // implicit instance its form needs is opened with the operator's: its credential stays a
+    // reference the instance resolves through custody; the plane's bag never held it.
+    let (registration_auth, registration_styles) =
+        registration_bindings(&registry, &instances, &authored_auth, &mut declared)?;
+    implicit_auth.extend(registration_auth.iter().map(|one| one.name.clone()));
+    instances.extend(registration_auth);
+    provider_plan.styles.extend(registration_styles);
     let mut staged_catalogs = std::collections::BTreeMap::new();
     let registrations = declared
         .iter()
@@ -2240,6 +2354,20 @@ fn prepare_serving_owned(
         &cfg.instance_sections(),
         &declared_paths(&registry, &instances)?,
     )?;
+    let registration_rows = declared
+        .iter()
+        .filter_map(|(name, split)| {
+            registrations.get(name).map(|pool| {
+                super::plane_seats::registration_rows(
+                    name,
+                    split,
+                    pool,
+                    section_pools.get(name).map(|pools| pools.as_ref()),
+                )
+            })
+        })
+        .flatten()
+        .collect();
     let built = Built {
         registry,
         sugars,
@@ -2277,6 +2405,7 @@ fn prepare_serving_owned(
             .collect(),
         instances,
         declared,
+        registration_rows,
         leases,
         reserved,
         provisioning,
@@ -2403,6 +2532,7 @@ pub(super) async fn finish_with_store(
         built,
         instances,
         declared,
+        registration_rows,
         shorthand_only,
         leases,
         reserved,
@@ -2482,6 +2612,7 @@ pub(super) async fn finish_with_store(
         section_pools,
         // Every seat's walk verifies its members against the same judge (ONE-PATH step 2).
         trust: trust.as_ref().map(|book| Arc::clone(book.judge())),
+        registration_auth: Default::default(),
     };
     let mut steps = Steps {
         images: &images,
@@ -2873,9 +3004,15 @@ pub(super) async fn finish_with_store(
             );
         },
     ));
+    let registered: std::collections::BTreeSet<(Box<str>, busbar_contract::dest::DestinationId)> =
+        registration_rows
+            .iter()
+            .map(|row| (row.key.plane.clone(), row.destination))
+            .collect();
     let rows = staged_catalogs
         .values_mut()
         .flat_map(super::min3_provider_catalog::StagedCatalog::take_auth_rows)
+        .chain(registration_rows)
         .collect();
     let outbound = super::min3_outbound_auth::prepare(
         &provider_plan.bindings,
@@ -2884,6 +3021,17 @@ pub(super) async fn finish_with_store(
         &provider_plan.styles,
         cache,
     )?;
+    for (plane, destination) in registered {
+        let binding = outbound.for_destination(&plane, destination)?;
+        Arc::make_mut(
+            steps
+                .seat
+                .registration_auth
+                .entry(plane.into_string())
+                .or_default(),
+        )
+        .insert(destination, binding);
+    }
     for (name, staged) in staged_catalogs {
         let pools = provider_plan
             .pools

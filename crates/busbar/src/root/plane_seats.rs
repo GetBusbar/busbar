@@ -136,6 +136,74 @@ pub(crate) struct SeatShared {
     /// The serving kernel's trust judge, which every seat's walk runs Verify against (ONE-PATH step
     /// 2). `None` = no durable trust record is attached: no book holds a destination.
     pub(crate) trust: Option<Arc<busbar_kernel::trust::book::TrustBook>>,
+    /// Each instance's registration auth bindings, by the registration's destination: the binding
+    /// its `auth:` names, opened in this generation's auth set. A registration with none is absent.
+    pub(crate) registration_auth: BTreeMap<String, Arc<RegistrationAuth>>,
+}
+
+/// One instance's registration auth bindings, by destination ([`registration_rows`] sealed by
+/// `min3_outbound_auth::prepare`). Each holds the auth instance and asks it per attempt; no binding
+/// holds a credential's bytes, and the plane is handed none.
+pub(crate) type RegistrationAuth =
+    BTreeMap<busbar_kernel_egress::ports::DestinationId, busbar_kernel::plane_driver::AuthBinding>;
+
+/// The selected auth rows of `instance`'s registrations whose `auth:` binds a shared credential
+/// (`Declared::resolve_bindings` already ran): one per pool that walks the registration, its own
+/// pool and every section pool naming it, each selecting the auth instance the binding names. A
+/// per-caller binding (`upstream_credentials: connection`) has no row: it presents the caller's
+/// own grant ([`SeatPool::presenting`] marks its route `connection_required`), never a shared one.
+pub(crate) fn registration_rows(
+    instance: &str,
+    declared: &busbar_kernel::upstreams::Declared,
+    pool: &SeatPool,
+    sections: Option<&BTreeMap<String, ConfiguredSectionPool>>,
+) -> Vec<super::min3_outbound_auth::SelectedRow> {
+    use super::min3_outbound_auth::{SelectedRow, Selection};
+    use busbar_kernel::auth_bindings::native::SelectedRouteKey;
+    let mut rows = Vec::new();
+    for member in &pool.members {
+        let Some(auth) = declared
+            .definitions
+            .get(&member.upstream)
+            .and_then(|def| def.auth.clone())
+            .filter(|auth| !auth.caller)
+        else {
+            continue;
+        };
+        let mode = declared
+            .parsed
+            .get(&member.upstream)
+            .and_then(|cfg| cfg.upstream_credentials)
+            .unwrap_or(busbar_contract::config::UpstreamCreds::Own);
+        let lane = format!(
+            "{instance}{}{}",
+            busbar_kernel::governance::PLANE_LANE_SEP,
+            member.upstream
+        );
+        let walked = sections.into_iter().flatten().filter(|(name, section)| {
+            name.as_str() != instance
+                && section
+                    .pool
+                    .members
+                    .iter()
+                    .any(|listed| *listed == *member.upstream)
+        });
+        for pool in std::iter::once(instance).chain(walked.map(|(name, _)| name.as_str())) {
+            rows.push(SelectedRow {
+                key: SelectedRouteKey {
+                    plane: instance.into(),
+                    pool: pool.into(),
+                    member: lane.as_str().into(),
+                },
+                destination: member.destination,
+                upstream: member.upstream.clone(),
+                selection: Selection::Instance(auth.instance.clone()),
+                mode,
+                cache_max_s: auth.cache_max_s,
+            });
+        }
+    }
+    rows
 }
 
 /// What one seat runs over.
@@ -1449,7 +1517,38 @@ pub(crate) fn compose(
     let upstreams = shared.upstreams.get(instance).ok_or_else(|| {
         format!("plane {instance}: no declared registration table was built for this generation")
     })?;
-    let registration = Arc::new(SeatPool::of(instance, upstreams)?);
+    let mut registration = SeatPool::of(instance, upstreams)?;
+    // Each registration's shared auth binding, opened in this generation's auth set, rides its
+    // route: the walk asks the bound instance for the credential per attempt, so neither the
+    // route nor the plane ever holds its bytes. A registration whose `auth:` binds a shared
+    // credential and has no binding here does not compose: it is never dialled bare.
+    let bindings = shared.registration_auth.get(instance);
+    for (destination, binding) in bindings.into_iter().flat_map(|bound| bound.iter()) {
+        registration
+            .routes
+            .get_mut(destination)
+            .ok_or_else(|| {
+                format!("plane {instance}: a registration auth binding has no registration route")
+            })?
+            .auth = Some(binding.clone());
+    }
+    for member in &registration.members {
+        let shared_binding = upstreams
+            .get(&member.upstream)
+            .and_then(|def| def.auth.clone())
+            .is_some_and(|auth| !auth.caller);
+        let bound = registration
+            .routes
+            .get(&member.destination)
+            .is_some_and(|route| route.auth.is_some());
+        if shared_binding && !bound {
+            return Err(format!(
+                "plane {instance}: registration `{}` binds `auth:`, but no auth binding was opened for it",
+                member.upstream
+            ));
+        }
+    }
+    let registration = Arc::new(registration);
     let catalog = shared.catalogs.get(instance);
     let mut pool = SeatPool {
         pool: registration.pool.clone(),
