@@ -609,8 +609,8 @@ impl Rig {
             .head(
                 stream,
                 head,
-                self.budget
-                    .try_enter(AdmissionClass::Data)
+                budget
+                    .try_enter(class)
                     .expect("the request is admitted to the process"),
                 Some(arrival),
             )
