@@ -3523,6 +3523,7 @@ impl ValidateOpened {
                 limits: instance_limits(cfg, "export", name),
                 public_url: None,
                 caller_upstreams: &[],
+                route_auth: None,
             };
             if let Err(error) = registry.check(&spec).await {
                 refusals.push(format!(
