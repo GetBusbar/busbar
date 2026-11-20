@@ -1093,6 +1093,59 @@ pub struct DeployCfg {
     /// The `audit:` block (SEALING-FIX §3.4): `seal_every`, the notary's stamp cadence in ms.
     #[serde(default)]
     pub audit: AuditCfg,
+    /// The top-level `trust:` map (IF §12.10 TRUST_APPROVAL, §12.14): each plane instance's approvals by
+    /// configured upstream. See [`TrustApprovals`].
+    #[serde(default, deserialize_with = "trust_approvals")]
+    pub trust: TrustApprovals,
+}
+
+/// Core's `trust.<plane instance>.<upstream>` approvals (IF §12.10 TRUST_APPROVAL, §12.14), each
+/// `{root: {mechanism, key}, fingerprint, items}`: the operator's out-of-band authenticity root and approved
+/// digests of one counterparty. Public material only. Carried verbatim; the boot reads each again where it
+/// admits the instance's counterparties, and refuses an upstream the instance does not configure there.
+pub type TrustApprovals = std::collections::BTreeMap<
+    String,
+    std::collections::BTreeMap<String, busbar_contract::yaml::Value>,
+>;
+
+/// Reads `trust:`: a mapping of admitted plane instance to a mapping of upstream to one approval, each judged
+/// by the one reader of an approval ([`crate::trust::plane_book::approval_entry`]), its refusal verbatim. A name
+/// that is not an admitted plane instance of this read is refused.
+fn trust_approvals<'de, D: serde::Deserializer<'de>>(de: D) -> Result<TrustApprovals, D::Error> {
+    use busbar_contract::yaml::Value;
+    use serde::de::Error as _;
+    let mapping = |value: Value, at: &str| match value {
+        Value::Null => Ok(Vec::new()),
+        Value::Map(pairs) => Ok(pairs),
+        _ => Err(D::Error::custom(format!("`{at}` must be a mapping"))),
+    };
+    let key = |key: Value, at: &str| match key {
+        Value::Text(text) => Ok(text),
+        _ => Err(D::Error::custom(format!("`{at}` keys must be text"))),
+    };
+    let names = recognizer::current();
+    let mut out = TrustApprovals::new();
+    for (instance, approvals) in mapping(busbar_contract::yaml::untyped(de)?, "trust")? {
+        let instance = key(instance, "trust")?;
+        if names.recognize(&instance).is_none() {
+            return Err(D::Error::custom(format!(
+                "`trust.{instance}`: `{instance}` is not an admitted plane instance; a trust approval \
+                 belongs to a plane instance's configured upstream"
+            )));
+        }
+        let at = format!("trust.{instance}");
+        let mut entries = std::collections::BTreeMap::new();
+        for (upstream, value) in mapping(approvals, &at)? {
+            let upstream = key(upstream, &at)?;
+            let here = format!("{at}.{upstream}");
+            let judged = busbar_contract::json::to_value(&value)
+                .map_err(|_| D::Error::custom(format!("`{here}` is not a trust approval")))?;
+            crate::trust::plane_book::approval_entry(&here, &judged).map_err(D::Error::custom)?;
+            entries.insert(upstream, value);
+        }
+        out.insert(instance, entries);
+    }
+    Ok(out)
 }
 
 impl DeployCfg {
