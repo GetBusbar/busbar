@@ -681,6 +681,14 @@ impl HookPort for RecSpy {
 /// The candidate records one route call shows a hook that requested `signals`, over one member
 /// with a sample of every opt-in signal: error rate 25%, breaker open, p95 120 ms.
 async fn recs_shown(signals: &[busbar_contract::signal::Signal]) -> Vec<abi::CandidateRec> {
+    recs_shown_with(signals, Some(0.25)).await
+}
+
+/// [`recs_shown`] over a member whose breaker holds `error_rate` (`None`: no outcome yet).
+async fn recs_shown_with(
+    signals: &[busbar_contract::signal::Signal],
+    error_rate: Option<f64>,
+) -> Vec<abi::CandidateRec> {
     let fixture = Fixture::new();
     let spy = Arc::new(RecSpy(Mutex::default()));
     let mut call = configured(spy.clone(), PromptAccess::No, UserAccess::No);
@@ -691,7 +699,7 @@ async fn recs_shown(signals: &[busbar_contract::signal::Signal]) -> Vec<abi::Can
         facts: CandidateFacts {
             idx: 0,
             model: "m".into(),
-            error_rate: Some(0.25),
+            error_rate,
             breaker_state: Some("open"),
             latency_p95_ms: Some(120),
             ..Default::default()
@@ -714,26 +722,47 @@ async fn a_non_requesting_hook_sees_no_error_rate_breaker_or_p95() {
     assert_eq!(recs.len(), 1);
     let rec = recs[0];
     assert_eq!(
-        rec.flags & RETIRED_C_HAS_ERROR_RATE,
+        rec.flags & C_HAS_ERROR_RATE,
         0,
-        "the error rate is shown to no hook"
+        "the error rate is shown only to a hook that asked for it"
     );
     assert_eq!(rec.error_rate_ppm, 0);
     assert_eq!(rec.breaker, 0);
 }
 
-/// Presence bit 32 of `CandidateRec.flags`, `C_HAS_ERROR_RATE` until hook 3.0 retired it.
-const RETIRED_C_HAS_ERROR_RATE: u32 = 32;
+/// Presence bit 32 of `CandidateRec.flags`: `error_rate_ppm` holds a breaker sample (the wire
+/// number hook 3.0 had retired; the owner's UD-07 restored the signal under the same number).
+const C_HAS_ERROR_RATE: u32 = 32;
 
-/// Hook 3.0 retired the error rate (no shipped hook read it; v1.5.5 never sent it). A hook
-/// whose configuration still asks for `candidate_error_rate` is shown what every other hook is:
-/// the bit clear and the field 0, and no other presence bit moved by the request.
+/// RED before UD-07 (the owner: "restore core hook signal candidate_error_rate (plane-neutral)";
+/// 1.6.0 had retired it, so a 1.5.5 hook that ranked on it silently lost it): a hook that asks
+/// for `candidate_error_rate` is shown, per candidate, the error rate core's breaker holds for
+/// that member (25% here, as 250_000 ppm, with its presence bit). A member the breaker holds no
+/// outcome for yields 0 with the bit clear: no sample, never a made-up rate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_hook_that_asks_for_the_retired_error_rate_is_shown_none() {
+async fn a_hook_that_asks_for_candidate_error_rate_is_shown_the_breakers_rate() {
+    let asked = recs_shown(&[busbar_contract::signal::Signal::CandidateErrorRate]).await;
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        asked[0].flags & C_HAS_ERROR_RATE,
+        C_HAS_ERROR_RATE,
+        "the breaker's rate is a sample"
+    );
+    assert_eq!(asked[0].error_rate_ppm, 250_000);
+
+    let fresh = recs_shown_with(&[busbar_contract::signal::Signal::CandidateErrorRate], None).await;
+    assert_eq!(fresh.len(), 1);
+    assert_eq!(fresh[0].flags & C_HAS_ERROR_RATE, 0, "no history, no sample");
+    assert_eq!(fresh[0].error_rate_ppm, 0);
+}
+
+/// Rewritten by UD-07 (it asserted the retirement: the bit clear and the field 0 for a hook that
+/// asked). Asking for `candidate_error_rate` now moves its own presence bit and no other one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_that_asks_for_candidate_error_rate_moves_no_other_presence_bit() {
     let plain = recs_shown(&[]).await;
     let asked = recs_shown(&[busbar_contract::signal::Signal::CandidateErrorRate]).await;
     assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].flags & RETIRED_C_HAS_ERROR_RATE, 0);
-    assert_eq!(asked[0].error_rate_ppm, 0);
-    assert_eq!(asked[0].flags, plain[0].flags);
+    assert_eq!(asked[0].flags, plain[0].flags | C_HAS_ERROR_RATE);
+    assert_eq!(asked[0].breaker, plain[0].breaker);
 }

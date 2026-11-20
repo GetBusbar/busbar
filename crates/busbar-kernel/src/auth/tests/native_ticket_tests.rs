@@ -760,3 +760,88 @@ fn ticket_cap_expiry_frees_a_slot_and_the_node_is_bounded_across_keys() {
     node.hold("later", NOW + 90, NOW + 30)
         .expect("every key's expired tickets are let go before the node is called full");
 }
+
+/// SECURITY (resource bound, owner decision): the bound is the operator's. With
+/// `auth.tickets.max_outstanding_per_key: 2`, a key's third unredeemed ticket is refused as a quota
+/// before any row is written.
+#[tokio::test]
+async fn ticket_cap_a_configured_per_key_cap_of_two_refuses_the_third_ticket() {
+    let core = crate::real_store::core().await;
+    let issuers = Issuers::with_caps(
+        TicketCaps {
+            per_key: 2,
+            per_node: TICKETS_PER_NODE_MAX,
+        }
+        .checked()
+        .expect("a valid configured cap"),
+    );
+    let book = Arc::new(Book::default());
+    let bound = Arc::new(IssuerBound::new(
+        Counting {
+            inner: SealedTickets::new(StoreRecords::with_clock(core, clock), &[7u8; 32], clock)
+                .expect("a 32-byte key"),
+            mints: AtomicUsize::new(0),
+        },
+        Arc::clone(&issuers),
+        book.standing(),
+        clock,
+    ));
+    let issuer = key("key-configured", "g1");
+    book.put(&issuer);
+    let plane = who(NAME);
+    let mut answers = Vec::new();
+    for _ in 0..3 {
+        let _serving = issuers.enter(INSTANCE, "configured", &issuer);
+        answers.push(
+            bound
+                .mint(
+                    &plane.caller(),
+                    TicketMint {
+                        subject: "configured",
+                        scope: "realtime",
+                        audience: DOOR,
+                        ttl_s: 600,
+                        once: true,
+                        prefix: "ek_",
+                        record: b"opaque",
+                    },
+                )
+                .await,
+        );
+    }
+    assert!(
+        answers[0].is_ok() && answers[1].is_ok(),
+        "two are under the cap"
+    );
+    assert!(
+        matches!(answers[2], Err(RecordsDenied::Quota)),
+        "the third unredeemed ticket is refused"
+    );
+    assert_eq!(
+        bound.inner.mints.load(Ordering::SeqCst),
+        2,
+        "the refused mint wrote no ticket row"
+    );
+}
+
+/// The configured bounds are checked: each at least one, the per-key bound within the node's.
+#[test]
+fn ticket_cap_configured_bounds_are_checked() {
+    assert_eq!(TicketCaps::default(), TicketCaps::DEFAULT);
+    assert_eq!(
+        (TicketCaps::DEFAULT.per_key, TicketCaps::DEFAULT.per_node),
+        (TICKETS_PER_KEY_MAX, TICKETS_PER_NODE_MAX)
+    );
+    for (per_key, per_node) in [(0, 4), (1, 0), (5, 4)] {
+        assert!(
+            TicketCaps { per_key, per_node }.checked().is_err(),
+            "{per_key}/{per_node}"
+        );
+    }
+    assert!(TicketCaps {
+        per_key: 4,
+        per_node: 4
+    }
+    .checked()
+    .is_ok());
+}

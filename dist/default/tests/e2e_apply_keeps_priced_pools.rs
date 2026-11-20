@@ -250,6 +250,35 @@ fn assert_priced(node: &Node, key: &Key, calls: usize, phase: &str) {
     );
 }
 
+/// Every served unit of the key has its sealed record (its audit line): none is left waiting for
+/// one across a rebuild.
+fn assert_sealed(node: &Node, key: &Key, calls: usize, phase: &str) {
+    let path = format!("/api/v1/admin/records?key={}&limit=1000", key.id);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let reply = operator(node, "GET", &path, &[], b"");
+        assert_eq!(
+            reply.status,
+            200,
+            "{phase}: the records read: {}",
+            reply.text()
+        );
+        let records = body(&reply);
+        let sealed = records["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{phase}: a records page has items: {records}"))
+            .len();
+        if sealed == calls {
+            return;
+        }
+        assert!(
+            sealed < calls && Instant::now() < deadline,
+            "{phase}: {calls} served unit(s) of the key, {sealed} sealed: {records}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Serve one call to the model and one to the pool, then prove every served call so far reached
 /// the one upstream once and is priced exactly; the data listener stays healthy.
 fn serve_and_price(node: &Node, key: &Key, upstream: &Scripted, served: &mut usize, phase: &str) {
@@ -262,6 +291,7 @@ fn serve_and_price(node: &Node, key: &Key, upstream: &Scripted, served: &mut usi
         "{phase}: every priced call reached the one upstream once"
     );
     assert_priced(node, key, *served, phase);
+    assert_sealed(node, key, *served, phase);
     let health = send(node.data, "GET", "/healthz", &[], b"");
     assert_eq!(
         health.status,
@@ -329,14 +359,21 @@ fn e2e_apply_keeps_priced_pools_served_and_priced_as_booted() {
         let logged = count_lines(&node).len();
         let (_, etag) = topology(&node);
         // The Console sends the read's ETag in `If-Match`.
+        let sent = booted_documents(&node, groups);
         let reply = operator(
             &node,
             "POST",
             "/api/v1/admin/config/apply",
             &[("If-Match", etag.as_str())],
-            &booted_documents(&node, groups),
+            &sent,
         );
-        assert_eq!(reply.status, 200, "{phase}: applied: {}", reply.text());
+        assert_eq!(
+            reply.status,
+            200,
+            "{phase}: applied: {} (sent {})",
+            reply.text(),
+            String::from_utf8_lossy(&sent)
+        );
         assert_eq!(
             body(&reply)["applied"].as_bool(),
             Some(true),

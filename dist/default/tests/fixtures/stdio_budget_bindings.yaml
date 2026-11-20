@@ -5,17 +5,3 @@ groups:
   tiny:
     limits:
       - { requests: 2, per: hour }
-tools:
-  ws:
-    url: "http://127.0.0.1:9/rpc"
-    pin: { mechanism: cert_spki, key: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" }
-    prompts_allow:
-      greet:
-        description: "a greeting"
-        template: "Hello from the operator."
-        ask_caller:
-          - confirm:
-              method: elicitation/create
-              params:
-                message: "Render the greeting?"
-                requestedSchema: { type: object, properties: { ok: { type: boolean } } }

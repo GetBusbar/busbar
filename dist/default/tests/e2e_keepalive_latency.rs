@@ -11,6 +11,11 @@
 //! requests 2..50 is under half the delayed-ACK minimum: that bound tells a stalled exchange from a
 //! healthy one without measuring speed. Over TLS, the first request on the new connection (handshake
 //! included) is held to the same bound.
+//!
+//! SPEED: 200 sequential kept-alive `GET /healthz` on the plain listener have a median round trip
+//! under 500 us. v1.5.5 measures 39-63 us for the same exchange on the perf machine; the bound leaves
+//! an order of magnitude for a loaded build machine and still tells an answer that leaves in one write
+//! with no hand-over from one that waits between "answer ready" and "written".
 
 mod common;
 mod e2e_support;
@@ -30,6 +35,13 @@ const REQUESTS: usize = 50;
 /// Half of Linux's 40 ms delayed-ACK minimum (`TCP_DELACK_MIN`, HZ/25).
 const STALL_BOUND: Duration = Duration::from_millis(20);
 
+/// The sequential requests the speed case times on one kept-alive connection.
+const SPEED_REQUESTS: usize = 200;
+
+/// The speed case's bound on the median kept-alive round trip (this suite's number: v1.5.5 measures
+/// 39-63 us on the perf machine; an order of magnitude is left for a loaded build machine).
+const SPEED_BOUND: Duration = Duration::from_micros(500);
+
 /// One kept-alive health probe (HTTP/1.1 keeps the connection by default).
 const HEALTHZ: &[u8] = b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
 
@@ -42,7 +54,7 @@ const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 #[test]
 fn e2e_keepalive_latency_plain_kept_alive_requests_are_not_stalled() {
     let node = Deployment::new("keepalive-plain").boot();
-    let trips = round_trips(|| client(node.data));
+    let trips = round_trips(REQUESTS, || client(node.data));
     let median = median_after_first(&trips);
     report("plain", &trips, median);
     assert!(
@@ -53,9 +65,26 @@ fn e2e_keepalive_latency_plain_kept_alive_requests_are_not_stalled() {
 }
 
 #[test]
+fn e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast() {
+    let node = Deployment::new("keepalive-speed").boot();
+    let trips = round_trips(SPEED_REQUESTS, || client(node.data));
+    let median = median_after_first(&trips);
+    report("plain speed", &trips, median);
+    let mut sorted = trips[1..].to_vec();
+    sorted.sort_unstable();
+    assert!(
+        median < SPEED_BOUND,
+        "the median round trip of kept-alive requests 2..{SPEED_REQUESTS} is {median:?}, not under \
+         {SPEED_BOUND:?} (fastest {:?}, slowest {:?})",
+        sorted[0],
+        sorted[sorted.len() - 1]
+    );
+}
+
+#[test]
 fn e2e_keepalive_latency_tls_kept_alive_requests_are_not_stalled() {
     let node = TlsNode::boot();
-    let trips = round_trips(|| node.connect());
+    let trips = round_trips(REQUESTS, || node.connect());
     let median = median_after_first(&trips);
     report("tls", &trips, median);
     assert!(
@@ -81,14 +110,14 @@ fn client(port: u16) -> TcpStream {
     stream
 }
 
-/// The round trips of [`REQUESTS`] sequential `GET /healthz` on the one connection `open` makes, the
+/// The round trips of `requests` sequential `GET /healthz` on the one connection `open` makes, the
 /// first including the connect (and any handshake). One clock reading per request: a round trip ends at
 /// the next request's reading, the last at one reading after it.
-fn round_trips<S: Read + Write>(open: impl FnOnce() -> S) -> Vec<Duration> {
-    let mut stamps = Vec::with_capacity(REQUESTS + 1);
+fn round_trips<S: Read + Write>(requests: usize, open: impl FnOnce() -> S) -> Vec<Duration> {
+    let mut stamps = Vec::with_capacity(requests + 1);
     stamps.push(Instant::now());
     let mut conn = open();
-    for n in 0..REQUESTS {
+    for n in 0..requests {
         if n > 0 {
             stamps.push(Instant::now());
         }
@@ -98,7 +127,7 @@ fn round_trips<S: Read + Write>(open: impl FnOnce() -> S) -> Vec<Duration> {
         assert_eq!(
             status,
             200,
-            "request {} of {REQUESTS} is answered 200",
+            "request {} of {requests} is answered 200",
             n + 1
         );
     }

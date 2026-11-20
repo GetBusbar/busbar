@@ -150,14 +150,17 @@ struct Stated {
     signals: Vec<Signal>,
 }
 
-/// RED before the two retired signals were dropped at load: `candidate_error_rate` and
-/// `response_tokens_out` were accepted in a hook's `signals:` and did nothing (hook 3.0 sends
-/// neither to any hook).
+/// RED before the retired signal was dropped at load: `response_tokens_out` was accepted in a
+/// hook's `signals:` and did nothing (hook 3.0 sends it to no hook).
 ///
-/// An old config that still names them loads: each is dropped, a warning names the setting
-/// and the signal, and the signals that still mean something are kept in their order.
+/// An old config that still names it loads: it is dropped, a warning names the setting and the
+/// signal, and the signals that still mean something are kept in their order.
+///
+/// Rewritten by the owner's UD-07 ("restore core hook signal candidate_error_rate
+/// (plane-neutral); response_tokens_out stays out of core"): `candidate_error_rate` was dropped
+/// here too; it is a live signal again, so a 1.5.5 config that names it keeps it.
 #[test]
-fn the_two_retired_signals_load_with_a_warning_and_are_gone() {
+fn the_retired_signal_loads_with_a_warning_and_is_gone() {
     let mut warned = Vec::new();
     let kept = keep_live(
         vec![
@@ -170,11 +173,15 @@ fn the_two_retired_signals_load_with_a_warning_and_are_gone() {
     );
     assert_eq!(
         kept,
-        [Signal::CandidateBreakerState, Signal::CandidateLatencyP95Ms]
+        [
+            Signal::CandidateBreakerState,
+            Signal::CandidateErrorRate,
+            Signal::CandidateLatencyP95Ms
+        ]
     );
     assert_eq!(
         warned,
-        [Signal::CandidateErrorRate, Signal::ResponseTokensOut],
+        [Signal::ResponseTokensOut],
         "one warning for each retired signal that was stated"
     );
     for signal in warned {

@@ -26,9 +26,19 @@ pub struct ConfiguredView {
     /// Boot-only source facts that resolution does not retain. Absence here must not be read as
     /// an absent/default setting in the operator's document.
     pub unavailable_from_resolved: Vec<&'static str>,
+    /// The generation's `log:` as written, for the publication applier
+    /// ([`crate::observability::apply_configured_log`]); its view is the `log` section.
+    #[serde(skip)]
+    configured_log: Option<String>,
 }
 
 impl ConfiguredView {
+    /// The `log:` filter this generation was configured with, unparsed.
+    #[must_use]
+    pub fn configured_log(&self) -> Option<&str> {
+        self.configured_log.as_deref()
+    }
+
     /// Capture source-only public facts while the composition transaction still owns its parsed
     /// documents. Opaque filenames and catalog URL/options remain presence/name projections.
     pub fn capture_documents(
@@ -116,6 +126,9 @@ impl ConfiguredView {
         // The public origin is validated at boot; nevertheless do not project URL text here:
         // URLs and other opaque strings can contain credentials even outside userinfo.
         put!("public_url", presence(cfg.public_url.is_some()));
+        // A log filter is not a secret: the value as written, the one in force, and whether the
+        // process's `--log` overrides it.
+        put!("log", crate::observability::log_view(cfg.log.as_deref()));
         put!("admin_listen", cfg.admin_listen);
         put!("tls", tls_view(cfg.tls.as_ref()));
         put!("admin_tls", tls_view(cfg.admin_tls.as_ref()));
@@ -286,6 +299,7 @@ impl ConfiguredView {
                 "admin_require_mtls",
                 "shutdown.deregister_delay",
             ],
+            configured_log: cfg.log.clone(),
         }
     }
 
@@ -312,6 +326,13 @@ impl ConfiguredView {
         if let Some(Value::Object(auth)) = self.sections.get_mut("auth") {
             auth.insert("admin_auth".into(), json!(app.admin_chain));
         }
+        // The filter in force is process state, read now: a rejected reload keeps the prior one.
+        self.sections.insert(
+            "log".into(),
+            json!(crate::observability::log_view(
+                self.configured_log.as_deref()
+            )),
+        );
     }
 }
 

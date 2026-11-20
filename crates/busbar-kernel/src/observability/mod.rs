@@ -136,69 +136,62 @@ mod plugin_text_tests {
     }
 }
 
-/// The `RUST_LOG` value could not be read as a log filter. Boot refuses it rather than falling back
-/// to a default level: a filter the operator wrote and busbar silently ignored is a debugging
-/// session lost.
+/// A log filter (`log:` or `--log`) that could not be read. It is never fatal: the caller warns
+/// once, naming where the value came from, and keeps a filter it can read (`info` at boot, the
+/// filter already in force on a reload).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RustLogError {
+pub struct FilterError {
     value: String,
     why: String,
 }
 
-impl std::fmt::Display for RustLogError {
+impl std::fmt::Display for FilterError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "RUST_LOG={:?} is not a log filter: {}. Use a level (off, error, warn, info, debug, \
-             trace) or comma-separated target=level directives, e.g. RUST_LOG=busbar=debug,hyper=warn",
+            "{:?} is not a log filter: {}. A filter is one level (off, error, warn, info, debug, \
+             trace) or comma-separated target=level directives with at most one bare level, e.g. \
+             busbar=debug,hyper=warn",
             self.value, self.why
         )
     }
 }
 
-impl std::error::Error for RustLogError {}
+impl std::error::Error for FilterError {}
 
-/// Why the stderr/stdout subscriber was not installed.
+/// Why the stderr subscriber was not installed: a global subscriber was already in place.
 #[derive(Debug)]
-pub enum LoggingError {
-    /// `RUST_LOG` is not a filter ([`RustLogError`]).
-    RustLog(RustLogError),
-    /// A global subscriber was already installed.
-    AlreadyInitialized(tracing::subscriber::SetGlobalDefaultError),
-}
+pub struct LoggingError(tracing::subscriber::SetGlobalDefaultError);
 
 impl std::fmt::Display for LoggingError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::RustLog(e) => e.fmt(f),
-            Self::AlreadyInitialized(e) => write!(f, "tracing subscriber already initialized: {e}"),
-        }
+        write!(f, "tracing subscriber already initialized: {}", self.0)
     }
 }
 
 impl std::error::Error for LoggingError {}
 
-/// The console filter `RUST_LOG` names.
+/// Read one console log filter, the grammar `log:` and `--log` share.
 ///
-/// * unset, empty or blank: `info`, as every release before.
-/// * one bare level word (`debug`, `WARN`, `3`, `off`): that level for every target, exactly the
-///   1.5.x reading (which also took `Level` digits `1`..`5`); `off`/`0` are now honoured too.
+/// * absent, empty or blank: `info`.
+/// * one bare level word (`debug`, `WARN`, `3`, `off`): that level for every target (the 1.5.x
+///   level reading, which also took `Level` digits `1`..`5`); `off`/`0` are honoured.
 /// * comma-separated directives (`busbar=debug,hyper=warn`, `warn,busbar::request=debug`): a
 ///   per-target filter. A bare level among them sets the level of every target no directive
 ///   names; with none, that level is `info`, so naming one target never silences the rest.
 ///
-/// Anything else is an error, never a fallback. A bare word that is not a level is refused rather
-/// than read as "this target at trace" (the `tracing-subscriber` reading), because a misspelt level
-/// (`RUST_LOG=debgu`) would otherwise silently turn every other target off.
+/// Anything else is an error. A bare word that is not a level is refused rather than read as
+/// "this target at trace" (the `tracing-subscriber` reading), because a misspelt level (`debgu`)
+/// would otherwise silently turn every other target off.
 ///
 /// The filter is a [`Targets`](tracing_subscriber::filter::Targets): a static per-target table, so
-/// each callsite's interest is decided once and cached (no per-event matching, no span or field
-/// directives, no regex).
+/// each callsite's interest is decided once and cached until the filter is replaced (no per-event
+/// matching, no span or field directives, no regex).
 pub fn console_filter(
     raw: Option<&str>,
-) -> Result<tracing_subscriber::filter::Targets, RustLogError> {
+) -> Result<tracing_subscriber::filter::Targets, FilterError> {
     use tracing_subscriber::filter::{LevelFilter, Targets};
-    let err = |why: String| RustLogError {
+    let err = |why: String| FilterError {
         value: raw.unwrap_or_default().to_string(),
         why,
     };

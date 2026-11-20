@@ -1808,3 +1808,286 @@ mod strip_declared_carriers;
 #[cfg(test)]
 #[path = "tests/begin_lent_carriers.rs"]
 mod begin_lent_carriers;
+
+/// THE KERNEL'S `forward` SPAN (docs/observability.md, the request path's spans): every admitted
+/// session the driver dispatches opens one, carrying its `request_id`, beneath the arrival's entry
+/// span where the route states one and as the root where it states none.
+#[cfg(test)]
+mod forward_span {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use busbar_contract::kinds::codes::KindCode;
+    use busbar_contract::services::Caller;
+    use busbar_plugin_abi::fail::FaultReason;
+    use busbar_plugin_abi::host_side::caller::BoxFut;
+    use busbar_plugin_abi::plane::AUTH_PUBLIC;
+    use busbar_ports::plane::{
+        PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
+    };
+    use busbar_ports::{CallCx, PortError};
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::registry::LookupSpan;
+
+    use super::input_custody_tests::NoIntents;
+    use super::{HttpHead, HttpIn, PortDriver, ServeIn};
+    use crate::host_services::KernelServices;
+    use crate::limits::process_admission::{AdmissionClass, ProcessAdmission};
+    use crate::plane_driver::port_auth::{Credentials, Principal};
+    use crate::refusal::CoreRefusals;
+
+    fn refused() -> PortError {
+        PortError::Refused {
+            code: 1,
+            text: "refused".into(),
+            error: None,
+        }
+    }
+
+    /// A plane with one public route that states no entry span; it refuses every request, which
+    /// it renders.
+    struct Unnamed {
+        routes: [RouteInfo; 1],
+    }
+
+    impl PlanePort for Unnamed {
+        fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
+            use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
+            Some((SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, ""))
+        }
+        fn routes(&self) -> &[RouteInfo] {
+            &self.routes
+        }
+        fn dialects(&self) -> &[Box<str>] {
+            &[]
+        }
+        fn usage_classes(&self) -> &[UsageClass] {
+            &[]
+        }
+        fn usage_shared(&self) -> (Arc<[UsageClass]>, Arc<[Box<str>]>) {
+            Default::default()
+        }
+        fn facts(&self) -> u64 {
+            0
+        }
+        fn tick_s(&self) -> Option<u64> {
+            None
+        }
+        fn admin_openapi(&self) -> Option<&str> {
+            None
+        }
+        fn charge(&self, _: FaultReason) {}
+        fn request(
+            &self,
+            _: &PlaneIn<'_>,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<PlaneSession, PortError> {
+            Err(refused())
+        }
+        fn upstream(
+            &self,
+            _: &mut PlaneSession,
+            _: &TargetIn<'_>,
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn piece(
+            &self,
+            _: &mut PlaneSession,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn rewrite(
+            &self,
+            _: &mut PlaneSession,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn end(&self, _: PlaneSession, _: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn render(
+            &self,
+            _: &PlaneIn<'_>,
+            _: u32,
+            _: &[u8],
+            sink: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            sink(PlaneOut::Respond { status: 503 });
+            sink(PlaneOut::End);
+            Ok(())
+        }
+        fn probe(
+            &self,
+            _: &TargetIn<'_>,
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<PlaneSession, PortError> {
+            Err(refused())
+        }
+        fn demux(
+            &self,
+            _: &str,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn admin<'a>(
+            &'a self,
+            _: CallCx,
+            _: u32,
+            _: &'a [u8],
+        ) -> BoxFut<'a, Result<Vec<u8>, PortError>> {
+            Box::pin(async { Err(refused()) })
+        }
+    }
+
+    type Fields = BTreeMap<String, String>;
+
+    struct Values<'a>(&'a mut Fields);
+
+    impl tracing::field::Visit for Values<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.insert(field.name().into(), format!("{value:?}"));
+        }
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.insert(field.name().into(), value.into());
+        }
+    }
+
+    /// One closed span: its name, its parent's name, and its recorded fields.
+    type Closed = (String, Option<String>, Fields);
+
+    /// Every span closed while the layer was the default, in close order.
+    #[derive(Clone, Default)]
+    struct Seen(Arc<Mutex<Vec<Closed>>>);
+
+    impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> tracing_subscriber::Layer<S> for Seen {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            id: &tracing::Id,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut fields = Fields::new();
+            attrs.record(&mut Values(&mut fields));
+            ctx.span(id).unwrap().extensions_mut().insert(fields);
+        }
+
+        fn on_record(
+            &self,
+            id: &tracing::Id,
+            values: &tracing::span::Record<'_>,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let span = ctx.span(id).unwrap();
+            let mut ext = span.extensions_mut();
+            values.record(&mut Values(ext.get_mut::<Fields>().unwrap()));
+        }
+
+        fn on_close(&self, id: tracing::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
+            let span = ctx.span(&id).unwrap();
+            self.0.lock().unwrap().push((
+                span.name().into(),
+                span.parent().map(|parent| parent.name().into()),
+                span.extensions().get::<Fields>().unwrap().clone(),
+            ));
+        }
+    }
+
+    /// Serves one public request (`request_id` 7) on route 1 of `plane` with `seen` the default
+    /// subscriber, on one current-thread core as the data listener runs it.
+    fn serve_seen(plane: Arc<dyn PlanePort>, seen: &Seen) {
+        let driver = PortDriver::new(
+            plane,
+            Arc::new(KernelServices::new()),
+            Caller::for_test(Arc::from("forward-span"), KindCode::Plane),
+            Arc::new(CoreRefusals::new()),
+            &|_| None,
+        )
+        .unwrap();
+        let budget = ProcessAdmission::with_limits(2, 64, 8);
+        let input = ServeIn {
+            invocation: None,
+            request: budget.try_enter(AdmissionClass::Data).unwrap(),
+            admission: None,
+            route: 1,
+            http: HttpIn::new(
+                HttpHead::Text {
+                    method: "POST".into(),
+                    path: "/forward".into(),
+                    query: String::new(),
+                    headers: Vec::new(),
+                },
+                bytes::Bytes::new(),
+                7,
+            ),
+            creds: Credentials {
+                bearer: None,
+                principal: Principal::Anonymous,
+                operator: false,
+                signed: None,
+            },
+            audience: "",
+            now_s: 0,
+            unit: None,
+            upstream: None,
+            client: None,
+            carrier: None,
+            intents: Arc::new(NoIntents),
+            models: Vec::new(),
+        };
+        let subscriber = tracing_subscriber::registry().with(seen.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            let core = crate::rt::current_thread().enable_all().build().unwrap();
+            assert!(core.block_on(driver.serve(input)).is_ok());
+        });
+    }
+
+    #[test]
+    fn a_route_with_no_span_opens_forward_alone() {
+        let plane = Arc::new(Unnamed {
+            routes: [RouteInfo {
+                route: 1,
+                methods: 1,
+                flags: 0,
+                auth: AUTH_PUBLIC,
+                pattern: "/forward".into(),
+                cred_header: None,
+                resource_kinds: Default::default(),
+            }],
+        });
+        let seen = Seen::default();
+        serve_seen(plane, &seen);
+        let closed = seen.0.lock().unwrap();
+        let forward: Vec<&Closed> = closed
+            .iter()
+            .filter(|(name, ..)| name == "forward")
+            .collect();
+        assert_eq!(
+            forward.len(),
+            1,
+            "one forward span per dispatched session: {closed:?}"
+        );
+        let (_, parent, fields) = forward[0];
+        assert_eq!(
+            *parent, None,
+            "a route that states no entry span opens forward as the root"
+        );
+        assert_eq!(fields.get("request_id").map(String::as_str), Some("7"));
+        assert_eq!(
+            fields.get("pool"),
+            None,
+            "a session that walked no pool records none"
+        );
+    }
+}

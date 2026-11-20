@@ -372,6 +372,9 @@ pub struct RootCfg {
     /// `/v1` suffix — clients append their own). Absent ⇒ no hosted-login/token links can be built.
     /// Validated (absolute https; loopback http allowed; no path/query, no cloud-metadata host).
     pub public_url: Option<String>,
+    /// The console log filter as written (top-level `log:`), unparsed: the generation carries it
+    /// and `observability` judges and installs it when the generation is published.
+    pub log: Option<String>,
     /// The VALIDATED per-plane endpoint resources, keyed by the owning plane's CONFIG SECTION and
     /// each type-erased as `Arc<dyn Any>`. Empty when no endpoint plane is configured. Each is lowered
     /// and refused at boot by that plane's `lower_endpoint` seam hook, so core names no plane resource
@@ -689,6 +692,7 @@ pub fn resolve_auth(
 
     AuthCfg {
         verdict_cache: auth.verdict_cache,
+        tickets: auth.tickets,
         outbound: auth.outbound,
         unknown_key_refresh_s: auth.unknown_key_refresh_s,
         require_if_match: auth.require_if_match,
@@ -924,6 +928,13 @@ pub struct DeployCfg {
     /// references.
     #[serde(default)]
     pub providers_file: Option<String>,
+    /// The console log filter (top-level `log:`): one level, or comma-separated `target=level`
+    /// directives with at most one bare level ([`crate::observability::console_filter`]). Absent
+    /// ⇒ `info`. Reloadable: an apply or reload that changes it takes effect without a restart;
+    /// the `--log <filter>` flag overrides it for one run. A value that is not a filter warns and
+    /// keeps the filter in force (`info` at boot); it never refuses the configuration.
+    #[serde(default)]
+    pub log: Option<String>,
     /// `oauth_as:` — busbar AS an OAuth 2.1 authorization server, for the deployment that has no
     /// identity provider (or has one that will not do dynamic registration). ABSENT BY DEFAULT, and
     /// absent means nothing is built: see `crate::oauth_as`.
@@ -2231,6 +2242,7 @@ pub fn resolve_with_provider_planes(
                 listen: deploy.listen.clone(),
                 listen_explicit: deploy.listen_explicit,
                 public_url: deploy.public_url.clone(),
+                log: deploy.log.clone(),
                 endpoint_resources,
                 oauth_as,
 
@@ -2464,6 +2476,7 @@ impl std::fmt::Debug for RootCfg {
             .field("listen", &self.listen)
             .field("listen_explicit", &self.listen_explicit)
             .field("public_url", &"<redacted>")
+            .field("log", &self.log)
             .field("endpoint_resources", &self.endpoint_resources)
             .field("oauth_as", &self.oauth_as)
             .field("plane_defs", &self.plane_defs)
@@ -2516,6 +2529,7 @@ impl std::fmt::Debug for DeployCfg {
             .field("admin_listen", &self.admin_listen)
             .field("config", &self.config)
             .field("providers_file", &self.providers_file)
+            .field("log", &self.log)
             .field("oauth_as", &self.oauth_as)
             .field("admin_tls", &self.admin_tls)
             .field(

@@ -201,6 +201,7 @@ auth:
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
+    insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 models:
   {MODEL}-backend:
     provider: mock

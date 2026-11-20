@@ -904,3 +904,57 @@ fn route_auth_instances_parse_by_plane_and_route_and_refuse_naming_the_path() {
         );
     }
 }
+
+/// `auth.tickets` (owner decision): defaulted, overridable, checked at load, and kept through the
+/// resolved auth authoring.
+#[test]
+fn ticket_cap_settings_default_override_and_are_checked() {
+    use crate::auth::native_ticket::TicketCaps;
+    let defaults = parse_min3(&deploy("providers: {}\nmodels: {}\n")).expect("defaults parse");
+    assert_eq!(defaults.ticket_caps, TicketCaps::DEFAULT);
+    let configured = parse_min3(&deploy(
+        "providers: {}\nmodels: {}\nauth: {tickets: {max_outstanding_per_key: 2, max_outstanding_per_node: 10}}\n",
+    ))
+    .expect("a configured cap parses");
+    assert_eq!(
+        configured.ticket_caps,
+        TicketCaps {
+            per_key: 2,
+            per_node: 10
+        }
+    );
+    for (bad, key) in [
+        ("{max_outstanding_per_key: 0}", "max_outstanding_per_key"),
+        ("{max_outstanding_per_node: 0}", "max_outstanding_per_node"),
+        (
+            "{max_outstanding_per_key: 11, max_outstanding_per_node: 10}",
+            "must not exceed",
+        ),
+    ] {
+        let refused = parse_min3(&deploy(&format!(
+            "providers: {{}}\nmodels: {{}}\nauth: {{tickets: {bad}}}\n"
+        )))
+        .err()
+        .expect("an invalid cap is refused");
+        assert!(refused.iter().any(|why| why.contains(key)), "{refused:?}");
+    }
+}
+
+#[test]
+fn ticket_cap_settings_survive_resolved_auth_authoring() {
+    let deploy = deploy(
+        "providers: {}\nmodels: {}\nauth: {chain: [], tickets: {max_outstanding_per_key: 3, max_outstanding_per_node: 9}}\n",
+    );
+    let mut errors = Vec::new();
+    let auth = crate::config::resolve_auth(
+        deploy.auth.as_ref().expect("auth configured"),
+        &deploy.identity_providers,
+        &mut errors,
+    );
+    assert!(errors.is_empty());
+    let authored = serde_json::to_value(auth.authoring(&crate::seal::acquire())).unwrap();
+    assert_eq!(
+        authored["tickets"],
+        serde_json::json!({"max_outstanding_per_key": 3, "max_outstanding_per_node": 9})
+    );
+}

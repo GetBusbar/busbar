@@ -251,13 +251,22 @@ fn settle_block(
                 "a whole-block CONFIG must be an object",
             ));
         };
-        // Core's own words in a plane section (its card, fees, transport acceptance, routes and
-        // audience) are lifted off the section before the plane reads it, so the plane's bag never
-        // carries them: they stay as the operator wrote them. A bag that states one otherwise is a
-        // plane writing core's configuration: refused, nothing written.
+        // Core's own words in a plane section (its card, fees, transport acceptance and routes)
+        // are lifted off the section before the plane reads it, so the plane's bag never carries
+        // them: they stay as the operator wrote them. A bag that states one otherwise is a plane
+        // writing core's configuration: refused, nothing written. The one exception is a route
+        // audience the plane's migrate adds ([`settle_routes`]).
         let mut settled = bag.clone();
         for key in busbar_kernel::config::prepass::PLANE_CORE_KEYS {
             let written = block.get_key(key);
+            if key == busbar_kernel::config::prepass::PLANE_ROUTES_KEY {
+                if let Some(routes) =
+                    settle_routes(answer.index, written, settled.get_key(key), report)?
+                {
+                    settled.insert_key(key, routes);
+                }
+                continue;
+            }
             if settled
                 .get_key(key)
                 .is_some_and(|stated| Some(stated) != written)
@@ -427,6 +436,136 @@ fn settle_block(
         }
     }
     Ok(())
+}
+
+/// A route id as either YAML form writes it (`2` or `"2"`): a route number.
+fn route_number(key: &Value) -> Option<u32> {
+    match key {
+        Value::Text(text)
+            if !text.is_empty()
+                && text.bytes().all(|b| b.is_ascii_digit())
+                && (text.len() == 1 || !text.starts_with('0')) =>
+        {
+            text.parse().ok()
+        }
+        Value::Integer(number) => u32::try_from(i128::from(*number)).ok(),
+        _ => None,
+    }
+}
+
+/// A plane block's `routes` after its settled answer (DESIGN-REFINE §17, D6). `written` is the
+/// operator's, `stated` the plane's. A plane's migrate may add an audience to a route the operator
+/// bound none on (stricter: the route then admits only tokens for that resource), as an absolute
+/// http(s) URI without a fragment (RFC 8707 §2); an equal one is a restatement. It never changes or
+/// removes an audience (a route it omits keeps what the operator wrote) and never writes any other
+/// route key (`auth_instances` above all: which credentials a route admits is the operator's).
+/// `None`: no `routes` key in the block.
+fn settle_routes(
+    index: u32,
+    written: Option<&Value>,
+    stated: Option<&Value>,
+    report: &mut Vec<String>,
+) -> Result<Option<Value>, Refusal> {
+    use busbar_kernel::config::prepass::{is_resource_indicator, PLANE_ROUTE_AUDIENCE_KEY};
+    let Some(stated) = stated else {
+        return Ok(written.cloned());
+    };
+    if Some(stated) == written {
+        return Ok(written.cloned());
+    }
+    let Value::Map(stated) = stated else {
+        return Err(refuse(
+            index,
+            "the settled settings state `routes` that is not a mapping; a plane states only a route's audience",
+        ));
+    };
+    let mut routes = match written {
+        None => Vec::new(),
+        Some(Value::Map(routes)) => routes.clone(),
+        Some(_) => {
+            return Err(refuse(
+                index,
+                "`routes` as written is not a mapping, so no audience can be added to it",
+            ))
+        }
+    };
+    for (key, entry) in stated {
+        let Some(id) = route_number(key) else {
+            return Err(refuse(
+                index,
+                "the settled settings state a route that is not a route number",
+            ));
+        };
+        let Value::Map(entry) = entry else {
+            return Err(refuse(
+                index,
+                &format!("the settled settings state `routes.{id}` that is not a mapping"),
+            ));
+        };
+        let at = routes
+            .iter()
+            .position(|(written, _)| route_number(written) == Some(id));
+        for (member, value) in entry {
+            let member = member.as_text().unwrap_or_default();
+            let held = at.and_then(|at| match &routes[at].1 {
+                Value::Map(route) => route.get_key(member),
+                _ => None,
+            });
+            if member != PLANE_ROUTE_AUDIENCE_KEY {
+                if held == Some(value) {
+                    continue;
+                }
+                return Err(refuse(
+                    index,
+                    &format!(
+                        "the settled settings state `routes.{id}.{member}`, which is core's; a plane \
+                         never writes it"
+                    ),
+                ));
+            }
+            let Some(audience) = value.as_text().filter(|uri| is_resource_indicator(uri)) else {
+                return Err(refuse(
+                    index,
+                    &format!(
+                        "the settled settings state `routes.{id}.{member}` that is not an absolute \
+                         http(s) URI naming a host with no fragment (RFC 8707 section 2)"
+                    ),
+                ));
+            };
+            match held {
+                Some(held) if held == value => {}
+                Some(_) => return Err(refuse(
+                    index,
+                    &format!(
+                        "the settled settings change `routes.{id}.{member}`, which the operator \
+                             wrote; a plane never changes or removes an audience"
+                    ),
+                )),
+                None => {
+                    let route = match at {
+                        Some(at) => &mut routes[at].1,
+                        None => {
+                            routes.push((key.clone(), Value::Map(Vec::new())));
+                            let last = routes.len() - 1;
+                            &mut routes[last].1
+                        }
+                    };
+                    let Value::Map(route) = route else {
+                        return Err(refuse(
+                            index,
+                            &format!("`routes.{id}` as written is not a mapping"),
+                        ));
+                    };
+                    route.insert_key(member, Value::from(audience));
+                    report.push(format!(
+                        "instance {index}: route {id} is bound to the audience its older settings named \
+                         (`routes.{id}.{member}`)"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(Some(Value::Map(routes)))
 }
 
 /// [`BagPlacement::ProviderCredential`]: the provider's `api_key` becomes the settled binding's

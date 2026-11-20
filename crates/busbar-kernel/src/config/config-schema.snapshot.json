@@ -484,6 +484,10 @@
           "optional": true,
           "type": "String"
         },
+        "log": {
+          "optional": true,
+          "type": "String"
+        },
         "mcp": {
           "optional": true,
           "type": "EndpointSection"
