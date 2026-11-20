@@ -176,13 +176,21 @@ fn serve_boot_jwks(listener: std::net::TcpListener, app: Arc<App>) {
     });
 }
 
+/// The issuer a test deploys: the deployment's `public_url`, the issuer's only identity, and the
+/// `oauth_as:` settings it serves under.
+#[derive(Clone, Copy)]
+struct AsDeployment<'a> {
+    public_url: &'a str,
+    block: &'a OauthAsCfg,
+}
+
 /// Build through the shipped root and its normal plugin loader. The required store
-async fn application(oauth_as: Option<&OauthAsCfg>, prior: Option<&App>) -> Arc<App> {
+async fn application(oauth_as: Option<AsDeployment<'_>>, prior: Option<&App>) -> Arc<App> {
     application_with_resource_auth(oauth_as, prior, false).await
 }
 
 async fn application_with_resource_auth(
-    oauth_as: Option<&OauthAsCfg>,
+    oauth_as: Option<AsDeployment<'_>>,
     prior: Option<&App>,
     resource_auth: bool,
 ) -> Arc<App> {
@@ -192,7 +200,7 @@ async fn application_with_resource_auth(
 /// [`application_with_resource_auth`] with `admin_listen` naming an admin listener the test bound
 /// first ([`bind_admin`]): the approval pages publish that address, so it must be the real one.
 async fn application_with_resource_auth_at(
-    oauth_as: Option<&OauthAsCfg>,
+    oauth_as: Option<AsDeployment<'_>>,
     resource_auth: bool,
     admin_listen: &str,
 ) -> Arc<App> {
@@ -219,7 +227,7 @@ async fn application_with_auth_plugin(
 }
 
 async fn build_application(
-    oauth_as: Option<&OauthAsCfg>,
+    oauth_as: Option<AsDeployment<'_>>,
     prior: Option<&App>,
     resource_auth: bool,
     document: Option<serde_json::Value>,
@@ -262,9 +270,10 @@ async fn build_application(
     if let Some(at) = admin_listen {
         document["admin_listen"] = serde_json::json!(at);
     }
-    if let Some(block) = oauth_as {
+    if let Some(deployment) = oauth_as {
+        document["public_url"] = serde_json::json!(deployment.public_url);
         document["oauth_as"] =
-            serde_json::to_value(block.authoring(&busbar_kernel::seal::acquire()))
+            serde_json::to_value(deployment.block.authoring(&busbar_kernel::seal::acquire()))
                 .expect("the OAuth config serializes");
     }
     let auth_library = auth_library.map(std::path::Path::to_owned).or_else(|| {
@@ -375,14 +384,15 @@ async fn build_application(
         (tls_identity().1, url, listener)
     });
     if resource_auth {
-        let block = oauth_as.expect("resource auth verifies this configured authorization server");
+        let deployment =
+            oauth_as.expect("resource auth verifies this configured authorization server");
         let name = auth_name.expect("the actual resource verifier was staged");
         document["identity-providers"] = serde_json::json!({
             "oauth-resource": {
                 "module": name,
                 "settings": {
-                    "issuer": block.issuer,
-                    "audience": block.issuer,
+                    "issuer": deployment.public_url,
+                    "audience": deployment.public_url,
                     "jwks_url": jwks_tls.as_ref().expect("the JWKS TLS listener").1,
                     "ca_cert_pem": jwks_tls.as_ref().expect("the JWKS TLS certificate").0,
                     "role_claim": "scope",
