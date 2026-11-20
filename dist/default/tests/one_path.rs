@@ -509,6 +509,7 @@ impl TlsServer {
             name,
             port: self.port,
             pin: pinned.pin.clone(),
+            spki: pinned.spki.clone(),
             ca_pem: ca.pem.clone(),
         }
     }
