@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::loader::{PluginRegistry, boot::*};
+use super::loader::{boot::*, PluginRegistry};
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::plugin_rows::PluginRows;
 use busbar_kernel::config::{FetchTarget, PluginsCfg};
@@ -1999,7 +1999,7 @@ pub(crate) fn bootstrap_witness(
 pub(crate) async fn stored_format_refusal(
     backend: &dyn busbar_contract::persistence::PersistenceBackend,
 ) -> String {
-    use busbar_kernel::persistence::startup::{Format, classify};
+    use busbar_kernel::persistence::startup::{classify, Format};
     let read = backend
         .read(std::sync::Arc::new(busbar_contract::persistence::Read {
             dataset: backend.info().dataset,

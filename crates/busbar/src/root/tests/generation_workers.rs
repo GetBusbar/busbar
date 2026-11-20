@@ -3,8 +3,8 @@
 
 use super::workers::PreparedWorkers;
 use std::sync::{
-    Arc,
     atomic::{AtomicUsize, Ordering},
+    Arc,
 };
 
 #[tokio::test]

@@ -137,7 +137,7 @@ fn the_roots_fetch_names_a_userinfo_refusal_and_never_shows_the_password() {
 
 #[test]
 fn to_policy_floor_distinguishes_automatic_from_explicit_downgrade() {
-    use crate::root::loader::sign::{Manifest, SigningKey, Verdict, evaluate, sign};
+    use crate::root::loader::sign::{evaluate, sign, Manifest, SigningKey, Verdict};
 
     let release = SigningKey::from_bytes(&[7u8; 32]);
     let artifact = b"\x7fELF old first-party build";
@@ -555,7 +555,7 @@ fn first_party_signed_by(
     key: &crate::root::loader::sign::SigningKey,
     artifact: &[u8],
 ) -> crate::root::loader::sign::Manifest {
-    use crate::root::loader::sign::{FIRST_PARTY_PUBLISHER, Manifest, sign};
+    use crate::root::loader::sign::{sign, Manifest, FIRST_PARTY_PUBLISHER};
     sign(
         key,
         Manifest {
@@ -573,9 +573,9 @@ fn first_party_signed_by(
 
 #[cfg(not(feature = "test-harness"))]
 #[test]
-fn a_build_without_test_harness_ignores_the_harness_key_and_refuses_a_test_signed_first_party_plugin()
- {
-    use crate::root::loader::sign::{SigningKey, embedded_release_pubkey, evaluate};
+fn a_build_without_test_harness_ignores_the_harness_key_and_refuses_a_test_signed_first_party_plugin(
+) {
+    use crate::root::loader::sign::{embedded_release_pubkey, evaluate, SigningKey};
     let test_key = SigningKey::from_bytes(&[0x5a; 32]);
     let artifact = b"\x7fELF harness seam red arm";
     let signed = first_party_signed_by(&test_key, artifact);
@@ -608,7 +608,7 @@ fn a_build_without_test_harness_ignores_the_harness_key_and_refuses_a_test_signe
 #[cfg(feature = "test-harness")]
 #[test]
 fn a_test_harness_build_takes_its_first_party_key_from_the_harness_variable() {
-    use crate::root::loader::sign::{SigningKey, Verdict, evaluate};
+    use crate::root::loader::sign::{evaluate, SigningKey, Verdict};
     let test_key = SigningKey::from_bytes(&[0x5a; 32]);
     let hex_key = hex::encode(test_key.verifying_key().as_bytes());
     assert_eq!(HARNESS_FIRST_PARTY_KEY_ENV, HARNESS_KEY_VAR);
@@ -891,7 +891,7 @@ pub(super) fn constructor_child(validate: bool) -> ! {
 #[cfg(target_os = "linux")]
 #[test]
 fn bootstrap_archive_pins_refuse_before_native_constructors() {
-    use crate::root::loader::sign::{Manifest, SigningKey, sha256_hex, sign};
+    use crate::root::loader::sign::{sha256_hex, sign, Manifest, SigningKey};
     const CHILD: &str = "BUSBAR_BOOTSTRAP_ARCHIVE_CHILD";
     const MARKER: &str = "BUSBAR_BOOTSTRAP_CTOR_MARKER";
     const NAME: &str = "busbar-store-bootstrap-constructor";
@@ -1233,12 +1233,10 @@ async fn host_keyed_plugin_floors_are_carried_into_the_deployment_slot_on_boot()
         .unwrap();
     let floor = PluginFloor::new(core).unwrap();
     assert_eq!(floor.release_keys_floor(&deployment).await.unwrap(), 7);
-    assert!(
-        floor
-            .enforce_candidate(&deployment, candidate("1.6.4"), false)
-            .await
-            .is_err()
-    );
+    assert!(floor
+        .enforce_candidate(&deployment, candidate("1.6.4"), false)
+        .await
+        .is_err());
     floor
         .enforce_candidate(&deployment, candidate("1.6.5"), false)
         .await

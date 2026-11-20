@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use busbar_contract::route::{METHOD_HEAD, PATH_EXACT, PATH_PATTERN, method_bit};
+use busbar_contract::route::{method_bit, METHOD_HEAD, PATH_EXACT, PATH_PATTERN};
 use busbar_contract::route::{RouteAuth, RouteMethod};
 use busbar_kernel::auth::native_chain::NativeChain;
 use busbar_kernel::auth::native_data::{DataRouteOwners, NativeDataRoute};
