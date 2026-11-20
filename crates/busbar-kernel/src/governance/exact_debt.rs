@@ -50,7 +50,7 @@ pub(crate) struct ExactUsageDelta {
 impl ExactUsageDelta {
     /// Take an acknowledged chunk off this debt, reading the chunk where it lies: its model and
     /// unit names are not copied into a second delta first.
-    pub(super) fn subtract(&mut self, chunk: &UsageDelta) {
+    pub(crate) fn subtract(&mut self, chunk: &UsageDelta) {
         let micros = |count: i128, scale: u32| {
             Count::from_stored(count, scale)
                 .expect("internally generated raw debt has a valid scale")
@@ -79,12 +79,12 @@ impl ExactUsageDelta {
         }
     }
 
-    pub(super) fn is_zero(&self) -> bool {
+    pub(crate) fn is_zero(&self) -> bool {
         self.requests == 0
             && self.billable_requests == 0
             && crate::off_path::governance::runtime::exact_debt_models_zero(&self.models)
     }
-    pub(super) fn unit(&mut self, model: &str, unit: &str, change: i128) {
+    pub(crate) fn unit(&mut self, model: &str, unit: &str, change: i128) {
         if change == 0 {
             return;
         }
@@ -120,7 +120,7 @@ impl ExactUsageDelta {
         }
         Some(())
     }
-    pub(super) fn merge(&mut self, other: &Self) {
+    pub(crate) fn merge(&mut self, other: &Self) {
         self.requests = self
             .requests
             .checked_add(other.requests)
@@ -141,25 +141,13 @@ impl ExactUsageDelta {
             }
         }
     }
-    pub(super) fn from_signed(delta: &UsageDelta) -> Self {
-        Self::try_from_signed(delta).expect("internally generated raw debt has a valid scale")
-    }
-
-    pub(super) fn try_from_signed(delta: &UsageDelta) -> Result<Self, CountError> {
-        crate::off_path::governance::runtime::exact_debt_from_signed(delta)
-    }
     /// A signed delta handed over as exact debt: its model and unit names move into the debt,
     /// none is copied. Equal to `from_signed` of the same delta.
     pub(super) fn from_signed_owned(delta: UsageDelta) -> Self {
         crate::off_path::governance::runtime::exact_debt_from_signed_owned(delta)
             .expect("internally generated raw debt has a valid scale")
     }
-    /// This debt as the signed wire delta a flush chunk sends, when it fits. The debt is handed
-    /// over: its model and unit names move into the chunk, none is copied.
-    pub(super) fn signed(self) -> Option<UsageDelta> {
-        crate::off_path::governance::runtime::exact_debt_signed(self)
-    }
-    pub(super) fn of(cell: &BudgetCell, dated: bool) -> Self {
+    pub(crate) fn of(cell: &BudgetCell, dated: bool) -> Self {
         let mut debt = Self::default();
         if !dated {
             debt.requests = i128::from(cell.requests) - i128::from(cell.flushed_requests);
@@ -287,7 +275,7 @@ mod decimal_units {
 /// Allocation and chunking operate on these signed era segments, including the
 /// exact undated remainder, then rebuild both views together.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum UsageSegment {
+pub(crate) enum UsageSegment {
     Requests,
     Fee(Option<String>),
     Unit {
@@ -298,9 +286,9 @@ enum UsageSegment {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct SegmentedUsage(BTreeMap<UsageSegment, i128>);
+pub(crate) struct SegmentedUsage(pub(crate) BTreeMap<UsageSegment, i128>);
 impl SegmentedUsage {
-    pub(super) fn of(plain: &ExactUsageDelta, dated: &ExactUsageDelta) -> RecordStoreResult<Self> {
+    pub(crate) fn of(plain: &ExactUsageDelta, dated: &ExactUsageDelta) -> RecordStoreResult<Self> {
         let invalid = || RecordStoreError("invalid aggregate/dated raw usage segments".into());
         if dated.requests != 0 || dated.billable_requests != 0 {
             return Err(invalid());
@@ -374,7 +362,7 @@ impl SegmentedUsage {
         Ok(result)
     }
 
-    pub(super) fn deltas(&self) -> (ExactUsageDelta, ExactUsageDelta) {
+    pub(crate) fn deltas(&self) -> (ExactUsageDelta, ExactUsageDelta) {
         let mut plain = ExactUsageDelta::default();
         let mut dated = ExactUsageDelta::default();
         for (segment, count) in &self.0 {
@@ -382,7 +370,7 @@ impl SegmentedUsage {
         }
         (plain, dated)
     }
-    fn add(
+    pub(crate) fn add(
         plain: &mut ExactUsageDelta,
         dated: &mut ExactUsageDelta,
         segment: &UsageSegment,
@@ -425,17 +413,17 @@ impl SegmentedUsage {
     }
     /// Only the positive segments, in place: every caller owns the usage it narrows and does not
     /// read it again, so no segment is copied.
-    pub(super) fn positive(mut self) -> Self {
+    pub(crate) fn positive(mut self) -> Self {
         crate::off_path::governance::runtime::exact_debt_keep_positive(&mut self.0);
         self
     }
-    pub(super) fn merge(&mut self, other: &Self) {
+    pub(crate) fn merge(&mut self, other: &Self) {
         for (segment, count) in &other.0 {
             let slot = self.0.entry(segment.clone()).or_default();
             *slot = slot.checked_add(*count).expect("raw segment overflow");
         }
     }
-    pub(super) fn subtract(&mut self, other: &Self) -> RecordStoreResult<()> {
+    pub(crate) fn subtract(&mut self, other: &Self) -> RecordStoreResult<()> {
         let mut parts = self.0.clone();
         for (segment, count) in &other.0 {
             let current = parts.entry(segment.clone()).or_default();
@@ -447,7 +435,7 @@ impl SegmentedUsage {
         Ok(())
     }
 
-    pub(super) fn take_negatives(&mut self, capacity: Option<&Self>) -> Self {
+    pub(crate) fn take_negatives(&mut self, capacity: Option<&Self>) -> Self {
         let mut taken = Self::default();
         for (segment, count) in &mut self.0 {
             if *count >= 0 {
@@ -468,44 +456,8 @@ impl SegmentedUsage {
         }
         taken
     }
-    pub(super) fn is_zero(&self) -> bool {
+    pub(crate) fn is_zero(&self) -> bool {
         crate::off_path::governance::runtime::exact_debt_all_zero(&self.0)
-    }
-
-    pub(super) fn chunk(&self) -> (UsageDelta, UsageDelta) {
-        let mut plain = ExactUsageDelta::default();
-        let mut dated = ExactUsageDelta::default();
-        for (segment, count) in &self.0 {
-            let current = match segment {
-                UsageSegment::Requests => plain.requests,
-                UsageSegment::Fee(_) => plain.billable_requests,
-                UsageSegment::Unit { model, unit, .. } => plain
-                    .models
-                    .iter()
-                    .find(|row| row.model == *model)
-                    .and_then(|row| row.usage_units.get(unit))
-                    .copied()
-                    .unwrap_or(0),
-            };
-            let count = match segment {
-                UsageSegment::Requests | UsageSegment::Fee(_) => (*count).clamp(
-                    i128::from(i64::MIN) - current,
-                    i128::from(i64::MAX) - current,
-                ),
-                UsageSegment::Unit { .. } => match current.checked_add(*count) {
-                    Some(_) => *count,
-                    None if *count > 0 => i128::MAX - current,
-                    None => i128::MIN - current,
-                },
-            };
-            Self::add(&mut plain, &mut dated, segment, count);
-        }
-        (
-            plain.signed().expect("chunk aggregate bounded per field"),
-            dated
-                .signed()
-                .expect("chunk dated segments bounded per field"),
-        )
     }
 }
 
@@ -531,7 +483,7 @@ pub(crate) struct BudgetFlushFlight {
     pub(crate) window: u64,
     debt: std::sync::Mutex<FlightDebt>,
     runner: BudgetFlushRunner,
-    durable: Option<super::raw_recovery::DurableUsageFlight>,
+    durable: Option<crate::off_path::governance::raw_recovery::DurableUsageFlight>,
     /// FEE-DEBT r1 original capture evidence, frozen under the source cell lock.
     fee: Option<Arc<super::fee_debt::FeeCapture>>,
 }
@@ -539,7 +491,7 @@ pub(crate) struct BudgetFlushFlight {
 /// Serializes flush futures without blocking an executor thread. The guard also releases
 /// ownership when a driver future is cancelled; retained debt stays in its flight.
 #[derive(Default)]
-pub(super) struct BudgetFlushRunner {
+pub(crate) struct BudgetFlushRunner {
     owner: tokio::sync::Mutex<()>,
 }
 
@@ -547,7 +499,7 @@ tokio::task_local! {
     static ACTIVE_FLUSH_RUNNERS: Vec<usize>;
 }
 
-pub(super) struct BudgetFlushRun<'a> {
+pub(crate) struct BudgetFlushRun<'a> {
     _owner: tokio::sync::MutexGuard<'a, ()>,
     identity: usize,
 }
@@ -564,11 +516,11 @@ impl BudgetFlushRun<'_> {
 }
 
 impl BudgetFlushRunner {
-    pub(super) fn is_running(&self) -> bool {
+    pub(crate) fn is_running(&self) -> bool {
         self.owner.try_lock().is_err()
     }
 
-    pub(super) fn try_enter(&self) -> Result<BudgetFlushRun<'_>, &'static str> {
+    pub(crate) fn try_enter(&self) -> Result<BudgetFlushRun<'_>, &'static str> {
         self.owner
             .try_lock()
             .map(|owner| BudgetFlushRun {
@@ -644,7 +596,7 @@ impl GovState {
         &self,
         bucket: &Text,
         cell: &mut BudgetCell,
-        settled: &super::raw_recovery::ForeignSettledSnapshot,
+        settled: &crate::off_path::governance::raw_recovery::ForeignSettledSnapshot,
         mut keep: impl FnMut(Arc<BudgetFlushFlight>),
     ) {
         if self.budget_bucket_deleting(bucket) {
@@ -667,7 +619,7 @@ impl GovState {
         &self,
         bucket: &Text,
         cell: &mut BudgetCell,
-        settled: &super::raw_recovery::ForeignSettledSnapshot,
+        settled: &crate::off_path::governance::raw_recovery::ForeignSettledSnapshot,
         window: u64,
     ) -> Option<Arc<BudgetFlushFlight>> {
         let correcting = cell
@@ -743,21 +695,25 @@ impl GovState {
                 Self::usage_recovery_child(bucket, window, plain.clone(), dated.clone(), sent_at_ms)
                     .and_then(|child| {
                         let Some(child) = child else {
-                            return Ok(super::raw_recovery::DurableUsageFlight {
-                                child: None,
-                                prerequisite: None,
-                                deferred_plain: ExactUsageDelta::default(),
-                                deferred_dated: ExactUsageDelta::default(),
-                            });
+                            return Ok(
+                                crate::off_path::governance::raw_recovery::DurableUsageFlight {
+                                    child: None,
+                                    prerequisite: None,
+                                    deferred_plain: ExactUsageDelta::default(),
+                                    deferred_dated: ExactUsageDelta::default(),
+                                },
+                            );
                         };
                         let parent =
                             self.stage_correction_handoff(bucket, cell, window, child.clone())?;
-                        Ok(super::raw_recovery::DurableUsageFlight {
-                            child: Some(child),
-                            prerequisite: Some(parent),
-                            deferred_plain: ExactUsageDelta::default(),
-                            deferred_dated: ExactUsageDelta::default(),
-                        })
+                        Ok(
+                            crate::off_path::governance::raw_recovery::DurableUsageFlight {
+                                child: Some(child),
+                                prerequisite: Some(parent),
+                                deferred_plain: ExactUsageDelta::default(),
+                                deferred_dated: ExactUsageDelta::default(),
+                            },
+                        )
                     })
             } else {
                 self.capture_usage_recovery(
