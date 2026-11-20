@@ -79,7 +79,8 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use busbar_contract::json::{
-    self, json, JsonContainerTrait as _, JsonValueTrait as _, Map, SchemaCheck, Value,
+    self, json, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Map,
+    SchemaCheck, Value,
 };
 
 /// Why a document, a table or a case was refused. It names the file and what is wrong with it.
