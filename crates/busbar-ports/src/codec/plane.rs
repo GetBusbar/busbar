@@ -513,6 +513,21 @@ pub fn encode_minted(w: &mut impl Writer, answers: &[(u32, u32, u64, &str)]) -> 
     Ok(())
 }
 
+/// One I_ISSUED per I_ISSUE_FOR_RESOURCE, in intent order: `status` 0 = issued (`credential` = the client-facing
+/// text, opaque to the plane), else a generic REFUSED code (`credential` is ignored and `expires_at_s` is 0).
+pub fn encode_issued(w: &mut impl Writer, answers: &[(u32, u32, u64, &str)]) -> Result<(), Full> {
+    for &(check, status, expires_at_s, credential) in answers {
+        let ans = plane::IssuedRec {
+            check,
+            status,
+            expires_at_s: if status == 0 { expires_at_s } else { 0 },
+        };
+        let text = if status == 0 { credential } else { "" };
+        w.put_pod_tail(tag::I_ISSUED, &ans, text.as_bytes())?;
+    }
+    Ok(())
+}
+
 /// One answer to a SIGN, as [`encode_signed`] writes it.
 pub enum SignedAnswer<'a> {
     /// SIGN_JWS_COMPACT: the compact JWS is the tail.
@@ -1463,6 +1478,26 @@ mod tests {
             .expect("ChanAttach");
         assert_eq!(head.greet, 0);
         assert!(tail.is_empty());
+    }
+
+    #[test]
+    fn an_issued_credential_reads_back_and_a_refusal_carries_no_text_and_no_expiry() {
+        let mut w = Reply::new();
+        encode_issued(&mut w, &[(1, 0, 99, "bbt1.x"), (2, 4, 99, "never sent")]).expect("fits");
+        let records = recs(w.as_bytes());
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|rec| rec.tag == tag::I_ISSUED));
+        let (ok, text) = records[0]
+            .pod_tail::<plane::IssuedRec>()
+            .expect("IssuedRec");
+        assert_eq!(
+            (ok.check, ok.status, ok.expires_at_s, text),
+            (1, 0, 99, &b"bbt1.x"[..])
+        );
+        let (no, text) = records[1]
+            .pod_tail::<plane::IssuedRec>()
+            .expect("IssuedRec");
+        assert_eq!((no.check, no.status, no.expires_at_s, text.len()), (2, 4, 0, 0));
     }
 
     #[test]
