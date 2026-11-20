@@ -2485,6 +2485,10 @@ mod secret_shorthand_declared_tests;
 mod boot_advice_tests;
 
 #[cfg(test)]
+#[path = "tests/own_process.rs"]
+mod own_process;
+
+#[cfg(test)]
 #[path = "tests/operator_third_party_tests.rs"]
 mod operator_third_party_tests;
 
