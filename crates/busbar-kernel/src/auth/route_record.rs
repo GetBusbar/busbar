@@ -82,7 +82,7 @@ impl Who {
         | AUTH_OPERATOR;
 
     /// The set a route's auth mask states; `None` for an empty mask or a bit that names no caller.
-    const fn from_mask(mask: u32) -> Option<Self> {
+    pub(crate) const fn from_mask(mask: u32) -> Option<Self> {
         if mask == 0 || mask & !Self::ALL != 0 {
             None
         } else {
