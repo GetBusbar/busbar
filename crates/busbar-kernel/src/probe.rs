@@ -124,12 +124,6 @@ fn advance_owned_deadline(slot: &AtomicU64, owned: u64, next: u64) -> u64 {
     }
 }
 
-pub trait ProbeTarget: Send + Sync + 'static {
-    fn suppressing(&self, member: usize) -> bool;
-
-    fn probe(&self, member: usize, timeout: Duration) -> impl Future<Output = ()> + Send;
-}
-
 /// One member the service may probe.
 #[derive(Debug, Clone)]
 pub struct ProbeMember {
@@ -141,11 +135,15 @@ pub struct ProbeMember {
     pub cfg: ProbeCfg,
 }
 
-pub fn spawn_probers<T: ProbeTarget>(
-    target: &Arc<T>,
+pub fn spawn_probers<K, F>(
+    target: &Arc<PortProbes<K, F>>,
     schedule: &Arc<ProbeSchedule>,
     members: &[ProbeMember],
-) -> u64 {
+) -> u64
+where
+    K: Calls + ?Sized + Send + Sync + 'static,
+    F: ProbeFar,
+{
     let (generation, work) = prepare_probers(target, schedule, members);
     for worker in work {
         tokio::spawn(worker);
