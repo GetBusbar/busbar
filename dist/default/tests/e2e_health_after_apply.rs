@@ -9,13 +9,6 @@
 //! next probe after the upstream returns answers 200 again.
 
 #![cfg(unix)]
-#![cfg(all(
-    linked_section_pools,
-    linked_section_tools,
-    linked_section_agents,
-    linked_section_decisions,
-    linked_section_streams
-))]
 
 mod common;
 mod e2e_support;
