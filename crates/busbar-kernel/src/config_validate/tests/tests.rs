@@ -3,6 +3,10 @@
 
 use super::*;
 
+use std::collections::HashMap;
+
+use busbar_kernel_ledger::cost::PLANE_LANE_SEP;
+
 use crate::config;
 
 fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
@@ -36,7 +40,6 @@ fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
             .into_iter()
             .map(|(name, p)| (name, p.into()))
             .collect(),
-        upstream_credentials: crate::auth::UpstreamCreds::Own,
         hooks: HashMap::new(),
         // No operator row is bound in these tests, so the default chain would be refused
         // (OPERATOR-FROM-ADMITTED-AUTH R19); with no `auth:` block no rule judges the empty chain.
@@ -1047,7 +1050,7 @@ fn role_binding_plane_scope_a_checked_kind_is_grantable_before_mount() {
 #[test]
 fn test_browser_login_requires_public_url() {
     let auth = parse_auth(
-        "identity-providers:\n  oidc:\n    module: oidc-plugin\n    browser_login:\n      client_secret: { module: fixture-source, settings: { slot: X } }\n",
+        "identity-providers:\n  oidc:\n    module: oidc-plugin\n    browser_login: {}\n",
     );
     let mut cfg = make_root_cfg(HashMap::new());
     cfg.auth = Some(auth);
@@ -1074,7 +1077,7 @@ fn test_browser_login_requires_public_url() {
 #[test]
 fn test_role_binding_under_browser_method_active() {
     let auth = parse_auth(
-        "identity-providers:\n  oidc:\n    module: oidc-plugin\n    browser_login:\n      client_secret: { module: fixture-source, settings: { slot: X } }\nauth:\n  role_bindings:\n    oidc:\n      member: {}\n",
+        "identity-providers:\n  oidc:\n    module: oidc-plugin\n    browser_login: {}\nauth:\n  role_bindings:\n    oidc:\n      member: {}\n",
     );
     assert!(auth.methods["oidc"].browser_login.is_some());
     assert!(auth.role_bindings["oidc"].contains_key("member"));

@@ -533,6 +533,7 @@ pub(crate) async fn validate_judged(
     )
     .map_err(|refusal| ValidateRefusal::Load(refusal.0))?;
     let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
+    let aliases = images.aliases.clone();
     let opened = crate::root::min3_boot::ValidateOpened::open(&process, images.images, &cfg, guard)
         .await
         .map_err(ValidateRefusal::Load)?;
@@ -549,7 +550,13 @@ pub(crate) async fn validate_judged(
         },
     )
     .map_err(ValidateRefusal::Check)?;
-    let refusals = opened.outbound_refusals(&cfg).await;
+    let mut refusals = opened.outbound_refusals(&cfg).await;
+    // A stamped config's plane sections are judged by each plane's own check over the bag boot opens it with, so
+    // `--validate` refuses what boot refuses. An unstamped (1.5.5) config's planes are converted by the upgrade
+    // boot, which judges them there.
+    if loaded.deploy.config_version == Some(busbar_contract::upgrade::CONFIG_FORMAT) {
+        refusals.extend(opened.plane_refusals(&cfg, &aliases).await);
+    }
     if !refusals.is_empty() {
         return Err(ValidateRefusal::Check(config_validate::Refusal::Config(
             refusals,
@@ -571,6 +578,28 @@ pub(crate) async fn validate_config_command() -> i32 {
     let providers_override = argv.providers.as_deref().map(std::path::PathBuf::from);
     let config_path = std::path::PathBuf::from(resolve_config_path(argv.config.as_deref()));
     let ignore_overlay = argv.ignore_overlay;
+
+    // Old settings are migrated, never refused: an unstamped (1.5.5) config.yaml is judged as boot
+    // runs it, the document boot's migration plans in memory, and the plan's report is said. Nothing
+    // is written.
+    match crate::root::migrate::plan_for_validate(
+        &config_path,
+        providers_override.is_some(),
+        ignore_overlay,
+    ) {
+        Ok(lines) => {
+            for line in lines {
+                println!("migration: {line}");
+            }
+        }
+        Err(refusal) => {
+            eprintln!(
+                "[error] {}",
+                diagnostics::CLI_VALIDATE_CONFIG_INVALID.coded(refusal)
+            );
+            return EXIT_FAILURE;
+        }
+    }
 
     let Validated {
         cfg,

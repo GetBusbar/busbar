@@ -317,7 +317,7 @@ fn style_keys(
 
 /// The property names of one D_STYLE_SCHEMA (its top-level `properties`); none when it does not read as JSON.
 fn schema_keys(schema: &str) -> Vec<String> {
-    json::parse_value(schema)
+    json::parse_value(schema.as_bytes())
         .ok()
         .and_then(|schema| {
             schema

@@ -468,7 +468,10 @@ pub(crate) fn assemble_slot(
     let prepared = if slot == "listen" {
         match dispatch.served.native.as_ref() {
             Some(native) => prepared.with_core_routes(|routes| {
-                super::provisioning::mount_routes(routes, &native.provisioning)
+                super::connect_mount::mount_routes(
+                    super::provisioning::mount_routes(routes, &native.provisioning),
+                    &native.connects,
+                )
             }),
             None => prepared,
         }

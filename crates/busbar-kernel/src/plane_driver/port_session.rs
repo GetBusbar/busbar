@@ -453,6 +453,11 @@ pub struct Answer {
     pub facts: Vec<(u32, FactVal)>,
     /// The plane's generic hook projection, kept in wiping custody until its hook stage ends.
     pub conversation: Option<busbar_contract::secure::SecureVec>,
+    /// The plane's hook projection fields by the names it declared (PROJECT_FIELD), in answer order.
+    pub fields: Vec<(Box<str>, Box<str>)>,
+    /// The plane's content document (CONTENT) with its declared type, kept in wiping custody like the
+    /// conversation.
+    pub content: Option<(Box<str>, busbar_contract::secure::SecureVec)>,
     pub finish: bool,
     /// An item a later slice drives (intents, accounting, upstream exchanges, records).
     pub later: bool,
@@ -896,6 +901,16 @@ impl Answer {
             PlaneOut::Conversation(bytes) => {
                 self.conversation = Some(busbar_contract::secure::SecureVec::from(bytes));
             }
+            PlaneOut::ProjectField(name, value) => self.fields.push((name.into(), value.into())),
+            PlaneOut::Content {
+                content_type,
+                bytes,
+            } => {
+                self.content = Some((
+                    content_type.into(),
+                    busbar_contract::secure::SecureVec::from(bytes),
+                ));
+            }
             PlaneOut::Emit { carrier, bytes } => {
                 self.emitted = true;
                 effects.emit(carrier, bytes);
@@ -919,6 +934,20 @@ impl Answer {
                 let at = self.begin_exchange(exchange);
                 self.exchanges[at].carrier = carrier;
                 self.exchanges[at].outbound = outbound;
+            }
+            // T_PROTOCOL (E01): the exchange just opened on CARRIER_DEFAULT rides the carrier whose transport
+            // declares this word, read from core's declared table (no word is core's own); a word no assigned
+            // transport declares leaves it UNCARRIED, so it is never dialled as the default stream. Stated
+            // anywhere but right after its opener on CARRIER_DEFAULT (the adapter's order rule), or twice, it
+            // did not read back.
+            PlaneOut::UpProtocol(word) => {
+                upstream_placed(origin)?;
+                let at = self.up_open.ok_or(Violation::BadRecords)?;
+                if self.exchanges[at].carrier != busbar_plugin_abi::plane::CARRIER_DEFAULT {
+                    return Err(Violation::BadRecords);
+                }
+                self.exchanges[at].carrier =
+                    crate::config_validate::schemes::carrier_of_protocol(word);
             }
             PlaneOut::UpMethod(method) => {
                 upstream_placed(origin)?;

@@ -38,7 +38,8 @@ pub(crate) fn env_credential(plane: &str, carrier: &str) -> String {
 /// The audience a line session is admitted under. A presented credential is bound to the stated
 /// resource, and with none stated it is refused (`None`): it cannot be shown to have been issued
 /// for this deployment. A session presenting no credential binds nothing and needs no audience
-/// (`""`): the configured chain alone judges it, so with no auth it runs anonymously.
+/// (`""`): the configured chain alone judges it, so a chain naming `anonymous` admits it as the open
+/// relay's principal, under `role_bindings.anonymous`.
 pub(crate) fn session_audience(audience: Option<&str>, presented: bool) -> Option<&str> {
     match (audience, presented) {
         (Some(resource), _) => Some(resource),
@@ -47,8 +48,13 @@ pub(crate) fn session_audience(audience: Option<&str>, presented: bool) -> Optio
     }
 }
 
+/// The session's one admission: judged by the deployment's data chain exactly as a plane's
+/// principal route judges a request (`busbar_kernel::auth::admit::admit_session`, BA-F-9). The
+/// audience and DPoP checks below only refuse, each with its own explanation; they admit nobody.
+/// `request`: the session's admission lease, which the credential's head is charged to.
 pub(crate) async fn session(
     app: Arc<busbar_kernel::state::App>,
+    request: busbar_kernel::limits::process_admission::RequestLease,
     plane: &str,
     carrier: &str,
     audience: Option<&str>,
@@ -94,19 +100,19 @@ pub(crate) async fn session(
         }
     }
 
-    let admitted = busbar_kernel::auth::admit::admit_session(app, credential, resource.to_string());
-    let admitted = admitted.await;
+    if app.native_data.is_none() {
+        return Err(format!(
+            "this deployment configures no `auth.chain`, so no {carrier} session can be admitted, \
+             exactly as no request is. To serve one, configure `auth.chain`; to serve one with no \
+             credential, name the open relay (`auth: {{ chain: [anonymous] }}`) and grant it under \
+             `role_bindings.anonymous`."
+        ));
+    }
+    let audience = (!resource.is_empty()).then(|| resource.to_string());
+    let admitted =
+        busbar_kernel::auth::admit::admit_session(app, request, credential, audience).await;
     match admitted {
-        Ok((_principal, gov)) => {
-            if !gov.is_governed() {
-                eprintln!(
-                    "[warn] {plane} {carrier} session is UNGOVERNED: no enforcement key is bound, so no \
-                     budget applies and audit rows attribute to `anonymous`. Configure \
-                     `auth.chain` and set {env} to bind the session to a key."
-                );
-            }
-            Ok(gov)
-        }
+        Ok((_principal, gov)) => Ok(gov),
         Err(busbar_kernel::auth::IdentityRefusal::Denied) => {
             let refusal = if !presented {
                 format!(
@@ -121,9 +127,10 @@ pub(crate) async fn session(
         }
         Err(busbar_kernel::auth::IdentityRefusal::NoGrant) => {
             let refusal = format!(
-            "the credential in {env} authenticated, but its roles earned no enforcement key under \
-             `role_bindings`, and an ungoverned admission would widen its access. The same request \
-             over HTTP answers `insufficient_scope`."
+            "the credential in {env} authenticated (or the session presented none and the chain \
+             admits `anonymous`), but no valid enforcement key is earned under `role_bindings`, \
+             and an ungoverned admission would widen its access. The same request over HTTP is \
+             refused."
             );
             Err(refusal)
         }

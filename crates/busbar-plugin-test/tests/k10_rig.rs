@@ -290,9 +290,9 @@ impl Deployment {
     }
 
     /// One replica's caller connections (core's at-rest key, shared by every replica).
-    pub fn connections(&self) -> StoreConnections<StoreRecords> {
+    pub fn connections(&self) -> StoreConnections<Arc<StoreRecords>> {
         StoreConnections::new(
-            StoreRecords::new(Arc::clone(&self.store)),
+            Arc::new(StoreRecords::new(Arc::clone(&self.store))),
             &[0x5a; 32],
             Arc::clone(&self.upstreams),
             Arc::clone(&self.logins),
@@ -309,7 +309,7 @@ impl Deployment {
     /// grants `chat`, MINT seals with a host key, SIGN uses an Ed25519 host signer, CONNECT runs `connections`.
     pub fn intents(
         &self,
-        connections: Arc<StoreConnections<StoreRecords>>,
+        connections: Arc<StoreConnections<Arc<StoreRecords>>>,
     ) -> KernelIntents<StoreRecords> {
         let tickets = SealedTickets::new(
             StoreRecords::new(Arc::clone(&self.store)),
@@ -469,7 +469,7 @@ pub fn records_of<T: busbar_plugin_abi::records::Pod>(bytes: &[u8], tag: u16) ->
 pub fn connect(
     rt: &tokio::runtime::Runtime,
     deployment: &Deployment,
-    connections: &StoreConnections<StoreRecords>,
+    connections: &StoreConnections<Arc<StoreRecords>>,
     query_extra: &str,
 ) -> busbar_kernel::connections::CallbackAnswer {
     let who = plane();

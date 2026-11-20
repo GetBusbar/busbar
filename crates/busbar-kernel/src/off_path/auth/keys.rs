@@ -14,19 +14,17 @@ pub(crate) mod instances {
 
     use busbar_contract::auth_calls::AuthCalls;
 
-    /// The settings one provider's instance opens with: its definition's settings resolved, plus the
-    /// login client id when the provider has a `browser_login` block. `settings_err` words a
+    /// The settings one provider's instance opens with: its definition's settings resolved (the
+    /// login client's credentials are among them, never a core key). `settings_err` words a
     /// resolution refusal in the calling role's terms.
     pub(crate) fn provider_settings(
-        cfg: &crate::config::AuthCfg,
-        provider: &str,
         module: &str,
         settings: &busbar_contract::plugin_settings::Settings,
         registry: &dyn busbar_contract::plugin_rows::PluginRows,
         secret_resolver: &crate::config::secret::SecretResolver,
         settings_err: impl FnOnce(String) -> String,
     ) -> Result<busbar_contract::plugin_settings::ResolvedSettings, String> {
-        let mut resolved = crate::config::secret::resolve_settings(
+        crate::config::secret::resolve_settings(
             settings,
             &registry.secret_slots(module),
             &registry.reference_slots(module),
@@ -34,22 +32,7 @@ pub(crate) mod instances {
             secret_resolver,
             &busbar_contract::config_time::ConfigScope::config_time(),
         )
-        .map_err(settings_err)?;
-        if let Some(cid) = login_block(cfg, provider, module).and_then(|bl| bl.client_id.as_ref()) {
-            resolved.default_text("client_id", cid.clone());
-        }
-        Ok(resolved)
-    }
-
-    fn login_block<'c>(
-        cfg: &'c crate::config::AuthCfg,
-        provider: &str,
-        module: &str,
-    ) -> Option<&'c crate::config::BrowserLoginCfg> {
-        cfg.methods
-            .get(provider)
-            .filter(|mc| mc.module == module)
-            .and_then(|mc| mc.browser_login.as_ref())
+        .map_err(settings_err)
     }
 
     /// The admin flush: every instance `admin` and `chain` hold for `provider` (all, for `None`) is

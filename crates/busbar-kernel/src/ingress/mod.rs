@@ -93,7 +93,7 @@ impl std::fmt::Display for RefusalText<'_> {
                 group,
                 metric: "budget",
                 window,
-                pool: limit_pool,
+                scope: limit_pool,
                 ..
             } => write!(
                 f,
@@ -106,7 +106,7 @@ impl std::fmt::Display for RefusalText<'_> {
                 group,
                 metric,
                 window,
-                pool: limit_pool,
+                scope: limit_pool,
                 ..
             } => write!(
                 f,

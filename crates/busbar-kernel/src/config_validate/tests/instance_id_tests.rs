@@ -6,6 +6,8 @@
 
 use super::*;
 
+use std::collections::HashMap;
+
 /// A 1.5.5 operator file: 1.5.5 allowed an exporter and an identity provider to share a name, and
 /// had no reserved core instance ids.
 const CONFIG_1_5_5: &str = "\

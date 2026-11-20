@@ -256,3 +256,74 @@ fn the_build_assignment_and_its_listing_read_the_generated_table() {
     }
     assert!(super::assigned(&[]).is_ok());
 }
+
+/// E01 phase 2 (T_PROTOCOL): the table the root installs carries each assigned transport's protocol words
+/// (`D_PROTOCOL`), so a plane's word picks the carrier of the transport that declares it; the root names no word.
+/// A described image's `D_PROTOCOL` items are read as text (one that is not UTF-8 refuses the image's
+/// declarations), and an assignment where no transport states a scheme installs nothing.
+#[test]
+fn the_installed_table_names_each_transport_by_the_words_it_declares() {
+    use busbar_ports::transport::{DeclaredScheme, TransportDeclares};
+
+    let carriers = table(&[
+        (CARRIER_HTTP, "stream-image"),
+        (CARRIER_WEBSOCKET, "session-image"),
+    ])
+    .expect("two carriers");
+    let scheme = |word: &str| DeclaredScheme {
+        scheme: Box::from(word),
+        default_port: 7080,
+        tls: false,
+        datagram: false,
+    };
+    let declares = |identity: &str| {
+        let (schemes, protocols, messages): (Vec<DeclaredScheme>, Vec<Box<str>>, bool) =
+            match identity {
+                "stream-image" => (vec![scheme("x-stream")], Vec::new(), false),
+                "session-image" => (vec![scheme("x-session")], vec![Box::from("x-proto")], true),
+                _ => return None,
+            };
+        Some(Ok((
+            TransportDeclares {
+                schemes: schemes.into(),
+                messages,
+                ..TransportDeclares::default()
+            },
+            protocols.into(),
+        )))
+    };
+    let built = super::declared_table(&carriers, declares)
+        .expect("valid declarations")
+        .expect("a transport states a scheme");
+    assert_eq!(
+        built.carrier_of_protocol("x-proto"),
+        Some(CARRIER_WEBSOCKET)
+    );
+    assert_eq!(built.carrier_of_protocol("x-stream"), None);
+    assert!(built.dial_scheme("x-session").is_ok());
+
+    let schemeless = super::declared_table(&carriers, |_| {
+        Some(Ok((
+            TransportDeclares::default(),
+            Box::from([Box::from("x-proto")]),
+        )))
+    })
+    .expect("valid declarations");
+    assert!(
+        schemeless.is_none(),
+        "no scheme stated: nothing is installed"
+    );
+
+    let protocol = busbar_plugin_abi::transport::tag::D_PROTOCOL;
+    let items: [(u16, &[u8]); 3] = [
+        (protocol, b"x-proto"),
+        (busbar_plugin_abi::transport::tag::D_MESSAGES, b""),
+        (protocol, b"x-other"),
+    ];
+    assert_eq!(
+        super::declared_protocols(items.into_iter()).as_deref(),
+        Some(&[Box::<str>::from("x-proto"), Box::from("x-other")][..])
+    );
+    let broken: [(u16, &[u8]); 1] = [(protocol, b"\xff")];
+    assert_eq!(super::declared_protocols(broken.into_iter()), None);
+}
