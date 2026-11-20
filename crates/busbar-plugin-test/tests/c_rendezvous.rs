@@ -261,7 +261,7 @@ fn c_rendezvous_a_refused_rendezvous_reaches_the_client_with_cores_status() {
 }
 
 #[test]
-fn a_message_before_core_answered_and_an_empty_offer_are_not_echoed() {
+fn c_rendezvous_an_early_message_and_an_empty_offer_are_not_echoed() {
     let (_h, port) = opened();
     // An empty body is no session description: refused, and no session exists.
     let (refused, seen) = request(&*port, "");
