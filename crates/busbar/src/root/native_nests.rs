@@ -47,30 +47,8 @@ pub(crate) struct GrantSeat<'a> {
     pub(crate) walk: Option<&'a dyn PortUpstream>,
 }
 
-/// The generation's serving planes, as [`busbar_kernel::hook_child::ServingPlanes`] reads them.
-struct ServedPlanes<'a> {
-    nests: &'a NativeNests,
-    seats: &'a [GrantSeat<'a>],
-}
-
-impl busbar_kernel::hook_child::ServingPlanes for ServedPlanes<'_> {
-    fn declares_term(&self, term: &str) -> bool {
-        self.seats.iter().any(|seat| seat.term == term)
-    }
-
-    fn routes_serving(&self, term: &str, operation: &str, target: &str, member: &str) -> Vec<bool> {
-        self.nests
-            .selected(operation, target)
-            .and_then(|(seat, _)| self.seats.get(seat))
-            .filter(|seat| seat.term == term)
-            .map(|seat| seat.walk.is_some_and(|walk| walk.reaches_member(member)))
-            .into_iter()
-            .collect()
-    }
-}
-
 impl NativeNests {
-    fn selected(&self, method: &str, target: &str) -> Option<(usize, u32)> {
+    pub(crate) fn selected(&self, method: &str, target: &str) -> Option<(usize, u32)> {
         let path = target.split('?').next().unwrap_or_default();
         let Matched::Line(line) = self.guests.matched(method, path, &[]) else {
             return None;
@@ -81,26 +59,6 @@ impl NativeNests {
         self.destinations
             .get(&(instance.clone(), line.route.rung))
             .map(|seat| (*seat, line.route.rung))
-    }
-
-    /// THE CHILD GRANT CHECK at the generation's boot gate (DESIGN-REFINE section 23): each hook's
-    /// `child_dispatch` grant judged by [`busbar_kernel::hook_child::check_grant`] against the
-    /// planes this table serves. `seats` are the generation's seats in seat order. The CHILD step is
-    /// routed by its target through this same table ([`Self::selected`]), so a grant is admitted
-    /// only when that route is the named plane's own and its walk reaches the bound member; the
-    /// first grant refused, by hook name, refuses the generation.
-    pub(crate) fn admit_child_grants<'g>(
-        &self,
-        grants: impl IntoIterator<Item = (&'g str, &'g busbar_kernel::hook_child::Grant)>,
-        seats: &[GrantSeat<'_>],
-    ) -> Result<(), String> {
-        let mut grants: Vec<_> = grants.into_iter().collect();
-        grants.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        let planes = ServedPlanes { nests: self, seats };
-        for (hook, grant) in grants {
-            busbar_kernel::hook_child::check_grant(hook, grant, &planes)?;
-        }
-        Ok(())
     }
 
     /// `None` means this table selected no native destination: the nested unit is unserved. Every
