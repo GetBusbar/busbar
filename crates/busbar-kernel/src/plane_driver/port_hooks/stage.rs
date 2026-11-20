@@ -455,7 +455,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                             if let Some(forward) = &answer.forward {
                                 let stated = Wants::from_facts(&forward.wants);
                                 if !wants.as_ref().is_some_and(|resolved| {
-                                    resolved.model == stated.model
+                                    resolved.member == stated.member
                                         && resolved.upstream == stated.upstream
                                 }) {
                                     return Err(SessionError::NotDriven);
