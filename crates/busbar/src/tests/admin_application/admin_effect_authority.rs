@@ -60,7 +60,6 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     let operator = busbar_kernel::config::operator_provider();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},

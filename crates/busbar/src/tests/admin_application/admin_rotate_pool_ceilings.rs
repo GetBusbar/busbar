@@ -38,7 +38,6 @@ async fn proof_role_pool_ceiling_refuses_an_over_ceiling_rotate() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -198,7 +197,6 @@ async fn proof_role_pool_ceiling_rotates_an_in_ceiling_key() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -349,7 +347,6 @@ async fn a_past_ceiling_rotate_releases_its_idempotency_claim() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

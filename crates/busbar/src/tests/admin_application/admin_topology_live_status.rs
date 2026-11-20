@@ -77,7 +77,6 @@ async fn test_admin_v1_topology_reads_pools_models_providers() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -109,9 +108,7 @@ async fn test_admin_v1_topology_reads_pools_models_providers() {
         .expect("the actual provider definition parses"),
     );
     document["providers"]["prov-y"] = json::json!({ "api_key": { "file": upstream_key } });
-    document["models"] =
-        json::json!({"model-a": {"provider": "prov-x"}, "model-b": {"provider": "prov-y"}});
-    document["pools"] = json::json!({"mypool": {"members": [{"model": "model-a", "weight": 3}, {"model": "model-b", "weight": 1}]}});
+    document["pools"] = json::json!({"models": {"model-a": {"provider": "prov-x"}, "model-b": {"provider": "prov-y"}}, "mypool": {"members": [{"model": "model-a", "weight": 3}, {"model": "model-b", "weight": 1}]}});
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &document,
         &crate::root::boot::axis_test_grammar(),
@@ -160,20 +157,29 @@ async fn test_admin_v1_topology_reads_pools_models_providers() {
     let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = reqwest::Client::new();
 
-    // `/pools`, `/models` and `/providers` are removed in 1.6.0 (ADMIN-API-1.6 §0.2, CON-6): the
-    // topology is core/routing's configuration.
-    let routing = read(&client, addr, "/kinds/core/instances/routing").await;
-    let config = &routing["config"];
-    let members = config["pools"]["definitions"]["mypool"]["members"]
+    // `/pools`, `/models` and `/providers` are removed in 1.6.0 (ADMIN-API-1.6 §0.2, CON-6). The
+    // pools and models are the LLM plane instance's own configuration (its `pools` block); the
+    // providers are core/routing's.
+    let plane = read(&client, addr, "/kinds/llm/instances/llm").await;
+    let block = &plane["config"]["pools"];
+    let members = block["mypool"]["members"]
         .as_array()
-        .unwrap_or_else(|| panic!("mypool present: {routing}"));
+        .unwrap_or_else(|| panic!("mypool present: {plane}"));
     assert_eq!(members.len(), 2, "pool has two members");
     let weight_a = members.iter().find(|m| m["model"] == "model-a").unwrap()["weight"].as_u64();
     assert_eq!(weight_a, Some(3), "model-a weight projected");
 
-    assert_eq!(config["models"]["model-a"]["provider"], "prov-x");
-    assert_eq!(config["models"]["model-b"]["provider"], "prov-y");
+    assert_eq!(block["models"]["model-a"]["provider"], "prov-x");
+    assert_eq!(block["models"]["model-b"]["provider"], "prov-y");
 
+    let routing = read(&client, addr, "/kinds/core/instances/routing").await;
+    let config = &routing["config"];
+    for section in ["models", "pools"] {
+        assert!(
+            config.get(section).is_none(),
+            "core/routing no longer carries `{section}`: {routing}"
+        );
+    }
     for provider in ["prov-x", "prov-y"] {
         assert!(
             config["providers"].get(provider).is_some(),
@@ -211,7 +217,6 @@ async fn test_admin_v1_pool_detail_live_status() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -235,8 +240,7 @@ async fn test_admin_v1_pool_detail_live_status() {
         .expect("the actual provider definition parses"),
     );
     document["providers"]["p"] = json::json!({ "api_key": { "file": upstream_key } });
-    document["models"] = json::json!({"m1": {"provider": "p"}});
-    document["pools"] = json::json!({"mypool": {"members": [{"model": "m1", "weight": 5}]}});
+    document["pools"] = json::json!({"models": {"m1": {"provider": "p"}}, "mypool": {"members": [{"model": "m1", "weight": 5}]}});
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &document,
         &crate::root::boot::axis_test_grammar(),
@@ -343,7 +347,6 @@ async fn test_admin_v1_pool_detail_reports_the_per_pool_breaker_cell() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -367,8 +370,7 @@ async fn test_admin_v1_pool_detail_reports_the_per_pool_breaker_cell() {
         .expect("the actual provider definition parses"),
     );
     document["providers"]["p"] = json::json!({ "api_key": { "file": upstream_key } });
-    document["models"] = json::json!({"m1": {"provider": "p"}});
-    document["pools"] = json::json!({"fast": {"members": [{"model": "m1", "weight": 1}]}, "cheap": {"members": [{"model": "m1", "weight": 1}]}});
+    document["pools"] = json::json!({"models": {"m1": {"provider": "p"}}, "fast": {"members": [{"model": "m1", "weight": 1}]}, "cheap": {"members": [{"model": "m1", "weight": 1}]}});
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &document,
         &crate::root::boot::axis_test_grammar(),

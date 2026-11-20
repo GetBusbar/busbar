@@ -28,7 +28,6 @@ async fn test_admin_v1_put_auth_refused_on_locked_config() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -144,7 +143,6 @@ async fn test_admin_v1_config_apply_refused_on_locked_config() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -167,8 +165,7 @@ async fn test_admin_v1_config_apply_refused_on_locked_config() {
         .expect("the actual provider definition parses"),
     )]);
     document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
-    document["models"] = json::json!({"m0":{"provider":"test-provider"}});
-    document["pools"] = json::json!({"p":{"members":[{"model":"m0"}]}});
+    document["pools"] = json::json!({"models": {"m0":{"provider":"test-provider"}}, "p":{"members":[{"model":"m0"}]}});
     let dir = directory.clone();
     let config_path = dir.join("config.json");
     std::fs::write(
@@ -238,8 +235,10 @@ async fn test_admin_v1_config_apply_refused_on_locked_config() {
             "listen": "127.0.0.1:0",
             "store": {"module": "memory"},
             "providers": {"test-provider": {"api_key": "none"}},
-            "models": {"m0": {"provider": "test-provider", "max_concurrent": 4}},
-            "pools": {"p": {"members": [{"model": "m0"}]}}
+            "pools": {
+                "models": {"m0": {"provider": "test-provider", "max_concurrent": 4}},
+                "p": {"members": [{"model": "m0"}]}
+            }
         }
     });
     let resp = client
@@ -287,7 +286,6 @@ async fn test_admin_v1_config_settings_put_on_locked_config_is_refused() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -400,7 +398,6 @@ async fn test_admin_v1_config_settings_put_refuses_locked_store_mutation() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -519,7 +516,6 @@ async fn test_admin_v1_config_settings_put_rejects_retired_persist() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -629,7 +625,6 @@ async fn test_admin_v1_config_settings_put_still_rejects_an_unknown_field_includ
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
