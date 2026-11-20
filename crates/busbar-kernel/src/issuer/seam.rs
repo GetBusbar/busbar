@@ -94,7 +94,7 @@ type IssuerJudgeFn = for<'a> fn(
 /// What the owner of core-issued credentials gives core, once, at the composition root.
 pub struct IssuerSeam {
     /// The owner's raw user-input schema for its optional settings block.
-    pub input_schema: fn() -> serde_json::Value,
+    pub input_schema: fn() -> busbar_contract::json::Value,
 
     /// Accept or refuse the optional settings block, listing the secret references it holds.
     pub check: IssuerCheckFn,
@@ -132,7 +132,7 @@ pub fn seam() -> Option<&'static IssuerSeam> {
 }
 
 /// The installed owner's raw user-input grammar, absent when this build links no owner.
-pub fn input_schema() -> Option<serde_json::Value> {
+pub fn input_schema() -> Option<busbar_contract::json::Value> {
     SEAM.get().map(|owner| (owner.input_schema)())
 }
 
