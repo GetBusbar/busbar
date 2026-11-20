@@ -120,7 +120,10 @@ async fn test_audience_bound_token_is_rejected_on_the_data_plane() {
         now + 3600,
         generation.as_deref(),
         "https://busbar.example.com/rpc",
-        Some("client-1"),
+        Some(busbar_kernel::governance::signing::MintedViaRef {
+            issuer: "issuer-a",
+            client: "client-1",
+        }),
     );
     let bound_header = format!("Bearer {bound}");
     let plain_header = format!("Bearer {}", secret.expose(&busbar_kernel::seal::lend()));
