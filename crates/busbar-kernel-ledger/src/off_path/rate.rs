@@ -237,6 +237,37 @@ impl RateCard {
         Some(card)
     }
 
+    /// **A SIGNED CORRECTION OF ONE PER-REQUEST FEE** (#79, ROOT-TERM-CUT): this card with the fee
+    /// `target` names set to `fee` minor units (never negative), exactly; every price and every
+    /// other fee, a plane's session fee included, kept. The flat fee is correctable on a card that
+    /// has a flat card or a flat fee, or prices no plane at all (1.5.5 history); a plane's on a card
+    /// that holds that plane's card or fees.
+    ///
+    /// # Errors
+    /// [`FeeRefused`] when the card holds no such fee to correct.
+    pub fn fee_corrected(
+        &self,
+        target: crate::cost::FeeTarget<'_>,
+        fee: i64,
+    ) -> Result<RateCard, crate::cost::FeeRefused> {
+        let mut card = self.clone();
+        match target {
+            crate::cost::FeeTarget::Flat => {
+                if !(card.present || card.fee != 0 || card.planes.is_empty()) {
+                    return Err(crate::cost::FeeRefused::NoFlatFee);
+                }
+                card.fee = fee.max(0);
+            }
+            crate::cost::FeeTarget::Plane(plane) => {
+                card.planes
+                    .get_mut(plane)
+                    .ok_or(crate::cost::FeeRefused::NoPlane)?
+                    .fee = fee.max(0);
+            }
+        }
+        Ok(card)
+    }
+
     /// **THE CARD'S DIGEST**: `sha256` over every figure the card prices with, in one fixed order.
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
@@ -327,4 +358,9 @@ pub fn measurement_lane(kind: &str, namespace: &str) -> String {
         crate::cost::MEASUREMENT_LANE_PREFIX,
         kind.len()
     )
+}
+
+/// **A PLANE'S FEE LANE**, `"<plane>\u{1f}"`: the lane its fee units ([`PER_REQUEST`](crate::cost::PER_REQUEST),
+pub fn plane_fee_lane(plane: &str) -> String {
+    format!("{plane}{}", crate::cost::PLANE_LANE_SEP)
 }

@@ -341,13 +341,15 @@ fn export_request_log(
 ) {
     crate::export::deliver_request_log(
         exports,
+        ingress_protocol,
         &crate::export::RequestLogFacts {
             correlation_id: None,
             ts: busbar_kernel::store::now(),
-            ingress_protocol,
-            pool,
+            ingress_protocol: Some(ingress_protocol),
+            pool: Some(pool),
             outcome,
             latency_ms,
+            labels: &[],
         },
     );
 }
@@ -377,7 +379,10 @@ pub fn ingress_error(proto: &str, status: StatusCode, kind: &str, message: &str)
 
 pub mod protocols;
 pub mod replay;
-pub mod signed_ingress;
+
+#[cfg(test)]
+#[path = "tests/standard_webhooks.rs"]
+pub(crate) mod standard_webhooks;
 
 #[cfg(test)]
 #[path = "tests/terminal_tests.rs"]

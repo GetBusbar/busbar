@@ -14,7 +14,7 @@ use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use super::plane_judge::PlaneJudge;
 use super::port_channels::Held;
 use crate::channels::ChannelMsg;
-use crate::media::{MediaBridge, MediaRendezvous};
+use crate::media::{DatagramCarrier, MediaBridge, Rendezvous};
 use crate::plane_grants::{Entitlements, HostSigner, Tickets};
 use crate::plugin_records::RecordsDenied;
 
@@ -35,7 +35,7 @@ pub struct Services {
     /// SIGHT and TRUST (§12.14).
     pub trust: Option<Arc<crate::trust::plane_book::CoreTrustBook>>,
     /// RENDEZVOUS (§12.13).
-    pub media: Option<Arc<dyn MediaRendezvous>>,
+    pub media: Option<Arc<Rendezvous<dyn DatagramCarrier>>>,
     /// OBS_SCOPE and OBSERVE (§12.4).
     pub observations: Option<Arc<dyn UsageObservations>>,
 }

@@ -32,9 +32,8 @@ async fn stdio_without_a_line_route_is_refused_before_any_write() {
     let (module, directory, settings) =
         crate::distribution::rig::actual_store("stdio-without-a-line-route");
     // JSON is YAML flow syntax: the staged settings are carried exactly as the rig wrote them.
-    let document = format!(
-        "providers: {{}}\nmodels: {{}}\nstore: {{module: {module:?}, settings: {settings}}}\n"
-    );
+    let document =
+        format!("providers: {{}}\nstore: {{module: {module:?}, settings: {settings}}}\n");
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
         &document,
         &crate::root::boot::axis_test_grammar(),
