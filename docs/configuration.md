@@ -364,6 +364,15 @@ listen: "0.0.0.0:8080"
 
 The value is passed directly to `tokio::net::TcpListener::bind`. An invalid or already-bound address is a fatal startup error.
 
+**Connection cap (new in 1.6.0).** `listen` is served by one listener per data worker (each binds the
+address with `SO_REUSEPORT`), and each of them holds at most 1024 connections at once; `admin_listen`
+is one listener with the same cap. The cap is not a setting. A worker that holds 1024 connections
+accepts no more until one ends, so later arrivals wait in the kernel's accept backlog. A connection
+accepted past the cap is closed without a byte, logged as a warning (the listener, the peer and the
+cap), and the listener backs off before it accepts again (5 ms, doubling to 250 ms; an admitted
+connection starts the sequence over). v1.5.5 had no connection cap on `listen`: it bounded requests
+only (`limits.max_inbound_concurrent`, 8192, excess shed with 503), which 1.6.0 keeps.
+
 ---
 
 ### `tls`
