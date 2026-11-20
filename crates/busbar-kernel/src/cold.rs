@@ -29,6 +29,7 @@ pub(crate) mod host;
 pub(crate) mod inbound;
 pub(crate) mod money;
 pub(crate) mod plane_driver;
+pub(crate) mod section_pools;
 // --- plane_driver::far_end ---
 
 /// `plane_driver::far_end`: a provider's credential refusal, keyed once, on its first refusal.
