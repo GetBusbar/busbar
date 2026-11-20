@@ -2238,16 +2238,97 @@ fn lane_fixture(tag: &str, api_key: &str, style: &str, extra: &str, stamp: &str)
         ),
     )
     .unwrap();
-    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
-    let _ = std::fs::remove_dir_all(&dir);
-    let out = format!("stdout={stdout} stderr={stderr}");
+    dir
+}
+
+/// No credential value of the lane (the env value, the private-key text, the client secret) appears in `out`.
+#[cfg(linked_section_pools)]
+fn assert_no_lane_credential(out: &str) {
     for value in ["test-key-value", LANE_PRIVATE_KEY, LANE_PAIR_SECRET] {
         assert!(
             !out.contains(value),
-            "a credential value never appears in --validate's output: {out}"
+            "a credential value never appears in the output: {out}"
         );
     }
-    (code, out)
+}
+
+/// S-R38 (P077): boot refuses the lane's credential as 1.5.5's boot did (`egress_auth::*::build`), through
+/// the linked oauth auth image's `open`. A stamped 1.6 document (nothing is converted), booted for real: it
+/// must exit non-zero within the deadline, and its output (stdout and stderr) is returned, with no
+/// credential value in it.
+#[cfg(linked_section_pools)]
+fn boot_lane(tag: &str, api_key: &str, style: &str, extra: &str) -> String {
+    let dir = lane_fixture(tag, api_key, style, extra, "config_version: 1\n");
+    let mut child = command(&dir)
+        .current_dir(&dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn busbar");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while child.try_wait().expect("poll").is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = std::fs::remove_dir_all(&dir);
+            panic!("boot did not refuse the {style} credential: it is still running");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().expect("boot output");
+    let _ = std::fs::remove_dir_all(&dir);
+    let all = format!(
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "boot must refuse: {all}");
+    assert_no_lane_credential(&all);
+    all
+}
+
+#[cfg(linked_section_pools)]
+#[test]
+fn boot_refuses_a_malformed_oauth_client_credential() {
+    let out = boot_lane(
+        "boot-cred-shape",
+        "{ env: MOCK_KEY }",
+        "oauth-client-credentials",
+        "    token_url: \"https://127.0.0.1/token\"\n    scope: oracle\n",
+    );
+    assert!(
+        out.contains("client_id:client_secret"),
+        "boot names the credential's shape: {out}"
+    );
+}
+
+#[cfg(linked_section_pools)]
+#[test]
+fn boot_refuses_a_malformed_jwt_bearer_service_account() {
+    let out = boot_lane(
+        "boot-bad-key",
+        "{ file: \"{dir}/sa.json\" }",
+        "jwt-bearer",
+        "",
+    );
+    assert!(
+        out.contains("private_key does not base64-decode"),
+        "boot names what is wrong with the key, never the key: {out}"
+    );
+}
+
+#[cfg(linked_section_pools)]
+#[test]
+fn boot_refuses_an_unmigrated_jwt_bearer_filename_credential() {
+    let out = boot_lane(
+        "boot-unreadable-key",
+        "{ file: \"{dir}/pair.txt\" }",
+        "jwt-bearer",
+        "",
+    );
+    assert!(
+        out.contains("not a service-account key") && out.contains("api_key: {file: <path>}"),
+        "boot asks for an explicit JSON file reference: {out}"
+    );
 }
 
 /// The private-key text of the lane's malformed service account (never echoed).

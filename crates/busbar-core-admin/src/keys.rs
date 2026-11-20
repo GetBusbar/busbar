@@ -73,10 +73,11 @@ pub(crate) struct CreateKeyReq {
     /// Optional exact resource audience for this bearer; omitted preserves ordinary key tokens.
     #[serde(default)]
     audience: Option<String>,
-    /// When true, ALSO issue an AWS-style access-key-id + secret access key (the MinIO/S3-compatible
-    /// model) so a Bedrock-SDK client can authenticate via inbound SigV4. Both are returned ONCE.
+    /// Issued credential kinds to ALSO mint beside the token: each entry names the issued kind an
+    /// admitted auth plugin declares (its `D_ISSUED_KIND`), minted to that plugin's declared shape.
+    /// A mint issues at most one. Each issued credential is returned ONCE in the answer's `issued`.
     #[serde(default)]
-    issue_aws_credential: bool,
+    issue: Vec<String>,
     /// Make this key an ADMIN credential (ADMIN-API r5 section 2.1): a scope ceiling and the verbs
     /// held. Only a `full` principal may mint one, and an admin key carries no other grant.
     #[serde(default)]
