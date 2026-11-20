@@ -15,6 +15,7 @@
 //!
 //! Cold code: a stamped boot whose IMPORT is empty and whose manifest is current enters none of it.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use busbar_contract::persistence::cells::{self, table, Cell, IMPORT_NS};
@@ -29,6 +30,7 @@ pub mod self_keys;
 pub mod units;
 
 pub use convert::{scale6, MAX_WHOLE_UNITS};
+use units::LegacyColumns;
 pub use evolve::{
     evolve_with, has_step, initial_cursor, published, Manifest, Publication, RecordStep,
     CURSOR_KEY, RECORD_FORMAT, RECORD_STEPS,

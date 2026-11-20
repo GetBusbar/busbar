@@ -1114,6 +1114,10 @@ async fn create_key_owned(
         );
     }
 
+    if let Some(message) = wildcard_refusal(req.allowed_pools.as_deref(), plane_scopes.as_deref()) {
+        return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
+    }
+
     // The issued credential this mint asks for: the kind and shape an admitted auth plugin declares.
     let admitted_issued = app.auth.issued_credential();
     let issued = match req.issued_kind(admitted_issued.as_ref().map(|(kind, _)| kind.as_str())) {
