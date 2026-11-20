@@ -1542,3 +1542,30 @@ fn a_third_party_metrics_sink_never_serves_metrics() {
         assert!(recorder.is_some());
     }
 }
+
+/// UD-64: a 1.5.5 setup whose exporter was linked in (`prometheus`) meets a build with no export
+/// plugin installed. The refusal never prints an empty list of modules: it says no installed plugin
+/// answers to the word and to install the plugin that does.
+#[test]
+fn an_unknown_exporter_with_no_export_plugin_installed_names_what_to_install() {
+    let mut errors = Vec::new();
+    let configured = configured_instance(
+        "metrics",
+        &def("prometheus"),
+        Projection::default(),
+        None,
+        false,
+        Vec::new,
+        &mut errors,
+    );
+    assert!(configured.is_none());
+    assert_eq!(
+        errors,
+        vec![crate::diagnostics::coded::config_export_invalid(
+            "export.metrics.module: unknown exporter 'prometheus': no installed export plugin \
+             provides `prometheus`; installed: none. Install the export plugin that answers to \
+             `prometheus` (its identity or a former name)"
+        )
+        .to_string()]
+    );
+}
