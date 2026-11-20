@@ -37,6 +37,8 @@ struct Seen {
     verifier: Option<String>,
     complete_nonce: Option<String>,
     complete_state: Option<Vec<u8>>,
+    /// The O_CALLER_GRANT of the last `outbound`.
+    outbound_grant: Option<Vec<u8>>,
 }
 
 /// An `oauth-connection`-style auth instance: BEGIN redirects, COMPLETE answers a GRANT, or SECURITY_CHECK when
@@ -126,12 +128,37 @@ impl AuthPort for FakeOauth {
         Box::pin(async move { answer })
     }
 
+    /// The caller-mode style's `outbound` (CONNECT-EMIT): a credential only for a grant core passed as
+    /// O_CALLER_GRANT. `refresh-token-1` is refreshed (GRANT_UPDATE `refresh-token-2`), `revoked` is answered
+    /// R_CONNECT_REQUIRED (the server revoked it), and no grant is never answered with a credential.
     fn outbound<'a>(
         &'a self,
         _cx: CallCx,
-        _req: &'a UpstreamIn<'a>,
+        req: &'a UpstreamIn<'a>,
     ) -> BoxFut<'a, Result<OutboundAnswer, PortError>> {
-        unsupported()
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .outbound_grant = req.caller_grant.map(<[u8]>::to_vec);
+        let bearer = |token: &str| OutboundAnswer {
+            headers: vec![(
+                "authorization".into(),
+                SecureVec::from(format!("Bearer {token}").as_bytes()),
+            )],
+            query: Vec::new(),
+            cache_s: 0,
+            grant_update: None,
+        };
+        let answer = match req.caller_grant {
+            Some(b"refresh-token-1") => Ok(OutboundAnswer {
+                grant_update: Some(SecureVec::from(b"refresh-token-2".as_slice())),
+                ..bearer("access-1")
+            }),
+            Some(b"refresh-token-2") => Ok(bearer("access-2")),
+            Some(b"revoked") => Err(refused(R_CONNECT_REQUIRED)),
+            _ => Err(refused(R_UNSUPPORTED)),
+        };
+        Box::pin(async move { answer })
     }
 
     fn refresh<'a>(&'a self, _cx: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
@@ -546,3 +573,6 @@ fn pkce_challenge_is_s256_of_the_verifier() {
 
 #[path = "connect_url_tests.rs"]
 mod connect_url_tests;
+
+#[path = "present_tests.rs"]
+mod present_tests;

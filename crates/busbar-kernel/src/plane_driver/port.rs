@@ -1835,6 +1835,11 @@ async fn drive_session(
                     pending: effects.admission.clone(),
                     deadline: effects.request_deadline(),
                     log: summary.map(|summary| Arc::clone(summary.log())),
+                    // The verified subject a caller-mode member presents the own connection of; the
+                    // anonymous subject every open-chain caller shares holds none.
+                    subject: principal
+                        .filter(|subject| *subject != crate::auth::native_chain::ANONYMOUS)
+                        .map(Arc::from),
                 };
                 upstream.walk(facts, run).instrument(forward.clone()).await
             }
