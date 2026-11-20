@@ -117,7 +117,9 @@ impl SeatPool {
                     },
                     ride_anchors: Vec::new(),
                     spelled: Vec::new(),
-                    accept: None,
+                    // The registration's own acceptance judges every dial to it; one stating none is judged by
+                    // its plane section's (the unit's).
+                    accept: def.insecure_transport.as_ref().map(|own| own.accept),
                 },
             );
             members.push(SeatMember {
