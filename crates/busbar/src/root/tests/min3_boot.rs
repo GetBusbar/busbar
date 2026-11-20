@@ -893,6 +893,7 @@ fn only_a_unit_that_opens_the_book_has_a_book_step() {
 fn a_planes_inbound_need_binds_at_the_listen_its_block_states() {
     use crate::root::loader::boot::{select, BindOwner, Candidate, Origin, Uses};
     use busbar_contract::conn::codes::{DIRECTION_INBOUND, DIRECTION_OUTBOUND};
+    use busbar_contract::kinds::codes::KindCode as LoaderKind;
     use busbar_contract::rendering::{ReadBlob, ReadNeed};
     fn need(direction: u32, transport: &str, target_from: &str) -> ReadNeed {
         ReadNeed {
@@ -961,7 +962,7 @@ fn a_planes_inbound_need_binds_at_the_listen_its_block_states() {
     assert_eq!(bind.at, "a-section.media");
     assert_eq!(bind.listen, "127.0.0.1:7001".parse().unwrap());
     assert!(
-        matches!(&bind.owner, BindOwner::Need { instance, kind: KindCode::Plane, need: 1 } if instance == "inst"),
+        matches!(&bind.owner, BindOwner::Need { instance, kind: LoaderKind::Plane, need: 1 } if instance == "inst"),
         "{:?}",
         bind.owner
     );
