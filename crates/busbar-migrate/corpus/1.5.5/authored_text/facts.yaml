@@ -1,0 +1,6 @@
+# The environment the templated values resolve from on this host.
+operator_modules: [admin-tokens]
+env:
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
+  BUSBAR_LISTEN: "127.0.0.1:8080"
+  BUSBAR_STATE: /var/lib/busbar

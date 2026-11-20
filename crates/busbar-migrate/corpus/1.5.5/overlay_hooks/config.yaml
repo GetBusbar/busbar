@@ -1,0 +1,25 @@
+# 1.5.5 deployment: the admin API wrote hooks, groups and an identity provider to the overlay file
+# beside this one (busbar-overlay.json); 1.5.5 ran this file with the overlay folded over it.
+listen: 0.0.0.0:8080
+auth:
+  chain: [idp1]
+models:
+  sonnet:
+    provider: anthropic
+groups:
+  base_group: {}
+  doomed_group: {}
+hooks:
+  base_hook:
+    module: audit-tap
+    kind: tap
+    signals: [response_tokens_out]
+  shadowed:
+    module: old-gate
+    kind: gate
+pools:
+  hooks: [base_hook]
+  main:
+    members:
+      - model: sonnet
+    hooks: [cheapest, base_hook, shadowed]

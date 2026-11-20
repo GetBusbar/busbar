@@ -1,0 +1,5 @@
+# BUSBAR_PROVIDERS names the catalog, relative to the working directory (config.yaml's).
+operator_modules: [admin-tokens]
+env:
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
+  BUSBAR_PROVIDERS: fleet-providers.yaml

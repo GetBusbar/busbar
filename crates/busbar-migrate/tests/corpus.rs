@@ -172,13 +172,16 @@ impl Scratch {
         std::fs::write(self.0.join(name), bytes).expect("a scratch file");
     }
 
-    /// Every file in the directory, by name.
+    /// Every entry in the directory, by name: a file's bytes; a directory as `<name>/`, empty.
     fn files(&self) -> BTreeMap<String, Vec<u8>> {
         std::fs::read_dir(&self.0)
             .expect("the scratch directory")
             .map(|entry| {
                 let entry = entry.expect("an entry");
                 let name = entry.file_name().to_string_lossy().into_owned();
+                if entry.path().is_dir() {
+                    return (format!("{name}/"), Vec::new());
+                }
                 (name, std::fs::read(entry.path()).expect("a scratch file"))
             })
             .collect()
@@ -979,6 +982,9 @@ fn upgrade(case: &Case, scratch: &Scratch) -> Result<Output, String> {
             continue;
         }
         listing.push(name.clone());
+        if name.ends_with('/') {
+            continue;
+        }
         let original = suffixes
             .iter()
             .find_map(|suffix| name.strip_suffix(suffix.as_str()));

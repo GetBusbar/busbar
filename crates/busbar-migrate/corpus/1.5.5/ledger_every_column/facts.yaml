@@ -1,0 +1,13 @@
+# The LLM plane (root term `pools`): its map of the 1.5.5 count columns to its units, the column
+# rows of plane-llm D_LEGACY_CLASS at the pinned rev ada0133f45.
+operator_modules: [admin-tokens]
+env:
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
+legacy:
+  term: pools
+  columns:
+    - [tokens_input, input]
+    - [tokens_output, output]
+    - [tokens_cache_read, cache_read]
+    - [tokens_cache_write, cache_write]
+    - [tokens_cache_creation, cache_write]

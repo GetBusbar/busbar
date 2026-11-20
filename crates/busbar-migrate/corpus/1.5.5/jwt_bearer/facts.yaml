@@ -1,0 +1,4 @@
+# The operator credential; the service account is a reference the upgrade never reads.
+operator_modules: [admin-tokens]
+env:
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
