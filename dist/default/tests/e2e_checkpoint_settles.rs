@@ -192,10 +192,10 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
         .section(&format!("advanced:\n  usage_flush_interval_ms: {FLUSH_MS}\n"))
         .boot();
 
-    // Key access is deny by default: a key reaches only what it is granted.
+    // Key access is deny by default: each key is granted, by name, the pools it may reach.
     let served_key = mint(
         &node,
-        r#"{"name":"ckpt-served","group":"metered","allowed_pools":["*"]}"#,
+        r#"{"name":"ckpt-served","group":"metered","allowed_pools":["served","locked"]}"#,
     );
     let refused_key = mint(
         &node,
@@ -203,9 +203,12 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
     );
     let locked_key = mint(
         &node,
-        r#"{"name":"ckpt-locked","group":"metered","allowed_pools":["*"]}"#,
+        r#"{"name":"ckpt-locked","group":"metered","allowed_pools":["served","locked"]}"#,
     );
-    let catalog_key = mint(&node, r#"{"name":"ckpt-catalog","allowed_pools":["*"]}"#);
+    let catalog_key = mint(
+        &node,
+        r#"{"name":"ckpt-catalog","allowed_pools":["served","locked"]}"#,
+    );
 
     // SERVED: the provider answers; the unit seals one completed record.
     let served = post_json(

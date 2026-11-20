@@ -92,6 +92,6 @@ fn cells_never_print_their_text() {
 /// The SUMMARY row's width, and the import namespace is the reserved one.
 #[test]
 fn the_summary_width_and_the_import_namespace() {
-    assert_eq!(SUMMARY_CELLS, 26);
+    assert_eq!(SUMMARY_CELLS, 29);
     assert_eq!(IMPORT_NS.0, *b"busbar.import.r0");
 }
