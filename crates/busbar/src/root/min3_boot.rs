@@ -2617,6 +2617,10 @@ pub(super) async fn finish_with_store(
         refresh,
     } = super::provisioning::prepare(Arc::clone(&core), Arc::new(LogEvents), provisioning).await?;
     // A push that names an operator CA (`PUSH_TRUST`) is resolved through the binder its instance was bound by.
+    // SEC-REVIEW-P2: a seat verify with no trust book approves every configured member. A node whose
+    // config names no store binds its trust record to its process table; if that ever failed, it
+    // refuses to serve rather than verify its planes' members against no book.
+    let storeless = busbar_kernel::persistence::unpersisted::is_process_table(&core);
     let push = Arc::new(
         StorePushQueue::new(Arc::clone(&core), Arc::new(RetryPolicyImpl::default()))
             .with_binder(Arc::clone(&built.binder)),
@@ -2634,6 +2638,14 @@ pub(super) async fn finish_with_store(
         .as_ref()
         .and_then(|kernel| kernel.plane_trust_book())
         .map(Arc::new);
+    if trust.is_none() && storeless {
+        return Err(
+            "this config names no `store:` and no trust decision record is attached to the \
+             process table, so no plane member could be verified against a trust book; the node \
+             refuses to serve"
+                .into(),
+        );
+    }
     if trust.is_none() {
         tracing::warn!(
             "no durable trust decision record is attached: every native plane trust check answers unknown \
