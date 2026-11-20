@@ -287,6 +287,8 @@ pub struct PortDriver {
     /// The same classes as the port declares them, shared with each hooked request's invocation.
     pub(crate) classes: Arc<[busbar_ports::plane::UsageClass]>,
     pub(crate) hooks: Option<Arc<super::native_hook_bindings::Bindings>>,
+    /// The spans its sessions open, built as it binds: `forward` and its routes' entry spans.
+    pub(crate) spans: super::timing::Spans,
 }
 
 impl PortDriver {
@@ -502,6 +504,20 @@ impl PortDriver {
         data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
         ticket: Option<Admitted>,
     ) -> Result<Served, ServeError> {
+        // The entry span the route states (D_ROUTE_SPAN), around the whole arrival: its admission
+        // and its session, whose `forward` opens beneath it.
+        let entry = self.spans.entry(input.route, input.http.path());
+        self.serve_entered(input, data, ticket)
+            .instrument(entry)
+            .await
+    }
+
+    async fn serve_entered(
+        &self,
+        input: ServeIn<'_>,
+        data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
+        ticket: Option<Admitted>,
+    ) -> Result<Served, ServeError> {
         if input.admission.is_some() && (input.unit.is_some() || input.invocation.is_none()) {
             return Err(ServeError::Invocation(
                 "pending admission must own one unbilled invocation",
@@ -589,6 +605,7 @@ impl PortDriver {
         // task goes on: one `catch_unwind` frame per poll, no allocation.
         let session = serve_session(
             &*self.port,
+            &self.spans,
             &*self.refusals,
             &*self.audit,
             LineEffects {
@@ -901,6 +918,7 @@ where
 /// the driver's plane and books, and the seat's intents, walk and carrier.
 struct Seated<'s> {
     port: &'s dyn PlanePort,
+    spans: &'s super::timing::Spans,
     refusals: &'s dyn RefusalMap,
     audit: &'s dyn AuditSink,
     services: &'s KernelServices,
@@ -931,6 +949,7 @@ impl Seated<'_> {
     fn driving<'a>(&'a self, effects: &'a ServeEffects<'a>) -> Driving<'a> {
         Driving {
             port: self.port,
+            spans: self.spans,
             refusals: self.refusals,
             audit: self.audit,
             effects,
@@ -953,6 +972,7 @@ impl PortSeat {
     fn seated(&self) -> Seated<'_> {
         Seated {
             port: &*self.driver.port,
+            spans: &self.driver.spans,
             refusals: &*self.driver.refusals,
             audit: &*self.driver.audit,
             services: &self.driver.services,
@@ -1525,6 +1545,7 @@ struct Serving {
 
 async fn serve_session(
     port: &dyn PlanePort,
+    spans: &super::timing::Spans,
     refusals: &dyn RefusalMap,
     audit: &dyn AuditSink,
     lines: LineEffects<'_>,
@@ -1676,6 +1697,7 @@ async fn serve_session(
     drive_session(
         &Driving {
             port,
+            spans,
             refusals,
             audit,
             effects: &effects,
@@ -1697,6 +1719,7 @@ async fn serve_session(
 #[derive(Clone, Copy)]
 struct Driving<'a> {
     port: &'a dyn PlanePort,
+    spans: &'a super::timing::Spans,
     refusals: &'a dyn RefusalMap,
     audit: &'a dyn AuditSink,
     effects: &'a ServeEffects<'a>,
@@ -1719,6 +1742,7 @@ async fn drive_session(
 ) -> Result<Served, ServeError> {
     let Driving {
         port,
+        spans,
         refusals,
         audit,
         effects,
@@ -1760,7 +1784,7 @@ async fn drive_session(
     let dialect = port.dialects().first().map_or("", |d| &**d);
     // Core's `forward` span: the admitted session runs inside it, beneath the arrival's entry
     // span where there is one, and each attempt's `forward_once` opens beneath it.
-    let forward = super::timing::forward_span(req.request_id);
+    let forward = spans.forward(req.request_id);
     let ran = {
         let unit_books = unit.map(|u| {
             UnitBooks::new(&u.money, &u.ctx, principal).with_journal(u.journal.as_deref())
@@ -2156,17 +2180,22 @@ mod forward_span {
         }
     }
 
-    /// Serves one public request (`request_id` 7) to `path` on route 1 of `plane` with `seen` the
-    /// default subscriber, on one current-thread core as the data listener runs it.
-    fn serve_seen(plane: Arc<dyn PlanePort>, path: &str, seen: &Seen) {
-        let driver = PortDriver::new(
+    /// `plane`, bound.
+    fn driver_of(plane: Arc<dyn PlanePort>) -> PortDriver {
+        PortDriver::new(
             plane,
             Arc::new(KernelServices::new()),
             Caller::for_test(Arc::from("forward-span"), KindCode::Plane),
             Arc::new(CoreRefusals::new()),
             &|_| None,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    /// Serves one public request (`request_id` 7) to `path` on route 1 of `plane` with `seen` the
+    /// default subscriber, on one current-thread core as the data listener runs it.
+    fn serve_seen(plane: Arc<dyn PlanePort>, path: &str, seen: &Seen) {
+        let driver = driver_of(plane);
         let budget = ProcessAdmission::with_limits(2, 64, 8);
         let input = ServeIn {
             invocation: None,
@@ -2285,5 +2314,70 @@ mod forward_span {
             &["pool", "request_id", "ingress"],
             "core's two fields, then one per declared label fact"
         );
+    }
+
+    /// A label fact the plane's request answer states fills its field on the session's `forward`
+    /// (`timing::record_labels`, as `Task::begin` calls it inside the span); an unlabelled fact,
+    /// or a label under a name of core's own fields, fills none.
+    #[test]
+    fn the_request_answers_label_facts_fill_forward() {
+        use busbar_plugin_abi::plane::{FK_LABEL, FK_TEXT};
+        use busbar_ports::FactVal;
+        let mut stub = Stub::on("/forward");
+        stub.fact_keys = vec![
+            (0x300, FK_TEXT | FK_LABEL, "ingress".into()),
+            (0x301, FK_TEXT, "unlabelled".into()),
+            (0x302, FK_LABEL, "op".into()),
+            (0x303, FK_TEXT | FK_LABEL, "pool".into()),
+        ];
+        let keys = stub.fact_keys.clone();
+        let driver = driver_of(Arc::new(stub));
+        let seen = Seen::default();
+        let subscriber = tracing_subscriber::registry().with(seen.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            let forward = driver.spans.forward(7);
+            let _inside = forward.enter();
+            super::super::timing::record_labels(
+                &keys,
+                &[
+                    (0x300, FactVal::Text("anthropic".into())),
+                    (0x301, FactVal::Text("unlabelled-value".into())),
+                    (0x302, FactVal::U(3)),
+                    (0x303, FactVal::Text("not-the-walk".into())),
+                ],
+            );
+        });
+        let closed = seen.0.lock().unwrap();
+        let forward = named(&closed, "forward");
+        assert_eq!(forward.len(), 1, "one forward span: {closed:?}");
+        let (_, _, fields, declared) = forward[0];
+        assert_eq!(declared, &["pool", "request_id", "ingress", "op"]);
+        assert_eq!(fields.get("ingress").map(String::as_str), Some("anthropic"));
+        assert_eq!(fields.get("op").map(String::as_str), Some("3"));
+        assert_eq!(
+            fields.get("pool"),
+            None,
+            "a label never fills core's own pool"
+        );
+        assert!(!fields.contains_key("unlabelled"));
+    }
+
+    /// Below the hot-path level neither span is built: both are disabled.
+    #[test]
+    fn below_the_hot_path_level_no_span_is_built() {
+        use tracing_subscriber::layer::Layer as _;
+        let mut stub = Stub::on("/{pool}/v1/messages");
+        stub.span = Some("named".into());
+        let driver = driver_of(Arc::new(stub));
+        let seen = Seen::default();
+        let subscriber = tracing_subscriber::registry().with(
+            seen.clone()
+                .with_filter(tracing::level_filters::LevelFilter::INFO),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(driver.spans.entry(1, "/p1/v1/messages").is_disabled());
+            assert!(driver.spans.forward(7).is_disabled());
+        });
+        assert!(seen.0.lock().unwrap().is_empty());
     }
 }
