@@ -96,13 +96,16 @@ fn a_store_less_1_5_5_config_names_the_store_1_5_5_implied() {
         "auth: {chain: [keys]}\nstore:\n  module: postgres\n",
         &facts(),
     );
+    // No `listen`: 1.5.5 served its default 0.0.0.0:8080 without TLS, so the listener's acceptance is
+    // carried (UD-22); the store block is kept.
     assert_eq!(
         written,
-        "config_version: 1\nauth: {chain: [keys]}\nstore:\n  module: postgres\n"
+        format!("config_version: 1\n{CARRIED_LISTEN}auth: {{chain: [keys]}}\nstore:\n  module: postgres\n")
     );
-    // 1b always reports the overlay it looked for (package 2); the chain itself changed nothing.
+    // 1b always reports the overlay it looked for (package 2); the chain changed nothing of the store.
     assert!(
-        report.iter().all(|line| line.starts_with("overlay: ")),
+        report.iter().all(|line| line.starts_with("overlay: ")
+            || crate::carried_listener_audit(line).is_some()),
         "{report:?}"
     );
 }
