@@ -60,9 +60,11 @@ fn named_group<'a>(plan: &'a CatalogPlan, name: &str) -> Option<&'a PoolCfg> {
 
 /// Whether any plane holds a named group `name`: what a `groups:` budget's `pool:` may name.
 pub(super) fn named_group_exists(cfg: &RootCfg, name: &str) -> bool {
-    cfg.grammar
-        .provider_catalogs()
-        .is_some_and(|catalogs| catalogs.values().any(|plan| named_group(plan, name).is_some()))
+    cfg.grammar.provider_catalogs().is_some_and(|catalogs| {
+        catalogs
+            .values()
+            .any(|plan| named_group(plan, name).is_some())
+    })
 }
 
 /// Whether any member any plane serves sends its caller's credential upstream
@@ -135,12 +137,15 @@ fn judge_group(
             )).into());
         }
         if let Some(ms) = member.attempt_timeout_ms.filter(|ms| *ms > MAX_DURATION_MS) {
-            errors.push(coded::config_pool_members_invalid(format!(
+            errors.push(
+                coded::config_pool_members_invalid(format!(
                 "pool '{pool_name}' member '{}' has attempt_timeout_ms: {ms}, above the maximum \
                  of {MAX_DURATION_MS} ms (30 years, the async runtime's own 'never' horizon); a \
                  larger duration overflows the clock arithmetic it feeds",
                 member.model
-            )).into());
+            ))
+                .into(),
+            );
         }
     }
 
