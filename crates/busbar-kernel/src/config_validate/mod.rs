@@ -2465,10 +2465,6 @@ mod tests;
 mod store_required_tests;
 
 #[cfg(test)]
-#[path = "tests/refusal_text_tests.rs"]
-mod refusal_text_tests;
-
-#[cfg(test)]
 #[path = "tests/core_reads_no_plane_block.rs"]
 mod core_reads_no_plane_block;
 

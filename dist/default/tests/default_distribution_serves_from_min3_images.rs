@@ -328,10 +328,36 @@ fn exchange(port: u16, method: &str, path: &str, headers: &str, body: &[u8]) -> 
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse().ok())
         .unwrap_or(0);
-    let body = text
-        .split_once("\r\n\r\n")
-        .map_or_else(String::new, |(_, body)| body.to_owned());
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let chunked = head.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && value.trim().eq_ignore_ascii_case("chunked")
+        })
+    });
+    let body = if chunked {
+        dechunk(body)
+    } else {
+        body.to_owned()
+    };
     (status, body)
+}
+
+/// A chunked body's payload (RFC 9112 §7.1): each `<hex size>[;ext]\r\n<data>\r\n` up to the zero-size chunk.
+fn dechunk(mut rest: &str) -> String {
+    let mut out = String::new();
+    while let Some((size, after)) = rest.split_once("\r\n") {
+        let size = size.split(';').next().unwrap_or("").trim();
+        let Ok(n) = usize::from_str_radix(size, 16) else {
+            break;
+        };
+        if n == 0 || after.len() < n {
+            break;
+        }
+        out.push_str(&after[..n]);
+        rest = after[n..].strip_prefix("\r\n").unwrap_or(&after[n..]);
+    }
+    out
 }
 
 /// `/healthz` over HTTP/2 with prior knowledge (no TLS, no upgrade): the status.
@@ -511,8 +537,24 @@ fn a_provider_call_dials_out_through_the_linked_http_image_and_the_memory_store_
         1,
         "exactly one dial reached the upstream"
     );
-    let (status, usage) = node.admin_get("/usage");
-    assert_eq!(status, 200, "the operator reads usage: {usage}");
+    // Usage is filed write-behind, one group commit per `advanced.usage_flush_interval_ms`
+    // (docs/configuration.md): wait until the read files the one served request, then hold it to
+    // the model. The wait is e2e_support's `WAIT` (20 s).
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let usage = loop {
+        let (status, usage) = node.admin_get("/usage");
+        assert_eq!(status, 200, "the operator reads usage: {usage}");
+        let read: serde_json::Value =
+            serde_json::from_str(&usage).unwrap_or_else(|e| panic!("usage JSON ({e}): {usage}"));
+        if read["total"]["requests"] == 1 {
+            break usage;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the memory store never filed the served call: {usage}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
     assert!(
         usage.contains(MODEL),
         "the memory store recorded the call under its model: {usage}"

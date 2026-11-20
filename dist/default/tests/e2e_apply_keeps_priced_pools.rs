@@ -92,7 +92,8 @@ struct Key {
 }
 
 fn mint(node: &Node, name: &str) -> Key {
-    let spec = serde_json::json!({ "name": name }).to_string();
+    // Key access is deny by default (ARCH-DECISIONS section 7): the key is granted every pool.
+    let spec = serde_json::json!({ "name": name, "allowed_pools": ["*"] }).to_string();
     let reply = operator(node, "POST", "/api/v1/admin/keys", &[], spec.as_bytes());
     assert!(
         reply.status < 300,

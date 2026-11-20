@@ -331,6 +331,21 @@ mod tests {
         assert!(text.contains("Set plugins.enabled: true and place the signed `kind: auth`"));
     }
 
+    /// Boot refuses an empty chain on every plane, so no open-relay text may advise `chain: []`.
+    #[test]
+    fn refusal_text_open_relay_texts_name_the_anonymous_chain() {
+        let remedy = busbar_kernel::config_validate::OPEN_RELAY_REMEDY;
+        assert!(remedy.contains("auth: { chain: [anonymous] }"));
+        assert!(remedy.contains("auth.role_bindings.anonymous"));
+        assert!(!remedy.contains("chain: []"));
+        let diagnostic = busbar_kernel::diagnostics::OPEN_RELAY_NO_AUTH;
+        for text in [diagnostic.summary, diagnostic.action] {
+            assert!(text.contains("auth: { chain: [anonymous] }"), "{text}");
+            assert!(!text.contains("chain: []"), "{text}");
+        }
+        assert!(diagnostic.action.contains("auth.role_bindings.anonymous"));
+    }
+
     #[test]
     fn refusal_text_unadmitted_auth_module_with_plugins_on_stays_the_admission_refusal() {
         assert_eq!(

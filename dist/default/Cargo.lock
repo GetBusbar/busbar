@@ -944,7 +944,7 @@ dependencies = [
 [[package]]
 name = "busbar-secret-file"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-secret-file?rev=ce476335de94fdc6dfc9b8da27249bf506888a4d#ce476335de94fdc6dfc9b8da27249bf506888a4d"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-secret-file?rev=6de6f178e27509493f9c9361c5428ebfadd1242c#6de6f178e27509493f9c9361c5428ebfadd1242c"
 dependencies = [
  "busbar-plugin-abi",
  "libc",

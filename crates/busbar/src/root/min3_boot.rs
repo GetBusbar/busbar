@@ -1265,7 +1265,12 @@ impl Steps<'_> {
         )
         .with_work(Arc::new(DurableDecider::new(work, recovers)))
         .with_services(entitle::install(
-            plane_services(&self.shared.observations, tickets, judge, self.trust.clone()),
+            plane_services(
+                &self.shared.observations,
+                tickets,
+                judge,
+                self.trust.clone(),
+            ),
             services.standing(),
         ));
         self.seats
@@ -3036,8 +3041,8 @@ impl ValidateOpened {
                 continue;
             };
             let described = cfg.grammar().map_or_else(
-                |_| Sugars::default().describe(&provider.api_key),
-                |grammar| grammar.sugars.describe(&provider.api_key),
+                |_| provider.api_key.describe(),
+                |grammar| shorthand_of(&grammar.sugars, &provider.api_key),
             );
             refusals.push(match &error {
                 OpenError::Config { text, .. } | OpenError::Failed { text, .. }
@@ -3065,4 +3070,39 @@ impl Drop for ValidateOpened {
     fn drop(&mut self) {
         super::native_secrets::NATIVE.withdraw_opened(&self.prefix);
     }
+}
+
+/// A reference as the operator wrote it: `word:value` (1.5.5's `env:VAR`, `file:/path`) when it is one declared
+/// sugar's single setting, the reference's module naming the sugar's word, declaring plugin or one of its aliases
+/// (a bound read names the instance the sugar selects); else its source metadata alone. The value is the locator
+/// the operator wrote, never resolved material.
+fn shorthand_of(sugars: &Sugars, reference: &SecretRef) -> String {
+    let SecretRef::Source(source) = reference else {
+        return reference.describe();
+    };
+    // A reference's settings are its locator (a variable name, a path), never resolved material.
+    let seal = busbar_kernel::seal::lend();
+    let Ok(Some(serde_json::Value::Object(settings))) = source
+        .settings
+        .encode()
+        .map(|encoded| serde_json::from_slice(encoded.expose(&seal)).ok())
+    else {
+        return reference.describe();
+    };
+    let mut only = settings.iter();
+    let (Some((key, serde_json::Value::String(value))), None) = (only.next(), only.next()) else {
+        return reference.describe();
+    };
+    sugars
+        .iter()
+        .find(|sugar| {
+            sugar.setting == *key
+                && (sugar.plugin == source.module
+                    || sugar.word == source.module
+                    || sugar.aliases.contains(&source.module))
+        })
+        .map_or_else(
+            || reference.describe(),
+            |sugar| format!("{}:{value}", sugar.word),
+        )
 }
