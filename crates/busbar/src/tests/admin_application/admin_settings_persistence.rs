@@ -119,7 +119,9 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
             .unwrap(),
     )
     .unwrap();
-    let v_before = before["config_version"].as_u64().unwrap();
+    let v_before = before["config_version"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("GET /api/v1/admin/info names its config_version: {before:?}"));
 
     let put = client
         .put(format!("http://{addr}/api/v1/admin/config/settings"))
