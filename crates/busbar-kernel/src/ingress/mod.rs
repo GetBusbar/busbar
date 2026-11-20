@@ -375,7 +375,6 @@ pub fn ingress_error(proto: &str, status: StatusCode, kind: &str, message: &str)
     resp
 }
 
-pub mod jsonrpc;
 pub mod protocols;
 pub mod replay;
 pub mod signed_ingress;
