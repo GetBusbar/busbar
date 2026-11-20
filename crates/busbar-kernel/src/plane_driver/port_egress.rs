@@ -1304,6 +1304,19 @@ impl PortEgress {
         wants: &Wants,
         receipt: Option<&RequestPoolReceipt>,
     ) -> super::far_end::EgressFarEnd<'_> {
+        self.far_end_bound(facts, None, wants, receipt)
+    }
+
+    /// [`Self::far_end`], confined to `bound` (a host-bound child's member, [`PortUpstream::bound_walk`])
+    /// when there is one: a present member grant naming exactly that member of the pool walked denies
+    /// every other member and every other pool, on fallback and retry too.
+    pub(crate) fn far_end_bound(
+        &self,
+        facts: &SessionFacts,
+        bound: Option<&str>,
+        wants: &Wants,
+        receipt: Option<&RequestPoolReceipt>,
+    ) -> super::far_end::EgressFarEnd<'_> {
         let pool = receipt
             .and_then(RequestPoolReceipt::walk_key)
             .unwrap_or(&self.pool);
@@ -1315,6 +1328,12 @@ impl PortEgress {
                 .pending
                 .as_ref()
                 .map(|pending| Arc::clone(pending.context().generation().core().units()));
+        }
+        if let Some(member) = bound {
+            route.member_grants = Some(std::collections::BTreeMap::from([(
+                route.pool.as_str().to_owned(),
+                vec![member.to_owned()],
+            )]));
         }
         self.egress.unit(route)
     }

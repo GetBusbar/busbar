@@ -8,7 +8,16 @@
 //! chain never read it as on one that did, and it is never lent to the plane that builds the
 //! upstream request.
 
-use crate::plane_driver::port::{declare_carriers, is_client_credential, HttpHead, HttpIn};
+use crate::plane_driver::port::{
+    declare_auth_carriers, declare_carriers, is_client_credential, HttpHead, HttpIn,
+};
+use busbar_plugin_abi::fail::CallError;
+use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_ports::auth::{
+    AuthIn, AuthPort, CarrierPlace, DeclaredCarrier, LoginAnswer, LoginIn, OutboundAnswer,
+    ServeIn, ServeOut, UpstreamIn, Verify,
+};
+use busbar_ports::{CallCx, PortError};
 
 /// A carrier no other test in this process declares: the property is read before and after.
 const CORP: &str = "X-Strip-Declared-Corp-Key";
