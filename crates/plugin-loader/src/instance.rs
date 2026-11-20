@@ -215,6 +215,11 @@ impl ImagesBuilder {
             described,
         )?;
         if let Some(entry) = self.entries.last_mut() {
+            if let Some(sha256) = admitted.sha256() {
+                // The positions a native image declares are its describe's: the registry row of these
+                // bytes answers them (`PluginRows::secret_slots`, `reference_slots`).
+                crate::cold::rows::record_declared(sha256, &entry.described);
+            }
             entry.header = Some(header);
             entry.image = Some(Arc::clone(&admitted.image));
             entry.dialect_auth = kind_items.dialect_auth;
