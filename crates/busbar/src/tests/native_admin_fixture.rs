@@ -351,7 +351,10 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
 
     let (bootstrap, startup) = crate::root::min3_boot::prepare_bootstrap(
-        tokio::runtime::Handle::current(),
+        // The process's owned I/O executor, as main passes `process_io.handle()`: a synchronous secret
+        // read during the App build dispatches onto it and waits, which deadlocks on the test's own
+        // current-thread runtime (the read times out at CORE_SECRET_DEADLINE).
+        crate::root::connector::io_reactor(),
         process,
         images.clone(),
         &cfg,
