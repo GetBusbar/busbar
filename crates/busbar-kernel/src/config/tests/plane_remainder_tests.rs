@@ -178,7 +178,7 @@ fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
         )
         .with_section_keys([(crate::tests::POOLS.to_owned(), crate::tests::LLM.to_owned())]);
     let applied = |moved_fee: i64| {
-        let body = serde_json::json!({
+        let body = busbar_contract::json::json!({
             "providers": {},
             (crate::tests::POOLS): {"fees": {"per_request": FLAT}},
             (MOVED): {"srv": {"url": "https://x.example/srv"}, "fees": {"per_request": moved_fee}},
@@ -187,7 +187,7 @@ fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
                 "fees": {"per_request": 2, "per_session": 11}
             },
         });
-        let deploy = deploy_from_deserializer(body, &grammar)
+        let deploy = deploy_from_deserializer(&body, &grammar)
             .unwrap_or_else(|e| panic!("the apply body carrying plane sections parses: {e}"));
         let cfg = resolve(&deploy, &HashMap::new()).expect("the applied document resolves");
         // No flat fee is left to hand the card: every fee is a plane's.
@@ -268,7 +268,7 @@ fn a_plane_entry_named_after_a_reserved_key_is_refused_at_its_position() {
         assert_eq!(
             err.to_string(),
             format!(
-                "tools.{key}: {} at line 6 column 5",
+                "tools.{key}: {} at line 5 column 5",
                 reserved_name_refusal("tools", "card thing", key)
             )
         );

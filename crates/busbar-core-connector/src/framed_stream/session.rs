@@ -828,11 +828,6 @@ impl TransportConn {
         Ok(session)
     }
 
-    #[cfg(test)]
-    pub(crate) fn scripted(script: tests::Script, stall_ms: Option<u32>, now: Instant) -> Self {
-        Self::scripted_as(script, stall_ms, now, true)
-    }
-
     /// A scripted session has no `begin`: its first actions state what `begin` would have (a session
     /// that carries several streams with the reference windows, or one that carries one stream).
     #[cfg(test)]
