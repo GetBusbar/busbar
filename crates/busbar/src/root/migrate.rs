@@ -165,11 +165,12 @@ fn plan_text(
     )
 }
 
-/// `--validate`'s step 1 (docs/configuration.md and RULES "old settings are migrated, never
-/// refused"): the same plan boot makes for an unstamped config.yaml, held for the validation's reads
-/// exactly as boot holds it, and its report lines returned for the summary. It writes nothing, binds
-/// no listener (the probe is boot's: validation binds no port) and reads `${VAR}` leniently, as
-/// `--validate` does everywhere. A stamped (or absent) config answers no line.
+/// The pre-boot commands' step 1 (`--validate`, `--list-plugins`; docs/configuration.md and RULES
+/// "old settings are migrated, never refused"): the same plan boot makes for an unstamped
+/// config.yaml, held for the command's reads exactly as boot holds it, and its report lines returned
+/// for the summary, the last saying how the document was `judged` ("validated", "inventoried"). It
+/// writes nothing, binds no listener (the probe is boot's: these commands bind no port) and reads
+/// `${VAR}` leniently, as they do everywhere. A stamped (or absent) config answers no line.
 ///
 /// # Errors
 /// The migration's refusal text, as boot would print it.
@@ -177,6 +178,7 @@ pub(crate) fn plan_for_validate(
     config: &Path,
     providers_flag: bool,
     ignore_overlay: bool,
+    judged: &str,
 ) -> Result<Vec<String>, String> {
     let _ = CONFIG_DIR.set(config_dir(config));
     let _ = CONFIG_PATH.set(config.to_path_buf());
@@ -211,8 +213,8 @@ pub(crate) fn plan_for_validate(
         .cloned()
         .collect();
     lines.push(format!(
-        "{} predates 1.6.0: validated as boot upgrades it in memory; boot rewrites it in place and \
-         keeps the original as {} (--validate writes nothing)",
+        "{} predates 1.6.0: {judged} as boot upgrades it in memory; boot rewrites it in place and \
+         keeps the original as {} (this command writes nothing)",
         config.display(),
         busbar_migrate::backup_path(config).display()
     ));
@@ -556,7 +558,8 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
 /// from the admitted images and never from a table: every root term (`D_ROOT_TERM`); every legacy
 /// root a plane adopts (`D_ADOPTS_ROOT`, its dotted paths split into keys); the one plane that
 /// declares legacy names, with its map (`D_LEGACY_CLASS`, as [`legacy_map`] reads it); and where each
-/// plane keeps its member groups and registrations in its block (`D_GROUP_PATH`, `D_UPSTREAM_PATH`).
+/// plane keeps its member groups and registrations in its block (`D_GROUP_PATH`, `D_UPSTREAM_PATH`);
+/// and every route a plane states a signed-sender caller for (`D_ROUTE_CALLER` of `CALLER_SIGNED`).
 ///
 /// # Errors
 /// [`legacy_map`]'s refusals, and CONFIG for a plane that adopts a legacy root and declares no root
@@ -605,6 +608,20 @@ pub(crate) fn moves_of(
                         into: split(into),
                     }),
             );
+        moves.signed_routes.extend(
+            describe
+                .route_callers
+                .iter()
+                .filter(|(_, class)| *class == busbar_plugin_abi::plane::CALLER_SIGNED)
+                .map(|(route, _)| busbar_migrate::SignedRoute {
+                    term: term.to_owned(),
+                    route: *route,
+                    upgrade: describe.routes.iter().any(|info| {
+                        info.route == *route
+                            && info.flags == busbar_plugin_abi::plane::ROUTE_UPGRADE
+                    }),
+                }),
+        );
         moves.groups.push(busbar_migrate::GroupPaths {
             term: term.to_owned(),
             groups: describe
@@ -647,12 +664,14 @@ pub(crate) fn plane_units(
         .iter()
         .filter_map(|(identity, alias)| {
             let describe = files.images.described(identity)?.plane_describe()?;
+            let instance = if alias.is_empty() { identity } else { alias };
             Some(busbar_kernel::config_validate::PlaneUnits {
-                instance: if alias.is_empty() {
-                    identity.clone()
-                } else {
-                    alias.clone()
-                },
+                section: busbar_kernel::config::recognizer::section_key(
+                    describe.root_term.as_deref(),
+                    instance,
+                )
+                .to_owned(),
+                instance: instance.clone(),
                 classes: describe
                     .usage_classes
                     .iter()
@@ -945,6 +964,10 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/migrate_moves.rs"]
 mod migrate_moves;
+
+#[cfg(test)]
+#[path = "tests/migrate_plane_carry.rs"]
+mod migrate_plane_carry;
 
 /// Read before canonical instances open, so normalization never overwrites a later operator edit.
 pub(crate) fn normalization_source() -> Result<Option<(PathBuf, SecureString)>, String> {

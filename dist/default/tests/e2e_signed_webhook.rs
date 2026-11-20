@@ -8,7 +8,7 @@
 //!
 //! The plane knows nothing of auth: it declares the route signed-ingress and names no header and
 //! no verifier. The operator binds the route to its verifier in core config
-//! (`llm.routes.<id>.auth_instances`); a signed route no configuration binds is not served.
+//! (`pools.routes.<id>.auth_instances`); a signed route no configuration binds is not served.
 
 #![cfg(unix)]
 #![cfg(all(
@@ -220,14 +220,17 @@ fn a_replayed_delivery_is_refused_and_no_delivery_spends() {
 /// variant, origin and an `{env: …}` signing secret) resolves to the separately installed
 /// webhook-signature image, dropped in as an operator installs it: the node boots on it with no
 /// unresolved module, and the signed route the operator binds to it (1.6.0 binds a verifier per
-/// route, `llm.routes.<id>.auth_instances`, where 1.5.5 named it in `auth.chain`) is served
-/// guarded by it: an unsigned delivery gets the one 401, not the no-route answer, and spends
-/// nothing upstream.
+/// route, `pools.routes.<id>.auth_instances`, where 1.5.5 named it in `auth.chain`) is served
+/// guarded by it: the boot names no unserved route, and an unsigned delivery gets the one 401
+/// and spends nothing upstream. (An unverified caller is told the one 401 on every route and on
+/// none, `auth::core_answer`, so the route's being served is read from the boot, not from a
+/// comparison with an unrouted path.)
 #[test]
 fn a_chain_naming_the_webhook_signature_plugin_resolves_to_the_linked_row() {
     const TWILIO_SECRET_ENV: &str = "E2E_TWILIO_SIGNING_SECRET";
     let upstream = Scripted::start(200, &chat_answer(1, 1));
-    let node = llm("webhook-signature-row", &upstream, None)
+    let routes = format!("  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [twilio] }}\n");
+    let node = llm_with("webhook-signature-row", &upstream, None, &routes)
         .staged_image("auth", WEBHOOK_SIGNATURE_IMAGE)
         .identity(
             "twilio",
@@ -237,9 +240,6 @@ fn a_chain_naming_the_webhook_signature_plugin_resolves_to_the_linked_row() {
             ),
         )
         .env(TWILIO_SECRET_ENV, "test-webhook-dropped-in-signing-secret")
-        .section(&format!(
-            "llm:\n  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [twilio] }}\n"
-        ))
         .boot();
     let log = node.log();
     assert!(
@@ -257,17 +257,6 @@ fn a_chain_naming_the_webhook_signature_plugin_resolves_to_the_linked_row() {
         "an unsigned delivery on the route the dropped-in verifier guards: answered {} {}",
         unsigned.status,
         unsigned.text()
-    );
-    let nowhere = send(
-        node.data,
-        "POST",
-        "/v1/llm/webhooks/nowhere",
-        &[("Content-Type", "application/json")],
-        EVENT,
-    );
-    assert_ne!(
-        unsigned.status, nowhere.status,
-        "the guarded route is not answered as no route"
     );
     assert_eq!(upstream.posts(""), 0, "nothing reached a provider");
 }

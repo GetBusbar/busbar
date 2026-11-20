@@ -182,7 +182,7 @@ fn one_validator_refuses_in_one_order() {
         other => panic!("refused by the registry half: {other:?}"),
     }
 
-    cfg.limits.reasoning_effort_budgets.minimal = 0;
+    cfg.limits.upstream_error_body_max_bytes = 0;
     assert!(
         matches!(
             check(&cfg, &refuse_root, false),

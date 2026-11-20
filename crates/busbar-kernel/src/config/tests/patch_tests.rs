@@ -18,8 +18,6 @@ fn every_patch_mirrors_every_field_of_its_section() {
         tls_handshake_timeout_secs,
         request_body_read_timeout_secs,
         max_honored_retry_after_secs,
-        default_max_tokens,
-        reasoning_effort_budgets,
     } = crate::config::LimitsCfg::default();
     let _ = LimitsPatch {
         upstream_request_timeout_secs: Some(upstream_request_timeout_secs),
@@ -34,8 +32,6 @@ fn every_patch_mirrors_every_field_of_its_section() {
         tls_handshake_timeout_secs: Some(tls_handshake_timeout_secs),
         request_body_read_timeout_secs: Some(request_body_read_timeout_secs),
         max_honored_retry_after_secs: Some(max_honored_retry_after_secs),
-        default_max_tokens: Some(default_max_tokens),
-        reasoning_effort_budgets: Some(reasoning_effort_budgets),
     };
 
     let crate::config::SecurityCfg {
@@ -140,7 +136,9 @@ fn an_unknown_field_is_refused() {
 
 #[test]
 fn hook_content_max_bytes_is_refused_as_an_unknown_limits_key() {
-    let yaml = "{ default_max_tokens: 2048, hook_content_max_bytes: 4096 }";
+    // Beside a key core's `limits:` still owns (`default_max_tokens` is the llm plane's since
+    // ROOT-TERM-CUT, KR-I7), so the refusal is the retired key's alone.
+    let yaml = "{ request_body_max_bytes: 1048576, hook_content_max_bytes: 4096 }";
     let err = busbar_contract::yaml::from_str::<crate::config::LimitsCfg>(yaml)
         .expect_err("limits.hook_content_max_bytes no longer exists")
         .to_string();
@@ -161,12 +159,25 @@ fn hook_content_max_bytes_is_refused_by_the_admin_settings_patch() {
     );
 }
 
+/// A 1.5.5 `limits:` block's core keys still parse. Its token keys (`default_max_tokens`,
+/// `reasoning_effort_budgets`) are the llm plane's: the upgrade moves them into `pools.limits`
+/// (busbar-migrate `arch_1_6_moves`), and core's own block names neither (ROOT-TERM-CUT, KR-I7).
 #[test]
 fn a_1_5_5_shaped_limits_block_still_parses() {
-    let yaml = "{ default_max_tokens: 2048, request_body_max_bytes: 1048576, \
-                hard_down_cooldown_secs: 30, max_keys_per_principal: 5 }";
+    let yaml = "{ request_body_max_bytes: 1048576, hard_down_cooldown_secs: 30, \
+                max_keys_per_principal: 5 }";
     let limits = busbar_contract::yaml::from_str::<crate::config::LimitsCfg>(yaml)
         .expect("a 1.5.5 limits block parses");
-    assert_eq!(limits.default_max_tokens, 2048);
     assert_eq!(limits.hard_down_cooldown_secs, 30);
+    for (key, written) in [
+        ("default_max_tokens", "2048"),
+        ("reasoning_effort_budgets", "{ low: 1024 }"),
+    ] {
+        let err = busbar_contract::yaml::from_str::<crate::config::LimitsCfg>(&format!(
+            "{{ {key}: {written} }}"
+        ))
+        .expect_err("a token key is the llm plane's, never core's")
+        .to_string();
+        assert!(err.contains(&format!("unknown field `{key}`")), "{err}");
+    }
 }

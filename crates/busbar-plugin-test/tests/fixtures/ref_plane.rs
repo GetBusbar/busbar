@@ -43,7 +43,7 @@ pub const PATH: &str = "/rendezvous";
 /// The client exchange the accepted datagram session is held under (plane-chosen, ≥ 1).
 pub const EXCHANGE: u32 = 1;
 /// The answer's media type: a session description (RFC 8866 §5; the WHIP answer, RFC 9725 §4.2).
-pub const ANSWER_TYPE: &[u8] = b"application/sdp";
+const ANSWER_TYPE: &[u8] = b"application/sdp";
 /// The answer's status: the session was created (RFC 9725 §4.2, RFC 9110 §15.3.2).
 pub const CREATED: u32 = 201;
 /// The bytes of the stream id that starts a message piece on a rendezvous exchange (one U64Rec).
