@@ -898,7 +898,7 @@ fn the_unit_books_post_the_end_through_the_unit_and_write_audit_rows_under_the_p
         kernel_verb_only: false,
     };
     let books = UnitBooks::new(&money, &ctx, Some("alice"));
-    let mut usage = SessionUsage::new();
+    let mut usage = SessionUsage::declaring(&["tokens"]);
     usage
         .answer(
             "tokens",

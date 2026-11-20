@@ -33,7 +33,7 @@ fn amounts(bill: &Bill<'_>) -> Vec<(String, u64)> {
 
 #[test]
 fn one_class_keeps_one_value_per_source() {
-    let mut usage = SessionUsage::new();
+    let mut usage = SessionUsage::declaring(&["tokens"]);
     usage.answer("tokens", rec(7, 0, SRC_ESTIMATED)).unwrap();
     usage.answer("tokens", rec(5, 0, SRC_REPORTED)).unwrap();
     usage.answer("tokens", rec(9, 0, SRC_ESTIMATED)).unwrap();
@@ -43,7 +43,7 @@ fn one_class_keeps_one_value_per_source() {
 
 #[test]
 fn the_cancel_table() {
-    let mut usage = SessionUsage::new();
+    let mut usage = SessionUsage::declaring(&["tokens", "floor", "guess"]);
     usage.answer("tokens", rec(40, 0, SRC_REPORTED)).unwrap();
     usage.answer("floor", rec(3, 0, SRC_FLOOR)).unwrap();
     usage.answer("guess", rec(99, 0, SRC_ESTIMATED)).unwrap();
@@ -65,7 +65,7 @@ fn the_cancel_table() {
         amounts(&bill(Ending::Failed, &usage)),
         vec![("tokens".into(), 40), ("floor".into(), 3)]
     );
-    let mut guessed = SessionUsage::new();
+    let mut guessed = SessionUsage::declaring(&["guess"]);
     guessed.answer("guess", rec(99, 0, SRC_ESTIMATED)).unwrap();
     assert_eq!(bill(Ending::Failed, &guessed), Bill::Nothing);
     // A normal end posts every kept value, the estimated one included.
@@ -74,7 +74,7 @@ fn the_cancel_table() {
 
 #[test]
 fn only_an_end_with_no_usage_is_estimated() {
-    let usage = SessionUsage::new();
+    let usage = SessionUsage::declaring(&["tokens"]);
     assert_eq!(bill(Ending::End, &usage), Bill::Estimate);
     assert_eq!(bill(cancel(true, true), &usage), Bill::Nothing);
     assert_eq!(bill(Ending::Failed, &usage), Bill::Nothing);
@@ -90,7 +90,7 @@ fn a_cancel_bills_only_streamed_billing_sources() {
 
 #[test]
 fn a_bad_usage_is_refused_and_not_kept() {
-    let mut usage = SessionUsage::new();
+    let mut usage = SessionUsage::declaring(&["tokens", "cache_write_30m:a.b"]);
     assert_eq!(
         usage.answer("", rec(1, 0, SRC_REPORTED)),
         Err(UsageInvalid::Class)
@@ -177,6 +177,22 @@ fn usage_class_none_declared_keeps_nothing() {
     assert_eq!(usage.revision(), 0);
 }
 
+/// The audited class is the first refused one only, cut to the describe's name limit, and plane
+/// text outside the class alphabet never reaches the row.
+#[test]
+fn usage_class_undeclared_is_noted_once_cut_and_escaped() {
+    let mut usage = SessionUsage::declaring(&["tokens"]);
+    assert_eq!(usage.undeclared(), None);
+    usage.refuse_undeclared(&"y".repeat(MAX_CLASS * 2));
+    usage.refuse_undeclared("later");
+    assert_eq!(usage.undeclared(), Some("y".repeat(MAX_CLASS).as_str()));
+    assert_eq!(&*audited_class("Bad\nrow é"), "?ad?row??");
+    assert_eq!(
+        &*audited_class("cache_write_30m:a.b"),
+        "cache_write_30m:a.b"
+    );
+}
+
 /// Declared classes keep exact money: the accepted values are billed once, exactly as reported,
 /// and a refused undeclared report prices nothing (P087B).
 #[test]
@@ -257,7 +273,7 @@ fn declared() -> DeclaredClasses {
 
 #[test]
 fn an_undeclared_class_is_dropped_and_named_for_the_audit() {
-    let mut usage = SessionUsage::new();
+    let mut usage = SessionUsage::declaring(&["tokens", "images", "request"]);
     usage.answer("tokens", rec(40, 0, SRC_REPORTED)).unwrap();
     usage.answer("images", rec(2, 0, SRC_REPORTED)).unwrap();
     usage.answer("request", rec(1, 0, SRC_FLOOR)).unwrap();
