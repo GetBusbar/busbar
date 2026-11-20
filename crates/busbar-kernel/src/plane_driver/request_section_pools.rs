@@ -5,6 +5,8 @@
 //! K2 amendment, PM option B), read where the plane declares they sit ([`declared_groups`],
 //! D_GROUP_PATH; the block's reserved `pools:` when it declares none). The 1.5.5 door read the
 //! same pools.
+use std::borrow::Cow;
+
 use super::*;
 
 /// Core's built-in scope kind (`ScopeRef::pool`), the only kind R5 applies to.
@@ -58,13 +60,11 @@ impl RequestRoutes {
         }
         // A consuming builder cannot preserve a seal that was previously minted from this object.
         self.identity = Arc::new(());
-        self.section_lanes = pools
-            .iter()
-            .map(|(name, pool)| {
-                let members = pool.members.iter().map(String::as_str);
-                (shared(name), lanes_of(&self.instance, members))
-            })
-            .collect();
+        self.section_lanes.clear();
+        self.section_lanes.extend(pools.iter().map(|(name, pool)| {
+            let members = pool.members.iter().map(String::as_str);
+            (shared(name), lanes_of(&self.instance, members))
+        }));
         self.section_pools = pools;
         Ok(self)
     }
@@ -194,7 +194,8 @@ pub fn declared_groups(
 ) -> Result<BTreeMap<String, DeclaredGroup>, String> {
     let mut groups = BTreeMap::new();
     for (name, at, entry) in group_entries(block, group_paths, upstream_paths)? {
-        let group = declared_group(entry).map_err(|why| format!("{at}: {why}"))?;
+        let group = declared_group(entry)
+            .map_err(|why| crate::cold::section_pools::group_refused_at(&at, &why))?;
         groups.insert(name, group);
     }
     Ok(groups)
@@ -226,29 +227,27 @@ pub fn group_entries<'b>(
             || crate::config::prepass::PLANE_CARD_KEYS.contains(&name)
             || [PLANE_ROUTES_KEY, PLANE_INSECURE_TRANSPORT_KEY].contains(&name)
     };
-    let parents = if group_paths.is_empty() {
-        vec![vec![RESERVED_POOLS_KEY.to_owned()]]
-    } else {
-        group_paths
+    let mut parents: Vec<Vec<Cow<'_, str>>> = Vec::with_capacity(group_paths.len().max(1));
+    if group_paths.is_empty() {
+        parents.push(vec![Cow::Borrowed(RESERVED_POOLS_KEY)]);
+    }
+    for pointer in group_paths {
+        parents.push(
+            pointer_parent(pointer)
+                .ok_or_else(|| crate::cold::section_pools::group_path_refused(pointer))?,
+        );
+    }
+    let mut registrations: Vec<Vec<Cow<'_, str>>> = Vec::with_capacity(upstream_paths.len());
+    registrations.extend(
+        upstream_paths
             .iter()
-            .map(|pointer| {
-                pointer_parent(pointer).ok_or_else(|| {
-                    format!("group path `{pointer}` is no RFC 6901 pointer ending in its only `*`")
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    let registrations: Vec<Vec<String>> = upstream_paths
-        .iter()
-        .filter_map(|pointer| pointer_parent(pointer))
-        .collect();
+            .filter_map(|pointer| pointer_parent(pointer)),
+    );
     let mut groups: Vec<(String, String, &'b Value)> = Vec::new();
     for parent in &parents {
         let Some(entries) = parent
             .iter()
-            .try_fold(block, |node, token| {
-                node.as_mapping()?.get_key(token.as_str())
-            })
+            .try_fold(block, |node, token| node.as_mapping()?.get_key(&**token))
             .and_then(Value::as_mapping)
         else {
             continue;
@@ -271,11 +270,9 @@ pub fn group_entries<'b>(
             {
                 continue;
             }
-            let at = format!("{}/{}", pointer_text(parent), escaped(name));
+            let at = entry_at(parent, name);
             if groups.iter().any(|(held, _, _)| held == name) {
-                return Err(format!(
-                    "{at}: group `{name}` is held by two of the plane's group paths"
-                ));
+                return Err(crate::cold::section_pools::group_held_twice(&at, name));
             }
             groups.push((name.to_owned(), at, entry));
         }
@@ -297,35 +294,32 @@ pub fn member_entries<'b>(
     use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
     let mut members: Vec<(String, String, &'b Value)> = Vec::new();
     for pointer in member_paths {
-        let parent = pointer_parent(pointer).ok_or_else(|| {
-            format!("member path `{pointer}` is no RFC 6901 pointer ending in its only `*`")
-        })?;
-        let Some(node) = parent.iter().try_fold(block, |node, token| {
-            node.as_mapping()?.get_key(token.as_str())
-        }) else {
+        let parent = pointer_parent(pointer)
+            .ok_or_else(|| crate::cold::section_pools::member_path_refused(pointer))?;
+        let Some(node) = parent
+            .iter()
+            .try_fold(block, |node, token| node.as_mapping()?.get_key(&**token))
+        else {
             continue;
         };
         if node.is_null() {
             continue;
         }
-        let entries = node
-            .as_mapping()
-            .ok_or_else(|| format!("{}: is no mapping of member names", pointer_text(&parent)))?;
+        let entries = node.as_mapping().ok_or_else(|| {
+            crate::cold::section_pools::member_parent_no_mapping(&pointer_text(&parent))
+        })?;
         for (name, entry) in entries {
             let Some(name) = name.as_str() else {
-                return Err(format!(
-                    "{}: a member name is not text",
-                    pointer_text(&parent)
+                return Err(crate::cold::section_pools::member_name_not_text(
+                    &pointer_text(&parent),
                 ));
             };
-            let at = format!("{}/{}", pointer_text(&parent), escaped(name));
+            let at = entry_at(&parent, name);
             if !entry.is_mapping() {
-                return Err(format!("{at}: a member must be a mapping"));
+                return Err(crate::cold::section_pools::member_not_mapping(&at));
             }
             if members.iter().any(|(held, _, _)| held == name) {
-                return Err(format!(
-                    "{at}: member `{name}` is held by two of the plane's member paths"
-                ));
+                return Err(crate::cold::section_pools::member_held_twice(&at, name));
             }
             members.push((name.to_owned(), at, entry));
         }
@@ -344,7 +338,7 @@ fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup,
     let list = entry
         .get(POOL_MEMBERS_KEY)
         .and_then(Value::as_sequence)
-        .ok_or_else(|| format!("`{POOL_MEMBERS_KEY}:` is no list of member names"))?;
+        .ok_or_else(crate::cold::section_pools::members_not_list)?;
     let mut members = Vec::with_capacity(list.len());
     let mut written = Vec::with_capacity(list.len());
     for (at, member) in list.iter().enumerate() {
@@ -357,9 +351,7 @@ fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup,
             .get(POOL_MEMBER_NAME_KEY)
             .or_else(|| member.get(POOL_MEMBER_MODEL_KEY))
             .and_then(Value::as_str)
-            .ok_or_else(|| {
-                format!("member {at} names no entry (expected `{POOL_MEMBER_NAME_KEY}`)")
-            })?;
+            .ok_or_else(|| crate::cold::section_pools::member_names_no_entry(at))?;
         let tier = match member.get(POOL_MEMBER_TIER_KEY) {
             None => None,
             // A word is the member's label for hooks (docs/configuration.md, `tier`: the 1.5.5
@@ -368,12 +360,7 @@ fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup,
             Some(tier) => Some(
                 tier.as_u64()
                     .and_then(|tier| u32::try_from(tier).ok())
-                    .ok_or_else(|| {
-                        format!(
-                            "member `{name}` has `{POOL_MEMBER_TIER_KEY}: {tier:?}`, which is no \
-                             unsigned integer that fits u32"
-                        )
-                    })?,
+                    .ok_or_else(|| crate::cold::section_pools::member_tier_refused(name, tier))?,
             ),
         };
         members.push(name.to_owned());
@@ -381,11 +368,12 @@ fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup,
     }
     // As written when any member writes a tier (one that writes none is at tier 0), else the
     // written order: a group that states no tier is walked first member first.
-    let tiers = if written.iter().any(Option::is_some) {
-        written.into_iter().map(|tier| tier.unwrap_or(0)).collect()
+    let mut tiers = Vec::with_capacity(written.len());
+    if written.iter().any(Option::is_some) {
+        tiers.extend(written.iter().map(|tier| tier.unwrap_or(0)));
     } else {
-        (0..).zip(&written).map(|(at, _)| at).collect()
-    };
+        tiers.extend((0..).zip(&written).map(|(at, _)| at));
+    }
     let fallback = entry
         .get(ON_EXHAUSTED_KEY)
         .and_then(|on| on.get(FALLBACK_KEY))
@@ -407,36 +395,64 @@ fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup,
 
 /// The decoded tokens above a pointer's final `*` (RFC 6901: `~0` is `~`, `~1` is `/`), or `None`
 /// when it is no pointer ending in its only `*`.
-fn pointer_parent(pointer: &str) -> Option<Vec<String>> {
-    let mut tokens = pointer
-        .strip_prefix('/')?
-        .split('/')
-        .map(|token| {
-            let mut decoded = String::with_capacity(token.len());
-            let mut chars = token.chars();
-            while let Some(c) = chars.next() {
-                decoded.push(match c {
-                    '~' => match chars.next()? {
-                        '0' => '~',
-                        '1' => '/',
-                        _ => return None,
-                    },
-                    c => c,
-                });
-            }
-            Some(decoded)
-        })
-        .collect::<Option<Vec<_>>>()?;
+fn pointer_parent(pointer: &str) -> Option<Vec<Cow<'_, str>>> {
+    let mut tokens = Vec::new();
+    for token in pointer.strip_prefix('/')?.split('/') {
+        tokens.push(decoded(token)?);
+    }
     (tokens.pop()? == "*" && !tokens.iter().any(|token| token == "*")).then_some(tokens)
 }
 
-fn escaped(token: &str) -> String {
-    token.replace('~', "~0").replace('/', "~1")
+/// One RFC 6901 token, decoded: borrowed as written when it holds no `~` escape.
+fn decoded(token: &str) -> Option<Cow<'_, str>> {
+    if !token.contains('~') {
+        return Some(Cow::Borrowed(token));
+    }
+    let mut decoded = String::with_capacity(token.len());
+    let mut chars = token.chars();
+    while let Some(c) = chars.next() {
+        decoded.push(match c {
+            '~' => match chars.next()? {
+                '0' => '~',
+                '1' => '/',
+                _ => return None,
+            },
+            c => c,
+        });
+    }
+    Some(Cow::Owned(decoded))
 }
 
-fn pointer_text(tokens: &[String]) -> String {
-    tokens
-        .iter()
-        .map(|token| format!("/{}", escaped(token)))
-        .collect()
+/// `token` escaped (`~` as `~0`, `/` as `~1`), written onto `out`.
+fn push_escaped(out: &mut String, token: &str) {
+    for c in token.chars() {
+        match c {
+            '~' => out.push_str("~0"),
+            '/' => out.push_str("~1"),
+            c => out.push(c),
+        }
+    }
+}
+
+/// `tokens` as pointer text, written onto `out`.
+fn push_pointer(out: &mut String, tokens: &[Cow<'_, str>]) {
+    for token in tokens {
+        out.push('/');
+        push_escaped(out, token);
+    }
+}
+
+fn pointer_text(tokens: &[Cow<'_, str>]) -> String {
+    let mut text = String::new();
+    push_pointer(&mut text, tokens);
+    text
+}
+
+/// Where entry `name` below `parent` is written: `parent`'s pointer text, then `/name`, escaped.
+fn entry_at(parent: &[Cow<'_, str>], name: &str) -> String {
+    let mut at = String::with_capacity(name.len() + 1);
+    push_pointer(&mut at, parent);
+    at.push('/');
+    push_escaped(&mut at, name);
+    at
 }
