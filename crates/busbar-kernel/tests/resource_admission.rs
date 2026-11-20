@@ -390,7 +390,13 @@ fn exact_all_of_scopes_keep_empty_grants_and_kind_collisions_closed() {
     assert!(!selected.scope_allowed(&key));
     key.allowed_scopes = Some(vec![]);
     assert!(!selected.scope_allowed(&key));
+    // KEY ACCESS = DENY BY DEFAULT (D8): a key stating no list at all reaches nothing.
     key.allowed_scopes = None;
+    assert!(!selected.scope_allowed(&key));
+    // Exactly every selected scope, or the whole kind, is what opens the selection.
+    key.allowed_scopes = Some(vec![ScopeRef::pool("chat"), ScopeRef::pool("secret")]);
+    assert!(selected.scope_allowed(&key));
+    key.allowed_scopes = Some(vec![ScopeRef::pool("*")]);
     assert!(selected.scope_allowed(&key));
     assert!(matches!(
         select(&inventory, request(7), &[]),
