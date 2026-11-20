@@ -675,19 +675,26 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     }
 }
 
-/// What one probe found.
+/// What one probe found: the round's one finding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeOutcome {
     /// F_PROBE_OK = 1: the member answered correctly.
     Healthy,
-    /// The plane said it did not, or the far end never answered.
+    /// F_PROBE_OK = 0, or the far end never answered.
     Unhealthy,
     /// The plane does not probe this member (ATT_DECLINE): no verdict.
     Declined,
+    /// The plane read the answer as a failing attempt (ATT_RETRY or ATT_HARD, its class and wait): the breaker
+    /// reads it as it reads that verdict on the request path.
+    Failed(Failure),
+    /// The plane stated no reading of the answer: the carrier's own reading of it ([`UpSend::reading`]).
+    Read(Outcome),
 }
 
 /// One health probe of `member` (FB_PROBES): `probe`, send what it asked, feed the reply, `end`. A probe whose
-/// send fails is cancelled and unhealthy.
+/// send fails is cancelled and unhealthy. The plane's reading of the answer is the finding: a failing ATTEMPT
+/// verdict first, then F_PROBE_OK; where it states neither, the carrier's own reading of the answer (unhealthy
+/// when the carrier keeps none).
 pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
     calls: &K,
     member: &Candidate,
@@ -709,16 +716,31 @@ pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
     let Ok(reply) = send.open(member, exchange).await else {
         return Ok(ProbeOutcome::Unhealthy);
     };
-    feed(&mut task, reply, effects).await?;
+    let fed = feed(&mut task, reply, effects).await?;
     let last = task.end(effects)?;
+    if let Some(a) = fed
+        .attempt
+        .as_ref()
+        .or(last.attempt.as_ref())
+        .filter(|a| matches!(a.verdict, ATT_RETRY | ATT_HARD))
+    {
+        return Ok(ProbeOutcome::Failed(Failure {
+            verdict: a.verdict,
+            class: a.class,
+            retry_after_s: a.retry_after_s,
+        }));
+    }
     let well = last
         .facts
         .iter()
-        .any(|(key, value)| *key == F_PROBE_OK && *value == FactVal::U(1));
-    Ok(if well {
-        ProbeOutcome::Healthy
-    } else {
-        ProbeOutcome::Unhealthy
+        .find(|(key, _)| *key == F_PROBE_OK)
+        .map(|(_, value)| *value == FactVal::U(1));
+    Ok(match well {
+        Some(true) => ProbeOutcome::Healthy,
+        Some(false) => ProbeOutcome::Unhealthy,
+        None => send
+            .reading()
+            .map_or(ProbeOutcome::Unhealthy, ProbeOutcome::Read),
     })
 }
 
