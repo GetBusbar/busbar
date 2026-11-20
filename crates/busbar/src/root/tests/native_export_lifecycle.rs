@@ -116,13 +116,12 @@ impl NativeExport {
         // exporter that binds to it (the webhook's Idempotency-Key prefix) answers F_BUSY until
         // then. The published id is process-wide and keep-once: a test process publishes its
         // first fixture's id and every later fixture reads that one, as one deployment.
-        let kept = busbar_kernel::persistence::boot_identity::BootIdentity::new(
-            startup.store().unwrap(),
-        )
-        .expect("the admitted Store's boot identity")
-        .keep_deployment_id()
-        .await
-        .expect("the admitted Store keeps the deployment id");
+        let kept =
+            busbar_kernel::persistence::boot_identity::BootIdentity::new(startup.store().unwrap())
+                .expect("the admitted Store's boot identity")
+                .keep_deployment_id()
+                .await
+                .expect("the admitted Store keeps the deployment id");
         if busbar_plugin_abi::host_side::host_vt::vt::deployment().0 == [0; 16] {
             busbar_plugin_abi::host_side::host_vt::set_deployment(
                 crate::root::boot::walk::deployment_bytes(&kept)
