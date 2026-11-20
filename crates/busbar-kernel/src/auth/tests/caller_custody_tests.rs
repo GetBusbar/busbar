@@ -28,7 +28,7 @@ fn app() -> Arc<crate::state::App> {
         readers: Vec::new(),
         reader_by_carrier: Default::default(),
         carriers: vec![AUTHORIZATION],
-        issued: None,
+        issued: crate::issued::IssuedShapes::default(),
     });
     app
 }
