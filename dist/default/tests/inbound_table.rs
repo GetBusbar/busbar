@@ -34,6 +34,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+
 const ROUTES: &str = include_str!("inbound_table/routes.tsv");
 const PLANE_SECTIONS: &str = include_str!("fixtures/law7_plane_sections.yaml");
 const ADMIN_TOKEN: &str = "inbound-table-admin";
@@ -494,7 +496,7 @@ fn root_terms(rt: &tokio::runtime::Runtime, booted: &Booted) -> Vec<String> {
     );
     let text = String::from_utf8_lossy(&kinds.body).into_owned();
     assert_eq!(kinds.status, 200, "the kinds: {text}");
-    let page: serde_json::Value = serde_json::from_str(&text).expect("the kinds are JSON");
+    let page = busbar_contract::json::parse_value(text.as_bytes()).expect("the kinds are JSON");
     let terms: Vec<String> = page["items"]
         .as_array()
         .map(|rows| {
