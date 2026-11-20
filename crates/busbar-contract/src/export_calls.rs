@@ -305,7 +305,11 @@ impl RecorderRequirements {
             let Some(value) = settings.get(setting) else {
                 continue;
             };
-            let Some(stated) = value.as_u64() else {
+            // A number carried over from the kernel's tree keeps its lexeme, which `as_u64` does
+            // not read; the lexeme as an unsigned integer is the same exact reading either way.
+            let Some(stated) = value.as_u64().or_else(|| {
+                crate::json::number_text(value).and_then(|text| text.parse::<u64>().ok())
+            }) else {
                 return Err(format!(
                     "settings.{setting}: the recorder's {field} is not an unsigned integer"
                 ));
