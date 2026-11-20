@@ -180,6 +180,8 @@ pub(crate) mod off_path;
 )]
 pub mod plane_node;
 pub mod plugin_fetch;
+// PUSH-DELIVERY: core's guarded fetch for queued plane pushes.
+pub(crate) mod push_fetch;
 pub mod policy;
 pub mod principal_transition;
 // ADMIN-API-1.6 §3.5: `records.user` and `records.labels`, configured at boot.
