@@ -73,3 +73,10 @@ pub(crate) fn no_native_carrier(carrier: u32) {
         "an upstream dial was refused: this build assigns no transport image the destination's carrier"
     );
 }
+
+/// A native dial's failure at `stage`, its cause the error's own words: written only as the
+/// connection fails.
+#[cold]
+pub(crate) fn native_failed(stage: u64, error: &dyn Display) -> crate::native_dial::NativeFailure {
+    crate::native_dial::NativeFailure::at(stage, format!("{error}"))
+}
