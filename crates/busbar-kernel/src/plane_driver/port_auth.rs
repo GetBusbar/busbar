@@ -398,14 +398,7 @@ fn rendered<K: Calls + ?Sized>(
 ) -> Option<Vec<ToClient>> {
     let mut arg = Reply::new();
     encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text).ok()?;
-    if !body.is_empty() {
-        busbar_plugin_abi::records::Writer::put(
-            &mut arg,
-            busbar_plugin_abi::plane::tag::BODY,
-            body,
-        )
-        .ok()?;
-    }
+    let _ = body;
     match render(calls, req, RENDER_REFUSAL, arg.as_bytes(), effects) {
         Ok(items) if !items.is_empty() => Some(items),
         Ok(_) => None,
