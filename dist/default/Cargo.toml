@@ -410,6 +410,20 @@ secrets = ["busbar-secret-env", "busbar-secret-file"]
 # through: the one the root links for it (`auth-admin-tokens`).
 operator-auth = ["busbar-auth-admin-tokens"]
 
+# THE PLUGINS THIS DISTRIBUTION RETIRED (CC-51): packaging data, read by src/linked_gen.rs `retired_rows`
+# into `RETIRED_PLUGINS` (root/retired_carriers.rs names no plugin). Each key is the retired identity, its
+# value the other spellings it was configured or installed under (a library file's `lib` prefix and
+# extension, `_` for `-` and ASCII case are folded when matched). A name here is accepted and ignored with
+# its notice, never refused; a linked row can never be retired. No `#` or `=` in a value.
+[package.metadata.busbar.retired-plugins]
+busbar-transport-tcp = "tcp transport-tcp busbar-transport-tcp-plugin"
+busbar-transport-stdio = "stdio transport-stdio busbar-transport-stdio-plugin"
+
+# What serves instead of each retired plugin: the notice's second half.
+[package.metadata.busbar.retired-plugins-notice]
+busbar-transport-tcp = "since 1.6.0 the engine itself listens on and dials every TCP socket; nothing changes for a listener or an upstream"
+busbar-transport-stdio = "since 1.6.0 the engine itself runs and frames `transport: stdio` child-process servers; a line may be at most 4 MiB (the plugin's line limit setting is no longer read)"
+
 [build-dependencies]
 serde_json = { workspace = true }
 
