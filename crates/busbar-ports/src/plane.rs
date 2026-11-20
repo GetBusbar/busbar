@@ -346,6 +346,12 @@ pub trait PlanePort: Send + Sync + 'static {
         let _ = route;
         None
     }
+    /// The caller class `route` states (D_ROUTE_CALLER: CALLER_HOLDER / CALLER_ANYONE / CALLER_SIGNED), if it
+    /// states one. Core serves a CALLER_SIGNED route only once config binds it to its auth instances.
+    fn route_caller(&self, route: u32) -> Option<u32> {
+        let _ = route;
+        None
+    }
     /// The `WWW-Authenticate` text `route` states for its refusal (D_ROUTE_CHALLENGE), if any.
     fn route_challenge(&self, route: u32) -> Option<&str> {
         let _ = route;

@@ -378,6 +378,65 @@ fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
     assert_eq!(frozen.status(), StatusCode::FORBIDDEN);
 }
 
+/// OWED-095 F:3 (cut-root/TESTS.tsv:272): a blocked admission is refused with the reason its
+/// limit names, as the budget unit's door rendered it. A `budget` limit is over budget (402,
+/// R_BUDGET) and carries the wait it names; a `requests`, `tokens` or `concurrent` limit is rate
+/// limited (R_RATE_LIMITED); a disabled group is frozen (403, R_POLICY). A key whose group is not
+/// configured is a scope refusal (P094 ruling, port_mount.rs `blocked_client`): R_POLICY with no
+/// Retry-After, never over budget and never rate limited.
+#[test]
+fn a_blocked_admission_renders_as_the_budget_units_door_does() {
+    use busbar_kernel::governance::LimitBlocked;
+    use busbar_plugin_abi::fail::refused::{R_BUDGET, R_POLICY, R_RATE_LIMITED};
+    let limit = |metric: &'static str, retry_after| LimitBlocked::Limit {
+        group: "g".into(),
+        metric,
+        window: Some("day"),
+        pool: None,
+        downgrade_to: None,
+        retry_after,
+    };
+
+    let (budget, wait) = blocked_client(&limit("budget", Some(30)));
+    assert_eq!(
+        (budget.code, budget.status, wait),
+        (R_BUDGET, 402, Some(30)),
+        "a budget limit is over budget, with its wait"
+    );
+
+    for metric in ["requests", "tokens", "concurrent"] {
+        let (rate, _) = blocked_client(&limit(metric, None));
+        assert_eq!(
+            (rate.code, rate.status),
+            (R_RATE_LIMITED, 429),
+            "{metric}: rate limited"
+        );
+    }
+    let (_, wait) = blocked_client(&limit("requests", Some(12)));
+    assert_eq!(wait, Some(12), "a rate limit carries the wait it names");
+
+    let (frozen, wait) = blocked_client(&LimitBlocked::Disabled("g".into()));
+    assert_eq!(
+        (frozen.code, frozen.status, wait),
+        (R_POLICY, 403, None),
+        "a disabled group is frozen"
+    );
+
+    let (missing, wait) = blocked_client(&LimitBlocked::MissingGroup("g".into()));
+    assert_eq!(missing.code, R_POLICY, "a missing group is a scope refusal");
+    assert_ne!(missing.code, R_BUDGET, "a missing group is never over budget");
+    assert_ne!(
+        missing.code, R_RATE_LIMITED,
+        "a missing group is never rate limited"
+    );
+    assert_eq!(wait, None, "a missing group names no wait");
+    let rendered = blocked_response(&LimitBlocked::MissingGroup("g".into()));
+    assert!(
+        rendered.headers().get(header::RETRY_AFTER).is_none(),
+        "a missing group is answered with no Retry-After"
+    );
+}
+
 #[tokio::test]
 async fn the_planes_end_closes_the_response_body_while_the_session_goes_on() {
     let (pipe, head, body) = pipe();
@@ -1155,6 +1214,138 @@ mod native_route_plan {
             "the tools plane rendered core's oversized refusal on its own route"
         );
         assert!(residual.rendered.lock().unwrap().is_empty());
+    }
+
+    /// A money seam that posts nothing: the unit below is registered, never billed.
+    struct NoMoney;
+
+    impl busbar_kernel::plane_driver::MoneySeam for NoMoney {
+        fn checkpoint(
+            &self,
+            _: &busbar_kernel::teller::UnitCtx,
+            _: &[busbar_contract::abi::plane::UnitCount],
+        ) -> busbar_kernel::plane_driver::Checkpoint {
+            busbar_kernel::plane_driver::Checkpoint::Continue
+        }
+        fn cancelled(
+            &self,
+            _: &busbar_kernel::teller::UnitCtx,
+            _: &busbar_kernel::plane_driver::CancelBill,
+        ) {
+        }
+        fn abandoned(&self, _: &busbar_kernel::teller::UnitCtx, _: busbar_kernel::teller::Ended) {}
+    }
+
+    /// OWED-095 F:4 (cut-root/TESTS.tsv:273): a native unit's principal is recorded in core's
+    /// unit records (`core.units()`) from its admission on the selected route
+    /// (`DataRoutes::native_unit`, the call `answer` makes once the key is verified) until the
+    /// unit ends, and is gone after. The record holds the very key the request was verified as,
+    /// the invocation authorised under it reads that key, and nothing is recorded before the
+    /// admission or after the unit's end.
+    #[tokio::test]
+    async fn a_units_principal_is_recorded_from_authenticate_until_its_steps_drop() {
+        use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+        let core = Arc::new(KernelServices::new());
+        let plane = Plane::data(&[(1, METHOD_POST, "/v1/unit")], ENVELOPE);
+        let seat = seat(&core, "unit-plane", &plane);
+        let _admission = core
+            .admit_native_invocation(seat.driver.caller())
+            .expect("the opened plane is admitted for invocation");
+        let routes = crate::root::serve::DataRoutes::new(crate::root::serve::DispatchSnapshot {
+            served: Served {
+                ports: vec![seat.clone()],
+                ..Default::default()
+            },
+            post: Arc::new(crate::root::plane_node::NodeEndPost::new(
+                crate::root::plane_node::node(),
+            )),
+            guests: Default::default(),
+            frames: Mutex::default(),
+        })
+        .expect("the selected generation's routes build");
+
+        let key = Arc::new(VirtualKey {
+            id: "vk_unit_principal".into(),
+            enabled: true,
+            ..Default::default()
+        });
+        let app = Arc::new(app(models_plane()));
+        let budget = ProcessAdmission::with_limits(2, 32, 8);
+        let ctx = busbar_kernel::plane_routes::PlaneReqCtx {
+            request: budget.try_enter(AdmissionClass::Data).unwrap(),
+            handle: Arc::new(busbar_kernel::state::AppHandle::new(Arc::clone(&app))),
+            path: "/v1/unit".into(),
+            uri: axum::http::Uri::from_static("/v1/unit"),
+            method: busbar_contract::route::RouteMethod::Post,
+            headers: axum::http::HeaderMap::new(),
+            body: bytes::Bytes::new(),
+            gov: Some(GovCtx {
+                key: Some(Arc::clone(&key)),
+            }),
+            signed_authority: None,
+            principal: None,
+            caller_credential: None,
+            ticket: None,
+            host_ticket_admission: None,
+            consumed_fields: Vec::new(),
+            engine: Arc::clone(&app) as Arc<dyn std::any::Any + Send + Sync>,
+            slot: Arc::new(()),
+            scheme: 0,
+        };
+        let mut unit = busbar_kernel::plane_driver::port::Unit {
+            money: busbar_kernel::plane_driver::port_money::PortMoney::new(
+                Arc::new(NoMoney),
+                Arc::from(Vec::<String>::new()),
+                Arc::new(busbar_kernel::plane_driver::CoreAudit),
+            ),
+            ctx: busbar_kernel::teller::UnitCtx {
+                call: busbar_contract::caps::CallId::UNBOUND,
+                key: busbar_contract::UnitKey::new(4_242),
+                origin: busbar_contract::caps::OriginKind::Client,
+                session: None,
+                generation: busbar_kernel::registry::Generation::FIRST,
+                admin_listener: false,
+                kernel_verb_only: false,
+            },
+            journal: None,
+        };
+        let id = unit.ctx.key.get();
+        assert!(
+            core.units().get(id).is_none(),
+            "nothing is recorded before the unit is admitted"
+        );
+
+        let native = routes
+            .native_unit(&seat, &mut unit, &ctx)
+            .expect("the verified unit is admitted");
+        let recorded = core
+            .units()
+            .get(id)
+            .expect("the admitted unit's principal is recorded");
+        assert!(
+            recorded
+                .principal
+                .as_ref()
+                .is_some_and(|principal| Arc::ptr_eq(principal, &key)),
+            "the record holds the very key the request was verified as"
+        );
+        assert!(
+            native
+                .context
+                .principal()
+                .is_some_and(|principal| Arc::ptr_eq(principal, &key)),
+            "the unit's invocation reads that recorded key"
+        );
+        assert!(
+            core.units().get(id).is_some(),
+            "the record stands while the unit runs"
+        );
+
+        drop(native);
+        assert!(
+            core.units().get(id).is_none(),
+            "the unit's end removes its principal's record"
+        );
     }
 
     /// An application whose fallback (models) plane reads `tables`.
