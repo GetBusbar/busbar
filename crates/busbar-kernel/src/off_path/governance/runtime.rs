@@ -47,11 +47,6 @@ pub(crate) fn recovery_custody_counts<'a>(
     })
 }
 
-/// `raw_recovery`: a recovery walk's work queue, seeded with its root.
-pub(crate) fn raw_recovery_queue<T>(root: T) -> std::collections::VecDeque<T> {
-    std::collections::VecDeque::from([root])
-}
-
 /// `raw_recovery`: whether a recovered child's payload equals its retained descriptor, both with
 /// `origin` removed (recovery selection).
 pub(crate) fn raw_recovery_same_child<E>(
