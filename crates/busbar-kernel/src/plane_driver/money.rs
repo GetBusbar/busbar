@@ -1352,7 +1352,8 @@ impl PlaneMoney {
             return false;
         }
         if let Some(mut snapshot) = self.checkpoint_snapshot(key, open, counts, metered) {
-            snapshot.unread = unread.map(|reason| reason.as_str().to_string());
+            snapshot.unread =
+                unread.map(|reason| busbar_contract::kept::Text::fixed(reason.as_str()));
             busbar_contract::stage_probe::tick(
                 busbar_contract::stage_probe::Derive::CheckpointStage,
             );
