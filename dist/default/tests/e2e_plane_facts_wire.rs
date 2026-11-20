@@ -755,7 +755,8 @@ fn serve_tool(
     common::upstream::respond(&mut conn, 200, &answer);
 }
 
-/// The MCP plane's section: `probe` with `ping` approved at what it serves.
+/// The MCP plane's section: `probe` with `ping` approved at what it serves (the approval is the
+/// operator's `trust.tools` entry, as `e2e_mcp_tool_drift`).
 fn mcp_section(server: &ToolServer) -> String {
     format!(
         r#"tools:
@@ -776,8 +777,12 @@ fn mcp_section(server: &ToolServer) -> String {
         mechanism: cert_spki
       tools_allow:
         {MCP_TOOL}:
-          schema_hash: "{digest}"
           description: "{MCP_DESCRIPTION}"
+trust:
+  tools:
+    {MCP_SERVER}:
+      items:
+        {MCP_TOOL}: "{digest}"
 "#,
         url = server.url(),
         pin = server.pin,
