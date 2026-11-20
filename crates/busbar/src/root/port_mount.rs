@@ -671,6 +671,11 @@ async fn answer(
         }
     }
     let mut unit = allocate_unit(seat, billing, &ctx);
+    // The unit counts only what its route charges (DESIGN-REFINE MONEY-DECLARED-UNITS): a class
+    // outside the route's record is dropped as undeclared, so a counted unit settles at nothing.
+    if let Some(unit) = unit.as_mut() {
+        unit.money.bind_charges(route.record.charges.clone());
+    }
     // A billable unit opens only while its node's journal can record its money.
     if unit.is_some() {
         let gate = generation.and_then(|routes| routes.post.node());
@@ -719,6 +724,10 @@ async fn answer(
                 Arc::clone(&app.cost),
                 now_s,
             ) {
+                // A route that charges no money unit admits a counted unit: no price, no budget.
+                Ok(allocation) if !route.record.charges_money() => {
+                    allocation.with_downgrades(billing.governance()).counted()
+                }
                 Ok(allocation) => allocation.with_downgrades(billing.governance()),
                 Err(_) => return failed(StatusCode::SERVICE_UNAVAILABLE),
             };
@@ -727,7 +736,7 @@ async fn answer(
             };
             let billing = billing.clone();
             let classes = seat.driver.usage_classes();
-            let fee_units = seat.driver.fee_units();
+            let fee_units = seat.driver.fee_units_charged(&route.record.charges);
             let route_id = route.route;
             let retry_after = Arc::clone(&retry_after);
             Some(Arc::new(

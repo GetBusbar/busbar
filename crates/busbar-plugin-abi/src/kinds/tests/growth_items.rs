@@ -239,6 +239,16 @@ fn plane_route_span() {
     assert_ne!(p::D_ROUTE_SPAN, p::LG_CLASS);
 }
 
+/// DESIGN-REFINE MONEY-DECLARED-UNITS: a route's money units, the next free number after D_ROUTE_SPAN.
+#[test]
+fn plane_route_charges() {
+    use plane::tag as p;
+    assert_eq!(p::D_ROUTE_CHARGES, 0x01AC);
+    assert!(is_describe(p::D_ROUTE_CHARGES) && p::LIST.contains(&p::D_ROUTE_CHARGES));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_ROUTE_CHARGES));
+    assert_ne!(p::D_ROUTE_CHARGES, p::D_ROUTE_SPAN);
+}
+
 /// DESIGN-REVIEW E01-C11: the member-group position, beside D_UPSTREAM_PATH in the wide describe range.
 #[test]
 fn group_path() {

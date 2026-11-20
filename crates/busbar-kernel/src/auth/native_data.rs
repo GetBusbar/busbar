@@ -347,7 +347,7 @@ impl NativeDataRoute {
     /// A route that admits a caller who presents nothing (public, or optional) stays unmounted
     /// with a hook bound: such a request has no verified caller for a hook to be called under.
     pub fn hooks_run(record: &RouteRecord) -> Result<(), &'static str> {
-        use super::admission_table::{plan, Authority, VerifyBy};
+        use super::admission_table::{plan_of, Authority, VerifyBy};
         let admission = admission_of(record);
         // A selected request runs under its descriptor's authority alone
         // (`NativeDataEffectGate::hooks_allowed`): its hooks would never be called, whether
@@ -357,7 +357,7 @@ impl NativeDataRoute {
                 "a route with a hook bound whose plane selects resources is not served: a selected request runs no hook",
             );
         }
-        let Some(sequence) = plan(admission, record.money) else {
+        let Some(sequence) = plan_of(record) else {
             return Err("a route with a hook bound is not served by the native data path");
         };
         match sequence.serves {
@@ -1739,6 +1739,14 @@ impl NativeDataAllocation {
         let allocation = match &authorization.selected {
             Some(selected) => allocation.with_selection(Arc::clone(selected)),
             None => allocation,
+        };
+        // The route's record says whether its unit moves money (DESIGN-REFINE
+        // MONEY-DECLARED-UNITS): one that charges no money unit is a counted unit, admitted with
+        // no price and no budget judged.
+        let allocation = if plan.record.charges_money() {
+            allocation
+        } else {
+            allocation.counted()
         };
         let audit = crate::teller::native_data_audit::NativeAuditState::new(
             registration.context.clone(),
