@@ -389,6 +389,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             .protect(&cfg)
             .expect("the booted images protect the boot's configuration"),
         instances: Arc::new(crate::root::boot::inputs::BootInstances::capture(&cfg)),
+        booted: Default::default(),
     };
 
     // The boot's own I/O executor (`process_io.handle()` in `main.rs`), not the test's runtime:
