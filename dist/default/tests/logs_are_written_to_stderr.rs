@@ -24,7 +24,7 @@ fn a_serving_gateway_logs_to_stderr_and_writes_nothing_to_stdout() {
         dir.join("config.yaml"),
         format!(
             "listen: \"127.0.0.1:{data_port}\"\nadmin_listen: \"127.0.0.1:{admin_port}\"\n\
-             store: {{module: memory}}\nadmin_require_mtls: false\nauth:\n  chain: []\nproviders: {{}}\nmodels: {{}}\n"
+             store: {{module: memory}}\nadmin_require_mtls: false\nauth:\n  chain: [anonymous]\nproviders: {{}}\nmodels: {{}}\n"
         ),
     )
     .unwrap();
@@ -34,7 +34,9 @@ fn a_serving_gateway_logs_to_stderr_and_writes_nothing_to_stdout() {
     let mut child = Command::new(common::boot::exe())
         .env("BUSBAR_CONFIG", dir.join("config.yaml"))
         .env_remove("BUSBAR_PROVIDERS")
-        .env("RUST_LOG", "info")
+        .env_remove("RUST_LOG")
+        .arg("--log")
+        .arg("info")
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(&stdout_path).unwrap())
         .stderr(std::fs::File::create(&stderr_path).unwrap())
@@ -89,7 +91,7 @@ fn a_bad_log_flag_and_a_set_rust_log_warn_once_and_the_node_serves_at_info() {
         dir.join("config.yaml"),
         format!(
             "listen: \"127.0.0.1:{data_port}\"\nadmin_listen: \"127.0.0.1:{admin_port}\"\n\
-             store: {{module: memory}}\nadmin_require_mtls: false\nauth:\n  chain: []\nproviders: {{}}\nmodels: {{}}\n"
+             store: {{module: memory}}\nadmin_require_mtls: false\nauth:\n  chain: [anonymous]\nproviders: {{}}\nmodels: {{}}\n"
         ),
     )
     .unwrap();
