@@ -226,11 +226,8 @@ where
                         .answer_line(carrier, request_id, line.into_session_input(), &line_caller)
                         .await
                     {
-                        Ok(mut body) if !body.is_empty() => {
-                            if one_line(&body) {
-                                terminate(&mut body);
-                                let _ = caller.out.send(body).await;
-                            }
+                        Ok(body) if !body.is_empty() => {
+                            let _ = caller.write(body).await;
                         }
                         Ok(_) => {}
                         Err(refused) => {
