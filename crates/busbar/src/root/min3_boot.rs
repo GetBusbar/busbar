@@ -1049,6 +1049,9 @@ struct Steps<'r> {
     probes: Mutex<Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>>,
     /// Each plane instance's audience ([`plane_audiences`]): what its seat is bound to.
     audiences: std::collections::BTreeMap<String, String>,
+    /// The generation's `trust:` approvals by plane section key ([`busbar_kernel::config::min3::Min3Config::trust`]):
+    /// what [`Steps::admit_trust`] admits each instance's counterparties with.
+    trust_approvals: busbar_kernel::config::min3::TrustEntries,
 }
 
 impl Steps<'_> {
@@ -1100,22 +1103,23 @@ impl Steps<'_> {
     }
 
     /// Admit plane instance `instance` into the seats' trust book: each upstream configured for it a
-    /// counterparty with its `trust.<instance>.<upstream>` approval, or with nothing approved
-    /// ([`super::min3_trust::counterparties`]; an approval for an upstream it does not configure refuses the
-    /// generation), then every decision and quarantine the durable record keeps for it replayed (P059's rule: a
-    /// decision made while the rows are read is never undone by them). A record that cannot be read refuses the
-    /// generation, which leaves a live one as it was; with no book there is nothing to admit and every check
-    /// answers unknown. The generation's `trust:` approvals do not reach the seats yet (NEEDS: carried from the
-    /// configuration into `Steps`), so every counterparty is admitted unapproved: fail closed.
+    /// counterparty with its `trust.<section key>.<upstream>` approval (keyed like the instance's own section, by
+    /// its root term), or with nothing approved ([`super::min3_trust::counterparties`]; an approval for an upstream
+    /// it does not configure refuses the generation), then every decision and quarantine the durable record keeps
+    /// for it replayed (P059's rule: a decision made while the rows are read is never undone by them). A record
+    /// that cannot be read refuses the generation, which leaves a live one as it was; with no book there is nothing
+    /// to admit and every check answers unknown.
     async fn admit_trust(&self, instance: &str) -> Result<(), String> {
         let Some(book) = &self.trust else {
             return Ok(());
         };
+        let section = self.images.grammar.section_key_of(instance);
+        let approvals = self.trust_approvals.get(section);
         let counterparties = match self.seat.upstreams.get(instance) {
             Some(upstreams) => {
-                super::min3_trust::counterparties(instance, upstreams.names(), None)?
+                super::min3_trust::counterparties(section, upstreams.names(), approvals)?
             }
-            None => Vec::new(),
+            None => super::min3_trust::counterparties(section, std::iter::empty(), approvals)?,
         };
         book.admit(instance, counterparties)
             .await
@@ -2447,6 +2451,7 @@ pub(super) async fn finish_with_store(
         seat,
         probes: Mutex::default(),
         audiences,
+        trust_approvals: auth_policy.trust.clone(),
     };
     // LEGACY-KEYFILE-MARKER r2 §3: before any converting open, hand the registry the plan's side-table
     // marks; the loader checks each against the image's D_SECRET_PATH and writes `$migrated` into the
@@ -3137,6 +3142,63 @@ impl ValidateOpened {
             prefix,
             _secrets: secrets,
         })
+    }
+
+    /// Each admitted plane instance's own dry-run check (`Registry::check`,
+    /// the plane's `check`) over exactly the bag a stamped boot opens it with: its section as
+    /// [`plane_instances`] carries it, the registrations' core-owned fields lifted ([`declared_planes`]) and
+    /// core's `public_url` written. What the plane refuses at boot it refuses here, in its own words, so
+    /// `--validate` and boot accept the same documents. Nothing opens and nothing serves.
+    pub(crate) async fn plane_refusals(
+        &self,
+        cfg: &RootCfg,
+        aliases: &[(String, String)],
+    ) -> Vec<String> {
+        let registry = &self.built.registry;
+        let planes: Vec<PlaneImage> = aliases
+            .iter()
+            .filter(|(identity, _)| {
+                registry
+                    .described(identity)
+                    .is_some_and(|described| described.kind == KindCode::Plane)
+            })
+            .cloned()
+            .map(|(identity, alias)| PlaneImage { identity, alias })
+            .collect();
+        let mut instances = match plane_instances(
+            &planes,
+            &cfg.instance_sections(),
+            &cfg.min3.insecure_transport,
+        ) {
+            Ok(instances) => instances,
+            Err(refused) => return vec![refused],
+        };
+        if let Err(refused) = declared_planes(registry, &mut instances) {
+            return vec![refused];
+        }
+        let mut refusals = Vec::new();
+        for one in &instances {
+            let spec = InstanceSpec {
+                store_migration: None,
+                purpose: busbar_plugin_loader::instance::OpenPurpose::Canonical,
+                identity: &one.identity,
+                name: &one.name,
+                config_json: &one.config,
+                limits: one.limits,
+                public_url: cfg.public_url.as_deref(),
+                caller_upstreams: &[],
+            };
+            if let Err(error) = registry.check(&spec).await {
+                let section = cfg
+                    .grammar()
+                    .map_or(one.name.as_str(), |grammar| grammar.section_key_of(&one.name));
+                refusals.push(format!(
+                    "`{section}`: {}",
+                    super::boot::walk::OpenText(&error)
+                ));
+            }
+        }
+        refusals
     }
 
     /// Each provider whose `auth:` names an outbound style an admitted auth image declares, and whose credential
