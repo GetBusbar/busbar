@@ -50,7 +50,7 @@ pub mod route_identity;
 pub mod route_input;
 pub mod route_tables;
 pub mod slots;
-mod timing;
+pub(crate) mod timing;
 pub mod usage;
 pub mod verify_step;
 
