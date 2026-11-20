@@ -296,7 +296,7 @@ async fn actual_root_flusher_resumes_not_landed_using_the_current_cost_without_b
         .expect("write the actual configured signing key");
     let operator_token = directory.join("operator-token");
     std::fs::write(&operator_token, "actual-route-operator").unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = serde_json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing } },

@@ -46,7 +46,7 @@ async fn data_router(doors: Vec<PlaneRouteSpec>) -> Router {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_token = directory.join("operator-token");
     std::fs::write(&operator_token, "router-door-operator")
         .expect("the configured operator credential is available at boot");
