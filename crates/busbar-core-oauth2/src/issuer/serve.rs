@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The authorization server's request path: what a request to the plane runs. The plane's
-//! build, its generation hand-over and its sweep run off the request path, in [`super`].
+//! The issuer's request path: what a request to it runs, and the one question core asks it about
+//! a presented credential ([`Issuer::judge`]). Its build, its generation hand-over and its sweep
+//! run off the request path, in [`super`].
 
 use std::sync::Arc;
 
+use busbar_kernel::issuer::seam::{Issued, IssuerHandle, IssuerVerdict, Presentation};
+
 use super::{
-    AsPlane, RegistrationWindow, Registrations, REGISTRATIONS_PER_WINDOW, REGISTRATION_WINDOW,
+    Issuer, RegistrationWindow, Registrations, REGISTRATIONS_PER_WINDOW, REGISTRATION_WINDOW,
 };
 
 pub(super) struct Throttle {
