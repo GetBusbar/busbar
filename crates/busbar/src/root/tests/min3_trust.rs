@@ -43,13 +43,21 @@ fn signed(k: &SigningKey, payload: &[u8]) -> String {
     format!(r#"[{{"protected":"{protected}","signature":"{signature}"}}]"#)
 }
 
+/// One `trust.<instance>` mapping read from YAML text, as the document reader carries it.
+fn written(text: &str) -> BTreeMap<String, Value> {
+    busbar_contract::yaml::from_str::<BTreeMap<String, busbar_contract::yaml::UntypedValue>>(text)
+        .expect("an approval mapping")
+        .into_iter()
+        .map(|(upstream, value)| (upstream, value.0))
+        .collect()
+}
+
 /// `trust.a2a` as the operator writes it: `billing` pinned to `k`'s key.
 fn approvals(k: &SigningKey) -> BTreeMap<String, Value> {
-    busbar_contract::yaml::from_str(&format!(
+    written(&format!(
         "billing:\n  root:\n    mechanism: jws_issuer_key\n    key: \"{}\"\n",
         key_info(k)
     ))
-    .expect("an approval mapping")
 }
 
 fn plane() -> Caller<'static> {
@@ -180,12 +188,9 @@ fn every_configured_upstream_is_a_counterparty_and_only_the_approved_one_is_pinn
 
 #[test]
 fn a_malformed_approval_refuses_with_cores_text_verbatim() {
-    let written: BTreeMap<String, Value> = busbar_contract::yaml::from_str(
-        "billing:\n  root:\n    mechanism: jws_issuer_key\n    key: not-a-key\n",
-    )
-    .unwrap();
-    let refused = counterparties("a2a", ["billing"], Some(&written)).expect_err("not a key");
-    let json = busbar_contract::json::to_value(&written["billing"]).unwrap();
+    let bad = written("billing:\n  root:\n    mechanism: jws_issuer_key\n    key: not-a-key\n");
+    let refused = counterparties("a2a", ["billing"], Some(&bad)).expect_err("not a key");
+    let json = busbar_contract::json::to_value(&bad["billing"]).unwrap();
     let expected = busbar_kernel::trust::plane_book::approval_entry("trust.a2a.billing", &json)
         .expect_err("the kernel refuses it too");
     assert_eq!(refused, expected);
