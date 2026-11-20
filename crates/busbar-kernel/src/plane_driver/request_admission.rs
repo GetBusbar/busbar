@@ -860,7 +860,7 @@ impl AdmittedRequest {
     }
     /// A later FORWARD may only reuse the same frozen route; Local never acquires a route later.
     /// A unit a budget downgrade moved also accepts the route its FORWARD asked for: the plane
-    /// names the same model again, and the unit stays on the walk it was admitted on.
+    /// names the same member again, and the unit stays on the walk it was admitted on.
     pub fn accepts_route(&self, routes: &RequestRoutes, selector: Option<&str>) -> bool {
         self.is_live()
             && Arc::ptr_eq(&self.routes, &routes.identity)
