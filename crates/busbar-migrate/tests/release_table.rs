@@ -50,7 +50,10 @@ fn release_table_is_strictly_increasing_and_ends_at_config_format() {
             "each format is first written by exactly one release, in order: {pair:?}"
         );
         assert!(after.records >= before.records, "{pair:?}");
-        assert!(after.oldest >= before.oldest, "a floor only rises: {pair:?}");
+        assert!(
+            after.oldest >= before.oldest,
+            "a floor only rises: {pair:?}"
+        );
         assert_ne!(after.release, before.release, "{pair:?}");
     }
     for row in RELEASES {
@@ -166,24 +169,27 @@ fn release_table_gives_every_shipped_format_a_route_to_current() {
                 assert!(!route.is_empty(), "{row:?}");
                 let mut at = found;
                 for bridge in &route {
-                    assert!(bridge.oldest <= at && at < bridge.config, "{bridge:?} at {at}");
-                    assert!(text.contains(&format!("Install Busbar {}", bridge.release))
-                        || text.contains(&format!("install Busbar {}", bridge.release)));
+                    assert!(
+                        bridge.oldest <= at && at < bridge.config,
+                        "{bridge:?} at {at}"
+                    );
+                    assert!(
+                        text.contains(&format!("Install Busbar {}", bridge.release))
+                            || text.contains(&format!("install Busbar {}", bridge.release))
+                    );
                     at = bridge.config;
                 }
-                assert!(at >= table.oldest, "the route ends in the window: {route:?}");
+                assert!(
+                    at >= table.oldest,
+                    "the route ends in the window: {route:?}"
+                );
                 assert!(text.ends_with("Nothing was written."), "{text}");
             }
         }
         assert_eq!(table.window(table.current + 1), Window::Newer);
     }
     // Two hops: 1.7.0 is the newest release that reads format 0, 1.8.0 the newest that reads 2.
-    let names: Vec<&str> = RISEN
-        .route(0)
-        .unwrap()
-        .iter()
-        .map(|r| r.release)
-        .collect();
+    let names: Vec<&str> = RISEN.route(0).unwrap().iter().map(|r| r.release).collect();
     assert_eq!(names, ["1.7.0", "1.8.0"]);
     // The live window: everything since 1.5.5 upgrades; a newer stamp is NEWER, naming the copy
     // the newer busbar kept of the file this one wrote.
