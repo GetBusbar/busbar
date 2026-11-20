@@ -63,7 +63,9 @@ impl Node {
     /// `planes`: add the data listener's `public_url`, so the routes whose challenge names the plane's public URL
     /// (mcp) are mounted too, and the documented `mcp: { canonical_uri, authorization_servers }` (docs/mcp.md):
     /// the audience the MCP plane is bound to (RFC 8707), `{MCP_AUDIENCE}` on the data listener, and the one
-    /// issuer its protected resource metadata names (required), the admin listener.
+    /// issuer its protected resource metadata names (required), the admin listener. Every other linked plane's
+    /// section is written empty (`agents: {}`, `decisions: {}`, `streams: {}`): a plane whose section the document
+    /// does not write is not opened (LAW 7), and an empty section serves it at its defaults.
     fn boot_with_planes(
         upstream: Option<&upstream::Responder>,
         operator: bool,
@@ -76,7 +78,7 @@ impl Node {
         let sections = if planes {
             format!(
                 "public_url: \"http://127.0.0.1:{data}\"\ntools:\n  canonical_uri: \"{}\"\n  \
-                 authorization_servers: [\"http://127.0.0.1:{admin}\"]\n",
+                 authorization_servers: [\"http://127.0.0.1:{admin}\"]\nagents: {{}}\ndecisions: {{}}\nstreams: {{}}\n",
                 mcp_audience(data)
             )
         } else {
@@ -248,7 +250,7 @@ fn write_configs(
                     upstream.url()
                 ),
                 format!(
-                    "providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\nmodels:\n  {MODEL}:\n    provider: mock\n\
+                    "providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\npools:\n  models:\n    {MODEL}:\n      provider: mock\n\
                      outbound:\n  tls:\n    destinations:\n      - match: \"127.0.0.1\"\n        trust_anchors: [{ca}]\n"
                 ),
             )
