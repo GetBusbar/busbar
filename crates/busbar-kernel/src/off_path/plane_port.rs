@@ -42,6 +42,17 @@ impl PortDriver {
             .iter()
             .map(|u| u.class.to_string())
             .collect();
+        let fee_units: Arc<[u32]> = usage
+            .iter()
+            .enumerate()
+            .filter(|(_, class)| {
+                matches!(
+                    class.as_str(),
+                    busbar_contract::plane::PER_REQUEST | busbar_contract::plane::PER_SESSION
+                )
+            })
+            .filter_map(|(at, _)| u32::try_from(at).ok())
+            .collect();
         let mounted = route_index(&routes);
         let spans = bind_spans(&*port, &mounted);
         let declared = Arc::from(port.usage_classes());
@@ -56,6 +67,7 @@ impl PortDriver {
             tickets: Arc::new(NoTickets),
             ticket_desk: None,
             usage,
+            fee_units,
             classes: declared,
             hooks: None,
             spans,
@@ -198,4 +210,30 @@ fn route_index(routes: &PortRoutes) -> BTreeMap<u32, Arc<Mounted>> {
             .or_insert_with(|| Arc::new(mounted.clone()));
     }
     index
+}
+
+/// Declare the credential carriers of one admitted auth instance (its `D_CRED_HEADER*`), before any route is
+/// served under the generation that admits it. A name that is not a header field name declares nothing.
+/// Off the request path: the composition root declares them as it admits a generation's auth
+/// instances (`busbar::root::min3_auth`, `declare_auth_carriers`).
+pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
+    let named: Vec<Box<str>> = carriers
+        .into_iter()
+        .filter_map(|carrier| http::HeaderName::from_bytes(carrier.as_bytes()).ok())
+        .map(|name| Box::from(name.as_str()))
+        .collect();
+    let known = crate::plane_driver::port::DECLARED_CARRIERS.load();
+    if named.iter().all(|name| known.contains(name)) {
+        return;
+    }
+    drop(known);
+    crate::plane_driver::port::DECLARED_CARRIERS.rcu(|known| {
+        let mut grown: Vec<Box<str>> = known.iter().cloned().collect();
+        for name in &named {
+            if !grown.contains(name) {
+                grown.push(name.clone());
+            }
+        }
+        grown.into_boxed_slice()
+    });
 }

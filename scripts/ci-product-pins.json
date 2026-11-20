@@ -283,13 +283,13 @@
     {
       "repo": "busbar-plane-decisions",
       "url": "https://github.com/GetBusbar/busbar-plane-decisions",
-      "commit": "31efc3de3dbef925dcc865bc1f807e0bac57036b",
+      "commit": "602b6d65796b9451c7afde32d5a75365b9f38583",
       "package": "busbar-plane-decisions-plugin",
       "kind": "plane",
       "alias": "decisions",
       "image": "libbusbar_plane_decisions_plugin.so",
       "declares": "plane-decisions/declares.json",
-      "lock_sha256": "fba53f80846b8df6da46173dbadcef548e5ac83df488187326c5802ccba5b605"
+      "lock_sha256": "714cd57be322c64d2dff296a970672a032bf00b2a45dd99e3aae209bf724830a"
     },
     {
       "repo": "busbar-plane-mcp",
@@ -344,13 +344,13 @@
     {
       "repo": "busbar-store-postgres",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres",
-      "commit": "99ce11cd9877983fcbf9ebe1c97fd9ffcea2c62c",
+      "commit": "af810f4ab8152068aedfc4608f5207aaa826d618",
       "package": "busbar-store-postgres-plugin",
       "kind": "store",
       "alias": "postgres",
       "image": "libbusbar_store_postgres_plugin.so",
       "declares": "store-postgres/declares.json",
-      "lock_sha256": "bbc4ae79f5723b2e661455489eab730791eb8c442e945303d88015ca7908d858",
+      "lock_sha256": "da2f407e3d9a1d8001da1a34fbea1c03793216c903c44e531d0125fd39b72e08",
       "former_names": [
         "busbar-store-postgres-plugin"
       ]
