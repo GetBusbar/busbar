@@ -218,6 +218,7 @@ pub(crate) fn judge(
                     .map(|field| (field.name.get(), field.value.get())),
                 |name| {
                     chain.reads_header(name)
+                        || chain.reads_key_carrier(name)
                         || cred_header.is_some_and(|header| header.eq_ignore_ascii_case(name))
                 },
             );
