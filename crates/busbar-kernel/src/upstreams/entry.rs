@@ -11,9 +11,9 @@
 //! ```yaml
 //! upstreams:
 //!   <name>:
-//!     url: https://upstream.example/api        # a network upstream, or
+//!     url: https://upstream.example/api         # a network upstream, or
 //!     command:                                # a stdio upstream core spawns
-//!       argv: [/opt/upstream/server, --flag]       # argv[0] absolute, never resolved through PATH
+//!       argv: [/opt/upstream/server, --flag]  # argv[0] absolute, never resolved through PATH
 //!       env: {API_KEY: <secret ref>}          # resolved through custody at spawn
 //!       cwd: /srv/upstream                    # absolute; absent = inherit busbar's
 //!       pin: {mechanism: local_program, key: /opt/upstream/server}   # or {mechanism: unpinned}; absent = unpinned
@@ -451,7 +451,7 @@ fn command(at: &str, value: &Value, refused: &mut Vec<String>) -> Option<StdioCo
 }
 
 /// `command.pin`: absent or `unpinned` = no approval claim; `local_program` = the local-program rules, enforced by
-/// core (tools_config.rs `validate_local_program`): `key` is exactly `argv[0]` and `cwd` is explicit and absolute.
+/// core: `key` is exactly `argv[0]` and `cwd` is explicit and absolute.
 fn pin(
     at: &str,
     value: Option<&Value>,
