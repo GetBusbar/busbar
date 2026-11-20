@@ -269,6 +269,12 @@ impl Listening {
                         drop(stream);
                         continue;
                     };
+                    // TCP_NODELAY on every accepted connection, as 1.5.5 set it: an answer that leaves in
+                    // more than one segment is never held behind the peer's delayed ACK. A socket that
+                    // refuses it is served anyway, as 1.5.5 served it.
+                    if let Err(e) = stream.set_nodelay(true) {
+                        tracing::debug!(error = %e, %peer, "listen: set_nodelay failed; continuing");
+                    }
                     if stream.set_nonblocking(true).is_ok() {
                         return Poll::Ready((stream, peer, slot));
                     }

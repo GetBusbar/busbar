@@ -105,6 +105,7 @@ pub(crate) fn toward(
     call: &Call<'_>,
     list: &[Pair<'_>],
 ) {
+    busbar_contract::work_count::tally(busbar_contract::work_count::Work::Crossing);
     if let Some(hook) = HOOK.get() {
         toward_cold(*hook, inst, method, session, call, list);
     }
@@ -127,6 +128,7 @@ fn toward_cold(
 /// (`ENTRY_OPEN`) and no row of the method table is held against it.
 #[inline(always)]
 pub(crate) fn toward_open(who: &Who<'_>, flags: u32, config: &[u8]) {
+    busbar_contract::work_count::tally(busbar_contract::work_count::Work::Crossing);
     if let Some(hook) = HOOK.get() {
         open_cold(*hook, who, flags, config);
     }
@@ -160,6 +162,7 @@ pub(crate) fn toward_start(
     head: &[u8],
     blob: Option<&[u8]>,
 ) {
+    busbar_contract::work_count::tally(busbar_contract::work_count::Work::Crossing);
     if let Some(hook) = HOOK.get() {
         start_cold(*hook, inst, method, mono_ns, head, blob);
     }
