@@ -152,7 +152,6 @@ impl SeatPool {
 
     /// Every need the seat's members open on: each member's own and each it rides. A need allocated
     /// beside this seat must be none of these.
-    #[must_use]
     pub fn needs(&self) -> impl Iterator<Item = NeedId> + '_ {
         self.members.iter().map(|member| member.need).chain(
             self.routes
