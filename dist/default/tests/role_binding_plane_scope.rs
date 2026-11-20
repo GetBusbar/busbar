@@ -285,11 +285,15 @@ tools:
       mechanism: cert_spki
     tools_allow:
       {GRANTED}:
-        schema_hash: "{granted}"
         description: "{DESCRIPTION}"
       {OTHER}:
-        schema_hash: "{other}"
         description: "{DESCRIPTION}"
+trust:
+  tools:
+    {SERVER}:
+      items:
+        {GRANTED}: "{granted}"
+        {OTHER}: "{other}"
 "#,
             key = key_file.display(),
             admin_sha256 = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes()),

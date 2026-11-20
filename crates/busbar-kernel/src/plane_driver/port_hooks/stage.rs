@@ -304,7 +304,10 @@ impl Effects for Observed<'_> {
             let mut facts = call::StageFacts::new();
             facts.push((abi::S_STAGE, FactVal::U(abi::STAGE_ROUTING)));
             facts.push((abi::S_ATTEMPT, FactVal::U(attempt.into())));
+            // The attempt's member: S_STAGE_MEMBER is the generic view's fact; S_STAGE_MODEL
+            // carries the same name for a hook built before it, until E01 phase 2 retires it.
             facts.push((abi::S_STAGE_MODEL, FactVal::Text(model.into())));
+            facts.push((abi::S_STAGE_MEMBER, FactVal::Text(model.into())));
             if let Some(remaining) = remaining {
                 facts.push((abi::S_REMAINING_CANDIDATES, FactVal::U(remaining as u64)));
             }
@@ -862,6 +865,94 @@ mod tests {
         unbilled.unit_opened();
         assert!(seen(&journal).is_empty());
         assert_eq!(held.rows().len(), 1);
+    }
+
+    /// ARCH-E13 (the generic hook view, docs/plugin-interface-1.6-growth.md "Hook (kind 4)"): a
+    /// routing tap is told the attempt's member as S_STAGE_MEMBER, the fact the shipped hooks read
+    /// (hook-webrequest's `stage.member`). S_STAGE_MODEL rides beside it until E01 phase 2.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_routing_tap_is_told_the_attempts_member() {
+        use super::{Observed, Stage};
+        use crate::config::{PromptAccess, UserAccess};
+        use crate::plane_driver::port_hooks::tests::{configured, Fixture};
+        use crate::plane_driver::port_hooks::{Candidates, Projection};
+        use crate::plane_driver::port_session::Effects;
+        use busbar_plugin_abi::kinds::hook::hook as abi;
+        use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
+        use busbar_ports::{CallCx, FactRef, FactVal};
+        use std::sync::Arc;
+
+        struct Tap(tokio::sync::mpsc::UnboundedSender<Vec<(u32, FactVal)>>);
+        impl HookPort for Tap {
+            fn points(&self) -> u32 {
+                1 << abi::POINT_NOTIFY
+            }
+            fn facts(&self) -> u64 {
+                0
+            }
+            fn on<'a>(&'a self, _: CallCx, _: u32, view: &'a HookView<'a>) -> HookCall<'a> {
+                let _ = self.0.send(
+                    view.signals
+                        .iter()
+                        .map(|(key, value)| {
+                            let value = match value {
+                                FactRef::U(n) => FactVal::U(*n),
+                                FactRef::Text(text) => FactVal::Text((*text).into()),
+                            };
+                            (*key, value)
+                        })
+                        .collect(),
+                );
+                HookCall::Done(Ok(HookAnswer {
+                    verb: abi::VERB_ABSTAIN,
+                    reject_status: None,
+                    order: Vec::new(),
+                    restrict: Vec::new(),
+                    message: None,
+                    rewrite: None,
+                }))
+            }
+        }
+        struct Quiet;
+        impl Effects for Quiet {
+            fn emit(&self, _: u64, _: &[u8]) {}
+        }
+
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let fixture = Fixture::new();
+        let mut selected = fixture.selected.clone();
+        selected.taps.routing = Arc::from([configured(
+            Arc::new(Tap(sent)),
+            PromptAccess::No,
+            UserAccess::No,
+        )]);
+        let stage = Stage {
+            selected: Arc::new(selected),
+            projection: Projection::default(),
+            candidates: Candidates::new(Vec::new()),
+            quantities: Arc::default(),
+            scope: Arc::default(),
+            dialect: Arc::from("test"),
+            principal: None,
+            request_id: 7,
+            context: fixture.context.clone(),
+            journal: None,
+            unit: busbar_contract::UnitKey::new(7),
+            early: None,
+            held: None,
+            no_unit: false,
+        };
+        let quiet = Quiet;
+        Observed::new(&quiet, stage).routing(1, "member-a", Some(2), Some("upstream_5xx"));
+        let signals = tokio::time::timeout(std::time::Duration::from_secs(1), received.recv())
+            .await
+            .expect("the routing tap fires")
+            .unwrap();
+        assert!(signals.contains(&(abi::S_STAGE, FactVal::U(abi::STAGE_ROUTING))));
+        assert!(
+            signals.contains(&(abi::S_STAGE_MEMBER, FactVal::Text("member-a".into()))),
+            "the routing tap names the attempt's member: {signals:?}"
+        );
     }
 
     #[test]
