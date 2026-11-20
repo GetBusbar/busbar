@@ -239,7 +239,7 @@ fn healthz_becomes(data: u16, status: u16, body: &str, why: &str) {
 }
 
 #[test]
-fn healthz_answers_200_after_an_apply_and_503_only_while_the_upstream_is_down() {
+fn e2e_health_after_apply_is_200_and_503_only_while_the_upstream_is_down() {
     let upstream = Upstream::start(0);
     let dir = std::env::temp_dir().join(format!(
         "busbar-e2e-health-after-apply-{}-{}",
