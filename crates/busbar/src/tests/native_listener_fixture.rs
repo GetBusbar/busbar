@@ -195,7 +195,10 @@ fn in_own_process() -> bool {
                 .expect("the fixture child's output")
                 .read_to_string(&mut output)
                 .expect("read the fixture child's output");
-            assert!(status.success(), "the fixture child failed: {status}: {output}");
+            assert!(
+                status.success(),
+                "the fixture child failed: {status}: {output}"
+            );
             assert!(
                 output.contains(WITNESS),
                 "the fixture child did not complete its exercise: {output}"
@@ -699,7 +702,10 @@ fn sealed(fixture: &NativeFixture) -> Vec<busbar_contract::caps::Outcome> {
 
 /// Wait until the money book holds more than `before` sealed records; then exactly the ones
 /// sealed since.
-async fn sealed_since(fixture: &NativeFixture, before: usize) -> Vec<busbar_contract::caps::Outcome> {
+async fn sealed_since(
+    fixture: &NativeFixture,
+    before: usize,
+) -> Vec<busbar_contract::caps::Outcome> {
     let _ = tokio::time::timeout(Duration::from_secs(10), async {
         while sealed(fixture).len() <= before {
             tokio::time::sleep(Duration::from_millis(20)).await;
