@@ -21,7 +21,12 @@ use busbar_plugin_abi::records::{Records, Reply, Writer};
 const POST: u32 = 1 << 2;
 
 fn admitted_route(r: &mut Reply, auth: u32) {
-    let rec = p::RouteRec { route: 1, methods: POST, flags: 0, auth };
+    let rec = p::RouteRec {
+        route: 1,
+        methods: POST,
+        flags: 0,
+        auth,
+    };
     r.put_pod_tail(t::D_ROUTE, &rec, b"/v1/x").unwrap();
     let mut body = Vec::new();
     for word in [1u32, 1, 1, 1] {
@@ -38,18 +43,42 @@ fn refused(r: &Reply) -> bool {
 fn a_describe_stating_a_retired_route_credential_header_is_refused() {
     let mut r = Reply::new();
     admitted_route(&mut r, 0);
-    r.put_pod(t::D_ROUTE_CALLER, &p::RouteCallerRec { route: 1, class: p::CALLER_ANYONE }).unwrap();
-    r.put_pod_tail(D_ROUTE_CRED_HEADER, &p::RouteHeaderRec { route: 1, _r: 0 }, b"x-signature")
-        .unwrap();
-    assert!(refused(&r), "D_ROUTE_CRED_HEADER is retired: core binds route auth in config (D6)");
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route: 1,
+            class: p::CALLER_ANYONE,
+        },
+    )
+    .unwrap();
+    r.put_pod_tail(
+        D_ROUTE_CRED_HEADER,
+        &p::RouteHeaderRec { route: 1, _r: 0 },
+        b"x-signature",
+    )
+    .unwrap();
+    assert!(
+        refused(&r),
+        "D_ROUTE_CRED_HEADER is retired: core binds route auth in config (D6)"
+    );
 }
 
 #[test]
 fn a_route_stating_the_ticket_mask_is_refused() {
     let mut r = Reply::new();
     admitted_route(&mut r, AUTH_PRINCIPAL | AUTH_TICKET);
-    r.put_pod(t::D_ROUTE_CALLER, &p::RouteCallerRec { route: 1, class: p::CALLER_HOLDER }).unwrap();
-    assert!(refused(&r), "the AUTH_* mask is retired: a route states only its caller class (D6)");
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route: 1,
+            class: p::CALLER_HOLDER,
+        },
+    )
+    .unwrap();
+    assert!(
+        refused(&r),
+        "the AUTH_* mask is retired: a route states only its caller class (D6)"
+    );
 }
 
 #[test]
