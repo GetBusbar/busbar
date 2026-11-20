@@ -350,8 +350,11 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         .clone();
     let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
 
+    // The boot's own I/O executor (`process_io.handle()` in `main.rs`), not the test's runtime:
+    // a configured secret reference resolves synchronously onto it, so on a current-thread test
+    // runtime it would wait on the one thread that is waiting (`auth.signing_key` never resolves).
     let (bootstrap, startup) = crate::root::min3_boot::prepare_bootstrap(
-        tokio::runtime::Handle::current(),
+        crate::root::connector::io_reactor(),
         process,
         images.clone(),
         &cfg,
