@@ -278,7 +278,7 @@ impl CompletingPhysicalRequest {
     }
 
     /// Core's answer before any 101 on this exact upgrade request (a 400 for a request that does not
-    /// ask to switch to websocket, a 501 when no admitted instance can carry it). Only an
+    /// ask for the route's upgrade, a 501 when no admitted transport can carry it). Only an
     /// authorization of this same request can produce it: no upgrade refusal is written before the
     /// route's auth chain, key policy and replay claim passed.
     pub fn refuse_upgrade(

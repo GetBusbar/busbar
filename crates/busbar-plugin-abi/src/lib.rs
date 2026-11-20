@@ -42,6 +42,8 @@ pub mod fail;
 pub mod fallback_usage;
 pub mod fp;
 pub mod host;
+#[cfg(feature = "json")]
+pub mod json;
 #[cfg(feature = "host")]
 pub mod host_side;
 pub mod kind;

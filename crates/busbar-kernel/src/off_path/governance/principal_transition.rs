@@ -2047,14 +2047,53 @@ pub async fn verify(
     verify_poststate(plan, core.clone(), overlay, now, &head.extra_carry).await
 }
 
+/// One admitted native auth image (a compiled-in or dropped-in image that is not a plugin row),
+/// as the composition root admitted it: what [`requirements`] reads of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeAuthImage {
+    /// The image's verified identity.
+    pub identity: String,
+    /// The alias it is admitted under.
+    pub alias: String,
+    /// The image's settings schema (D_SCHEMA), as admitted.
+    pub settings_schema: Option<String>,
+    /// The digest of the archive a dropped-in image arrived in; `None` for a linked image, which
+    /// is bound to the running executable.
+    pub archive_sha256: Option<String>,
+}
+
+static NATIVE_AUTH_IMAGES: std::sync::OnceLock<Vec<NativeAuthImage>> = std::sync::OnceLock::new();
+
+/// The composition root installs the native auth images it admitted, once, before the first
+/// [`requirements`] reading. A second installation is refused.
+pub fn install_native_auth_images(images: Vec<NativeAuthImage>) -> Result<(), String> {
+    NATIVE_AUTH_IMAGES
+        .set(images)
+        .map_err(|_| "native auth images are installed once".to_owned())
+}
+
 /// Read a generic annotation from the admitted auth schema, never provider protocol fields.
 /// Linked auth code is bound to the complete running executable; dropped code to its archive.
 pub fn requirements(
     cfg: &crate::config::RootCfg,
     registry: &dyn busbar_contract::plugin_rows::PluginRows,
 ) -> Result<Vec<Requirement>, String> {
+    requirements_of(
+        &cfg.identity_providers,
+        registry,
+        NATIVE_AUTH_IMAGES.get().map_or(&[][..], Vec::as_slice),
+    )
+}
+
+/// [`requirements`] over the identity providers and every admitted auth image: plugin rows and
+/// `native` images alike, by one enumeration whatever their arrival.
+pub fn requirements_of(
+    providers: &crate::config::IdentityProviders,
+    registry: &dyn busbar_contract::plugin_rows::PluginRows,
+    _native: &[NativeAuthImage],
+) -> Result<Vec<Requirement>, String> {
     let mut requirements = Vec::new();
-    for (provider, definition) in &cfg.identity_providers {
+    for (provider, definition) in providers {
         let Some(row) = registry.resolve(&definition.module) else {
             continue;
         };

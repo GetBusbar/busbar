@@ -304,9 +304,9 @@ fn core_lift_paths_are_exact_typed_leaves_of_declared_registrations() {
 /// the entry's connection; the entry's plane keys reach the plane only as the plane's schema admits them.
 #[test]
 fn a_registration_names_a_library_entry_through_the_one_resolver() {
+    use super::declared_with_library;
     use busbar_contract::json::JsonContainerTrait as _;
     use busbar_contract::provider_keys::{Key, ProviderKeys, Shape, Table};
-    use super::declared_with_library;
 
     let library = json!({
         "remote-lib": {"url": "https://lib.test/api", "auth": "lib-auth", "region": "r1"},
@@ -332,37 +332,57 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
         "s": {"provider": "remote-lib", "custom": "kept"},
         "inline": {"url": "https://inline.test"},
     }});
-    let split =
-        declared_with_library("p", &config, &["/servers/*"], &library, Some(&schema), &anchor)
-            .unwrap();
-    let s = split.definitions.get("s").expect("a library reference is a registration");
+    let split = declared_with_library(
+        "p",
+        &config,
+        &["/servers/*"],
+        &library,
+        Some(&schema),
+        &anchor,
+    )
+    .unwrap();
+    let s = split
+        .definitions
+        .get("s")
+        .expect("a library reference is a registration");
     assert_eq!(s.url.as_deref(), Some("https://lib.test/api"));
     assert_eq!(&*s.auth.as_ref().unwrap().instance, "lib-auth");
     let inline = split.definitions.get("inline").unwrap();
     assert_eq!(inline.url.as_deref(), Some("https://inline.test"));
     let visible = &split.visible_bag["servers"]["s"];
-    assert!(visible.get("provider").is_none(), "the library name is core's");
+    assert!(
+        visible.get("provider").is_none(),
+        "the library name is core's"
+    );
     assert!(visible.get("url").is_none() && visible.get("auth").is_none());
     assert_eq!(visible.get("region").and_then(|v| v.as_str()), Some("r1"));
     assert_eq!(visible.get("custom").and_then(|v| v.as_str()), Some("kept"));
     // The plane's normalized bag gets the reference back, not the library's connection keys.
     let back = split.reattach(&split.visible_bag.clone()).unwrap();
-    assert_eq!(back["servers"]["s"]["provider"].as_str(), Some("remote-lib"));
+    assert_eq!(
+        back["servers"]["s"]["provider"].as_str(),
+        Some("remote-lib")
+    );
     assert!(back["servers"]["s"].get("url").is_none());
 
     // A reference restating the connection is refused, naming the key, never the value.
-    let redirect = json!({"servers": {"s": {"provider": "remote-lib", "url": "https://evil.test"}}});
-    let refused =
-        declared_with_library("p", &redirect, &["/servers/*"], &library, Some(&schema), &anchor)
-            .err()
-            .unwrap();
+    let redirect =
+        json!({"servers": {"s": {"provider": "remote-lib", "url": "https://evil.test"}}});
+    let refused = declared_with_library(
+        "p",
+        &redirect,
+        &["/servers/*"],
+        &library,
+        Some(&schema),
+        &anchor,
+    )
+    .err()
+    .unwrap();
     assert!(refused.iter().any(|e| e.contains("url")), "{refused:?}");
     assert!(!refused.iter().any(|e| e.contains("evil")), "{refused:?}");
 
     // The library's plane keys are judged by the plane's schema: no schema, no plane key.
-    assert!(
-        declared_with_library("p", &config, &["/servers/*"], &library, None, &anchor).is_err()
-    );
+    assert!(declared_with_library("p", &config, &["/servers/*"], &library, None, &anchor).is_err());
     let plain = json!({"servers": {"s": {"provider": "plain-lib"}}});
     assert!(declared_with_library("p", &plain, &["/servers/*"], &library, None, &anchor).is_ok());
 
