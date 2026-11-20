@@ -77,6 +77,19 @@ pub fn set_pool_queued_depth(pool: &str, depth: u64) {
     with_queued_depth(pool, |d| *d = depth);
 }
 
+/// Moves the node's one live queue depth of `pool` by `delta` (a waiter parked `+1`, one leaving
+/// `-1`), saturating at empty, and returns the depth after the change. Every egress generation's
+/// walk reports here, so waiters parked across an apply (an old and a new generation, each with its
+/// own copy of the pool) are counted together.
+pub fn change_pool_queued_depth(pool: &str, delta: i64) -> u64 {
+    let mut after = 0;
+    with_queued_depth(pool, |d| {
+        *d = d.saturating_add_signed(delta);
+        after = *d;
+    });
+    after
+}
+
 /// The live queue depth of `pool` (`0` before its first queued request).
 pub(crate) fn queued_depth_of(pool: &str) -> u64 {
     QUEUED
