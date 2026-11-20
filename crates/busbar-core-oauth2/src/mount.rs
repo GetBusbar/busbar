@@ -3,9 +3,11 @@
 
 //! Mounting the issuer's routes: once, when the node starts, at FIXED paths. The public endpoints go
 //! on the data listener ([`seam_mount`]); the operator approval pages go on the admin listener
-//! ([`seam_mount_operator`]). Every handler reads the current generation and answers exactly as no
-//! route while the issuer is dormant, so a reload that wakes or stills it needs no remount. The
-//! handlers they reach are the request path, in [`super::routes`].
+//! ([`seam_mount_operator`]). Every handler reads the current generation, so a reload that wakes
+//! or stills the issuer needs no remount. While it is dormant, core binds a request to a public
+//! path as no route at all ([`seam_no_route`]): it is judged as an unknown path is, so the route
+//! table does not tell a caller which paths are the issuer's. The handlers still answer 404 should
+//! one be reached. The handlers they reach are the request path, in [`super::routes`].
 
 use busbar_contract::route::{RouteAuth, RouteMethod};
 use busbar_kernel::core_routes::CoreRouter;
@@ -16,6 +18,36 @@ use super::config::{
 };
 use super::operator::{consent_screen, consent_submit, device_decide, device_page};
 use super::routes::{authorize, forward};
+
+/// The paths [`seam_mount`] mounts, every one exact.
+pub(crate) const PUBLIC_PATHS: [&str; 8] = [
+    PAR_PATH,
+    METADATA_PATH,
+    JWKS_PATH,
+    AUTHORIZE_PATH,
+    TOKEN_PATH,
+    DEVICE_AUTHORIZATION_PATH,
+    REVOCATION_PATH,
+    REGISTER_PATH,
+];
+
+/// Whether a request matched to the public route at `path` is no route in the generation holding
+/// `handle` (`busbar_kernel::issuer::seam::IssuerSeam::no_route`): every path of a dormant issuer
+/// (or of a generation that built none), and the pushed authorization request endpoint unless the
+/// FAPI 2.0 posture is on. Core then binds the request as an unknown path, so its answer, the one
+/// 401 to a caller that has not authenticated and a 404 to one that has, is an unknown path's.
+pub(crate) fn seam_no_route(
+    handle: Option<&busbar_kernel::issuer::seam::IssuerHandle>,
+    path: &str,
+) -> bool {
+    if !PUBLIC_PATHS.contains(&path) {
+        return false;
+    }
+    match handle.and_then(super::issuer::serving) {
+        None => true,
+        Some(issuer) => path == PAR_PATH && !issuer.identity().fapi2(),
+    }
+}
 
 /// The public endpoints, on the data listener. The pushed authorization request endpoint is
 /// mounted too and answers as no route unless the FAPI 2.0 posture is on.
