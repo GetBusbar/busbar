@@ -439,10 +439,11 @@ impl<R: PluginRecords> StoreConnections<R> {
 
 /// Grants are custody: stored encrypted (core at-rest key), keyed by (plane plugin, plane instance **name**,
 /// caller subject hash, configured upstream name), never by a runtime id, so they survive restart, reconfigure
-/// and replicas. Never shown to any plane. Today's mcp door_connections / outbound_* services.
+/// and replicas. Never shown to any plane: a plane holds only the opaque connection state core answers.
 /// Round 21: "the upstream's configured auth instance" is `UpstreamDef.auth.instance` (§12.1); an upstream with
 /// no `auth`, or whose instance did not declare FB_LOGIN_REDIRECT, answers BEGIN `Err(RecordsDenied::Invalid)` and STATUS
-/// CONN_NONE. The implementing plugin is auth-oauth's `oauth-connection` style (§8.3 caller connections).
+/// CONN_NONE. The implementing instance is whichever auth-kind instance the upstream binds, through its
+/// caller-mode outbound style (§8.3 caller connections).
 impl<R: PluginRecords> StoreConnections<R> {
     /// BEGIN: runs the upstream's configured auth instance `login(Begin{connect: Some(upstream), redirect_uri:
     /// <public_url + UpstreamAuth.connect_callback>, ..})` with a core state key; the callback lands on the

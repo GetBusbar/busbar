@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::cost::{
     flat_card_present, representable_nano_rate, split_measurement_lane, split_plane_lane,
-    CellPrices, LaneClass, PlaneFees, RateCard, TierRates,
+    CellPrices, LaneClass, PlaneFees, RateCard,
 };
 
 /// COMPOSE one card map from the flat card and each plane's own card: a plane's lanes are qualified
@@ -67,6 +67,17 @@ impl RateCard {
             card.place_rate(cell, nanos);
         }
         card
+    }
+
+    /// This card with every named lane on it, priced or not: a lane configured with no unit is
+    /// named (every unit on it refuses as unpriced), never mistaken for a lane the card forgot.
+    fn naming<'l>(mut self, lanes: impl IntoIterator<Item = &'l str>) -> Self {
+        for lane in lanes {
+            if !self.prices.contains_key(lane) {
+                self.prices.insert(lane.to_string(), BTreeMap::new());
+            }
+        }
+        self
     }
 
     /// Resolve a card from rates ALREADY in integer nano-units per unit — for a holder whose rates

@@ -977,5 +977,9 @@ pub(crate) fn routes(
 }
 
 #[cfg(test)]
+#[path = "tests/one_authn_path.rs"]
+mod one_authn_path;
+
+#[cfg(test)]
 #[path = "tests/port_mount.rs"]
 mod tests;

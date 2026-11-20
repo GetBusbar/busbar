@@ -12,6 +12,9 @@ mod opening;
 
 pub use opening::{resolve, DialOpening, Lines};
 
+/// The names `plane_driver::port_services` still reads (until it names the datagram ones: NEEDS row, ARCH-E12).
+pub use self::{DatagramBridge as MediaBridge, DatagramRendezvous as MediaRendezvous};
+
 use busbar_plugin_abi::host_side::caller::BoxFut;
 
 use crate::plugin_records::RecordsDenied;
@@ -61,7 +64,7 @@ pub trait DatagramLeg: Send + Sync + 'static {
 /// A carrier's answer: the transport's RENDEZVOUS text and the leg it began.
 pub type Carried = (Box<str>, Box<dyn DatagramLeg>);
 
-/// The connector's datagram carriers. `accept` binds the route's media listener and begins
+/// The connector's datagram carriers. `accept` binds the route's datagram listener and begins
 /// `ROLE_DATAGRAM, CONN_ACCEPT` with the offer; `dial` begins `ROLE_DATAGRAM, CONN_DIAL` with `ConnInfo.head` =
 /// `opening`, which core has already checked. Each answers the transport's RENDEZVOUS text and the leg.
 pub trait DatagramCarrier: Send + Sync + 'static {
