@@ -690,3 +690,122 @@ fn a_login_client_that_differs_from_settings_is_refused() {
         "{err}"
     );
 }
+
+/// A 1.5.5 tool server's section, with `tools_allow` as written.
+fn tool_section(tools_allow: &str) -> String {
+    format!(
+        "tools:\n  hooks: [audit]\n  acme:\n    url: https://tools.example/mcp\n    pin: {{mechanism: \
+         unpinned}}\n    tools_allow:\n{tools_allow}"
+    )
+}
+
+#[test]
+fn a_1_5_5_tool_approval_moves_to_core_trust_items() {
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let (after, report) = passes(
+        &tool_section(&format!(
+            "      search: {{schema_hash: \"{digest}\", description: Search.}}\n      send: {{}}\n      \
+             blank: {{schema_hash: \"\"}}\n      odd: {{schema_hash: \"md5:1\"}}\n"
+        )),
+        &facts(),
+    )
+    .unwrap();
+    let items = after.at("trust").at("tools").at("acme").at("items");
+    assert_eq!(
+        items.at("search").as_str(),
+        Some(digest.as_str()),
+        "{after:?}"
+    );
+    for unapproved in ["send", "blank", "odd"] {
+        assert!(
+            items.get(unapproved).is_none(),
+            "{unapproved} approves nothing"
+        );
+    }
+    let allow = after.at("tools").at("acme").at("tools_allow");
+    for tool in ["search", "blank", "odd"] {
+        assert!(
+            allow.at(tool).get("schema_hash").is_none(),
+            "{tool}: {after:?}"
+        );
+    }
+    assert_eq!(
+        allow.at("search").at("description").as_str(),
+        Some("Search.")
+    );
+    assert!(allow.get("send").is_some(), "an allowed tool stays allowed");
+    assert!(after.at("trust").at("tools").get("hooks").is_none());
+    assert_eq!(
+        report
+            .iter()
+            .filter(|line| line.contains("trust.tools.acme.items.search"))
+            .count(),
+        1,
+        "{report:?}"
+    );
+    assert!(
+        report
+            .iter()
+            .any(|line| line.contains("tools.acme.tools_allow.odd")),
+        "{report:?}"
+    );
+    assert!(
+        report.iter().all(|line| !line.contains(&digest)),
+        "the report names places, never a digest: {report:?}"
+    );
+}
+
+#[test]
+fn a_held_trust_approval_is_kept_over_the_1_5_5_digest() {
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let held = format!("sha256:{}", "cd".repeat(32));
+    let (after, report) = passes(
+        &format!(
+            "{}trust:\n  tools:\n    acme:\n      items: {{search: \"{held}\"}}\n",
+            tool_section(&format!("      search: {{schema_hash: \"{digest}\"}}\n"))
+        ),
+        &facts(),
+    )
+    .unwrap();
+    assert_eq!(
+        after
+            .at("trust")
+            .at("tools")
+            .at("acme")
+            .at("items")
+            .at("search")
+            .as_str(),
+        Some(held.as_str()),
+        "the operator's approval in core's trust is never overwritten"
+    );
+    assert!(after
+        .at("tools")
+        .at("acme")
+        .at("tools_allow")
+        .at("search")
+        .get("schema_hash")
+        .is_none());
+    assert_eq!(
+        report
+            .iter()
+            .filter(|line| line.contains("trust.tools.acme.items.search"))
+            .count(),
+        1,
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_current_tools_section_is_the_planes_and_moves_nothing() {
+    let current = format!(
+        "tools:\n  format: 2\n  servers:\n    acme:\n      tools_allow:\n        search: \
+         {{schema_hash: \"sha256:{}\"}}\n",
+        "ab".repeat(32)
+    );
+    let (after, report) = passes(&current, &facts()).unwrap();
+    assert_eq!(after, value(&current));
+    assert!(
+        report.iter().all(|line| !line.contains("trust.tools")),
+        "{report:?}"
+    );
+}
