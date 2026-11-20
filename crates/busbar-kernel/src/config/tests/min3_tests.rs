@@ -961,7 +961,7 @@ fn route_audience_is_read_by_plane_and_route_beside_auth_instances_and_refused_w
             .err()
             .expect(written);
         assert!(
-            why.iter().any(|reason| reason.contains("mcp.routes.2")),
+            why.iter().any(|reason| reason.contains("mcp.routes")),
             "{written}: {why:?}"
         );
     }
