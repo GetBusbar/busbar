@@ -378,6 +378,7 @@ async fn admin_fixture() -> (
     let set = Arc::new(AuthSet {
         instances: BTreeMap::from([("provider-42".into(), instance(42, port.clone()))]),
         opened: vec!["provider-42".into()],
+        key_carriers: Default::default(),
         owners: Arc::new(AuthOwners {
             issued: owners.clone(),
             replay: owners.clone(),
@@ -754,6 +755,7 @@ async fn native_identity_without_grants_stays_identified_and_cannot_claim() {
     let set = Arc::new(AuthSet {
         instances: BTreeMap::from([("provider-42".into(), instance(42, port))]),
         opened: vec!["provider-42".into()],
+        key_carriers: Default::default(),
         owners: Arc::new(AuthOwners {
             issued: owners.clone(),
             replay: owners.clone(),
@@ -789,6 +791,7 @@ async fn missing_native_admin_coverage_refuses_candidate_construction() {
     let empty = Arc::new(AuthSet {
         instances: BTreeMap::new(),
         opened: Vec::new(),
+        key_carriers: Default::default(),
         owners: Arc::new(AuthOwners {
             issued: owners.clone(),
             replay: owners,
@@ -834,6 +837,7 @@ async fn an_operator_credential_with_settings_and_no_opened_instance_refuses_the
         Arc::new(AuthSet {
             instances: BTreeMap::new(),
             opened: Vec::new(),
+            key_carriers: Default::default(),
             owners: Arc::new(AuthOwners {
                 issued: owners.clone(),
                 replay: owners.clone(),
@@ -891,6 +895,7 @@ async fn the_default_admin_chain_with_no_operator_credential_installs_and_denies
     let empty = Arc::new(AuthSet {
         instances: BTreeMap::new(),
         opened: Vec::new(),
+        key_carriers: Default::default(),
         owners: Arc::new(AuthOwners {
             issued: owners.clone(),
             replay: owners,
