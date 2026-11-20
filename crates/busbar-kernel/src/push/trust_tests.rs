@@ -19,8 +19,8 @@ use crate::plugin_records::RecordsDenied;
 /// A self-signed CA, as an operator writes it at `agents.push.ca`.
 fn ca() -> (String, Vec<u8>) {
     let key = rcgen::KeyPair::generate().expect("a key");
-    let mut params =
-        rcgen::CertificateParams::new(vec!["Push Root".to_owned()]).expect("certificate parameters");
+    let mut params = rcgen::CertificateParams::new(vec!["Push Root".to_owned()])
+        .expect("certificate parameters");
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     params.not_before = rcgen::date_time_ymd(2020, 1, 1);
     params.not_after = rcgen::date_time_ymd(2045, 1, 1);
@@ -31,7 +31,8 @@ fn ca() -> (String, Vec<u8>) {
 /// Instance 9's settings with `pem` bound at the CA position: `{"$trust": 1}` is what the plane reads.
 fn bound(pem: &str) -> Binder {
     let binder = Binder::new(Arc::new(Sugars::default()), Vec::new());
-    let settings = busbar_contract::json::to_vec(&json!({"agents": {"push": {"ca": pem}}})).unwrap();
+    let settings =
+        busbar_contract::json::to_vec(&json!({"agents": {"push": {"ca": pem}}})).unwrap();
     binder
         .bind(9, &settings, &[], &["/agents/push/ca"], &[], &[])
         .expect("the CA binds");
@@ -66,7 +67,8 @@ fn a_named_ca_is_resolved_for_its_instance_and_taken_out_of_the_tail() {
     let (pem, der) = ca();
     let binder = bound(&pem);
     let who = crate::push::tests::caller("p", "a2a", 9);
-    let (kept, anchor) = pinned(&binder, &who, &push(&[Some(1)])).expect("the CA is the instance's");
+    let (kept, anchor) =
+        pinned(&binder, &who, &push(&[Some(1)])).expect("the CA is the instance's");
     assert_eq!(anchor.expect("pinned").der, vec![der]);
     assert_eq!(
         tags(kept.as_bytes()),

@@ -18,18 +18,16 @@ use crate::plane_driver::{MemberRoute, ResponseKeep};
 impl SeatPool {
     /// The pool `instance` walks over `upstreams`, each upstream's `tls.client_identity` resolved through the
     /// process's secret custody (by reference, under the core secret deadline, exactly as every core secret
-    /// resolves), read under `sugars`: the secret shorthand of the generation this pool is composed for, never
-    /// what the last admission left on the live secret axis.
+    /// resolves). A reference is resolved as written (the generation's grammar already read it when the
+    /// registration was typed), so no grammar is read here, least of all the live secret axis.
     ///
     /// # Errors
     /// As [`Self::presenting`].
     pub fn of(
         instance: &str,
         upstreams: &crate::upstreams::ConfiguredUpstreams,
-        sugars: &busbar_contract::secret_ref::Sugars,
     ) -> Result<Self, String> {
-        let custody =
-            crate::config::secret::SecretResolver::builtins_only().with_sources(sugars.clone());
+        let custody = crate::config::secret::SecretResolver::builtins_only();
         Self::presenting(instance, upstreams, &custody)
     }
 
