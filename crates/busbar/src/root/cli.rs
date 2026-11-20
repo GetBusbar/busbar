@@ -132,6 +132,9 @@ pub(crate) enum Parsed {
 pub(crate) struct Argv {
     pub(crate) config: Option<String>,
     pub(crate) providers: Option<String>,
+    /// `--providers` was on the command line. `providers` may instead hold a 1.5.5 launcher's
+    /// `BUSBAR_PROVIDERS` path, which is not the flag (1.5.5 had none).
+    providers_flag: bool,
     pub(crate) ignore_overlay: bool,
     /// `--stdio`: serve the one configured plane line route on stdin/stdout (WP1-GAP r3 §1.3).
     pub(crate) stdio: bool,
@@ -148,7 +151,7 @@ pub(crate) struct Argv {
 impl Argv {
     /// Whether `--providers` was given (1.5.5 had no such flag).
     pub(crate) fn providers_flag_given(&self) -> bool {
-        self.providers.is_some()
+        self.providers_flag
     }
 
     pub(crate) fn parse(args: impl IntoIterator<Item = impl Into<std::ffi::OsString>>) -> Self {
@@ -186,6 +189,7 @@ impl Argv {
                 }
                 (OPTION_PROVIDERS, _) => {
                     argv.providers = Some(argv.value(&mut parser, PATH_VALUES, false));
+                    argv.providers_flag = true;
                 }
                 (OPTION_LOG, _) => {
                     let value = argv.value(&mut parser, LOG_VALUE, false);
@@ -747,6 +751,7 @@ impl busbar_kernel::appbuild::RootRules for InventoryRead {
 fn list_plugins_config(
     config_path: &std::path::Path,
     providers: Option<&std::path::Path>,
+    providers_flag: bool,
 ) -> Result<(config::PluginsCfg, Option<String>), String> {
     if !config_path.exists() {
         eprintln!(
@@ -757,12 +762,8 @@ fn list_plugins_config(
     }
     // Report mode: a plan the migration refuses (boot would refuse it in the same words) is printed as
     // an inventory line, and the document is then read as written.
-    match crate::root::migrate::plan_for_validate(
-        config_path,
-        providers.is_some(),
-        false,
-        "inventoried",
-    ) {
+    match crate::root::migrate::plan_for_validate(config_path, providers_flag, false, "inventoried")
+    {
         Ok(lines) => {
             for line in lines {
                 println!("migration: {line}");
@@ -817,6 +818,7 @@ fn list_plugins_command() -> i32 {
     let (plugins_cfg, store_ref) = match list_plugins_config(
         &config_path,
         argv.providers.as_deref().map(std::path::Path::new),
+        argv.providers_flag_given(),
     ) {
         Ok(c) => c,
         Err(e) => {

@@ -32,8 +32,8 @@ fn list_plugins_refuses_a_config_that_exists_but_cannot_be_parsed() {
     std::fs::create_dir_all(&dir).unwrap();
     let broken = dir.join("config.yaml");
     std::fs::write(&broken, "plugins: [this is: not: valid\n  - {\n").unwrap();
-    let refused = super::list_plugins_config(&broken, None);
-    let absent = super::list_plugins_config(&dir.join("absent.yaml"), None);
+    let refused = super::list_plugins_config(&broken, None, false);
+    let absent = super::list_plugins_config(&dir.join("absent.yaml"), None, false);
     std::fs::remove_dir_all(&dir).ok();
     let message = refused.expect_err("a broken config must refuse, not inventory the default dir");
     assert!(message.contains("BUSBAR-3016"), "{message}");
