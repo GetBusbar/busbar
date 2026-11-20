@@ -1195,6 +1195,93 @@ mod carriers {
         }
     }
 
+    /// OWED-095 F:139 (cut-root/TESTS.tsv:408, IF §12.23 / C-LINE-CARRIER): a native line arrival
+    /// carries its carrier id in the typed carrier field (`PlaneIn.carrier`), set only by the host
+    /// line carrier (`PortSeat::answer_line`); every other arrival on the same seat, a data request
+    /// the plane serves and a refusal it renders, carries 0.
+    #[test]
+    fn a_line_arrival_carries_its_carrier_id_in_the_typed_field() {
+        let plane = Recording::new(vec![
+            route(LINE, ROUTE_LINE, AUTH_PRINCIPAL, "/line"),
+            route(CLAIM, 0, AUTH_PRINCIPAL, "/claim"),
+        ]);
+        let seat = PortSeat {
+            public_url: None,
+            image: Arc::new(
+                crate::plane_driver::image_identity::PlaneImageIdentity::new(
+                    "carrier-field".into(),
+                    None,
+                )
+                .unwrap(),
+            ),
+            instance: "carrier-field".into(),
+            request_routes: Arc::new(
+                crate::plane_driver::request_admission::RequestRoutes::new(
+                    "carrier-field",
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap(),
+            ),
+            channel_budget: crate::channels::budget::ChannelBudget::new().instance(),
+            driver: Arc::new(driver_of(&plane)),
+            audience: None,
+            intents: Arc::new(NoIntents),
+            who: Namespace {
+                plugin: Arc::from("carrier-field"),
+                name: Arc::from("carrier-field"),
+                instance: 1,
+                slot: 1,
+            },
+            upstream: None,
+            carrier: None,
+        };
+
+        let carrier = NonZeroU64::new(7).unwrap();
+        let from = LineCaller {
+            principal: Arc::from("key-alice"),
+            authenticated: true,
+        };
+        let input = crate::plane_driver::SessionInput {
+            bytes: b"{\"op\":1}".to_vec(),
+            custody: None,
+        };
+        let _ = core().block_on(seat.answer_line(carrier, 9, input, &from));
+        let line = plane.take();
+        assert!(
+            line.iter().any(|c| c.call == "request"),
+            "the line is served: {line:?}"
+        );
+        for c in &line {
+            assert_eq!(
+                (c.route, c.carrier),
+                (LINE, 7),
+                "a line arrival carries its carrier's id"
+            );
+        }
+
+        let budget = ProcessAdmission::with_limits(4, 64, 8);
+        for (case, creds) in [
+            ("a served data request", keyed("key-alice")),
+            ("a rendered refusal", anonymous()),
+        ] {
+            let _ = core().block_on(seat.driver.serve(serve_in(
+                &budget, CLAIM, "/claim", creds, None,
+            )));
+            let crossed = plane.take();
+            assert!(!crossed.is_empty(), "{case}: the plane was crossed");
+            for c in &crossed {
+                assert_eq!(
+                    (c.route, c.carrier),
+                    (CLAIM, 0),
+                    "{case}: a {} crossing that is no line carries 0",
+                    c.call
+                );
+            }
+        }
+    }
+
     /// OWED-095 D:84 (cut/TESTS.tsv:641): the port lends a plane no caller reference. On a
     /// governed unit and on an ungoverned request alike, the plane's request is handed the
     /// verified identity records (one ID_SUBJECT, LEDGER S-C8) and nothing else of the caller:
