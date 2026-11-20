@@ -53,7 +53,9 @@ fn a_moved_registration_with_the_operators_values_is_accepted_and_judged() {
         .reattach(&json!({"servers": {"t1": {"url": "ftp://files.example/mcp"}}}))
         .expect_err("the moved registration is judged exactly as an authored one");
     assert!(
-        refused.iter().any(|error| error.contains("must be an `http://`")),
+        refused
+            .iter()
+            .any(|error| error.contains("must be an `http://`")),
         "{refused:?}"
     );
 }
@@ -94,6 +96,8 @@ fn a_retained_registration_restated_is_refused() {
     );
     // The retained url is not a value a plane may move into another registration either.
     assert!(split
-        .reattach(&json!({"servers": {"s": {"label": "new"}, "s2": {"url": "https://a.example/mcp"}}}))
+        .reattach(
+            &json!({"servers": {"s": {"label": "new"}, "s2": {"url": "https://a.example/mcp"}}})
+        )
         .is_err());
 }

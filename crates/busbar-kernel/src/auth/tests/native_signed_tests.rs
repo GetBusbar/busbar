@@ -478,12 +478,12 @@ async fn a_stale_timestamp_is_the_one_401() {
 async fn a_replay_is_the_one_401() {
     let ingress = ingress();
     let received = webhook("msg_1", NOW, BODY);
-    assert!(ingress.admit(&received).await.is_ok());
+    assert!(ingress.admits(&received).await);
     let why = refused(&ingress, &received).await;
     assert_eq!(why, SignedRefused::Replayed);
     the_one_401(why);
     // Another message of the same second is not a replay.
-    assert!(ingress.admit(&webhook("msg_2", NOW, BODY)).await.is_ok());
+    assert!(ingress.admits(&webhook("msg_2", NOW, BODY)).await);
 }
 
 #[tokio::test]
@@ -497,7 +497,7 @@ async fn a_modified_body_is_the_one_401_and_is_never_handed_on() {
     assert_eq!(why, SignedRefused::BadSignature);
     the_one_401(why);
     // The refused request claimed nothing: the sender's true message is still admitted.
-    assert!(ingress.admit(&webhook("msg_1", NOW, BODY)).await.is_ok());
+    assert!(ingress.admits(&webhook("msg_1", NOW, BODY)).await);
 }
 
 #[tokio::test]
@@ -507,7 +507,7 @@ async fn a_body_over_the_bound_is_refused_before_any_verifier_runs() {
     let why = refused(&ingress, &webhook("msg_1", NOW, &big)).await;
     assert_eq!(why, SignedRefused::TooLarge);
     assert_eq!(
-        ingress.verifier.calls(),
+        ingress.sender.calls(),
         0,
         "no verifier is handed more than its signature covers"
     );
