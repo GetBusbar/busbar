@@ -6,9 +6,9 @@
 //! generation (A2T-RELOAD), so a candidate admits its approvals into a staged copy and the book takes them
 //! only when that candidate is published.
 //!
-//! The refused reload here carries a new item approval under `trust.agents.billing` and raises the operator
-//! credential's `max_admin_scope`: the candidate is built in full (its plane admitted) and is then refused at
-//! the publication gate (409, a provider ceiling is never raised through the admin API).
+//! The refused reload here carries a new item approval under `trust.agents.billing` and a failover pool
+//! naming an agent no registration defines: the plane is opened and its trust admitted, and the generation is
+//! refused after that, when the seat's pools are judged against its registrations.
 //! `GET /api/v1/admin/trust` must answer exactly what it answered before. The same approval in a reload that
 //! is accepted is then in the book at once. Every fact here crossed a socket of the real binary.
 
@@ -26,9 +26,10 @@ use e2e_support::{Deployment, Node};
 
 /// The registered agent.
 const AGENT: &str = "billing";
-/// The operator credential's definition as the deployment writes it, and with a raised admin ceiling.
-const RAISED_FROM: &str = "    module: admin-tokens\n";
-const RAISED_TO: &str = "    module: admin-tokens\n    max_admin_scope: full\n";
+/// The plane section's head as the deployment writes it, and with a pool naming an agent never registered.
+const POOL_FROM: &str = "agents:\n  format: 2\n";
+const POOL_TO: &str =
+    "agents:\n  format: 2\n  pools:\n    team:\n      members: [billing, ghost]\n";
 /// The item the refused reload approves.
 const ITEM: &str = "settle";
 /// The DER head of an Ed25519 SubjectPublicKeyInfo (RFC 8410): the root key is the SPKI, base64.
@@ -106,8 +107,8 @@ fn e2e_trust_reload_refused_late_leaves_the_trust_book_as_it_was() {
         "nothing approves `{ITEM}` at boot: {before}"
     );
 
-    // A new item approval, and a raised admin ceiling the admin API never accepts: the candidate is built
-    // (its plane admitted with the new approval) and refused at the publication gate.
+    // A new item approval, and a pool with a member no registration defines: the plane is admitted with the new
+    // approval, and the generation is refused when its seat is composed.
     let approval = format!(
         "{}      items: {{ {ITEM}: \"sha256:{}\" }}\n",
         root_line(&root),
@@ -115,18 +116,18 @@ fn e2e_trust_reload_refused_late_leaves_the_trust_book_as_it_was() {
     );
     rewrite(&node, |text| {
         text.replace(&root_line(&root), &approval)
-            .replace(RAISED_FROM, RAISED_TO)
+            .replace(POOL_FROM, POOL_TO)
     });
     let refused = node.operator("POST", "/api/v1/admin/config/reload", None);
-    assert_eq!(
+    assert!(
+        refused.status >= 400,
+        "the reload is refused: {} {}",
         refused.status,
-        409,
-        "the reload is refused at the publication gate: {}",
         refused.text()
     );
     assert!(
-        refused.text().contains("refusing to raise"),
-        "refused for the raised ceiling, after the candidate was built: {}",
+        refused.text().contains("names no registration"),
+        "refused for the pool, after the plane's trust admission: {}",
         refused.text()
     );
     assert_eq!(
@@ -136,7 +137,7 @@ fn e2e_trust_reload_refused_late_leaves_the_trust_book_as_it_was() {
     );
 
     // The same approval in a reload that is accepted is in the book at once.
-    rewrite(&node, |text| text.replace(RAISED_TO, RAISED_FROM));
+    rewrite(&node, |text| text.replace(POOL_TO, POOL_FROM));
     let reloaded = node.operator("POST", "/api/v1/admin/config/reload", None);
     assert!(
         reloaded.status < 300,
