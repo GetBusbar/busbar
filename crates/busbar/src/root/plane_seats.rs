@@ -671,6 +671,52 @@ fn member_tiers(pool: &busbar_contract::yaml::Value) -> Vec<u32> {
     }
 }
 
+/// A section pool's core-owned `breaker:` block (the top-level pools' key), lifted off before the
+/// plane sees its section ([`plane_section`]).
+const SECTION_POOL_BREAKER_KEY: &str = "breaker";
+
+/// The section a plane is handed: as written, with each section pool's core-owned words lifted off.
+/// Its `breaker:` block goes to its walk, never to the plane; each member reaches the plane as its
+/// bare name (its tier is the walk's). A section that states no pool is handed as written.
+pub(crate) fn plane_section(
+    section: &busbar_contract::yaml::Value,
+) -> busbar_contract::yaml::Value {
+    use busbar_contract::section::{
+        POOL_MEMBERS_KEY, POOL_MEMBER_MODEL_KEY, POOL_MEMBER_NAME_KEY, RESERVED_POOLS_KEY,
+    };
+    use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
+    let mut handed = section.clone();
+    let Some(pools) = handed
+        .get_mut(RESERVED_POOLS_KEY)
+        .and_then(|pools| pools.as_mapping_mut())
+    else {
+        return handed;
+    };
+    for pool in pools.values_mut() {
+        let Some(fields) = pool.as_mapping_mut() else {
+            continue;
+        };
+        fields.remove_key(SECTION_POOL_BREAKER_KEY);
+        let Some(members) = fields
+            .get_key_mut(POOL_MEMBERS_KEY)
+            .and_then(|members| members.as_sequence_mut())
+        else {
+            continue;
+        };
+        for member in members.iter_mut() {
+            let bare = member
+                .get(POOL_MEMBER_NAME_KEY)
+                .or_else(|| member.get(POOL_MEMBER_MODEL_KEY))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if let Some(bare) = bare {
+                *member = Value::from(bare);
+            }
+        }
+    }
+    handed
+}
+
 /// The section pools this seat walks: each pool keeps only its members that are walked URL
 /// registrations (a command is never walked; it is reached by registration selection). A pool
 /// left with no walked member is no walk. Each kept pool joins egress beside the registration pool.
