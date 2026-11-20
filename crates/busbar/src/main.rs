@@ -2221,6 +2221,11 @@ pub(crate) mod native_listener_fixture;
 #[path = "tests/native_unit_records.rs"]
 mod native_unit_records;
 
+/// RSS-PER-CALL: a served, priced, settled call leaves no live heap behind, on the fixture.
+#[cfg(all(test, distribution_root, unix, not(target_env = "msvc")))]
+#[path = "tests/native_retained_memory.rs"]
+mod native_retained_memory;
+
 #[cfg(all(test, unix))]
 #[test]
 fn root_listeners_keep_the_connector_connection_bound() {

@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! RSS-PER-CALL: a served, priced, settled chat call leaves nothing behind in the node's process
+//! memory. Driven on the shared native-listener fixture (`native_listener_fixture.rs`): the real
+//! native data listener, the application Store (a separately built image whose rows live outside
+//! this process's allocator), its money book and the linked LLM plane serving one priced model
+//! from a kept-alive loopback upstream, under one minted key.
+//!
+//! The 50,000-call soak of CHAT-8K-CAP (`wip/CHAT-8K-CAP-soak`) measured the node's resident
+//! memory growing about 2 KB a call, against the soak's bound of 8 MiB over 40,000 calls (under
+//! 210 bytes a call). This test counts the process's live heap bytes (the test build's counting
+//! allocator, `crate::GLOBAL`) instead of `VmRSS`: after [`WARM`] calls, every one of them
+//! answered, retired and settled, and again after [`CALLS`] more. The bytes still held per call
+//! between the two readings stay under the soak's own bound, [`PER_CALL_BOUND`]. Bounded
+//! structures (the audit ring of `AUDIT_RING` records, pools, caches) are full before the first
+//! reading: [`WARM`] is past the largest of them a call fills one entry of.
+
+use super::*;
+
+use crate::native_listener_fixture::{with_native_fixture_serving, NativeFixture, RateCard};
+
+/// The model the fixture's plane serves, the only lane the card prices.
+const MODEL: &str = "fixture-model";
+/// The calls before the first reading: past the audit ring (`AUDIT_RING`, 1,024 records), the
+/// largest bounded structure a served call adds one entry to.
+const WARM: usize = 1_200;
+/// The calls between the two readings.
+const CALLS: usize = 1_600;
+/// Calls in flight at once, each client on its own kept-alive connection.
+const CLIENTS: usize = 4;
+/// The soak's bound (CHAT-8K-CAP, card SPEED-USAGECUST's number): 8 MiB over 40,000 calls.
+const PER_CALL_BOUND: i128 = 8 * 1024 * 1024 / 40_000;
+/// How long the node is given to retire and settle what it served before a reading.
+const SETTLE: Duration = Duration::from_secs(20);
+
+/// The chat answer the upstream gives every call.
+const ANSWER: &str = r#"{"id":"chatcmpl-retained","object":"chat.completion","created":1,"model":"fixture-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#;
+
+/// A loopback upstream that keeps every connection and answers each request on it with
+/// [`ANSWER`].
+async fn kept_alive_upstream() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the loopback upstream");
+    let url = format!("http://{}", listener.local_addr().expect("its address"));
+    tokio::spawn(async move {
+        while let Ok((mut conn, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buffered = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let head = loop {
+                        if let Some(at) = buffered.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break at + 4;
+                        }
+                        match conn.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buffered.extend_from_slice(&chunk[..n]),
+                        }
+                    };
+                    let length = String::from_utf8_lossy(&buffered[..head])
+                        .to_ascii_lowercase()
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    while buffered.len() < head + length {
+                        match conn.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buffered.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    buffered.drain(..head + length);
+                    let answer = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                         content-length: {}\r\n\r\n{ANSWER}",
+                        ANSWER.len()
+                    );
+                    if conn.write_all(answer.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    url
+}
+
+/// The process's live heap bytes, as the counting allocator sees them.
+fn live_heap() -> i128 {
+    let stats = crate::GLOBAL.stats();
+    stats.bytes_allocated as i128 - stats.bytes_deallocated as i128
+        + stats.bytes_reallocated as i128
+}
+
+/// `calls` priced chat calls on `key`, [`CLIENTS`] at a time; every one is answered 200.
+async fn serve(client: &reqwest::Client, addr: std::net::SocketAddr, key: &str, calls: usize) {
+    let mut clients = tokio::task::JoinSet::new();
+    for lane in 0..CLIENTS {
+        let client = client.clone();
+        let key = key.to_owned();
+        let share = calls / CLIENTS + usize::from(lane < calls % CLIENTS);
+        clients.spawn(async move {
+            for _ in 0..share {
+                let response = client
+                    .post(format!("http://{addr}/v1/chat/completions"))
+                    .bearer_auth(&key)
+                    .json(&serde_json::json!({
+                        "model": MODEL,
+                        "messages": [{"role": "user", "content": "hi"}],
+                    }))
+                    .send()
+                    .await
+                    .expect("the chat call is answered");
+                let status = response.status();
+                let body = response.bytes().await.expect("the whole answer reads");
+                assert_eq!(
+                    status,
+                    200,
+                    "every call is served: {}",
+                    String::from_utf8_lossy(&body)
+                );
+            }
+        });
+    }
+    while let Some(joined) = clients.join_next().await {
+        joined.expect("a client finishes its calls");
+    }
+}
+
+/// Wait until every unit the node served is retired and the money book has nothing unsettled
+/// (bounded by [`SETTLE`]); then the live heap bytes. Whether it settled is handed back too.
+async fn settled_heap(fixture: &NativeFixture) -> (i128, bool) {
+    let governance = fixture
+        .app
+        .load()
+        .governance
+        .clone()
+        .expect("the App governs its money on the application Store");
+    let settled = tokio::time::timeout(SETTLE, async {
+        while fixture.node.native_pending() != 0
+            || fixture.node.terminal_pending() != 0
+            || governance.has_unsettled_persistence()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .is_ok();
+    // The node's own pulses after the last settlement (audit queue, notary, cut) run once more.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    (live_heap(), settled)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_served_priced_call_leaves_no_memory_behind() {
+    let upstream = kept_alive_upstream().await;
+    let card = RateCard {
+        lanes: serde_json::json!({ MODEL: { "units": {
+            "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000,
+        } } }),
+        per_request_fee: 0,
+    };
+    with_native_fixture_serving(card, MODEL, &upstream, |fixture| async move {
+        let key = fixture.mint("rss-per-call").await;
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let client = reqwest::Client::builder()
+            .pool_max_idle_per_host(CLIENTS)
+            .build()
+            .expect("the client builds");
+
+        serve(&client, addr, &key, WARM).await;
+        let (warm, warm_settled) = settled_heap(&fixture).await;
+        serve(&client, addr, &key, CALLS).await;
+        let (last, last_settled) = settled_heap(&fixture).await;
+
+        let per_call = (last - warm) / CALLS as i128;
+        println!(
+            "native_retained_memory: live heap {warm} B after {WARM} calls (settled: \
+             {warm_settled}), {last} B after {CALLS} more (settled: {last_settled}): {per_call} \
+             B a call"
+        );
+        assert!(
+            per_call < PER_CALL_BOUND,
+            "each served call left {per_call} B of live heap behind (bound {PER_CALL_BOUND} B): \
+             {warm} B after {WARM} calls (settled: {warm_settled}), {last} B after {CALLS} more \
+             (settled: {last_settled})"
+        );
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}
