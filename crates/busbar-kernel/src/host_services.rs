@@ -3136,7 +3136,8 @@ impl KernelServices {
         }
     }
 
-    fn now(&self) -> Reading {
+    /// `clock.now`: the kernel's one clock. Never pends.
+    pub fn now(&self) -> Reading {
         let wall = crate::store::now_ns();
         let mono_ns = self
             .mono_ns
@@ -3148,7 +3149,8 @@ impl KernelServices {
         }
     }
 
-    fn dest_judge(&self, dest: &str, class: u32, flags: u32, later: Option<Later>) -> Ran {
+    /// `dest.judge`: judge `dest` against egress class `class`'s rules.
+    pub fn dest_judge(&self, dest: &str, class: u32, flags: u32, later: Option<Later>) -> Ran {
         let resolve = flags & svc::DEST_RESOLVE != 0;
         let refuse_private = flags & svc::DEST_REFUSE_PRIVATE != 0;
         let explain = flags & svc::DEST_EXPLAIN != 0;
@@ -3203,7 +3205,8 @@ impl KernelServices {
         }
     }
 
-    fn records_get(&self, caller: &Caller, kind: &str, key: &[u8], later: Later) -> Ran {
+    /// `records.get`: `caller`'s record of `kind` under `key`, its own queued writes first.
+    pub fn records_get(&self, caller: &Caller, kind: &str, key: &[u8], later: Later) -> Ran {
         match self.native_records(caller, kind) {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(records)) => {
@@ -3233,7 +3236,8 @@ impl KernelServices {
         Ran::Now(self.unbound(caller, kind))
     }
 
-    fn records_list(&self, caller: &Caller, list: RecordsList, later: Later) -> Ran {
+    /// `records.list`: `caller`'s records of `kind` under `prefix`, after `after`, in key order.
+    pub fn records_list(&self, caller: &Caller, list: RecordsList, later: Later) -> Ran {
         match self.native_records(caller, &list.kind) {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(records)) => {
