@@ -505,6 +505,7 @@ impl Egress {
                 credential_refused: false,
                 sent: false,
                 failed: None,
+                probe_read: None,
             }),
             probe_of: None,
             described: None,
