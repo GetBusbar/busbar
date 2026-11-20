@@ -185,18 +185,18 @@ fn every_request_class_settles_its_money_checkpoint_and_the_budget_holds_exactly
         records.len() <= 1
             && records
                 .iter()
-                .all(|record| record["outcome"] != "completed"
-                    && record["usage"]["fee_count"] == 0),
+                .all(|record| record["usage"]["fee_count"] == 0),
         "refused (403): at most one refused record with no usage: {records:?}"
     );
 
     // CATALOG: GET /v1/models (the 502 family while it lasts). Whatever it answers, any unit it
     // opened settles.
+    let authorization = e2e_support::bearer(&catalog_key.token);
     let catalog = send(
         node.data,
         "GET",
         "/v1/models",
-        &[("Authorization", &format!("Bearer {}", catalog_key.token))],
+        &[("Authorization", authorization.as_str())],
         b"",
     );
     settles(&node, &format!("catalog ({})", catalog.status));

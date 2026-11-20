@@ -55,10 +55,16 @@ fn need_child_with_any_other_field_set_is_invalid() {
         ("secret", need(0, 0, 0, 1, 0, [PAYLOAD, E, E, E])),
         ("trust", need(0, 0, 0, 0, 1, [PAYLOAD, E, E, E])),
         ("flags", need(1, 0, 0, 0, 0, [PAYLOAD, E, E, E])),
-        ("egress flags", need(1 << 16, 0, 0, 0, 0, [PAYLOAD, E, E, E])),
+        (
+            "egress flags",
+            need(1 << 16, 0, 0, 0, 0, [PAYLOAD, E, E, E]),
+        ),
         ("arg1", need(0, 0, 0, 0, 0, [PAYLOAD, b"decisions", E, E])),
         ("arg2", need(0, 0, 0, 0, 0, [PAYLOAD, E, b"route", E])),
-        ("arg3", need(0, 0, 0, 0, 0, [PAYLOAD, E, E, b"https://x.test/"])),
+        (
+            "arg3",
+            need(0, 0, 0, 0, 0, [PAYLOAD, E, E, b"https://x.test/"]),
+        ),
     ];
     for (field, body) in cases {
         assert_eq!(
