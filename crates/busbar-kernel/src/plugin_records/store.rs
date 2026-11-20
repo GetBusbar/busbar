@@ -4,10 +4,11 @@
 //! [`StoreRecords`]: the plugin-records namespace over the configured store, through CoreStore (IF §12.5).
 //!
 //! Layout. One host-private scope per (stamp name, configured instance name), framed so no two pairs share it;
-//! under it, two schemas: [`RECORDS`] (plain records) and [`CHAINS`] (host chains, chain.rs). Every key starts
-//! with its [`Scope`]: `0` for the instance's own records, `1 ‖ subject` for one caller's, so a caller-bound
-//! record is never reachable from another subject or from the unscoped namespace. A record's stored value is
-//! `1 ‖ expires_at (u64 BE, UNIX seconds, 0 = never) ‖ value`.
+//! under it, three schemas: [`RECORDS`] (plain records), [`CHAINS`] (host chains, chain.rs) and the retention
+//! order of LK_RETAIN records (retain.rs). Every key starts with its [`Scope`]: `0` for the instance's own
+//! records, `1 ‖ subject` for one caller's, so a caller-bound record is never reachable from another subject
+//! or from the unscoped namespace. A record's stored value is `1 ‖ expires_at (u64 BE, UNIX seconds, 0 =
+//! never) ‖ value`.
 //!
 //! Time. `ttl_s` 0 = no expiry; a non-zero TTL is clamped to `1..=MAX_TTL_S` (round 12). A record is live
 //! while `expires_at == 0 || now < expires_at`; an expired record reads as absent everywhere (GET, LIST, the
@@ -112,7 +113,11 @@ impl StoreRecords {
         ScopedStore::host_private(
             Arc::clone(&self.store),
             &label(who),
-            [RECORDS.to_string(), CHAINS.to_string()],
+            [
+                RECORDS.to_string(),
+                CHAINS.to_string(),
+                super::retain::RETAINED.to_string(),
+            ],
         )
         .and_then(|records| self.in_doubt.bind(records))
         .map_err(denied)
@@ -505,8 +510,7 @@ impl PluginRecords for StoreRecords {
         ttl_s: u64,
         max: u64,
     ) -> impl Future<Output = Result<(), RecordsDenied>> + Send {
-        let _ = max;
-        self.put_one(who, scope, key, value, ttl_s)
+        self.put_retained_one(who, scope, key, value, ttl_s, max)
     }
 
     fn claim(
@@ -655,7 +659,7 @@ pub(super) fn scoped_key(scope: Scope, key: &[u8]) -> Vec<u8> {
     out
 }
 
-fn sized(key: &[u8], value: &[u8]) -> Result<(), RecordsDenied> {
+pub(super) fn sized(key: &[u8], value: &[u8]) -> Result<(), RecordsDenied> {
     if key.len() > MAX_KEY || value.len() > MAX_VALUE {
         Err(RecordsDenied::TooLarge)
     } else {
