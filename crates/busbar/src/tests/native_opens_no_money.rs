@@ -16,7 +16,7 @@ use super::*;
 
 use crate::native_listener_fixture::{
     llm_lane_units, plane_deployment, retired, with_native_fixture, with_native_fixture_serving,
-    NativeFixture, RateCard, ScriptedUpstream, CHAT_ANSWER, MODEL, SERVING_POOL,
+    NativeFixture, RateCard, ScriptedUpstream, CHAT_ANSWER, MODEL, POOL, SERVING_POOL,
 };
 
 /// How long a count the money book settles after the answer is given to arrive: the bound the
@@ -175,6 +175,26 @@ async fn an_anonymous_unit_on_an_open_claim_routes_and_opens_no_money() {
         assert_eq!(
             listing["object"], "list",
             "the plane answers its listing: {body}"
+        );
+        // The catalog lists what the caller may use: the anonymous caller is granted exactly
+        // the pool `POOL`, so it is listed; the model behind it is not granted by name and is
+        // never shown (a listing never widens a grant).
+        let ids: Vec<String> = listing["data"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item["id"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            ids.iter().any(|id| id == POOL),
+            "the anonymous caller's granted pool `{POOL}` is listed: {body}"
+        );
+        assert!(
+            !ids.iter().any(|id| id == MODEL),
+            "a pool grant does not list the model behind it by name: {body}"
         );
         assert_eq!(
             posts.load(std::sync::atomic::Ordering::SeqCst),
