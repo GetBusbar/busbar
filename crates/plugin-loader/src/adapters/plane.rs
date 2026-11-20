@@ -149,17 +149,11 @@ fn bits_of_class(class: u32) -> u32 {
     }
 }
 
-/// The AUTH_* mask a stated caller class stands for while core still reads the mask (phase 1 of the
-/// 1.6 growth): HOLDER is a principal (an operator on a ROUTE_ADMIN route), ANYONE is optional. SIGNED is
-/// a principal too: the route's bound auth instances (core config, D6) verify the signature and yield the
-/// principal, so money may move on it; core's own signed-ingress verifier is not this class. The rule "a
-/// signed route is not served until bound" is core's, read from `PlaneDescribe::route_callers`.
+/// The AUTH_* mask a stated caller class stands for while core still reads the mask: the contract's one
+/// function (`route1::caller_mask`). SIGNED is a principal: the route's bound auth instances (core config, D6)
+/// yield it; the rule "a signed route is not served until bound" is core's, read from `route_callers`.
 fn mask_of_class(class: u32, flags: u32) -> u32 {
-    match class {
-        p::CALLER_ANYONE => p::AUTH_OPTIONAL,
-        _ if flags & p::ROUTE_ADMIN != 0 => p::AUTH_OPERATOR,
-        _ => p::AUTH_PRINCIPAL,
-    }
+    route1::caller_mask(class, flags)
 }
 
 /// The longest session ceiling the engine can enforce: whole seconds its nanosecond clock holds.
