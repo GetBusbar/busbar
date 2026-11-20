@@ -18,6 +18,7 @@ pub mod fetch;
 pub mod framed_stream;
 pub mod guard;
 pub mod io;
+pub mod io_compat;
 pub mod listen;
 pub(crate) mod native_conns;
 pub mod native_dial;
