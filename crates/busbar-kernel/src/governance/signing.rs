@@ -218,6 +218,20 @@ impl TokenSigner {
         key
     }
 
+    /// Signs `statement` with the engine identity key (ENGINE-IDENTITY-PROOF): the Ed25519 key of
+    /// [`engine_identity_seed`] over this signer's secret, derived per call (an `/info` read, off
+    /// the request path) and its seed wiped. Answers the key's raw public half and the signature,
+    /// both from this one key. The derivation is not a plane subkey, so no declared signing
+    /// domain can sign as the engine.
+    #[must_use]
+    pub fn sign_engine_identity(&self, statement: &[u8]) -> ([u8; 32], [u8; 64]) {
+        let seed =
+            busbar_contract::secure::SecureArray::from(engine_identity_seed(self.key.seed()));
+        let key = signing_key(&seed);
+        drop(seed);
+        (key.verifying_key().to_bytes(), key.sign(statement))
+    }
+
     pub fn mint(&self, sub: &str, exp: u64, generation: Option<&str>) -> String {
         self.sign_token(
             TOKEN_PREFIX,
@@ -471,6 +485,20 @@ impl TokenVerifier {
 thread_local! {
     /// Domain subkey derivations on this thread (sha256 of the root secret plus a scalar mult).
     pub(crate) static SUBKEY_DERIVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The label of the engine identity key's derivation. It differs from the plane subkey label in
+/// its first bytes, so no plane domain derives the same seed.
+const ENGINE_IDENTITY_LABEL: &[u8] = b"busbar/engine-identity/v1";
+
+/// sha256("busbar/engine-identity/v1" || secret): the engine identity key's seed. The key is a
+/// function of the configured `auth.signing_key` alone, so it is the same across restarts and
+/// a wiped Store, and every node of a fleet sharing the key states the same identity.
+fn engine_identity_seed(secret: &[u8; 32]) -> [u8; 32] {
+    let mut digest = crate::hashing::Sha256::new();
+    digest.update(ENGINE_IDENTITY_LABEL);
+    digest.update(secret);
+    digest.finalize()
 }
 
 /// sha256("busbar/subkey/v1" || secret || domain), hashed as a stream so no heap copy of the root
