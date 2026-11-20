@@ -281,7 +281,12 @@ impl Rig {
 
     /// The listener's answer on a keyed core route, as `listener_native_corekey::prepare` gives
     /// it: the status, and the body of a served request.
-    async fn scrape(&self, stream: u64, path: &str, fields: Vec<(String, Vec<u8>)>) -> (u16, Vec<u8>) {
+    async fn scrape(
+        &self,
+        stream: u64,
+        path: &str,
+        fields: Vec<(String, Vec<u8>)>,
+    ) -> (u16, Vec<u8>) {
         let presented = !fields.is_empty();
         let (request, _owner) = self.arrive(stream, path, fields);
         let binding = request.binding().clone();
@@ -519,7 +524,10 @@ async fn an_export_route_is_mounted_only_on_the_listener_its_declaration_names()
     let Ok((admin, claimant)) = operator_head(1, OPERATOR) else {
         panic!("the operator export route is mounted on the operator listener")
     };
-    assert!(admin, "it is an operator core route: the admin chain judges it");
+    assert!(
+        admin,
+        "it is an operator core route: the admin chain judges it"
+    );
     assert_eq!(claimant, Claimant::Clean("export/observer".to_owned()));
     assert!(
         operator_head(3, OWN).is_err(),

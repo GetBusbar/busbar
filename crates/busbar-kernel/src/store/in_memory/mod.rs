@@ -489,7 +489,7 @@ impl HealthState {
         *lock_recover(&ls.dead_reason) = reason.to_string();
         diag_warn!(
             LANE_HARD_DOWN,
-            model = %ls.member,
+            member = %ls.member,
             reason,
             cooldown_secs = self.unit.hard_down_cooldown_secs(),
             "lane hard-down; sticky cooldown (recovers via half-open probe)"
