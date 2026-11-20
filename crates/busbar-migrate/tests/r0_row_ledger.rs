@@ -986,7 +986,7 @@ fn r0_row_ledger_sqlite_migrates_exactly() {
 }
 
 #[test]
-fn mysql_ledger_migrates_exactly() {
+fn r0_row_ledger_mysql_migrates_exactly() {
     let tables = mysql();
     let store = import(&tables);
     let report = migrate(&store).expect("the mysql ledger migrates");
@@ -994,7 +994,7 @@ fn mysql_ledger_migrates_exactly() {
 }
 
 #[test]
-fn postgres_ledger_migrates_exactly() {
+fn r0_row_ledger_postgres_migrates_exactly() {
     let tables = postgres();
     let store = import(&tables);
     let report = migrate(&store).expect("the postgres ledger migrates");
