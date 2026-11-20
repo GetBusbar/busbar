@@ -182,7 +182,7 @@ async fn test_chain_identifies_with_module_and_principal() {
     let module = oidc_module();
     let opened = open(
         "auth-ordinary-chain-test_chain_identifies_with_module_and_principal",
-        vec![(&module, common::credentials::settings(AUDIENCE))],
+        vec![(module.as_str(), common::credentials::settings(AUDIENCE))],
     )
     .await;
     let chain = opened
@@ -214,7 +214,7 @@ async fn test_nonempty_chain_fails_closed_on_all_pass() {
     let module = oidc_module();
     let opened = open(
         "auth-ordinary-chain-test_nonempty_chain_fails_closed_on_all_pass",
-        vec![(&module, common::credentials::settings(AUDIENCE))],
+        vec![(module.as_str(), common::credentials::settings(AUDIENCE))],
     )
     .await;
     let chain = opened
@@ -271,7 +271,7 @@ async fn test_keys_in_chain_sets_flag_not_module() {
     let module = oidc_module();
     let opened = open(
         "auth-ordinary-chain-test_keys_in_chain_sets_flag_not_module",
-        vec![(&module, common::credentials::settings(AUDIENCE))],
+        vec![(module.as_str(), common::credentials::settings(AUDIENCE))],
     )
     .await;
     let keys = opened
@@ -334,7 +334,7 @@ async fn test_auth_middleware_debug_redacts_tokens() {
     let module = oidc_module();
     let opened = open(
         "auth-ordinary-chain-test_auth_middleware_debug_redacts_tokens",
-        vec![(&module, common::credentials::settings(AUDIENCE))],
+        vec![(module.as_str(), common::credentials::settings(AUDIENCE))],
     )
     .await;
     let chain = opened
@@ -394,7 +394,7 @@ async fn a_keys_only_chain_is_not_an_open_front_door() {
     let module = oidc_module();
     let opened = open(
         "auth-ordinary-chain-a_keys_only_chain_is_not_an_open_front_door",
-        vec![(&module, common::credentials::settings(AUDIENCE))],
+        vec![(module.as_str(), common::credentials::settings(AUDIENCE))],
     )
     .await;
     let keys = opened
