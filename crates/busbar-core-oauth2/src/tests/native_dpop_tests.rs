@@ -213,14 +213,14 @@ async fn a_proof_for_another_url_is_refused() {
     let key = Key::new();
     let access = token(&plane, Some(&key)).await;
     for htu in [
-        "https://gw.example.com/mcp/",
-        "https://gw.example.com/MCP",
+        "https://gw.example.com/resource/a/",
+        "https://gw.example.com/RESOURCE/a",
         "https://gw.example.com/other",
-        "http://gw.example.com/mcp",
-        "https://gw.example.com:8443/mcp",
-        "https://evil.example.com/mcp",
-        "https://as.example.com/mcp",
-        "/mcp",
+        "http://gw.example.com/resource/a",
+        "https://gw.example.com:8443/resource/a",
+        "https://evil.example.com/resource/a",
+        "https://as.example.com/resource/a",
+        "/resource/a",
     ] {
         let proof = key.proof("POST", htu, Some(&ath(&access)), now());
         assert_eq!(
