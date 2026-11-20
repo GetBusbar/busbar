@@ -256,9 +256,34 @@ impl<R> Swap<R> {
 }
 
 struct Pending {
+    /// Its place in submission order (the pending list keeps that order): what `settle` walks
+    /// the list by.
+    seq: u64,
     state: tokio::sync::Mutex<PendingState>,
     request: Arc<scoped::Request>,
-    addresses: Vec<(String, Vec<u8>)>,
+}
+
+impl Pending {
+    /// Whether the request reads or writes `schema`, at `key` (anywhere in it when `None`): its
+    /// addresses read in place, from its own predicates and mutations.
+    fn touches(&self, schema: &str, key: Option<&[u8]>) -> bool {
+        let at = |s: &str, k: &[u8]| s == schema && key.is_none_or(|key| k == key);
+        self.request
+            .predicates
+            .iter()
+            .any(|p| at(&p.schema, &p.key))
+            || self.request.mutations.iter().any(|m| match m {
+                scoped::Mutation::Put {
+                    schema: s, key: k, ..
+                }
+                | scoped::Mutation::Delete { schema: s, key: k } => at(s, k),
+                scoped::Mutation::DeleteRange {
+                    schema: s,
+                    prefix: k,
+                    ..
+                } => at(s, k),
+            })
+    }
 }
 
 #[derive(Default)]
@@ -301,6 +326,8 @@ impl Drop for ClaimLease<'_> {
 pub(crate) struct Shared {
     pub(crate) store: Arc<ScopedStore>,
     pending: Mutex<Vec<Arc<Pending>>>,
+    /// The next pending request's [`Pending::seq`], taken under the `pending` lock.
+    next_seq: std::sync::atomic::AtomicU64,
     claims: ClaimEntries,
 }
 
@@ -309,6 +336,7 @@ impl Shared {
         Self {
             store,
             pending: Mutex::new(Vec::new()),
+            next_seq: std::sync::atomic::AtomicU64::new(0),
             claims: Mutex::new(BTreeMap::new()),
         }
     }
@@ -355,27 +383,18 @@ impl Shared {
             predicates: candidate.predicates,
             mutations: candidate.mutations,
         });
-        let mut addresses: Vec<_> = request
-            .predicates
-            .iter()
-            .map(|p| (p.schema.clone(), p.key.clone()))
-            .collect();
-        addresses.extend(request.mutations.iter().map(|m| match m {
-            scoped::Mutation::Put { schema, key, .. }
-            | scoped::Mutation::Delete { schema, key } => (schema.clone(), key.clone()),
-            scoped::Mutation::DeleteRange { schema, prefix, .. } => {
-                (schema.clone(), prefix.clone())
-            }
-        }));
-        let pending = Arc::new(Pending {
-            state: tokio::sync::Mutex::new(PendingState::default()),
-            request,
-            addresses,
-        });
-        self.pending
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(pending.clone());
+        let pending = {
+            let mut list = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+            let pending = Arc::new(Pending {
+                seq: self
+                    .next_seq
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                state: tokio::sync::Mutex::new(PendingState::default()),
+                request,
+            });
+            list.push(Arc::clone(&pending));
+            pending
+        };
         self.submit_pending(pending).await
     }
 
@@ -408,22 +427,28 @@ impl Shared {
     }
 
     async fn settle(&self, schema: &str, key: Option<&[u8]>) -> Result<(), StorageError> {
-        let pending: Vec<_> = self
-            .pending
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .filter(|p| {
-                p.addresses
-                    .iter()
-                    .any(|(s, k)| s == schema && key.is_none_or(|key| k == key))
-            })
-            .cloned()
-            .collect();
-        for pending in pending {
+        // The requests pending when the read began that touch its address, one at a time in
+        // submission order: each is found again past the last one's place, so no list of them is
+        // made. One decided meanwhile is gone from the list, and was settled by whoever decided it.
+        let end = {
+            let _list = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+            self.next_seq.load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let mut from = 0;
+        loop {
+            let next = self
+                .pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .find(|p| (from..end).contains(&p.seq) && p.touches(schema, key))
+                .map(Arc::clone);
+            let Some(pending) = next else {
+                return Ok(());
+            };
+            from = pending.seq + 1;
             self.submit_pending(pending).await?;
         }
-        Ok(())
     }
 
     pub(crate) fn candidate(
@@ -672,7 +697,11 @@ impl Shared {
         }
     }
 
-    async fn get_body(&self, name: &str, id: &str) -> Result<Option<Vec<u8>>, StorageError> {
+    pub(crate) async fn get_body(
+        &self,
+        name: &str,
+        id: &str,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
         if atomic_kind(name) {
             // A live authoritative body is the whole record: hand the read back, uncopied.
             return match self.authority(name, id).await? {
@@ -1258,7 +1287,7 @@ impl Shared {
     pub(crate) async fn stake(
         &self,
         id: &str,
-        key: &str,
+        key: &crate::consent::Key,
         approve: bool,
         ttl: Duration,
     ) -> Result<(), StorageError> {
@@ -1277,18 +1306,30 @@ impl Shared {
         self.put("stake", row.id, &row).await
     }
 
-    async fn stake_row(&self, id: &str, key: &str) -> Result<Option<StakeRow>, StorageError> {
+    async fn stake_row(
+        &self,
+        id: &str,
+        key: &crate::consent::Key,
+    ) -> Result<Option<StakeRow>, StorageError> {
         Ok(self
             .get::<StakeRow>("stake", StakeId::of(id, key).as_str())
             .await?
             .filter(|row| row.until > now_secs()))
     }
 
-    pub(crate) async fn is_staked(&self, id: &str, key: &str) -> Result<bool, StorageError> {
+    pub(crate) async fn is_staked(
+        &self,
+        id: &str,
+        key: &crate::consent::Key,
+    ) -> Result<bool, StorageError> {
         Ok(self.stake_row(id, key).await?.is_some())
     }
 
-    pub(crate) async fn spend(&self, id: &str, key: &str) -> Result<Option<bool>, StorageError> {
+    pub(crate) async fn spend(
+        &self,
+        id: &str,
+        key: &crate::consent::Key,
+    ) -> Result<Option<bool>, StorageError> {
         let Some(row) = self.stake_row(id, key).await? else {
             return Ok(None);
         };
@@ -1330,83 +1371,6 @@ impl Shared {
     pub(crate) async fn kept_signing_row(&self) -> Result<Option<Vec<u8>>, StorageError> {
         self.get_body("key", "signing").await
     }
-
-    /// The kept signing key (PKCS#8 DER), opened from its row. A row written before the key was
-    /// sealed (plain base64) is read once and sealed in place.
-    async fn stored_key(
-        &self,
-        custody: &crate::issuer::KeyCustody,
-    ) -> Result<Option<Vec<u8>>, String> {
-        use base64::Engine as _;
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let Some(body) = self.get_body("key", "signing").await.map_err(|e| e.0)? else {
-            return Ok(None);
-        };
-        let text =
-            std::str::from_utf8(&body).map_err(|_| super::cold::signing_key_undecodable())?;
-        if let Some(opened) = crate::issuer::open_signing_key(custody, text) {
-            return b64
-                .decode(opened.as_str())
-                .map(Some)
-                .map_err(|_| super::cold::signing_key_undecodable());
-        }
-        if busbar_kernel::governance::at_rest::sealed_kid(text).is_some() {
-            return Err(super::cold::signing_key_sealed_elsewhere());
-        }
-        // Written in the clear by an earlier build: seal it where it lies. Whoever wins the swap,
-        // the row ends sealed and holds this same key.
-        let der = b64
-            .decode(&body)
-            .map_err(|_| super::cold::signing_key_undecodable())?;
-        let sealed = crate::issuer::seal_signing_key(custody, text.as_bytes())?;
-        self.submit(Self::candidate(
-            &atomic_schema("key"),
-            "signing",
-            Some(body),
-            sealed.into_bytes(),
-        ))
-        .await
-        .map_err(|e| e.0)?;
-        Ok(Some(der))
-    }
-
-    /// The deployment's one generated signing key: read from the store when a node already
-    /// generated it, else minted by `mint` and kept, SEALED by `custody`, never in the clear. Two
-    /// nodes minting at once keep one: the loser reads the winner's.
-    pub(crate) async fn signing_key(
-        &self,
-        mint: impl FnOnce() -> Result<Vec<u8>, String>,
-        custody: &crate::issuer::KeyCustody,
-    ) -> Result<Vec<u8>, String> {
-        if let Some(held) = self.stored_key(custody).await? {
-            return Ok(held);
-        }
-        let der = mint()?;
-        use base64::Engine as _;
-        let sealed = {
-            let plain = busbar_contract::secure::SecureString::from(
-                base64::engine::general_purpose::STANDARD.encode(&der),
-            );
-            crate::issuer::seal_signing_key(custody, plain.as_str().as_bytes())?
-        };
-
-        match self
-            .submit(Self::candidate(
-                &atomic_schema("key"),
-                "signing",
-                None,
-                sealed.into_bytes(),
-            ))
-            .await
-            .map_err(|e| e.0)?
-        {
-            Decision::Applied => Ok(der),
-            Decision::ConditionConflict => self
-                .stored_key(custody)
-                .await?
-                .ok_or_else(super::cold::signing_key_not_kept),
-        }
-    }
 }
 
 /// A [`SessionRow`] as it is written: the same fields in the same order (the same stored bytes),
@@ -1440,7 +1404,7 @@ const STAKE_ID: usize = 64 + 1 + 64;
 const STAKE_NONCE_MAX: usize = 64;
 
 impl StakeId {
-    fn of(id: &str, key: &str) -> Self {
+    fn of(id: &str, key: &crate::consent::Key) -> Self {
         let mut buf = [0u8; STAKE_ID + 1 + STAKE_NONCE_MAX];
         // Lowercase hex, as `digest` writes it; each half is exactly 64 digits.
         let _ = hex::encode_to_slice(
@@ -1448,10 +1412,7 @@ impl StakeId {
             &mut buf[..64],
         );
         buf[64] = b':';
-        let _ = hex::encode_to_slice(
-            busbar_contract::crypto::sha256(key.as_bytes()),
-            &mut buf[65..STAKE_ID],
-        );
+        let _ = hex::encode_to_slice(key.digest(), &mut buf[65..STAKE_ID]);
         Self { buf, len: STAKE_ID }
     }
 
