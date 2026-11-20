@@ -21,7 +21,7 @@ mod common;
 mod e2e_support;
 
 use base64::Engine as _;
-use e2e_support::{chat_answer, llm, send, Node, Reply, Scripted, WEBHOOK_SIGNATURE_IMAGE};
+use e2e_support::{chat_answer, llm_with, send, Node, Reply, Scripted, WEBHOOK_SIGNATURE_IMAGE};
 
 /// The secret the sender and the deployment share (32 bytes, `whsec_` + base64 in config).
 const SECRET: [u8; 32] = *b"signed-route-bound-secret-32byte";
@@ -37,7 +37,11 @@ const WEBHOOK_ROUTE: u32 = 11;
 /// An anonymous-profile node whose signed route is bound to the `bound-signer` instance.
 fn boot(tag: &str, upstream: &Scripted) -> Node {
     let b64 = base64::engine::general_purpose::STANDARD;
-    llm(tag, upstream, None)
+    let routes =
+        format!(
+        "  webhooks: {{ openai_responses: true }}\n  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [bound-signer] }}\n"
+    );
+    llm_with(tag, upstream, None, &routes)
         .chain("[anonymous]")
         .staged_image("auth", WEBHOOK_SIGNATURE_IMAGE)
         .identity(
@@ -48,9 +52,6 @@ fn boot(tag: &str, upstream: &Scripted) -> Node {
             ),
         )
         .env(SECRET_ENV, &format!("whsec_{}", b64.encode(SECRET)))
-        .section(&format!(
-            "llm:\n  webhooks: {{ openai_responses: true }}\n  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [bound-signer] }}\n"
-        ))
         .boot()
 }
 

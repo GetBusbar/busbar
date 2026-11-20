@@ -6,6 +6,7 @@ pub mod chat_spend;
 pub mod credentials;
 pub mod fresh_namespace;
 pub mod lines;
+pub mod llm_card;
 pub mod otlp;
 pub mod pinned_planes;
 #[path = "../../../../crates/busbar/src/root/tests/test_plugins.rs"]
@@ -241,7 +242,7 @@ pub fn operator_module() -> String {
         .unwrap_or_else(|| panic!("the operator row `{row}` has a `linked-name`"))
 }
 
-pub fn manifest_table(table: &str) -> Vec<(String, String)> {
+fn manifest_table(table: &str) -> Vec<(String, String)> {
     let manifest =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
             .expect("read dist/default/Cargo.toml");

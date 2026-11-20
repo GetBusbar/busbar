@@ -16,6 +16,10 @@
 //!   class for refuses the upgrade naming it: a price is never dropped and never zeroed. Each class
 //!   the map names that a lane does not price is written at 0, as 1.5.5 billed an omitted tier. The
 //!   root `per_request_fee:` moves to `<term>.fees.per_request`.
+//! - **The 1.5.5 surface stays open** ([`keep_legacy_open`]): 1.5.5 served that plane's surface
+//!   for every document, and 1.6.0 opens a plane only when its section is written (LAW 7). A 1.5.5
+//!   document that names upstreams (root `providers:`) and leaves nothing for that plane to adopt
+//!   (no `models:`, no `pools:`) gets `<term>: {}`, so the upgraded node keeps serving it.
 //! - **The one member shape** ([`GroupPaths`], `D_GROUP_PATH`): each group a plane declares is
 //!   written as the one group reader reads it (`{model: x}` members become `{name: x}`); a group that
 //!   reader refuses is removed with a warning, so an upgraded configuration is never refused for it.
@@ -57,6 +61,9 @@ const LEGACY_FEE: &str = "per_request_fee";
 /// The 1.5.5 root card key, and the core-reserved card key in every plane block.
 const CARD: &str = "rate_card";
 
+/// Core's root section of named upstreams (the generic providers library).
+const PROVIDERS: &str = "providers";
+
 /// What the installed planes declare about the 1.5.5 shapes they take over (built by the boot from
 /// the registry; nothing here is read from config.yaml). [`Moves::default`] moves nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -78,6 +85,9 @@ pub struct Moves {
     /// Where each installed plane keeps its member groups and its registrations in its block
     /// (`D_GROUP_PATH`, `D_UPSTREAM_PATH`): the groups [`Moves`] writes in the one member shape.
     pub groups: Vec<GroupPaths>,
+    /// The routes the installed planes state a signed-sender caller for (`D_ROUTE_CALLER` of
+    /// `CALLER_SIGNED`): the door a 1.5.5 chain's signature verifier is bound to.
+    pub signed_routes: Vec<crate::SignedRoute>,
 }
 
 /// Where one plane's member groups and registrations sit inside its block (`D_GROUP_PATH`,
@@ -125,11 +135,18 @@ impl LegacyPlane {
             .map(|(_, class)| class.as_str())
     }
 
-    /// Every class the map names, in first-declared order.
+    /// Every class the map names that a card lane prices, in first-declared order. A fee unit
+    /// (`per_request`, `per_session`: core vocabulary) the map names for a 1.5.5 fee (its stored
+    /// column, its API member) is priced by the plane's `fees`, never by a lane, and a card naming
+    /// one is refused (BUSBAR-3118); the 1.5.5 fee itself moves to `fees` exactly.
     fn classes(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         for (_, class) in &self.classes {
-            if !out.contains(&class.as_str()) {
+            let fee = matches!(
+                class.as_str(),
+                busbar_contract::plane::PER_REQUEST | busbar_contract::plane::PER_SESSION
+            );
+            if !fee && !out.contains(&class.as_str()) {
                 out.push(class);
             }
         }
@@ -170,6 +187,7 @@ pub(crate) fn run(
     }
     if let Some(legacy) = &moves.legacy {
         move_card(root, legacy, report)?;
+        keep_legacy_open(root, legacy, report)?;
     }
     for paths in &moves.groups {
         member_shape(root, paths, report);
@@ -283,7 +301,7 @@ pub(crate) fn lookup<'a>(root: &'a Pairs, path: &[&str]) -> Option<&'a Value> {
     Some(at)
 }
 
-/// THE MOVE EXECUTOR, shared by every step's op table ([`crate::ops`]) and the adopted roots: the
+/// THE MOVE EXECUTOR, shared by every step's op table (`crate::ops`, test builds) and the adopted roots: the
 /// value at `from` moves, as written, to `to` (the mappings on the way made, every mapping `from`
 /// leaves empty removed). The caller has checked that `from` holds a value; a destination that
 /// holds one refuses CONFIG naming it (`from_text` names the source), never overwritten or merged.
@@ -377,6 +395,34 @@ fn move_card(
             escape_control(term)
         ));
     }
+    Ok(())
+}
+
+/// The plane 1.5.5's surface belongs to (the one declaring legacy names) stays open on the
+/// upgraded document: 1.5.5 served it whatever the document wrote, and 1.6.0 opens a plane only
+/// when its section is present. When the document names upstreams (`providers:`) and the moves
+/// above left that plane no section (nothing adopted, no card, no fee, none written), its section
+/// is written empty, so the plane is opened at its defaults and keeps serving those providers. A
+/// section the operator wrote, even blank, is kept as written.
+fn keep_legacy_open(
+    root: &mut Pairs,
+    legacy: &LegacyPlane,
+    report: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let term = legacy.term.as_str();
+    let has_providers = root
+        .get_key(PROVIDERS)
+        .is_some_and(|value| !value.is_null());
+    if !has_providers || root.contains_key(term) {
+        return Ok(());
+    }
+    map_at(root, term, true, term)?;
+    report.push(format!(
+        "`{}: {{}}` written: 1.5.5 served this plane's surface for every document, and 1.6.0 opens \
+         a plane only when its section is written; an empty section serves it at its defaults, so \
+         the 1.5.5 `providers:` keep being served",
+        escape_control(term)
+    ));
     Ok(())
 }
 

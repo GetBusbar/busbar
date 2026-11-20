@@ -3,13 +3,16 @@
 # window, a pool-scoped limit, a `budget`+`downgrade` on-exhaust rule with its downgrade_to target, a
 # parent/child chain, a frozen (enabled:false) group, and a `child_default` template. Groups are
 # carried through `resolve` VERBATIM, so this pins exactly what governance enforces.
+# ROOT-TERM-CUT: the 1.5.x root `models:` sits inside the llm plane's `pools:` block; the golden is
+# unchanged.
 listen: "0.0.0.0:8080"
 providers:
   openai:
     api_key: { env: OPENAI_API_KEY }
-models:
-  gpt-4o:
-    provider: openai
+pools:
+  models:
+    gpt-4o:
+      provider: openai
 groups:
   org:
     limits:

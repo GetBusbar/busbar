@@ -310,7 +310,8 @@ fn flags_that_do_not_combine_refuse_the_plane() {
 }
 
 /// A route set the core router cannot mount (it would panic at mount: matchit refuses a parameter
-/// beside a catch-all, two parameter names at one position, or one path and method twice) is
+/// beside a catch-all, two patterns that are one route but for a parameter's name, or one path and
+/// method twice) is
 /// refused when the describe is admitted, naming both patterns. Routes that only differ by a
 /// static segment, or share a path on disjoint methods, mount and are admitted.
 #[test]
@@ -351,6 +352,99 @@ fn a_conflicting_route_set_refuses_the_plane_naming_both_patterns() {
         ],
     ] {
         plan(&routes, None, &none).expect("a mountable route set is admitted");
+    }
+}
+
+/// OAUTH-CORE S12 (ISSUER-PATH-RESERVE): a data or upgrade route on a path core reserves for its
+/// issuer is refused whatever its method, naming the route and the path; a parameter or catch-all
+/// beside a reserved literal, or a longer path under it, is not a claim on it (the router prefers
+/// the literal).
+#[test]
+fn a_route_on_a_reserved_issuer_path_refuses_the_plane_naming_route_and_path() {
+    let reserved = ["/authorize".to_owned(), "/token".to_owned()];
+    let mut get = route(2, 0, AUTH_PRINCIPAL, "/authorize");
+    get.methods = 1;
+    let mut post = route(1, 0, AUTH_PRINCIPAL, "/token");
+    post.methods = 2;
+    for (claim, id, path) in [(post, 1, "/token"), (get, 2, "/authorize")] {
+        let table =
+            plan(&[claim], None, &none).expect("the route mounts where nothing is reserved");
+        let error = super::refuse_reserved(table.data.iter().chain(&table.upgrade), &reserved)
+            .expect_err("a route on a reserved path is refused");
+        assert_eq!(
+            error,
+            RouteRefused::Reserved {
+                route: id,
+                pattern: path.into()
+            }
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains(&format!("route {id}")) && text.contains(path),
+            "the refusal names the route and the path: {text}"
+        );
+    }
+    let upgrade = plan(
+        &[route(3, ROUTE_UPGRADE, AUTH_PRINCIPAL, "/token")],
+        None,
+        &none,
+    )
+    .expect("the upgrade route mounts where nothing is reserved");
+    assert!(
+        super::refuse_reserved(upgrade.data.iter().chain(&upgrade.upgrade), &reserved).is_err(),
+        "an upgrade route on a reserved path is refused too"
+    );
+    let beside = plan(
+        &[
+            route(1, 0, AUTH_PRINCIPAL, "/{name}"),
+            route(2, 0, AUTH_PRINCIPAL, "/token/{id}"),
+            route(3, 0, AUTH_PRINCIPAL, "/v1/token"),
+        ],
+        None,
+        &none,
+    )
+    .expect("the routes mount");
+    assert_eq!(
+        super::refuse_reserved(beside.data.iter().chain(&beside.upgrade), &reserved),
+        Ok(()),
+        "only an equal pattern claims a reserved path"
+    );
+}
+
+/// The router (matchit 0.8) normalises parameter names: two parameters at one position conflict
+/// only when the patterns are otherwise one route. plane-llm's named and ad hoc paths
+/// (`/{pool}/v1/messages`, `/{provider}/{model}/v1/messages`) mount side by side, as matchit's own
+/// insert tests mount `/cmd/{tool}/{sub}` beside `/cmd/{xxx}/names`; patterns that normalise to one
+/// route (a parameter inside a segment included) are refused, naming both.
+#[test]
+fn parameters_named_differently_at_one_position_conflict_only_when_the_routes_are_otherwise_one() {
+    for (first, second) in [
+        ("/{pool}/v1/messages", "/{provider}/{model}/v1/messages"),
+        ("/cmd/{tool}/{sub}", "/cmd/{xxx}/names"),
+        ("/cmd/{tool}", "/cmd/{xxx}/{sub}"),
+    ] {
+        let routes = [
+            route(1, 0, AUTH_PRINCIPAL, first),
+            route(2, 0, AUTH_PRINCIPAL, second),
+        ];
+        plan(&routes, None, &none)
+            .unwrap_or_else(|e| panic!("{first} beside {second} mounts: {e}"));
+    }
+    for (first, second) in [
+        ("/x/{foo}/bar", "/x/{bar}/bar"),
+        ("/user_{name}", "/user_{bar}"),
+    ] {
+        let routes = [
+            route(1, 0, AUTH_PRINCIPAL, first),
+            route(2, 0, AUTH_PRINCIPAL, second),
+        ];
+        let error = plan(&routes, None, &none)
+            .expect_err(&format!("{first} beside {second} must be refused"))
+            .to_string();
+        assert!(
+            error.contains(first) && error.contains(second),
+            "the refusal names both patterns: {error}"
+        );
     }
 }
 

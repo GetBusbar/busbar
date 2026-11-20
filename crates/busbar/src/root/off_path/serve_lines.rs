@@ -92,7 +92,7 @@ pub(crate) async fn session(
                 return Err(refusal);
             }
         }
-        if busbar_kernel::auth::dpop::refuse_bound_session(token, app.oauth_as.is_none()) {
+        if busbar_kernel::auth::dpop::refuse_bound_session(token, app.issuer.is_none()) {
             return Err(format!(
                 "the credential in {env} is DPoP-bound (cnf.jkt), and a {carrier} session cannot \
                  carry a DPoP proof (RFC 9449), so it is refused. Set {env} to an unbound token."
@@ -135,6 +135,63 @@ pub(crate) async fn session(
             Err(refusal)
         }
     }
+}
+
+/// Open the line session `serve::lines::serve_port_lines` serves, once per session (one per
+/// process, on its stdin/stdout): read its credential from [`env_credential`], enter its admission
+/// lease, admit it ([`session`]) and spell the line caller every line of it runs as. `Err` is the
+/// process exit code, its refusal already printed.
+pub(crate) async fn open_port_line_session(
+    app: &busbar_kernel::state::AppHandle,
+    instance: &str,
+    audience: Option<&str>,
+    admission: &Arc<ProcessAdmission>,
+) -> Result<busbar_kernel::plane_driver::port::LineCaller, i32> {
+    // The session's credential, moved at once into its wiping holder and on into the admission,
+    // which wipes it when the session is admitted or refused.
+    let credential = std::env::var(env_credential(instance, PORT_LINE_CARRIER))
+        .ok()
+        .filter(|c| !c.is_empty())
+        .map(busbar_contract::secure::SecureString::from);
+    // The session's admission is a data request of its own: its head is charged to this lease.
+    let request = match admission
+        .enter(busbar_kernel::limits::process_admission::AdmissionClass::Data)
+        .await
+    {
+        Ok(request) => request,
+        Err(_) => {
+            eprintln!(
+                "busbar: {instance} {PORT_LINE_CARRIER} serve refused to start: the gateway is at \
+                 input capacity"
+            );
+            return Err(1);
+        }
+    };
+    let gov = match session(
+        app.load(),
+        request,
+        instance,
+        PORT_LINE_CARRIER,
+        audience,
+        credential,
+    )
+    .await
+    {
+        Ok(gov) => gov,
+        Err(sentence) => {
+            eprintln!("busbar: {instance} {PORT_LINE_CARRIER} serve refused to start: {sentence}");
+            return Err(1);
+        }
+    };
+    tracing::info!(
+        governed = gov.is_governed(),
+        "{PORT_LINE_CARRIER} serve: session bound; serving on stdin/stdout"
+    );
+    let principal = session_principal(&gov);
+    Ok(busbar_kernel::plane_driver::port::LineCaller {
+        principal: Arc::from(principal.as_str()),
+        authenticated: gov.key().is_some(),
+    })
 }
 
 /// The principal the session's carrier units run as, spelled once when the session opens.

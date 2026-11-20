@@ -49,8 +49,8 @@ fn workdir(tag: &str) -> PathBuf {
 }
 
 /// The Chat usage the upstream answers with: a cache write partitioned by TTL.
-fn partitioned_usage() -> serde_json::Value {
-    serde_json::json!({
+fn partitioned_usage() -> busbar_contract::json::Value {
+    busbar_contract::json::json!({
         "prompt_tokens": PROMPT, "completion_tokens": COMPLETION,
         "total_tokens": PROMPT + COMPLETION,
         "prompt_tokens_details": {
@@ -74,7 +74,12 @@ fn boot(dir: &Path, config: &str) -> common::chat_spend::Gateway {
             .replace("{signing}", &signing.display().to_string()),
     )
     .expect("write config.yaml");
-    let upstream = common::chat_spend::chat_upstream(partitioned_usage());
+    let upstream = common::chat_spend::chat_upstream(
+        busbar_contract::json::parse_foreign(
+            &busbar_contract::json::to_vec(&partitioned_usage()).expect("the usage is JSON"),
+        )
+        .expect("the usage reads as the upstream's"),
+    );
     let providers = dir.join("providers.yaml");
     // `error_map` is required on a written catalog entry (the plane's provider schema).
     std::fs::write(
@@ -104,9 +109,8 @@ fn operator_current() -> String {
     )
 }
 
-/// What every deployment here shares (beside its operator login): loopback listeners accepted in
-/// the clear, a `keys` chain, the one keyless provider and its model, the plaintext loopback
-/// upstream accepted on the plane that serves it, and no flat fee.
+/// What every deployment here shares (beside its operator login and its llm settings): loopback
+/// listeners accepted in the clear, a `keys` chain and the one keyless provider.
 const SHARED: &str = "listen: \"127.0.0.1:{data}\"
 admin_listen: \"127.0.0.1:{admin}\"
 listen_insecure_transport: { accept: [plaintext], reason: \"loopback test node\" }
@@ -120,12 +124,24 @@ auth:
 providers:
   mock:
     api_key: none
-models:
+";
+
+/// A 1.5.5 document's llm settings: the model at the root and no flat fee. (1.5.5 dialled the
+/// plaintext loopback upstream with no setting; the upgrade writes the plane's acceptance.)
+const LLM_1_5_5: &str = "models:
   test-model:
     provider: mock
-llm:
-  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }
 per_request_fee: 0
+";
+
+/// A current document's llm settings, the llm plane's `pools:` block less its card: the model, the
+/// plaintext loopback upstream accepted on the plane that serves it, and no flat fee.
+const LLM_CURRENT: &str = "pools:
+  models:
+    test-model:
+      provider: mock
+  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }
+  fees: { per_request: 0 }
 ";
 
 #[test]
@@ -134,11 +150,14 @@ fn e2e_native_units_priced_a_1_5_5_card_boots_migrated_and_bills_the_ttl_write_a
     // A 1.5.5 document (no `config_version`): the card prices the four token tiers only, as every
     // 1.5.5 card did; 1.5.5 billed every other unit at nothing.
     let config = format!(
-        "{OPERATOR_1_5_5}{SHARED}rate_card:\n  test-model: {{ input_utok: {INPUT_UTOK}, output_utok: \
-         {OUTPUT_UTOK}, cache_read_utok: {CACHE_READ_UTOK}, cache_write_utok: \
+        "{OPERATOR_1_5_5}{SHARED}{LLM_1_5_5}rate_card:\n  test-model: {{ input_utok: {INPUT_UTOK}, \
+         output_utok: {OUTPUT_UTOK}, cache_read_utok: {CACHE_READ_UTOK}, cache_write_utok: \
          {CACHE_WRITE_UTOK} }}\n"
     );
     let mut gateway = boot(&dir, &config);
+    // Any failure past the boot shows the node's log (the first boot upgrades and re-executes).
+    let log = gateway.log.clone();
+    let _dump = common::boot::DumpOnPanic(&log);
     gateway
         .ready()
         .unwrap_or_else(|log| panic!("the 1.5.5 card boots migrated; log:\n{log}"));
@@ -149,7 +168,8 @@ fn e2e_native_units_priced_a_1_5_5_card_boots_migrated_and_bills_the_ttl_write_a
         doc.get("config_version").is_some(),
         "the first boot stamped the migrated document:\n{migrated}"
     );
-    let units = doc.at("rate_card").at("test-model").at("units");
+    // The upgrade moved the 1.5.5 root card into the llm plane's `pools:` block.
+    let units = doc.at("pools").at("rate_card").at("test-model").at("units");
     for unit in ["cache_write_30m", "cache_write_12h"] {
         assert!(
             units.as_mapping().is_some_and(|units| units.contains_key(unit)),
@@ -181,8 +201,9 @@ fn e2e_native_units_priced_a_present_card_silent_on_a_declared_class_is_refused_
     // A current document whose card names the model's lane but prices none of the plane's open
     // classes: the TTL write units the plane declares are among them.
     let config = format!(
-        "config_version: 1\n{operator}{SHARED}rate_card:\n  test-model: {{ input_utok: \
-         {INPUT_UTOK}, output_utok: {OUTPUT_UTOK} }}\n",
+        "config_version: 1\n{operator}{SHARED}{LLM_CURRENT}  rate_card:\n    test-model: {{ units: \
+         {{ input: {INPUT_UTOK}, output: {OUTPUT_UTOK}, cache_read: 0, \
+         cache_write: {INPUT_UTOK} }} }}\n",
         operator = operator_current()
     );
     let mut gateway = boot(&dir, &config);

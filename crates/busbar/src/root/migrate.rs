@@ -165,11 +165,12 @@ fn plan_text(
     )
 }
 
-/// `--validate`'s step 1 (docs/configuration.md and RULES "old settings are migrated, never
-/// refused"): the same plan boot makes for an unstamped config.yaml, held for the validation's reads
-/// exactly as boot holds it, and its report lines returned for the summary. It writes nothing, binds
-/// no listener (the probe is boot's: validation binds no port) and reads `${VAR}` leniently, as
-/// `--validate` does everywhere. A stamped (or absent) config answers no line.
+/// The pre-boot commands' step 1 (`--validate`, `--list-plugins`; docs/configuration.md and RULES
+/// "old settings are migrated, never refused"): the same plan boot makes for an unstamped
+/// config.yaml, held for the command's reads exactly as boot holds it, and its report lines returned
+/// for the summary, the last saying how the document was `judged` ("validated", "inventoried"). It
+/// writes nothing, binds no listener (the probe is boot's: these commands bind no port) and reads
+/// `${VAR}` leniently, as they do everywhere. A stamped (or absent) config answers no line.
 ///
 /// # Errors
 /// The migration's refusal text, as boot would print it.
@@ -177,13 +178,13 @@ pub(crate) fn plan_for_validate(
     config: &Path,
     providers_flag: bool,
     ignore_overlay: bool,
+    judged: &str,
 ) -> Result<Vec<String>, String> {
     let _ = CONFIG_DIR.set(config_dir(config));
     let _ = CONFIG_PATH.set(config.to_path_buf());
     let Some(text) = read_config(config)? else {
         return Ok(Vec::new());
     };
-    let _ = VALIDATE_REFERENCED.set(interpolated_names(&text));
     let env = |name: &str| std::env::var_os(name);
     let lenient = |text: &str| {
         busbar_kernel::config::interpolate_env_with(
@@ -212,43 +213,13 @@ pub(crate) fn plan_for_validate(
         .cloned()
         .collect();
     lines.push(format!(
-        "{} predates 1.6.0: validated as boot upgrades it in memory; boot rewrites it in place and \
-         keeps the original as {} (--validate writes nothing)",
+        "{} predates 1.6.0: {judged} as boot upgrades it in memory; boot rewrites it in place and \
+         keeps the original as {} (this command writes nothing)",
         config.display(),
         busbar_migrate::backup_path(config).display()
     ));
     let _ = PENDING.set(plan);
     Ok(lines)
-}
-
-/// The `${NAME}` interpolations config.yaml writes, as `--validate` read them before planning.
-static VALIDATE_REFERENCED: OnceLock<Vec<String>> = OnceLock::new();
-
-/// The environment as `--validate` reads it: a variable config.yaml interpolates (`${NAME}`) and that
-/// is unset reads as its own name (`EnvSubst::Lenient`), so validation never fails on a value only the
-/// runtime holds; every other variable (the launch selectors, proxies) reads exactly as boot reads it.
-fn lenient_env(name: &str) -> Option<String> {
-    match std::env::var(name) {
-        Ok(value) => Some(value),
-        Err(_)
-            if VALIDATE_REFERENCED
-                .get()
-                .is_some_and(|names| names.iter().any(|n| n == name)) =>
-        {
-            Some(name.to_owned())
-        }
-        Err(_) => None,
-    }
-}
-
-/// The names `text` interpolates as `${NAME}` (a default after `:` is not part of the name).
-fn interpolated_names(text: &str) -> Vec<String> {
-    text.split("${")
-        .skip(1)
-        .filter_map(|rest| rest.split('}').next())
-        .map(|inner| inner.split(':').next().unwrap_or(inner).trim().to_owned())
-        .filter(|name| !name.is_empty())
-        .collect()
 }
 
 /// [`plan_text`] with the read's interpolation and whether boot's listener probe runs.
@@ -266,12 +237,7 @@ fn plan_text_as(
         Stamp::Current => Ok(None),
         Stamp::Older(_) => {
             busbar_contract::upgrade::mark_unstamped();
-            let mut facts = facts()?;
-            if !probe {
-                // `--validate` reads `${VAR}` leniently (docs/operations.md "Validating configuration"):
-                // an unset variable stands as its own name, as the kernel's lenient read does.
-                facts.env = lenient_env;
-            }
+            let facts = facts()?;
             let listeners = RefCell::new(Vec::new());
             let check = |text: &str, catalog: Option<&str>| -> Result<(), String> {
                 *listeners.borrow_mut() = parse(text)?;
@@ -562,11 +528,13 @@ pub(crate) fn config_dir(config: &Path) -> PathBuf {
 ///
 /// The images are the linked ones, prepared as the start stage prepares them: a 1.5.5 deployment
 /// carries no 1.6 native plane image (a 1.5.5 plugin is refused at boot), so its unqualified lanes
-/// belong to the linked plane that declares legacy names. `Err`: the images could not be read, and
+/// belong to the linked plane that declares legacy names. The same images state the boundary moves
+/// ([`moves_of`]). `Err`: the images could not be read, or their moves contradict each other, and
 /// nothing is planned (an open unit is never dropped by default).
 fn facts() -> Result<busbar_migrate::Facts, String> {
+    let files = linked_files()?;
     let mut open_units: Vec<String> = Vec::new();
-    for plane in linked_plane_units()?.iter().filter(|plane| plane.legacy) {
+    for plane in plane_units(&files).iter().filter(|plane| plane.legacy) {
         for class in plane.open_classes() {
             if !open_units.iter().any(|unit| unit == class) {
                 open_units.push(class.to_owned());
@@ -581,7 +549,108 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
     if let Some(declared) = busbar_kernel::plane_driver::door::provider_keys(planes) {
         catalog_keys.extend(declared.catalog.keys.iter().map(|key| key.name.clone()));
     }
-    Ok(busbar_migrate::Facts::of_process(open_units, catalog_keys))
+    let mut facts = busbar_migrate::Facts::of_process(open_units, catalog_keys);
+    facts.moves = moves_of(&files)?;
+    Ok(facts)
+}
+
+/// The boundary moves the plane images of `files` declare (ARCH-PLAN E16, ROOT-TERM-CUT G3), read
+/// from the admitted images and never from a table: every root term (`D_ROOT_TERM`); every legacy
+/// root a plane adopts (`D_ADOPTS_ROOT`, its dotted paths split into keys); the one plane that
+/// declares legacy names, with its map (`D_LEGACY_CLASS`, as [`legacy_map`] reads it); and where each
+/// plane keeps its member groups and registrations in its block (`D_GROUP_PATH`, `D_UPSTREAM_PATH`);
+/// and every route a plane states a signed-sender caller for (`D_ROUTE_CALLER` of `CALLER_SIGNED`).
+///
+/// # Errors
+/// [`legacy_map`]'s refusals, and CONFIG for a plane that adopts a legacy root and declares no root
+/// term to move it under (the value would have nowhere to go, and is never dropped).
+pub(crate) fn moves_of(
+    files: &crate::root::boot::images::FileImages,
+) -> Result<busbar_migrate::Moves, String> {
+    fn split(dotted: &str) -> Vec<String> {
+        dotted.split('.').map(str::to_owned).collect()
+    }
+    let mut moves = busbar_migrate::Moves {
+        legacy: legacy_map(files)?.map(|map| busbar_migrate::LegacyPlane {
+            term: map.term,
+            classes: map.columns,
+        }),
+        ..busbar_migrate::Moves::default()
+    };
+    for (identity, _) in &files.aliases {
+        let Some(described) = files.images.described(identity) else {
+            continue;
+        };
+        let Some(describe) = described.plane_describe() else {
+            continue;
+        };
+        let Some(term) = describe.root_term.as_deref() else {
+            if let Some((from, _)) = describe.adopts_roots.first() {
+                return Err(format!(
+                    "CONFIG: the plane `{identity}` adopts the 1.5.5 root `{from}` and declares no \
+                     root term to move it under"
+                ));
+            }
+            continue;
+        };
+        if !moves.terms.iter().any(|known| known == term) {
+            moves.terms.push(term.to_owned());
+        }
+        moves
+            .adopted
+            .extend(
+                describe
+                    .adopts_roots
+                    .iter()
+                    .map(|(from, into)| busbar_migrate::Adopted {
+                        from: split(from),
+                        term: term.to_owned(),
+                        into: split(into),
+                    }),
+            );
+        moves.signed_routes.extend(
+            describe
+                .route_callers
+                .iter()
+                .filter(|(_, class)| *class == busbar_plugin_abi::plane::CALLER_SIGNED)
+                .map(|(route, _)| busbar_migrate::SignedRoute {
+                    term: term.to_owned(),
+                    route: *route,
+                    upgrade: describe.routes.iter().any(|info| {
+                        info.route == *route
+                            && info.flags == busbar_plugin_abi::plane::ROUTE_UPGRADE
+                    }),
+                }),
+        );
+        moves.groups.push(busbar_migrate::GroupPaths {
+            term: term.to_owned(),
+            groups: describe
+                .group_paths
+                .iter()
+                .map(|path| path.to_string())
+                .collect(),
+            upstreams: described
+                .paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+                .map(str::to_owned)
+                .collect(),
+        });
+    }
+    Ok(moves)
+}
+
+/// The linked images, prepared as the start stage prepares them with no readable `plugins:` block
+/// (verified, read and described; no instance opens).
+fn linked_files() -> Result<crate::root::boot::images::FileImages, String> {
+    let process = crate::root::boot::images::process()?;
+    let plugins = busbar_kernel::config::PluginsCfg {
+        enabled: false,
+        ..Default::default()
+    };
+    crate::root::boot::images::prepare(
+        &process,
+        &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
+    )
+    .map_err(|refusal| refusal.0)
 }
 
 /// The billable classes each plane image of `files` declared at describe (`D_USAGE_CLASS`), under
@@ -595,12 +664,14 @@ pub(crate) fn plane_units(
         .iter()
         .filter_map(|(identity, alias)| {
             let describe = files.images.described(identity)?.plane_describe()?;
+            let instance = if alias.is_empty() { identity } else { alias };
             Some(busbar_kernel::config_validate::PlaneUnits {
-                instance: if alias.is_empty() {
-                    identity.clone()
-                } else {
-                    alias.clone()
-                },
+                section: busbar_kernel::config::recognizer::section_key(
+                    describe.root_term.as_deref(),
+                    instance,
+                )
+                .to_owned(),
+                instance: instance.clone(),
                 classes: describe
                     .usage_classes
                     .iter()
@@ -615,17 +686,7 @@ pub(crate) fn plane_units(
 /// [`plane_units`] of the linked images, prepared as the start stage prepares them with no
 /// readable `plugins:` block (verified, read and described; no instance opens).
 fn linked_plane_units() -> Result<Vec<busbar_kernel::config_validate::PlaneUnits>, String> {
-    let process = crate::root::boot::images::process()?;
-    let plugins = busbar_kernel::config::PluginsCfg {
-        enabled: false,
-        ..Default::default()
-    };
-    let files = crate::root::boot::images::prepare(
-        &process,
-        &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
-    )
-    .map_err(|refusal| refusal.0)?;
-    Ok(plane_units(&files))
+    Ok(plane_units(&linked_files()?))
 }
 
 /// The one admitted plane's map from the 1.5.5 count columns it owned to its declared classes
@@ -689,17 +750,7 @@ fn legacy_map(files: &crate::root::boot::images::FileImages) -> Result<Option<Le
 
 /// [`legacy_map`] of the linked images, prepared as [`linked_plane_units`] prepares them.
 pub(crate) fn linked_legacy_map() -> Result<Option<LegacyMap>, String> {
-    let process = crate::root::boot::images::process()?;
-    let plugins = busbar_kernel::config::PluginsCfg {
-        enabled: false,
-        ..Default::default()
-    };
-    let files = crate::root::boot::images::prepare(
-        &process,
-        &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
-    )
-    .map_err(|refusal| refusal.0)?;
-    legacy_map(&files)
+    legacy_map(&linked_files()?)
 }
 
 /// The composition root's [`busbar_kernel::config_validate::DeclaredUnits`]: the units the plane
@@ -909,6 +960,14 @@ fn close_on_exec_from_3() {
 #[cfg(test)]
 #[path = "tests/migrate_seam.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/migrate_moves.rs"]
+mod migrate_moves;
+
+#[cfg(test)]
+#[path = "tests/migrate_plane_carry.rs"]
+mod migrate_plane_carry;
 
 /// Read before canonical instances open, so normalization never overwrites a later operator edit.
 pub(crate) fn normalization_source() -> Result<Option<(PathBuf, SecureString)>, String> {

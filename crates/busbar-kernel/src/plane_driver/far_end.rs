@@ -74,6 +74,7 @@ use busbar_kernel_egress::{
 };
 
 use super::hooks::{CandidateFacts, Candidates, Constraint};
+use super::port_upstream::Need;
 use super::route::{FarEnd, FarMessage, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
 
 use busbar_contract::conn::CONTENT_LENGTH;
@@ -167,17 +168,17 @@ impl MemberRoute {
     }
 
     /// The need a `CARRIER_WEBSOCKET` request rides, as a far request names it (its index plus one; `0` =
-    /// the member's own): the bound need whose transport spells the member's base URL `ws://` or `wss://`,
-    /// or the member's own when the operator spelled the provider's `base_url` that way. `None` = the
-    /// member has no WebSocket ride: such a request is not sent to it.
+    /// the member's own): the bound need whose transport spells the member's base URL in a scheme the
+    /// message carrier declares (`D_SCHEME`, core's scheme table), or the member's own when the operator
+    /// spelled the provider's `base_url` that way. `None` = the member has no WebSocket ride: such a
+    /// request is not sent to it.
     #[must_use]
     pub fn websocket_ride(&self) -> Option<u32> {
         fn websocket(url: &str) -> bool {
-            let scheme = |name: &str| {
-                url.get(..name.len())
-                    .is_some_and(|head| head.eq_ignore_ascii_case(name))
-            };
-            scheme("ws://") || scheme("wss://")
+            crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| {
+                scheme.carrier(busbar_plugin_abi::plane::CARRIER_DEFAULT)
+                    == Ok(busbar_plugin_abi::plane::CARRIER_WEBSOCKET)
+            })
         }
         if let Some((need, _)) = self.spelled.iter().find(|(_, url)| websocket(url)) {
             return need.0.checked_add(1);
@@ -393,18 +394,15 @@ fn dialing(clock: &HostClock) -> Dialing {
     }
 }
 
-/// Whether `url` names TLS from its first byte (`https://`, `wss://`); every other scheme does not.
+/// Whether `url`'s scheme is a secured one: what the transport declaring it states (`D_SCHEME` SCH_TLS,
+/// core's scheme table, KR-B15). A scheme no admitted transport declares is not.
 fn url_is_tls(url: &str) -> bool {
-    let named = |prefix: &str| {
-        url.get(..prefix.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
-    };
-    named("https://") || named("wss://")
+    crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| scheme.secured)
 }
 
 /// Whether `url` may be dialled under `accept`: `transport_verdict` with the TLS mode the URL's scheme states
-/// (`https://` and `wss://` are TLS, every other scheme is not). `WaiveVerify` still dials verified: the
-/// connector's open takes no unverified mode, which is stricter than the acceptance allows, never looser.
+/// ([`url_is_tls`]). `WaiveVerify` still dials verified: the connector's open takes no unverified mode, which
+/// is stricter than the acceptance allows, never looser.
 #[must_use]
 pub(super) fn dial_admitted(
     accept: busbar_plugin_abi::host_side::caller::Accept,
@@ -511,6 +509,7 @@ impl Egress {
             described: None,
             signals: None,
             constraint: Mutex::new(None),
+            needs: Mutex::new(Vec::new()),
             scratch: Mutex::new(Vec::new()),
             url: Mutex::new(String::new()),
         }
@@ -600,6 +599,7 @@ impl Egress {
             described: None,
             signals: None,
             constraint: Mutex::new(None),
+            needs: Mutex::new(Vec::new()),
             scratch: Mutex::new(Vec::new()),
             url: Mutex::new(String::new()),
         }
@@ -846,6 +846,10 @@ pub struct EgressFarEnd<'e> {
 
     constraint: Mutex<Option<Constraint>>,
 
+    /// The needs (W_NEEDS) the walk's picks are made under: a member is taken only when its capacity
+    /// meets every one. Raised in place when a retry elsewhere states a stricter need.
+    needs: Mutex<Vec<Need>>,
+
     scratch: Mutex<Vec<u8>>,
 
     /// The attempt's joined target URL, reused attempt to attempt ([`UrlBuf`]).
@@ -890,6 +894,23 @@ pub struct MemberFacts {
 }
 
 impl EgressFarEnd<'_> {
+    /// The needs (W_NEEDS) the walk starts under: the FORWARD's.
+    #[must_use]
+    pub fn needing(self, needs: &[Need]) -> Self {
+        if !needs.is_empty() {
+            let mut held = self.held_needs();
+            held.clear();
+            held.extend_from_slice(needs);
+        }
+        self
+    }
+
+    fn held_needs(&self) -> std::sync::MutexGuard<'_, Vec<Need>> {
+        self.needs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[must_use]
     pub fn described(mut self, facts: Arc<foldhash::HashMap<String, MemberFacts>>) -> Self {
         self.described = Some(facts);
@@ -1022,8 +1043,21 @@ impl Shape for EgressFarEnd<'_> {
                 .retain(|m| super::route::operator_name(m.name.as_bytes()) == allowed.as_bytes());
             order.retain(|id| members.iter().any(|m| m.destination == *id));
         }
+        // The request's needs narrow the list to the members whose capacity meets every one.
+        let needs = self.held_needs();
+        if members.iter().any(|m| !meets(&needs, m)) {
+            members.to_mut().retain(|m| meets(&needs, m));
+            order.retain(|id| members.iter().any(|m| m.destination == *id));
+        }
         Some((members, order))
     }
+}
+
+/// Whether `member` carries a capacity meeting every one of `needs` (none: every member does).
+fn meets(needs: &[Need], member: &Member) -> bool {
+    needs
+        .iter()
+        .all(|need| member.carries(&need.name, need.at_least))
 }
 
 fn exhausted(shed: &Shed) -> Pick {
@@ -1160,7 +1194,8 @@ impl<'a> Scratch<'a> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         if buf.len() != READ_BYTES {
-            buf = vec![0u8; READ_BYTES];
+            buf.clear();
+            buf.resize(READ_BYTES, 0);
         }
         Scratch { buf, home }
     }
@@ -1208,18 +1243,8 @@ fn fail_over() -> FarPiece {
 /// once per (provider, cause) change, never per request (a refusal repeats on every request until
 /// the configuration changes). The upstream is named by its scheme and host only.
 fn warn_credential_refused(provider: &str, base_url: &str, err: ConnError) {
-    static LAST: std::sync::OnceLock<Mutex<foldhash::HashMap<String, ConnError>>> =
-        std::sync::OnceLock::new();
-    {
-        let mut last = LAST
-            .get_or_init(Mutex::default)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match last.get_mut(provider) {
-            Some(seen) if *seen == err => return,
-            Some(seen) => *seen = err,
-            None => crate::cold::far_end_first_refusal(&mut last, provider, err),
-        }
+    if !crate::cold::far_end_refusal_changed(provider, err) {
+        return;
     }
     if err == ConnError::AuthRefused {
         let (scheme, rest) = base_url.split_once("://").unwrap_or(("", base_url));
@@ -1351,6 +1376,13 @@ impl EgressFarEnd<'_> {
             return;
         }
         let stated = plane.and_then(|(_, f)| WireFault::from_code(f));
+        // A caller-owned attempt (TGT_CALLER_OWNED: it presented the caller's own credential): the plane's
+        // hard verdict is the caller's own failure, ATT_RELAY for the breaker, whatever the breaker's table
+        // would read it as, so no plane's reading lets one caller bench a member every tenant shares
+        // (DESIGN-REFINE section 13).
+        if read.passthrough && stated == Some(WireFault::Hard) {
+            return;
+        }
         read.reason = read.reason.take().filter(|_| stated.is_some());
         let classified = match stated {
             Some(fault) => self.breaker().classify(
@@ -2499,10 +2531,12 @@ impl EgressFarEnd<'_> {
         let keep = ride
             .and_then(|(destination, need)| self.egress.routes.get(&destination)?.ride(need))
             .map_or(&no_keep, |ride| ride.keep);
-        let nominated: Vec<&[u8]> = lines(block)
-            .filter(|(n, _)| n.eq_ignore_ascii_case(b"connection"))
-            .map(|(_, v)| v)
-            .collect();
+        // Read off the block each time it is asked: the head is not copied to name them.
+        let nominated = || {
+            lines(block)
+                .filter(|(n, _)| n.eq_ignore_ascii_case(b"connection"))
+                .map(|(_, v)| v)
+        };
         // A failing answer's `location` names a destination the remote side chose after the guard judged
         // this one (a redirect's target): it never reaches the plane, whatever the walk does with the
         // answer (docs/security.md, "Redirects are refused, never followed").
@@ -2511,7 +2545,7 @@ impl EgressFarEnd<'_> {
             .filter_map(|(n, v)| {
                 let name = String::from_utf8_lossy(n).to_ascii_lowercase();
                 let names_elsewhere = failing && name == "location";
-                (!names_elsewhere && keep.keeps(&name, nominated.iter().copied()))
+                (!names_elsewhere && keep.keeps(&name, nominated()))
                     .then(|| (name.into_bytes(), v.to_vec()))
             })
             .collect();
@@ -3136,6 +3170,7 @@ impl FarEnd for EgressFarEnd<'_> {
     fn candidates(&self, _token: &Pass<Route>) -> Option<Candidates> {
         let pool = self.egress.pools.get(&self.route.pool)?;
         let members = pool.admissible_members();
+        let needs = self.held_needs();
         Some(Candidates {
             pool: pool.name.as_str().to_owned(),
             members: members
@@ -3165,6 +3200,7 @@ impl FarEnd for EgressFarEnd<'_> {
                         super::route::operator_name(m.name.as_bytes()) == allowed.as_bytes()
                     })
                 })
+                .filter(|(_, m)| meets(&needs, m))
                 .map(|(idx, m)| {
                     let facts = self.facts_of(m);
                     let standing = self
@@ -3256,6 +3292,14 @@ impl FarEnd for EgressFarEnd<'_> {
 
     fn credential_refused(&self, _token: &Pass<Route>) -> bool {
         self.lock().credential_refused
+    }
+
+    fn need(&self, _token: &Pass<Route>, needs: &[Need]) {
+        let mut held = self.held_needs();
+        if held.as_slice() != needs {
+            held.clear();
+            held.extend_from_slice(needs);
+        }
     }
 
     fn constrain(&self, _token: &Pass<Route>, constraint: Constraint) {
