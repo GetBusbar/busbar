@@ -25,11 +25,18 @@ fn push(reference: Option<&str>) -> Vec<u8> {
 fn the_plane_reference_is_read_from_the_tail_and_bounded() {
     assert_eq!(reference(&push(Some("task-7"))).as_deref(), Some("task-7"));
     assert_eq!(reference(&push(None)), None);
-    assert_eq!(reference(&push(Some(""))), None, "an empty reference is none");
+    assert_eq!(
+        reference(&push(Some(""))),
+        None,
+        "an empty reference is none"
+    );
     let long = "x".repeat(MAX_REF + 1);
     assert_eq!(reference(&push(Some(&long))), None, "over the bound");
     let edge = "y".repeat(MAX_REF);
-    assert_eq!(reference(&push(Some(&edge))).as_deref(), Some(edge.as_str()));
+    assert_eq!(
+        reference(&push(Some(&edge))).as_deref(),
+        Some(edge.as_str())
+    );
 }
 
 #[test]
