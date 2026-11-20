@@ -9,7 +9,17 @@
 
 use busbar_contract::caps::ReasonCode;
 use busbar_kernel::plane_driver::usage::{bill, Bill, Ending, SessionUsage, CANCEL_RULES};
-use busbar_plugin_abi::plane::{UsageRec, SRC_ESTIMATED, SRC_REPORTED};
+use busbar_plugin_abi::plane::{UsageRec, SRC_ESTIMATED, SRC_REPORTED, UNIT_TOKENS};
+use busbar_ports::plane::UsageClass;
+
+/// A session whose plane described one class, `tokens` (NEEDS 142: every session declares its classes).
+fn tokens_session() -> SessionUsage {
+    SessionUsage::declared(std::sync::Arc::from([UsageClass {
+        class: "tokens".into(),
+        unit: UNIT_TOKENS,
+        expected_units: None,
+    }]))
+}
 
 fn reported(amount: u64) -> UsageRec {
     UsageRec {
@@ -37,7 +47,7 @@ fn cancel(far_end_answered: bool, streamed: bool) -> Ending {
 #[test]
 fn cumulative_usage_and_the_cancel_table() {
     // USAGE answered on three pieces as 10, 25, 40.
-    let mut session = SessionUsage::new();
+    let mut session = tokens_session();
     for amount in [10, 25, 40] {
         session.answer("tokens", reported(amount)).unwrap();
     }
@@ -77,7 +87,7 @@ fn cumulative_usage_and_the_cancel_table() {
         "the refused report adds nothing to what a failed session bills"
     );
 
-    let mut estimated = SessionUsage::new();
+    let mut estimated = tokens_session();
     estimated
         .answer(
             "tokens",
