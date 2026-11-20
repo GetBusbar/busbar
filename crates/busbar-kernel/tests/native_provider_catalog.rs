@@ -544,3 +544,28 @@ fn the_1_5_5_descriptor_typed_provider_keys_reach_the_plane_that_owns_them() {
         assert_eq!(projection["model_capabilities"][0]["reasoning_none"], true);
     }
 }
+
+/// LAW 7 (ONE-PATH.md:26-28, DESIGN-REFINE 16): a provider plane whose section the document does
+/// not write is not opened, so it has no catalog either; the plane whose block is written keeps its
+/// own. A catalog for an unopened plane names a plane no instance answers for (BUSBAR-9007
+/// "selected policy catalog has no admitted plane" on every boot that left one unconfigured).
+#[test]
+fn a_plane_whose_section_is_absent_has_no_catalog() {
+    let result = resolved(
+        CATALOG,
+        DEPLOY,
+        &[
+            plane("chat", &["wire-a", "wire-b"], SCHEMA),
+            plane("quiet", &["wire-a"], SCHEMA),
+        ],
+    );
+    assert_eq!(
+        result
+            .catalogs
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["chat"],
+        "only the plane whose section is written has a catalog"
+    );
+}
