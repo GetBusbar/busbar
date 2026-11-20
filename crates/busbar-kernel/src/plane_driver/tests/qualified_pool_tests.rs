@@ -351,7 +351,7 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
     assert!(
         matches!(
             r.gov.try_admit(&r.cost, &r.key, pool, NOW),
-            Err(LimitBlocked::Limit { metric: "budget", pool: Some(blocked), .. }) if blocked == "tier-a"
+            Err(LimitBlocked::Limit { metric: "budget", scope: Some(blocked), .. }) if blocked == "tier-a"
         ),
         "the served scope's cap must also block the next admission"
     );

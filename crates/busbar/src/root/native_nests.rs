@@ -283,6 +283,28 @@ fn child_admission(
     ))
 }
 
+/// THE WALK OF A HOST-BOUND CHILD (LEDGER S-R11): its seat's walk, entered only through
+/// [`PortUpstream::bound_walk`] and confined to the grant's one member. The seat's whole walk is
+/// never reached through it.
+struct BoundWalk {
+    inner: Arc<dyn PortUpstream>,
+    member: Box<str>,
+}
+
+impl PortUpstream for BoundWalk {
+    fn reaches_member(&self, member: &str) -> bool {
+        *self.member == *member && self.inner.reaches_member(member)
+    }
+
+    fn walk<'a>(
+        &'a self,
+        facts: SessionFacts,
+        run: SessionRun<'a>,
+    ) -> BoxFut<'a, Result<Ran, SessionError>> {
+        self.inner.bound_walk(&self.member, facts, run)
+    }
+}
+
 struct Child {
     snapshot: Arc<DispatchSnapshot>,
     core: Arc<KernelServices>,

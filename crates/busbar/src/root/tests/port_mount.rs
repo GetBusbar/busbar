@@ -223,7 +223,7 @@ fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
         group: "g".into(),
         metric,
         window: None,
-        pool: None,
+        scope: None,
         downgrade_to: None,
         retry_after,
     };
@@ -251,7 +251,7 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
         group: "g".into(),
         metric,
         window: Some("day"),
-        pool: None,
+        scope: None,
         downgrade_to: None,
         retry_after,
     };
@@ -1469,7 +1469,7 @@ async fn record_unit_is_request_id() {
         group: "g".into(),
         metric: "requests",
         window: None,
-        pool: None,
+        scope: None,
         downgrade_to: None,
         retry_after: Some(30),
     });
