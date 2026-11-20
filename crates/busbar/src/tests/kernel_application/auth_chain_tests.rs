@@ -48,11 +48,22 @@ impl Opened {
 }
 
 /// Stage the signed OIDC image in a new scratch plugins directory, configure one OIDC provider per
-/// `(name, settings)` and open them through the fixture's admitted images.
+/// `(name, settings)` and open them through the fixture's admitted images, each holding its
+/// issuer's key set.
 async fn open(
     tag: &str,
     providers: Vec<(&str, serde_json::Map<String, serde_json::Value>)>,
 ) -> Opened {
+    open_with(tag, providers, true).await
+}
+
+/// [`open`]; `warm: false` leaves each instance holding whatever its own open fetched.
+async fn open_with(
+    tag: &str,
+    providers: Vec<(&str, serde_json::Map<String, serde_json::Value>)>,
+    warm: bool,
+) -> Opened {
+    use busbar_kernel::auth::native_chain::BuiltIn;
     crate::dist_root_install::install();
     crate::root::connector::install_io_reactor();
     let module = oidc_module();
@@ -80,7 +91,7 @@ async fn open(
             "models": {},
             "outbound": { "block_private_addresses": false },
             "identity-providers": identity_providers,
-            "auth": { "chain": chain },
+            "auth": { "chain": chain.clone() },
             "store": { "module": crate::root::test_plugins::linked_store_module() },
             "advanced": {},
         }),
@@ -105,6 +116,22 @@ async fn open(
     let epoch = app
         .config_generation
         .load(std::sync::atomic::Ordering::Acquire);
+    if warm {
+        // Precondition: each instance holds its issuer's key set, refreshed as core refreshes it
+        // (the instance's open fetches it best-effort; a failure there is only logged).
+        for name in chain.iter().filter(|name| !BuiltIn::is(name.as_str())) {
+            auth.set
+                .get(name)
+                .expect("every configured provider is an opened instance")
+                .opened
+                .port
+                .refresh(cx())
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("identity-providers.{name} fetches its key set: {error:?}")
+                });
+        }
+    }
     Opened {
         auth,
         epoch,
@@ -604,7 +631,11 @@ fn a_slow_auth_door_does_not_park_the_reactor() {
                 (held, client_bytes, issuer_bytes)
             })
         };
-        let opened = boot.block_on(open("auth-real-pending-jwks", vec![("slow-idp", settings)]));
+        let opened = boot.block_on(open_with(
+            "auth-real-pending-jwks",
+            vec![("slow-idp", settings)],
+            false,
+        ));
         warmed.store(true, Ordering::Release);
         let chain = opened
             .chain(&["slow-idp"])

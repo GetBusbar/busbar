@@ -56,7 +56,7 @@ fn a_moved_registration_with_the_operators_values_is_accepted_and_judged() {
     assert!(
         refused
             .iter()
-            .any(|error| error.contains("must be an `http://`")),
+            .any(|error| error.contains("scheme `ftp` is not one core dials")),
         "{refused:?}"
     );
 }
