@@ -599,8 +599,8 @@ diagnostics! {
     /// Virtual-key count exceeds the per-key gauge limit; gauges truncated. Warn-once (latched).
     METRICS_KEY_GAUGE_LIMIT_EXCEEDED = 5035, Proxy, Actionable, "metrics-key-gauge-limit-exceeded", "1.6.0", false,
         "Metrics scrape: virtual-key count exceeds the per-key gauge limit (truncating)",
-        "The number of virtual keys exceeds the per-key gauge limit (`metrics.key_gauge_limit`), so busbar emits gauges for only the first `limit` keys to bound the exposition's cardinality and scrape-path DB load. Some keys have no per-key series. Warned once until the count drops back under the limit.",
-        "Raise `metrics.key_gauge_limit` if you need per-key series for all keys and can afford the cardinality, or reduce the number of active virtual keys. Aggregate group gauges are unaffected.";
+        "The number of virtual keys exceeds the per-key gauge limit (the metrics export instance's `key_gauge_limit` setting), so busbar emits gauges for only the first `limit` keys to bound the exposition's cardinality and scrape-path DB load. Some keys have no per-key series. Warned once until the count drops back under the limit.",
+        "Raise the metrics export instance's `key_gauge_limit` setting if you need per-key series for all keys and can afford the cardinality, or reduce the number of active virtual keys. Aggregate group gauges are unaffected.";
 
     /// A /metrics scrape could not read one key's usage; that key's gauges skipped this scrape.
     METRICS_SCRAPE_KEY_USAGE_READ_FAILED = 5036, Proxy, BenignRecurring, "metrics-scrape-key-usage-read-failed", "1.6.0", false,
