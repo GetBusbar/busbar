@@ -55,8 +55,9 @@ impl PlanePort for Mounted {
         };
         Some((SCOPE_NONE, money, CALLERS_SHARED, ""))
     }
-    fn route_challenge(&self, _: u32) -> Option<&str> {
-        self.challenge
+    // A route that never answers 401 (the public one) states no challenge: core refuses one there.
+    fn route_challenge(&self, route: u32) -> Option<&str> {
+        self.challenge.filter(|_| route != PUBLIC_ROUTE)
     }
     fn mount(&self) -> Option<&str> {
         self.mount
