@@ -299,6 +299,9 @@ crate::kind! {
             /// 1.6 growth, describe: TEXT lowercase head field this transport owns on upgrade (core neither
             /// forwards nor judges it). At most 16.
             D_OWNED_HEAD = 0x0186;
+            /// 1.6 growth, describe, empty: the transport takes the idle notice, `emit(0, E_IDLE)`. Core
+            /// sends E_IDLE only to an image that states this item. At most one.
+            D_IDLE = 0x0187;
         }
         consts {
             REQUIRED: u64 = 0b1;
