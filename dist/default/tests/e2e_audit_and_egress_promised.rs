@@ -839,7 +839,7 @@ mod e2e_audit_and_egress_promised {
         assert!(!op_class.is_empty(), "a line's op_class is not empty");
         op_class[0] ^= 0x01;
         tampered.records[at]["op_class"] =
-            Value::from(String::from_utf8(op_class).expect("still text"));
+            Value::from(String::from_utf8(op_class).expect("still text").as_str());
         let why = verifier::verify(&fields, &keys, &tampered, 1, tip_seq)
             .expect_err("a record with one byte changed is refused");
         assert!(why.contains("does not recompute"), "{why}");
@@ -858,7 +858,7 @@ mod e2e_audit_and_egress_promised {
             .to_vec();
         signature[0] = if signature[0] == b'0' { b'1' } else { b'0' };
         forged.stamps[at]["signature"] =
-            Value::from(String::from_utf8(signature).expect("still hex"));
+            Value::from(String::from_utf8(signature).expect("still hex").as_str());
         let why = verifier::verify(&fields, &keys, &forged, 1, tip_seq)
             .expect_err("a stamp with one byte of its signature changed is refused");
         assert!(why.contains("does not verify"), "{why}");

@@ -61,6 +61,27 @@ fn converting_open_without_config_is_unchanged_and_canonical_open_refuses_core_f
         .is_some());
 }
 
+/// A canonical open converting an older section of a stamped document may hand back the operator's root as
+/// TRUST_APPROVAL (core files it only beside that conversion); any other section beside it still refuses.
+#[test]
+fn canonical_open_admits_only_trust_approval_core_fragments() {
+    const CANONICAL: bool = false;
+    let mut w = open();
+    w.put(tag::CONFIG, br#"{"format":2}"#).unwrap();
+    cfg(
+        &mut w,
+        core_cfg::TRUST_APPROVAL,
+        "billing",
+        br#"{"root":{"mechanism":"jws_issuer_key","key":"k"}}"#,
+    );
+    let got = for_purpose(Records::new(w.as_bytes()), CANONICAL)
+        .unwrap()
+        .expect("the conversion's CONFIG");
+    assert_eq!(got.core_cfg.count(), 1);
+    cfg(&mut w, core_cfg::LIMITS, "", b"{}");
+    assert!(for_purpose(Records::new(w.as_bytes()), CANONICAL).is_err());
+}
+
 #[test]
 fn config_alone_and_config_with_core_cfg_are_borrowed_from_the_answer() {
     let mut w = open();

@@ -8,10 +8,12 @@
 
 use busbar_contract::caps::{QuantitySource, UsageLine};
 use busbar_contract::{Count, MeterClassId};
+use busbar_kernel::plane_driver::usage::UsageInvalid;
 use busbar_kernel::plane_driver::usage::{
     bill, Bill, DeclaredClass, DeclaredClasses, Ending, SessionUsage,
 };
 use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED, UNIT_TOKENS};
+use busbar_ports::plane::UsageClass;
 
 const TOKENS: MeterClassId = MeterClassId::new("tokens");
 
@@ -22,7 +24,29 @@ fn an_undeclared_usage_class_is_dropped_and_audited() {
         unit: UNIT_TOKENS,
         expected_units: f64::NAN,
     }]);
-    let mut session = SessionUsage::new();
+    // The session keeps the classes its plane described (NEEDS 142); the mapping is the second check:
+    // a described class the ledger registration does not name is dropped and named for the audit.
+    let described: std::sync::Arc<[UsageClass]> = ["tokens", "images"]
+        .into_iter()
+        .map(|class| UsageClass {
+            class: class.into(),
+            unit: UNIT_TOKENS,
+            expected_units: None,
+        })
+        .collect();
+    let mut session = SessionUsage::declared(described);
+    assert_eq!(
+        session.answer(
+            "videos",
+            UsageRec {
+                amount: 3,
+                scale: 0,
+                source: SRC_REPORTED,
+            },
+        ),
+        Err(UsageInvalid::Class),
+        "a class the plane never described is refused by the session and never kept"
+    );
     for class in ["tokens", "images"] {
         session
             .answer(
