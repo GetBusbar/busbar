@@ -504,10 +504,11 @@ impl PortDriver {
         data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
         ticket: Option<Admitted>,
     ) -> Result<Served, ServeError> {
-        // The entry span the route states (D_ROUTE_SPAN), around the whole arrival: its admission
-        // and its session, whose `forward` opens beneath it.
-        let entry = self.spans.entry(input.route);
-        self.serve_entered(input, data, ticket)
+        // The arrival's entry span, chosen by its head fields first (D_HEAD_SPAN), then its route
+        // (D_ROUTE_SPAN), around the whole arrival: its admission and its session, whose `forward`
+        // opens beneath it.
+        let entry = self.spans.entry(input.route, |name| input.http.field(name));
+        Box::pin(self.serve_entered(input, data, ticket))
             .instrument(entry)
             .await
     }
@@ -1107,7 +1108,7 @@ async fn line_session(
         Err(refusal) => {
             let lowest = route.effective & route.effective.wrapping_neg();
             let req = build(lowest, &[], &[]);
-            return line_of(refuse(&*seated.port, &req, &refusal, &effects));
+            return line_of(refuse(seated.port, &req, &refusal, &effects));
         }
     };
     let req = build(
@@ -1338,6 +1339,18 @@ impl HttpIn {
                 field(name, value);
             }
         });
+    }
+
+    /// The first value of head field `name` (ASCII case-insensitive) as it arrived, a carrier
+    /// included: core's own read, never lent to a plane.
+    fn field(&self, name: &str) -> Option<&[u8]> {
+        let mut first = None;
+        self.each_field(|field, value| {
+            if first.is_none() && field.eq_ignore_ascii_case(name) {
+                first = Some(value);
+            }
+        });
+        first
     }
 
     /// Every header field as it arrived, carriers included: core's own reads, never lent to a plane.
@@ -2536,7 +2549,7 @@ mod forward_span {
                 .with_filter(tracing::level_filters::LevelFilter::INFO),
         );
         tracing::subscriber::with_default(subscriber, || {
-            assert!(driver.spans.entry(1).is_disabled());
+            assert!(driver.spans.entry(1, |_| None).is_disabled());
             assert!(driver.spans.forward(7).is_disabled());
         });
         assert!(seen.0.lock().unwrap().is_empty());
