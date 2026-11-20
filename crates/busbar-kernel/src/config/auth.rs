@@ -409,9 +409,12 @@ impl BindingMode {
 /// DELEGATED minter holding that role may ever mint — the config-side DEFINITION of the ceiling whose
 /// CORE-SIDE enforcement (`MintPolicy::check_mint`, `admin/mod.rs`) mitigates the compromised-app-admin
 /// threat (review H2/H3). All fields optional; an omitted ceiling for a role imposes no additional cap here.
-/// `deny_unknown_fields`: a typo'd cap key must fail boot, never silently widen the ceiling.
+/// Unknown keys are refused at parse: a typo'd cap key must fail boot, never silently widen the
+/// ceiling. The one family of keys beyond the named fields is a ceiling over a plane-declared
+/// resource kind (`allowed_<kind>s`), held in [`MintCeilingCfg::plane_grants`] and read through
+/// [`MintCeilingCfg::kind_grant`] exactly as a role binding's grant is.
 #[derive(Debug, Deserialize, Clone, Default, PartialEq, Serialize)]
-#[serde(deny_unknown_fields, default)]
+#[serde(default)]
 pub struct MintCeilingCfg {
     /// The longest TTL this role may mint, a duration string (`"7d"`, `"24h"`, …) parsed by
     /// `parse_duration_secs`. Absent ⇒ no ceiling-specific cap (the block-level `max_ttl` still applies).
@@ -424,6 +427,18 @@ pub struct MintCeilingCfg {
     /// it narrows the block-level list: every entry must be one the block-level list allows (refused
     /// at validation), and a mint must satisfy both.
     pub binding_modes: Option<Vec<BindingMode>>,
+    /// Ceilings over the plane-declared resource kinds (`allowed_<kind>s`), three-state exactly as
+    /// `allowed_pools` is. Empty (no such field) on every 1.5.5 ceiling, and then serialized as
+    /// nothing.
+    #[serde(flatten, deserialize_with = "plane_grant_fields")]
+    pub plane_grants: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl MintCeilingCfg {
+    /// This ceiling over one plane-declared resource kind (`allowed_<kind>s`). See [`kind_grant`].
+    pub fn kind_grant(&self, kind: &str) -> Option<&[String]> {
+        kind_grant(kind, &self.allowed_pools, &self.plane_grants)
+    }
 }
 
 /// The `auth.policy:` block (1.6.0, ADDITIVE) — operator-authored token-mint POLICY, the config half

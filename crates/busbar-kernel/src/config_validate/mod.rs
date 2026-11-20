@@ -66,11 +66,13 @@ pub fn validate_with_unset(cfg: &RootCfg, unset_env_vars: &[String]) -> Result<(
 }
 
 /// #358: the one-line remedy for a configuration with no `auth:` block, given by the boot refusal
-/// and by the 1.5.5 upgrade's action item alike. `auth: { chain: [] }` is the one explicit
-/// open-relay acknowledgement; nothing writes it for the operator (owner ruling L1: refuse, give
-/// remedy, no auto-write).
-pub const OPEN_RELAY_REMEDY: &str = "add `auth: { chain: [] }` explicitly to run an open relay \
-     (bannered at every boot and audited as `open_relay` in `node.boot`), or configure a chain \
+/// and by the 1.5.5 upgrade's action item alike. `auth: { chain: [anonymous] }` with a scoped
+/// `role_bindings.anonymous` is the one explicit way to serve callers that present no credential
+/// (an empty chain is refused at boot on every plane); nothing writes it for the operator (owner
+/// ruling L1: refuse, give remedy, no auto-write).
+pub const OPEN_RELAY_REMEDY: &str = "add `auth: { chain: [anonymous] }` explicitly to serve \
+     callers that present no credential, naming under `auth.role_bindings.anonymous` what such a \
+     caller may reach (each role an `allowed_<kind>s` grant; `[]` for none), or configure a chain \
      (`auth: { chain: [keys] }` with virtual keys minted through the admin API)";
 
 /// #358 (PRD-5: refuse rather than default open): a configuration with no `auth:` block would serve

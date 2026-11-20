@@ -50,6 +50,7 @@ use super::port_upstream::{
 };
 use super::request_admission::{AdmittedRequest, RequestPoolReceipt, RequestWalk};
 use super::route::{operator_name, FarEnd, OutboundRequest, Pick, RIDE_WEBSOCKET};
+use super::timing::{AttemptLog, AttemptOpen, AttemptTiming};
 use crate::teller::Kernel;
 use crate::upstreams::UpstreamDef;
 
