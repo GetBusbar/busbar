@@ -2293,6 +2293,17 @@ pub(crate) async fn claim(walk: &mut AdminWalk) -> Result<(), ReasonCode> {
 }
 
 fn complete_physical(walk: &mut AdminWalk) -> Result<(), ReasonCode> {
+    if walk.physical_pending.is_some() && walk.execution.is_none() {
+        // A native request whose credential earned no native execution to join it to: refused
+        // as an unverified credential is. The pending owner stays with the unit, so the refusal
+        // is recorded and becomes the answer's output authority: the caller is answered the 401,
+        // never a closed connection.
+        walk.expected_refusal = Some(Outcome::Refused(
+            busbar_contract::caps::StepName::Authenticate,
+            ReasonCode::Unauthenticated,
+        ));
+        return Err(ReasonCode::Unauthenticated);
+    }
     match walk.physical_pending.take() {
         Some(pending) => {
             let execution = walk.execution.as_ref().ok_or(ReasonCode::Unauthenticated)?;
