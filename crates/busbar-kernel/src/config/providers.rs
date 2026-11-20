@@ -1432,11 +1432,11 @@ pub fn resolve_connection(
         }
     };
     for (key, value) in written.iter() {
-        if key != LIBRARY_REFERENCE_KEY && !LIBRARY_CORE_KEYS.contains(&key) {
-            entry.insert(&key, value.clone());
-        } else if provider.is_none() && key != LIBRARY_REFERENCE_KEY {
-            entry.insert(&key, value.clone());
+        // A reference's restated core keys were refused above; never let one through.
+        if key == LIBRARY_REFERENCE_KEY || (provider.is_some() && LIBRARY_CORE_KEYS.contains(&key)) {
+            continue;
         }
+        entry.insert(&key, value.clone());
     }
 
     let mut core = Map::new();
