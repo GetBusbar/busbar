@@ -17,11 +17,20 @@ const SOURCES: [(&str, &str); 4] = [
 const UNGATED: [(&str, &str); 7] = [
     ("module_version", "a constant string"),
     ("supports", "a table of algorithm names"),
-    ("self_test", "the self-test itself, run by power_on's own thread"),
+    (
+        "self_test",
+        "the self-test itself, run by power_on's own thread",
+    ),
     ("ca_used_as_end_entity", "matches a rustls error value"),
     ("der", "an accessor of bytes already made behind the gate"),
-    ("handle", "an accessor of bytes already made behind the gate"),
-    ("install", "moves a ticketer made behind the gate into a config"),
+    (
+        "handle",
+        "an accessor of bytes already made behind the gate",
+    ),
+    (
+        "install",
+        "moves a ticketer made behind the gate into a config",
+    ),
 ];
 
 /// Every `pub fn` with a body of its own (rustfmt layout: the signature's last line ends in `{`)
