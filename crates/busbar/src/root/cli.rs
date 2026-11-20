@@ -819,12 +819,17 @@ fn list_plugins_config(
         },
     )
     .and_then(|raw| {
-        let grammar = match crate::root::boot::start_grammar() {
-            Ok(grammar) => grammar.clone(),
-            Err(refusal) => {
-                println!("grammar: {refusal}");
-                crate::root::boot::linked_grammar()
-            }
+        // The boot reads under the image prepare's grammar (its native plane sections such as
+        // `pools`, secret words and items); the inventory reads the deployment under the same one.
+        let grammar = match crate::root::boot::images::start_images_grammar() {
+            Some(grammar) => grammar.clone(),
+            None => match crate::root::boot::start_grammar() {
+                Ok(grammar) => grammar.clone(),
+                Err(refusal) => {
+                    println!("grammar: {refusal}");
+                    crate::root::boot::linked_grammar()
+                }
+            },
         };
         raw.typed(&grammar)
     });
