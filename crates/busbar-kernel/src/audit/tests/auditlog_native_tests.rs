@@ -29,6 +29,29 @@ async fn fixture() -> (
     native.storage.ready.store(true, Ordering::Release);
     (backend, store, native, log)
 }
+/// One node of a fleet over `backend`: its own attachment, restored. `chain` is the node id boot
+/// allocated it.
+async fn node(
+    backend: &Arc<Backend>,
+    chain: &str,
+) -> (Arc<NativeAudit>, PlaneAuditLog, AuditRestored) {
+    let store = Arc::new(attach(backend.clone()).await);
+    let kind = fresh_test_kind_id();
+    stream_registry::register(
+        kind,
+        KIND_AUDIT.into(),
+        AUDIT_FRAMING,
+        AUDIT_DIGESTS_SCOPE,
+        Decode::Native(reframe_audit),
+        MAX_AUDIT_ENTRIES,
+    );
+    let _ = chain;
+    let native = install_native(kind, store).unwrap();
+    let log = PlaneAuditLog::with_kind_id(kind);
+    let restored = restore_native(&log, &native).await.unwrap();
+    native.storage.ready.store(true, Ordering::Release);
+    (native, log, restored)
+}
 fn event(operation: u8, action: &str) -> PendingAudit {
     let (suffix, _) = admin_suffix(123, action, "native:test", "applied", "original principal");
     PendingAudit {
@@ -194,6 +217,67 @@ async fn native_restore_retains_tampered_legacy_preimage_and_continues_its_actua
         .await
         .unwrap();
     assert_eq!(held, vec![record]);
+}
+
+/// HA (owner 20 Nov): two nodes on one store BOTH keep durable audit. Neither waits on, retries
+/// against or interleaves with the other's writes; each node's rows link only to its own; a third
+/// node's boot restores every row and verifies each chain on its own.
+#[tokio::test]
+async fn two_nodes_on_one_store_both_keep_durable_audit_and_each_chain_verifies() {
+    let backend = Arc::new(Backend::default());
+    let (a, a_log, _) = node(&backend, "node_000000000000000a").await;
+    // B boots before A writes anything: it holds no head A could have moved.
+    let (b, b_log, _) = node(&backend, "node_000000000000000b").await;
+    let (queue_a, queue_b) = (PendingAuditQueue::new(4), PendingAuditQueue::new(4));
+    queue_a.enqueue(event(11, "a.first"));
+    drain_native(&queue_a, &a_log, a.clone()).await.unwrap();
+    queue_b.enqueue(event(12, "b.first"));
+    drain_native(&queue_b, &b_log, b.clone())
+        .await
+        .expect("a node's audit write never waits on another node's");
+    queue_a.enqueue(event(13, "a.second"));
+    drain_native(&queue_a, &a_log, a.clone())
+        .await
+        .expect("node A keeps writing after node B wrote");
+    queue_b.enqueue(event(14, "b.second"));
+    drain_native(&queue_b, &b_log, b.clone())
+        .await
+        .expect("node B keeps writing after node A wrote");
+    assert_eq!(
+        (queue_a.len(), queue_b.len()),
+        (0, 0),
+        "every row is durable"
+    );
+
+    let (_, c_log, restored) = node(&backend, "node_000000000000000c").await;
+    assert!(
+        restored.chain_breaks.is_empty(),
+        "every chain verifies: {:?}",
+        restored.chain_breaks
+    );
+    assert_eq!(restored.records, 4, "both nodes' rows are in the store");
+    let rows = c_log.list_filtered(0, 10, None, None);
+    assert_eq!(rows.len(), 4);
+    for (first, second) in [("a.first", "a.second"), ("b.first", "b.second")] {
+        let first = rows.iter().find(|row| row.action == first).unwrap();
+        let second = rows.iter().find(|row| row.action == second).unwrap();
+        assert_eq!(first.seq, 1, "{} opens its node's chain", first.action);
+        assert_eq!(
+            first.prev_hash, "",
+            "{} is its chain's genesis",
+            first.action
+        );
+        assert_eq!(
+            second.seq, 2,
+            "{} follows its own node's row",
+            second.action
+        );
+        assert_eq!(
+            second.prev_hash, first.hash,
+            "{} links its own node's row, never the other node's",
+            second.action
+        );
+    }
 }
 
 #[test]
