@@ -183,9 +183,63 @@ struct Shared<'a, F: FarEnd> {
     /// The unit the walk's attempts are recorded under, and the request's deadline.
     unit: Option<u64>,
     deadline: Option<std::time::Instant>,
+    /// Sends made so far (the attempt number of the `forward_once` span).
+    attempts: Owned<u32>,
+    /// The member in hand as the attempt records it, until it is sent.
+    picked: Owned<Option<Picked>>,
+    /// The attempt in flight: its span, boundaries and note.
+    attempt: Owned<Option<AttemptTiming>>,
+    /// The walk's attempt notes, kept only while the per-request summary is enabled.
+    log: Option<AttemptLog>,
+}
+
+/// The member a pick put in hand, as its attempt records it.
+struct Picked {
+    lane: Box<str>,
+    provider: Box<str>,
+    route_wait: Option<Duration>,
 }
 
 impl<F: FarEnd> Shared<'_, F> {
+    /// Whether an attempt's span or its note records anything (below the hot-path level with the
+    /// summary off, no clock is read for an attempt).
+    fn recording(&self) -> bool {
+        self.log.is_some() || crate::observability::hotpath_enabled()
+    }
+
+    /// The member in hand is being sent: its attempt opens, beneath the unit's span. The attempt
+    /// before it, if the walk left it open, ends here.
+    fn open_attempt(&self, far: &F) {
+        let attempt = self.attempts.get().saturating_add(1);
+        self.attempts.set(attempt);
+        let picked = self.picked.take();
+        let (lane, provider, route_wait) = picked
+            .as_ref()
+            .map_or(("", "", None), |p| (&*p.lane, &*p.provider, p.route_wait));
+        let timing = AttemptTiming::new(
+            far.attempt_span(self.token),
+            &AttemptOpen {
+                unit: self.unit,
+                attempt,
+                route_wait,
+                deadline: self.deadline,
+                lane,
+                provider,
+                log: self.log.as_ref(),
+            },
+        );
+        self.attempt.set(Some(timing));
+    }
+
+    /// The far end refused the send or failed it over before the plane saw it.
+    fn attempt_failed(&self, far: &F) {
+        let reason = far.failure(self.token);
+        self.attempt.with(|attempt| {
+            if let Some(attempt) = attempt.as_mut() {
+                attempt.retry(reason);
+            }
+        });
+    }
     fn far(&self, wants: &Wants) -> Option<&F> {
         if self.request_walk.is_some() && !self.admitted.get().is_some_and(AdmittedRequest::is_live)
         {
@@ -343,6 +397,10 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
                 exhausted_wait: Owned::new(None),
                 unit: None,
                 deadline: None,
+                attempts: Owned::new(0),
+                picked: Owned::new(None),
+                attempt: Owned::new(None),
+                log: super::timing::summary_enabled().then(AttemptLog::default),
             },
         }
     }

@@ -207,6 +207,26 @@ fn check_style(op: &OperatorAuth<'_>, styles: &[(&str, Vec<&str>)]) -> Option<St
     (!declared).then(|| style_text(op.name, style))
 }
 
+/// The style word `auth` binds with (docs/configuration.md, the catalog and deployment `auth` rows): a
+/// catalog style, or a deployment `auth` that names no authored auth instance (an authored instance of
+/// that name wins) but a word an admitted auth plugin declares as an outbound style. Else `None`.
+fn style_word<'a>(
+    auth: ProviderAuth<'a>,
+    styles: &[(&str, Vec<&str>)],
+    operator: &[OperatorAuth<'_>],
+) -> Option<&'a str> {
+    match auth {
+        ProviderAuth::Style(word) => Some(word),
+        ProviderAuth::Instance(word)
+            if !operator.iter().any(|op| op.name == word)
+                && styles.iter().any(|(_, words)| words.contains(&word)) =>
+        {
+            Some(word)
+        }
+        _ => None,
+    }
+}
+
 /// The provider half of §12.18: implicit dialect bindings (rows per serving plane, dedup by value, the
 /// `<p>-<d>[-<v>]-outbound` names), catalog-styled bindings (`<p>-outbound` with the forwarded keys), the
 /// explicit-binding fill, the owner and squat refusals and the operator style check. Err = every refusal text.
@@ -317,7 +337,7 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
         let Some(view) = plan.providers.iter().find(|v| v.name == p) else {
             continue;
         };
-        let ProviderAuth::Style(word) = view.auth else {
+        let Some(word) = style_word(view.auth, plan.styles, plan.operator) else {
             continue;
         };
         let name: Box<str> = format!("{p}-outbound").into();
