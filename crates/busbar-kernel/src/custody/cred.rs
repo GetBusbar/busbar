@@ -21,6 +21,7 @@ use foldhash::HashMap;
 use tokio::sync::watch;
 
 use super::{CredKey, CredPolicy};
+use crate::auth_bindings::native::NativeReport;
 use crate::retry::Retry;
 
 /// What `get` answers. `Ready` costs no box, no copy and no lock beyond the shard read (the hit path); `Wait` is a miss,
@@ -149,13 +150,9 @@ pub const CONFIRM_AFTER: Duration = Duration::from_secs(1);
 /// At most one report a minute per source (BUSBAR-8026); the rest are counted in the next one.
 pub const REPORT_WINDOW: Duration = Duration::from_secs(60);
 
-/// Where a key's outcomes go: registered per `(auth_instance, upstream)` by the binding that owns those keys.
-pub trait CredObserver: Send + Sync {
-    /// `now` is the settling clock reading; `gate` is the cache's per-source report throttle.
-    fn observe(&self, outcome: CredOutcome, now: Instant, gate: &crate::refresh::Throttle);
-}
-
-type Observers = RwLock<HashMap<(u64, u64), Weak<dyn CredObserver>>>;
+/// Where a key's outcomes go: the report of the binding that owns those keys, registered per
+/// `(auth_instance, upstream)`.
+type Observers = RwLock<HashMap<(u64, u64), Weak<NativeReport>>>;
 
 const SHARDS: usize = 16;
 /// Rule 4: a `Stop` from the retry policy is a 300 s window.
@@ -271,7 +268,7 @@ impl CredCache {
     }
 
     /// Report the outcomes of `(auth_instance, upstream)`'s keys to `observer` (the binding that owns them).
-    pub fn observe(&self, auth_instance: u64, upstream: u64, observer: Weak<dyn CredObserver>) {
+    pub(crate) fn observe(&self, auth_instance: u64, upstream: u64, observer: Weak<NativeReport>) {
         self.inner
             .observers
             .write()
