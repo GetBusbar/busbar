@@ -105,7 +105,9 @@ pub struct AuthMiddleware {
 
     pub(crate) carriers: Vec<HeaderName>,
 
-    pub(crate) issued: Option<(String, busbar_contract::auth_calls::IssuedShape)>,
+    /// The shapes core mints issued credentials with, per issued kind an admitted auth image declares (IF §12.8),
+    /// loaded once per build from the root ([`crate::preflight::native_issued_shapes`]).
+    pub(crate) issued: crate::issued::IssuedShapes,
 }
 
 pub(crate) struct CredentialReader {
@@ -627,8 +629,10 @@ impl AuthMiddleware {
         carried_credential(&self.carriers, headers)
     }
 
-    pub fn issued_credential(&self) -> Option<(String, busbar_contract::auth_calls::IssuedShape)> {
-        self.issued.clone()
+    /// The issued kinds this build mints and the shape of each (IF §12.8).
+    #[must_use]
+    pub fn issued_shapes(&self) -> &crate::issued::IssuedShapes {
+        &self.issued
     }
 
     pub(crate) fn carriers(&self) -> &[HeaderName] {
@@ -2797,7 +2801,7 @@ impl AuthMiddleware {
             }],
             reader_by_carrier: std::iter::once((carrier.clone(), 0)).collect(),
             carriers: vec![carrier],
-            issued: None,
+            issued: crate::issued::IssuedShapes::default(),
         }
     }
 }
