@@ -317,13 +317,13 @@ impl NativeDataRoute {
         if !open_chain && record.mounted_challenge(seat.public_url()).is_err() {
             return Err(NotMounted::NoPublicUrlForItsChallenge.reason());
         }
-        // A plane that states dialects (model wire protocols) walks configured models: its walk
-        // route is served only while a configured model routes to it (docs/decisions.md: "No
+        // A plane that states dialects (wire protocols) walks the members its block declares: its
+        // walk route is served only while its one walk holds a member (docs/decisions.md: "No
         // `decisions:` models means no active decision route"). With none, the walk has nothing
         // to reach; the route is not mounted and a request to it is answered as one to no route.
         if admission_of(record) == Admission::Walk
             && !seat.driver.port().dialects().is_empty()
-            && !seat.request_routes.routes_models()
+            && !seat.request_routes.walks_any_member()
         {
             return Err(NO_CONFIGURED_MODEL);
         }
