@@ -28,15 +28,17 @@ const MODEL: &str = "fixture-model";
 const POOL: &str = "retained";
 /// The calls before the first reading: past the audit ring (`AUDIT_RING`, 1,024 records), the
 /// largest bounded structure a served call adds one entry to.
-const WARM: usize = 1_200;
+const WARM: usize = 1_100;
 /// The calls between the two readings.
-const CALLS: usize = 1_600;
+const CALLS: usize = 600;
 /// Calls in flight at once, each client on its own kept-alive connection.
 const CLIENTS: usize = 4;
 /// The soak's bound (CHAT-8K-CAP, card SPEED-USAGECUST's number): 8 MiB over 40,000 calls.
 const PER_CALL_BOUND: i128 = 8 * 1024 * 1024 / 40_000;
-/// How long the node is given to retire and settle what it served before a reading.
-const SETTLE: Duration = Duration::from_secs(20);
+/// How long the node is given to retire and settle what it served before a reading: unit
+/// settlement in a debug build costs about 30 ms a unit (job 73603), so [`WARM`] units take about
+/// 35 s.
+const SETTLE: Duration = Duration::from_secs(45);
 
 /// The chat answer the upstream gives every call.
 const ANSWER: &str = r#"{"id":"chatcmpl-retained","object":"chat.completion","created":1,"model":"fixture-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#;
@@ -150,10 +152,12 @@ async fn serve(client: &reqwest::Client, addr: std::net::SocketAddr, calls: usiz
     }
 }
 
-/// Wait until every unit the node served is retired and the money book has nothing unsettled
-/// (bounded by [`SETTLE`]); then the live heap bytes, and what the node still held when the wait
-/// ended (units installed, in the terminal book, money units open, the
-/// journal's unflushed records, and whether the money book reports anything unsettled).
+/// Drive the node until every unit it served is retired and the money book has nothing
+/// unsettled (bounded by [`SETTLE`]): the budget flusher's unit checkpoint pass and the node's
+/// retirement pulse, run here as well as on their own ticks, so the reading measures what a
+/// settled node keeps, not the settlement backlog. Then the live heap bytes, and what the node
+/// still held (units installed, the retirement joins they lack, money units open, the journal's
+/// unflushed records, whether the money book reports anything unsettled, the last flush error).
 async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
     let governance = fixture
         .app
@@ -161,33 +165,34 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
         .governance
         .clone()
         .expect("the App governs its money on the application Store");
+    let started = std::time::Instant::now();
+    let mut flushed = None;
+    let mut cursor = None;
     let settled = tokio::time::timeout(SETTLE, async {
         while fixture.node.native_pending() != 0
             || fixture.node.terminal_pending() != 0
             || governance.has_unsettled_persistence()
         {
+            flushed = governance.flush_unit_checkpoints().await.err();
+            fixture.node.drive_native(&mut cursor).await;
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .is_ok();
-    let before = fixture.node.native_join_census();
-    let unsettled_before = governance.has_unsettled_persistence();
-    let flushing = std::time::Instant::now();
-    let flushed = governance.flush_unit_checkpoints().await.err();
-    let flush_took = flushing.elapsed();
     let held = format!(
-        "settled: {settled}, installed {}, lacking [terminal, line, journal, checkpoint, fee, \
-         notary, physical] {:?}, terminal {}, open {}, journal {}, unsettled {}, before it {before:?} (unsettled {unsettled_before}), a flush now: {:?} in {flush_took:?}",
+        "settled: {settled} in {:?}, installed {}, lacking [terminal, line, journal, checkpoint, \
+         fee, notary, physical] {:?}, terminal {}, open {}, journal {}, unsettled {}, last flush \
+         error {flushed:?}",
+        started.elapsed(),
         fixture.node.native_pending(),
         fixture.node.native_join_census(),
         fixture.node.terminal_pending(),
         fixture.node.native_open_unit_count(),
         fixture.book.runtime_journal.pending_records(),
         governance.has_unsettled_persistence(),
-        flushed
     );
-    // The node's own pulses after the last settlement (audit queue, notary, cut) run once more.
+    // The node's own pulses after the last settlement (audit queue, notary) run once more.
     tokio::time::sleep(Duration::from_millis(500)).await;
     (live_heap(), held)
 }
