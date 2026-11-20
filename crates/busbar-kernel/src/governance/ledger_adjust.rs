@@ -7,34 +7,19 @@ pub use busbar_contract::records::correction::ADJUST_UP_BUCKET;
 
 pub use busbar_contract::records::correction::ADJUST_DOWN_BUCKET;
 
-#[path = "ledger_correction.rs"]
-mod correction_impl;
-
-pub(in crate::governance) use correction_impl::PendingCorrection;
+pub(in crate::governance) use crate::off_path::governance::ledger_correction::PendingCorrection;
 
 use crate::off_path::governance::ledger as ledger_off_path;
 
-fn adjustment_slot(key_id: &str, lane: &str, era: impl Into<RawRateEra>) -> String {
-    ledger_off_path::ledger_adjust_slot(key_id, lane, &era_tag(era.into()))
-}
+pub(crate) use crate::off_path::governance::ledger::adjustment_slot;
 
-#[must_use]
-pub fn metering_lane<'a>(model: &'a str, provider: &str) -> std::borrow::Cow<'a, str> {
-    if model.contains(PLANE_LANE_SEP) {
-        return std::borrow::Cow::Borrowed(model);
-    }
-    match crate::plane_driver::registry::plane_decl_for(provider) {
-        Some(decl) if !decl.fallback => {
-            std::borrow::Cow::Owned(ledger_off_path::ledger_adjust_plane_lane(decl.key, model))
-        }
-        _ => std::borrow::Cow::Borrowed(model),
-    }
-}
+// Read only off the request path (operator adjustments, the admin usage view).
+pub use crate::off_path::governance::ledger::metering_lane;
 
 /// Whether a metering row of `model` served by `provider` is on `lane`, as [`metering_lane`]
 /// names a row's lane. Compared where the parts lie: a named plane's lane (`plane SEP model`) is
 /// not built for each row a correction checks.
-fn on_lane(model: &str, provider: &str, lane: &str) -> bool {
+pub(crate) fn on_lane(model: &str, provider: &str, lane: &str) -> bool {
     if model.contains(PLANE_LANE_SEP) {
         return model == lane;
     }
@@ -65,7 +50,7 @@ pub struct UsageAdjustment<T = i128> {
     pub delta: BTreeMap<String, T>,
 }
 
-fn metered_count(row: &MeteringRow, class: &str) -> RecordStoreResult<Count> {
+pub(crate) fn metered_count(row: &MeteringRow, class: &str) -> RecordStoreResult<Count> {
     let raw = match class {
         busbar_contract::records::UNIT_INPUT => row.tokens_input,
         busbar_contract::records::UNIT_OUTPUT => row.tokens_output,
@@ -265,28 +250,6 @@ impl GovState {
         })
     }
 
-    pub async fn adjust_usage_async(
-        &self,
-        cost: &crate::cost::CostModel,
-        adj: &Adjustment<'_>,
-    ) -> RecordStoreResult<Result<(), AdjustRefused>> {
-        let delta = ledger_off_path::ledger_adjust_whole_delta(adj.delta);
-        self.adjust_usage_exact_async(
-            cost,
-            &Adjustment {
-                key_id: adj.key_id,
-                pool: adj.pool,
-                model: adj.model,
-                entry_era: adj.entry_era,
-                entry_id: adj.entry_id,
-                card_epoch_ms: adj.card_epoch_ms,
-                delta: &delta,
-                now: adj.now,
-            },
-        )
-        .await
-    }
-
     pub async fn adjust_usage_exact_async(
         &self,
         cost: &crate::cost::CostModel,
@@ -343,15 +306,6 @@ impl GovState {
         self.correct_usage(cost, adj, day, action_id).await
     }
 
-    pub async fn usage_adjustments_async(
-        &self,
-        day: u64,
-    ) -> RecordStoreResult<Vec<UsageAdjustment>> {
-        ledger_off_path::ledger_adjust_whole_adjustments(
-            self.usage_adjustments_exact_async(day).await?,
-        )
-    }
-
     pub async fn usage_adjustments_exact_async(
         &self,
         day: u64,
@@ -376,14 +330,16 @@ impl GovState {
 
 /// The classes a correction actually moves: its non-zero deltas, in class order. Read off the
 /// correction's own map each time it is walked; nothing is collected.
-fn nonzero(delta: &BTreeMap<String, Count>) -> impl Iterator<Item = (&str, Count)> + Clone + '_ {
+pub(crate) fn nonzero(
+    delta: &BTreeMap<String, Count>,
+) -> impl Iterator<Item = (&str, Count)> + Clone + '_ {
     delta
         .iter()
         .filter(|(_, count)| **count != Count::ZERO)
         .map(|(class, count)| (class.as_str(), *count))
 }
 
-fn check_epoch(at: u64, now: u64) -> Result<(), AdjustRefused> {
+pub(crate) fn check_epoch(at: u64, now: u64) -> Result<(), AdjustRefused> {
     if at > now {
         Err(AdjustRefused::FutureEpoch { at, now })
     } else {
@@ -395,7 +351,7 @@ fn check_epoch(at: u64, now: u64) -> Result<(), AdjustRefused> {
 #[path = "tests/ledger_adjust_epoch_tests.rs"]
 mod epoch_tests;
 
-fn segment_at(models: &[ModelCell], lane: &str, at_ms: u64) -> Option<usize> {
+pub(crate) fn segment_at(models: &[ModelCell], lane: &str, at_ms: u64) -> Option<usize> {
     (models.iter().enumerate())
         .filter(|(_, m)| {
             *m.model == *lane && m.era.entry_id.is_none() && m.era.effective_from <= at_ms
@@ -404,7 +360,7 @@ fn segment_at(models: &[ModelCell], lane: &str, at_ms: u64) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-fn moved(count: Count, delta: Count) -> Option<Count> {
+pub(crate) fn moved(count: Count, delta: Count) -> Option<Count> {
     count.checked_add(delta).ok().filter(|n| !n.is_negative())
 }
 
