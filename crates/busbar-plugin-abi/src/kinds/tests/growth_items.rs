@@ -143,6 +143,7 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
             ("DC_SCHEME", a::DC_SCHEME, 0x0189),
             ("D_SERVE_PUBLIC", a::D_SERVE_PUBLIC, 0x018A),
             ("D_STYLE_SCHEMA", a::D_STYLE_SCHEMA, 0x018B),
+            ("D_JUDGE_CREDENTIAL", a::D_JUDGE_CREDENTIAL, 0x018C),
         ],
     );
     assert_eq!(
@@ -242,6 +243,21 @@ fn plane_route_span() {
     assert!(is_describe(p::D_ROUTE_SPAN) && p::LIST.contains(&p::D_ROUTE_SPAN));
     assert!(!plane::RETIRED_TAGS.contains(&p::D_ROUTE_SPAN));
     assert_ne!(p::D_ROUTE_SPAN, p::LG_CLASS);
+}
+
+/// PS-8 (DECISIONS-LOG 20 Nov 08:40): the retention bound a plane states for its LK_RETAIN records, the next
+/// free number after D_ROUTE_SPAN; LK_RETAIN is the next free LK_* bit.
+#[test]
+fn plane_retain_max() {
+    use plane::tag as p;
+    assert_eq!(p::D_RETAIN_MAX, 0x01AC);
+    assert!(is_describe(p::D_RETAIN_MAX) && p::LIST.contains(&p::D_RETAIN_MAX));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_RETAIN_MAX));
+    assert_eq!(plane::LK_RETAIN, 8);
+    assert_eq!(
+        plane::LK_RETAIN & (plane::LK_PREFIX | plane::LK_CALLER | plane::LK_CHAIN),
+        0
+    );
 }
 
 /// DESIGN-REVIEW E01-C11: the member-group position, beside D_UPSTREAM_PATH in the wide describe range.

@@ -6,29 +6,222 @@
 //!
 //! [`AttemptTiming`] records one send of the port walk (`port_egress`): its span's boundaries and
 //! how it ended, and, while the per-request summary is enabled, its note for the unit's
-//! `busbar::request` summary ([`summary`]). Below the hot-path level (and with the summary off) it
-//! reads no clock and records nothing.
+//! `busbar::request` summary ([`UnitSummary`]). Below the hot-path level (and with the summary off)
+//! it reads no clock and records nothing.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use busbar_contract::caps::ReasonCode;
+use busbar_ports::FactVal;
+use tracing::callsite::Callsite;
+use tracing::field::Value;
+use tracing::level_filters::{LevelFilter, STATIC_MAX_LEVEL};
+use tracing::subscriber::Interest;
+use tracing::{Metadata, Span};
 
+use super::port_session::{ClientSink, ToClient};
 use super::route::FarPiece;
 
-/// The kernel's own `forward` span (docs/observability.md, the request path's spans): one per
-/// session the driver dispatches once admitted, beneath the arrival's entry span where there is
-/// one; each attempt's `forward_once` opens beneath it. `pool` is recorded once the walk has
-/// resolved the member group it walked; a session that walked none records none. Below the
-/// hot-path level it is disabled: no field is built and nothing is recorded.
-pub(super) fn forward_span(request_id: u64) -> tracing::Span {
-    tracing::span!(
-        target: "busbar::proxy::engine::walk",
-        crate::observability::HOTPATH_LEVEL,
-        "forward",
-        pool = tracing::field::Empty,
-        request_id = request_id
-    )
+/// The target of core's `forward` and `forward_once` spans.
+pub(crate) const FORWARD_TARGET: &str = "busbar::proxy::engine::walk";
+/// The target of a route's entry span: the module 1.5.5's entry spans were opened in.
+pub(crate) const ENTRY_TARGET: &str = "busbar::route";
+/// `forward`'s own fields, first in its callsite: a label fact under either name is not copied.
+pub(crate) const FORWARD_FIELDS: [&str; 2] = ["pool", "request_id"];
+/// The spans core opens itself: never a route's entry span.
+pub(crate) const CORE_SPANS: [&str; 2] = ["forward", "forward_once"];
+/// The FK_LABEL facts `forward` carries, at most, in describe order (DESIGN-REFINE section 14).
+pub(crate) const FORWARD_LABELS_MAX: usize = 28;
+/// The fields a callsite core builds at bind carries, at most: tracing's own ceiling for one
+/// value set (its macros build at most 32), which `forward`'s two fields and its labels meet.
+pub(crate) const SPAN_FIELDS_MAX: usize = 32;
+
+const NEVER: u8 = 0;
+const SOMETIMES: u8 = 1;
+const ALWAYS: u8 = 2;
+
+/// A span callsite core builds when it binds a plane (`off_path::plane_port`): its name and field
+/// names are data the plane stated, so it is made at bind, once per distinct shape, and kept for
+/// the process, as tracing requires of every callsite. It caches the subscribers' interest as the
+/// `span!` macro's callsites do.
+pub(crate) struct Site {
+    pub(crate) meta: OnceLock<Metadata<'static>>,
+    interest: AtomicU8,
+}
+
+impl Site {
+    pub(crate) const fn unset() -> Self {
+        Self {
+            meta: OnceLock::new(),
+            interest: AtomicU8::new(SOMETIMES),
+        }
+    }
+
+    /// The callsite's metadata when a span of it records now: the level test and the interest
+    /// test, as tracing's own macros make them. Below the level nothing else is read.
+    fn enabled(&'static self) -> Option<&'static Metadata<'static>> {
+        let meta = self.meta.get()?;
+        if !(*meta.level() <= STATIC_MAX_LEVEL && *meta.level() <= LevelFilter::current()) {
+            return None;
+        }
+        match self.interest.load(Ordering::Relaxed) {
+            NEVER => None,
+            ALWAYS => Some(meta),
+            _ => tracing::dispatcher::get_default(|d| d.enabled(meta)).then_some(meta),
+        }
+    }
+}
+
+impl Callsite for Site {
+    fn set_interest(&self, interest: Interest) {
+        let cached = if interest.is_never() {
+            NEVER
+        } else if interest.is_always() {
+            ALWAYS
+        } else {
+            SOMETIMES
+        };
+        self.interest.store(cached, Ordering::Relaxed);
+    }
+
+    fn metadata(&self) -> &Metadata<'_> {
+        self.meta
+            .get()
+            .expect("a bound span callsite's metadata is set before it is registered")
+    }
+}
+
+/// One segment of a route pattern, as an entry span reads the arrival's path.
+pub(crate) enum Segment {
+    /// A literal segment: the router matched it; nothing is read.
+    Literal,
+    /// `prefix{name}suffix`: the text between the two fills field `field`.
+    Param {
+        prefix: Box<str>,
+        suffix: Box<str>,
+        field: usize,
+    },
+    /// `{*name}`, last: the rest of the path fills field `field`.
+    CatchAll { field: usize },
+}
+
+/// One route's entry span: its callsite and the pattern's segments.
+pub(crate) struct Entry {
+    pub(crate) site: &'static Site,
+    pub(crate) segments: Box<[Segment]>,
+}
+
+/// The spans one plane's driver opens, built when it binds (`off_path::plane_port`): its
+/// `forward` callsite, with a field per label fact the plane declared, and one entry callsite per
+/// route that states D_ROUTE_SPAN.
+pub(crate) struct Spans {
+    pub(crate) forward: &'static Site,
+    pub(crate) entries: BTreeMap<u32, Entry>,
+}
+
+impl Spans {
+    /// The kernel's own `forward` span (docs/observability.md, the request path's spans): one per
+    /// session the driver dispatches once admitted, beneath the arrival's entry span where there
+    /// is one; each attempt's `forward_once` opens beneath it. `pool` is recorded once the walk
+    /// has resolved the member group it walked; a session that walked none records none; each
+    /// label field is recorded from the plane's request answer ([`record_labels`]). Below the
+    /// hot-path level it is disabled: no field is built and nothing is recorded.
+    pub(super) fn forward(&self, request_id: u64) -> Span {
+        let Some(meta) = self.forward.enabled() else {
+            return Span::none();
+        };
+        let fields = meta.fields();
+        let mut values: [Option<&dyn Value>; SPAN_FIELDS_MAX] = [None; SPAN_FIELDS_MAX];
+        values[1] = Some(&request_id as &dyn Value);
+        Span::new(meta, &fields.value_set_all(&values[..fields.len()]))
+    }
+
+    /// The entry span `route` states, opened around its arrival on `path`: its fields are the
+    /// route pattern's placeholders, filled from the path the router matched. A route that states
+    /// none, or a span below the hot-path level, opens nothing and reads nothing.
+    pub(super) fn entry(&self, route: u32, path: &str) -> Span {
+        let Some(entry) = self.entries.get(&route) else {
+            return Span::none();
+        };
+        let Some(meta) = entry.site.enabled() else {
+            return Span::none();
+        };
+        let mut texts: [Option<&str>; SPAN_FIELDS_MAX] = [None; SPAN_FIELDS_MAX];
+        let mut rest = Some(path.strip_prefix('/').unwrap_or(path));
+        for segment in entry.segments.iter() {
+            let Some(now) = rest else {
+                break;
+            };
+            let (part, tail) = match now.split_once('/') {
+                Some((part, tail)) => (part, Some(tail)),
+                None => (now, None),
+            };
+            match segment {
+                Segment::Literal => {}
+                Segment::Param {
+                    prefix,
+                    suffix,
+                    field,
+                } => {
+                    if let Some(at) = texts.get_mut(*field) {
+                        *at = part
+                            .strip_prefix(&**prefix)
+                            .and_then(|value| value.strip_suffix(&**suffix));
+                    }
+                }
+                Segment::CatchAll { field } => {
+                    if let Some(at) = texts.get_mut(*field) {
+                        *at = Some(now);
+                    }
+                    break;
+                }
+            }
+            rest = tail;
+        }
+        let fields = meta.fields();
+        let mut values: [Option<&dyn Value>; SPAN_FIELDS_MAX] = [None; SPAN_FIELDS_MAX];
+        for (value, text) in values.iter_mut().zip(&texts) {
+            *value = text.as_ref().map(|text| text as &dyn Value);
+        }
+        Span::new(meta, &fields.value_set_all(&values[..fields.len()]))
+    }
+}
+
+/// Copies the FK_LABEL facts of the plane's request answer onto the session's `forward` span, the
+/// current span as the request is asked (`port::drive_session` runs the session inside it), each
+/// under its declared name: a label `forward` declares no field for is not recorded, nor one named
+/// as a field of core's own. Below the hot-path level, or with no label declared, nothing is read.
+pub(super) fn record_labels(keys: &[(u32, u32, Box<str>)], facts: &[(u32, FactVal)]) {
+    use busbar_plugin_abi::plane::FK_LABEL;
+    let level = crate::observability::HOTPATH_LEVEL;
+    if facts.is_empty()
+        || !(level <= STATIC_MAX_LEVEL && level <= LevelFilter::current())
+        || !keys.iter().any(|(_, flags, _)| flags & FK_LABEL != 0)
+    {
+        return;
+    }
+    let span = Span::current();
+    if span
+        .metadata()
+        .is_none_or(|meta| meta.name() != "forward" || meta.target() != FORWARD_TARGET)
+    {
+        return;
+    }
+    for (key, value) in facts {
+        let Some((_, _, name)) = keys.iter().find(|(declared, flags, name)| {
+            declared == key && flags & FK_LABEL != 0 && !FORWARD_FIELDS.contains(&&**name)
+        }) else {
+            continue;
+        };
+        match value {
+            FactVal::U(n) => span.record(&**name, *n),
+            FactVal::Text(text) => span.record(&**name, &**text),
+        };
+    }
 }
 
 pub(super) fn attempt_span() -> tracing::Span {
@@ -75,7 +268,7 @@ fn micros(duration: Duration) -> u64 {
 
 /// One attempt the walk made, as the unit's summary lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct AttemptNote {
+pub(crate) struct AttemptNote {
     /// The member (lane) the walk picked.
     pub(super) lane: Box<str>,
     /// The provider serving it.
@@ -91,7 +284,7 @@ pub(super) struct AttemptNote {
 }
 
 /// The attempts of one walk, shared with each attempt's timing while it runs.
-pub(super) type AttemptLog = Arc<Mutex<Vec<AttemptNote>>>;
+pub(crate) type AttemptLog = Arc<Mutex<Vec<AttemptNote>>>;
 
 /// One send of the walk: its span, its boundaries, how it ended, and its summary note.
 pub(super) struct AttemptTiming {
@@ -311,21 +504,236 @@ impl std::fmt::Display for Tried<'_> {
     }
 }
 
-/// The walk's part of the unit's `request finished` summary (docs/observability.md): its attempts,
-/// and the lane and provider of the last. Emitted once, as the walk ends, only when the summary was
-/// enabled as it began. It carries names, statuses and durations only: no body, header or
-/// credential.
-pub(super) fn summary(unit: Option<u64>, pool: &str, log: &AttemptLog) {
-    let notes = log.lock().unwrap_or_else(PoisonError::into_inner);
-    let last = notes.last();
-    tracing::debug!(
-        target: "busbar::request",
-        unit_id = unit,
-        pool = (!pool.is_empty()).then_some(pool),
-        lane = last.map(|a| &*a.lane),
-        provider = last.map(|a| &*a.provider),
-        attempts = notes.len(),
-        tried = %Tried(&notes),
-        "request finished"
-    );
+/// Why a unit was refused or failed, as its summary names it: a REFUSED code or a FAILED code
+/// (`busbar_plugin_abi::fail`), the two vocabularies kept apart because their numbers overlap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reason {
+    Refused(u32),
+    Failed(u32),
 }
+
+impl Reason {
+    /// The code's ABI name, lowercased without its prefix; `None` for a kind's own code.
+    fn word(self) -> Option<&'static str> {
+        use busbar_plugin_abi::fail::{failed as f, refused as r};
+        Some(match self {
+            Self::Refused(code) => match code {
+                r::R_UNSUPPORTED => "unsupported",
+                r::R_INVALID => "invalid",
+                r::R_NOT_FOUND => "not_found",
+                r::R_DENIED => "denied",
+                r::R_CONFIG => "config",
+                r::R_CONFLICT => "conflict",
+                r::R_AUTH_REQUIRED => "auth_required",
+                r::R_BAD_CREDENTIAL => "bad_credential",
+                r::R_EXPIRED => "expired",
+                r::R_RATE_LIMITED => "rate_limited",
+                r::R_BUDGET => "budget",
+                r::R_NO_ROUTE => "no_route",
+                r::R_POLICY => "policy",
+                r::R_CONNECT_REQUIRED => "connect_required",
+                r::R_REPLAYED => "replayed",
+                r::R_NOT_TRUSTED => "not_trusted",
+                r::R_VERSION => "version",
+                _ => return None,
+            },
+            Self::Failed(code) => match code {
+                f::F_UNAVAILABLE => "unavailable",
+                f::F_TIMEOUT => "timeout",
+                f::F_PROTOCOL => "protocol",
+                f::F_INTERNAL => "internal",
+                f::F_LIMIT => "limit",
+                f::F_BUSY => "busy",
+                f::F_UPSTREAM => "upstream",
+                _ => return None,
+            },
+        })
+    }
+
+    /// The ONE-PATH step a core refusal code belongs to; `None` for a code no step owns (a plane's
+    /// own refusal, a failure).
+    fn step(self) -> Option<&'static str> {
+        use busbar_plugin_abi::fail::refused as r;
+        let Self::Refused(code) = self else {
+            return None;
+        };
+        Some(match code {
+            r::R_AUTH_REQUIRED | r::R_BAD_CREDENTIAL | r::R_EXPIRED => "authenticate",
+            r::R_REPLAYED | r::R_NOT_TRUSTED => "verify",
+            r::R_POLICY | r::R_CONNECT_REQUIRED => "approve",
+            r::R_RATE_LIMITED | r::R_BUDGET => "admit",
+            r::R_NO_ROUTE => "route",
+            _ => return None,
+        })
+    }
+}
+
+impl std::fmt::Display for Reason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.word(), self) {
+            (Some(word), _) => f.write_str(word),
+            (None, Self::Refused(code)) => write!(f, "refused_{code}"),
+            (None, Self::Failed(code)) => write!(f, "failed_{code}"),
+        }
+    }
+}
+
+/// The facts of a unit core holds as it ends, for its summary ([`UnitSummary::finish`]). A fact
+/// the unit does not have is `None` and is omitted from the summary, never invented.
+#[derive(Debug, Default)]
+pub(super) struct UnitEnd<'a> {
+    /// The correlation id the unit's `forward` span carries.
+    pub(super) request_id: u64,
+    /// The unit's key, where the request opened one.
+    pub(super) unit_id: Option<u64>,
+    /// The entry the request named (before any budget downgrade).
+    pub(super) requested: Option<&'a str>,
+    /// The member group it walked (after any budget downgrade).
+    pub(super) pool: Option<&'a str>,
+    /// The governance key that admitted it (an id, never a credential).
+    pub(super) key_id: Option<&'a str>,
+    /// How governance decided: `admitted`, `downgraded`, `not_admitted`, `refused` or `off`.
+    pub(super) governance: &'static str,
+    /// The member group a budget downgrade moved it to.
+    pub(super) downgraded_to: Option<&'a str>,
+    /// How the walk ended: `done` (a member served) or `exhausted` (no member was left).
+    pub(super) walk: Option<&'static str>,
+    /// How the unit ended: `completed`, `refused` or `failed`.
+    pub(super) outcome: &'static str,
+    /// Why it was refused or failed.
+    pub(super) reason: Option<Reason>,
+    /// The status the caller was answered with, where no streamed head stated one.
+    pub(super) status: Option<u16>,
+}
+
+/// ONE UNIT'S PER-REQUEST SUMMARY while it runs (docs/observability.md, "The per-request summary:
+/// `busbar::request`"). Made only when the summary is enabled as the unit begins
+/// ([`Self::start`]: one level comparison, and `None` below DEBUG, so nothing is allocated, timed
+/// or formatted); the unit's walk keeps its attempts in [`Self::log`], a streamed answer's items
+/// are watched as they go to the caller ([`Self::watch`]), and the unit's end emits one `request
+/// finished` event ([`Self::finish`]). It carries names, codes, statuses and durations only: no
+/// body, header, credential or hook message text.
+pub(crate) struct UnitSummary {
+    /// The plane instance: the operator's configured name.
+    plane: Arc<str>,
+    /// The unit's start: the summary's one reading at its beginning.
+    started: Instant,
+    /// The walk's attempts, in order.
+    log: AttemptLog,
+    /// The status of the first head a streamed answer handed the caller (`0`: none yet).
+    status: AtomicU16,
+    /// An answer byte went to the caller as the session decided it.
+    streamed: AtomicBool,
+}
+
+impl UnitSummary {
+    /// The summary of a unit of `plane` beginning now, when the summary is enabled; `None` otherwise.
+    pub(super) fn start(plane: &Arc<str>) -> Option<Arc<Self>> {
+        summary_enabled().then(|| {
+            Arc::new(Self {
+                plane: Arc::clone(plane),
+                started: traced_now(),
+                log: AttemptLog::default(),
+                status: AtomicU16::new(0),
+                streamed: AtomicBool::new(false),
+            })
+        })
+    }
+
+    /// Where the unit's walk notes its attempts.
+    pub(super) fn log(&self) -> &AttemptLog {
+        &self.log
+    }
+
+    /// `inner`, watched: each item the session hands the caller is noted (the first head's status,
+    /// whether a body or message went out) before `inner` takes it.
+    pub(super) fn watch(self: &Arc<Self>, inner: Arc<dyn ClientSink>) -> Arc<dyn ClientSink> {
+        Arc::new(Watched {
+            inner,
+            summary: Arc::clone(self),
+        })
+    }
+
+    fn note_streamed(&self, items: &[ToClient]) {
+        for item in items {
+            match item {
+                ToClient::Head { status, .. } => {
+                    let _ = self.status.compare_exchange(
+                        0,
+                        *status,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    );
+                }
+                ToClient::Body(bytes) if !bytes.is_empty() => {
+                    self.streamed.store(true, Ordering::Relaxed);
+                }
+                ToClient::Msg { .. } => self.streamed.store(true, Ordering::Relaxed),
+                _ => {}
+            }
+        }
+    }
+
+    /// The unit has ended as `end` states: its one `request finished` event, emitted in the current
+    /// span (the unit's `forward`, whose label fields are the plane's own words). One clock reading
+    /// ends its latency.
+    pub(super) fn finish(&self, end: &UnitEnd<'_>) {
+        let latency_us = micros(traced_now().saturating_duration_since(self.started));
+        let notes = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        let last = notes.last();
+        let status = match self.status.load(Ordering::Relaxed) {
+            0 => end.status,
+            streamed => Some(streamed),
+        };
+        tracing::debug!(
+            target: "busbar::request",
+            request_id = end.request_id,
+            unit_id = end.unit_id,
+            plane = &*self.plane,
+            requested = end.requested,
+            pool = end.pool,
+            key_id = end.key_id,
+            governance = end.governance,
+            downgraded_to = end.downgraded_to,
+            lane = last.map(|a| &*a.lane),
+            provider = last.map(|a| &*a.provider),
+            attempts = notes.len(),
+            tried = %Tried(&notes),
+            walk = end.walk,
+            outcome = end.outcome,
+            step = end.reason.and_then(Reason::step),
+            reason = end.reason.map(tracing::field::display),
+            status = status,
+            streamed = self.streamed.load(Ordering::Relaxed),
+            cut = last.is_some_and(|a| a.outcome == "cut"),
+            latency_ms = latency_us / 1000,
+            latency_us = latency_us,
+            "request finished"
+        );
+    }
+}
+
+/// A caller's sink, watched for its unit's summary ([`UnitSummary::watch`]).
+struct Watched {
+    inner: Arc<dyn ClientSink>,
+    summary: Arc<UnitSummary>,
+}
+
+impl ClientSink for Watched {
+    fn poll_items(&self, cx: &mut Context<'_>, items: &mut Vec<ToClient>) -> Poll<bool> {
+        self.summary.note_streamed(items);
+        self.inner.poll_items(cx, items)
+    }
+
+    fn messages(&self) -> Option<&dyn super::port_duplex::ClientMessages> {
+        self.inner.messages()
+    }
+
+    fn routed(&self, member: Option<&str>) {
+        self.inner.routed(member);
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/request_summary_tests.rs"]
+mod request_summary_tests;
