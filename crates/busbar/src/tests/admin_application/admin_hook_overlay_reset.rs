@@ -147,8 +147,22 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &definitions)
-        .expect("the actual admin deployment resolves");
+    // The provider's dialect is admitted by the plane images this fixture's plugins admit, read as
+    // boot reads them (the configuration is resolved against its admitted provider planes).
+    let images = crate::root::boot::images::fixture(
+        crate::root::min3_boot::fixture::resources().expect("the test process's resources"),
+        &crate::root::test_plugins::trusted_config(&directory),
+    )
+    .expect("the fixture's admitted images");
+    let provider_planes = crate::root::min3_provider_plan::descriptors(&images)
+        .expect("the admitted planes describe their providers");
+    let config = busbar_kernel::config::resolve_with_provider_planes(
+        &deploy,
+        &definitions,
+        &provider_planes,
+    )
+    .expect("the actual admin deployment resolves")
+    .config;
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
