@@ -49,7 +49,7 @@ use super::port_upstream::{
     UpReply, UpSend, Wants, Whole,
 };
 use super::request_admission::{AdmittedRequest, RequestPoolReceipt, RequestWalk};
-use super::route::{operator_name, FarEnd, OutboundRequest, Pick, RIDE_WEBSOCKET};
+use super::route::{operator_name, FarEnd, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
 use super::timing::{AttemptLog, AttemptOpen, AttemptTiming};
 use crate::teller::Kernel;
 use crate::upstreams::UpstreamDef;
@@ -804,9 +804,9 @@ fn observe(attempt: Option<&Owned<Option<AttemptTiming>>>, piece: &FarPiece) {
 fn ran_out(attempt: Option<&Owned<Option<AttemptTiming>>>) {
     observe(
         attempt,
-        &super::route::FarPiece {
+        &FarPiece {
             last: true,
-            ..super::route::FarPiece::default()
+            ..FarPiece::default()
         },
     );
 }

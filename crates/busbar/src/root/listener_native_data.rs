@@ -351,10 +351,22 @@ struct SinkState {
     body: Option<tokio_util::sync::PollSender<BodyItem>>,
     trailers: bool,
 }
+/// How a session's plane is charged for a breach only this HTTP projection can see (the port's one
+/// `charge` entry: its instance is quarantined and `plugin_fault` audited).
+pub(super) type PlaneFault = Arc<dyn Fn(busbar_plugin_abi::fail::FaultReason) + Send + Sync>;
+
+/// The plane fault of `seat`: its port's `charge`.
+pub(super) fn plane_fault(seat: &PortSeat) -> PlaneFault {
+    let port = seat.driver.port();
+    Arc::new(move |reason| port.charge(reason))
+}
+
 struct Sink {
     source: StorageSource,
     state: Mutex<SinkState>,
     ended: Arc<std::sync::atomic::AtomicBool>,
+    /// Charges the plane whose session writes to this sink.
+    fault: PlaneFault,
 }
 
 fn fields(source: &StorageSource, fields: HeadFields) -> Result<(HeaderMap, StorageCredit), ()> {
