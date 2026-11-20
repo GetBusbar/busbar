@@ -240,6 +240,27 @@ fn an_admin_module_a_native_image_answers_opens_no_door_instance() {
     }
 }
 
+/// NATIVE-AUTH-BOOT: an `auth.chain` module a native (MIN-3) auth image answers (a SigV4 verifier,
+/// say) opens nothing in the door chain: the root builds the native data chain over the image's
+/// opened instance (`root::min3_auth`), so the kernel's build does not refuse it.
+#[test]
+fn a_chain_module_a_native_image_answers_opens_no_door_instance() {
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        native_auth: Some(|module| module == "native-op"),
+        ..Default::default()
+    });
+    let mut entry = AuthChainEntry::bare("native-op");
+    entry.name = "aws".into();
+    let chain = match AuthMiddleware::new(&chain_of(vec![entry]), &registry(), &secrets()) {
+        Ok(chain) => chain,
+        Err(refusal) => panic!(
+            "a natively answered chain module opens no door instance, yet the build refused: \
+             {refusal}"
+        ),
+    };
+    assert!(chain.chain.is_empty());
+}
+
 #[test]
 fn a_login_method_no_axis_answers_is_refused() {
     let Err(refusal) = login(&method_of(None)) else {

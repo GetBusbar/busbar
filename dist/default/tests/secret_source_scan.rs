@@ -34,11 +34,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
 use busbar_contract::crypto::ed25519::SigningKey;
-use busbar_contract::json::{JsonValueTrait as _, Value, json};
-use e2e_support::{Deployment, Node, Reply, post_json};
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use e2e_support::{post_json, Deployment, Node, Reply};
 
 /// Each linked secret source owner's `tests/source_scan_needles.json`, as the build script found
 /// them (a platform path list, read at run time).
@@ -360,25 +360,22 @@ fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, Strin
     // A keyed provider states its egress style (`auth: bearer`): the 1.6 shape the line refuses
     // without (BUSBAR-9007 "states no `auth:`"), as the other dist fixtures write it.
     let openai = "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n  auth: bearer\n";
-    let keyed = format!(
-        "providers:\n  mock:\n    api_key: {{ file: \"{path}\" }}\nmodels:\n  test-model:\n    \
-         provider: mock\n"
-    );
+    let keyed = format!("providers:\n  mock:\n    api_key: {{ file: \"{path}\" }}\n");
     match section {
         "pools" => (
             openai.to_owned(),
-            format!("{keyed}pools:\n  e2e:\n    members:\n      - {{ model: test-model }}\n"),
+            format!("{keyed}pools:\n  models:\n    test-model:\n      provider: mock\n  e2e:\n    members:\n      - {{ model: test-model }}\n"),
         ),
         "streams" => (
             openai.to_owned(),
             format!(
-                "{keyed}streams:\n  session:\n    model: test-model\n  context_window_tokens: 16384\n"
+                "{keyed}streams:\n  models:\n    test-model:\n      provider: mock\n  session:\n    model: test-model\n  context_window_tokens: 16384\n"
             ),
         ),
         "decisions" => (
             "typesafe:\n  protocol: jev\n  base_url: \"http://127.0.0.1:9\"\n".to_owned(),
             format!(
-                "providers:\n  typesafe:\n    api_key: {{ file: \"{path}\" }}\n    auth: bearer\nmodels: {{}}\n\
+                "providers:\n  typesafe:\n    api_key: {{ file: \"{path}\" }}\n    auth: bearer\n\
                  decisions:\n  ingress: {{ listen: \"127.0.0.1:{ingress}\" }}\n  \
                  insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n  \
                  catalog:\n    jev-1:\n      description: \"secret-source scan fixture\"\n      \
@@ -390,7 +387,7 @@ fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, Strin
         "tools" => (
             "{}\n".to_owned(),
             format!(
-                "providers: {{}}\nmodels: {{}}\ntools:\n  format: 2\n  \
+                "providers: {{}}\ntools:\n  format: 2\n  \
                  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  \
                  resource: {{ authorization_servers: [\"http://127.0.0.1:{admin}\"] }}\n  \
                  servers:\n    s1:\n      transport: stdio\n      pin: {{ mechanism: local_program, key: /bin/cat }}\n      \
