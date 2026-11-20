@@ -532,7 +532,7 @@ impl NeedIo for ConnectorIo {
                 conn: Stream::Plain(net),
                 alpn: "".into(),
                 resumed: false,
-                channel_binding: Box::default(),
+                channel_binding: crate::tls::client::EndPointBinding::default(),
             });
         };
         let alpn = if plan.alpn.is_empty() {
