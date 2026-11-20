@@ -111,3 +111,23 @@ fn audience_key_mint_validates_explicit_scope_without_changing_default_requests(
     )
     .is_err());
 }
+
+/// GRANT-SCOPE rule 3 at the mint door: `["*"]` alone grants every item of one kind; `*` beside
+/// another item, in any kind's list, is refused.
+#[test]
+fn a_wildcard_grant_stands_alone() {
+    let scope = |kind: &str, value: &str| busbar_contract::records::ScopeRef {
+        kind: kind.into(),
+        value: value.into(),
+    };
+    let star = vec!["*".to_string()];
+    let mixed = vec!["*".to_string(), "a".to_string()];
+    assert_eq!(super::wildcard_refusal(None, None), None);
+    assert_eq!(super::wildcard_refusal(Some(&star), None), None);
+    assert!(super::wildcard_refusal(Some(&mixed), None).is_some());
+    assert_eq!(
+        super::wildcard_refusal(None, Some(&[scope("zed", "*"), scope("yak", "b")])),
+        None
+    );
+    assert!(super::wildcard_refusal(None, Some(&[scope("zed", "*"), scope("zed", "b")])).is_some());
+}
