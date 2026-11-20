@@ -537,23 +537,23 @@ async fn a_verifier_or_replay_store_that_cannot_answer_is_503_never_401() {
     };
 
     let ingress = ingress();
-    ingress.verifier.down.store(true, Ordering::SeqCst);
+    ingress.sender.down.store(true, Ordering::SeqCst);
     unavailable(refused(&ingress, &webhook("msg_1", NOW, BODY)).await);
 
-    ingress.verifier.down.store(false, Ordering::SeqCst);
-    ingress.verifier.replay_down.store(true, Ordering::SeqCst);
+    ingress.sender.down.store(false, Ordering::SeqCst);
+    ingress.book.down.store(true, Ordering::SeqCst);
     unavailable(refused(&ingress, &webhook("msg_1", NOW, BODY)).await);
 
     // Nothing was claimed while the store was down: the message is admitted once it is back.
-    ingress.verifier.replay_down.store(false, Ordering::SeqCst);
-    assert!(ingress.admit(&webhook("msg_1", NOW, BODY)).await.is_ok());
+    ingress.book.down.store(false, Ordering::SeqCst);
+    assert!(ingress.admits(&webhook("msg_1", NOW, BODY)).await);
 }
 
 #[tokio::test]
 async fn a_signature_bound_to_no_replay_claim_is_refused() {
     let mut sender = Sender::new();
     sender.unbound = true;
-    let ingress = NativeSignedIngress::new(sender, BOUND);
+    let ingress = Fixture::of(sender);
     let why = refused(&ingress, &webhook("msg_1", NOW, BODY)).await;
     assert_eq!(why, SignedRefused::NoReplayBound);
     the_one_401(why);
@@ -661,7 +661,7 @@ fn the_table_selects_this_verifier_for_a_signed_route_only() {
         let sequence = plan(admission, Money::None).expect("a listener admission has a sequence");
         assert_eq!(
             selected_by(sequence.verify),
-            NativeSignedIngress::<Sender>::serves(admission),
+            NativeSignedIngress::serves(admission),
             "{admission:?}"
         );
     }
