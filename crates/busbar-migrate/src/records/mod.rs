@@ -477,8 +477,15 @@ impl Summary {
 struct Survey {
     summary: Option<(Summary, SecureVec)>,
     /// Every legacy table's head, by table id, and its stored bytes (consumed at the end).
-    heads: BTreeMap<String, convert::Head>,
+    heads: BTreeMap<String, legacy_rows::Head>,
     head_rows: Vec<(Vec<u8>, SecureVec)>,
+    /// The IMPORT keys of every usage read key's legacy rows, wherever they sort: one page consumes
+    /// them all and writes the key's one record.
+    read_keys: BTreeMap<ReadKey, Vec<Vec<u8>>>,
+    /// Usage read keys of legacy rows that had no head row.
+    legacy_headless: u64,
+    /// The money the legacy rows hold, before any fold.
+    legacy_totals: Totals,
     /// Per tag (index 0..=8): folds and rows still under IMPORT.
     remaining: [[u64; 2]; 9],
     plain: u64,
