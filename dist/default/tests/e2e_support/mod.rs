@@ -16,6 +16,10 @@ use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, 
 
 use crate::common;
 
+/// The cross-dialect translation matrix (DESIGN-REFINE §24.3): the far ends, the runner and the six
+/// checks every plane's table is held to (`tests/e2e_xdialect.rs`).
+pub mod xdialect;
+
 /// The operator's token on every node these tests boot.
 pub const ADMIN_TOKEN: &str = "e2e-listener-admin";
 
