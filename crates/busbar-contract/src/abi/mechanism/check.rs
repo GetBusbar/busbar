@@ -10,12 +10,8 @@ use super::door::{
     MarkWord, Section, MARKS_KNOWN, MARK_WORD_HOOK, MARK_WORD_ISSUED_SECRET_ALPHABET,
     SECTION_CONSUMED, SECTION_DECLARING, SECTION_REQUIRED, SECTION_SELECTS,
 };
-use crate::abi::host::conn::connector::{
-    Need, DIRECTION_INBOUND, DIRECTION_OUTBOUND, EGRESS_DEFAULT, EGRESS_LOOPBACK_ALLOWED,
-    KEEP_ALL_EXCEPT_DENIED, KEEP_NAMED, KEEP_RESPONSE_HEADERS_MAX, NEVER_KEPT,
-};
 
-/// [`span`]: no bytes; the span's length is then `0`.
+/// A span with no bytes; its length is then `0`.
 pub const SPAN_ABSENT: u32 = u32::MAX;
 
 /// The largest byte count any answer may state (written or needed).
@@ -361,7 +357,7 @@ pub fn check_marks(marks: u64, words: &[MarkWord]) -> Result<(), Fault> {
 
 abi_op! {
     /// One word mark: a known class, and named.
-    fn check_mark_word(w: &MarkWord) as "mark_word", MARK_WORD_RULES for w: MarkWord {
+    fn check_mark_word(w: &MarkWord) as "mark_word" for w {
         code(class, MARK_WORD_HOOK, MARK_WORD_ISSUED_SECRET_ALPHABET);
         named(word);
     }
@@ -383,92 +379,11 @@ pub fn check_statement_sections(sections: &[Section]) -> Result<(), Fault> {
 
 abi_op! {
     /// One section: named, with known flags, never both declaring and selecting.
-    fn check_section(s: &Section) as "section", SECTION_RULES for s: Section {
+    fn check_section(s: &Section) as "section" for s {
         named(name);
         bits(flags, SECTION_DECLARING | SECTION_REQUIRED | SECTION_CONSUMED | SECTION_SELECTS);
         // The declaring section selects its plane already: the selecting bit beside it is
         // redundant, and refused.
         deny(s.flags & SECTION_DECLARING != 0 && s.flags & SECTION_SELECTS != 0, Contradiction, "section.flags");
     }
-}
-
-abi_op! {
-    /// One need, as `check_needs` states.
-    fn check_need(n: &Need) as "need", NEED_RULES for n: Need {
-        code(direction, DIRECTION_INBOUND, DIRECTION_OUTBOUND);
-        code(egress_class, EGRESS_DEFAULT, EGRESS_LOOPBACK_ALLOWED);
-        named(transport);
-        text(auth);
-        text(target_from);
-        text(trust_from);
-        then listed(n.details.ptr, n.details.len, "need.details");
-        zero(_reserved, UnknownCode);
-        then keep_response_headers(n);
-    }
-}
-
-/// A need's response head rule ([`Need::keep_mode`]):
-fn keep_response_headers(n: &Need) -> Result<(), Fault> {
-    const KEPT: &str = "need.keep_response_headers";
-    const DENIED: &str = "need.deny_response_headers";
-    match n.keep_mode {
-        KEEP_NAMED => {
-            if n.deny_response_headers_len != 0 || !n.deny_response_headers.is_null() {
-                return Err(fault(Rule::Contradiction, DENIED));
-            }
-            header_names(
-                n.keep_response_headers,
-                n.keep_response_headers_len,
-                KEPT,
-                true,
-            )
-        }
-        KEEP_ALL_EXCEPT_DENIED => {
-            if n.keep_response_headers_len != 0 || !n.keep_response_headers.is_null() {
-                return Err(fault(Rule::Contradiction, KEPT));
-            }
-            header_names(
-                n.deny_response_headers,
-                n.deny_response_headers_len,
-                DENIED,
-                false,
-            )
-        }
-        _ => Err(fault(Rule::UnknownCode, "need.keep_mode")),
-    }
-}
-
-/// A need's list of response head field names: at most [`KEEP_RESPONSE_HEADERS_MAX`], each a
-fn header_names(
-    ptr: *const AbiStr,
-    len: usize,
-    field: &'static str,
-    kept: bool,
-) -> Result<(), Fault> {
-    listed(ptr, len, field)?;
-    if len > KEEP_RESPONSE_HEADERS_MAX {
-        return Err(fault(Rule::OverMax, field));
-    }
-    bounded(ptr, len, field)?;
-    if len == 0 {
-        return Ok(());
-    }
-    // SAFETY: a non-NULL list of `len` strings the plugin's door states as `'static` data (checked
-    // non-NULL above), bounded by `KEEP_RESPONSE_HEADERS_MAX`.
-    let names = unsafe { core::slice::from_raw_parts(ptr, len) };
-    for s in names {
-        named(*s, field)?;
-        // SAFETY: `named` checked the string non-NULL with its length; the plugin's static bytes.
-        let name = unsafe { core::slice::from_raw_parts(s.ptr, s.len) };
-        let token = name
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_');
-        if !token {
-            return Err(fault(Rule::UnknownCode, field));
-        }
-        if kept && NEVER_KEPT.iter().any(|k| k.as_bytes() == name) {
-            return Err(fault(Rule::Foreign, field));
-        }
-    }
-    Ok(())
 }

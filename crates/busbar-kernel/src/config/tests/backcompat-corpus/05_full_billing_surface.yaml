@@ -4,7 +4,7 @@
 # group tree with pool-scoped budgets and a downgrade rule. This is the "everything together" corpus
 # member — the closest to a real operator file, and the broadest single tripwire for M3's eviction.
 # ROOT-TERM-CUT: written in the 1.6.0 shape the upgrade moves it to (busbar-migrate moves.rs): root
-# `models:`, `rate_card:` and `per_request_fee:` sit inside the llm plane's `pools:` block; each lane
+# `models:`, `rate_card:`, `per_request_fee:` and the `limits` token keys sit inside the llm plane's `pools:` block; each lane
 # field `<tier>_utok` is `units.<tier>` at the same figure (an exact decimal string where it is
 # fractional), and each tier a 1.5.x lane omitted is written as 1.5.x billed it (cache_read 0,
 # cache_write at the lane's input rate). The golden is unchanged.
@@ -59,13 +59,13 @@ pools:
         cache_write: "2.5"
   fees:
     per_request: 2
-limits:
-  default_max_tokens: 4096
-  reasoning_effort_budgets:
-    minimal: 1024
-    low: 4096
-    medium: 12000
-    high: 32000
+  limits:
+    default_max_tokens: 4096
+    reasoning_effort_budgets:
+      minimal: 1024
+      low: 4096
+      medium: 12000
+      high: 32000
 groups:
   org:
     limits:

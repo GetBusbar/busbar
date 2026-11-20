@@ -60,7 +60,7 @@ fn far_end() -> u16 {
 
 /// The 1.5.5 shape: the entry in `providers.yaml`, its credential in `config.yaml` as `api_key: <api_key>`, and
 /// the decisions plane's model naming the entry. No `secrets:` block.
-fn write_configs(dir: &Path, api_key: &str, data: u16, admin: u16, decisions: u16) {
+fn write_configs(dir: &Path, api_key: &str, data: u16, admin: u16) {
     std::fs::write(
         dir.join("providers.yaml"),
         format!(
@@ -99,7 +99,6 @@ providers:
     api_key: {api_key}
 models: {{}}
 decisions:
-  ingress: {{ listen: "127.0.0.1:{decisions}" }}
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
   # This date is the release of this synthetic fixture, not a provider model.
   catalog:
@@ -203,25 +202,15 @@ fn said(port: u16, path: &str) -> String {
     buf
 }
 
-fn ports() -> (u16, u16, u16) {
-    (
-        common::boot::free_port(),
-        common::boot::free_port(),
-        common::boot::free_port(),
-    )
+fn ports() -> (u16, u16) {
+    (common::boot::free_port(), common::boot::free_port())
 }
 
 #[test]
 fn a_plane_providers_env_credential_validates_and_boots_with_no_secrets_block() {
     let dir = fixture_dir("set");
-    let (data, admin, decisions) = ports();
-    write_configs(
-        &dir,
-        &format!("{{ env: {KEY_VAR} }}"),
-        data,
-        admin,
-        decisions,
-    );
+    let (data, admin) = ports();
+    write_configs(&dir, &format!("{{ env: {KEY_VAR} }}"), data, admin);
 
     let (code, stdout, stderr) = validate(&dir);
     assert!(
@@ -250,14 +239,8 @@ fn a_plane_providers_env_credential_validates_and_boots_with_no_secrets_block() 
 #[test]
 fn an_unset_env_credential_is_refused_by_its_own_code_on_validate_and_boot() {
     let dir = fixture_dir("unset");
-    let (data, admin, decisions) = ports();
-    write_configs(
-        &dir,
-        &format!("{{ env: {UNSET_VAR} }}"),
-        data,
-        admin,
-        decisions,
-    );
+    let (data, admin) = ports();
+    write_configs(&dir, &format!("{{ env: {UNSET_VAR} }}"), data, admin);
 
     let (code, stdout, stderr) = validate(&dir);
     assert_eq!(
@@ -303,13 +286,12 @@ fn an_unset_env_credential_is_refused_by_its_own_code_on_validate_and_boot() {
 #[test]
 fn a_credential_from_a_secret_module_no_image_admits_is_still_refused() {
     let dir = fixture_dir("unadmitted");
-    let (data, admin, decisions) = ports();
+    let (data, admin) = ports();
     write_configs(
         &dir,
         "{ module: secret-not-admitted, settings: { name: k } }",
         data,
         admin,
-        decisions,
     );
     let (code, stdout, stderr) = validate(&dir);
     let _ = std::fs::remove_dir_all(&dir);

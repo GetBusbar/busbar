@@ -554,41 +554,9 @@ fn test_validate_accepts_omitted_max_concurrent() {
         .expect("a model omitting max_concurrent must validate (unbounded is the default)");
 }
 
-#[test]
-fn test_validate_rejects_bad_reasoning_effort_budgets() {
-    let base = || {
-        let mut providers = HashMap::new();
-        providers.insert(
-            "p".to_string(),
-            make_provider(proto_a(), "https://api.example.com", "K"),
-        );
-        make_root_cfg(providers)
-    };
-
-    let mut cfg = base();
-    cfg.limits.reasoning_effort_budgets = busbar_kernel::config::ReasoningEffortBudgets {
-        minimal: 0,
-        low: 4096,
-        medium: 8192,
-        high: 16384,
-    };
-    let errs = validate(&cfg).expect_err("zero budget must fail");
-    assert!(errs
-        .iter()
-        .any(|e| e.contains("reasoning_effort_budgets") && e.contains("> 0")));
-
-    let mut cfg2 = base();
-    cfg2.limits.reasoning_effort_budgets = busbar_kernel::config::ReasoningEffortBudgets {
-        minimal: 4096,
-        low: 1024,
-        medium: 8192,
-        high: 16384,
-    };
-    let errs2 = validate(&cfg2).expect_err("non-ascending must fail");
-    assert!(errs2
-        .iter()
-        .any(|e| e.contains("reasoning_effort_budgets") && e.contains("ascending")));
-}
+// `limits.reasoning_effort_budgets` (zero or non-ascending rungs) and `limits.default_max_tokens: 0`
+// (BUSBAR-3117) are the llm plane's refusals of its own `pools.limits` (ROOT-TERM-CUT, KR-I7):
+// plane-llm `pools_block::the_plane_refuses_what_core_refused`, with core's number and text.
 
 /// A member's `attempt_timeout_ms: 0` is core's group grammar (BUSBAR-3105). A model's own
 /// `attempt_timeout_ms: 0` (BUSBAR-3102) is the llm plane's refusal of its block: plane-llm
@@ -1257,10 +1225,12 @@ fn test_validate_chain_unknown_module_rejected_keys_accepted() {
         &["tokens"],
         busbar_kernel::auth::UpstreamCreds::Own,
     ));
-    let errs = validate(&cfg).expect_err("the removed 'tokens' module must still fail validation");
+    // `tokens` is plugin-shaped to the semantic pass; its refusal is plugin resolution's (see
+    // `test_validate_chain_tokens_module_removed_message`).
     assert!(
-        errs.iter().any(|e| e.contains("was REMOVED in 1.5.0")),
-        "expected the removed-module migration message; got: {errs:?}"
+        validate(&cfg).is_ok(),
+        "chain module 'tokens' passes the semantic pass; got: {:?}",
+        validate(&cfg)
     );
 
     let mut cfg = make_root_cfg(valid_providers());
@@ -3960,24 +3930,6 @@ fn test_pool_gate_ref_accepts_a_real_gate() {
     }
 }
 
-#[test]
-fn test_reasoning_effort_budgets_rejects_a_single_zero_field() {
-    let mut cfg = make_root_cfg(valid_providers());
-
-    cfg.limits.reasoning_effort_budgets = config::ReasoningEffortBudgets {
-        minimal: 1024,
-        low: 0,
-        medium: 4096,
-        high: 8192,
-    };
-    let errs = validate(&cfg).expect_err("a single zero budget field must be rejected");
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("reasoning_effort_budgets entries must be > 0")),
-        "expected the zero-entry error; got: {errs:?}"
-    );
-}
-
 /// A provider's probe durations are core's; a member's attempt cap is core's group grammar; a
 /// model's own attempt cap is the llm plane's (GAP, NEEDS 925: no plane-llm case holds the
 /// over-horizon refusal; this case holds it on the path boot and `--validate` take).
@@ -4550,20 +4502,22 @@ fn a_config_without_an_auth_block_refuses_rather_than_booting_an_open_relay() {
             && error.contains("no `auth:` block")
             && error.contains("chain: [keys]")
             && error.contains(busbar_kernel::config_validate::OPEN_RELAY_REMEDY)
-            && error.contains("add `auth: { chain: [anonymous] }` explicitly")
             && error.contains("or configure a chain")),
-        "the refusal is coded and gives the one-line remedy: the explicit, audited open relay or a \
+        "the refusal is coded and gives the one-line remedy: the explicit anonymous chain or a \
          configured chain: {errors:?}"
     );
 
-    cfg.auth = Some(config::AuthCfg::default_none());
+    cfg.auth = Some(make_auth_chain(
+        &["anonymous"],
+        busbar_kernel::auth::UpstreamCreds::Own,
+    ));
     let explicit = validate(&cfg);
     assert!(
         explicit
             .as_ref()
             .err()
             .is_none_or(|errors| !errors.iter().any(|error| error.contains(&code))),
-        "an explicit empty chain is the operator's deliberate open posture, not a refusal: \
-         {explicit:?}"
+        "an explicit `chain: [anonymous]` is the operator's deliberate open posture, not a no-auth \
+         refusal: {explicit:?}"
     );
 }
