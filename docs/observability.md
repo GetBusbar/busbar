@@ -295,8 +295,8 @@ a per-call-site literal. The request path's spans, with their names and fields:
 
 | Span | Fields | Opened by |
 |---|---|---|
-| `named` | `pool` | an arrival on `/{pool}/v1/messages` |
-| `adhoc` | `provider`, `model` | an arrival on `/{provider}/{model}/v1/messages` |
+| `named` | none | an arrival on `/{pool}/v1/messages` |
+| `adhoc` | none | an arrival on `/{provider}/{model}/v1/messages` |
 | `gemini_ingress` | none | an arrival read as Gemini: an `x-goog-api-key` field, a Gemini action verb in the path (`:generateContent` and the rest), or a path under `/v1/models/` or `/v1beta/models/` |
 | `bedrock_converse`, `bedrock_converse_stream` | none | an arrival read as Bedrock (a SigV4 `authorization` field, or a `/converse` path) whose path ends in `/converse` or `/converse-stream` |
 | `forward` | `pool`, `ingress`, `op`, `request_id` | every dispatched unit, once it is admitted, beneath its entry span where it has one |
@@ -306,8 +306,8 @@ The entry is chosen by head fields first (`authorization` with SigV4, then
 `anthropic-version`, `anthropic-beta`, `x-goog-api-key`, `x-api-key`), then the path. A request read
 as Anthropic opens no entry span. The kernel names no dialect: each entry span's name and the
 request shape that opens it are data the plane states as `D_ROUTE_SPAN`: one name per route, the
-route's pattern the shape, its `{placeholder}` names the span's fields, filled from the matched
-path. The kernel builds one callsite per name when it binds the routes
+route's pattern the shape. An entry span carries no field: a route's `{placeholder}` names are not the
+span's (a plane-stated field list is a later interface addition). The kernel builds one callsite per name when it binds the routes
 and opens the span around the arrival. `forward` and `forward_once` are the kernel's own. A field
 keeps the type tracing-opentelemetry 0.33 gave it: an `i64`, `bool` or `f64` field is typed, and a
 `u64` field (`lane`, `request_id`) is its text.
