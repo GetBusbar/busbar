@@ -62,7 +62,6 @@ fn browser_login_holds_no_client_credentials() {
     assert_eq!(kept.failure_window.as_deref(), Some("15m"));
 }
 
-
 /// KR-B9 (E02's NEEDS to E03): the `keys` reader's carriers are the `keys` entry's own settings,
 /// never a list core keeps; absent = `authorization: Bearer`; a malformed list refuses.
 #[test]

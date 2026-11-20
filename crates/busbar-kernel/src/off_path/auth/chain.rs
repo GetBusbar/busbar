@@ -49,6 +49,8 @@ impl AdminAuthChain {
                 other => {
                     let name = entry.name.as_str();
                     instances::provider_settings(
+                        cfg,
+                        name,
                         other,
                         &entry.settings,
                         registry,
@@ -103,6 +105,8 @@ impl AuthMiddleware {
                 crate::auth::native_chain::ANONYMOUS => {}
                 other => {
                     instances::provider_settings(
+                        cfg,
+                        entry.name.as_str(),
                         other,
                         &entry.settings,
                         registry,
