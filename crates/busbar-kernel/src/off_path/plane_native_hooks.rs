@@ -343,11 +343,20 @@ impl Inputs {
         let section_names = section_cfg
             .as_ref()
             .map_or(&[][..], |s| s.section_hooks.as_slice());
+        // The registration pool's configuration is the seat catalog's pool of that name, if the
+        // plane configures one (ROOT-TERM-CUT: a plane's pools are its own); else the default.
         let walks = pool
             .as_ref()
             .map(|pool| WalkBinding::Registration {
                 pool: pool.clone(),
-                config: cfg.pools.get(pool).cloned().unwrap_or_default(),
+                config: catalog
+                    .and_then(|plan| {
+                        plan.pools().values().find(|walked| {
+                            matches!(&walked.kind, crate::plane_driver::provider_catalog::RouteKind::NamedPool(name) if name == pool)
+                        })
+                    })
+                    .map(|walked| walked.config.clone())
+                    .unwrap_or_default(),
             })
             .into_iter()
             .chain(catalog.map(WalkBinding::catalog).unwrap_or_default())
