@@ -6,12 +6,13 @@
 //!
 //! [`AttemptTiming`] records one send of the port walk (`port_egress`): its span's boundaries and
 //! how it ended, and, while the per-request summary is enabled, its note for the unit's
-//! `busbar::request` summary ([`summary`]). Below the hot-path level (and with the summary off) it
-//! reads no clock and records nothing.
+//! `busbar::request` summary ([`UnitSummary`]). Below the hot-path level (and with the summary off)
+//! it reads no clock and records nothing.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use busbar_contract::caps::ReasonCode;
@@ -22,6 +23,7 @@ use tracing::level_filters::{LevelFilter, STATIC_MAX_LEVEL};
 use tracing::subscriber::Interest;
 use tracing::{Metadata, Span};
 
+use super::port_session::{ClientSink, ToClient};
 use super::route::FarPiece;
 
 /// The target of core's `forward` and `forward_once` spans.
@@ -210,7 +212,7 @@ fn micros(duration: Duration) -> u64 {
 
 /// One attempt the walk made, as the unit's summary lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct AttemptNote {
+pub(crate) struct AttemptNote {
     /// The member (lane) the walk picked.
     pub(super) lane: Box<str>,
     /// The provider serving it.
@@ -226,7 +228,7 @@ pub(super) struct AttemptNote {
 }
 
 /// The attempts of one walk, shared with each attempt's timing while it runs.
-pub(super) type AttemptLog = Arc<Mutex<Vec<AttemptNote>>>;
+pub(crate) type AttemptLog = Arc<Mutex<Vec<AttemptNote>>>;
 
 /// One send of the walk: its span, its boundaries, how it ended, and its summary note.
 pub(super) struct AttemptTiming {
@@ -446,21 +448,236 @@ impl std::fmt::Display for Tried<'_> {
     }
 }
 
-/// The walk's part of the unit's `request finished` summary (docs/observability.md): its attempts,
-/// and the lane and provider of the last. Emitted once, as the walk ends, only when the summary was
-/// enabled as it began. It carries names, statuses and durations only: no body, header or
-/// credential.
-pub(super) fn summary(unit: Option<u64>, pool: &str, log: &AttemptLog) {
-    let notes = log.lock().unwrap_or_else(PoisonError::into_inner);
-    let last = notes.last();
-    tracing::debug!(
-        target: "busbar::request",
-        unit_id = unit,
-        pool = (!pool.is_empty()).then_some(pool),
-        lane = last.map(|a| &*a.lane),
-        provider = last.map(|a| &*a.provider),
-        attempts = notes.len(),
-        tried = %Tried(&notes),
-        "request finished"
-    );
+/// Why a unit was refused or failed, as its summary names it: a REFUSED code or a FAILED code
+/// (`busbar_plugin_abi::fail`), the two vocabularies kept apart because their numbers overlap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reason {
+    Refused(u32),
+    Failed(u32),
 }
+
+impl Reason {
+    /// The code's ABI name, lowercased without its prefix; `None` for a kind's own code.
+    fn word(self) -> Option<&'static str> {
+        use busbar_plugin_abi::fail::{failed as f, refused as r};
+        Some(match self {
+            Self::Refused(code) => match code {
+                r::R_UNSUPPORTED => "unsupported",
+                r::R_INVALID => "invalid",
+                r::R_NOT_FOUND => "not_found",
+                r::R_DENIED => "denied",
+                r::R_CONFIG => "config",
+                r::R_CONFLICT => "conflict",
+                r::R_AUTH_REQUIRED => "auth_required",
+                r::R_BAD_CREDENTIAL => "bad_credential",
+                r::R_EXPIRED => "expired",
+                r::R_RATE_LIMITED => "rate_limited",
+                r::R_BUDGET => "budget",
+                r::R_NO_ROUTE => "no_route",
+                r::R_POLICY => "policy",
+                r::R_CONNECT_REQUIRED => "connect_required",
+                r::R_REPLAYED => "replayed",
+                r::R_NOT_TRUSTED => "not_trusted",
+                r::R_VERSION => "version",
+                _ => return None,
+            },
+            Self::Failed(code) => match code {
+                f::F_UNAVAILABLE => "unavailable",
+                f::F_TIMEOUT => "timeout",
+                f::F_PROTOCOL => "protocol",
+                f::F_INTERNAL => "internal",
+                f::F_LIMIT => "limit",
+                f::F_BUSY => "busy",
+                f::F_UPSTREAM => "upstream",
+                _ => return None,
+            },
+        })
+    }
+
+    /// The ONE-PATH step a core refusal code belongs to; `None` for a code no step owns (a plane's
+    /// own refusal, a failure).
+    fn step(self) -> Option<&'static str> {
+        use busbar_plugin_abi::fail::refused as r;
+        let Self::Refused(code) = self else {
+            return None;
+        };
+        Some(match code {
+            r::R_AUTH_REQUIRED | r::R_BAD_CREDENTIAL | r::R_EXPIRED => "authenticate",
+            r::R_REPLAYED | r::R_NOT_TRUSTED => "verify",
+            r::R_POLICY | r::R_CONNECT_REQUIRED => "approve",
+            r::R_RATE_LIMITED | r::R_BUDGET => "admit",
+            r::R_NO_ROUTE => "route",
+            _ => return None,
+        })
+    }
+}
+
+impl std::fmt::Display for Reason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.word(), self) {
+            (Some(word), _) => f.write_str(word),
+            (None, Self::Refused(code)) => write!(f, "refused_{code}"),
+            (None, Self::Failed(code)) => write!(f, "failed_{code}"),
+        }
+    }
+}
+
+/// The facts of a unit core holds as it ends, for its summary ([`UnitSummary::finish`]). A fact
+/// the unit does not have is `None` and is omitted from the summary, never invented.
+#[derive(Debug, Default)]
+pub(super) struct UnitEnd<'a> {
+    /// The correlation id the unit's `forward` span carries.
+    pub(super) request_id: u64,
+    /// The unit's key, where the request opened one.
+    pub(super) unit_id: Option<u64>,
+    /// The entry the request named (before any budget downgrade).
+    pub(super) requested: Option<&'a str>,
+    /// The member group it walked (after any budget downgrade).
+    pub(super) pool: Option<&'a str>,
+    /// The governance key that admitted it (an id, never a credential).
+    pub(super) key_id: Option<&'a str>,
+    /// How governance decided: `admitted`, `downgraded`, `not_admitted`, `refused` or `off`.
+    pub(super) governance: &'static str,
+    /// The member group a budget downgrade moved it to.
+    pub(super) downgraded_to: Option<&'a str>,
+    /// How the walk ended: `done` (a member served) or `exhausted` (no member was left).
+    pub(super) walk: Option<&'static str>,
+    /// How the unit ended: `completed`, `refused` or `failed`.
+    pub(super) outcome: &'static str,
+    /// Why it was refused or failed.
+    pub(super) reason: Option<Reason>,
+    /// The status the caller was answered with, where no streamed head stated one.
+    pub(super) status: Option<u16>,
+}
+
+/// ONE UNIT'S PER-REQUEST SUMMARY while it runs (docs/observability.md, "The per-request summary:
+/// `busbar::request`"). Made only when the summary is enabled as the unit begins
+/// ([`Self::start`]: one level comparison, and `None` below DEBUG, so nothing is allocated, timed
+/// or formatted); the unit's walk keeps its attempts in [`Self::log`], a streamed answer's items
+/// are watched as they go to the caller ([`Self::watch`]), and the unit's end emits one `request
+/// finished` event ([`Self::finish`]). It carries names, codes, statuses and durations only: no
+/// body, header, credential or hook message text.
+pub(crate) struct UnitSummary {
+    /// The plane instance: the operator's configured name.
+    plane: Arc<str>,
+    /// The unit's start: the summary's one reading at its beginning.
+    started: Instant,
+    /// The walk's attempts, in order.
+    log: AttemptLog,
+    /// The status of the first head a streamed answer handed the caller (`0`: none yet).
+    status: AtomicU16,
+    /// An answer byte went to the caller as the session decided it.
+    streamed: AtomicBool,
+}
+
+impl UnitSummary {
+    /// The summary of a unit of `plane` beginning now, when the summary is enabled; `None` otherwise.
+    pub(super) fn start(plane: &Arc<str>) -> Option<Arc<Self>> {
+        summary_enabled().then(|| {
+            Arc::new(Self {
+                plane: Arc::clone(plane),
+                started: traced_now(),
+                log: AttemptLog::default(),
+                status: AtomicU16::new(0),
+                streamed: AtomicBool::new(false),
+            })
+        })
+    }
+
+    /// Where the unit's walk notes its attempts.
+    pub(super) fn log(&self) -> &AttemptLog {
+        &self.log
+    }
+
+    /// `inner`, watched: each item the session hands the caller is noted (the first head's status,
+    /// whether a body or message went out) before `inner` takes it.
+    pub(super) fn watch(self: &Arc<Self>, inner: Arc<dyn ClientSink>) -> Arc<dyn ClientSink> {
+        Arc::new(Watched {
+            inner,
+            summary: Arc::clone(self),
+        })
+    }
+
+    fn note_streamed(&self, items: &[ToClient]) {
+        for item in items {
+            match item {
+                ToClient::Head { status, .. } => {
+                    let _ = self.status.compare_exchange(
+                        0,
+                        *status,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    );
+                }
+                ToClient::Body(bytes) if !bytes.is_empty() => {
+                    self.streamed.store(true, Ordering::Relaxed);
+                }
+                ToClient::Msg { .. } => self.streamed.store(true, Ordering::Relaxed),
+                _ => {}
+            }
+        }
+    }
+
+    /// The unit has ended as `end` states: its one `request finished` event, emitted in the current
+    /// span (the unit's `forward`, whose label fields are the plane's own words). One clock reading
+    /// ends its latency.
+    pub(super) fn finish(&self, end: &UnitEnd<'_>) {
+        let latency_us = micros(traced_now().saturating_duration_since(self.started));
+        let notes = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        let last = notes.last();
+        let status = match self.status.load(Ordering::Relaxed) {
+            0 => end.status,
+            streamed => Some(streamed),
+        };
+        tracing::debug!(
+            target: "busbar::request",
+            request_id = end.request_id,
+            unit_id = end.unit_id,
+            plane = &*self.plane,
+            requested = end.requested,
+            pool = end.pool,
+            key_id = end.key_id,
+            governance = end.governance,
+            downgraded_to = end.downgraded_to,
+            lane = last.map(|a| &*a.lane),
+            provider = last.map(|a| &*a.provider),
+            attempts = notes.len(),
+            tried = %Tried(&notes),
+            walk = end.walk,
+            outcome = end.outcome,
+            step = end.reason.and_then(Reason::step),
+            reason = end.reason.map(tracing::field::display),
+            status = status,
+            streamed = self.streamed.load(Ordering::Relaxed),
+            cut = last.is_some_and(|a| a.outcome == "cut"),
+            latency_ms = latency_us / 1000,
+            latency_us = latency_us,
+            "request finished"
+        );
+    }
+}
+
+/// A caller's sink, watched for its unit's summary ([`UnitSummary::watch`]).
+struct Watched {
+    inner: Arc<dyn ClientSink>,
+    summary: Arc<UnitSummary>,
+}
+
+impl ClientSink for Watched {
+    fn poll_items(&self, cx: &mut Context<'_>, items: &mut Vec<ToClient>) -> Poll<bool> {
+        self.summary.note_streamed(items);
+        self.inner.poll_items(cx, items)
+    }
+
+    fn messages(&self) -> Option<&dyn super::port_duplex::ClientMessages> {
+        self.inner.messages()
+    }
+
+    fn routed(&self, member: Option<&str>) {
+        self.inner.routed(member);
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/request_summary_tests.rs"]
+mod request_summary_tests;

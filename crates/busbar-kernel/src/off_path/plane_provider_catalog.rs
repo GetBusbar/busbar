@@ -69,14 +69,27 @@ fn name_ok(name: &str) -> bool {
     !name.is_empty() && !name.chars().any(char::is_control)
 }
 
+/// The dialect a member speaks: its entry's `protocol`, one fact in one place (DESIGN-REFINE PROVIDERS
+/// question 1). A member naming `provider:` states none; one that restates a different word is refused
+/// ([`restated_protocol`]), so the entry's binding is never presented a second way.
 fn dialect<'a>(model: &'a ModelCfg, providers: &'a ResolvedProviders) -> Option<&'a str> {
-    let provider = providers.get(&model.provider)?;
-    Some(
-        model
-            .protocol
-            .as_deref()
-            .unwrap_or_else(|| provider.dialect()),
-    )
+    providers.get(&model.provider).map(|p| p.dialect())
+}
+
+/// The refusal of a member at `at` that restates a protocol other than its entry's. An equal word is the
+/// entry's own and is left to the plane's migration to drop; a different one would rebind the entry's
+/// credential to another dialect. Names the member, the entry, both words and the fix, never a value.
+fn restated_protocol(at: &str, model: &ModelCfg, entry: &str) -> Option<String> {
+    let word = model.protocol.as_deref()?;
+    (word != entry).then(|| {
+        format!(
+            "{at}.protocol is `{word}`, but `providers.{}` speaks `{entry}`: a member naming `provider:` \
+             states no protocol, the dialect is the entry's. To serve it as `{word}`, add a second \
+             `providers:` entry with `protocol: {word}` (the same destination and credential) and name \
+             it in {at}.provider; otherwise remove {at}.protocol",
+            model.provider
+        )
+    })
 }
 
 fn qualify(instance: &str, model: &str) -> String {
@@ -414,6 +427,9 @@ pub fn resolve(
                 );
                 continue;
             };
+            if let Some(refusal) = restated_protocol(&at, model, dialect) {
+                errors.push(refusal);
+            }
             if dialect.is_empty() || !plane.dialects.contains(dialect) {
                 let spoken: Vec<&str> = plane.dialects.iter().map(String::as_str).collect();
                 errors.push(format!(
@@ -608,6 +624,15 @@ pub fn resolve(
     let mut catalogs = BTreeMap::new();
     for schema in &schemas {
         let plane = schema.plane;
+        // LAW 7 (ONE-PATH.md:26-28): a plane whose section the document does not write is not
+        // opened, so it has no catalog for a request to select.
+        if !deploy
+            .instance_sections
+            .get(plane.instance.as_str())
+            .is_some_and(|section| !section.is_null())
+        {
+            continue;
+        }
         let mut plan = CatalogPlan {
             instance: plane.instance.clone(),
             image: plane.image.clone(),
@@ -728,10 +753,8 @@ fn add_pool(
                 model: member.model.clone(),
                 provider: model.provider.clone(),
                 auth_selection,
-                dialect: model
-                    .protocol
-                    .clone()
-                    .unwrap_or_else(|| provider.dialect().to_owned()),
+                // The entry's word: a member restating another was refused in `resolve`.
+                dialect: provider.dialect().to_owned(),
                 wire_model: model
                     .upstream_model
                     .clone()

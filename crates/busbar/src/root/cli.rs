@@ -571,7 +571,7 @@ pub(crate) async fn validate_judged(
         .await
         .map_err(ValidateRefusal::Load)?;
     // The native secret images the start stage prepared (WP3 step 2): one source for every reader.
-    let registry = config_validate::check(
+    let checked = config_validate::check(
         &cfg,
         config_validate::Check {
             plugins: &loaded.deploy.plugins,
@@ -581,9 +581,21 @@ pub(crate) async fn validate_judged(
             resolve_builtins: true,
             secret_axis: Some(&crate::root::native_secrets::NATIVE),
         },
-    )
-    .map_err(ValidateRefusal::Check)?;
+    );
+    let registry = match checked {
+        Ok(registry) => registry,
+        // The semantic pass lists every error at once; the export images' own settings refusals
+        // (boot's) are listed with them, after the limits', not hidden behind them.
+        Err(config_validate::Refusal::Config(mut errors)) => {
+            errors.extend(opened.export_refusals(&cfg).await);
+            return Err(ValidateRefusal::Check(config_validate::Refusal::Config(
+                errors,
+            )));
+        }
+        Err(other) => return Err(ValidateRefusal::Check(other)),
+    };
     let mut refusals = opened.outbound_refusals(&cfg).await;
+    refusals.extend(opened.export_refusals(&cfg).await);
     // A stamped config's plane sections are judged by each plane's own check over the bag boot opens it with, so
     // `--validate` refuses what boot refuses. An unstamped (1.5.5) config's planes are converted by the upgrade
     // boot, which judges them there.
@@ -807,12 +819,17 @@ fn list_plugins_config(
         },
     )
     .and_then(|raw| {
-        let grammar = match crate::root::boot::start_grammar() {
-            Ok(grammar) => grammar.clone(),
-            Err(refusal) => {
-                println!("grammar: {refusal}");
-                crate::root::boot::linked_grammar()
-            }
+        // The boot reads under the image prepare's grammar (its native plane sections such as
+        // `pools`, secret words and items); the inventory reads the deployment under the same one.
+        let grammar = match crate::root::boot::images::start_images_grammar() {
+            Some(grammar) => grammar.clone(),
+            None => match crate::root::boot::start_grammar() {
+                Ok(grammar) => grammar.clone(),
+                Err(refusal) => {
+                    println!("grammar: {refusal}");
+                    crate::root::boot::linked_grammar()
+                }
+            },
         };
         raw.typed(&grammar)
     });
