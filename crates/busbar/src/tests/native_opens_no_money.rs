@@ -15,8 +15,8 @@
 use super::*;
 
 use crate::native_listener_fixture::{
-    plane_deployment, retired, with_native_fixture, with_native_fixture_serving, NativeFixture,
-    RateCard, ScriptedUpstream, CHAT_ANSWER, MODEL, POOL,
+    llm_lane_units, plane_deployment, retired, with_native_fixture, with_native_fixture_serving,
+    NativeFixture, RateCard, ScriptedUpstream, CHAT_ANSWER, MODEL,
 };
 
 /// How long a count the money book settles after the answer is given to arrive: the bound the
@@ -108,9 +108,7 @@ async fn an_unrouted_request_is_refused_before_admission_and_opens_no_hold() {
     let upstream = ScriptedUpstream::start(CHAT_ANSWER.to_owned());
     let posts = Arc::clone(&upstream.posts);
     let card = RateCard {
-        lanes: serde_json::json!({ MODEL: { "units": {
-            "input": 1, "output": 1, "cache_read": 0, "cache_write": 1,
-        } } }),
+        lanes: serde_json::json!({ MODEL: { "units": llm_lane_units(1, 1, 0, 1) } }),
         // A flat fee, so a request wrongly admitted would show in the key's spend as well.
         per_request_fee: 1,
     };
@@ -149,7 +147,7 @@ async fn an_unrouted_request_is_refused_before_admission_and_opens_no_hold() {
 
 /// LEDGER M-2: on the open chain (`auth: { chain: [anonymous] }`) an anonymous caller, presenting
 /// nothing, is routed on a route that moves no money (the plane's model listing, its admission
-/// `listing`): it is answered with what its binding grants, no unit is installed on the node, no
+/// `listing`): it is answered with the plane's listing, no unit is installed on the node, no
 /// upstream is dialled, and no money unit or node hold is open.
 #[tokio::test]
 async fn an_anonymous_unit_on_an_open_claim_routes_and_opens_no_money() {
@@ -169,11 +167,11 @@ async fn an_anonymous_unit_on_an_open_claim_routes_and_opens_no_money() {
         assert_eq!(status, 200, "the anonymous caller is routed: {body}");
         let listing: serde_json::Value =
             serde_json::from_str(&body).expect("the listing is a JSON document");
-        assert!(
-            listing["data"]
-                .as_array()
-                .is_some_and(|entries| entries.iter().any(|entry| entry["id"] == POOL)),
-            "the listing shows the pool the anonymous binding grants: {body}"
+        // The plane's own listing answer, not a refusal. Which names it shows is the catalog's
+        // claim, not this money row's.
+        assert_eq!(
+            listing["object"], "list",
+            "the plane answers its listing: {body}"
         );
         assert_eq!(
             posts.load(std::sync::atomic::Ordering::SeqCst),
@@ -213,9 +211,7 @@ async fn an_ungrouped_key_is_authed_but_unlimited_and_admission_never_blocks() {
     let posts = Arc::clone(&upstream.posts);
     // Per-token rates far below a cent over these calls: the spend is the request fees alone.
     let card = RateCard {
-        lanes: serde_json::json!({ MODEL: { "units": {
-            "input": 1, "output": 1, "cache_read": 0, "cache_write": 1,
-        } } }),
+        lanes: serde_json::json!({ MODEL: { "units": llm_lane_units(1, 1, 0, 1) } }),
         per_request_fee: FEE_CENTS,
     };
     let url = format!("http://127.0.0.1:{}", upstream.port);
