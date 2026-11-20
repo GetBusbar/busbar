@@ -104,26 +104,13 @@ impl Drop for Upstream {
     }
 }
 
-/// The rate card entry pricing [`MODEL`] per token, every open class explicit 0.
+/// The rate card entry pricing [`MODEL`] per token, every declared class at the figure 1.5.5
+/// billed it at (`common::llm_card`).
 fn rate_card() -> Value {
-    json!({
-        MODEL: {
-            "input_utok": 2000, "output_utok": 8000,
-            "units": {
-                "search_units": 0, "classifications": 0, "web_fetch_requests": 0,
-                "unitemized_tokens": 0, "images": 0, "audio_ms": 0,
-                "guardrail_automated_reasoning_policies": 0,
-                "guardrail_automated_reasoning_policy_units": 0,
-                "guardrail_content_policy_image_units": 0,
-                "guardrail_content_policy_units": 0,
-                "guardrail_contextual_grounding_policy_units": 0,
-                "guardrail_sensitive_information_policy_free_units": 0,
-                "guardrail_sensitive_information_policy_units": 0,
-                "guardrail_topic_policy_units": 0,
-                "guardrail_word_policy_units": 0
-            }
-        }
-    })
+    let units =
+        busbar_contract::json::parse_value(common::llm_card::units_json(2000, 8000).as_bytes())
+            .expect("the card's units are JSON");
+    json!({ MODEL: { "units": units } })
 }
 
 /// The deployment (`config.yaml`) and its provider library (`providers.yaml`): one keyed provider
@@ -154,13 +141,13 @@ fn deployment(dir: &Path, data: u16, admin: u16, upstream: &Upstream) -> (Value,
                 "health": { "mode": "active", "interval_secs": 1, "timeout_secs": 1 }
             }
         },
-        "models": { MODEL: { "provider": "mock" } },
-        "pools": { "priced": { "members": [{ "model": MODEL }] } },
-        "llm": {
-            "insecure_transport": { "accept": "plaintext", "reason": "loopback scripted upstream" }
-        },
-        "rate_card": rate_card(),
-        "per_request_fee": 0
+        "pools": {
+            "models": { MODEL: { "provider": "mock" } },
+            "priced": { "members": [{ "model": MODEL }] },
+            "insecure_transport": { "accept": "plaintext", "reason": "loopback scripted upstream" },
+            "rate_card": rate_card(),
+            "fees": { "per_request": 0 }
+        }
     });
     let providers = json!({
         "mock": { "protocol": "openai", "base_url": upstream.base_url(), "error_map": {} }
@@ -425,6 +412,60 @@ fn e2e_health_after_apply_is_200_and_503_only_while_the_upstream_is_down() {
         "ok",
         "the upstream is back: admin readiness",
     );
+
+    drop(node);
+    drop(upstream);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The documented outage answer with no apply at all: the booted node's probes see the upstream
+/// go down (503 "no usable lanes") and come back (200), with no data request in between.
+#[test]
+fn e2e_health_without_an_apply_is_503_only_while_the_upstream_is_down() {
+    let upstream = Upstream::start(0);
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-e2e-health-no-apply-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("the deployment's directory");
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let _ = deployment(&dir, data, admin, &upstream);
+
+    let log = dir.join("node.log");
+    let out = std::fs::File::create(&log).expect("the node's log");
+    let mut node = Node {
+        child: Command::new(common::boot::exe())
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env_remove("BUSBAR_PROVIDERS")
+            .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
+            .env("MOCK_KEY", "k")
+            .stdin(Stdio::null())
+            .stdout(out.try_clone().expect("the node's log, twice"))
+            .stderr(out)
+            .spawn()
+            .expect("spawn busbar"),
+        log: log.clone(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !(common::boot::log_shows_data_and_admin_listening(
+        &std::fs::read_to_string(&log).unwrap_or_default(),
+    ) && common::boot::healthz_answers(data))
+    {
+        assert!(
+            node.child.try_wait().expect("try_wait").is_none(),
+            "busbar exited before serving"
+        );
+        assert!(Instant::now() < deadline, "busbar never served");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let port = upstream.stop();
+    healthz_becomes(data, 503, OUTAGE_BODY, "the upstream is down, no apply");
+    let upstream = Upstream::start(port);
+    healthz_becomes(data, 200, "ok", "the upstream is back, no apply");
 
     drop(node);
     drop(upstream);

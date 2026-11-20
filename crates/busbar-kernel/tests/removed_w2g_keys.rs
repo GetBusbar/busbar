@@ -15,7 +15,39 @@ use busbar_kernel::appbuild::{load_config_from_disk_with_document_patches, Accep
 use busbar_kernel::config::document_patch::DocumentPatch;
 use busbar_kernel::config::{deploy_from_yaml_str, EnvSubst, Grammar};
 
-const BASE: &str = "models:\n  m: { provider: p }\nhooks:\n  h: { module: acme }\n";
+#[path = "common/pools_block.rs"]
+mod pools_block;
+
+/// The llm plane's instance name.
+const LLM: &str = "llm";
+
+/// The grammar of a read admitting the llm plane, its block keyed `pools:`.
+fn pools_grammar() -> Grammar {
+    pools_block::with_planes(Grammar::empty(), &[(pools_block::POOLS, LLM)])
+}
+
+/// The member `name` of the llm plane's block, read with core's member grammar.
+fn pools_model(
+    deploy: &busbar_kernel::config::DeployCfg,
+    name: &str,
+) -> busbar_kernel::config::ModelCfg {
+    use busbar_contract::yaml::ValueExt as _;
+    let entry = deploy
+        .door_sections()
+        .remove(LLM)
+        .and_then(|block| {
+            block
+                .get("models")
+                .and_then(|models| models.get(name))
+                .cloned()
+        })
+        .unwrap_or_else(|| panic!("`pools.models.{name}` is written"));
+    busbar_contract::yaml::from_value(entry).expect("core's member grammar reads it")
+}
+
+// ROOT-TERM-CUT: the disk loader reads with the binary's own grammar, which links no `pools:` plane, so BASE
+// states no `models:` (a root `models:` no longer exists, and a `pools:` block is not admitted here).
+const BASE: &str = "hooks:\n  h: { module: acme }\n";
 
 fn refused(text: &str) -> String {
     match deploy_from_yaml_str(text, &Grammar::empty()) {
@@ -41,23 +73,26 @@ fn plugins_logs_is_refused_as_an_unknown_key() {
 #[test]
 fn models_protocol_is_the_adopted_dialect_override() {
     let deploy = deploy_from_yaml_str(
-        "models:\n  m: { provider: p, protocol: openai }\n",
-        &Grammar::empty(),
+        "pools:\n  models:\n    m: { provider: p, protocol: openai }\n",
+        &pools_grammar(),
     )
     .expect("models.<m>.protocol is the member dialect override (IF r34 §8.6 item 2)");
-    assert_eq!(deploy.models["m"].protocol.as_deref(), Some("openai"));
+    assert_eq!(
+        pools_model(&deploy, "m").protocol.as_deref(),
+        Some("openai")
+    );
 }
 
 #[test]
 fn a_1_5_5_shaped_config_still_parses() {
     let deploy = deploy_from_yaml_str(
         "plugins:\n  enabled: false\n  min_versions: { acme: \"1.0.0\" }\n\
-         models:\n  m: { provider: p, max_concurrent: 4, reasoning: true }\n\
+         pools:\n  models:\n    m: { provider: p, max_concurrent: 4, reasoning: true }\n\
          hooks:\n  h:\n    module: acme\n    kind: gate\n    timeout_ms: 5\n    signals: [request_text_complete]\n",
-        &Grammar::empty(),
+        &pools_grammar(),
     )
     .expect("a config with no removed key parses");
-    assert!(deploy.models.contains_key("m"));
+    assert_eq!(pools_model(&deploy, "m").provider, "p");
     assert!(deploy.hooks.contains_key("h"));
 }
 
@@ -88,15 +123,14 @@ fn composed(tag: &str, patch: serde_json::Value) -> Result<(), String> {
 
 #[test]
 fn the_settings_door_refuses_a_patch_that_sets_a_removed_key() {
-    for (tag, set, key) in [("logs-level", "/plugins/logs", "logs")] {
-        let value = serde_json::json!({"level": "debug"});
-        let err = composed(tag, serde_json::json!({"set": {set: value}}))
-            .expect_err("the removed key is refused at the settings door");
-        assert!(
-            err.contains("unknown field") && err.contains(key),
-            "{tag}: {err}"
-        );
-    }
+    let (tag, set, key) = ("logs-level", "/plugins/logs", "logs");
+    let value = serde_json::json!({"level": "debug"});
+    let err = composed(tag, serde_json::json!({"set": {set: value}}))
+        .expect_err("the removed key is refused at the settings door");
+    assert!(
+        err.contains("unknown field") && err.contains(key),
+        "{tag}: {err}"
+    );
 }
 
 /// PM ruling D-REDACT (2026-11-17): the settings door names an unknown field only when that name is

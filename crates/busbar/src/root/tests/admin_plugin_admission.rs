@@ -164,7 +164,7 @@ async fn serve_admission_with_inputs(
     .expect("actual store settings are JSON");
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "auth": {"chain": [], "admin_auth": [busbar_kernel::config::operator_provider()]},
             "store": {"module": module, "settings": settings},
             "advanced": {}
@@ -1747,7 +1747,7 @@ async fn a_bootstrap_archive_upload_and_rollback_refuse_a_changed_base_pin_befor
     let providers = dir.with_extension("providers.yaml");
     std::fs::write(&providers, "{}\n").unwrap();
     let write_base = |hash: &str| {
-        let document = serde_json::json!({"providers":{},"models":{},
+        let document = serde_json::json!({"providers":{},
             "providers_file": providers,
             "store":{"module":"anchor","settings":{}},
             "plugins":{"enabled":true,"dir":dir,

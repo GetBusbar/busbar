@@ -35,7 +35,6 @@ async fn admin_plugin_full_binding_allows_mutation() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -151,7 +150,6 @@ async fn admin_max_admin_scope_caps_binding() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "read-only", "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -262,7 +260,6 @@ async fn admin_plugin_readonly_binding_get_ok_post_403() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "read-only", "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -409,7 +406,6 @@ async fn roleless_external_admin_principal_denied() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "ext-admin": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -513,7 +509,6 @@ async fn forbidden_admin_requests_audit_once_per_window() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -640,7 +635,6 @@ async fn the_admin_gate_admits_only_the_listed_verbs() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -822,7 +816,6 @@ fn actual_operator_requests_keep_credentials_out_of_core_logs() {
                 .expect("write the actual configured signing key");
             let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
                 "providers": {},
-                "models": {},
                 "identity-providers": {
                     (operator): { "module": operator, "token": { "file": credential } }
                 },
@@ -1067,7 +1060,6 @@ fn a_slow_admin_door_does_not_stall_healthz() {
             .expect("write the actual configured signing key");
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {
                 "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": oidc_settings }
             },
@@ -1250,7 +1242,6 @@ async fn external_admin_verifier_receives_bearer_and_admin_header_candidates() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -1420,7 +1411,6 @@ async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict(
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://auth-self-groups") }
         },

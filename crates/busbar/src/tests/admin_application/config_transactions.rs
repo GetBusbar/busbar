@@ -40,7 +40,6 @@ async fn a_txn_that_declares_no_plan_swaps_nothing() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -126,7 +125,6 @@ async fn a_failed_persist_swaps_nothing() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -221,7 +219,6 @@ async fn concurrent_transactions_never_lose_a_swap() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -321,7 +318,6 @@ async fn cancelling_a_handler_future_does_not_release_the_mutation_domain() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -449,7 +445,6 @@ async fn plugin_install_is_serialized_by_the_mutation_domain() {
     let operator = crate::root::test_plugins::bind_operator();
     let document = serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },

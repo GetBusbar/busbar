@@ -3,15 +3,15 @@
 use super::*;
 
 fn routes(pools: &str) -> RequestRoutes {
-    use crate::config::{self, providers, Grammar};
+    use crate::config::{self, providers};
     use crate::plane_driver::provider_catalog::ProviderPlane;
-    let grammar = Grammar::empty();
+    let grammar = crate::tests::pools_grammar("seat");
     let providers = providers::catalog_from_str(
         "provider:\n  protocol: wire\n  base_url: https://upstream.example\n",
         &grammar,
     )
     .unwrap();
-    let yaml = format!("providers:\n  provider: {{api_key: none}}\nmodels:\n  m: {{provider: provider}}\n  n: {{provider: provider}}\npools:\n{pools}");
+    let yaml = format!("providers:\n  provider: {{api_key: none}}\npools:\n  models:\n    m: {{provider: provider}}\n    n: {{provider: provider}}\n{pools}");
     let deploy = config::deploy_from_yaml_str(&yaml, &grammar).unwrap();
     let mut resolved = config::resolve_with_provider_planes(
         &deploy,
@@ -21,8 +21,8 @@ fn routes(pools: &str) -> RequestRoutes {
             image: "image".into(),
             dialects: ["wire".into()].into(),
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
-            member_paths: Vec::new(),
-            group_paths: Vec::new(),
+            member_paths: vec!["/models/*".into()],
+            group_paths: vec!["/*".into()],
         }],
     )
     .unwrap();

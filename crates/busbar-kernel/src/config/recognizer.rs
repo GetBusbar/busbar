@@ -33,8 +33,8 @@ fn intern(name: &str) -> &'static str {
 }
 
 /// The top-level key of a plane instance's section: the root term the plane states, else its
-/// instance name. A term that is a core section's key yields the instance name too: interim, for
-/// `pools`, until the core keys stop naming it (ROOT-TERM-CUT).
+/// instance name. A term that is a core section's key yields the instance name (a plane cannot take
+/// a core key; ROOT-TERM-CUT: `pools` is no core key, so it is the llm plane's root term).
 #[must_use]
 pub fn section_key<'a>(root_term: Option<&'a str>, instance: &'a str) -> &'a str {
     root_term
@@ -43,17 +43,22 @@ pub fn section_key<'a>(root_term: Option<&'a str>, instance: &'a str) -> &'a str
 }
 
 /// The admitted plane sections one read recognizes: each top-level key, with the instance it is
-/// the section of.
+/// the section of; and each instance's declared registration pointers ([`Grammar::registration_paths_of`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct SectionNames(BTreeMap<&'static str, &'static str>);
+pub(crate) struct SectionNames(
+    BTreeMap<&'static str, &'static str>,
+    BTreeMap<&'static str, Vec<String>>,
+);
 
 impl SectionNames {
     pub(crate) fn of(grammar: &Grammar) -> Self {
+        let sections = grammar
+            .items
+            .iter()
+            .filter(|item| item.kind == ItemKind::Section);
         Self(
-            grammar
-                .items
-                .iter()
-                .filter(|item| item.kind == ItemKind::Section)
+            sections
+                .clone()
                 .map(|item| {
                     (
                         intern(grammar.section_key_of(&item.name)),
@@ -61,7 +66,27 @@ impl SectionNames {
                     )
                 })
                 .collect(),
+            sections
+                .map(|item| {
+                    let paths = grammar.registration_paths_of(&item.name).to_vec();
+                    (intern(&item.name), paths)
+                })
+                .filter(|(_, paths)| !paths.is_empty())
+                .collect(),
         )
+    }
+
+    /// The registration pointers plane instance `instance` declares; none when it declares none.
+    pub(crate) fn registration_paths(&self, instance: &str) -> &[String] {
+        self.1.get(instance).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every recognized plane instance's name.
+    pub(crate) fn instances(&self) -> Vec<&'static str> {
+        let mut names: Vec<_> = self.0.values().copied().collect();
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
     /// The interned `(key, instance)` when `key` is an admitted plane's section key that no core
@@ -197,7 +222,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn oauth_as_protected_resources_match_the_http_instances_routes() {
+    fn the_issuer_resources_are_the_http_instances_route_audiences() {
         let sections = std::collections::BTreeMap::from([
             (
                 "decisions",
@@ -240,16 +265,13 @@ mod tests {
 
     #[test]
     fn core_keys_come_from_the_typed_parse() {
-        for key in [
-            "listen",
-            "providers",
-            "models",
-            "pools",
-            "hooks",
-            "oauth_as",
-            "rate_card",
-        ] {
+        for key in ["listen", "providers", "hooks", "oauth_as", "groups"] {
             assert!(is_core_key(key), "{key}");
+        }
+        // ROOT-TERM-CUT: the 1.5.5 root keys of the llm plane are no core section any more; each is
+        // a word of that plane's `pools:` block, so `pools` is free to be its root term.
+        for key in ["models", "pools", "rate_card", "per_request_fee"] {
+            assert!(!is_core_key(key), "{key}");
         }
         assert!(!is_core_key("mcp"));
         assert!(!is_core_key("tools"));

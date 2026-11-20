@@ -50,7 +50,7 @@ fn write_configs(dir: &Path, listen: &str) {
              admin_listen_insecure_transport: {{accept: [plaintext], reason: \"loopback test admin listener\"}}\n\
              store: {{module: memory}}\nadmin_require_mtls: false\n\
              auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{allowed_pools: [\"*\"]}}\n\
-             providers: {{}}\nmodels: {{}}\n",
+             providers: {{}}\n",
             admin_port = common::boot::free_port()
         ),
     )

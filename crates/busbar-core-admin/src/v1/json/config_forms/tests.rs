@@ -123,7 +123,7 @@ fn auth_role_forms_match_owned_grammar_and_policy_prepass() {
         json!({"unknown":true}),
     ] {
         let actual = busbar_kernel::config::deploy_from_deserializer(
-            json!({"providers":{},"models":{},"auth":case.clone()}),
+            json!({"providers":{},"auth":case.clone()}),
             &busbar_kernel::config::Grammar::empty(),
         )
         .is_ok();

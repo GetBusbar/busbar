@@ -206,17 +206,19 @@ impl CostModel {
                     .into_iter()
                     .flatten()
                     .map(|(lane, entry)| {
-                        let prices = [
-                            ("input".to_owned(), entry.input_utok),
-                            ("output".to_owned(), entry.output_utok),
-                            ("cache_read".to_owned(), entry.cache_read_utok),
-                            ("cache_write".to_owned(), entry.cache_write_rate()),
-                        ]
-                        .into_iter()
-                        .chain(entry.units.iter().map(|(class, price)| {
-                            (class.clone(), price.nanos_per_unit() as f64 / 1_000.0)
-                        }))
-                        .collect();
+                        // The token classes as the lane prices them: by `units` on a 1.6.0 lane
+                        // (a class it leaves out has no price), else by the 1.5.5 fields.
+                        let prices = busbar_contract::records::RESERVED_UNITS
+                            .iter()
+                            .filter_map(|class| {
+                                entry
+                                    .token_micro_rate(class)
+                                    .map(|price| ((*class).to_owned(), price))
+                            })
+                            .chain(entry.units.iter().map(|(class, price)| {
+                                (class.clone(), price.nanos_per_unit() as f64 / 1_000.0)
+                            }))
+                            .collect();
                         (lane.clone(), prices)
                     })
                     .collect(),

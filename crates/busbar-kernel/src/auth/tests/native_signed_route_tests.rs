@@ -4,9 +4,10 @@
 //! A signed route end to end, as the listener runs it: a real physical arrival on a route whose
 //! record admits a signed sender, the route's own chain (one auth instance that covers the body,
 //! states its bound and binds each signature to a replay claim), the replay book, and the
-//! physical custody a served or refused request is answered under. The signature is core's
-//! Standard Webhooks check (`ingress::signed_ingress::check`), so a wrong signature, a stale
-//! timestamp and a changed body are refused by real arithmetic.
+//! physical custody a served or refused request is answered under. The instance checks the
+//! signature with the Standard Webhooks test fixture (`ingress::standard_webhooks::check`; core
+//! holds no verifier), so a wrong signature, a stale timestamp and a changed body are refused by
+//! real arithmetic.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -44,7 +45,7 @@ use crate::inbound::native::{
     ArrivalRefusal, CompletingPhysicalRequest, PhysicalConnection, PhysicalListener, PhysicalPlan,
     StreamOwner,
 };
-use crate::ingress::signed_ingress::{check, TOLERANCE_S};
+use crate::ingress::standard_webhooks::{check, TOLERANCE_S};
 use crate::issued::IssuedCredentials;
 use crate::limits::process_admission::{AdmissionClass, ProcessAdmission};
 use crate::plane_driver::port_intents::Namespace;

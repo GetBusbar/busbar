@@ -108,7 +108,6 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

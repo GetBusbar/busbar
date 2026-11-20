@@ -51,7 +51,6 @@ async fn served(tag: &str) -> Served {
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": crate::root::test_plugins::config_document(&plugin_config),

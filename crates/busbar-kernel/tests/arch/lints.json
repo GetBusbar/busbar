@@ -57,7 +57,7 @@
       "crates/busbar-kernel/src/plane_driver/port_session.rs": ["Calls"],
       "crates/busbar-kernel/src/plane_driver/registry.rs": ["PlaneBootCtx"],
       "crates/busbar-kernel/src/plane_driver/route_tables.rs": ["EngineTablesView"],
-      "crates/busbar-kernel/src/plane_grants/mod.rs": ["HostSigner", "IngressVerifier", "ReplayGuard"],
+      "crates/busbar-kernel/src/plane_grants/mod.rs": ["HostSigner", "ReplayGuard"],
       "crates/busbar-kernel/src/plugin_routes.rs": ["StatusResponseExt"],
       "crates/busbar-kernel/src/refresh.rs": ["Report"],
       "crates/busbar-kernel/src/refusal.rs": ["RefusalMap"],

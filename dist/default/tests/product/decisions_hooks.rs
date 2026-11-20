@@ -139,7 +139,9 @@ mod decisions_hooks {
     /// Where the hook `cell` is attached.
     #[derive(Clone, Copy)]
     enum Bound {
-        /// `pools.hooks`: every walk.
+        /// Core's every-walk attach: the operator registers the hook `global: true` on the admin
+        /// listener once the node serves. (`pools.hooks` is the llm plane's block, never every
+        /// walk.)
         Global,
         /// `decisions.hooks`: the decisions plane's own walk.
         Section,
@@ -202,17 +204,16 @@ mod decisions_hooks {
             )
     }
 
-    /// A booted node and the port of its decisions ingress listener.
+    /// A booted node; decisions are served on its data listener.
     struct Served {
         node: Node,
-        decisions: u16,
         token: String,
         _staged: Staged,
     }
 
     impl Served {
         fn decide(&self) -> Reply {
-            post_json(self.decisions, "/v1/systemone", &self.token, CALLER)
+            post_json(self.node.data, "/v1/systemone", &self.token, CALLER)
         }
     }
 
@@ -227,29 +228,50 @@ mod decisions_hooks {
                 .map_or(0, |since| since.as_nanos())
         ));
         let staged = Staged(staging.clone());
-        let decisions = common::boot::free_port();
         let mut deployment = stage_webrequest(
             Deployment::new(tag).decisions_provider("typesafe", "jev", &upstream.url()),
             &staging.join("plugins"),
         );
         let mut section_hooks = "";
+        let mut global = None;
         if let Some(cell) = &cell {
-            deployment = deployment.section(&format!(
-                "hooks:\n  cell:\n    module: webrequest\n    kind: gate\n    prompt: {prompt}\n    \
-                 user: ro\n    timeout_ms: 10000\n    on_error: weighted\n    \
-                 insecure_transport: {{ accept: plaintext, reason: \"loopback test hook\" }}\n    \
-                 settings: {{ url: \"{url}\" }}\n",
-                prompt = cell.prompt,
-                url = cell.target.url(),
-            ));
             match cell.bound {
-                Bound::Global => deployment = deployment.section("pools:\n  hooks: [cell]\n"),
-                Bound::Section => section_hooks = "  hooks: [cell]\n",
+                Bound::Global => {
+                    global = Some(json!({
+                        "name": "cell",
+                        "config": {
+                            "module": "webrequest",
+                            "kind": "gate",
+                            "prompt": cell.prompt,
+                            "user": "ro",
+                            "timeout_ms": 10000,
+                            "on_error": "weighted",
+                            "insecure_transport": {
+                                "accept": "plaintext",
+                                "reason": "loopback test hook"
+                            },
+                            "settings": { "url": cell.target.url() },
+                            "global": true
+                        }
+                    }))
+                }
+                Bound::Section => {
+                    deployment = deployment.section(&format!(
+                        "hooks:\n  cell:\n    module: webrequest\n    kind: gate\n    \
+                         prompt: {prompt}\n    user: ro\n    timeout_ms: 10000\n    \
+                         on_error: weighted\n    insecure_transport: \
+                         {{ accept: plaintext, reason: \"loopback test hook\" }}\n    \
+                         settings: {{ url: \"{url}\" }}\n",
+                        prompt = cell.prompt,
+                        url = cell.target.url(),
+                    ));
+                    section_hooks = "  hooks: [cell]\n";
+                }
             }
         }
         // This date is the release of this synthetic hook fixture, not a provider model.
         deployment = deployment.section(&format!(
-            "decisions:\n  ingress: {{ listen: \"127.0.0.1:{decisions}\" }}\n  \
+            "decisions:\n  \
              insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n  \
              catalog:\n    jev-1:\n      \
              description: \"Busbar Decisions hook test fixture (not a provider model)\"\n      \
@@ -259,10 +281,23 @@ mod decisions_hooks {
              {section_hooks}"
         ));
         let node = deployment.boot();
+        if let Some(hook) = global {
+            let attached = node.operator("POST", "/api/v1/admin/hooks", Some(&hook));
+            assert_eq!(
+                attached.status,
+                201,
+                "the operator registers the global gate: {}",
+                attached.text()
+            );
+            assert_eq!(
+                node.operator("GET", "/api/v1/admin/config", None).json()["global_hooks"],
+                json!(["cell"]),
+                "the gate is attached to every walk"
+            );
+        }
         let key = node.mint(&json!({ "name": format!("decisions-hooks-{tag}") }));
         Served {
             node,
-            decisions,
             token: key.token,
             _staged: staged,
         }
