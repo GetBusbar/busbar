@@ -465,6 +465,47 @@ mod tests {
         assert_eq!(order, [tag::P_FIELD]);
     }
 
+    /// ARCH-E13 (CC-17, the generic hook view, docs/plugin-interface-1.6-growth.md "Hook (kind 4)"):
+    /// every candidate names its member as C_MEMBER, the record the shipped hooks select and forward
+    /// a member by (hook-complexity's tier lists, hook-webrequest's `member`). C_MODEL rides beside
+    /// it until E01 phase 2 retires it.
+    #[test]
+    fn a_candidate_names_its_member() {
+        let cands = [CandidateIn {
+            rec: cand(0, 0),
+            model: "member-a",
+            provider: "p0",
+            tier: None,
+            tags: &[],
+            cost_terms: &[],
+        }];
+        let v = HookView {
+            signals: &[],
+            fields: &[],
+            candidates: &cands,
+            budgets: &[],
+            conversation: None,
+            content_type: None,
+            body: None,
+            identity: None,
+        };
+        let mut w = Reply::new();
+        encode_view(&mut w, &v).unwrap();
+        let all: Vec<_> = Records::new(w.as_bytes()).map(|r| r.unwrap()).collect();
+        assert_eq!(all.len(), 1);
+        let (_, tail) = all[0].pod_tail::<CandidateRec>().unwrap();
+        let members: Vec<Vec<u8>> = recs(tail)
+            .into_iter()
+            .filter(|r| r.0 == tag::C_MEMBER)
+            .map(|r| r.1)
+            .collect();
+        assert_eq!(
+            members,
+            [b"member-a".to_vec()],
+            "one C_MEMBER per candidate"
+        );
+    }
+
     /// E01 phase 2 item 5 (ARCH-E13): a plane's CONTENT goes to the hook under the type the plane
     /// declared (S_CONTENT_TYPE), never as a conversation.
     #[test]
