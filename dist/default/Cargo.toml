@@ -595,7 +595,7 @@ busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-
 busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "99ce11cd9877983fcbf9ebe1c97fd9ffcea2c62c" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
-busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "79944a7084f2f614d8acaf95a6ba30499fe6ec25" }
+busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "ada0133f45a9a69a71a15615441aa0092038eb29" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
 busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
@@ -665,20 +665,20 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "9325a2fda51411ff2773af17fb89c8981fc0fc6e" }
 # Published MIN-3 MCP implementation, linked through its PLUGIN header.
-busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "045e4714e271626f39d85d602f06a2dcd10ca523" }
+busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "ea29166c54802d2e712ab4212dc77dcd9375cff3" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "cdac0da081687340e258c055cee9ffdc1ab00df1" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header.
 busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "51d391a5f9155d2ab28f0f9835ba4558a792b946" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact.
-busbar-plane-streaming = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "0d0bdbf0ff384b22ff4d72eeec3d83d847d8b434" }
+busbar-plane-streaming = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "471e9d74a209655317f7f9e664c4f3711b4e6fca" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
 # (`cargo build -p busbar-plane-streaming-plugin`), so the dropped door is compiled against the host's
 # busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
 # lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
 # leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
-busbar-plane-streaming-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "0d0bdbf0ff384b22ff4d72eeec3d83d847d8b434" }
+busbar-plane-streaming-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "471e9d74a209655317f7f9e664c4f3711b4e6fca" }
 arc-swap = "1"
 foldhash = "0.2"
 async-trait = "0.1"
@@ -945,6 +945,16 @@ is = { git = "https://github.com/MattJackson/str0m", rev = "36833da71bb86b5dfc9a
 # panics and backtraces; debug assertions, overflow checks and every test are unchanged. Release
 # and the certified build use their own profiles.
 debug = "line-tables-only"
+
+# Test builds run the code this binary links as the shipped build compiles it: optimised, as the
+# root workspace's own tests do (its `[profile.dev.package."*"]`; cargo reads only this manifest's
+# profiles for this workspace, so that one never reached here). Every package but this one is
+# outside this workspace, so the core crates beside it are optimised in tests too: the end-to-end
+# tests run the real binary, and their speed cases (e2e_keepalive_latency) time a build optimised
+# as the release is, not one at opt-level 0. Debug assertions and overflow checks stay on; this
+# package keeps opt-level 0. `test` only: `cargo build` (build-check's binary) keeps `dev` as it is.
+[profile.test.package."*"]
+opt-level = 3
 
 [profile.release]
 # Tuned for the shipped "deploy-and-done" binary: max optimization and smallest size,

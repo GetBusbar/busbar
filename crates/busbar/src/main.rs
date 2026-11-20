@@ -391,7 +391,7 @@ fn main() {
         let argv = root::cli::argv();
         let config =
             std::path::PathBuf::from(root::cli::resolve_config_path(argv.config.as_deref()));
-        root::migrate::run(&config, argv.providers.is_some(), argv.ignore_overlay)
+        root::migrate::run(&config, argv.providers_flag_given(), argv.ignore_overlay)
             .unwrap_or_else(|error| die(error));
     }
     #[cfg(not(unix))]
@@ -2221,6 +2221,11 @@ pub(crate) mod native_listener_fixture;
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_unit_records.rs"]
 mod native_unit_records;
+
+/// MONEY, LEDGER M-1, M-2 and the ungrouped key (PROOF-081): what opens no money, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_opens_no_money.rs"]
+mod native_opens_no_money;
 
 #[cfg(all(test, unix))]
 #[test]
