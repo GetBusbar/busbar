@@ -569,7 +569,7 @@ fn pass(store: &dyn RecordStore, legacy: Option<&LegacyColumns<'_>>) -> Result<S
     let mut folded = Totals::default();
     scan_all(store, |key, value| {
         if is_head(key) {
-            let (id, head) = convert::head(key, value)?;
+            let (id, head) = legacy_rows::head(key, value)?;
             if found.heads.insert(id.clone(), head).is_some() {
                 return Err(Refusal::Bounds(format!(
                     "legacy table `{id}` has two heads; nothing imported"
@@ -584,8 +584,24 @@ fn pass(store: &dyn RecordStore, legacy: Option<&LegacyColumns<'_>>) -> Result<S
     scan_all(store, |key, value| {
         if key == SUMMARY_KEY {
             found.summary = Some((Summary::decode(value)?, value.clone()));
+        } else if cells::tag_of(key) == Some(ROW) && is_row(key) {
+            let read = legacy_rows::read(key, value, &heads, legacy, None)?;
+            found.legacy_totals.add_read(&read)?;
+            found.remaining[usize::from(ROW)][0] += 1;
+            found.remaining[usize::from(ROW)][1] += 1;
+            match read {
+                Read::Usage(part) => {
+                    let at = part.read_key();
+                    folds
+                        .entry(at.clone())
+                        .or_insert_with(|| Fold::new(&at))
+                        .add(part)?;
+                    found.read_keys.entry(at).or_default().push(key.to_vec());
+                }
+                Read::Record { native, .. } => folded.add_native(&native)?,
+            }
         } else if is_row(key) {
-            let row = convert_row(key, value, &heads, legacy, None, None)?;
+            let row = convert::row(key, value, None, None)?;
             let tag = usize::from(cells::tag_of(key).unwrap_or(0));
             found.remaining[tag][0] += row.fold;
             found.remaining[tag][1] += 1;
@@ -597,6 +613,13 @@ fn pass(store: &dyn RecordStore, legacy: Option<&LegacyColumns<'_>>) -> Result<S
         Ok(())
     })?;
     found.heads = heads;
+    for fold in folds.into_values() {
+        found.legacy_headless += u64::from(fold.headless());
+        folded.add_native(&Native::Usage(fold.cell()))?;
+    }
+    if folded != found.legacy_totals {
+        return Err(totals_differ("before any write"));
+    }
     found.audit_breaks = chain
         .iter()
         .filter(|(seq, (prev, _))| {
