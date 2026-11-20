@@ -32,7 +32,6 @@ async fn lane_less_app(opening: Option<bool>) -> Arc<kernel::state::App> {
     let deploy = kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "auth": { "chain": [] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
