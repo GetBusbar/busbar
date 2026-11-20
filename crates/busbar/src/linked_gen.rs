@@ -55,7 +55,9 @@ const MIN3_AXIS: &str = "min3-images";
 
 /// The axes of the old plugin interface (each linked a crate's memory-ABI `door`), retired with it: a
 /// row still on one is a manifest that predates the cut, refused rather than silently dropped. Every
-/// plugin links as a MIN-3 image on `min3-images`.
+/// plugin links as a MIN-3 image on `min3-images`. The generator axes no manifest row uses (`protocols`,
+/// `protocol-seams`, `diagnostics`, `on-host`, `compose`, `plane`, `claims`) are retired the same way: one arrival
+/// interface (ONE-PATH.md).
 pub const RETIRED_AXES: &[&str] = &[
     "stores",
     "transport",
@@ -63,6 +65,13 @@ pub const RETIRED_AXES: &[&str] = &[
     "plane-door",
     "export-doors",
     "auths",
+    "protocols",
+    "protocol-seams",
+    "diagnostics",
+    "on-host",
+    "compose",
+    "plane",
+    "claims",
 ];
 
 /// The manifest table that assigns the outbound carriers.
@@ -302,7 +311,7 @@ pub fn ident(krate: &str) -> String {
 
 /// The axes whose `linked_axis_<axis>` cfg a build declares (the composition root's sources gate
 /// on them) and sets when an enabled row names the axis.
-pub const CFG_AXES: &[&str] = &[MIN3_AXIS, "protocols"];
+pub const CFG_AXES: &[&str] = &[MIN3_AXIS];
 
 /// THE BUILD'S CFGS: every manifest-driven cfg build.rs declares, each with whether this feature
 /// set sets it. build.rs declares every name and sets the ones that are on, from this one table, so
