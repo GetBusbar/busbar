@@ -422,6 +422,8 @@ async fn the_boot_path_keeps_its_journal_in_the_store_with_a_configured_director
     std::env::set_var("BUSBAR_DATA_DIR", &dir.0);
 
     let store_module = crate::root::test_plugins::linked_store_module();
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -711,6 +713,8 @@ async fn one_seal_after_two_reloads() {
     let dir = BookDir::new("two-reloads");
     std::env::set_var("BUSBAR_DATA_DIR", &dir.0);
     let store_module = crate::root::test_plugins::linked_store_module();
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},

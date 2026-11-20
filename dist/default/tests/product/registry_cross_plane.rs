@@ -731,6 +731,8 @@ async fn r2_boot_a_plane_whose_start_errs_refuses_boot() {
     };
     register_planes();
     let store = crate::root::test_plugins::linked_store_module();
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -882,6 +884,8 @@ async fn r2_boot_a_plane_whose_hydrate_errs_refuses_boot() {
     };
     register_planes();
     let store = crate::root::test_plugins::linked_store_module();
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},

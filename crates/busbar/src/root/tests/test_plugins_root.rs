@@ -293,6 +293,32 @@ pub fn bind_operator() -> &'static str {
     busbar_kernel::config::operator_provider()
 }
 
+/// THE FIXTURE OPERATOR CREDENTIAL. 1.6.0 has no open admin posture (ADMIN-API-1.6-ONE-MODEL
+/// §8.1.1): a configuration with no admin credential is refused ("auth.admin_auth is not set and no
+/// admitted first-party auth plugin states the operator credential"), and a `keys` chain needs an
+/// operator with `settings` to mint ("no admin credential can mint a key"). A fixture that boots the
+/// linked product states the credential as an operator writes config.yaml (docs/configuration.md,
+/// docs/migration-1.6.md#operator-credential): the linked first-party operator is bound at process
+/// start ([`bind_operator`], as `main` binds it before any read), and `document` gets its
+/// `identity-providers.<operator>` entry with `settings: {sha256: ..}`, the digest of the fixture
+/// operator token ([`operator_sha256`]), which [`operator_client`] presents as
+/// `Authorization: Bearer`. An entry the document already states is kept. With no `auth.admin_auth`
+/// the document takes the closed default chain `[<operator>, keys]`. Nothing is relaxed.
+pub fn with_operator(mut document: serde_json::Value) -> serde_json::Value {
+    let operator = bind_operator();
+    assert!(
+        !operator.is_empty(),
+        "the linked first-party operator credential binds in the test process"
+    );
+    if document["identity-providers"][operator].is_null() {
+        document["identity-providers"][operator] = serde_json::json!({
+            "module": operator,
+            "settings": { "sha256": operator_sha256() },
+        });
+    }
+    document
+}
+
 /// The start stage over this process's `plugins:` block, as `boot::images::publish_start` runs it
 /// in `main` before any configuration is read: the linked AND dropped-in images' secret words, hook
 /// facts, scope kinds, operator claims and native auth images are published (so a dropped-in MIN-3
