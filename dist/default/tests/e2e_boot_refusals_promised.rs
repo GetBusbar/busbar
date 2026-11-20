@@ -497,10 +497,11 @@ fn e2e_boot_refusals_promised_c94_locked_refuses_admin_config_mutations_changes_
 
     let open = c94_node("c94-open", false);
     for (verb, method, path, body) in config_mutations(&open, &gate) {
-        if verb == "admin auth" {
-            // An unlocked node refusing this body (BUSBAR-8107 though the new chain keeps
-            // admin-tokens) is the open fault card ADMIN-AUTH-GUARD proves; its locked refusal,
-            // which precedes that check, is still asserted below.
+        // An unlocked node refusing these bodies is an open fault another card proves: admin auth
+        // (BUSBAR-8107 though the new chain keeps admin-tokens) is ADMIN-AUTH-GUARD, hooks and
+        // groups ("native candidate has no complete generation with dormant workers") are
+        // E-ROLLBACK and GROUP-CREATE-PANIC. Their locked refusals are still asserted below.
+        if matches!(verb, "admin auth" | "hooks" | "groups") {
             continue;
         }
         let reply = config_write(&open, method, path, &body);

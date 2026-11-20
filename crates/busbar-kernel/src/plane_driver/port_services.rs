@@ -31,7 +31,7 @@ pub struct Services {
     pub signer: Option<Arc<dyn HostSigner>>,
     /// CONNECT (§12.12).
     pub connections:
-        Option<Arc<crate::connections::StoreConnections<crate::plugin_records::StoreRecords>>>,
+        Option<Arc<crate::connections::StoreConnections<Arc<crate::plugin_records::StoreRecords>>>>,
     /// SIGHT and TRUST (§12.14).
     pub trust: Option<Arc<crate::trust::plane_book::CoreTrustBook>>,
     /// RENDEZVOUS (§12.13).
