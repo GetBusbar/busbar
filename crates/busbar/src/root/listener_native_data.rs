@@ -175,9 +175,24 @@ impl DataSettlement {
         let sealed = delivery.reader().record().and_then(|record| {
             busbar_kernel_audit::DeliveryFacts::new(record.state, record.reason, record.body_bytes)
         });
+        let first_write = self
+            .first_write
+            .load(std::sync::atomic::Ordering::Acquire);
+        let answered = crate::root::plane_node::Measured::of(
+            self.status,
+            self.arrived_ns,
+            (first_write != 0).then_some(first_write),
+            ended_ns,
+        );
         // Delivered output retired at delivery: the verified snapshot is the physical proof.
-        self.node
-            .delivered(snapshot, sealed, self.ran, work_failed)?;
+        self.node.delivered(
+            snapshot,
+            sealed,
+            answered,
+            self.attempts,
+            self.ran,
+            work_failed,
+        )?;
         // This first cohort uses the adopted ordinary DATA callback. Selected activation
         // requires its finite route ceiling and actual Node audit admission producer.
         if admitted.selected.is_some() {
@@ -326,6 +341,9 @@ struct DataBody {
     ended: Arc<std::sync::atomic::AtomicBool>,
     trailer_credit: Option<StorageCredit>,
     failed: bool,
+    /// Where a unit's answer keeps the reading of its first body write (`None`: no unit times
+    /// this answer).
+    first_write: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
 impl http_body::Body for DataBody {
     type Data = Bytes;
@@ -342,6 +360,15 @@ impl http_body::Body for DataBody {
             Poll::Ready(Some(item)) => {
                 if item.trailers.is_some() {
                     self.trailer_credit = item.trailers;
+                }
+                // The first body write: one reading, kept once (a later write never moves it).
+                if let Some(first) = self.first_write.take_if(|_| {
+                    item.frame.data_ref().is_some_and(|bytes| !bytes.is_empty())
+                }) {
+                    first.store(
+                        busbar_kernel::store::monotonic_ns(),
+                        std::sync::atomic::Ordering::Release,
+                    );
                 }
                 Poll::Ready(Some(Ok(item.frame)))
             }
@@ -660,6 +687,7 @@ impl ClientPipe {
             ended: self.ended,
             trailer_credit: None,
             failed: false,
+            first_write: None,
         }));
         *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
         *response.headers_mut() = headers;
@@ -964,6 +992,8 @@ pub(super) async fn prepare_for(
             return Err(InputError::Invalid);
         };
         let mut output_authority = None;
+        let first_write = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut attempts = 0;
         let (mut response, status, ran, work, retirement) = match head {
             Ok((status, headers, credit)) => {
                 let mut response = Response::new(Body::new(DataBody {
@@ -971,6 +1001,7 @@ pub(super) async fn prepare_for(
                     ended,
                     trailer_credit: None,
                     failed: false,
+                    first_write: Some(Arc::clone(&first_write)),
                 }));
                 let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
                 *response.status_mut() = status;
@@ -1010,6 +1041,9 @@ pub(super) async fn prepare_for(
                     result => {
                         let (ran, retirement) = match result {
                             Some((served, retirement)) => {
+                                if let Served::Ran(ran) = &served {
+                                    attempts = ran.attempts;
+                                }
                                 (matches!(served, Served::Ran(_)), Some(retirement))
                             }
                             None => (false, None),
@@ -1037,6 +1071,9 @@ pub(super) async fn prepare_for(
                 retirement,
                 ran,
                 status,
+                attempts,
+                arrived_ns: mono_ns,
+                first_write,
                 node: native_node.clone(),
                 ordinary: ordinary.clone(),
             }),
@@ -1093,6 +1130,7 @@ mod tests {
             ended,
             trailer_credit: None,
             failed: false,
+            first_write: None,
         };
         assert_eq!(
             body.frame().await.unwrap().unwrap().into_data().unwrap(),
@@ -1118,6 +1156,7 @@ mod tests {
             ended: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             trailer_credit: None,
             failed: false,
+            first_write: None,
         };
         drop(sender);
         assert_eq!(
