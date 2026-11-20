@@ -3258,10 +3258,12 @@ fn an_accepted_connection_waiting_for_its_first_byte_has_made_nothing() {
         assert_eq!(holders.walk(), 1, "a tick that saw none asks for it");
         assert!(driven.as_mut().poll(&mut cx).is_pending());
         if counted {
+            // The idle point lets go of the block and of the one-action array `begin`'s answer
+            // left (the session's answer storage, kept while active, released when idle).
             assert_eq!(
                 with_block - crate::support::held_bytes(),
-                READ_CHUNK as isize,
-                "the read block is gone"
+                (READ_CHUNK + std::mem::size_of::<Act>()) as isize,
+                "the read block and the session's answer array are gone"
             );
         }
         assert!(holders.is_empty());
