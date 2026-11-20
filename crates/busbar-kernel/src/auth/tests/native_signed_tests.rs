@@ -324,7 +324,7 @@ impl Fixture {
 
     async fn admits(&self, webhook: &Webhook) -> bool {
         let request = self.request(webhook);
-        self.ingress.admit(&request).await.is_ok()
+        matches!(self.ingress.admit(&request).await, Ok(_))
     }
 }
 
@@ -379,12 +379,11 @@ fn the_one_401(refused: SignedRefused) {
 
 async fn refused(fixture: &Fixture, webhook: &Webhook) -> SignedRefused {
     let request = fixture.request(webhook);
-    let refused = fixture
+    fixture
         .ingress
         .admit(&request)
         .await
-        .expect_err("the request is refused");
-    refused
+        .expect_err("the request is refused")
 }
 
 #[tokio::test]

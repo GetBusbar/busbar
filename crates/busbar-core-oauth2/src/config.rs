@@ -196,27 +196,23 @@ pub enum AsCfgError {
 impl std::fmt::Display for AsCfgError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AsCfgError::MissingIssuer => f.write_str(
-                "oauth_as.issuer is required. It is this authorization server's identity: the value \
-                 a client compares against the `iss` of every response it gets (RFC 9207), and the \
-                 base every endpoint is derived from. Example: \
-                 `issuer: https://gw.example.com`",
-            ),
-            AsCfgError::IssuerNotAbsolute(v) => write!(
+            AsCfgError::PublicUrlNotAnOrigin(v) => write!(
                 f,
-                "oauth_as.issuer `{v}` is not an absolute http(s) URL. Example: \
-                 `https://gw.example.com`"
+                "public_url `{v}` is not an absolute http(s) origin with no path, query or \
+                 fragment. It is the issuer's identity and every issuer path is fixed under it. \
+                 Example: `public_url: https://gw.example.com`"
             ),
-            AsCfgError::IssuerHasQueryOrFragment(v) => write!(
+            AsCfgError::IssuerDiffers(issuer, public_url) => write!(
                 f,
-                "oauth_as.issuer `{v}` carries a query or a fragment. RFC 8414 section 2 defines \
-                 the issuer as a URL with neither, and it is compared byte-for-byte."
+                "oauth_as.issuer `{issuer}` differs from public_url `{public_url}`. The issuer's \
+                 identity is public_url; serving under it would change the identity clients \
+                 discovered and void every token issued under `{issuer}`, so nothing is issued. \
+                 Set public_url to `{issuer}`, or remove oauth_as.issuer to adopt public_url."
             ),
-            AsCfgError::IssuerHasTrailingSlash(v) => write!(
+            AsCfgError::IssuerWithoutPublicUrl(issuer) => write!(
                 f,
-                "oauth_as.issuer `{v}` ends in `/`. Every endpoint is derived as `{{issuer}}/name`, \
-                 so a trailing slash produces `//name` — a different path from the one clients ask \
-                 for. Write it without the slash."
+                "oauth_as.issuer `{issuer}` is written and public_url is not. The issuer's \
+                 identity is public_url, so nothing is issued: set `public_url: {issuer}`."
             ),
             AsCfgError::StaticClient { client_id, why } => {
                 write!(f, "oauth_as.clients entry `{client_id}`: {why}")
