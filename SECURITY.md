@@ -138,13 +138,11 @@ Every backport carries a GitHub Security Advisory with a requested **CVE** and a
 entry in the [CHANGELOG](CHANGELOG.md), so an operator pinned to a tag can see exactly what
 a patch tag fixes.
 
-## Roadmap
+## Limits
 
-We would rather name what is not yet in place than imply it is:
+We would rather name what is not in place than imply it is:
 
-- **Bug bounty:** there is no paid bounty program today. We plan to begin with a published
-  safe harbor and a hall of fame (recognition, not cash), then graduate to a funded tier as
-  the team grows. Until then, the safe harbor above applies.
+- **Bug bounty:** there is no paid bounty program. The safe harbor above applies.
 - **Security owner:** the disclosure queue and this policy are owned by the project maintainer
   (**Matthew Jackson**, `security@getbusbar.com`), named above. As a solo-maintained project the
-  **bus factor is 1**; broadening ownership is a growth item we name rather than imply.
+  **bus factor is 1**.
