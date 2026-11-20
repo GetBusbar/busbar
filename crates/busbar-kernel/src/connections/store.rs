@@ -450,9 +450,8 @@ impl<R: PluginRecords> StoreConnections<R> {
     /// route K10 mounts at `connect_callback` (round 21: so the operator's registered `redirect_uri` keeps
     /// working; a path another listener claim already holds refuses CONFIG under §12.26), which runs COMPLETE,
     /// stores the GRANT and redirects to `return_to`. Returns the URL for the plane to send the caller to.
-    /// Round 22: K10 mints `code_verifier` (32 random bytes, base64url), its S256 `code_challenge`, the state key
-    /// and the nonce with hosted_login's own two functions (`random_b64url`, `code_challenge_s256`, moved to one
-    /// `busbar-core-oauth2::pkce` module both call, on `busbar_crypto::fill`/`digest`), passes L_CODE_CHALLENGE and
+    /// Round 22: core mints `code_verifier` (32 random bytes, base64url), its S256 `code_challenge`, the state key
+    /// and the nonce with [`super::pkce`] (on `busbar_crypto::fill`/`digest`), passes L_CODE_CHALLENGE and
     /// L_NONCE on BEGIN, keeps the verifier and nonce in its own login state beside the plugin's STATE (core
     /// custody, encrypted, TTL as hosted_login's cookie), and passes L_CODE_VERIFIER and L_NONCE on COMPLETE.
     pub fn begin<'a>(

@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Core's two PKCE/state/nonce minting functions, defined once (IF §12.12 round 22, §16.10; C-LOGIN-PKCE): the
-//! hosted login (`busbar-core-oauth2`, re-exported there as `busbar_core_oauth2::pkce`) and the caller-connection
-//! BEGIN ([`super::StoreConnections`]) both call these, so no auth plugin mints its own verifier, challenge or
-//! nonce. Both run on the crypto facade (`busbar_crypto::fill` and `sha256`).
-//!
-//! W1-K10: the IF names the module `busbar-core-oauth2::pkce`, but `busbar-core-oauth2` depends on this crate, so
-//! the one definition lives here and `busbar-core-oauth2` re-exports it under the IF's path.
+//! Core's login-state minting: random single-use values (state key, nonce) and, until the login plugins mint
+//! their own protocol proofs (E01-NAMES: L_CODE_CHALLENGE/L_CODE_VERIFIER retire in phase 2), the S256 challenge
+//! of a verifier. The hosted login and the caller-connection BEGIN ([`super::StoreConnections`]) call these. Both
+//! run on the crypto facade (`busbar_crypto::fill` and `sha256`).
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;

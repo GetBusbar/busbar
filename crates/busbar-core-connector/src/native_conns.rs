@@ -1233,6 +1233,7 @@ impl super::Connector {
             open_timeout,
             egress_class: native.egress_class,
             within: Within::from_slice(desc.within),
+            credential_in_clear: credential_in_clear.then_some(caller),
         };
         // What it takes to dial this same request again, kept while the evidence may still allow it.
         let reopen = again::Reopen {
