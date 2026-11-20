@@ -109,9 +109,15 @@ fn metrics_scrape_refuses_the_unauthenticated_and_serves_the_authenticated() {
                 refused.header("content-type"),
                 refused.text()
             );
+            // RFC 6750 §3.1: a presented credential that is rejected is told `invalid_token`;
+            // a caller that presented none is told no error.
+            let expected = match credential {
+                None => "Bearer",
+                Some(_) => "Bearer error=\"invalid_token\"",
+            };
             assert_eq!(
                 refused.header("www-authenticate"),
-                Some("Bearer"),
+                Some(expected),
                 "GET {path} [{caller}]: the challenge names no realm, resource or reason"
             );
             assert!(
