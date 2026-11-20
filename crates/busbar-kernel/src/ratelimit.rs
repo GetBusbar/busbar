@@ -110,6 +110,15 @@ pub fn classify_admin_mutation(
         .unwrap_or_else(|| classify_mutation(rel))
 }
 
+/// Whether an admin request spends the principal's mutation budget at the admin gate.
+pub fn admin_request_spends_budget(
+    seats: &[crate::plane_driver::port::PortSeat],
+    method: &str,
+    path: &str,
+) -> bool {
+    matches!(method, "POST" | "PUT" | "PATCH" | "DELETE")
+}
+
 /// One (principal, class) budget in the current window: (admitted, denied).
 pub(crate) type Budget = (u32, u32);
 

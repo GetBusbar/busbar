@@ -341,7 +341,7 @@ mod admitted {
         let plane = Arc::new(AdminPlane {
             routes: [RouteInfo {
                 route: 7,
-                methods: METHOD_POST,
+                methods: METHOD_POST | METHOD_GET,
                 flags: ROUTE_ADMIN,
                 auth: AUTH_OPERATOR,
                 pattern: pattern.into(),
@@ -724,4 +724,25 @@ async fn an_admin_route_reaches_the_seats_walk_only_as_the_admitted_operators_eg
         vec!["operator walk admin-plane as operator-alice unit 0 admitted false".to_owned()],
         "only the operator entry is walked, for this instance and the admitted operator, billed to no unit"
     );
+}
+
+/// ADMIN-GET-EGRESS-BUDGET: a GET the plane's admin route answers may forward upstream under the
+/// operator's own egress, which bills no one; it must spend the operator's mutation budget like
+/// the POST of the same route, or one operator token drives unlimited unbilled egress. A GET no
+/// plane answers (the router's own reads) stays free.
+#[test]
+fn a_get_a_plane_admin_route_answers_spends_the_mutation_budget() {
+    let (seat, _plane) = admitted::seat("/plane/things");
+    let seats = std::slice::from_ref(&seat);
+    let spends = crate::ratelimit::admin_request_spends_budget;
+    assert!(spends(seats, "POST", "/api/v1/admin/plane/things"));
+    assert!(
+        spends(seats, "GET", "/api/v1/admin/plane/things"),
+        "a plane admin GET can forward upstream and must be charged"
+    );
+    assert!(
+        !spends(seats, "GET", "/api/v1/admin/other"),
+        "a GET no plane route answers is a router read and stays free"
+    );
+    assert!(!spends(&[], "GET", "/api/v1/admin/plane/things"));
 }
