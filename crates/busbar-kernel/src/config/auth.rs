@@ -892,11 +892,17 @@ impl AuthCfg {
     /// The 1.5 `token:` on the operator-backed entry, if any: refused by validation (OPERATOR-FROM-
     /// ADMITTED-AUTH §3.5) and kept only as the 1.5 migration source. Nothing at runtime reads it.
     pub fn operator_token_ref(&self) -> Option<&SecretRef> {
+        self.operator_token().map(|(_, reference)| reference)
+    }
+
+    /// [`Self::operator_token_ref`] with the provider name of the entry that holds it (its
+    /// `identity-providers:` key), so a refusal over the reference names the instance, never its source.
+    pub fn operator_token(&self) -> Option<(&str, &SecretRef)> {
         self.admin_auth
             .iter()
             .chain(self.chain.iter())
             .find(|e| names_operator(&e.module))
-            .and_then(|e| e.token.as_ref())
+            .and_then(|e| e.token.as_ref().map(|token| (e.name.as_str(), token)))
     }
 
     /// The request fields core's built-in `keys` reader takes a core-issued key from: the data
