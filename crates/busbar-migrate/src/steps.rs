@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The chain: `STEPS[v]` takes a format-`v` document to format `v + 1`, over the operator's text.
-//! 1.6.0 ships one step, STEPS[0] = 1.5.5 -> 1 (MIGRATE-ON-BOOT §A7 "STEPS[0], enumerated").
+//! The chain: each step reads one grammar ([`Grammar`]) and writes the next, over the operator's
+//! text (docs/design/migrate-chain.md). 1.6.0 ships one step, STEPS[0] = 1.5.5 -> 1
+//! (MIGRATE-ON-BOOT §A7 "STEPS[0], enumerated").
 
 use std::path::Path;
 
@@ -10,6 +11,7 @@ use crate::change::Change;
 #[cfg(test)]
 use crate::ops::Op;
 use crate::templates::Template;
+use crate::version::Grammar;
 use crate::{
     absent_store, catalog, legacy_credentials, legacy_markers, migrate_1_6, overlay, patch, Facts,
     Refusal,
@@ -29,8 +31,8 @@ pub(crate) struct Work<'a> {
     pub(crate) catalog: Option<catalog::Planned>,
     /// The side table of 1.5.5 credential slots core marks at the migrating bind (LEGACY-KEYFILE-MARKER r2).
     pub(crate) marks: Vec<legacy_credentials::Mark>,
-    /// The format the running step reads.
-    pub(crate) step: u64,
+    /// The grammar the running step reads.
+    pub(crate) step: Grammar,
     /// Every change of the chain so far, typed (M2.8).
     pub(crate) changes: Vec<Change>,
     /// The report lines [`Work::record`] wrote, by index (the rest are pass lines).
@@ -78,13 +80,16 @@ impl Work<'_> {
 /// only).
 pub(crate) type Run = fn(&str, &mut Work<'_>) -> Result<String, Refusal>;
 
-/// One step (MIGRATION FRAMEWORK M2.2): it reads format `from` and writes `from + 1`. In order: its
+/// One step (MIGRATION FRAMEWORK M2.2): it reads grammar `from` and writes `to`. In order: its
 /// op table (test builds only: [`crate::ops`]), then its typed passes (`run`, which refuses first what format `from`
 /// never wrote). Once a release ships a step its conversion never changes.
 #[derive(Clone, Copy)]
 pub(crate) struct Step {
-    /// The format the step reads.
-    pub(crate) from: u64,
+    /// The grammar the step reads.
+    pub(crate) from: Grammar,
+    /// The grammar it writes: format `n + 1` for a step from format `n`; format 0 for a shape older
+    /// than format 0.
+    pub(crate) to: Grammar,
     /// Its pure moves, removals, refusals and reports.
     #[cfg(test)]
     pub(crate) ops: &'static [Op],
@@ -126,7 +131,7 @@ impl Step {
             return Ok(text.to_owned());
         };
         let mut changes = Vec::new();
-        crate::ops::apply(root, self.ops, self.from, &mut |change| {
+        crate::ops::apply(root, self.ops, self.from, self.to, &mut |change| {
             changes.push(change)
         })?;
         for change in changes {
@@ -154,7 +159,8 @@ pub(crate) const SHIPPED: Ladder<'static> = Ladder {
 /// Indexed by the format a step reads; `STEPS.len()` is `CONFIG_FORMAT`. Step 0 is 1.5.5 -> 1: its
 /// typed passes are the whole conversion, and its op table is empty.
 pub(crate) const STEPS: [Step; 1] = [Step {
-    from: 0,
+    from: Grammar::Format(0),
+    to: Grammar::Format(1),
     #[cfg(test)]
     ops: &[],
     run: v0,

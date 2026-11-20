@@ -61,6 +61,8 @@ pub use signed_routes::SignedRoute;
 mod steps;
 mod styles;
 mod templates;
+mod version;
+pub use version::Grammar;
 
 pub use attempt::{attempt_file, write_with_attempt, ATTEMPT_SUFFIX};
 pub use overlay::{Selected, SelectedBy};
@@ -609,7 +611,7 @@ fn unadopted_roots(planned: &str, facts: &Facts) -> Vec<Change> {
         .map(|key| {
             let shown = migrate_1_6::escape_control(key);
             Change {
-                step: 0,
+                step: Grammar::Format(0),
                 path: vec![key.to_owned()],
                 action: Action::Report,
                 to: None,
@@ -898,12 +900,13 @@ struct Chained {
     changes: Vec<Change>,
 }
 
-/// The steps of `ladder` from `from` up to its target, one per format, over the source text in
-/// memory, then one stamp of the target (replacing a stamped start's). The shipped ladder is
-/// [`steps::SHIPPED`]; a test runs a longer one.
+/// The steps of `ladder` from the source's grammar up to its target, each step from the grammar the
+/// one before it wrote, over the source text in memory, then one stamp of the target (replacing a
+/// stamped start's). The shipped ladder is [`steps::SHIPPED`]; a test runs a longer one.
 ///
 /// # Errors
-/// A step's refusal; VERIFY when the ladder holds no step from a format on the way.
+/// A step's refusal; VERIFY when the ladder holds no step from a grammar on the way, or its steps
+/// do not reach the target.
 fn chain(
     ladder: steps::Ladder<'_>,
     path: &Path,
@@ -913,6 +916,7 @@ fn chain(
     overlay: Option<&overlay::Read>,
     report: &mut Vec<String>,
 ) -> Result<Chained, Refusal> {
+    let start = Grammar::Format(from);
     let mut work = steps::Work {
         path,
         facts,
@@ -920,20 +924,29 @@ fn chain(
         report,
         catalog: None,
         marks: Vec::new(),
-        step: from,
+        step: start,
         changes: Vec::new(),
         typed: Vec::new(),
     };
     let mut text = source.to_owned();
     let steps::Ladder { steps, target } = ladder;
-    for at in from..target {
+    let goal = Grammar::Format(target);
+    let mut at = start;
+    let mut taken = 0;
+    while at != goal {
         let step = steps.iter().find(|step| step.from == at).ok_or_else(|| {
             Refusal::Authored(format!(
-                "this busbar holds no upgrade step from format {at} to {}; nothing was written",
-                at + 1
+                "this busbar holds no upgrade step from {at}; nothing was written"
             ))
         })?;
+        taken += 1;
+        if taken > steps.len() {
+            return Err(Refusal::Authored(format!(
+                "this busbar's upgrade steps do not reach {goal} from {start}; nothing was written"
+            )));
+        }
         text = step.apply(&text, &mut work)?;
+        at = step.to;
     }
     Ok(Chained {
         text: patch::stamp(&text, target)?,

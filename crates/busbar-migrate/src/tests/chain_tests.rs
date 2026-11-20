@@ -15,8 +15,8 @@ use crate::scratch::{accept, facts, Scratch};
 use crate::steps::{Ladder, Step, Work, STEPS};
 use crate::templates::Template;
 use crate::{
-    chain, plan, write, Action, Adopted, Change, Facts, Inputs, LegacyPlane, Moves, Owner, Refusal,
-    Written,
+    chain, plan, write, Action, Adopted, Change, Facts, Grammar, Inputs, LegacyPlane, Moves, Owner,
+    Refusal, Written,
 };
 
 /// The test-only step's table: one core key renamed.
@@ -32,7 +32,8 @@ fn unchanged(text: &str, _: &mut Work<'_>) -> Result<String, Refusal> {
 
 /// The test-only step 1 -> 2.
 const SECOND: Step = Step {
-    from: 1,
+    from: Grammar::Format(1),
+    to: Grammar::Format(2),
     ops: RENAME,
     run: unchanged,
 };
@@ -100,7 +101,11 @@ fn a_format_0_file_runs_both_steps_and_is_stamped_once() {
         "step 0 ran: the store 1.5.5 implied is written:\n{}",
         ran.text
     );
-    let second: Vec<&Change> = ran.changes.iter().filter(|c| c.step == 1).collect();
+    let second: Vec<&Change> = ran
+        .changes
+        .iter()
+        .filter(|c| c.step == Grammar::Format(1))
+        .collect();
     assert_eq!(second.len(), 1, "{:?}", ran.changes);
     assert_eq!(second[0].action, Action::Move);
     assert_eq!(second[0].path, ["admin_listen"]);
@@ -110,7 +115,7 @@ fn a_format_0_file_runs_both_steps_and_is_stamped_once() {
     );
     assert!(ran.report.contains(&second[0].line()), "{:?}", ran.report);
     assert!(
-        ran.changes.iter().any(|c| c.step == 0),
+        ran.changes.iter().any(|c| c.step == Grammar::Format(0)),
         "step 0's lines are typed changes too: {:?}",
         ran.changes
     );
@@ -130,7 +135,7 @@ fn a_format_1_file_runs_only_the_second_and_its_stamp_is_replaced() {
         "only the second step ran: {:?}",
         ran.changes
     );
-    assert_eq!(ran.changes[0].step, 1);
+    assert_eq!(ran.changes[0].step, Grammar::Format(1));
     assert_eq!(ran.report, vec![ran.changes[0].line()]);
 }
 
@@ -178,7 +183,7 @@ fn silent(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
 /// The same edit, claimed by its typed change.
 fn claimed(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
     work.record(Change {
-        step: 1,
+        step: Grammar::Format(1),
         path: vec!["listen".to_owned()],
         action: Action::Remove,
         to: None,
@@ -194,7 +199,8 @@ fn an_edit_no_change_claims_refuses_verify() {
     let steps = [
         STEPS[0],
         Step {
-            from: 1,
+            from: Grammar::Format(1),
+            to: Grammar::Format(2),
             ops: &[],
             run: silent,
         },
@@ -216,7 +222,8 @@ fn an_edit_no_change_claims_refuses_verify() {
     let steps = [
         STEPS[0],
         Step {
-            from: 1,
+            from: Grammar::Format(1),
+            to: Grammar::Format(2),
             ops: &[],
             run: claimed,
         },
@@ -262,7 +269,8 @@ fn an_op_never_overwrites_an_occupied_destination() {
     let steps = [
         STEPS[0],
         Step {
-            from: 1,
+            from: Grammar::Format(1),
+            to: Grammar::Format(2),
             ops: EACH,
             run: unchanged,
         },
@@ -327,7 +335,8 @@ fn an_op_removes_refuses_and_reports_by_path() {
     let steps = [
         STEPS[0],
         Step {
-            from: 1,
+            from: Grammar::Format(1),
+            to: Grammar::Format(2),
             ops: TABLE,
             run: unchanged,
         },
@@ -354,7 +363,8 @@ fn an_op_removes_refuses_and_reports_by_path() {
     let steps = [
         STEPS[0],
         Step {
-            from: 1,
+            from: Grammar::Format(1),
+            to: Grammar::Format(2),
             ops: REFUSE,
             run: unchanged,
         },
@@ -517,4 +527,197 @@ fn an_adopted_root_card_is_still_priced_by_the_legacy_map() {
             .and_then(ValueExt::as_u64),
         Some(2)
     );
+}
+
+/// MIGRATE-ARCH-CHAIN: the shape 1.5.5's own boot refused as a 1.x config, by its name.
+const OLDER: Grammar = Grammar::Shape("1.x");
+
+/// The test-only 1.x fixture (a 1.4 install whose pool member names its model `target:`).
+const FIXTURE_1_X: &str = include_str!("golden/store_less.1.x.yaml");
+
+/// The same install as 1.5.5 ran it: the one key renamed in place, every other byte kept.
+fn fixture_as_1_5_5() -> String {
+    FIXTURE_1_X.replace("- target: claude", "- model: claude")
+}
+
+/// The test-only step 1.x -> format 0: each pool member's `target:` is named `model:` in place,
+/// one typed change per member, written by the patch writer under proof four.
+fn target_is_model(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
+    let template = Template::read(text, work.facts.env, "config.yaml")?;
+    let mut after = template.tree().clone();
+    let mut renamed = Vec::new();
+    if let Some(Value::Map(pools)) = after.get_mut("pools") {
+        for (pool, entry) in pools.iter_mut() {
+            let Some(Value::Array(members)) = entry.get_mut("members") else {
+                continue;
+            };
+            for (at, member) in members.iter_mut().enumerate() {
+                let Some(fields) = member.as_mapping_mut() else {
+                    continue;
+                };
+                for (key, _) in fields.iter_mut() {
+                    if key.as_str() == Some("target") {
+                        *key = Value::from("model");
+                        let path = |last: &str| {
+                            vec![
+                                "pools".to_owned(),
+                                pool.as_str().unwrap_or("?").to_owned(),
+                                "members".to_owned(),
+                                at.to_string(),
+                                last.to_owned(),
+                            ]
+                        };
+                        renamed.push((path("target"), path("model")));
+                    }
+                }
+            }
+        }
+    }
+    for (from, to) in renamed {
+        work.record(Change {
+            step: OLDER,
+            path: from,
+            action: Action::Move,
+            to: Some(to),
+            owner: Owner::Core,
+            note: "a pool member names its model `model:` from 1.5.0".to_owned(),
+        });
+    }
+    work.rewrite(text, &template, &after)
+}
+
+/// The test-only step from the 1.x shape to format 0.
+const FROM_1_X: Step = Step {
+    from: OLDER,
+    to: Grammar::Format(0),
+    ops: &[],
+    run: target_is_model,
+};
+
+const FROM_1_X_THEN_SHIPPED: [Step; 2] = [FROM_1_X, STEPS[0]];
+
+/// Run one step alone over `source`, as the chain runs it.
+fn step_alone(step: Step, source: &str, facts: &Facts) -> Result<(String, Vec<Change>), Refusal> {
+    let scratch = Scratch::new();
+    let path = scratch.deployment(source);
+    let mut report = Vec::new();
+    let mut work = Work {
+        path: &path,
+        facts,
+        overlay: None,
+        report: &mut report,
+        catalog: None,
+        marks: Vec::new(),
+        step: step.from,
+        changes: Vec::new(),
+        typed: Vec::new(),
+    };
+    let text = step.apply(source, &mut work)?;
+    Ok((text, work.changes))
+}
+
+/// MIGRATE-ARCH-CHAIN red-first: a 1.x config (older than 1.5.5) reaches format 1 by composition
+/// once a step from its shape is registered: the 1.x step writes the 1.5.5 shape over the
+/// operator's text, then 1.5.5's step runs as it always has, and the result is byte for byte the
+/// two steps taken one at a time. The operator's comments survive both steps, both steps' changes
+/// are typed and reported in order, and the file is stamped once.
+#[test]
+fn a_1_x_config_composes_through_its_step_then_the_1_5_5_step() {
+    let ladder = Ladder {
+        steps: &FROM_1_X_THEN_SHIPPED,
+        target: 1,
+    };
+    let ran = run(ladder, FIXTURE_1_X, 0, &facts()).unwrap_or_else(|refusal| panic!("{refusal}"));
+
+    let (as_1_5_5, first) =
+        step_alone(FROM_1_X, FIXTURE_1_X, &facts()).unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert_eq!(
+        as_1_5_5,
+        fixture_as_1_5_5(),
+        "the 1.x step keeps every other byte"
+    );
+    assert_eq!(first.len(), 1, "{first:?}");
+    let shipped = Ladder {
+        steps: &STEPS,
+        target: 1,
+    };
+    let stepped =
+        run(shipped, &as_1_5_5, 0, &facts()).unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert_eq!(
+        ran.text, stepped.text,
+        "1.x -> 1 equals 1.x -> 1.5.5 then 1.5.5 -> 1"
+    );
+
+    assert_eq!(
+        ran.text.matches("config_version").count(),
+        1,
+        "stamped once:\n{}",
+        ran.text
+    );
+    assert_eq!(
+        busbar_contract::upgrade::config_version(&ran.text),
+        Ok(1),
+        "{}",
+        ran.text
+    );
+    for comment in [
+        "# busbar 1.4, the default install",
+        "# from providers.yaml",
+        "# the one member",
+    ] {
+        assert!(ran.text.contains(comment), "{comment} kept:\n{}", ran.text);
+    }
+    assert!(!ran.text.contains("target:"), "{}", ran.text);
+
+    let older: Vec<&Change> = ran.changes.iter().filter(|c| c.step == OLDER).collect();
+    assert_eq!(older.len(), 1, "{:?}", ran.changes);
+    assert_eq!(older[0].action, Action::Move);
+    assert_eq!(older[0].path, ["pools", "fast", "members", "0", "target"]);
+    assert!(
+        ran.changes.iter().any(|c| c.step == Grammar::Format(0)),
+        "the 1.5.5 step ran after it: {:?}",
+        ran.changes
+    );
+    assert_eq!(
+        ran.changes.first().map(|c| c.step),
+        Some(OLDER),
+        "the 1.x step's change comes first: {:?}",
+        ran.changes
+    );
+    assert_eq!(
+        ran.report.first(),
+        Some(&older[0].line()),
+        "the report names the 1.x change first: {:?}",
+        ran.report
+    );
+}
+
+/// MIGRATE-ARCH-CHAIN: with no step registered from the 1.x shape (the shipped chain), the 1.x
+/// config is refused exactly as before: UNSUPPORTED, the markers 1.5.5 reported, then
+/// `UPGRADE_FIRST`, through the plan and through the chain alike; nothing is written.
+#[test]
+fn a_1_x_config_no_step_reads_is_refused_in_the_same_words() {
+    let expected = format!(
+        "UNSUPPORTED: config.yaml was written for a busbar older than 1.5.5: 1.5.5 itself refused \
+         to boot it, and 1.6.0 upgrades only a config 1.5.5 ran. 1.x markers found:\n  - \
+         `pools.fast.members[].target:` (renamed to model)\n{}",
+        crate::UPGRADE_FIRST
+    );
+    let shipped = Ladder {
+        steps: &STEPS,
+        target: 1,
+    };
+    let refusal = run(shipped, FIXTURE_1_X, 0, &facts())
+        .err()
+        .expect("no step from the 1.x shape");
+    assert_eq!(refusal.to_string(), expected);
+
+    let scratch = Scratch::new();
+    let path = scratch.deployment(FIXTURE_1_X);
+    let never = |_: &str, _: Option<&str>| -> Result<(), String> { panic!("refused first") };
+    let refusal = plan(&Inputs::new(&path, &facts(), &never))
+        .err()
+        .expect("the plan refuses it");
+    assert_eq!(refusal.to_string(), expected);
+    assert_eq!(scratch.names(), ["config.yaml", "providers.yaml"]);
 }
