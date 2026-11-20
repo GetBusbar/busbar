@@ -102,7 +102,11 @@ fn need_child_the_readme_block_loads_and_its_grant_is_admitted() {
     let def = &defs["complexity"];
     assert_eq!(def.child_dispatch.as_ref(), Some(&readme_grant()));
     // Core's key, never the hook's settings: the settings carry no grant field.
-    assert!(def.settings.get("child_dispatch").is_none());
+    assert!(!def
+        .settings
+        .key_names()
+        .iter()
+        .any(|key| key == "child_dispatch"));
     let cfg = super::super::hook_cfg_from_def(def).expect("lowered");
     assert_eq!(cfg.child_dispatch, Some(readme_grant()), "the runtime hook keeps the grant");
     check_grant("complexity", &readme_grant(), &decisions()).expect("the README grant is admitted");
