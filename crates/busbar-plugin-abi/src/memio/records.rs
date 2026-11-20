@@ -328,15 +328,13 @@ impl StreamReset {
     }
 }
 
-#[cfg(test)]
 /// Writes STREAM_BUSY (no body).
-fn put_stream_busy<W: RecordPut>(w: &mut W) -> Result<(), W::Full> {
+pub fn put_stream_busy<W: RecordPut>(w: &mut W) -> Result<(), W::Full> {
     w.put_parts(tag::STREAM_BUSY, &[])
 }
 
-#[cfg(test)]
 /// Writes NO_NEW_STREAMS (no body).
-fn put_no_new_streams<W: RecordPut>(w: &mut W) -> Result<(), W::Full> {
+pub fn put_no_new_streams<W: RecordPut>(w: &mut W) -> Result<(), W::Full> {
     w.put_parts(tag::NO_NEW_STREAMS, &[])
 }
 

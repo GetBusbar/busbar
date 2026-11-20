@@ -395,7 +395,6 @@ impl MemIo {
         p.read.is_empty() && p.write.is_empty() && p.labels.is_empty() && !p.fault
     }
 
-    #[cfg(test)]
     /// Drops every task spawned on this conn (the connection driver and whatever it spawned) with the sleeps
     /// they held and the wakers they left in the pipes, and gives back the storage the task slab, the run
     /// queue and the timer table grew to. The conn stays: its pipes, its clock and its label sink are kept,
@@ -404,7 +403,7 @@ impl MemIo {
     ///
     /// The tasks are dropped outside every lock (a dropped task may wake or spawn), until dropping spawns
     /// no more; a wake a dropped task gave is forgotten with the run queue.
-    fn retire_tasks(&mut self) {
+    pub fn retire_tasks(&mut self) {
         drop(std::mem::take(&mut self.tasks));
         loop {
             let spawned = std::mem::take(&mut lock(&self.shared.sched).inbox);
