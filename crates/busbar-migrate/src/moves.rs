@@ -501,7 +501,7 @@ fn group_refusal(name: &str, entry: &Value) -> Option<String> {
 /// THE ONE MEMBER SHAPE (ROOT-TERM-CUT; DESIGN E16): each group of `paths`' plane is written as every
 /// plane's group is read. A member written `{model: <x>, ..}` (the 1.5.5 llm spelling) becomes
 /// `{name: <x>, ..}` in place, its other keys as written. A group the one reader refuses (its
-/// `members` no list, a member naming no entry, a tier that is no `u32`) is one 1.5.5 skipped
+/// `members` no list, a member naming no entry, a tier that is neither a word nor a `u32`) is one 1.5.5 skipped
 /// without a word: the upgrade removes it and says so, and the boot is never refused for it.
 fn member_shape(root: &mut Pairs, paths: &GroupPaths, report: &mut Vec<String>) {
     use busbar_contract::section::{
