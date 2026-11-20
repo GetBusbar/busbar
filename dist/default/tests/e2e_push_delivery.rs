@@ -446,7 +446,8 @@ fn tunnel(mut client: TcpStream, to: u16, seen: &Mutex<Vec<String>>) {
 }
 
 /// A node registering [`AGENT`] at `agent`, pinned to `root` by `jws_issuer_key`, strict-live, over
-/// plaintext loopback (as `e2e_a2a_card_trust.rs` registers it); publishing an `https` `public_url`
+/// plaintext loopback, in the documented format-2 form (`docs/configuration.md` "trust": the pin
+/// word in the plane section, the root under `trust.agents`); publishing an `https` `public_url`
 /// so Busbar registers its own callback; dialling out through `proxy`; trusting the webhook's CA for
 /// [`HOOK_IP`] alone. Answers the node and its `public_url`.
 fn boot(tag: &str, agent: &Agent, root: &str, proxy: &Proxy, hook: &Webhook) -> (Node, String) {
@@ -456,10 +457,12 @@ fn boot(tag: &str, agent: &Agent, root: &str, proxy: &Proxy, hook: &Webhook) -> 
     let node = deployment
         .public_url_override(&public)
         .section(&format!(
-            "agents:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
+            "agents:\n  format: 2\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
              agents:\n    {AGENT}:\n      url: \"http://127.0.0.1:{port}/a2a\"\n      \
-             allow_private: true\n      reverify_ttl: 0s\n      \
-             pin: {{ mechanism: jws_issuer_key, key: \"{root}\" }}\n",
+             allow_private: true\n      reverify_ttl: 0s\n      pin: jws_issuer_key\n\
+             trust:\n  agents:\n    {AGENT}:\n      \
+             root: {{ mechanism: jws_issuer_key, key: \"{root}\" }}\n",
             port = agent.port,
         ))
         .section(&format!(
