@@ -66,12 +66,12 @@ pub fn upstream_head<'a>(
 }
 
 /// The authority core adds to the upstream head: host, then `:port` only when the URL states a port other than
-/// its scheme's default.
+/// its scheme's default. The bare host is lent from `url`; only a stated port is written.
 #[must_use]
-pub fn authority(url: &url::Url) -> Option<String> {
+pub fn authority(url: &url::Url) -> Option<std::borrow::Cow<'_, str>> {
     let host = url.host_str()?;
     Some(match url.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_owned(),
+        Some(port) => std::borrow::Cow::Owned(format!("{host}:{port}")),
+        None => std::borrow::Cow::Borrowed(host),
     })
 }
