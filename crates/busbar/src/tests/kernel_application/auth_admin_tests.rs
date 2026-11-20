@@ -1345,7 +1345,7 @@ async fn external_admin_verifier_receives_bearer_and_admin_header_candidates() {
 async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict() {
     use busbar_contract::auth::{BeginLogin, LoginKind};
     use busbar_contract::auth_calls::{
-        AuthCalls, IssuedShape, LoginCall, LoginCallback, VerifyAnswer, VerifyRequest, Verifying,
+        AuthCalls, IssuedShape, LoginCallback, LoginSettled, VerifyAnswer, VerifyRequest, Verifying,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct CountActualCalls {
@@ -1386,10 +1386,10 @@ async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict(
         fn login_kind(&self) -> Option<LoginKind> {
             self.actual.login_kind()
         }
-        fn begin_login(&self, request: BeginLogin) -> Box<dyn LoginCall> {
+        fn begin_login(&self, request: BeginLogin) -> LoginSettled {
             self.actual.begin_login(request)
         }
-        fn complete_login(&self, request: LoginCallback) -> Box<dyn LoginCall> {
+        fn complete_login(&self, request: LoginCallback) -> LoginSettled {
             self.actual.complete_login(request)
         }
     }

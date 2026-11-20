@@ -96,7 +96,7 @@ pub enum LoginStep {
 fn submit_door(
     calls: &dyn AuthCalls,
     step: LoginStep,
-) -> Box<dyn busbar_contract::auth_calls::LoginCall> {
+) -> busbar_contract::auth_calls::LoginSettled {
     match step {
         LoginStep::Begin(request) => calls.begin_login(request),
         LoginStep::Complete(request) => calls.complete_login(request),
