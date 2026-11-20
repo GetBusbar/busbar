@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Every refusal the native listener answers, written in one place. Core decides the row
-//! (`busbar_kernel::auth::admission_table`), core writes the body before a caller is verified,
+//! (`busbar_kernel::auth::admission_table`), core writes the body before a caller is verified
+//! (in the route's dialect where its plane declares D_REFUSAL_ENVELOPE, [`before_verification`]),
 //! and a plane renders the same record in its dialect after. Nothing here closes a connection:
 //! each function returns a response.
 
@@ -115,8 +116,8 @@ pub(super) struct Renderer<'a> {
     pub(super) request_id: u64,
 }
 
-/// The answer to `refusal` on a route. Before verification core writes it and no plugin code
-/// runs. After, the plane renders core's record in its dialect where the table says the plane
+/// The answer to `refusal` on a route. Before verification core writes it (the data path's
+/// [`before_verification`] lends a D_REFUSAL_ENVELOPE route's plane the body). After, the plane renders core's record in its dialect where the table says the plane
 /// writes the body; core's shape is used when the plane cannot, and core adds the headers the
 /// row fixes (`Retry-After`, `Allow`) whoever wrote the body.
 pub(super) fn route(
