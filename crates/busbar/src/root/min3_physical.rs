@@ -672,3 +672,7 @@ pub(crate) fn assemble_admin_slot(
 #[cfg(test)]
 #[path = "tests/min3_physical.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/min3_export_routes.rs"]
+mod min3_export_routes;
