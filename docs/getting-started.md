@@ -11,7 +11,13 @@ One binary and one YAML file. No interpreter, no database, no sidecar.
 curl -fsSL https://getbusbar.com/install.sh | sh      # busbar + providers.yaml into ./
 
 cat > config.yaml <<'EOF'
+listen: "127.0.0.1:8080"                              # loopback: plaintext is accepted here without a TLS block
 store: { module: memory }
+auth:                                              # open local trial; use chain: [keys] before exposing the port
+  chain: [anonymous]
+  role_bindings:
+    anonymous:
+      "*": { allowed_pools: ["*"] }
 providers:
   anthropic: { api_key: { env: ANTHROPIC_KEY } }   # the NAME of the env var, never the key
 models:
@@ -32,7 +38,7 @@ curl -s localhost:8080/v1/chat/completions -H 'content-type: application/json' \
 Or run the container, which ships a bootable default configuration:
 
 ```bash
-docker run --rm -p 8080:8080 -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN getbusbar/busbar
+docker run --rm -p 8080:8080 -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN_SHA256 getbusbar/busbar   # the SHA-256 (hex) of your admin token
 ```
 
 Every configuration names its Store; there is no default. `memory` is compiled in and ephemeral, so
