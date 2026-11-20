@@ -108,6 +108,8 @@ fn targets(_pool: &str, _name: &str) -> Option<MemberTarget> {
 }
 
 type Fields = BTreeMap<String, String>;
+/// A closed span: its parent id and its recorded fields.
+type Attempt = (Option<u64>, Fields);
 
 struct Values<'a>(&'a mut Fields);
 
@@ -123,7 +125,7 @@ impl tracing::field::Visit for Values<'_> {
 /// Every closed `forward_once` span (its parent and its recorded fields) and every `busbar::request` event.
 #[derive(Clone, Default)]
 struct Seen {
-    attempts: Arc<Mutex<Vec<(Option<u64>, Fields)>>>,
+    attempts: Arc<Mutex<Vec<Attempt>>>,
     summaries: Arc<Mutex<Vec<Fields>>>,
 }
 
