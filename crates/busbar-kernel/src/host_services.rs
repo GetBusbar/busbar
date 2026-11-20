@@ -3900,7 +3900,8 @@ impl KernelServices {
         stored
     }
 
-    fn trust_sight_item(
+    /// `trust.sight_item`: record the digest `item` of `counterparty` is offered at now.
+    pub fn trust_sight_item(
         &self,
         caller: &Caller,
         counterparty: &str,
@@ -3981,7 +3982,8 @@ impl KernelServices {
         }
     }
 
-    fn trust_serves(
+    /// `trust.serves`: THE KERNEL'S APPROVE as a query: whether `counterparty` serves `item`.
+    pub fn trust_serves(
         &self,
         caller: &Caller,
         counterparty: &str,
@@ -3999,7 +4001,8 @@ impl KernelServices {
         })
     }
 
-    fn trust_due(&self, caller: &Caller) -> Stored {
+    /// `trust.due`: the counterparties of `caller` the kernel's tick marked for re-verification.
+    pub fn trust_due(&self, caller: &Caller) -> Stored {
         let Some(names) = self.trust.due(caller.namespace()) else {
             return Stored::refused(NOT_ADMITTED);
         };
@@ -4015,7 +4018,8 @@ impl KernelServices {
         stored
     }
 
-    fn trust_verify(&self, caller: &Caller, cp: &str, payload: &[u8], sigs: &[u8]) -> Stored {
+    /// `trust.verify`: verify `sigs` (a JSON array as the document wrote it; empty = none).
+    pub fn trust_verify(&self, caller: &Caller, cp: &str, payload: &[u8], sigs: &[u8]) -> Stored {
         let key = match self.trust.root_key(caller.namespace(), cp) {
             Ok(Some(key)) => key,
             Ok(None) => return Stored::refused(NO_ROOT_KEY),
