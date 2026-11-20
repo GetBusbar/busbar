@@ -330,10 +330,11 @@ static WORKERS: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(config::sections::data_workers);
 
 fn main() {
-    // First, before anything touches crypto: the backend's power-on self-test gates boot (#172). It runs
-    // on its own thread while the start reads and parses (option A, SPEED-BOOT): every crypto call waits
-    // for its pass, a failure seen there refuses the boot with `die`, and the boot joins it explicitly
-    // (`self_test_passed`) before every exit below and before the serving path's first crypto use.
+    // First, before anything touches crypto: the backend's power-on self-test gates boot (#172).
+    // It runs on its own thread while the start reads and parses (option A, SPEED-BOOT): every
+    // crypto call waits for its pass, a failure seen there refuses the boot with `die`, and the
+    // boot joins it (`self_test_passed`) before every exit below and before the serving path's
+    // first crypto use.
     busbar_contract::crypto::power_on::start(self_test_failed);
     if let Err(e) = busbar_kernel::observability::init_log_bridge() {
         eprintln!("busbar: the `log` bridge is not installed: {e}");

@@ -31,3 +31,30 @@ fn the_port_mount_runs_no_second_auth_chain() {
         );
     }
 }
+
+/// The legacy request-path runners and identity projection beside `NativeChain` (BA-F-9).
+const LEGACY: [&str; 6] = [
+    "run_chain_on_request_path",
+    "judge_chain_on_request_path",
+    "resolve_data_plane_identity",
+    "admitted_context",
+    "AuthMiddleware",
+    "fn walk(",
+];
+
+/// BA-F-9 (kernel): a line session is admitted by the data chain alone, through its head-only
+/// judgement (`native_data::judge_head`), never by a second chain runner.
+#[test]
+fn a_line_session_is_admitted_by_the_native_chain_alone() {
+    let source = include_str!("../../../../busbar-kernel/src/auth/admit.rs");
+    for runner in LEGACY {
+        assert!(
+            !source.contains(runner),
+            "auth/admit.rs names `{runner}`: a second Authenticate implementation beside NativeChain"
+        );
+    }
+    assert!(
+        source.contains("native_data::judge_head"),
+        "auth/admit.rs judges the session's head with the data chain"
+    );
+}
