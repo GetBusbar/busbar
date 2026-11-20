@@ -265,14 +265,37 @@ fn plane_grant_fields<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
+    plane_grants_beside(de, "`allowed_pools`, `group`, `admin_scope`, `verbs`")
+}
+
+/// A mint ceiling's plane grants: the keys beyond its named fields (see [`plane_grants_beside`]).
+fn ceiling_grant_fields<'de, D>(
+    de: D,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    plane_grants_beside(de, "`max_ttl`, `allowed_pools`, `binding_modes`")
+}
+
+/// The plane grants (`allowed_<root term>`, each a list of names) among the keys a struct leaves
+/// beyond its named fields `own`. Any other key is refused, naming `own`, as `deny_unknown_fields`
+/// refused it: a typo'd key must fail the parse, never sit inert.
+fn plane_grants_beside<'de, D>(
+    de: D,
+    own: &str,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
     use serde::de::Error as _;
     let raw = std::collections::BTreeMap::<String, busbar_contract::json::Value>::deserialize(de)?;
     let mut grants = std::collections::BTreeMap::new();
     for (field, value) in raw {
         if !crate::governance::is_plane_grant_field(&field) {
             return Err(D::Error::custom(format!(
-                "unknown field `{field}`, expected one of `allowed_pools`, `group`, \
-                 `admin_scope`, `verbs`, or a plane grant `allowed_<root term>`"
+                "unknown field `{field}`, expected one of {own}, or a plane grant \
+                 `allowed_<root term>`"
             )));
         }
         let names = value
@@ -408,21 +431,33 @@ impl BindingMode {
 /// DELEGATED minter holding that role may ever mint — the config-side DEFINITION of the ceiling whose
 /// CORE-SIDE enforcement (`MintPolicy::check_mint`, `admin/mod.rs`) mitigates the compromised-app-admin
 /// threat (review H2/H3). All fields optional; an omitted ceiling for a role imposes no additional cap here.
-/// `deny_unknown_fields`: a typo'd cap key must fail boot, never silently widen the ceiling.
+/// Unknown keys are refused at parse, as `deny_unknown_fields` refused them (a typo'd cap key must
+/// fail boot, never silently widen the ceiling): the one family of keys beyond the named fields is a
+/// plane grant (`allowed_<root term>`), held in [`MintCeilingCfg::plane_grants`].
+///
+/// The grant cap is one grammar for every kind (`governance::mint_policy::RoleCeiling`): a ceiling
+/// stating no grant field caps no grant; a ceiling stating any grant field (`allowed_pools` or a
+/// plane grant) allows only the kinds those fields grant and, under each, only the listed names
+/// (`[]` = none, `["*"]` = every name of the kind).
 #[derive(Debug, Deserialize, Clone, Default, PartialEq, Serialize)]
-#[serde(deny_unknown_fields, default)]
+#[serde(default)]
 pub struct MintCeilingCfg {
     /// The longest TTL this role may mint, a duration string (`"7d"`, `"24h"`, …) parsed by
     /// `parse_duration_secs`. Absent ⇒ no ceiling-specific cap (the block-level `max_ttl` still applies).
     pub max_ttl: Option<String>,
-    /// The pools this role may mint tokens against — 3-state, matching `allowed_pools` everywhere:
-    /// OMITTED (`None`) = ALL pools; explicit `[]` = NO pools; `[list]` = exactly those. The ceiling
-    /// is an upper bound: an enforced mint must request a subset.
+    /// The pool grant this role may mint against, the `pools` root term's `allowed_<root term>`,
+    /// capped as every other grant field is (see the type's doc).
     pub allowed_pools: Option<Vec<String>>,
     /// The binding modes this role may mint. Absent ⇒ the block-level `binding_modes` applies. Present,
     /// it narrows the block-level list: every entry must be one the block-level list allows (refused
     /// at validation), and a mint must satisfy both.
     pub binding_modes: Option<Vec<BindingMode>>,
+    /// The plane grants this role may mint against, each under its plane's grant name
+    /// `allowed_<root term>` exactly as a role binding writes it ([`RoleBindingCfg::plane_grants`]).
+    /// Whether a loaded plane declares that root term is validation's to say (`config_validate`).
+    /// Empty on every 1.5.5 ceiling, and then serialized as nothing.
+    #[serde(flatten, deserialize_with = "ceiling_grant_fields")]
+    pub plane_grants: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// The `auth.policy:` block (1.6.0, ADDITIVE) — operator-authored token-mint POLICY, the config half
