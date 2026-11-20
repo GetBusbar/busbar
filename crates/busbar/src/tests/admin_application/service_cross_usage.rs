@@ -157,7 +157,7 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
         &directory,
         &[(LANE, PROVIDER)],
     );
-    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document.clone(),
             crate::root::test_plugins::trusted_config(&directory),
@@ -186,9 +186,11 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     .expect("the current deployment parses");
     let current = busbar_kernel::config::resolve(&current, &provider_defs)
         .expect("the current deployment resolves");
+    // The rebuild runs under the served deployment's own rules and plugin configuration.
+    let rules = std::sync::Arc::clone(&app.root_rules);
     let (next, rotate, limits) = crate::root::real_store::build_app(
         crate::root::test_plugins::plaintext_listeners(current),
-        plugin_config,
+        crate::root::test_plugins::trusted_config(&directory),
         None,
         Default::default(),
         Default::default(),
