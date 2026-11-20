@@ -42,16 +42,19 @@ const CARRIER_MANIFEST: &str = r#"
 [dependencies]
 busbar-wire-a = "1"
 busbar-wire-b = "1"
+busbar-plain = "1"
 [features]
 wire-c = []
 [package.metadata.busbar.linked]
 wire-a = "busbar-wire-a"
 wire-b = "busbar-wire-b"
 wire-c = "busbar-wire-c"
+plain = "busbar-plain"
 [package.metadata.busbar.linked-axes]
 wire-a = "min3-images"
 wire-b = "min3-images"
 wire-c = "min3-images"
+plain = "egress"
 [package.metadata.busbar.linked-entry]
 wire-b = "busbar_wire_b::image"
 [package.metadata.busbar.carriers]
@@ -147,7 +150,7 @@ fn the_generator_refuses_a_bad_carrier_table() {
         ),
         (
             "a row that is not a MIN-3 image",
-            CARRIER_MANIFEST.replace("rtc = \"wire-b\"", "rtc = \"door\""),
+            CARRIER_MANIFEST.replace("rtc = \"wire-b\"", "rtc = \"plain\""),
         ),
         (
             "a row that is not linked",
