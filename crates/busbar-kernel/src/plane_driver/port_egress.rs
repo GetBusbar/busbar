@@ -233,6 +233,7 @@ impl<F: FarEnd> Shared<'_, F> {
     }
 
     /// The far end refused the send or failed it over before the plane saw it.
+    /// Also the walk's failing over from the attempt the plane judged a failure.
     fn attempt_failed(&self, far: &F) {
         let reason = far.failure(self.token);
         self.attempt.with(|attempt| {
@@ -649,12 +650,8 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
             // The plane's own wait (a body Retry-After it read) rides with its verdict into the breaker (§12.3).
             let wait = (failure.retry_after_s > 0).then_some(failure.retry_after_s);
             far.judged_waiting(self.0.token, fault_of(failure), wait);
-            let reason = far.failure(self.0.token);
-            self.0.attempt.with(|attempt| {
-                if let Some(attempt) = attempt.as_mut() {
-                    attempt.retry(reason);
-                }
-            });
+            // The walk fails over from the attempt the plane judged.
+            self.0.attempt_failed(far);
         }
     }
 

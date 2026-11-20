@@ -215,16 +215,21 @@ fn listen(config: Arc<rustls::ServerConfig>) -> (SocketAddr, Receiver<Seen>) {
                         let _ = tls.flush();
                     }
                 }
-                let _ = tx.send((true, got));
+                let _ = tx.send((true, presented, got));
             });
         }
     });
     (addr, rx)
 }
 
-fn saw(rx: &Receiver<Saw>) -> Saw {
+fn seen(rx: &Receiver<Seen>) -> Seen {
     rx.recv_timeout(Duration::from_secs(20))
         .expect("the far end reports the connection")
+}
+
+fn saw(rx: &Receiver<Seen>) -> Saw {
+    let (completed, _, bytes) = seen(rx);
+    (completed, bytes)
 }
 
 fn loopback(target: &str, _: u32, _: Judged) -> Option<Result<SocketAddr, Verdict>> {
@@ -283,14 +288,11 @@ struct Seat {
 
 /// The registrations `members` (name -> registration) of one plane instance, owned by `owner`.
 fn seat(owner: u64, members: Value) -> Seat {
-    let split = busbar_kernel::upstreams::declared(
-        INSTANCE,
-        &json!({ "members": members }),
-        MEMBERS,
-        &busbar_kernel::plugin_config::upstream_anchor,
-    )
-    .expect("the registrations are admitted");
-    let pool = SeatPool::of(INSTANCE, &split.definitions).expect("the seat composes");
+    seat_of(owner, compose(members).expect("the seat composes"))
+}
+
+/// The seat of the composed `pool`, owned by `owner`.
+fn seat_of(owner: u64, pool: SeatPool) -> Seat {
     let harness = Harness::admit_linked(&busbar_transport_http::PLUGIN, FakeNeeds::new())
         .expect("the linked http image admits");
     let port = harness
