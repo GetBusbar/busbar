@@ -333,10 +333,16 @@ impl FileImages {
         cfg: &busbar_kernel::config::RootCfg,
     ) -> Result<BootImages, String> {
         use busbar_plugin_abi::types::KindCode;
-        let store = cfg
-            .store
-            .as_ref()
-            .ok_or_else(busbar_kernel::config::store_required)?;
+        // UD-09: a config that names no store protects no store image (none is admitted for it).
+        let Some(store) = cfg.store.as_ref() else {
+            let proofs = self
+                .proofs
+                .iter()
+                .filter(|(_, proof)| matches!(proof.kind, KindCode::Secret | KindCode::Transport))
+                .map(|(name, proof)| (name.clone(), proof.clone()))
+                .collect();
+            return Ok(BootImages { proofs });
+        };
         let identity = self
             .images
             .identities()

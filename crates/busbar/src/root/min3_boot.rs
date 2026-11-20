@@ -646,10 +646,10 @@ fn configured(cfg: &RootCfg, planes: &[PlaneImage]) -> Result<Vec<Configured>, S
     use busbar_kernel::appbuild::{instance_limits, STORE_INSTANCE};
     let seal = busbar_kernel::seal::lend();
     let mut out = configured_secrets(cfg)?;
-    let store = cfg
-        .store
-        .as_ref()
-        .ok_or_else(busbar_kernel::config::store_required)?;
+    // UD-09: no store named is no store: the boot plan has no 2b instance at all.
+    let Some(store) = cfg.store.as_ref() else {
+        return configured_after_store(cfg, planes, out);
+    };
     let config = store
         .settings
         .encode()
@@ -1028,6 +1028,9 @@ struct BootstrapSteps<'r> {
     secrets: Mutex<Arc<BootSecrets>>,
     built: &'r Built,
     at_rest: Option<SecretRef>,
+    /// The process-scoped deployment id of a config that names no store (UD-09), kept through
+    /// core's own process table before the walk; `None` when a store is named.
+    storeless: Option<[u8; 16]>,
 }
 
 impl BootstrapSteps<'_> {
@@ -1138,6 +1141,17 @@ impl BootSteps for BootstrapSteps<'_> {
             Some(OpenedPort::Store(port)) => (self.deployment)(port),
             _ => Box::pin(async { Err("bootstrap did not open the Store".into()) }),
         }
+    }
+
+    fn storeless(&self) -> bool {
+        self.storeless.is_some()
+    }
+
+    fn deployment_without_store(&self) -> BoxFut<'_, Result<[u8; 16], String>> {
+        let id = self
+            .storeless
+            .ok_or_else(|| "this boot names a store".to_owned());
+        Box::pin(core::future::ready(id))
     }
 }
 
@@ -1707,6 +1721,24 @@ fn deployment_read(startup: Arc<Mutex<Option<Startup>>>) -> Box<DeploymentRead> 
     )
 }
 
+/// A config that names no store (UD-09: config is literal, no store named = no store): no store image is
+/// admitted and no store instance opens. Core's own startup is admitted over its process table
+/// ([`busbar_kernel::persistence::unpersisted`], ephemeral, never a plugin), and the deployment id is minted
+/// there once for this process (DECISIONS-LOG 19 Nov 23:24): it changes at every restart, and the boot says so.
+async fn storeless_startup(slot: &Arc<Mutex<Option<Startup>>>) -> Result<[u8; 16], String> {
+    use busbar_kernel::persistence::unpersisted::{Unpersisted, STORELESS_NOTICE};
+    let table: busbar_contract::persistence::axis::OpenedBackend = Unpersisted::open()?;
+    let admitted = super::boot::admit_format(table, true).await?;
+    let core = admitted
+        .store()
+        .ok_or("the process table's admission has no core store")?;
+    let kept = BootIdentity::new(core)?.keep_deployment_id().await?;
+    tracing::warn!(deployment_id = %kept, "{STORELESS_NOTICE}");
+    eprintln!("[warn] {STORELESS_NOTICE}; this process's deployment id is {kept}");
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(admitted);
+    deployment_bytes(&kept)
+}
+
 /// Core's own secrets, through the secret kind (§12.2: by reference, an empty call stack, no source named in an
 /// error). A reference naming no open secret instance refuses the boot.
 async fn core_secrets_of(cfg: &RootCfg, secrets: &BootSecrets) -> Result<CoreSecrets, String> {
@@ -1987,13 +2019,10 @@ pub(crate) async fn prepare_bootstrap(
         stdio_line_plane(&images, &planes)?;
     }
     let built = build(process, guard, cfg, images)?;
-    let store_module = cfg
-        .store
-        .as_ref()
-        .map(|store| store.module.as_str())
-        .ok_or_else(busbar_kernel::config::store_required)?;
-    if built.registry.identity_of(store_module).is_none() {
-        return Ok(None);
+    if let Some(store) = cfg.store.as_ref() {
+        if built.registry.identity_of(&store.module).is_none() {
+            return Ok(None);
+        }
     }
     let converting = !super::migrate::stamped();
     let normalization_source = super::migrate::normalization_source()?;
@@ -2019,6 +2048,10 @@ pub(crate) async fn prepare_bootstrap(
     let core_refs: Vec<&str> = core_modules.iter().map(String::as_str).collect();
     let startup: Arc<Mutex<Option<Startup>>> = Arc::default();
     let reader = deployment_read(Arc::clone(&startup));
+    let storeless = match cfg.store {
+        Some(_) => None,
+        None => Some(storeless_startup(&startup).await?),
+    };
     let bootstrap_steps = BootstrapSteps {
         registry: &built.registry,
         instances: &specs,
@@ -2027,6 +2060,7 @@ pub(crate) async fn prepare_bootstrap(
         secrets: Mutex::new(Arc::clone(&built.secrets)),
         built: &built,
         at_rest: cfg.auth.as_ref().and_then(|a| a.signing_key.clone()),
+        storeless,
     };
     let plan = built
         .registry

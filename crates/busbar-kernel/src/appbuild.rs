@@ -2323,7 +2323,10 @@ async fn build_app_native(
         }
         p.governance.clone()
     } else {
-        cfg.store.as_ref().ok_or_else(config::store_required)?;
+        // UD-09: a config that names no store runs core on its process table
+        // (`persistence::unpersisted`); the boot said so once, and every feature that keeps records
+        // was refused by name at validation (`config_validate::storeless_refusals`).
+        let storeless = cfg.store.is_none();
 
         let stateful = cfg.plane_defs.values().any(|d| !d.def_names().is_empty())
             || cfg.plane_pools.values().any(|p| !p.is_empty());
@@ -2333,7 +2336,7 @@ async fn build_app_native(
         })?;
         let ephemeral =
             core.info().durability == busbar_contract::persistence::Durability::Ephemeral;
-        if ephemeral {
+        if ephemeral && !storeless {
             diag_warn!(
                 GOVERNANCE_STORE_EPHEMERAL,
                 "store: in-memory (ephemeral) - keys, groups' usage, and ledgers reset on \
