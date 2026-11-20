@@ -125,7 +125,7 @@ pub(crate) struct Vocab {
     pub concept: BTreeMap<String, String>,
     /// S3: literal values (lower-case) that name a plugin or one of its words.
     pub branch: BTreeSet<String>,
-    /// S8: the planes' names and words, normalized.
+    /// S8: the planes' names (their aliases), normalized.
     pub planes: BTreeMap<String, String>,
     /// S1: the §15.8 identity words.
     pub identity: BTreeSet<String>,
@@ -163,9 +163,6 @@ impl Vocab {
                 }
                 vocab.branch.insert(word.to_ascii_lowercase());
                 vocab.concept.insert(normalize(word), word.clone());
-                if plane {
-                    vocab.planes.insert(normalize(word), word.clone());
-                }
             }
             if plane {
                 if let Some(alias) = &entry.alias {
@@ -1033,13 +1030,10 @@ pub(crate) fn plane_auth_hits(file: &syn::File) -> Vec<(usize, String)> {
     let words = word_list(&PLANE_AUTH_WORDS);
     let toks = production_live(file);
     let mut hits = Vec::new();
-    for (at, (line, text)) in toks.iter().enumerate() {
+    for (line, text) in &toks {
         if text.starts_with("AUTH_") || PLANE_AUTH_ITEMS.contains(&text.as_str()) {
             hits.push((*line, format!("the authn item `{text}`")));
             continue;
-        }
-        if text == "auth" && at > 0 && toks[at - 1].1 == "." {
-            // A token pair `. auth` never reaches here (punctuation is not kept); see `field_auth`.
         }
         for word in listed_in(&words_of(text), &words) {
             hits.push((*line, format!("the authn word `{word}` in `{text}`")));
