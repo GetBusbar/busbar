@@ -322,7 +322,7 @@ TLS (the default `listen`, `0.0.0.0:8080`, is one), so a migrated deployment kee
 listen_insecure_transport:
   accept:
   - plaintext
-  reason: carried from 1.5.5 by the 1.6.0 upgrade because 1.5.5 served this listener without TLS
+  reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade
 ```
 
 Each one is reported as a BUSBAR-3172 warning in the upgrade's log, and the boot that writes
