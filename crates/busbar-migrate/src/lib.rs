@@ -479,6 +479,11 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
         None if from == 0 => report.push(overlay::LOCKED_LINE.to_owned()),
         None => {}
     }
+    // Nothing in a 1.5.5 file names a log filter, so nothing is rewritten; the upgrade says once
+    // where the filter now lives.
+    if from == 0 {
+        report.push(LOG_SURFACE_LINE.to_owned());
+    }
     let chained = chain(
         inputs.path,
         &source,
