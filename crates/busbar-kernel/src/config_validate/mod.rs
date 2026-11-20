@@ -1818,7 +1818,9 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
     judge_operator(cfg, errors, advisories);
 }
 
-/// A `secrets.<module>` block for a secret image that takes no module-level config is refused.
+/// A `secrets.<module>` block for a secret image that declares no module-level settings is refused.
+/// Decided by the image's declaration alone, never by its arrival (linked and dropped-in judge the
+/// same). A module no admitted image answers is refused by the registry check.
 fn module_level_secret_refusals<'a>(
     axis: Option<&dyn busbar_contract::secret::SecretAxis>,
     modules: impl IntoIterator<Item = &'a str>,

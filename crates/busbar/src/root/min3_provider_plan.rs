@@ -95,10 +95,16 @@ struct Operator {
 }
 
 /// The refusal for an identity provider whose module no admitted auth image answers: with plugins
-/// off it is the kernel preflight's v1.5.5 text (BOOT-133), else the bare admission refusal.
+/// off it is the kernel preflight's v1.5.5 text (BOOT-133), else the admission refusal, with the
+/// start scan's own line for the archive it refused when one answers to the module.
 fn unadmitted_auth_refusal(plugins_enabled: bool, dir: &str, name: &str, module: &str) -> String {
     if plugins_enabled {
-        return "configured auth image is not admitted".into();
+        return crate::root::boot::not_admitted_line("auth", module.trim()).map_or_else(
+            || "configured auth image is not admitted".into(),
+            |line| {
+                format!("configured auth image is not admitted (identity-providers.{name}):\n  - {line}")
+            },
+        );
     }
     busbar_kernel::preflight::identity_providers_need_plugins(&[(name, module.trim())], dir)
 }
