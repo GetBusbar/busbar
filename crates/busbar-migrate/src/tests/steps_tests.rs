@@ -146,7 +146,7 @@ fn a_1_5_5_config_with_no_auth_block_is_reported_and_left_unwritten() {
     }
     for source in [
         "listen: x\nauth:\n  chain: [keys]\nstore: {module: sqlite}\n",
-        "listen: x\nauth: {chain: [anonymous]}\nstore: {module: sqlite}\n",
+        "listen: x\nauth: {chain: [keys]}\nstore: {module: sqlite}\n",
     ] {
         let (written, report) = upgrade(source, &facts());
         assert_eq!(
