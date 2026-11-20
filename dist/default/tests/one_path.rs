@@ -14,8 +14,8 @@
 //!   is served; a moved key or a wrong host is refused, and never sent a request byte, on every
 //!   plane alike; a configured registration of a checked-kind plane still needs the operator's
 //!   approval.
-//! - `approve_same_grammar_every_plane`: one grant grammar, `allowed_<kind>s` over the kinds the
-//!   planes declare; absent grants nothing, on every plane alike.
+//! - `approve_same_grammar_every_plane`: one grant grammar, `allowed_<root term>` over the terms the
+//!   planes declare (read from their describe); absent grants nothing, on every plane alike.
 //! - `admit_audit_same_row_every_plane`: one unit record shape, usage as (unit, count).
 //! - `route_one_walk_every_plane`: one member walk; the lane is `<plane>/<member>`, a direct
 //!   member request and a named-group request alike.
@@ -176,7 +176,7 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
         base.url("")
     );
     let mut keyed = "  mock:\n    api_key: { env: MOCK_KEY }\n".to_owned();
-    let mut models = "  test-model:\n    provider: mock\n".to_owned();
+    let mut models = "    test-model:\n      provider: mock\n".to_owned();
     let mut pools = "  e2e:\n    members:\n      - { model: test-model }\n  other:\n    members:\n      - { model: test-model }\n".to_owned();
     for d in shape.providers {
         catalog.push_str(&format!(
@@ -191,7 +191,7 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
             tls = tls_block("    ", d),
         ));
         models.push_str(&format!(
-            "  {name}-model:\n    provider: {name}\n",
+            "    {name}-model:\n      provider: {name}\n",
             name = d.name
         ));
         pools.push_str(&format!(
@@ -261,11 +261,10 @@ auth:
   chain: {chain}
   admin_auth: [admin-tokens]
 {bindings}providers:
-{keyed}models:
-{models}pools:
-{pools}# The base upstream is plaintext loopback: only the llm plane's own audited acceptance admits that dial.
-llm:
-  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
+{keyed}# The llm plane's block: its models, its pools, and the audited acceptance of the plaintext loopback base upstream.
+pools:
+  models:
+{models}{pools}  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 {streams}{tools}{agents}"#,
             chain = shape.chain,
             bindings = if shape.binding.is_empty() {
@@ -636,7 +635,7 @@ fn tool_digest(name: &str, description: &str, schema: &Value) -> String {
 
 /// The grant naming every target the cases use, by the kind each plane declares.
 const FULL_BINDING: &str =
-    "{ allowed_pools: [e2e, good, renewed, moved, elsewhere], allowed_agents: [conformance-agent, good, renewed, moved, elsewhere, unapproved], allowed_tools: [probe, good, renewed, moved, elsewhere, unapproved] }";
+    "{ allowed_pools: [e2e, good, renewed, moved, elsewhere], allowed_agents: [conformance-agent, good, renewed, moved, elsewhere, unapproved], allowed_tools: [probe, good, renewed, moved, elsewhere, unapproved], allowed_decisions: [\"*\"], allowed_streams: [\"*\"] }";
 
 /// The registration of a checked-kind plane the operator never approves (Verify case).
 const UNAPPROVED: &str = "unapproved";
@@ -837,46 +836,98 @@ fn verify_every_plane() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// APPROVE: one grant grammar. Each plane is granted by the `allowed_<kind>s` of the kind it
-/// declares and by nothing else: a binding that leaves one kind out refuses exactly the planes of
-/// that kind and serves the others, the same way for every kind.
+/// The items a plane's grant names in the standard node, as the list an operator writes. The
+/// decisions and streaming planes name their own item (a model entry of their own section), so
+/// the whole kind is granted; the others name the one target of the standard node.
+fn grant_items(plane: &str) -> &'static str {
+    match plane {
+        "a2a" => "[conformance-agent]",
+        "mcp" => "[probe]",
+        "llm" => "[e2e]",
+        _ => "[\"*\"]",
+    }
+}
+
+/// The root term each plane declares, read from the running node's `describe` (the admin API's
+/// `/kinds` rows of the plane category: one per registered plane, naming its `root_term`). The
+/// grant of a plane is `allowed_<root term>`; this test writes no term of its own.
+fn root_terms(node: &Node) -> Vec<(&'static str, String)> {
+    let reply = node.operator("GET", "/api/v1/admin/kinds?category=plane");
+    assert_eq!(reply.status, 200, "the kinds: {}", reply.text());
+    let page: Value = serde_json::from_str(&reply.text()).expect("the kinds are JSON");
+    let rows = page["items"].as_array().cloned().unwrap_or_default();
+    PLANES
+        .iter()
+        .map(|plane| {
+            let term = rows
+                .iter()
+                .find(|row| row["kind"].as_str() == Some(*plane))
+                .and_then(|row| row["root_term"].as_str())
+                .unwrap_or_else(|| panic!("plane `{plane}` declares no root term: {page}"));
+            (*plane, term.to_owned())
+        })
+        .collect()
+}
+
+/// APPROVE: one grant grammar. Each plane is granted by `allowed_<root term>` of the term it
+/// declares (read from its describe) and by nothing else: a binding that leaves one term out
+/// refuses exactly the planes of that term and serves the others, the same way for every plane.
 #[test]
 fn approve_same_grammar_every_plane() {
     let base = Scripted::start(200, &chat_answer(1, 1));
-    let kinds: [(&str, &str, &[&str]); 3] = [
-        (
-            "allowed_pools: [e2e]",
-            "pool",
-            &["llm", "decisions", "streaming"],
-        ),
-        ("allowed_agents: [conformance-agent]", "agent", &["a2a"]),
-        ("allowed_tools: [probe]", "mcp_server", &["mcp"]),
-    ];
+    let (probe, _far) = standard("approve-describe", &base, FULL_BINDING);
+    let terms = root_terms(&probe);
+    drop(probe);
+    // One row per distinct term, in plane order: the grant it states and the planes it grants.
+    let mut rows: Vec<(String, Vec<&'static str>)> = Vec::new();
+    for (plane, term) in &terms {
+        match rows.iter_mut().find(|(known, _)| known == term) {
+            Some((_, planes)) => planes.push(*plane),
+            None => rows.push((term.clone(), vec![*plane])),
+        }
+    }
+    assert!(
+        rows.len() >= 2,
+        "the planes declare one term between them: {terms:?}"
+    );
+    let grant = |term: &str, planes: &[&str]| {
+        let items: Vec<&str> = planes.iter().map(|plane| grant_items(plane)).collect();
+        // The planes of one term share one list; each names its own target in it.
+        let names: Vec<&str> = items
+            .iter()
+            .flat_map(|list| list.trim_matches(['[', ']']).split(", "))
+            .collect();
+        let names = if names.contains(&"\"*\"") {
+            "[\"*\"]".to_owned()
+        } else {
+            format!("[{}]", names.join(", "))
+        };
+        format!("allowed_{term}: {names}")
+    };
     let mut failures = Vec::new();
-    for (left_out, kind, planes_of_kind) in kinds {
+    for (left_out, planes_of_term) in &rows {
         let binding = format!(
             "{{ {} }}",
-            kinds
-                .iter()
-                .filter(|(grant, _, _)| *grant != left_out)
-                .map(|(grant, _, _)| *grant)
+            rows.iter()
+                .filter(|(term, _)| term != left_out)
+                .map(|(term, planes)| grant(term, planes))
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        let (node, _far) = standard(&format!("approve-no-{kind}"), &base, &binding);
+        let (node, _far) = standard(&format!("approve-no-{left_out}"), &base, &binding);
         for plane in PLANES {
             let reply = request(&node, plane, target(plane));
-            let of_kind = planes_of_kind.contains(&plane);
-            if of_kind && succeeded(&reply) {
+            let of_term = planes_of_term.contains(&plane);
+            if of_term && succeeded(&reply) {
                 failures.push(format!(
-                    "{plane}: served with no `allowed_{kind}s` grant ({binding}): {} {}",
+                    "{plane}: served with no `allowed_{left_out}` grant ({binding}): {} {}",
                     reply.status,
                     reply.text()
                 ));
             }
-            if !of_kind && admission_refused(&reply) {
+            if !of_term && admission_refused(&reply) {
                 failures.push(format!(
-                    "{plane}: refused when only `allowed_{kind}s` is left out ({binding}): {} {}",
+                    "{plane}: refused when only `allowed_{left_out}` is left out ({binding}): {} {}",
                     reply.status,
                     reply.text()
                 ));
