@@ -539,35 +539,34 @@ fn scan_all(
     }
 }
 
-/// One IMPORT row converted: a fixed-layout R0 row by its tag, a legacy row through its head.
-fn convert_row(
-    key: &[u8],
-    value: &[u8],
-    heads: &BTreeMap<String, convert::Head>,
-    legacy: Option<&LegacyColumns<'_>>,
-    seal: Option<Seal<'_>>,
-    self_id: Option<SelfId<'_>>,
-) -> Result<convert::Row, Refusal> {
-    if cells::tag_of(key) == Some(ROW) {
-        convert::legacy_row(key, value, heads, legacy, self_id)
-    } else {
-        convert::row(key, value, seal, self_id)
-    }
+/// The VERIFY refusal when the legacy rows' totals and the records they fold into differ.
+fn totals_differ(when: &str) -> Refusal {
+    Refusal::Verify(format!(
+        "the legacy rows' request and usage totals differ from the records they become {when}; \
+         nothing more was written"
+    ))
 }
 
 /// The closure pre-check (§A6): read-only passes over IMPORT, before any core write, on the first
 /// run and on every resume. The heads are read first (they sort after the rows they name); then
 /// every row is converted (without sealing) so a value 1.5.5 could not have returned, a counter
-/// 1.6.0 cannot store, or a legacy column nothing names refuses here and not mid-way.
+/// 1.6.0 cannot store, or a legacy column nothing names refuses here and not mid-way. Legacy usage
+/// rows are folded per read key here too ([`Fold`]), so a fold's refusal also comes before any
+/// write, and the rows' totals are asserted equal to the folded records' totals.
 fn pass(store: &dyn RecordStore, legacy: Option<&LegacyColumns<'_>>) -> Result<Survey, Refusal> {
     let mut found = Survey {
         summary: None,
         heads: BTreeMap::new(),
         head_rows: Vec::new(),
+        read_keys: BTreeMap::new(),
+        legacy_headless: 0,
+        legacy_totals: Totals::default(),
         remaining: [[0; 2]; 9],
         plain: 0,
         audit_breaks: 0,
     };
+    let mut folds: BTreeMap<ReadKey, Fold> = BTreeMap::new();
+    let mut folded = Totals::default();
     scan_all(store, |key, value| {
         if is_head(key) {
             let (id, head) = convert::head(key, value)?;

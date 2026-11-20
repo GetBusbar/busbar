@@ -3630,7 +3630,7 @@
           },
           "allowed_pools": {
             "default": null,
-            "description": "Pools this key may target. OMITTED = ALL pools; an explicit `[]` = NO pools.",
+            "description": "Pools this key may target: a list = those pools, `[\"*\"]` = every pool, `[]` = none. Deny by\ndefault: a mint that states no `allowed_*` member at all reaches nothing.",
             "items": {
               "type": "string"
             },
@@ -5629,7 +5629,7 @@
         "type": "object"
       },
       "KeyView": {
-        "description": "Virtual-key metadata: the `key_meta()` shape returned by `GET /keys/{id}`, `PATCH /keys/{id}`,\nand as each item of `GET /keys`. Never the secret or its hash. 1.5.0: keys are PURE AUTH, no\ninline limits; `allowed_pools` is `null` = all pools, `[]` = no pools; `group` names the\nbound `groups:` entry (`null` = unlimited).",
+        "description": "Virtual-key metadata: the `key_meta()` shape returned by `GET /keys/{id}`, `PATCH /keys/{id}`,\nand as each item of `GET /keys`. Never the secret or its hash. 1.5.0: keys are PURE AUTH, no\ninline limits; `allowed_pools` is a list = those pools, `[\"*\"]` = every pool, `[]` = none. Deny\nby default: a key minted with no grant reaches nothing; `group` names the\nbound `groups:` entry (`null` = unlimited).",
         "properties": {
           "admin": {
             "anyOf": [
