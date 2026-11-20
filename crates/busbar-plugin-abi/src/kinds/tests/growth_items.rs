@@ -349,3 +349,22 @@ fn challenge_placeholders() {
     }
     assert!(!auth::challenge_ok(&"a".repeat(257)));
 }
+
+/// DESIGN-REFINE R1: the legacy table head, a tag of its own beside every R0 tag.
+#[test]
+fn store_legacy_head() {
+    assert_eq!(store::R0_HEAD, 9);
+    for tag in [
+        store::R0_SUMMARY,
+        store::R0_KEY,
+        store::R0_CREDENTIAL,
+        store::R0_REVISION,
+        store::R0_DENY,
+        store::R0_USAGE,
+        store::R0_METERING,
+        store::R0_AUDIT,
+        store::R0_ROW,
+    ] {
+        assert_ne!(tag, store::R0_HEAD);
+    }
+}

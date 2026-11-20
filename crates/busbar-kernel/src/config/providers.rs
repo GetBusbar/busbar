@@ -1541,6 +1541,95 @@ pub fn resolve_connection(
     }
 }
 
+/// Judge the plane-owned keys of one library entry against the referencing plane's stated `table` (its
+/// D_PROVIDER_SCHEMA, neutral shapes): required keys, the unknown-key rule and each key's shape. Err = the first
+/// refusal, naming the key path, never a value.
+fn judge_plane_keys(
+    table: &busbar_contract::provider_keys::Table,
+    keys: &busbar_contract::json::Map,
+) -> Result<(), String> {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
+    use busbar_contract::provider_keys::{Shape, Table};
+
+    fn expected(table: &Table) -> String {
+        let names: Vec<String> = table.keys.iter().map(|k| format!("`{}`", k.name)).collect();
+        match names.as_slice() {
+            [] => "nothing".to_owned(),
+            [one] => one.clone(),
+            [a, b] => format!("{a} or {b}"),
+            all => format!("one of {}", all.join(", ")),
+        }
+    }
+    fn shape(at: &str, s: &Shape, v: &Value) -> Result<(), String> {
+        let bad = |what: &str| Err(format!("`{at}`: invalid type, expected {what}"));
+        match s {
+            Shape::Str if v.is_str() => Ok(()),
+            Shape::Str => bad("a string"),
+            Shape::Bool if v.is_boolean() => Ok(()),
+            Shape::Bool => bad("a boolean"),
+            Shape::Int if v.as_i64().is_some() => Ok(()),
+            Shape::Int => bad("an integer"),
+            Shape::OneOf(words) => match v.as_str() {
+                Some(w) if words.iter().any(|x| x == w) => Ok(()),
+                Some(w) => Err(format!(
+                    "`{at}`: unknown variant `{w}`, expected one of {}",
+                    words.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ")
+                )),
+                None => bad("a string"),
+            },
+            Shape::StrMap => match v.as_object() {
+                Some(m) if m.iter().all(|(_, x)| x.is_str()) => Ok(()),
+                _ => bad("a map of string to string"),
+            },
+            Shape::List(inner) => match v.as_array() {
+                Some(items) => items
+                    .iter()
+                    .enumerate()
+                    .try_for_each(|(i, x)| shape(&format!("{at}[{i}]"), inner, x)),
+                None => bad("a sequence"),
+            },
+            Shape::Table(t) => match v.as_object() {
+                Some(m) => fields(at, t, m),
+                None => bad("a map"),
+            },
+        }
+    }
+    fn fields(at: &str, table: &Table, m: &Map) -> Result<(), String> {
+        let path = |k: &str| {
+            if at.is_empty() {
+                k.to_owned()
+            } else {
+                format!("{at}.{k}")
+            }
+        };
+        for (name, value) in m.iter() {
+            match table.keys.iter().find(|k| k.name == name) {
+                Some(key) => {
+                    let nullable = key.nullable.unwrap_or(!key.required);
+                    if !(value.is_null() && nullable) {
+                        shape(&path(name), &key.shape, value)?;
+                    }
+                }
+                None if table.deny_unknown => {
+                    return Err(format!(
+                        "unknown field `{}`, expected {}",
+                        path(name),
+                        expected(table)
+                    ))
+                }
+                None => {}
+            }
+        }
+        for key in table.keys.iter().filter(|k| k.required) {
+            if m.get(&key.name.as_str()).is_none() {
+                return Err(format!("missing field `{}`", path(&key.name)));
+            }
+        }
+        Ok(())
+    }
+    fields("", table, keys)
+}
+
 /// The library as a deployment sees it: `deployed` laid over the shipped `defaults` (providers.yaml) key by key.
 /// An entry only in one side is taken whole; within an entry the deployment's key wins, an explicit `null` unsets
 /// the default, and two string-to-string maps merge member by member. Generic: no key is named.
