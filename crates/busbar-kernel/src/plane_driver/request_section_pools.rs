@@ -185,7 +185,7 @@ pub struct DeclaredGroup {
 ///
 /// # Errors
 /// A pointer that is not `*`-final, a name two group paths both hold, a `members` that is no list,
-/// a member naming no entry, or a tier that is no `u32`: each refused naming where it is written
+/// a member naming no entry, or a tier that is neither a word (a label) nor a `u32` (a rung): each refused naming where it is written
 /// (skipping it would load a group whose walk reaches less than the operator wrote).
 pub fn declared_groups(
     block: &busbar_contract::yaml::Value,
@@ -351,6 +351,9 @@ fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup,
             })?;
         let tier = match member.get(POOL_MEMBER_TIER_KEY) {
             None => None,
+            // A word is the member's label for hooks (docs/configuration.md, `tier`: the 1.5.5
+            // meaning), never a rung of the walk and never a refusal (ROOT-TERM-CUT G5).
+            Some(tier) if tier.is_string() => None,
             Some(tier) => Some(
                 tier.as_u64()
                     .and_then(|tier| u32::try_from(tier).ok())
