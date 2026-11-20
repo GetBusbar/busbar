@@ -318,6 +318,7 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                 deadline: cx.deadline,
                 stack: cx.stack,
                 out_of_process: false,
+                mono_ns: cx.mono_ns,
                 limits: inst.limits,
             };
             let mut drv = Driver::new(&*self.needs, caller);
@@ -366,6 +367,7 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                 deadline: cx.deadline,
                 stack: cx.stack,
                 out_of_process: false,
+                mono_ns: cx.mono_ns,
                 limits: inst.limits,
             };
             let mut drv = Driver::new(&*self.needs, caller);

@@ -90,6 +90,7 @@ pub fn plane() -> Caller<'static> {
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }

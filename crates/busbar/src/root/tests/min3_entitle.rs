@@ -28,6 +28,7 @@ fn plane() -> Caller<'static> {
         deadline: Instant::now(),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: Default::default(),
     }
 }
