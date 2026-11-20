@@ -105,14 +105,16 @@ fn the_settings_door_refuses_a_patch_that_sets_a_removed_key() {
 #[test]
 fn the_settings_door_names_only_the_callers_own_key_and_never_a_value() {
     const REDACTED: &str = "patched configuration failed boot parsing";
-    // Named by the patch's own path: quoted, and the value it set is not.
+    // Named by the patch's own path: quoted, and the value it set is not. (`hooks.<h>` is a
+    // boot-parsed core section; `child_dispatch` is a live key there now, so the named key is one
+    // no hook definition has.)
     let err = composed(
         "redact-named",
-        serde_json::json!({"set": {"/plugins/logs": "CANARY-VALUE-1"}}),
+        serde_json::json!({"set": {"/hooks/h/no_such_hook_key": "CANARY-VALUE-1"}}),
     )
-    .expect_err("the removed key is refused");
+    .expect_err("the unknown key is refused");
     assert!(
-        err.contains(&format!("{REDACTED}: unknown field `logs`")),
+        err.contains(&format!("{REDACTED}: unknown field `no_such_hook_key`")),
         "{err}"
     );
     assert!(!err.contains("CANARY-VALUE-1"), "a value was quoted: {err}");
