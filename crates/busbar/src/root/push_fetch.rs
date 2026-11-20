@@ -14,10 +14,12 @@
 //!   which the connector reads off the head.
 //! - A destination the guard refuses, or a certificate the trust store does not accept, is `Refused` (never retried);
 //!   a connect, exchange or deadline failure is a transient `Failed`.
-//! - A push pinned to an operator CA (`pinned_roots`) must trust that CA alone. Until the connector can dial with
-//!   pinned roots only, such a fetch is refused, never delivered against the public roots.
+//! - A push pinned to an operator CA (`pinned_roots`) trusts that CA alone: it rides a Need of its own, declared once
+//!   per CA with [`DeclaredConns::declare_pinned`] (no platform root, no trust-store selection). A CA the connector
+//!   cannot pin is refused, never delivered against the public roots.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use busbar_contract::conn::codes::{
@@ -32,13 +34,17 @@ use busbar_contract::secure::SecureVec;
 use busbar_kernel::plane_driver::port_fetch::{PlaneFetch, PlaneFetchReply, PlaneFetchRequest};
 use busbar_kernel::retry::PortError;
 use busbar_plugin_abi::fail::failed::{F_PROTOCOL, F_TIMEOUT, F_UNAVAILABLE};
-use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_UNSUPPORTED};
+use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::need::egress;
 use busbar_plugin_abi::records::tag;
+use busbar_ports::binder::TrustAnchor;
 
 /// The Need a maintenance fetch rides under the root's owner (`cimd` holds 0, the plugin download 1).
 pub(crate) const PUSH_NEED: NeedId = NeedId(2);
+
+/// The first Need a pinned CA rides; each distinct CA (by its digest) takes the next.
+const FIRST_PINNED_NEED: u32 = PUSH_NEED.0 + 1;
 
 /// The bytes one read takes from the connection.
 const READ_CHUNK: usize = 16 * 1024;
@@ -70,6 +76,8 @@ pub(crate) struct ConnectorPlaneFetch {
     owner: InstanceId,
     declared: Arc<dyn DeclaredConns>,
     conns: Arc<dyn PollConns>,
+    /// The Need each pinned CA rides, by the CA's digest: declared once, on its first delivery.
+    pinned: Mutex<HashMap<[u8; 32], NeedId>>,
 }
 
 impl ConnectorPlaneFetch {
@@ -92,7 +100,44 @@ impl ConnectorPlaneFetch {
             owner,
             declared,
             conns,
+            pinned: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The Need `anchor` (a pinned operator CA) rides, declared with it as its only roots on first use.
+    fn pinned_need(&self, anchor: &TrustAnchor) -> Result<NeedId, PortError> {
+        let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(need) = pinned.get(&anchor.sha256) {
+            return Ok(*need);
+        }
+        let need = u32::try_from(pinned.len())
+            .ok()
+            .and_then(|held| FIRST_PINNED_NEED.checked_add(held))
+            .map(NeedId)
+            .ok_or_else(|| refused(R_DENIED, "no Need is left for another pinned CA"))?;
+        self.declared
+            .declare_pinned(self.owner, need, &push_need(), &anchor.der)
+            .map_err(|_| {
+                refused(
+                    R_DENIED,
+                    "the pinned CA is not a usable trust anchor for the delivery",
+                )
+            })?;
+        pinned.insert(anchor.sha256, need);
+        Ok(need)
+    }
+
+    /// The Need a fetch rides: its pinned CA's own, else the public one (declared on first use).
+    fn need_for(&self, pinned: Option<&TrustAnchor>) -> Result<NeedId, PortError> {
+        if let Some(anchor) = pinned {
+            return self.pinned_need(anchor);
+        }
+        if self.declared.declared(self.owner, PUSH_NEED) != Some(Ok(())) {
+            self.declared
+                .declare(self.owner, PUSH_NEED, &push_need(), None, None)
+                .map_err(|_| refused(R_DENIED, "the fetch's need was refused"))?;
+        }
+        Ok(PUSH_NEED)
     }
 }
 
@@ -147,12 +192,6 @@ impl PlaneFetch for ConnectorPlaneFetch {
         request: PlaneFetchRequest<'a>,
     ) -> BoxFut<'a, Result<PlaneFetchReply, PortError>> {
         Box::pin(async move {
-            if request.pinned_roots.is_some() {
-                return Err(refused(
-                    R_UNSUPPORTED,
-                    "a delivery pinned to an operator CA is not dialled by this build",
-                ));
-            }
             if request.egress != egress::OPEN_WEB {
                 return Err(refused(R_DENIED, "core's fetch rides the open web only"));
             }
@@ -167,11 +206,7 @@ impl PlaneFetch for ConnectorPlaneFetch {
                 return Err(failed(F_TIMEOUT, "the fetch had no time left"));
             }
             let deadline = tokio::time::Instant::from_std(who.deadline);
-            if self.declared.declared(self.owner, PUSH_NEED) != Some(Ok(())) {
-                self.declared
-                    .declare(self.owner, PUSH_NEED, &push_need(), None, None)
-                    .map_err(|_| refused(R_DENIED, "the fetch's need was refused"))?;
-            }
+            let need = self.need_for(request.pinned_roots)?;
             let mut fields: Vec<(&str, &[u8])> = Vec::new();
             for rec in request.headers {
                 let rec = rec.map_err(|_| refused(R_INVALID, "malformed request headers"))?;
@@ -188,7 +223,7 @@ impl PlaneFetch for ConnectorPlaneFetch {
                 .conns
                 .open(
                     self.owner,
-                    PUSH_NEED,
+                    need,
                     &OpenDesc {
                         target: request.url,
                         fields: &fields,
@@ -202,7 +237,7 @@ impl PlaneFetch for ConnectorPlaneFetch {
                 .map_err(|error| match error {
                     ConnError::Timeout => failed(F_TIMEOUT, "the callback did not answer in time"),
                     ConnError::Fault => failed(F_UNAVAILABLE, "the host failed the fetch"),
-                    _ => before_a_line(self.declared.refusal(self.owner, PUSH_NEED)),
+                    _ => before_a_line(self.declared.refusal(self.owner, need)),
                 })?;
             let held = Held { fetch: self, conn };
             self.answer(&held, request.max_body, deadline).await
