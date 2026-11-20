@@ -560,8 +560,8 @@ impl ChannelAccounts {
 /// One admitted MIN-3 plane image: its identity and its signed manifest's `alias` (today's plane name, IF §12.10:
 /// `llm`, `mcp`, `a2a`, `streaming`, `decisions`; empty when the manifest states none).
 pub(crate) struct PlaneImage {
-    identity: String,
-    alias: String,
+    pub(super) identity: String,
+    pub(super) alias: String,
 }
 
 /// The plane instances the admitted MIN-3 plane images make (W2-SW-PLANE). The operator serves a plane by serving it
@@ -572,7 +572,7 @@ pub(crate) struct PlaneImage {
 /// its `accept` is its own section's `insecure_transport` (TRANSPORT-SECURITY-POLICY §4, AGREED 2026-11-16), which
 /// the config read lifted off the section into `accepted` (keyed (instance, instance)), so the bag never carries
 /// it. Two images answering one name are refused.
-fn plane_instances(
+pub(super) fn plane_instances(
     images: &[PlaneImage],
     sections: &std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
     accepted: &busbar_kernel::config::min3::InsecureTransportMap,
