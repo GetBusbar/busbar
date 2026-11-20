@@ -24,7 +24,7 @@ mod registration;
 use registration::SelectedCommand;
 #[path = "request_section_pools.rs"]
 mod sections;
-pub use sections::{declared_groups, DeclaredGroup, SectionPool};
+pub use sections::{declared_groups, group_entries, DeclaredGroup, SectionPool};
 #[path = "request_current.rs"]
 mod current;
 
