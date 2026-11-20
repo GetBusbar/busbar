@@ -2530,9 +2530,10 @@ advanced:
         busbar_contract::yaml::from_str(yaml).expect("current management and transport keys parse");
     assert!(d.config.locked);
     assert_eq!(d.providers_file.as_deref(), Some("catalog.yaml"));
-    assert!(
-        d.advanced.worker_threads.is_some(),
-        "the removed key is accepted"
+    assert_eq!(
+        d.advanced.worker_threads,
+        std::num::NonZeroUsize::new(3),
+        "the worker count is read"
     );
     assert!(d.outbound.http1_only, "the old key is carried to outbound");
     assert!(

@@ -1403,13 +1403,32 @@ impl ProbeFar for EgressProbes {
         let Some(selected) = self.members.get(member) else {
             return;
         };
+        let breaker = (self.egress.breaker)();
         let outcome = match outcome {
             ProbeOutcome::Healthy => Outcome::Success,
             ProbeOutcome::Unhealthy => Outcome::Transient { retry_after: None },
             ProbeOutcome::Declined => return,
+            // The plane's verdict, read as the request path reads it (`failed`): its fault and its own wait.
+            ProbeOutcome::Failed(failure) => {
+                breaker
+                    .classify(
+                        selected.destination,
+                        busbar_kernel_egress::ports::UpstreamStatus {
+                            fault: busbar_contract::transport::wire::WireFault::from_code(
+                                fault_of(&failure),
+                            ),
+                            retry_after: (failure.retry_after_s > 0)
+                                .then_some(failure.retry_after_s),
+                            ..busbar_kernel_egress::ports::UpstreamStatus::default()
+                        },
+                    )
+                    .outcome
+            }
+            // The plane stated no reading: the far end's own, by the request path's table.
+            ProbeOutcome::Read(outcome) => outcome,
         };
         let token = Pass::<Route>::mint_bound(self.kernel.seal(), self.kernel.next_call());
-        (self.egress.breaker)().probed(
+        breaker.probed(
             selected.destination,
             outcome,
             self.egress.clock.now().wall_ns / 1_000_000_000,
