@@ -917,6 +917,9 @@ crate::kind! {
         /// Target.flags: TGT_SIGHT = a sighting probe (the trust book says this upstream is due): `probe`
         /// encodes the listing call, and `end` answers SIGHT.
             TGT_SIGHT: u32 = 1;
+        /// Target.flags: TGT_CALLER_OWNED = core set it because this attempt presents the caller's own
+        /// credential (upstream credentials in passthrough, or an outbound binding in caller mode).
+            TGT_CALLER_OWNED: u32 = 2;
             FWD_STREAM: u32 = 1;
         /// PlaneReq.flags: RQ_PROJECT = add PJ_* facts and one CONVERSATION to the request answer (core sets
         /// it only when a hook on this route needs them). Round 10: RQ_RECOVERY = core originated this request

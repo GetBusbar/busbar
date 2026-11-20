@@ -604,7 +604,9 @@ impl Node {
         reply.json()["items"]
             .as_array()
             .unwrap_or_else(|| panic!("a records page has items: {}", reply.text()))
-            .clone()
+            .iter()
+            .cloned()
+            .collect()
     }
 
     /// The key's records once it has at least `count` of them: a unit's record is sealed after
