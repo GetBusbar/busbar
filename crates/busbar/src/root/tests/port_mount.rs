@@ -1056,7 +1056,8 @@ mod native_route_plan {
         .unwrap();
         let (status, body) = refusal_at(&plan, "/mcp").await;
         assert_eq!(status, 413);
-        let rpc: serde_json::Value = serde_json::from_slice(&body).expect("a JSON body");
+        use busbar_contract::json::JsonValueTrait as _;
+        let rpc = busbar_contract::json::parse_value(&body).expect("a JSON body");
         assert_eq!(rpc["jsonrpc"], "2.0");
         assert!(rpc["error"]["code"].is_i64(), "{rpc}");
         assert_ne!(body, OVERSIZED.as_bytes(), "not core's plain refusal text");
