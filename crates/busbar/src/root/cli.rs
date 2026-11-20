@@ -586,6 +586,7 @@ pub(crate) async fn validate_config_command() -> i32 {
         &config_path,
         providers_override.is_some(),
         ignore_overlay,
+        "validated",
     ) {
         Ok(lines) => {
             for line in lines {
@@ -707,11 +708,31 @@ pub(crate) async fn validate_config_command() -> i32 {
 
 const LIST_PLUGINS_HEADER: &str = "FILE                               NAME                     ALIAS        KIND   VERSION   SIGNATURE                STATUS";
 
+/// `--list-plugins`'s read rules: the document boot runs in place of config.yaml (an unstamped
+/// config's upgrade, planned and held in memory by [`crate::root::migrate::plan_for_validate`]), else
+/// the file. The inventory judges no configuration.
+struct InventoryRead;
+
+impl busbar_kernel::appbuild::RootRules for InventoryRead {
+    fn check(&self, _: &config::RootCfg) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn held_document(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<busbar_contract::secure::SecureString> {
+        crate::root::migrate::held(path)
+    }
+}
+
 /// The plugins block and store reference `--list-plugins` inventories against.
 ///
 /// A config file that exists but cannot be read, parsed or env-substituted is refused (BUSBAR-3016):
 /// inventorying the default plugins dir would describe a directory the deployment does not use. The
 /// default block applies only when there is no config file at the resolved path (a bare inventory).
+/// Old settings are migrated, never refused (UD-66): an unstamped (1.5.5) config.yaml is inventoried as
+/// boot runs it, the document boot's migration plans in memory, and nothing is written.
 fn list_plugins_config(
     config_path: &std::path::Path,
     providers: Option<&std::path::Path>,
@@ -723,6 +744,21 @@ fn list_plugins_config(
         );
         return Ok((config::PluginsCfg::default(), None));
     }
+    // Report mode: a plan the migration refuses (boot would refuse it in the same words) is printed as
+    // an inventory line, and the document is then read as written.
+    match crate::root::migrate::plan_for_validate(
+        config_path,
+        providers.is_some(),
+        false,
+        "inventoried",
+    ) {
+        Ok(lines) => {
+            for line in lines {
+                println!("migration: {line}");
+            }
+        }
+        Err(refusal) => println!("migration: {refusal}"),
+    }
     // Report mode: the inventory never refuses for the grammar and runs no phase 1 of its own (it is
     // manifest-only, docs/plugins.md "Inspecting and validating"). The config is typed under the grammar
     // process start judged for this same file; when start refused (an invalid archive, a conflict) it is
@@ -733,7 +769,7 @@ fn list_plugins_config(
         providers,
         false,
         config::EnvSubst::Lenient,
-        &busbar_kernel::appbuild::AcceptAll,
+        &InventoryRead,
         busbar_kernel::appbuild::DocumentPatchLoad {
             patch: None,
             providers_patch: None,
