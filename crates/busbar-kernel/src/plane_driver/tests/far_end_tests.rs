@@ -338,7 +338,7 @@ impl PollConns for Table {
             ));
         }
         Ok(HeadDefaults {
-            lines,
+            lines: lines.into(),
             states_length: self.states_length.load(std::sync::atomic::Ordering::SeqCst),
         })
     }
