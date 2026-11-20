@@ -258,10 +258,17 @@ pub struct AdvancedCfg {
     /// admitted under. A configuration without the key behaves as `false`.
     #[serde(default)]
     pub wait_for_commit: bool,
-    /// REMOVED (was the data-plane worker count; the engine runs [`data_workers`]): accepted from
-    /// an old configuration, ignored, never written back; named by [`AdvancedCfg::removed`].
-    #[serde(default, skip_serializing)]
-    pub worker_threads: Option<serde::de::IgnoredAny>,
+    /// The data-plane worker count (`advanced.worker_threads`), a positive integer: `0`, a
+    /// negative number and a non-number are refused when the configuration is read, naming the
+    /// key. Read once at start ([`resolve_data_workers`]): `BUSBAR_WORKER_THREADS` wins over it,
+    /// it wins over `TOKIO_WORKER_THREADS`, and absent means the cores this process may use
+    /// ([`data_workers`]). Not in the settings patch: a running engine cannot change it.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_worker_threads",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub worker_threads: Option<std::num::NonZeroUsize>,
     /// MOVED to `outbound.http1_only`.
     #[serde(default, skip_serializing)]
     pub upstream_http1_only: Option<bool>,
