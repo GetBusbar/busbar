@@ -577,6 +577,12 @@ path = "tests/provider_key_never_surfaces.rs"
 name = "apply_serves_the_new_providers_and_pools"
 path = "tests/apply_serves_the_new_providers_and_pools.rs"
 
+# Boots the real binary on a 1.5.5 document with a per-request fee through the first boot's upgrade,
+# and reads one request's exact charge through the admin usage view.
+[[test]]
+name = "e2e_1_5_5_fee_migrates"
+path = "tests/e2e_1_5_5_fee_migrates.rs"
+
 # Boots the image's shipped default, which names the operator credential (`admin-tokens`).
 [[test]]
 name = "default_config_no_outbound"
