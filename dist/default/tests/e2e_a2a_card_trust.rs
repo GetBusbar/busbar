@@ -62,8 +62,9 @@ fn signed_card(version: &str, signer: &SigningKey) -> Value {
             { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
         ],
     });
-    // a built object keeps its members in key order (the JSON facade's `sort_keys`): the compact text is the card's canonical (RFC 8785) form,
-    // every member here being ASCII text, an array or an object.
+    // A built object keeps its members in key order (the JSON facade's `sort_keys`): the compact
+    // text is the card's canonical (RFC 8785) form, every member here being ASCII text, an array
+    // or an object.
     let payload = card.to_string();
     let protected =
         URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "billing-1" }).to_string());
