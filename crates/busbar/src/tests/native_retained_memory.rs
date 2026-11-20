@@ -132,8 +132,15 @@ fn live_heap() -> i128 {
         + stats.bytes_reallocated as i128
 }
 
-/// `calls` priced anonymous chat calls on [`POOL`], [`CLIENTS`] at a time; every one is answered 200.
-async fn serve(client: &reqwest::Client, addr: std::net::SocketAddr, calls: usize) {
+/// `calls` anonymous chat calls naming `model`, [`CLIENTS`] at a time: every one is served (200)
+/// when `served`, every one refused otherwise.
+async fn serve(
+    client: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    model: &'static str,
+    served: bool,
+    calls: usize,
+) {
     let mut clients = tokio::task::JoinSet::new();
     for lane in 0..CLIENTS {
         let client = client.clone();
@@ -143,18 +150,18 @@ async fn serve(client: &reqwest::Client, addr: std::net::SocketAddr, calls: usiz
                 let response = client
                     .post(format!("http://{addr}/v1/chat/completions"))
                     .json(&serde_json::json!({
-                        "model": POOL,
+                        "model": model,
                         "messages": [{"role": "user", "content": "hi"}],
                     }))
                     .send()
                     .await
                     .expect("the chat call is answered");
-                let status = response.status();
+                let answered = response.status();
                 let body = response.bytes().await.expect("the whole answer reads");
                 assert_eq!(
-                    status,
-                    200,
-                    "every call is served: {}",
+                    answered == 200,
+                    served,
+                    "every call is served (200) or every call refused ({answered}): {}",
                     String::from_utf8_lossy(&body)
                 );
             }
@@ -231,10 +238,17 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
             .build()
             .expect("the client builds");
 
-        serve(&client, addr, WARM).await;
+        serve(&client, addr, POOL, true, WARM).await;
         let (warm, warm_held) = settled_heap(&fixture).await;
-        serve(&client, addr, CALLS).await;
+        // Bisection: refused calls (no route serves the model: sealed and audited, no upstream,
+        // no money) before the priced ones.
+        serve(&client, addr, "no-such-model", false, CALLS).await;
+        let (refused, refused_held) = settled_heap(&fixture).await;
+        let per_refused = (refused - warm) / CALLS as i128;
+        let warm = refused;
+        serve(&client, addr, POOL, true, CALLS).await;
         let (last, last_held) = settled_heap(&fixture).await;
+        println!("native_retained_memory: {per_refused} B a refused call ({refused_held})");
 
         let per_call = (last - warm) / CALLS as i128;
         println!(
@@ -244,7 +258,8 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
         );
         assert!(
             per_call < PER_CALL_BOUND,
-            "each served call left {per_call} B of live heap behind (bound {PER_CALL_BOUND} B): \
+            "each served call left {per_call} B of live heap behind (bound {PER_CALL_BOUND} B; a \
+             refused call {per_refused} B): \
              {warm} B after {WARM} calls ({warm_held}), {last} B after {CALLS} more \
              ({last_held})"
         );
