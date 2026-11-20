@@ -1056,12 +1056,14 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
                     .clone(),
             )
             .ok_or_else(SelectedSendError::internal)?;
+        s.open_attempt(far);
         let sent = far.send_selected(s.token, request, &mut handoff).await;
         let attempt = handoff.take_committed()?;
         Ok(SelectedOpen {
             opened: if sent {
-                read_open(far, s.token).await
+                read_open(far, s.token, Some(&s.attempt)).await
             } else {
+                s.attempt_failed(far);
                 Err(SendFailed)
             },
             attempt,
