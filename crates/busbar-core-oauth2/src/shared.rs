@@ -365,11 +365,9 @@ impl<R> Swap<R> {
 }
 
 struct Pending {
-    /// Its place in submission order (the pending list keeps that order): what `settle` walks
-    /// the list by.
-    seq: u64,
     state: tokio::sync::Mutex<PendingState>,
-    /// Where this entry is listed: its place in submit order, never reused.
+    /// Where this entry is listed: its place in submit order, never reused (what `settle` walks
+    /// the list by).
     seq: u64,
     /// The receipt identity (a held class-M op), kept with the request until the definitive
     /// decision drops both.
