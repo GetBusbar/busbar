@@ -35,7 +35,7 @@ async fn test_api_root_unmatched_paths_speak_the_admin_envelope() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     let (addr, handle, _book) =
-        crate::distribution::rig::actual_root_unhydrated(document, &directory, &module).await;
+        crate::distribution::rig::actual_root(document, &directory, &module).await;
     let client = reqwest::Client::new();
     for path in ["/api/v1/admin/nonexistent", "/api/junk"] {
         let r = client
@@ -99,7 +99,7 @@ async fn an_unmatched_admin_path_reads_no_body() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     let (addr, handle, _book) =
-        crate::distribution::rig::actual_root_unhydrated(document, &directory, &module).await;
+        crate::distribution::rig::actual_root(document, &directory, &module).await;
     let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
     let head =
         "POST /api/v1/admin/nonexistent HTTP/1.1\r\nhost: x\r\nauthorization: Bearer admintok\r\n\
@@ -146,7 +146,7 @@ async fn test_admin_v1_admin_auth_read() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     let (addr, handle, _book) =
-        crate::distribution::rig::actual_root_unhydrated(document, &directory, &module).await;
+        crate::distribution::rig::actual_root(document, &directory, &module).await;
     let client = reqwest::Client::new();
     let body = json::parse_value(
         &client
