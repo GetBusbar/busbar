@@ -638,10 +638,6 @@ impl RequestAdmission {
             .is_ok()
     }
 
-    pub(crate) fn principal(&self, principal: &str) {
-        self.inner.pending.set_principal(principal);
-    }
-
     /// Finish a host refusal before the teller has taken ownership.
     pub fn refuse(
         &self,
@@ -1418,38 +1414,6 @@ struct SignedAnswer {
 }
 
 pub type SignedIngress = Arc<dyn Fn(&App, &str) -> bool + Send + Sync>;
-
-struct FieldBytes(busbar_contract::secure::SecureVec);
-
-impl AsRef<[u8]> for FieldBytes {
-    fn as_ref(&self) -> &[u8] {
-        self.0.as_slice()
-    }
-}
-
-/// The served (stripped) head converted back to HTTP for the operator adapter: a different input
-/// from the unit's original, so it is not the unit's [`Derived`] map.
-pub(crate) fn served_header_map(head: &Head) -> axum::http::HeaderMap {
-    busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::ServedHeaderMap);
-    build_header_map(head)
-}
-
-fn build_header_map(head: &Head) -> axum::http::HeaderMap {
-    let mut headers = axum::http::HeaderMap::new();
-    for (n, v) in &head.fields {
-        if let (Ok(n), Ok(v)) = (
-            axum::http::HeaderName::from_bytes(n.as_bytes()),
-            axum::http::HeaderValue::from_maybe_shared(bytes::Bytes::from_owner(FieldBytes(
-                busbar_contract::secure::SecureVec::from(v.as_slice()),
-            ))),
-        ) {
-            let mut v = v;
-            v.set_sensitive(true);
-            headers.append(n, v);
-        }
-    }
-    headers
-}
 
 /// A verdict as the kernel acts on it. `DECISION_STOP` stops the request whatever the verdict beside
 /// it (abi/auth: "the transport stops the request"), so an identity or a pass with it is a
