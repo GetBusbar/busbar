@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! THE PER-REQUEST WORK-BUDGET GATE (REQUEST-PATH-BUDGET, decision 206; OWED-095 G:46, G:47).
+//!
+//! One keyed OpenAI chat request, buffered and streamed, through the real native data listener on
+//! the shared native-listener fixture (`native_listener_fixture.rs`): the keys chain, the linked
+//! LLM plane serving one model from a loopback far end, priced by a stated card with a flat fee,
+//! the application Store and its money book, the node the listener installs the unit on and the
+//! process pulse that retires it. Counts the work it does, not how long it takes, and fails when
+//! any count is above `perf/work-budget.toml`. An item with no entry there is measured and printed
+//! (`WORK-COUNT section=<s> <item>=<n>`), not enforced.
+//!
+//! Counted (`busbar_contract::work_count`): heap allocations (this test build's counting global
+//! allocator, `crate::GLOBAL`), plugin crossings (at the loader boundary, `Work::Crossing`), store
+//! round trips (`Work::StoreRoundTrip`, requests submitted to the store plugin and answered) and
+//! clock reads (`Work::ClockRead`). A request is counted from the moment it is sent until its unit
+//! is retired from the node and its one audit record is sealed: its answer, its money and its
+//! record are all part of its work. A request's count is the lowest of [`RUNS`] identical requests
+//! after [`WARM`] warm-up requests, so lazy first-use work, and background work that lands in only
+//! some of the runs, do not raise it.
+//!
+//! The counters are process-wide statics, so a count is this request's work only while no other
+//! test shares the process: every fixture test runs alone in its own child process
+//! (`native_listener_fixture::in_own_process`), and the loopback client and far end run in it too
+//! (the same in every run, so they never move a count between changes that do not touch them).
+
+use super::*;
+
+use crate::native_listener_fixture::{with_native_fixture_serving, NativeFixture, RateCard};
+use busbar_contract::work_count::Tally;
+
+const BUDGET: &str = include_str!("../../../../perf/work-budget.toml");
+
+/// Requests answered before counting, to take first-use work out of the measurement.
+const WARM: usize = 1;
+/// Requests counted; each count is the lowest of these.
+const RUNS: usize = 3;
+/// How long one counted unit may take to retire and seal (the process pulse ticks every
+/// `busbar_kernel::host_records::FLUSH_INTERVAL`).
+const SETTLE: Duration = Duration::from_secs(10);
+
+/// The counted items, in the order they are reported, with their names in the budget file.
+const ITEMS: [&str; 4] = [
+    "allocations",
+    "plugin_crossings",
+    "store_round_trips",
+    "connector_clock_reads",
+];
+
+/// The model the fixture's plane serves, keyed in the stated card.
+const MODEL: &str = "fixture-model";
+/// The flat fee the card states (cents per request): every counted unit is billed.
+const PER_REQUEST_FEE: i64 = 1;
+const INPUT: u64 = 11;
+const OUTPUT: u64 = 7;
+
+/// The two served ends the gate counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fixture {
+    /// The whole loop, delivered, buffered.
+    BufferedOk,
+    /// The same loop answered as a server-sent event stream, its usage in the last event.
+    StreamedOk,
+}
+
+impl Fixture {
+    fn body(self) -> serde_json::Value {
+        serde_json::json!({
+            "model": MODEL,
+            "stream": self == Fixture::StreamedOk,
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+    }
+
+    /// The far end's whole HTTP/1.1 reply.
+    fn reply(self) -> String {
+        let (content_type, body) = match self {
+            Fixture::BufferedOk => (
+                "application/json",
+                serde_json::json!({
+                    "id": "chatcmpl-budget", "object": "chat.completion", "created": 0,
+                    "model": MODEL,
+                    "choices": [{"index": 0, "finish_reason": "stop",
+                                 "message": {"role": "assistant", "content": "hello"}}],
+                    "usage": {"prompt_tokens": INPUT, "completion_tokens": OUTPUT,
+                              "total_tokens": INPUT + OUTPUT}
+                })
+                .to_string(),
+            ),
+            Fixture::StreamedOk => (
+                "text/event-stream",
+                [
+                    serde_json::json!({"id": "chatcmpl-budget", "object": "chat.completion.chunk",
+                                       "created": 0, "model": MODEL,
+                                       "choices": [{"index": 0, "delta": {"role": "assistant",
+                                                                          "content": "hello"}}]})
+                    .to_string(),
+                    serde_json::json!({"id": "chatcmpl-budget", "object": "chat.completion.chunk",
+                                       "created": 0, "model": MODEL,
+                                       "choices": [{"index": 0, "delta": {},
+                                                    "finish_reason": "stop"}],
+                                       "usage": {"prompt_tokens": INPUT,
+                                                 "completion_tokens": OUTPUT,
+                                                 "total_tokens": INPUT + OUTPUT}})
+                    .to_string(),
+                    "[DONE]".to_owned(),
+                ]
+                .iter()
+                .map(|event| format!("data: {event}\n\n"))
+                .collect(),
+            ),
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\
+             connection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+}
+
+/// A loopback far end answering every request with `reply`; its URL and its task.
+async fn far_end(reply: String) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the loopback far end");
+    let url = format!("http://{}", listener.local_addr().expect("its address"));
+    let reply: Arc<str> = reply.into();
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut conn, _)) = listener.accept().await else {
+                return;
+            };
+            let reply = Arc::clone(&reply);
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if conn.read(&mut byte).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                let length = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                if conn.read_exact(&mut body).await.is_err() {
+                    return;
+                }
+                let _ = conn.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    (url, task)
+}
+
+fn item(work: Tally, name: &str) -> u64 {
+    match name {
+        "allocations" => work.allocations,
+        "plugin_crossings" => work.crossings,
+        "store_round_trips" => work.store_round_trips,
+        "connector_clock_reads" => work.clock_reads,
+        other => unreachable!("not a counted item: {other}"),
+    }
+}
+
+/// One section of the budget file: `name = number` lines under `[section]`. An item with no line
+/// has no budget yet: it is measured and reported, not enforced.
+fn budget(section: &str) -> [Option<u64>; ITEMS.len()] {
+    let mut current = "";
+    let mut out = [None; ITEMS.len()];
+    for line in BUDGET.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            current = name.trim();
+            continue;
+        }
+        if current != section {
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .unwrap_or_else(|| panic!("perf/work-budget.toml: `{line}` is not `name = number`"));
+        let value: u64 = value
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("perf/work-budget.toml: `{line}` is not a whole number"));
+        let at = ITEMS
+            .iter()
+            .position(|name| *name == key.trim())
+            .unwrap_or_else(|| {
+                panic!("perf/work-budget.toml: unknown count `{key}` in [{section}]")
+            });
+        assert!(
+            out[at].replace(value).is_none(),
+            "perf/work-budget.toml: `{key}` named twice in [{section}]"
+        );
+    }
+    out
+}
+
+/// The sealed audit records the money book holds, counted without copying them.
+fn sealed_count(fixture: &NativeFixture) -> usize {
+    fixture
+        .book
+        .durability
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .audit_records()
+        .len()
+}
+
+/// One request on `key`, counted from its send until its unit is retired and its one record is
+/// sealed.
+async fn counted(
+    fixture: &NativeFixture,
+    client: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    key: &str,
+    shape: Fixture,
+) -> Tally {
+    let body = shape.body().to_string();
+    let sealed_before = sealed_count(fixture);
+    let before = Tally::now();
+    let response = client
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .bearer_auth(key)
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .expect("the native listener answers the chat call");
+    let status = response.status().as_u16();
+    let answer = response.bytes().await;
+    let settled = tokio::time::timeout(SETTLE, async {
+        while fixture.node.native_pending() != 0
+            || fixture.node.terminal_pending() != 0
+            || sealed_count(fixture) <= sealed_before
+        {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    let work = Tally::now().since(before);
+    let answer = answer.expect("the answer's body reads to its end");
+    assert_eq!(
+        status,
+        200,
+        "{shape:?} must be served to count its work: {}",
+        String::from_utf8_lossy(&answer)
+    );
+    assert!(
+        settled.is_ok(),
+        "{shape:?}: the unit retires and seals its record: {} installed, {} in the terminal book, \
+         {} records sealed since",
+        fixture.node.native_pending(),
+        fixture.node.terminal_pending(),
+        sealed_count(fixture) - sealed_before
+    );
+    assert_eq!(
+        sealed_count(fixture),
+        sealed_before + 1,
+        "{shape:?}: one request seals exactly one record"
+    );
+    work
+}
+
+/// Lowest count of each kind over [`RUNS`] requests, after [`WARM`] warm-up requests.
+async fn measure(fixture: &NativeFixture, shape: Fixture) -> Tally {
+    busbar_contract::work_count::count_allocations_through(|| {
+        let stats = crate::GLOBAL.stats();
+        stats.allocations as u64 + stats.reallocations as u64
+    });
+    let key = fixture.mint("work-budget").await;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+    let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+    let client = reqwest::Client::new();
+    for _ in 0..WARM {
+        let _ = counted(fixture, &client, addr, &key, shape).await;
+    }
+    let mut low = Tally {
+        allocations: u64::MAX,
+        crossings: u64::MAX,
+        store_round_trips: u64::MAX,
+        clock_reads: u64::MAX,
+    };
+    for _ in 0..RUNS {
+        let work = counted(fixture, &client, addr, &key, shape).await;
+        low.allocations = low.allocations.min(work.allocations);
+        low.crossings = low.crossings.min(work.crossings);
+        low.store_round_trips = low.store_round_trips.min(work.store_round_trips);
+        low.clock_reads = low.clock_reads.min(work.clock_reads);
+    }
+    shutdown_tx.send(()).expect("signal the listener to stop");
+    tokio::time::timeout(Duration::from_secs(2), serving)
+        .await
+        .expect("the listener stops once shutdown fires")
+        .expect("the listener task joins");
+    low
+}
+
+fn gate(section: &str, shape: Fixture, measured: Tally) {
+    // A served request enters its plane: a crossing count of 0 is a loader boundary that counts
+    // nothing, and a gate over it could never fail.
+    assert!(
+        measured.crossings > 0,
+        "[{section}] {shape:?}: no plugin crossing was counted for a served request; the loader \
+         boundary's Work::Crossing tally is not reached"
+    );
+    let budget = budget(section);
+    let mut over = Vec::new();
+    for (name, max) in ITEMS.iter().zip(budget) {
+        let got = item(measured, name);
+        // Fixed, greppable: one line per item, read to write the first budget.
+        println!("WORK-COUNT section={section} {name}={got}");
+        match max {
+            None => println!(
+                "work-budget [{section}] {shape:?}: {name} has no budget yet; measured, not \
+                 enforced (add `{name} = {got}` to perf/work-budget.toml)"
+            ),
+            Some(max) if got > max => over.push(format!("{name} = {got} (budget {max})")),
+            Some(max) if got < max => println!(
+                "work-budget [{section}] {shape:?}: {name} = {got} fell below its budget {max}; \
+                 lower perf/work-budget.toml to it in this change (budgets only ratchet down)"
+            ),
+            Some(_) => {}
+        }
+    }
+    assert!(
+        over.is_empty(),
+        "[{section}] {shape:?}: per-request work went UP; remove the work, never raise \
+         perf/work-budget.toml: {over:?}"
+    );
+}
+
+/// The card both requests are priced by: [`MODEL`] per token and a flat fee per request.
+fn card() -> RateCard {
+    RateCard {
+        lanes: serde_json::json!({ MODEL: { "units": { "input": 1, "output": 1, "cache_read": 0, "cache_write": 1 } } }),
+        per_request_fee: PER_REQUEST_FEE,
+    }
+}
+
+async fn run(section: &'static str, shape: Fixture) {
+    let (url, far_end_task) = far_end(shape.reply()).await;
+    with_native_fixture_serving(card(), MODEL, &url, |fixture| async move {
+        let measured = measure(&fixture, shape).await;
+        gate(section, shape, measured);
+    })
+    .await;
+    far_end_task.abort();
+}
+
+#[tokio::test]
+async fn a_buffered_openai_request_stays_within_its_work_budget() {
+    run("buffered", Fixture::BufferedOk).await;
+}
+
+#[tokio::test]
+async fn a_streamed_openai_request_stays_within_its_work_budget() {
+    run("streamed", Fixture::StreamedOk).await;
+}
