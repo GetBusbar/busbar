@@ -611,11 +611,13 @@ busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/b
 busbar-secret-env = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-env", rev = "656e02d6fee8788664b01499f5b1345cd50679be" }
 busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-file", rev = "718180b0729f4acf1a6328f0bc2b439b5a627bda" }
 # THE HTTP TRANSPORT (kind: transport), a MIN-3 image pulled at a pinned rev; the logic crate whose `PLUGIN` header
-# the root admits. The pin is the transport 2.0 image (its line/all head 01876b3f85, on the cohort SDK with the helper in busbar-plugin-abi feature `memio`): one output model, every byte
+# the root admits. The pin is the transport 2.0 image (its line/all head 7f70c4a933, on the cohort SDK with the helper in busbar-plugin-abi feature `memio`): one output model, every byte
 # either role writes a WIRE_PART naming its stream; an image before transport 2.0 is refused at load by its version.
 # It states D_IDLE: an HTTP/1.1 server session between messages lets go of hyper's connection at the idle notice
 # (`MemIo::retire_tasks`, which this tree's busbar-plugin-abi carries through the [patch] below).
-busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "21151d32b3c0c498a977d44a8ccfa7355f86733c" }
+# 7f70c4a933 (SPEED-INGRESS): a request makes no channel, no head buffer, no block per answer line and no
+# queue for a one-piece body; the stream table is searched by number, no hash per lookup.
+busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "7f70c4a933135d93e4dee785ad4270531ec0bcaa" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
