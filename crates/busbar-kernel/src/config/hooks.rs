@@ -256,6 +256,21 @@ pub fn is_reserved_hook_name(name: &str) -> bool {
         || crate::preflight::builtin_ranking_known(name)
 }
 
+/// RETIRING (ARCH-E13): the 1.5.5 hook-name word space, kept only until its readers (the
+/// `config` re-export and two frozen-word tests) move to [`is_reserved_hook_name`]; then deleted.
+/// Nothing at run time reads it.
+pub const FROZEN_HOOK_NAME_WORD_SPACE: &[&str] = &[
+    "cheapest",
+    "fastest",
+    "first",
+    "least_busy",
+    "nothing",
+    "reject",
+    "tokens",
+    "usage",
+    "weighted",
+];
+
 /// The runtime hook registry as config owns it: hook name to definition, read at boot and reload.
 pub type HookRegistry = std::collections::HashMap<String, HookCfg>;
 

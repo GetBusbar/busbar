@@ -13,7 +13,7 @@ use std::task::{Context, Poll, Waker};
 
 use busbar_plugin_abi::plane::{
     ATT_RETRY, CARRIER_WEBSOCKET, FC_SERVER, FROM_CLIENT, FROM_CORE, FROM_UPSTREAM, MSG_BINARY,
-    MSG_FIN, MSG_TEXT, P_BINARY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT, P_TIMER,
+    MSG_FIN, MSG_TEXT, P_BINARY, P_BODY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT, P_TIMER,
     SRC_REPORTED,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};

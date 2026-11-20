@@ -496,38 +496,19 @@ pub struct AuthPolicyCfg {
 /// limits: a login method's client credentials are its auth instance's own `settings`, declared and
 /// read by the plugin (KR-I9). `deny_unknown_fields`: a typo here must fail boot, not silently
 /// disable the button, and a 1.5.5 `client_id`/`client_secret` here is moved by migrate.
-#[derive(Debug, Deserialize, Clone, PartialEq)]
+/// It holds no secret, so its authoring form is its own serialization.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserLoginCfg {
     /// This provider's per-account failure ceiling for credential sign-in (1..=100), overriding
     /// `auth.login_limits.per_account.max_failures`. Set it below the directory's lockout
     /// threshold: `max_failures × ceil(directory reset window / failure_window) < threshold`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_failures: Option<u32>,
     /// This provider's failure window (`15m`, `1h`; 1m..=24h), overriding
     /// `auth.login_limits.per_account.window`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_window: Option<String>,
-}
-impl BrowserLoginCfg {
-    /// Borrow the exact authoring representation under concrete kernel authority.
-    pub fn authoring<'a>(
-        &'a self,
-        seal: &'a busbar_contract::caps::KernelSeal,
-    ) -> impl Serialize + 'a {
-        let _ = seal;
-        #[derive(Serialize)]
-        struct View<'a> {
-            #[serde(skip_serializing_if = "Option::is_none")]
-            max_failures: &'a Option<u32>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            failure_window: &'a Option<String>,
-        }
-        View {
-            max_failures: &self.max_failures,
-            failure_window: &self.failure_window,
-        }
-    }
 }
 
 /// One RESOLVED hosted-login method — the projection of an `identity-providers:` definition that
