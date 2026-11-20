@@ -212,8 +212,62 @@ impl RequestRoutes {
             section_pools: BTreeMap::new(),
             catalog_lanes,
             registration_lanes,
+            member_lanes,
             section_lanes: Vec::new(),
         })
+    }
+
+    /// Which walk holds the operator name `name`: the one lookup both admission and the
+    /// current-key re-check resolve through. Names are tried in a fixed order: the provider
+    /// catalog (until its planes register their members), the registration walk's own name, a
+    /// member group, then one registered member on its own. The catalog, the registration walk
+    /// and the groups never share a name (refused as the routes are built), so only a member
+    /// can share a name with a group; the group the operator named wins.
+    fn held(&self, name: &str) -> Option<Held<'_>> {
+        if let Some(catalog) = &self.catalog {
+            if let Some(walk) = catalog.select(name) {
+                let pool = catalog.pools().get_key_value(walk)?;
+                return Some(Held::Catalog(pool.0, pool.1));
+            }
+        }
+        let registration = self.registration.as_ref();
+        if registration.is_some_and(|registration| registration.pool == name) {
+            return Some(Held::Registration);
+        }
+        if self.section_pools.contains_key(name) {
+            return Some(Held::Section);
+        }
+        registration?
+            .members
+            .iter()
+            .position(|member| &*member.upstream == name)
+            .map(Held::Member)
+    }
+
+    /// The key's grants with the walk `walk_key` resolved for `domain` as that walk reaches it:
+    /// a member walked on its own reaches that member alone, judged on the member's own name
+    /// (and the unit's selection), whatever the key holds of the registration walk.
+    fn walk_grants(
+        &self,
+        key: &VirtualKey,
+        selection: Option<&SelectedResources>,
+        domain: &RequestDomain,
+        walk_key: &str,
+    ) -> MemberGrants {
+        let mut grants = self.member_grants(key, selection);
+        if let Some(Held::Member(at)) = self.held(domain.name()) {
+            let lanes = &self.member_lanes[at];
+            let reached = self.scope_admits(key, selection, domain.name())
+                && lanes.iter().all(|lane| {
+                    selection.is_none_or(|selected| selected.grants_member(walk_key, lane))
+                });
+            if reached {
+                grants.insert(shared(walk_key), Arc::clone(lanes));
+            } else {
+                grants.remove(walk_key);
+            }
+        }
+        grants
     }
 
     /// Whether a configured model (or a pool of them) routes to this seat: its provider catalog
