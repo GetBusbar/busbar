@@ -301,8 +301,14 @@ pub(super) struct Observed {
     pub(super) key: VirtualKey,
     pub(super) day: u64,
     pub(super) budget: BufferBudget,
+    /// This fixture's own node: the process node is shared by every test of the binary.
+    pub(super) node: Arc<crate::root::plane_node::Node>,
 }
 impl Observed {
+    /// The drain of this fixture's node, as `run` builds the process drain.
+    pub(super) fn drain(&self, clock: Arc<DrainClock>) -> ShutdownDrain {
+        ShutdownDrain::on_node(clock, Arc::clone(&self.node))
+    }
     pub(super) async fn requests(&self) -> u64 {
         self.core
             .ledger()
