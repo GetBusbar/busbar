@@ -899,7 +899,6 @@ impl crate::plane_driver::port_session::Effects for OneProbeEffects {
 /// of probes its setting states.
 #[tokio::test]
 async fn one_probe_round_reports_one_finding() {
-    use crate::probe::ProbeTarget as _;
     let transient = Outcome::Transient { retry_after: None };
     for (case, served, well, finding) in [
         ("served", true, true, Outcome::Success),

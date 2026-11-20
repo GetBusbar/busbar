@@ -946,7 +946,6 @@ async fn probe_round(
     busbar_kernel_egress::ports::DestinationId,
     busbar_kernel_egress::ports::Outcome,
 )> {
-    use crate::probe::ProbeTarget as _;
     use std::sync::Arc;
     let rig = crate::plane_driver::far_end::tests::ProbeEgress::answering(status);
     let probes = crate::plane_driver::port_probes::PortProbes::new(
