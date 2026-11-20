@@ -1543,6 +1543,9 @@ async fn an_adjust_naming_no_pool_moves_no_pool_bucket() {
 #[path = "ledger_ownership_cases.rs"]
 mod ledger_ownership_cases;
 
+#[path = "fleet_cap_cases.rs"]
+mod fleet_cap_cases;
+
 #[path = "ledger_correction_cases.rs"]
 mod ledger_correction_cases;
 
