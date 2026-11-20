@@ -752,7 +752,11 @@ async fn a_hook_that_asks_for_candidate_error_rate_is_shown_the_breakers_rate() 
 
     let fresh = recs_shown_with(&[busbar_contract::signal::Signal::CandidateErrorRate], None).await;
     assert_eq!(fresh.len(), 1);
-    assert_eq!(fresh[0].flags & C_HAS_ERROR_RATE, 0, "no history, no sample");
+    assert_eq!(
+        fresh[0].flags & C_HAS_ERROR_RATE,
+        0,
+        "no history, no sample"
+    );
     assert_eq!(fresh[0].error_rate_ppm, 0);
 }
 
