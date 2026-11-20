@@ -915,7 +915,7 @@ fn a_planes_inbound_need_binds_at_the_listen_its_block_states() {
     }
     fn plane_with(needs: Vec<ReadNeed>) -> Vec<Candidate> {
         vec![Candidate {
-            kind: KindCode::Plane,
+            kind: LoaderKind::Plane,
             name: "inst".into(),
             version: "1.0.0".into(),
             aliases: Vec::new(),
