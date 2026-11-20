@@ -294,6 +294,9 @@ impl Proxy {
     }
 }
 
+// The calls on a live plane session. Free functions: the session type is the ports crate's, so this
+// crate cannot add methods to it.
+
 pub fn upstream<'o>(
     s: &mut SessionHandle,
     buf: &'o mut PooledOut,
