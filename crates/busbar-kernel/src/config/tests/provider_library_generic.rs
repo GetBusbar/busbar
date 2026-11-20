@@ -1,26 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `providers:` is core's GENERIC connection library (ARCH-PLAN D2, D2a): an entry is core's connection fields
-//! plus keys the referencing plane owns, carried opaque and judged only by that plane's provider schema. A plane
-//! registration names an entry (`provider: <name>`) or writes the same core fields inline, and ONE resolver serves
-//! both. The two planes below are stand-ins: core knows neither, only that each states a schema.
+//! `providers:` is core's GENERIC connection library (ARCH-PLAN D2, D2a; DESIGN-REFINE PROVIDERS): an entry is
+//! core's connection fields plus keys a plane owns, carried opaque. The entry's `protocol` names the owning plane
+//! (the admitted plane declaring that dialect word), whose provider schema judges every plane-owned key, and only
+//! that plane's registrations may reference it. A registration names an entry (`provider: <name>`) or writes the
+//! same keys inline, and ONE resolver serves both. The planes below are stand-ins: core knows none of them, only
+//! the words each declares and the schema each states.
 
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
 use busbar_contract::provider_keys::{Key, ProviderKeys, Shape, Table};
 
-use super::resolve_connection as resolve_with_style;
-use super::{overlay_library, Connection, LIBRARY_CORE_KEYS};
-
-/// The resolver for a binding whose style declares no settings keys.
-fn resolve_connection(
-    library: &Map,
-    at: &str,
-    written: &Value,
-    schema: Option<&ProviderKeys>,
-) -> Result<Connection, Vec<String>> {
-    resolve_with_style(library, at, written, schema, &[])
-}
+use super::resolve_connection as resolve_full;
+use super::{
+    catalog_from_str, judge_catalog_file, judge_library, overlay_library, Connection, Library,
+    LibraryPlane, Referrer, LIBRARY_CORE_KEYS,
+};
 
 fn key(name: &str, shape: Shape) -> Key {
     Key {
@@ -45,37 +40,96 @@ fn schema(keys: Vec<Key>, deny_unknown: bool) -> ProviderKeys {
     }
 }
 
-/// A plane speaking a dialect word and an error map (the shape of a model-serving plane).
-fn dialect_plane() -> ProviderKeys {
+/// A model-serving plane's schema: an error map, a request path and a path base.
+fn model_schema() -> ProviderKeys {
     schema(
-        vec![key("protocol", Shape::Str), key("error_map", Shape::StrMap)],
+        vec![
+            key("error_map", Shape::StrMap),
+            key("path", Shape::Str),
+            key("path_base", Shape::Str),
+        ],
         true,
     )
 }
 
-/// A plane that owns no provider key at all (the shape of a tool-serving plane).
-fn keyless_plane() -> ProviderKeys {
+/// A tool-serving plane's schema: it owns no provider key at all.
+fn tool_schema() -> ProviderKeys {
     schema(Vec::new(), true)
+}
+
+/// The stand-in planes: `pools` speaks two words, `tools` exactly one.
+struct Planes {
+    models: ProviderKeys,
+    tools: ProviderKeys,
+}
+
+impl Planes {
+    fn new() -> Self {
+        Self {
+            models: model_schema(),
+            tools: tool_schema(),
+        }
+    }
+
+    fn admitted(&self) -> [LibraryPlane<'_>; 2] {
+        [
+            LibraryPlane {
+                block: "pools",
+                dialects: &["anthropic", "openai"],
+                schema: Some(&self.models),
+            },
+            LibraryPlane {
+                block: "tools",
+                dialects: &["mcp"],
+                schema: Some(&self.tools),
+            },
+        ]
+    }
 }
 
 fn map(value: Value) -> Map {
     value.as_object().expect("a map").clone()
 }
 
-fn library() -> Map {
+/// The catalog file: facts only.
+fn shipped() -> Map {
     map(json::json!({
         "anthropic": {
             "base_url": "https://api.anthropic.example",
             "protocol": "anthropic",
             "error_map": {"529": "overloaded"},
-            "auth": "anthropic-outbound",
         },
-        "anthropic-mcp": {
-            "url": "https://mcp.anthropic.example/mcp",
-            "auth": "anthropic-mcp-outbound",
-            "allow_private": false,
-        },
+        "anthropic-mcp": {"protocol": "mcp", "url": "https://mcp.anthropic.example/mcp"},
+        "typesafe": {"protocol": "jev", "base_url": "https://typesafe.example", "stray": 1},
     }))
+}
+
+/// The operator's document: the entries it deploys, each with its binding.
+fn deployed() -> Map {
+    map(json::json!({
+        "anthropic": {"auth": "anthropic-outbound"},
+        "anthropic-mcp": {"auth": "anthropic-mcp-outbound", "allow_private": false},
+    }))
+}
+
+/// Resolve `written` at `at` in `block`, among the stand-in planes, with no auth style keys.
+fn resolve_in(
+    library: &Library<'_>,
+    planes: &Planes,
+    block: &str,
+    at: &str,
+    written: &Value,
+) -> Result<Connection, Vec<String>> {
+    let admitted = planes.admitted();
+    let plane = *admitted
+        .iter()
+        .find(|p| p.block == block)
+        .expect("a stand-in block");
+    let referrer = Referrer {
+        plane,
+        admitted: &admitted,
+    };
+    resolve_full(library, at, written, Some(&referrer), &[])
 }
 
 fn text(c: &Connection, part: &str, key: &str) -> Option<String> {
@@ -85,15 +139,21 @@ fn text(c: &Connection, part: &str, key: &str) -> Option<String> {
 
 #[test]
 fn provider_library_generic_two_planes_one_resolver() {
-    let lib = library();
-    let tool = resolve_connection(
+    let (shipped, deployed, planes) = (shipped(), deployed(), Planes::new());
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
+    let tool = resolve_in(
         &lib,
+        &planes,
+        "tools",
         "tools.search",
         &json::json!({"provider": "anthropic-mcp"}),
-        Some(&keyless_plane()),
     )
     .expect("a tool registration naming a library entry resolves");
     assert_eq!(tool.provider.as_deref(), Some("anthropic-mcp"));
+    assert_eq!(tool.protocol.as_deref(), Some("mcp"));
     assert_eq!(
         text(&tool, "core", "url").as_deref(),
         Some("https://mcp.anthropic.example/mcp")
@@ -104,11 +164,12 @@ fn provider_library_generic_two_planes_one_resolver() {
     );
     assert!(tool.plane.is_empty(), "the tool plane owns no key here");
 
-    let model = resolve_connection(
+    let model = resolve_in(
         &lib,
+        &planes,
+        "pools",
         "pools.models.claude",
         &json::json!({"provider": "anthropic"}),
-        Some(&dialect_plane()),
     )
     .expect("a model naming a library entry resolves through the same resolver");
     assert_eq!(model.provider.as_deref(), Some("anthropic"));
@@ -118,14 +179,10 @@ fn provider_library_generic_two_planes_one_resolver() {
         Some("https://api.anthropic.example")
     );
     assert!(model.core.get(&"base_url").is_none());
-    assert!(
-        model.core.get(&"protocol").is_none(),
-        "core keeps no plane key"
-    );
-    assert_eq!(
-        text(&model, "plane", "protocol").as_deref(),
-        Some("anthropic")
-    );
+    // `protocol` is read by core (it names the owning plane) and handed over as the dialect, in neither map.
+    assert_eq!(model.protocol.as_deref(), Some("anthropic"));
+    assert!(model.core.get(&"protocol").is_none());
+    assert!(model.plane.get(&"protocol").is_none());
     assert!(model.plane.get(&"error_map").is_some());
     assert!(
         model.plane.get(&"auth").is_none(),
@@ -135,76 +192,480 @@ fn provider_library_generic_two_planes_one_resolver() {
 
 #[test]
 fn provider_library_generic_inline_is_an_unnamed_entry() {
-    let inline = resolve_connection(
-        &library(),
-        "agents.helper",
-        &json::json!({"url": "https://agent.example/a2a", "auth": "helper-outbound"}),
-        Some(&keyless_plane()),
+    let (shipped, deployed, planes) = (shipped(), deployed(), Planes::new());
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
+    let inline = resolve_in(
+        &lib,
+        &planes,
+        "tools",
+        "tools.helper",
+        &json::json!({"url": "https://agent.example/mcp", "auth": "helper-outbound"}),
     )
     .expect("inline core fields resolve as an unnamed entry");
     assert!(inline.provider.is_none());
+    assert_eq!(inline.protocol.as_deref(), Some("mcp"));
     assert_eq!(
         text(&inline, "core", "url").as_deref(),
-        Some("https://agent.example/a2a")
+        Some("https://agent.example/mcp")
     );
 }
 
 #[test]
-fn provider_library_generic_plane_keys_are_judged_by_the_referencing_plane() {
-    let mut lib = library();
-    lib.insert(
-        &"gateway",
-        json::json!({"url": "https://gw.example", "x-tenant": "t1"}),
-    );
+fn an_entry_is_owned_by_the_plane_declaring_its_protocol() {
+    let shipped = shipped();
+    let planes = Planes::new();
+    let deployed = map(json::json!({
+        "gateway": {"protocol": "openai", "url": "https://gw.example", "x-tenant": "t1"},
+        "anthropic": {"api_key": {"env": "K"}},
+    }));
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
     let reference = json::json!({"provider": "gateway"});
 
-    // The plane that denies unknown keys refuses with its own schema's words.
-    let refused = resolve_connection(&lib, "pools.models.m", &reference, Some(&dialect_plane()))
-        .expect_err("the referencing plane's schema refuses its unknown key");
+    // The owning plane's schema refuses a key it does not own, in its own words, at the reference ...
+    let refused = resolve_in(&lib, &planes, "pools", "pools.models.m", &reference)
+        .expect_err("the owning plane's schema refuses its unknown key");
     assert!(
         refused.iter().any(|e| e.contains("x-tenant")),
         "{refused:?}"
     );
+    // ... and at load, though nothing references it: a deployed entry is judged by the plane owning it.
+    let at_load = judge_library(&lib, &planes.admitted(), &[], &[])
+        .expect_err("a deployed entry is judged by its owner at load");
+    assert!(
+        at_load
+            .iter()
+            .any(|e| e.contains("providers.gateway") && e.contains("x-tenant")),
+        "{at_load:?}"
+    );
+    assert!(!at_load.iter().any(|e| e.contains("gw.example")));
 
-    // A plane whose schema passes unknown keys over takes it, opaque.
-    let open = schema(Vec::new(), false);
-    let taken = resolve_connection(&lib, "tools.gw", &reference, Some(&open))
-        .expect("a plane that passes unknown keys over takes the key");
-    assert_eq!(text(&taken, "plane", "x-tenant").as_deref(), Some("t1"));
-
-    // A plane that states no schema takes no plane key: core does not judge it in the plane's place.
-    let none = resolve_connection(&lib, "agents.gw", &reference, None)
-        .expect_err("no schema, no plane key");
-    assert!(none.iter().any(|e| e.contains("x-tenant")), "{none:?}");
-
-    // Core-only entries need no schema at all.
-    resolve_connection(
+    // An entry whose keys its owner accepts loads, and resolves to its owner's word.
+    let fine = map(json::json!({"anthropic": {"api_key": {"env": "K"}}}));
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &fine,
+    };
+    assert_eq!(
+        judge_library(&lib, &planes.admitted(), &[], &[]),
+        Ok(Vec::new())
+    );
+    let c = resolve_in(
         &lib,
-        "agents.mcp",
-        &json::json!({"provider": "anthropic-mcp"}),
-        None,
+        &planes,
+        "pools",
+        "pools.models.m",
+        &json::json!({"provider": "anthropic"}),
     )
-    .expect("an entry of core fields only resolves under any plane");
+    .expect("the owner's registration resolves");
+    assert_eq!(c.protocol.as_deref(), Some("anthropic"));
+    assert!(c.plane.get(&"error_map").is_some());
+
+    // A plane that states no schema owns no key: core does not judge one in its place.
+    let admitted = [LibraryPlane {
+        block: "pools",
+        dialects: &["openai"],
+        schema: None,
+    }];
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
+    let none = judge_library(&lib, &admitted, &[], &[]).expect_err("no schema, no plane key");
+    assert!(none.iter().any(|e| e.contains("x-tenant")), "{none:?}");
+}
+
+#[test]
+fn a_cross_plane_reference_is_refused_naming_both() {
+    let (shipped, deployed, planes) = (shipped(), deployed(), Planes::new());
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
+    // `anthropic` speaks `anthropic`, the model plane's word: a tool registration cannot reference it.
+    let refused = resolve_in(
+        &lib,
+        &planes,
+        "tools",
+        "tools.search",
+        &json::json!({"provider": "anthropic"}),
+    )
+    .expect_err("a reference from another plane's block is refused");
+    assert!(
+        refused.iter().any(|e| e.contains("providers.anthropic")
+            && e.contains("`anthropic`")
+            && e.contains("`tools`")
+            && e.contains("`pools`")),
+        "{refused:?}"
+    );
+    assert!(!refused.iter().any(|e| e.contains("api.anthropic.example")));
+
+    // The other way round, and inline: an unnamed entry speaking another plane's word is refused too.
+    let back = resolve_in(
+        &lib,
+        &planes,
+        "pools",
+        "pools.models.m",
+        &json::json!({"provider": "anthropic-mcp"}),
+    )
+    .expect_err("a model cannot reference a tool server's entry");
+    assert!(
+        back.iter().any(|e| e.contains("providers.anthropic-mcp")
+            && e.contains("`mcp`")
+            && e.contains("`pools`")
+            && e.contains("`tools`")),
+        "{back:?}"
+    );
+    let inline = resolve_in(
+        &lib,
+        &planes,
+        "tools",
+        "tools.x",
+        &json::json!({"protocol": "openai", "url": "https://x.example"}),
+    )
+    .expect_err("an inline entry speaking another plane's word is refused");
+    assert!(
+        inline
+            .iter()
+            .any(|e| e.contains("`openai`") && e.contains("`pools`")),
+        "{inline:?}"
+    );
+
+    // A word no admitted plane declares names no owner: the reference is refused, naming the word.
+    let jev = map(json::json!({"typesafe": {"api_key": {"env": "K"}}}));
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &jev,
+    };
+    let unowned = resolve_in(
+        &lib,
+        &planes,
+        "pools",
+        "pools.models.d",
+        &json::json!({"provider": "typesafe"}),
+    )
+    .expect_err("an entry no admitted plane owns is not referencable");
+    assert!(
+        unowned
+            .iter()
+            .any(|e| e.contains("providers.typesafe") && e.contains("`jev`")),
+        "{unowned:?}"
+    );
+}
+
+#[test]
+fn a_reference_cannot_restate_protocol() {
+    let (shipped, deployed, planes) = (shipped(), deployed(), Planes::new());
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
+    // The DECISIONS-LOG:661 rule, the same refusal as any other core key: the entry's credential presentation
+    // depends on its dialect, so a reference cannot rebind it a second way, even to a word its plane speaks.
+    let protocol = resolve_in(
+        &lib,
+        &planes,
+        "pools",
+        "pools.models.m",
+        &json::json!({"provider": "anthropic", "protocol": "openai"}),
+    )
+    .expect_err("a reference restating protocol is refused");
+    let url = resolve_in(
+        &lib,
+        &planes,
+        "pools",
+        "pools.models.m",
+        &json::json!({"provider": "anthropic", "url": "https://elsewhere.example"}),
+    )
+    .expect_err("a reference restating url is refused");
+    let same = |refusals: &[String], key: &str| {
+        refusals.iter().any(|e| {
+            e.contains(&format!("`pools.models.m.{key}`"))
+                && e.contains("a reference adds only its plane's keys")
+        })
+    };
+    assert!(same(&protocol, "protocol"), "{protocol:?}");
+    assert!(same(&url, "url"), "{url:?}");
+    assert!(!url.iter().any(|e| e.contains("elsewhere")));
+}
+
+#[test]
+fn an_entry_without_protocol_needs_a_single_dialect_plane() {
+    let shipped = Map::new();
+    let deployed = map(json::json!({"internal": {"url": "https://tools.internal/x"}}));
+    let planes = Planes::new();
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
+    let reference = json::json!({"provider": "internal"});
+    // The tool plane declares exactly one word: an entry stating none is its own.
+    let tool = resolve_in(&lib, &planes, "tools", "tools.internal", &reference)
+        .expect("a single-word plane takes an entry stating no protocol");
+    assert_eq!(tool.protocol.as_deref(), Some("mcp"));
+    // The model plane declares two: the entry must state the one it speaks, and the refusal lists them.
+    let models = resolve_in(&lib, &planes, "pools", "pools.models.m", &reference)
+        .expect_err("a plane with several words needs the entry's protocol");
+    assert!(
+        models.iter().any(|e| e.contains("providers.internal")
+            && e.contains("`protocol`")
+            && e.contains("`anthropic`, `openai`")),
+        "{models:?}"
+    );
+    // Inline is the same entry, the same rule.
+    let inline = resolve_in(
+        &lib,
+        &planes,
+        "pools",
+        "pools.models.n",
+        &json::json!({"url": "https://local.example/v1"}),
+    )
+    .expect_err("an inline entry without protocol in a several-word plane is refused");
+    assert!(
+        inline.iter().any(|e| e.contains("`anthropic`, `openai`")),
+        "{inline:?}"
+    );
+    // Not judged at load: its plane is the one that references it.
+    assert_eq!(
+        judge_library(&lib, &planes.admitted(), &[], &[]),
+        Ok(Vec::new())
+    );
+}
+
+#[test]
+fn a_shipped_default_alone_is_not_referencable() {
+    let shipped = shipped();
+    let planes = Planes::new();
+    let nothing = Map::new();
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &nothing,
+    };
+    let reference = json::json!({"provider": "anthropic"});
+    let refused = resolve_in(&lib, &planes, "pools", "pools.models.m", &reference)
+        .expect_err("a catalog entry the operator's document does not state is never dialled");
+    assert!(
+        refused
+            .iter()
+            .any(|e| e.contains("providers.anthropic") && e.contains("Add `providers.anthropic:`")),
+        "{refused:?}"
+    );
+    assert!(!refused.iter().any(|e| e.contains("api.anthropic.example")));
+    // The overlay holds only what the operator states: a catalog update adds no destination by itself.
+    assert!(overlay_library(&shipped, &nothing).is_empty());
+
+    // Stating it, even with one key, makes it the operator's: the shipped facts fill the rest.
+    for stated in [json::json!({}), json::json!({"api_key": "none"})] {
+        let mut deployed = Map::new();
+        deployed.insert(&"anthropic", stated);
+        let lib = Library {
+            shipped: &shipped,
+            deployed: &deployed,
+        };
+        let c = resolve_in(&lib, &planes, "pools", "pools.models.m", &reference)
+            .expect("an entry the operator states is referencable");
+        assert_eq!(
+            text(&c, "core", "url").as_deref(),
+            Some("https://api.anthropic.example")
+        );
+        let merged = overlay_library(&shipped, &deployed);
+        assert!(merged.get(&"anthropic").is_some());
+        assert!(merged.get(&"anthropic-mcp").is_none());
+    }
+}
+
+#[test]
+fn a_catalog_file_states_no_consent_key() {
+    for key in ["api_key", "insecure_transport", "allow_private"] {
+        let mut entry = map(json::json!({"protocol": "openai", "base_url": "https://x.example"}));
+        entry.insert(&key, json::json!({"env": "DO_NOT_ECHO"}));
+        let mut catalog = Map::new();
+        catalog.insert(&"vendor", Value::from(entry));
+        let refused = judge_catalog_file("my-providers.yaml", &catalog)
+            .expect_err("a catalog file states no credential or consent key");
+        assert!(
+            refused
+                .iter()
+                .any(|e| e.contains("my-providers.yaml") && e.contains(&format!("`vendor.{key}`"))),
+            "{key}: {refused:?}"
+        );
+        assert!(!refused.iter().any(|e| e.contains("DO_NOT_ECHO")));
+    }
+    // An operator's own catalog may hold an `http://` destination: the acceptance is config.yaml's.
+    let local = map(json::json!({
+        "ollama": {"protocol": "openai", "base_url": "http://127.0.0.1:11434/v1"},
+    }));
+    assert_eq!(judge_catalog_file("providers.yaml", &local), Ok(()));
+
+    // The catalog reader core boots from refuses it the same way, naming the entry and the key.
+    let grammar = crate::config::Grammar::empty();
+    let refused = catalog_from_str(
+        "vendor:\n  protocol: openai\n  base_url: https://x.example\n  api_key: DO_NOT_ECHO\n",
+        &grammar,
+    )
+    .err()
+    .expect("the catalog reader refuses a credential")
+    .to_string();
+    assert!(refused.contains("`vendor.api_key`"), "{refused}");
+    assert!(!refused.contains("DO_NOT_ECHO"), "{refused}");
+    let plain = catalog_from_str(
+        "ollama:\n  protocol: openai\n  base_url: http://127.0.0.1:11434/v1\n",
+        &grammar,
+    );
+    assert!(plain.is_ok(), "an http:// catalog destination stays legal");
+}
+
+#[test]
+fn an_undeployed_default_for_an_absent_plane_is_not_judged() {
+    // `typesafe` speaks `jev` and holds a key no plane here owns; no admitted plane declares `jev`.
+    let shipped = shipped();
+    let planes = Planes::new();
+    let nothing = Map::new();
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &nothing,
+    };
+    assert_eq!(
+        judge_library(&lib, &planes.admitted(), &[], &[]),
+        Ok(Vec::new()),
+        "a catalog-only entry is never judged at boot"
+    );
+    // With no plane at all, likewise: core boots alone.
+    assert_eq!(judge_library(&lib, &[], &[], &[]), Ok(Vec::new()));
+
+    // Deployed but unreferenced, it is inert: one warning line, naming the entry and its word.
+    let deployed = map(json::json!({"typesafe": {"api_key": {"env": "K"}}}));
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
+    let warned = judge_library(&lib, &planes.admitted(), &[], &[]).expect("inert, not refused");
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(
+        warned[0].contains("providers.typesafe") && warned[0].contains("`jev`"),
+        "{warned:?}"
+    );
+    // Referenced, it is refused.
+    let refused = judge_library(&lib, &planes.admitted(), &["typesafe"], &[])
+        .expect_err("a referenced entry no plane owns is refused");
+    assert!(
+        refused.iter().any(|e| e.contains("providers.typesafe")),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn health_is_a_core_key_and_path_is_a_plane_key() {
+    for core in [
+        "protocol",
+        "url",
+        "base_url",
+        "command",
+        "auth",
+        "tls",
+        "allow_private",
+        "insecure_transport",
+        "upstream_credentials",
+        "health",
+        "resource",
+    ] {
+        assert!(LIBRARY_CORE_KEYS.contains(&core), "`{core}` is core's");
+    }
+    for plane in [
+        "error_map",
+        "path",
+        "path_base",
+        "model_capabilities",
+        "allow_metadata_hosts",
+        "token_url",
+        "scope",
+        "subject",
+        "api_key",
+    ] {
+        assert!(
+            !LIBRARY_CORE_KEYS.contains(&plane),
+            "`{plane}` is not a core connection key"
+        );
+    }
+
+    let shipped = Map::new();
+    let deployed = map(json::json!({"vendor": {
+        "protocol": "openai",
+        "base_url": "https://vendor.example/v4",
+        "path": "/chat/completions",
+        "health": {"mode": "dead"},
+    }}));
+    let planes = Planes::new();
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
+    let c = resolve_in(
+        &lib,
+        &planes,
+        "pools",
+        "pools.models.v",
+        &json::json!({"provider": "vendor"}),
+    )
+    .expect("health and path resolve");
+    assert!(c.core.get(&"health").is_some(), "health is core's");
+    assert!(c.plane.get(&"health").is_none());
+    assert_eq!(
+        text(&c, "plane", "path").as_deref(),
+        Some("/chat/completions")
+    );
+    assert!(
+        c.core.get(&"path").is_none(),
+        "core composes no request path"
+    );
+
+    // `path` is judged by the owning plane: one that does not own it refuses it.
+    let unowned = Planes {
+        models: schema(vec![key("error_map", Shape::StrMap)], true),
+        tools: tool_schema(),
+    };
+    let refused = resolve_in(
+        &lib,
+        &unowned,
+        "pools",
+        "pools.models.v",
+        &json::json!({"provider": "vendor"}),
+    )
+    .expect_err("path is the plane's key, judged by its schema");
+    assert!(refused.iter().any(|e| e.contains("path")), "{refused:?}");
 }
 
 #[test]
 fn provider_library_generic_a_reference_cannot_redirect_the_entrys_binding() {
     // Security: the library entry's credential binding belongs to its destination. A registration naming the
     // entry may not restate a core connection key, or it could send that credential somewhere else.
+    let (shipped, deployed, planes) = (shipped(), deployed(), Planes::new());
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
     for (k, v) in [
         ("url", json::json!("https://attacker.example")),
         ("base_url", json::json!("https://attacker.example")),
         ("tls", json::json!({"trust": "PEM"})),
         ("allow_private", json::json!(true)),
+        ("insecure_transport", json::json!({"accept": "plaintext"})),
         ("auth", json::json!("other-outbound")),
+        ("api_key", json::json!({"env": "attacker"})),
     ] {
         let mut written = map(json::json!({"provider": "anthropic"}));
         written.insert(&k, v);
-        let refused = resolve_connection(
-            &library(),
+        let refused = resolve_in(
+            &lib,
+            &planes,
+            "pools",
             "pools.models.m",
             &Value::from(written),
-            Some(&dialect_plane()),
         )
         .expect_err("a reference restating a core key is refused");
         assert!(
@@ -222,15 +683,23 @@ fn provider_library_generic_a_reference_cannot_redirect_the_entrys_binding() {
 
 #[test]
 fn provider_library_generic_unknown_entry_is_refused() {
-    let unknown = resolve_connection(
-        &library(),
+    let (shipped, deployed, planes) = (shipped(), deployed(), Planes::new());
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
+    let unknown = resolve_in(
+        &lib,
+        &planes,
+        "tools",
         "tools.x",
         &json::json!({"provider": "nowhere"}),
-        Some(&keyless_plane()),
     )
     .expect_err("an unknown library entry is refused");
     assert!(
-        unknown.iter().any(|e| e.contains("providers.nowhere")),
+        unknown
+            .iter()
+            .any(|e| e.contains("providers.nowhere") && e.contains("not configured")),
         "{unknown:?}"
     );
 }
@@ -241,23 +710,31 @@ fn provider_library_generic_unknown_entry_is_refused() {
 /// binding's settings; the rest is the plane's.
 #[test]
 fn v155_entry_loads_unchanged() {
-    let mut lib = library();
-    lib.insert(
-        &"vertex",
-        json::json!({
-            "base_url": "https://vertex.example/v1",
-            "protocol": "gemini",
-            "api_key": {"env": "SA_KEY"},
-            "auth": "jwt-bearer",
-            "subject": "svc@example",
-        }),
-    );
+    let shipped = Map::new();
+    let deployed = map(json::json!({"vertex": {
+        "base_url": "https://vertex.example/v1",
+        "protocol": "openai",
+        "api_key": {"env": "SA_KEY"},
+        "auth": "jwt-bearer",
+        "subject": "svc@example",
+        "path_base": "/v1/projects/p/locations/l/publishers/google/models",
+    }}));
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
+    let planes = Planes::new();
+    let admitted = planes.admitted();
+    let referrer = Referrer {
+        plane: admitted[0],
+        admitted: &admitted,
+    };
     let style_keys = ["token_url", "scope", "subject"];
-    let c = resolve_with_style(
+    let c = resolve_full(
         &lib,
         "pools.models.g",
         &json::json!({"provider": "vertex"}),
-        Some(&dialect_plane()),
+        Some(&referrer),
         &style_keys,
     )
     .expect("a 1.5.5 entry with a style word, api_key and subject loads with no rewrite");
@@ -266,6 +743,7 @@ fn v155_entry_loads_unchanged() {
         text(&c, "core", "url").as_deref(),
         Some("https://vertex.example/v1")
     );
+    assert_eq!(c.protocol.as_deref(), Some("openai"));
     let credential = c
         .credential
         .as_ref()
@@ -279,16 +757,20 @@ fn v155_entry_loads_unchanged() {
     let auth_settings =
         json::to_value(&c.auth_settings.authoring(&seal)).expect("the binding's settings");
     assert_eq!(
-        auth_settings.get(&"subject").and_then(|v| v.as_str()),
+        auth_settings.get("subject").and_then(|v| v.as_str()),
         Some("svc@example")
     );
-    for key in ["api_key", "subject", "auth", "base_url"] {
+    for key in ["api_key", "subject", "auth", "base_url", "protocol"] {
         assert!(
             c.plane.get(&key).is_none(),
             "`{key}` never reaches the plane"
         );
     }
-    assert_eq!(text(&c, "plane", "protocol").as_deref(), Some("gemini"));
+    assert!(c.plane.get(&"path_base").is_some());
+    assert_eq!(
+        judge_library(&lib, &admitted, &["vertex"], &style_keys),
+        Ok(Vec::new())
+    );
 
     // The style word binds the image that declares it: core reads the declaration, it keeps no table.
     let declared: Vec<(&str, Vec<&str>)> = vec![
@@ -301,17 +783,24 @@ fn v155_entry_loads_unchanged() {
         Some("image-b")
     );
 
-    // A reference cannot restate the entry's credential either.
-    let refused = resolve_with_style(
-        &lib,
-        "pools.models.g",
-        &json::json!({"provider": "vertex", "api_key": {"env": "OTHER"}}),
-        Some(&dialect_plane()),
-        &style_keys,
-    )
-    .expect_err("a reference restating the credential is refused");
-    assert!(refused.iter().any(|e| e.contains("api_key")), "{refused:?}");
-    assert!(!refused.iter().any(|e| e.contains("OTHER")), "{refused:?}");
+    // A reference cannot restate the entry's credential, nor its style's settings.
+    for (k, v) in [
+        ("api_key", json::json!({"env": "OTHER"})),
+        ("subject", json::json!("OTHER@example")),
+    ] {
+        let mut written = map(json::json!({"provider": "vertex"}));
+        written.insert(&k, v);
+        let refused = resolve_full(
+            &lib,
+            "pools.models.g",
+            &Value::from(written),
+            Some(&referrer),
+            &style_keys,
+        )
+        .expect_err("a reference restating the binding is refused");
+        assert!(refused.iter().any(|e| e.contains(k)), "{refused:?}");
+        assert!(!refused.iter().any(|e| e.contains("OTHER")), "{refused:?}");
+    }
 }
 
 #[test]
@@ -347,26 +836,9 @@ fn provider_library_generic_defaults_overlay_by_key() {
         errors.get(&"529").and_then(|v| v.as_str()),
         Some("overloaded")
     );
-    assert!(merged.get(&"only-default").is_some());
+    assert!(
+        merged.get(&"only-default").is_none(),
+        "a shipped entry alone is not the deployment's"
+    );
     assert!(merged.get(&"mine").is_some());
-}
-
-#[test]
-fn provider_library_generic_core_keys_name_no_plane_concept() {
-    for plane_word in [
-        "protocol",
-        "error_map",
-        "path",
-        "path_base",
-        "health",
-        "model_capabilities",
-        "token_url",
-        "scope",
-        "subject",
-    ] {
-        assert!(
-            !LIBRARY_CORE_KEYS.contains(&plane_word),
-            "`{plane_word}` is not a core connection key"
-        );
-    }
 }

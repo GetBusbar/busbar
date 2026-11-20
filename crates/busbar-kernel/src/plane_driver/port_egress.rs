@@ -28,7 +28,9 @@ use std::hash::BuildHasher;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use busbar_contract::abi::transport::{FAULT_HARD, FAULT_NONE, FAULT_RATE_LIMIT, FAULT_TRANSIENT};
+use busbar_contract::abi::transport::{
+    FAULT_CALLER, FAULT_HARD, FAULT_NONE, FAULT_RATE_LIMIT, FAULT_TRANSIENT,
+};
 use busbar_contract::caps::{Pass, Route};
 use busbar_contract::conn::NeedId;
 use busbar_contract::kept::Text;
@@ -36,8 +38,8 @@ use busbar_kernel_egress::ports::{DestinationId, Outcome};
 use busbar_plugin_abi::host_side::caller::Accept;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
-    ATT_HARD, CARRIER_DEFAULT, CARRIER_HTTP, CARRIER_WEBSOCKET, FC_RATE_LIMIT, MSG_BINARY, MSG_FIN,
-    MSG_TEXT, OUTBOUND_NONE,
+    ATT_HARD, CARRIER_DEFAULT, CARRIER_HTTP, CARRIER_WEBSOCKET, FC_MEMBER_DOWN, FC_RATE_LIMIT,
+    FC_RETRY_ELSEWHERE, MSG_BINARY, MSG_FIN, MSG_TEXT, OUTBOUND_NONE,
 };
 
 use super::far_end::{Egress, UnitRoute};
@@ -45,8 +47,8 @@ use super::port_probes::ProbeFar;
 use super::port_serve::{Ran, SessionRun};
 use super::port_session::{Owned, SessionError, UpExchange};
 use super::port_upstream::{
-    Candidate, Chunk, Failure, Members, ProbeOutcome, SendFailed, TargetIdentity, UpChunks, UpOpen,
-    UpReply, UpSend, Wants, Whole,
+    target_flags, Candidate, Chunk, Failure, Members, ProbeOutcome, SendFailed, TargetIdentity,
+    UpChunks, UpOpen, UpReply, UpSend, Wants, Whole,
 };
 use super::request_admission::{AdmittedRequest, RequestPoolReceipt, RequestWalk};
 use super::route::{operator_name, FarEnd, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
@@ -582,12 +584,17 @@ impl<F: FarEnd> WalkSend<'_, '_, F> {
     }
 }
 
-/// The breaker's reading of the plane's verdict (the old `OnPieceOut::fault`).
+/// The breaker's reading of the plane's verdict (the old `OnPieceOut::fault`). FC_MEMBER_DOWN is the
+/// member down for every request until its breaker recovers, whatever the verdict (on a passthrough attempt
+/// the far end records nothing: the credential that failed is the caller's own). FC_RETRY_ELSEWHERE is a
+/// request this member cannot serve and another may: nothing counts against the member's health.
 fn fault_of(failure: &Failure) -> u8 {
-    if failure.verdict == ATT_HARD {
+    if failure.verdict == ATT_HARD || failure.class == FC_MEMBER_DOWN {
         FAULT_HARD
     } else if failure.class == FC_RATE_LIMIT {
         FAULT_RATE_LIMIT
+    } else if failure.class == FC_RETRY_ELSEWHERE {
+        FAULT_CALLER
     } else {
         FAULT_TRANSIENT
     }
@@ -670,6 +677,8 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         let s = self.0;
         s.selected.set(None);
         let far = s.far(wants)?;
+        // The picks are made under the needs in force (a retry elsewhere may have raised them).
+        far.need(s.token, &wants.needs);
         loop {
             let n = s.picks.get().saturating_add(1);
             s.picks.set(n);
@@ -682,13 +691,14 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                 Pick::Member {
                     name,
                     pool,
+                    passthrough,
                     provider,
-                    ..
                 } => {
                     let Some(target) = (s.targets)(&pool, &name) else {
                         continue;
                     };
-                    // The plane's candidate states its pool and member as its own text.
+                    // The plane's candidate states its pool and member as its own text, and whether
+                    // this attempt presents the caller's own credential (TGT_CALLER_OWNED).
                     let candidate = Candidate {
                         pool: pool.as_str().into(),
                         upstream: String::from_utf8_lossy(operator_name(name.as_bytes())).into(),
@@ -697,7 +707,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                         resource: target.resource,
                         provider: target.provider,
                         base_path: target.base_path,
-                        flags: target.flags,
+                        flags: target_flags(target.flags, passthrough),
                         params: target.params,
                     };
                     // VERIFY (ONE-PATH step 2): a member the operator's approval does not cover is
@@ -1365,7 +1375,7 @@ impl PortEgress {
                 vec![member.to_owned()],
             )]));
         }
-        self.egress.unit(route)
+        self.egress.unit(route).needing(&wants.needs)
     }
 
     /// How a member of this walk reads as a plane `Target`.
@@ -1654,7 +1664,8 @@ impl ProbeFar for EgressProbes {
             upstream: selected.name().into(),
             provider: target.provider,
             base_path: target.base_path,
-            flags: target.flags,
+            // A probe presents no caller's credential (a member that relays one is never probed).
+            flags: target_flags(target.flags, false),
             params: target.params,
         })
     }

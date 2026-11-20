@@ -471,13 +471,16 @@ impl NativeDataRoute {
             Err(_) => return Err(DataRefused::Unsupported),
         };
         // KA-F9/F45: a chain instance that states its own challenge (D_CHALLENGE) answers the
-        // route's 401 with it; the plane's route challenge stays only where none does.
-        let challenge = owners
-            .chain
-            .challenge()
-            .filter(|_| !open)
-            .and_then(|text| instance_challenge(text, app.public_url.as_deref(), seat.public_url()))
-            .or(plane_challenge);
+        // route's 401 with it; else core's own where the chain names `keys` (OAUTH-CORE s3); the
+        // plane's route challenge stays only where neither does.
+        let challenge = super::native_keys::route_challenge(
+            owners.chain.challenge().filter(|_| !open),
+            owners.chain.admits_keys(),
+            app.public_url.as_deref(),
+            seat.public_url(),
+            seat.audience.as_deref(),
+            plane_challenge,
+        );
         if !seat.driver.caller().same_incarnation(target.caller())
             || !Arc::ptr_eq(seat.driver.core(), owners.generation.core())
             || !seat
@@ -1491,6 +1494,13 @@ impl DataAuthorization {
         &self.key
     }
 
+    /// When the standing this request was admitted on ends (Unix seconds; `None` = no expiry):
+    /// the key row's `expires_at`, or the expiry of the core-signed token that admitted it,
+    /// whichever is first. A live request goes on no longer than a new one would be admitted.
+    pub fn standing_until(&self) -> Option<u64> {
+        self.prepared.standing_until(&self.key)
+    }
+
     /// The verified identity: what the plane is given in place of the credential.
     pub fn identity(&self) -> &busbar_ports::auth::Identity {
         self.prepared.identity()
@@ -2249,9 +2259,12 @@ pub async fn verify_core_key(
         super::native_admin::NativeReplayClaim::Inconsistent => return Err(DataRefused::Binding),
     }
     binding.check_live().map_err(|_| DataRefused::Cancelled)?;
+    let key = key.ok_or(DataRefused::Policy)?;
+    let until = prepared.standing_until(&key);
     Ok(crate::inbound::native::CoreKeyAuthorization::new(
         Arc::clone(binding),
-        key.ok_or(DataRefused::Policy)?,
+        key,
+        until,
         lease,
     ))
 }

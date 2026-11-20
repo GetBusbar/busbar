@@ -20,7 +20,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use crate::memio::labels::{Ended, Label, Queue, Shape};
-use crate::memio::records::{PART_MAX, Put, WIRE_CONTROL, WireEnd, WirePart, WireSealed};
+use crate::memio::records::{PART_MAX, RecordPut, WIRE_CONTROL, WireEnd, WirePart, WireSealed};
 
 type Task = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
@@ -250,7 +250,7 @@ impl MemIo {
     /// the exact suffix for the next call: nothing is consumed that was not written.
     ///
     /// A conn that never asked for a label sink (a serializer without labels) leaves as stream 0, control.
-    pub fn flush<W: Put>(&mut self, out: &mut W, shape: &mut impl Shape) -> Flushed {
+    pub fn flush<W: RecordPut>(&mut self, out: &mut W, shape: &mut impl Shape) -> Flushed {
         let mut p = lock(&self.shared.pipes);
         let before = p.write.len();
         let mut full = false;
@@ -369,11 +369,6 @@ impl MemIo {
         } else {
             self.earliest()
         }
-    }
-
-    /// The serializer shut its side of the pipe: nothing more will be written.
-    pub fn is_shut(&self) -> bool {
-        lock(&self.shared.pipes).shut
     }
 
     /// Bytes this conn holds for the pipe in either direction (the idle and drop figures of the cost table).
@@ -857,7 +852,7 @@ mod tests {
         buf: Buf,
         room: usize,
     }
-    impl Put for Tight {
+    impl RecordPut for Tight {
         type Full = ();
         fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), ()> {
             if self.room == 0 {
