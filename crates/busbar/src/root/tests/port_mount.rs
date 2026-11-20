@@ -503,7 +503,7 @@ mod upgrade {
         };
         assert_eq!(
             (refusal.status, refusal.code, refusal.text.as_ref()),
-            (501, R_UNSUPPORTED, NO_WEBSOCKET)
+            (501, R_UNSUPPORTED, NO_UPGRADE_TRANSPORT)
         );
         // Core's fallback when the plane cannot render it: a plain status response with body.
         let items = port_auth::plain_refusal(&refusal);
@@ -512,7 +512,7 @@ mod upgrade {
             Some(ToClient::Head { status: 501, .. })
         ));
         assert!(
-            matches!(items.get(1), Some(ToClient::Body(body)) if body == NO_WEBSOCKET.as_bytes())
+            matches!(items.get(1), Some(ToClient::Body(body)) if body == NO_UPGRADE_TRANSPORT.as_bytes())
         );
     }
 

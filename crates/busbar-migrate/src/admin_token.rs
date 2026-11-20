@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! STEPS[0]: the 1.5.5 admin token becomes its digest (ADMIN-TOKEN-MIGRATE; docs/migration-1.6.md
-//! "The admin token becomes a digest on the first boot").
+//! The 1.5.5 admin token becomes its digest (ADMIN-TOKEN-MIGRATE; docs/migration-1.6.md "The admin
+//! token becomes a digest on the first boot").
 //!
 //! A 1.5.5 operator credential is a secret reference on its `identity-providers` definition,
 //! `<name>: {module: <operator>, token: <reference>}`. 1.6.0 reads the operator credential only as
 //! that definition's `settings: {sha256: "<64 lower-case hex>"}` and refuses any `token:` on it, so
 //! the upgrade resolves the reference once, through core's admitted secret sources, and writes the
-//! SHA-256 of the token in its place. The token never enters the written document, a report line
-//! or a refusal, and the digest is never reported; `config.yaml.1.5.5` keeps the original
-//! reference. Which definitions are the operator's is core's operator binding ([`Operator::names`]),
-//! never a plugin name.
+//! SHA-256 of the token in its place. A reference resolves only once the boot has opened its secret
+//! instances, so STEPS[0] reports each such definition and refuses an ambiguous one
+//! ([`report_operator_tokens`]), and step 5's re-run, after every instance opened and before
+//! anything is written, resolves and writes the digest ([`digest_operator_tokens`]). The token
+//! never enters the written document, a report line or a refusal, and the digest is never reported;
+//! `config.yaml.1.5.5` keeps the original reference. Which definitions are the operator's is core's
+//! operator binding ([`Operator::names`]), never a plugin name.
 
-use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
+use busbar_contract::yaml::{MappingExt, Value, ValueExt};
 
-use crate::{Refusal, BACKUP_SUFFIX};
+use crate::templates::Template;
+use crate::{patch, Facts, Refusal, BACKUP_SUFFIX};
 
 /// The section the operator credential's definition sits in.
 const SECTION: &str = "identity-providers";
@@ -60,23 +64,20 @@ impl std::fmt::Debug for Operator {
     }
 }
 
-/// Replace each operator definition's 1.5.5 `token:` in `root` (the template tree) by
-/// `settings: {sha256: "<digest>"}`, at the position the reference held. `resolved` is the document
-/// as interpolated: the reference is resolved from it. A definition whose module core does not bind
-/// as the operator is left as written (the strict read refuses its `token:` in its own words).
+/// The operator definitions of `resolved` (the document as interpolated) that carry a 1.5.5
+/// `token:`: each name and its reference. A definition whose module core does not bind as the
+/// operator is not one (the strict read refuses its `token:` in its own words).
 ///
 /// # Errors
-/// CONFIG naming the definition, never a value: its `settings` is already written beside the
-/// `token:`, or core cannot resolve the reference. Nothing is written.
-pub(crate) fn digest_operator_tokens(
-    root: &mut Pairs,
-    resolved: &Value,
+/// CONFIG naming the definition, never a value, when `settings` is written beside the `token:`.
+fn operator_tokens<'a>(
+    resolved: &'a Value,
     operator: &Operator,
-    report: &mut Vec<String>,
-) -> Result<(), Refusal> {
+) -> Result<Vec<(&'a str, &'a Value)>, Refusal> {
     let Some(Value::Map(defs)) = resolved.get(SECTION) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
+    let mut found = Vec::new();
     for (name, def) in defs {
         let (Some(name), Some(token)) = (name.as_str(), def.get(TOKEN_KEY)) else {
             continue;
@@ -88,7 +89,6 @@ pub(crate) fn digest_operator_tokens(
         if !(operator.names)(module.trim()) {
             continue;
         }
-        let at = format!("{SECTION}.{name}");
         let unwritten = match def.get(SETTINGS_KEY) {
             None | Some(Value::Null) => true,
             Some(Value::Map(pairs)) => pairs.is_empty(),
@@ -96,24 +96,69 @@ pub(crate) fn digest_operator_tokens(
         };
         if !unwritten {
             return Err(Refusal::Config(format!(
-                "{at}: carries both the 1.5.5 admin token reference (`{TOKEN_KEY}:`) and \
-                 `{SETTINGS_KEY}:`, so the upgrade cannot tell which is the operator credential; \
-                 remove `{SETTINGS_KEY}:` to have the upgrade write the digest of the token, or \
-                 remove `{TOKEN_KEY}:` when `{SETTINGS_KEY}` already holds `{DIGEST_KEY}`, then \
-                 boot again; nothing was written"
+                "{SECTION}.{name}: carries both the 1.5.5 admin token reference (`{TOKEN_KEY}:`) \
+                 and `{SETTINGS_KEY}:`, so the upgrade cannot tell which is the operator \
+                 credential; remove `{SETTINGS_KEY}:` to have the upgrade write the digest of the \
+                 token, or remove `{TOKEN_KEY}:` when `{SETTINGS_KEY}` already holds \
+                 `{DIGEST_KEY}`, then boot again; nothing was written"
             )));
         }
-        let digest = (operator.digest)(token).map_err(|why| {
+        found.push((name, token));
+    }
+    Ok(found)
+}
+
+/// STEPS[0]'s part: one report line per operator definition whose 1.5.5 `token:` the write turns
+/// into its digest. Nothing is resolved here.
+///
+/// # Errors
+/// As [`operator_tokens`].
+pub(crate) fn report_operator_tokens(
+    resolved: &Value,
+    operator: &Operator,
+    report: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    for (name, _) in operator_tokens(resolved, operator)? {
+        report.push(format!(
+            "{SECTION}.{name}: the 1.5.5 admin token reference (`{TOKEN_KEY}:`) becomes the \
+             token's SHA-256 digest in `{SETTINGS_KEY}: {{{DIGEST_KEY}}}` when config.yaml is \
+             written, resolved once by core for this upgrade; the digest is not logged and the \
+             original reference is kept in config.yaml{BACKUP_SUFFIX}. Busbar no longer holds \
+             the token: keep it wherever your clients read it from, and rotate it through the \
+             admin API"
+        ));
+    }
+    Ok(())
+}
+
+/// Step 5's part, on the re-run document `text` once every instance opened: each operator
+/// definition's 1.5.5 `token:` is resolved through [`Operator::digest`] and replaced, at the
+/// position the reference held, by `settings: {sha256: "<digest>"}`, through the patch writer.
+/// `text` without such a definition is returned as it is.
+///
+/// # Errors
+/// CONFIG naming the definition, never a value, when the reference cannot be resolved or
+/// [`operator_tokens`] refuses; VERIFY when the writer cannot keep the operator's text. Nothing is
+/// written.
+pub(crate) fn digest_operator_tokens(text: &str, facts: &Facts) -> Result<String, Refusal> {
+    let template = Template::read(text, facts.env, "config.yaml")?;
+    let found = operator_tokens(template.resolved(), &facts.operator)?;
+    if found.is_empty() {
+        return Ok(text.to_owned());
+    }
+    let mut after = template.tree().clone();
+    for (name, token) in found {
+        let digest = (facts.operator.digest)(token).map_err(|why| {
             Refusal::Config(format!(
-                "{at}.{TOKEN_KEY}: the upgrade could not resolve the 1.5.5 admin token reference \
-                 to write its SHA-256 digest ({why}); nothing was written. Make the reference \
-                 resolvable for this boot, or replace `{TOKEN_KEY}:` with `{SETTINGS_KEY}: \
-                 {{{DIGEST_KEY}: \"<digest>\"}}`, where <digest> is the SHA-256 of the admin token \
-                 as 64 lower-case hex characters: `printf %s \"$token\" | openssl dgst -sha256 -r \
-                 | cut -d' ' -f1`"
+                "{SECTION}.{name}.{TOKEN_KEY}: the upgrade could not resolve the 1.5.5 admin \
+                 token reference to write its SHA-256 digest ({why}); nothing was written. Make \
+                 the reference resolvable for this boot, or replace `{TOKEN_KEY}:` with \
+                 `{SETTINGS_KEY}: {{{DIGEST_KEY}: \"<digest>\"}}`, where <digest> is the SHA-256 \
+                 of the admin token as 64 lower-case hex characters: `printf %s \"$token\" | \
+                 openssl dgst -sha256 -r | cut -d' ' -f1`"
             ))
         })?;
-        let Some(Value::Map(entry)) = root.get_key_mut(SECTION).and_then(|d| d.get_mut(name))
+        let Some(Value::Map(entry)) = after.get_mut(SECTION).and_then(|defs| defs.get_mut(name))
         else {
             continue;
         };
@@ -126,15 +171,10 @@ pub(crate) fn digest_operator_tokens(
             Some(i) => entry[i] = (Value::from(SETTINGS_KEY), settings),
             None => entry.push((Value::from(SETTINGS_KEY), settings)),
         }
-        report.push(format!(
-            "{at}: the 1.5.5 admin token reference (`{TOKEN_KEY}:`) became the token's SHA-256 \
-             digest in `{SETTINGS_KEY}: {{{DIGEST_KEY}}}`, resolved once by core for this upgrade; \
-             the digest is not logged and the original reference is kept in \
-             config.yaml{BACKUP_SUFFIX}. Busbar no longer holds the token: keep it wherever your \
-             clients read it from, and rotate it through the admin API"
-        ));
     }
-    Ok(())
+    let patched = patch::rewrite(text, template.tree(), &after, "config.yaml")?;
+    template.parity(&patched, &after, facts.env, "config.yaml")?;
+    Ok(patched)
 }
 
 /// [`Operator::digest`] through the linked secret axis, read under the shorthand its sources
