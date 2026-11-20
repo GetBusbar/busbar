@@ -1324,7 +1324,7 @@ fn a_seats_walk_kind_is_what_its_routes_state() {
         ];
         assert_eq!(seat_walk_kind(&routes), Ok(Some(kind)));
     }
-    assert_eq!(seat_walk_kind(&[public.clone()]), Ok(None));
+    assert_eq!(seat_walk_kind(std::slice::from_ref(&public)), Ok(None));
     assert_eq!(seat_walk_kind(std::iter::empty()), Ok(None));
     let mixed = [record(Scope::walk("agent")), record(Scope::walk("pool"))];
     assert_eq!(seat_walk_kind(&mixed), Err(("agent", "pool")));

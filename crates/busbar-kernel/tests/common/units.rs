@@ -176,7 +176,7 @@ fn seated<S: busbar_contract::caps::Step>(
     }
 }
 
-pub const TAP_FAULT_PROTOCOL: &str = "plane-driver-test";
+const TAP_FAULT_PROTOCOL: &str = "plane-driver-test";
 
 /// The fixture's own step answers, which its seats and unit ends hand out.
 impl TestUnits {

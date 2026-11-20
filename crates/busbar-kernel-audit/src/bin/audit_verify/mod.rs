@@ -200,7 +200,7 @@ fn record_digest(record: &Value, default_recipe: &str) -> Result<String> {
     };
     let order: Vec<(&str, Kind)> = layout
         .iter()
-        .filter(|(_, _, optional)| optional.is_none_or(|tail| framed(tail)))
+        .filter(|(_, _, optional)| optional.is_none_or(&framed))
         .map(|&(field, kind, _)| (field, kind))
         .collect();
     let mut digest = Digest::new(Framing::LengthPrefixed);

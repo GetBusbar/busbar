@@ -1011,7 +1011,8 @@ fn doc_for(
                 with `x-sensitive` beside `x-busbar-secret`), `state` and `state_schema` (the \
                 instance's own answer; core writes nothing into them), `runtime` (what core \
                 holds about a plugin instance; null for a core instance), `health`, `links`, \
-                `views` and `actions`."
+                `views` and `actions`. A plane instance also carries `provider_protocols`: the \
+                words a provider entry's `protocol` names that plane by, as its image states them."
                 .to_string(),
             success: Success::Json(
                 schema_of(gen.subschema_for::<super::kinds::doc::Describe>()),
