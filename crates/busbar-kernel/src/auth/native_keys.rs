@@ -40,7 +40,7 @@ use crate::governance::current_credential::{CurrentCredentialRefusal, VerifiedKe
 use crate::governance::signing::TOKEN_PREFIX;
 use crate::governance::GovState;
 use crate::inbound::request_snapshot::ChargedRequestSnapshot;
-use crate::oauth_as::seam::AccessStanding;
+use crate::issuer::seam::IssuerVerdict;
 use crate::state::App;
 
 /// A core-signed token that verified on a route, and the audience it was verified against. Made
@@ -241,15 +241,15 @@ pub(crate) fn holds_record_scope(record: &RouteRecord, key: &VirtualKey) -> bool
             .any(|kind| granted.iter().any(|grant| grant.kind == kind))
 }
 
-/// What the authorization server's standing means to admission: `Ok(true)` the token is this
-/// deployment's own and live; `Ok(false)` it is not this deployment's (the chain judges it as
-/// any other issuer's); a dead one is the one 401; a store that cannot answer is 503.
-pub(crate) fn as_standing_of(standing: AccessStanding) -> Result<bool, DataRefused> {
-    match standing {
-        AccessStanding::NotMine => Ok(false),
-        AccessStanding::Live => Ok(true),
-        AccessStanding::Dead => Err(DataRefused::Credential),
-        AccessStanding::Unavailable => Err(DataRefused::Unavailable),
+/// What the issuer's verdict on a bearer means to admission at a route bound to `audience`:
+/// `Ok(true)` the token is this deployment's own, live, and granted for exactly that audience;
+/// `Ok(false)` it is not this deployment's (the chain judges it as any other issuer's); one
+/// granted for another audience, or dead, is the one 401; an issuer that cannot answer is 503.
+pub(crate) fn as_standing_of(verdict: IssuerVerdict, audience: &str) -> Result<bool, DataRefused> {
+    match crate::issuer::seam::admission_of(verdict)? {
+        None => Ok(false),
+        Some(issued) if issued.audience == audience => Ok(true),
+        Some(_) => Err(DataRefused::Credential),
     }
 }
 
@@ -258,7 +258,12 @@ pub(crate) fn as_standing_of(standing: AccessStanding) -> Result<bool, DataRefus
 /// `audience`. `Ok(true)`: one of them is. A deployment that is not an authorization server is
 /// asked nothing and copies nothing.
 ///
-/// The token is copied once to cross the store read (a head is lent only for a synchronous
+/// A token bound to a key reaches here only restated from a DPoP presentation the issuer already
+/// judged live for this very request (`native_dpop::judge`; a bound bearer is refused before
+/// this), so it is not asked again: its proof is spent. Its audience is held to the route's by
+/// the head's audience check.
+///
+/// The token is copied once to cross the judgement (a head is lent only for a synchronous
 /// reading) and wiped when the answer is in.
 pub(crate) async fn as_standing(
     app: &App,
@@ -266,7 +271,7 @@ pub(crate) async fn as_standing(
     chain: &NativeChain,
     audience: &str,
 ) -> Result<bool, DataRefused> {
-    let (Some(plane), Some(seam)) = (app.oauth_as.as_ref(), crate::oauth_as::seam::seam()) else {
+    let Some(issuer) = app.oauth_as.as_ref() else {
         return Ok(false);
     };
     if chain.is_open() {
@@ -284,15 +289,32 @@ pub(crate) async fn as_standing(
                     let token = token.trim();
                     (scheme.eq_ignore_ascii_case("Bearer")
                         && !token.is_empty()
-                        && !token.starts_with(TOKEN_PREFIX))
-                    .then(|| busbar_contract::secure::SecureString::from(token))
+                        && !token.starts_with(TOKEN_PREFIX)
+                        && !super::dpop::is_dpop_bound(token))
+                    .then(|| busbar_contract::secure::SecureString::from(value))
                 })
                 .collect()
         })
         .map_err(|_| DataRefused::Capacity)?;
+    // The URL the request was received at (a bearer carries no proof, so nothing is proven
+    // against it).
+    let url = app
+        .public_url
+        .as_deref()
+        .and_then(|public| super::native_dpop::received_at(public, snapshot.path()))
+        .unwrap_or_default();
     let mut live = false;
     for bearer in &bearers {
-        live |= as_standing_of((seam.access_standing)(plane, bearer.as_str(), audience).await)?;
+        let fields = [("authorization", bearer.as_str())];
+        let presented = crate::issuer::seam::Presentation {
+            method: snapshot.method(),
+            url: &url,
+            fields: &fields,
+        };
+        live |= as_standing_of(
+            crate::issuer::seam::judge(issuer, presented).await,
+            audience,
+        )?;
     }
     Ok(live)
 }

@@ -460,9 +460,7 @@ identity-providers:
     token: { module: fixture-source, settings: { slot: BUSBAR_TEST_ADMIN_TOKEN } }
   corp-oidc:
     module: oidc
-    browser_login:
-      client_id: busbar-web
-      client_secret: { module: fixture-source, settings: { slot: BUSBAR_TEST_OIDC_CLIENT_SECRET } }
+    browser_login: {}
 auth:
   chain: [keys]
   admin_auth: [OPERATOR]

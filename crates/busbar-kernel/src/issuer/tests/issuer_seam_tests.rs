@@ -44,7 +44,13 @@ fn owner_judge<'a>(
         };
         let proven = field(PROOF_FIELD)
             .is_some_and(|p| p == format!("{} {}", presented.method, presented.url));
+        // The upgrade route's presentation (`auth::tests::native_upgrade_tests`): one token held live
+        // under its proof `proof-for:<url>`, for GET only.
+        let possessed = presented.method == "GET"
+            && field("dpop") == Some(format!("proof-for:{}", presented.url).as_str());
         match field("authorization") {
+            Some("DPoP good") if possessed => IssuerVerdict::Live(issued(true)),
+            Some(other) if other.starts_with("DPoP ") => IssuerVerdict::Dead,
             Some("Bearer issued-live") => IssuerVerdict::Live(issued(false)),
             Some("Bearer issued-bound") if proven => IssuerVerdict::Live(issued(true)),
             Some("Bearer issued-bound" | "Bearer issued-dead") => IssuerVerdict::Dead,
@@ -64,7 +70,9 @@ fn same(router: CoreRouter) -> CoreRouter {
 
 static OWNER: std::sync::Once = std::sync::Once::new();
 
-fn owner() -> IssuerHandle {
+/// The kernel's one test owner, installed once per process (the seam is process-wide), and a
+/// handle it judges with. Every kernel test that needs an issuer uses this one.
+pub(crate) fn owner() -> IssuerHandle {
     OWNER.call_once(|| {
         install(IssuerSeam {
             input_schema: || serde_json::json!({"type": "object"}),

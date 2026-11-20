@@ -530,10 +530,15 @@ fn plain_metadata(server: &AsServer) -> bytes::Bytes {
 
 type BuildFuture = std::pin::Pin<Box<dyn std::future::Future<Output = IssuerHandle> + Send>>;
 
-/// The seam's `build`: one generation, never a failure. Core's build input carries no at-rest key
-/// yet, so a generation with no `signing_key` stays dormant (fail closed) until it does.
+/// The seam's `build`: one generation, never a failure. A generated signing key is sealed under
+/// the at-rest keys core hands over ([`IssuerBuild::custody`]); with none and no `signing_key`, the
+/// generation stays dormant (fail closed): no private key is kept in the clear.
 pub(crate) fn seam_build<C: crate::Connections>(build: IssuerBuild) -> BuildFuture {
-    Box::pin(async move { Arc::new(generation::<C>(build, None).await) as IssuerHandle })
+    let custody = build
+        .custody
+        .clone()
+        .map(|keys| keys as Arc<dyn KeyCustody>);
+    Box::pin(async move { Arc::new(generation::<C>(build, custody).await) as IssuerHandle })
 }
 
 /// Why a generation serves nothing. Named in its one boot line.
@@ -558,6 +563,7 @@ pub(crate) async fn generation<C: crate::Connections>(
         prior,
         store,
         admin_origin,
+        custody: _,
     } = build;
     let prior = prior.and_then(|p| p.downcast::<Generation>().ok());
     // The admin listener is bound once, at boot, and every pending login was sent to the address

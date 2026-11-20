@@ -498,17 +498,10 @@ pub fn build_router_with_limits(
     let plugin_routes = app.plugin_routes.clone();
 
     // The data router borrows the snapshot's plane slots before the handle takes the snapshot.
-    let router = base_data_router_scoped(
-        &plugin_routes,
-        &app.plane_slots,
-        app.oauth_as.as_ref(),
-        Vec::new(),
-        true,
-    );
+    let router = base_data_router_scoped(&plugin_routes, &app.plane_slots, Vec::new(), true);
     let handle = std::sync::Arc::new(state::AppHandle::new(app));
     // One listener serving both planes: the admin listener's operator approval pages too.
     let router = crate::issuer::seam::mount_operator(router);
-    let router = crate::oauth_as::seam::mount_operator(router);
     let (router, core_routes) = crate::admin::seam::mount_admin(router).into_parts();
     let router = crate::plugin_routes::mount_plugin_routes(router, &plugin_routes, true);
     let router = apply_common_layers(
@@ -530,13 +523,12 @@ pub(crate) fn base_data_router(
         &'static str,
         std::sync::Arc<dyn std::any::Any + Send + Sync>,
     >,
-    oauth_as: Option<&std::sync::Arc<dyn std::any::Any + Send + Sync>>,
     doors: Vec<busbar_kernel::plane_routes::PlaneRouteSpec>,
 ) -> (
     Router<std::sync::Arc<state::AppHandle>>,
     crate::core_routes::CoreRouteTable,
 ) {
-    base_data_router_scoped(plugin_routes, plane_slots, oauth_as, doors, true).into_parts()
+    base_data_router_scoped(plugin_routes, plane_slots, doors, true).into_parts()
 }
 
 /// The exact configured bound used to prepare this router, including explicit test overrides.
@@ -1042,8 +1034,7 @@ pub fn build_split_routers_serving_listener(
     server_timing_enabled: bool,
 ) -> (Router, Router, std::sync::Arc<state::AppHandle>) {
     // The data router borrows the snapshot's plane slots before the handle takes the snapshot.
-    let (data, data_core_routes) =
-        base_data_router(data_plugins, &app.plane_slots, app.oauth_as.as_ref(), doors);
+    let (data, data_core_routes) = base_data_router(data_plugins, &app.plane_slots, doors);
     let handle = std::sync::Arc::new(state::AppHandle::new(app));
     let data = apply_common_layers(
         data,
