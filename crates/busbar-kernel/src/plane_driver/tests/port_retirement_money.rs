@@ -627,7 +627,7 @@ async fn session(
 }
 
 fn usage_of(amount: u64) -> SessionUsage {
-    let mut usage = SessionUsage::new();
+    let mut usage = SessionUsage::declaring(&[INPUT]);
     usage
         .answer(
             INPUT,
