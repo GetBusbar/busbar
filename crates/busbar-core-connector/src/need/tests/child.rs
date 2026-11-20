@@ -96,7 +96,11 @@ impl ChildRoute for Route {
 }
 
 fn parent(route: &Arc<Route>, grant: Option<Grant>, principal: bool) -> Arc<ChildParent> {
-    Arc::new(ChildParent {
+    Arc::new(unit(route, grant, principal))
+}
+
+fn unit(route: &Arc<Route>, grant: Option<Grant>, principal: bool) -> ChildParent {
+    ChildParent {
         hook: Arc::from(HOOK),
         grant: grant.map(Arc::new),
         unit: 41,
@@ -112,7 +116,7 @@ fn parent(route: &Arc<Route>, grant: Option<Grant>, principal: bool) -> Arc<Chil
         cancellation: Arc::default(),
         children: Arc::default(),
         route: Arc::clone(route) as Arc<dyn ChildRoute>,
-    })
+    }
 }
 
 fn caller(name: &'static str, kind: KindCode, deadline: Instant) -> Caller<'static> {

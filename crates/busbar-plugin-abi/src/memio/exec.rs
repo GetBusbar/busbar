@@ -334,6 +334,9 @@ impl MemIo {
             }
             p.labels.release_if_empty();
         }
+        // Everything written has left: the pipe's block goes (all zero, wiped as it was taken), so a
+        // conn whose answer is out holds none.
+        p.write.shrink_when_empty(0);
         if p.write.len() < before {
             if let Some(waker) = p.writer.take() {
                 waker.wake();
@@ -439,6 +442,9 @@ impl hyper::rt::Read for MemStream {
             let n = p.read.len().min(buf.remaining());
             buf.put_slice(&p.read.as_slice()[..n]);
             p.read.consume(n);
+            // Read to the end: the pipe's block goes (all zero, wiped as it was read), so a conn
+            // between requests holds none.
+            p.read.shrink_when_empty(0);
             return Poll::Ready(Ok(()));
         }
         if p.eof {

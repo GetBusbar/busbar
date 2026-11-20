@@ -591,7 +591,8 @@ fn an_ungranted_tool_is_refused_per_call_on_the_line() {
 #[test]
 fn the_line_flag_with_no_plane_claiming_the_carrier_refuses_and_binds_nothing() {
     let dir = fixture_dir("unclaimed");
-    write_configs(&dir, "auth:\n  chain: []\n");
+    // 1.6.0 names an open deployment `[anonymous]` (an empty chain refuses to boot).
+    write_configs(&dir, "auth:\n  chain: [anonymous]\n");
 
     let section = plane_section("");
     let config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
