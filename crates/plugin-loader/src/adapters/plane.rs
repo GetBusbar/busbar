@@ -2426,6 +2426,47 @@ mod tests {
     use super::*;
     use busbar_plugin_abi::records::{Reply, Writer};
 
+    /// PUSH-CORE: a PUSH tail may name its operator CA (PUSH_TRUST) and the plane's reference (PUSH_REF), each at
+    /// most once, between PUSH_URL and the headers; anywhere else, or twice, the answer is malformed.
+    #[test]
+    fn a_push_tail_takes_one_ca_handle_and_one_reference_after_its_url() {
+        let push = |trust: usize, reference: usize, reference_last: bool| {
+            let mut tail = Reply::new();
+            tail.put_text(g::H_METHOD, "POST").unwrap();
+            tail.put_text(t::PUSH_URL, "https://callback.example/")
+                .unwrap();
+            for _ in 0..trust {
+                tail.put_pod(t::PUSH_TRUST, &U32Rec { value: 1, _r: 0 })
+                    .unwrap();
+            }
+            let refs = |tail: &mut Reply| {
+                for _ in 0..reference {
+                    tail.put_text(t::PUSH_REF, "task-1").unwrap();
+                }
+            };
+            if !reference_last {
+                refs(&mut tail);
+            }
+            tail.put_pair(g::PAIR, "content-type", b"application/json")
+                .unwrap();
+            if reference_last {
+                refs(&mut tail);
+            }
+            tail.put(t::BODY, b"{}").unwrap();
+            let mut out = Reply::new();
+            out.put_pod_tail(t::PUSH, &p::PushRec { ttl_s: 0 }, tail.as_bytes())
+                .unwrap();
+            let rec = Records::new(out.as_bytes()).next().unwrap().unwrap();
+            item(&rec).map(|_| ())
+        };
+        assert!(push(0, 0, false).is_ok(), "neither: as before");
+        assert!(push(1, 1, false).is_ok(), "both, in order");
+        assert!(push(0, 1, false).is_ok() && push(1, 0, false).is_ok());
+        assert!(push(2, 0, false).is_err(), "a second CA");
+        assert!(push(0, 2, false).is_err(), "a second reference");
+        assert!(push(0, 1, true).is_err(), "a reference after the headers");
+    }
+
     #[test]
     fn resource_echo_is_unique_upstream_only_and_checked_before_delivery() {
         use busbar_plugin_abi::resource_admission::{write_echo, DescriptorEcho};
