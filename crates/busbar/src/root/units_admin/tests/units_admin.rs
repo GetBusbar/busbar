@@ -2752,7 +2752,7 @@ fn a_seeded_history() -> crate::root::kernel::RootHistory {
         [(
             busbar_kernel_ledger::cost::LaneClass::new(
                 "gpt",
-                busbar_kernel_ledger::cost::CLASS_INPUT,
+                busbar_contract::records::UNIT_INPUT,
             ),
             2.0,
         )],
@@ -3148,36 +3148,38 @@ async fn amend_rate_history_refuses_a_negative_fee_and_appends_nothing() {
 
 #[cfg(test)]
 fn a_full_card_history() -> crate::root::kernel::RootHistory {
-    use busbar_kernel_ledger::cost::TierRates;
     let history = crate::root::kernel::RootHistory::default();
     let card = busbar_kernel_ledger::cost::RateCard::from_config(
         Some([
             (
                 "gpt",
-                TierRates {
+                busbar_contract::billing::RawTierRates {
                     input: busbar_kernel_ledger::cost::representable_nano_rate(2.0),
                     output: busbar_kernel_ledger::cost::representable_nano_rate(8.0),
                     cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.5),
                     cache_write: busbar_kernel_ledger::cost::representable_nano_rate(2.5),
-                },
+                }
+                .units(),
             ),
             (
                 "claude",
-                TierRates {
+                busbar_contract::billing::RawTierRates {
                     input: busbar_kernel_ledger::cost::representable_nano_rate(3.0),
                     output: busbar_kernel_ledger::cost::representable_nano_rate(15.0),
                     cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.3),
                     cache_write: busbar_kernel_ledger::cost::representable_nano_rate(3.75),
-                },
+                }
+                .units(),
             ),
             (
                 "plane-b\u{1f}search",
-                TierRates {
+                busbar_contract::billing::RawTierRates {
                     input: busbar_kernel_ledger::cost::representable_nano_rate(5.0),
                     output: busbar_kernel_ledger::cost::representable_nano_rate(6.0),
                     cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
                     cache_write: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                },
+                }
+                .units(),
             ),
         ]),
         3,
@@ -3284,7 +3286,7 @@ fn a_card_at(micro_per_unit: f64, fee_minor: i64) -> busbar_kernel_ledger::cost:
         [(
             busbar_kernel_ledger::cost::LaneClass::new(
                 "gpt",
-                busbar_kernel_ledger::cost::CLASS_INPUT,
+                busbar_contract::records::UNIT_INPUT,
             ),
             micro_per_unit,
         )],
