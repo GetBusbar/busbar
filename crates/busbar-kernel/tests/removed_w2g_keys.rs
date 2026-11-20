@@ -123,15 +123,14 @@ fn composed(tag: &str, patch: serde_json::Value) -> Result<(), String> {
 
 #[test]
 fn the_settings_door_refuses_a_patch_that_sets_a_removed_key() {
-    for (tag, set, key) in [("logs-level", "/plugins/logs", "logs")] {
-        let value = serde_json::json!({"level": "debug"});
-        let err = composed(tag, serde_json::json!({"set": {set: value}}))
-            .expect_err("the removed key is refused at the settings door");
-        assert!(
-            err.contains("unknown field") && err.contains(key),
-            "{tag}: {err}"
-        );
-    }
+    let (tag, set, key) = ("logs-level", "/plugins/logs", "logs");
+    let value = serde_json::json!({"level": "debug"});
+    let err = composed(tag, serde_json::json!({"set": {set: value}}))
+        .expect_err("the removed key is refused at the settings door");
+    assert!(
+        err.contains("unknown field") && err.contains(key),
+        "{tag}: {err}"
+    );
 }
 
 /// PM ruling D-REDACT (2026-11-17): the settings door names an unknown field only when that name is
