@@ -1076,7 +1076,6 @@ enum Script {
 
 /// A scripted far end of one upstream dialect on loopback, keeping every request it received.
 pub struct FarEnd {
-    pub dialect: String,
     pub port: u16,
     ws: bool,
     script: Arc<Mutex<Script>>,
@@ -1315,7 +1314,7 @@ async fn serve_ws(
 }
 
 impl FarEnd {
-    fn start(dialect: &str, ws: bool, runtime: &tokio::runtime::Runtime) -> FarEnd {
+    fn start(ws: bool, runtime: &tokio::runtime::Runtime) -> FarEnd {
         let script = Arc::new(Mutex::new(Script::Unset));
         let received = Arc::new(Mutex::new(Vec::new()));
         let port = if ws {
@@ -1343,7 +1342,6 @@ impl FarEnd {
             port
         };
         FarEnd {
-            dialect: dialect.to_owned(),
             port,
             ws,
             script,
@@ -2334,7 +2332,7 @@ impl<'t> Matrix<'t> {
         let far_ends: BTreeMap<String, FarEnd> = plan
             .far_ends
             .iter()
-            .map(|(dialect, ws)| (dialect.clone(), FarEnd::start(dialect, *ws, &runtime)))
+            .map(|(dialect, ws)| (dialect.clone(), FarEnd::start(*ws, &runtime)))
             .collect();
         let base = |dialect: &str| {
             far_ends
