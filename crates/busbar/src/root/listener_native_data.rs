@@ -66,6 +66,18 @@ pub(super) struct DataSettlement {
     ordinary: Arc<NativeOrdinaryTerminalSlot>,
     /// The answer is a refusal decided before money: the outcome the unit's line seals.
     refused: Option<busbar_contract::caps::Outcome>,
+    /// Where the unit's request-log record goes: `None` when no export sink of the generation
+    /// takes `logs`, and nothing is built.
+    log: Option<RequestLog>,
+    /// The label facts of the unit's request answer, once its session has run.
+    labels: busbar_kernel::plane_driver::port_serve::Labels,
+}
+
+/// The generation a unit's request-log record is delivered on, and the id it carries.
+struct RequestLog {
+    app: Arc<busbar_kernel::state::App>,
+    /// The node-qualified unit id the answer is stamped with (`X-Request-Id`).
+    unit_id: Option<String>,
 }
 
 /// The outcome the unit's line seals for a refusal decided before money, read from the decision's
@@ -105,6 +117,24 @@ fn refused_outcome(
 impl DataSettlement {
     pub(super) fn native_node_handle(&self) -> Option<NativeNodeHandle> {
         Some(self.node.clone())
+    }
+
+    /// The unit's request-log record, to the generation's `logs` sinks, as its answer ends: its
+    /// id, the member group it walked, how it was answered and its label facts.
+    fn export_log(&self, answered: crate::root::plane_node::Measured, pool: Option<&str>) {
+        let Some(log) = &self.log else {
+            return;
+        };
+        busbar_kernel::export::deliver_native_request_log(
+            &log.app,
+            &busbar_kernel::export::NativeRequestLog {
+                correlation_id: log.unit_id.as_deref(),
+                pool: pool.filter(|pool| !pool.is_empty()),
+                status: answered.status,
+                latency_ms: answered.total_us / 1_000,
+                labels: &self.labels,
+            },
+        );
     }
 
     /// Elect the original terminal intent in the Node-owned slot, then attempt its one
@@ -169,9 +199,10 @@ impl DataSettlement {
         let work_failed = if let Some(work) = self.work.take() {
             match work.await {
                 Ok(Ok(served)) => {
-                    let (served, retirement) = served.into_parts();
-                    if let Served::Ran(ran) = &served {
+                    let (mut served, retirement) = served.into_parts();
+                    if let Served::Ran(ran) = &mut served {
                         self.attempts = ran.attempts;
+                        self.labels = std::mem::take(&mut ran.labels);
                     }
                     self.ran = matches!(served, Served::Ran(_));
                     self.retirement = Some(retirement);
@@ -218,6 +249,7 @@ impl DataSettlement {
             );
             self.node
                 .refused(delivery.key().unit, snapshot, sealed, answered, outcome)?;
+            self.export_log(answered, None);
             // Staged now, as an admitted unit's end is; the Node pulse retries a step that fails.
             let _ = self.node.seal_ended();
             return Ok(());
@@ -258,6 +290,7 @@ impl DataSettlement {
             self.ran,
             work_failed,
         )?;
+        self.export_log(answered, Some(admitted.request.pool()));
         // This first cohort uses the adopted ordinary DATA callback. Selected activation
         // requires its finite route ceiling and actual Node audit admission producer.
         if admitted.selected.is_some() {
@@ -1150,6 +1183,11 @@ pub(super) async fn prepare_for(
                 }
             }
         };
+        // The unit's request-log record is built only for a generation with a `logs` sink.
+        let log = busbar_kernel::export::wants_request_log(binding.app()).then(|| RequestLog {
+            app: Arc::clone(binding.app()),
+            unit_id: unit_id.as_ref().map(ToString::to_string),
+        });
         // Whole, streamed or refused, the answer names its unit (an upstream's own id is replaced).
         crate::root::port_mount::stamp_request_id(response.headers_mut(), unit_id);
         crate::root::port_mount::stamp_route(response.headers_mut(), route, seen.as_deref());
@@ -1173,6 +1211,8 @@ pub(super) async fn prepare_for(
                 node: native_node.clone(),
                 ordinary: ordinary.clone(),
                 refused,
+                log,
+                labels: Vec::new(),
             }),
         })
     }

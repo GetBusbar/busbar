@@ -867,6 +867,17 @@ impl AdmittedRequest {
     pub fn walk_key(&self) -> Option<&str> {
         self.walk.as_ref().map(|(_, key)| key.as_str())
     }
+    /// The pool name a budget downgrade moved the walk to (`on_exhaust: downgrade`), if one did.
+    pub fn downgraded(&self) -> Option<&str> {
+        self.asked.as_ref().map(|_| self.domain.name())
+    }
+    /// The walk the request named: the one it asked for when a budget downgrade moved it off it.
+    pub fn requested(&self) -> Option<&str> {
+        self.asked
+            .as_ref()
+            .map(|(_, key)| key.as_str())
+            .or_else(|| self.walk_key())
+    }
     /// A later FORWARD may only reuse the same frozen route; Local never acquires a route later.
     /// A unit a budget downgrade moved also accepts the route its FORWARD asked for: the plane
     /// names the same member again, and the unit stays on the walk it was admitted on.

@@ -346,12 +346,6 @@ impl ConnectorIo {
         });
     }
 
-    /// Whether [`Self::carry`] was called on this owner.
-    #[must_use]
-    pub fn carries_fetch(&self) -> bool {
-        self.state.carried.get().is_some()
-    }
-
     /// The handed-over transport a FETCH of `url` rides, by the process's scheme table: `None` until the root
     /// hands this owner its transports ([`Self::carry`]); then the carrier the URL's scheme resolves to and the
     /// account its session is charged to. `Invalid` = the scheme has no row, or its row is not secured as

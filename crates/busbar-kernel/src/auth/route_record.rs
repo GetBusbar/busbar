@@ -82,7 +82,7 @@ impl Who {
         | AUTH_OPERATOR;
 
     /// The set a route's auth mask states; `None` for an empty mask or a bit that names no caller.
-    pub const fn from_mask(mask: u32) -> Option<Self> {
+    const fn from_mask(mask: u32) -> Option<Self> {
         if mask == 0 || mask & !Self::ALL != 0 {
             None
         } else {
@@ -109,12 +109,12 @@ impl Who {
     /// Every member yields a principal a unit can be opened for: a verified principal, or a ticket
     /// core minted for one. A public, optional or signed caller has none; an operator's is the
     /// admin chain's, which opens no unit.
-    pub const fn yields_principal(self) -> bool {
+    const fn yields_principal(self) -> bool {
         self.0 & !(AUTH_PRINCIPAL | AUTH_TICKET) == 0
     }
 
     /// A request on this route can be answered "not verified", so a challenge can apply to it.
-    pub const fn can_challenge(self) -> bool {
+    const fn can_challenge(self) -> bool {
         self.0 & (AUTH_PRINCIPAL | AUTH_OPTIONAL | AUTH_TICKET | AUTH_OPERATOR) != 0
     }
 }
@@ -537,7 +537,7 @@ pub mod wire {
     };
 
     /// The fixed part of a `D_ROUTE_ADMISSION` body.
-    pub const ADMISSION_FIXED: usize = 16;
+    const ADMISSION_FIXED: usize = 16;
 
     /// A decoded `D_ROUTE_ADMISSION` body.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
