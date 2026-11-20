@@ -142,12 +142,9 @@ impl std::fmt::Debug for Who {
     }
 }
 
-/// The scope kind core owns: a key's `allowed_pools`, walked by core.
-pub const KIND_POOL: &str = "pool";
-
 /// Field 2: what the key is judged against. `walk`: the name the plane hands core's walk is judged
-/// under this kind (llm `pool`, MCP `mcp_server`, A2A `agent`). `selected`: the plane picks finer
-/// resources from the request and core judges each under its kind (MCP `mcp_tool`). Both empty is
+/// under this kind, the plane's walk kind. `selected`: the plane picks finer resources from the
+/// request and core judges each under its kind, the plane's selected kinds. Both empty is
 /// "none", which the record must say outright ([`RouteRecord::scope_stated`]).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Scope {
@@ -546,15 +543,14 @@ impl RouteRecord {
     }
 }
 
-/// One plane image's claim on scope kinds, for the rule that a kind other than `pool` belongs to
-/// the one image that declares it.
+/// One plane image's claim on scope kinds, for the rule that every kind belongs to the one image
+/// that declares it.
 pub struct KindClaim<'a> {
     pub image: &'a str,
     pub kinds: &'a [Box<str>],
 }
 
-/// The first kind two images both declare, with the two images. `pool` is core's and any image
-/// may walk it.
+/// The first kind two images both declare, with the two images. No kind is exempt: core owns none.
 pub fn contested_kind<'a>(claims: &[KindClaim<'a>]) -> Option<(&'a str, &'a str, &'a str)> {
     for (index, first) in claims.iter().enumerate() {
         for second in &claims[index + 1..] {
@@ -562,7 +558,7 @@ pub fn contested_kind<'a>(claims: &[KindClaim<'a>]) -> Option<(&'a str, &'a str,
                 continue;
             }
             for kind in first.kinds {
-                if &**kind != KIND_POOL && second.kinds.iter().any(|other| other == kind) {
+                if second.kinds.iter().any(|other| other == kind) {
                     return Some((&**kind, first.image, second.image));
                 }
             }
@@ -719,7 +715,7 @@ impl RouteRecord {
 /// route of the seat walks, and the walk judges nothing by kind (only an unrestricted key passes
 /// a walk such a seat should never start).
 ///
-/// This replaces root's inference of `pool` from a seat carrying a catalog: the plane says it.
+/// This replaces root's inference of a walk kind from a seat carrying a catalog: the plane says it.
 pub fn seat_walk_kind<'a>(
     records: impl IntoIterator<Item = &'a RouteRecord>,
 ) -> Result<Option<&'a str>, (&'a str, &'a str)> {
@@ -736,3 +732,7 @@ pub fn seat_walk_kind<'a>(
     }
     Ok(found)
 }
+
+#[cfg(test)]
+#[path = "tests/no_privileged_kind.rs"]
+mod no_privileged_kind;
