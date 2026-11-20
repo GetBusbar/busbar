@@ -86,7 +86,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         "priority":{"type":"integer","minimum":0,"maximum":65535,"x-busbar-integer-token":"unsigned","default":0},
         "on_empty":nullable(json!({"enum":["reject","weighted","first"]})),
         "settings":{"type":"object","default":{},"x-busbar-module-settings":true},
-        "signals":{"type":"array","items":{"enum":busbar_contract::signal::Signal::ALL.iter().map(|signal|signal.name()).collect::<Vec<_>>()},"default":[]},
+        "signals":{"type":"array","items":{"enum":busbar_contract::signal::Signal::ALL.iter().map(|signal|signal.name()).collect::<Vec<_>>()},"default":[],"description":signals_description()},
         "global":{"type":"boolean","default":false},"default":{"type":"boolean","default":false},
         "groups":strings(),"phase":phase
     }));
