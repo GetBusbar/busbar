@@ -357,14 +357,12 @@ fn mapping_key_repr(key: &busbar_contract::yaml::Value) -> String {
 pub type ResolvedProviders = foldhash::HashMap<String, ResolvedProvider>;
 
 /// The issuer settings block its owner ACCEPTED ([`crate::issuer::seam::IssuerSeam::check`]), carried
-/// by `RootCfg`: the opaque block itself, the secret references the owner listed in it, and the
-/// admin listener's origin (or why busbar cannot know it, which the owner judges: it is not a
-/// configuration error). `resolve` makes one only from a block that passed.
+/// by `RootCfg`: the opaque block itself and the secret references the owner listed in it.
+/// `resolve` makes one only from a block that passed.
 #[derive(Debug)]
 pub struct CheckedIssuance {
     pub block: busbar_contract::yaml::Value,
     pub secret_refs: Vec<(String, SecretRef)>,
-    pub admin_origin: Result<String, String>,
 }
 
 /// The fully-resolved runtime config. NOT deserialized from YAML: the on-disk shape is `DeployCfg`
@@ -2069,17 +2067,7 @@ pub fn resolve_with_provider_planes(
                 return None;
             };
             match (seam.check)(&block) {
-                Ok(secret_refs) => Some(CheckedIssuance {
-                    block,
-                    secret_refs,
-                    // #140: the operator approval pages live on the admin listener, whose address
-                    // busbar knows only when it is loopback. An unknown one is the owner's to
-                    // judge (it refuses the flows that need the pages), never a boot refusal.
-                    admin_origin: crate::issuer::seam::admin_origin(
-                        &deploy.admin_listen,
-                        deploy.admin_tls.is_some(),
-                    ),
-                }),
+                Ok(secret_refs) => Some(CheckedIssuance { block, secret_refs }),
                 Err(refused) => {
                     errors.push(coded::config_section_invalid(refused).into());
                     None
