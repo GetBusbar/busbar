@@ -787,6 +787,30 @@ pub struct Chunks<'a, F: FarEnd> {
     queued: Vec<(u32, Vec<u8>)>,
     /// The code the far end closed with, from the cut piece that ended the read (`FarPiece::close_code`).
     closed: Option<u32>,
+    /// The walk's attempt in flight, which observes every piece read (none on a probe).
+    attempt: Option<&'a Owned<Option<AttemptTiming>>>,
+}
+
+/// `piece` of the reply is read: the attempt in flight observes it.
+fn observe(attempt: Option<&Owned<Option<AttemptTiming>>>, piece: &FarPiece) {
+    if let Some(attempt) = attempt {
+        attempt.with(|attempt| {
+            if let Some(attempt) = attempt.as_mut() {
+                attempt.piece(piece);
+            }
+        });
+    }
+}
+
+/// The far end has no piece left: its reply ended where its last piece did.
+fn ran_out(attempt: Option<&Owned<Option<AttemptTiming>>>) {
+    observe(
+        attempt,
+        &super::route::FarPiece {
+            last: true,
+            ..super::route::FarPiece::default()
+        },
+    );
 }
 
 impl<F: FarEnd> UpChunks for Chunks<'_, F> {
@@ -797,8 +821,10 @@ impl<F: FarEnd> UpChunks for Chunks<'_, F> {
         while !self.done {
             let Some(piece) = self.far.next(self.token).await else {
                 self.done = true;
+                ran_out(self.attempt);
                 break;
             };
+            observe(self.attempt, &piece);
             if piece.last {
                 self.done = true;
                 if piece.cut {

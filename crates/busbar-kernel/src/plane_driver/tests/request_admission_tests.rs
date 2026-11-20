@@ -193,12 +193,12 @@ fn catalog_routes_with(scope_kind: Option<Arc<str>>) -> RequestRoutes {
 fn named_pool_and_direct_model_have_distinct_admitted_scope() {
     let routes = catalog_routes();
     for (unit, selector, domain, pool) in [
-        (11, "p", RequestDomain::NamedPool("p".into()), "seat\u{1f}p"),
-        (12, "q", RequestDomain::NamedPool("q".into()), "seat\u{1f}q"),
+        (11, "p", RequestDomain::Named("p".into()), "seat\u{1f}p"),
+        (12, "q", RequestDomain::Named("q".into()), "seat\u{1f}q"),
         (
             13,
             "m",
-            RequestDomain::DirectModel("m".into()),
+            RequestDomain::Named("m".into()),
             "seat\u{1f}m",
         ),
     ] {
@@ -453,7 +453,7 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
             super::super::money::FeeRefund::CallerStatus,
         )
         .unwrap();
-    assert_eq!(child.domain(), &RequestDomain::NamedPool("q".into()));
+    assert_eq!(child.domain(), &RequestDomain::Named("q".into()));
     assert_eq!(
         child.pool(),
         admitted.pool(),
@@ -545,7 +545,7 @@ fn command_registration_retains_the_real_definition_without_a_url_walk() {
     ));
     assert_eq!(
         receipt.domain(),
-        &RequestDomain::Registration("command".into())
+        &RequestDomain::Named("command".into())
     );
     assert!(
         receipt.walk_key().is_none(),

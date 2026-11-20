@@ -720,3 +720,125 @@ fn member_tls_rules_reject_candidate_before_apply_and_ignore_unselected_sections
         "it stays in the plane's bag as written"
     );
 }
+
+/// PROOF-093-G:59 (SECURITY-OWED row 7, LEDGER S-R6 registration half): two rooted registrations at one far end
+/// that REQUIRES a client certificate. The registration naming a `tls.client_identity` (a secret reference to its
+/// PEM chain and key, resolved through custody when the seat composes) carries that identity in its route's
+/// anchors, presents exactly that certificate, and is served; the registration naming none presents none (never
+/// its neighbour's), the far end refuses it at the handshake, and no request byte reaches it.
+#[test]
+fn an_mtls_registration_presents_its_client_identity_and_one_with_none_is_refused_by_the_far_end() {
+    let servers = Pki::new("Server Root");
+    let clients = Pki::new("Client Root");
+    let leaf = servers.leaf("127.0.0.1", "mutual far end");
+    let client = clients.leaf("busbar.client", "busbar client");
+    let (addr, rx) = mutual_far_end(&leaf, &clients);
+    let pool = compose_with(
+        json!({
+            "mutual": {"url": url(addr), "tls": {"trust": servers.ca.pem.as_str(), "client_identity": identity_ref()}},
+            "certless": {"url": url(addr), "tls": {"trust": servers.ca.pem.as_str()}},
+        }),
+        &custody(Some(format!("{}{}", client.pem, client.key_pem))),
+    )
+    .expect("a registration whose identity resolves composes");
+    let anchors_of = |name: &str| {
+        let member = pool
+            .members
+            .iter()
+            .find(|m| &*m.upstream == name)
+            .expect("the registration is a member");
+        pool.routes[&member.destination].anchors.clone()
+    };
+    let mutual = anchors_of("mutual")
+        .client_identity
+        .expect("the resolved identity rides the route's anchors");
+    assert_eq!(mutual.cert_chain, vec![client.der.clone()]);
+    assert!(
+        mutual.private_key == busbar_contract::Secret::new(client.key_der.clone()),
+        "the identity's key is the key the PEM holds"
+    );
+    assert!(anchors_of("certless").client_identity.is_none());
+    let seat = seat_of(59, pool);
+
+    match seat.exchange("certless") {
+        Ended::Failed(_, cause) => assert!(
+            cause.contains("CertificateRequired"),
+            "the far end's refusal is the cause, in words: {cause}"
+        ),
+        other => panic!("a registration presenting no identity is refused by a mutual far end: {other:?}"),
+    }
+    let (completed, presented, bytes) = seen(&rx);
+    assert!(!completed, "the far end refused the handshake");
+    assert!(presented.is_none(), "no identity was presented");
+    assert!(
+        bytes.is_empty(),
+        "no request byte reached the far end: {bytes:?}"
+    );
+
+    assert_eq!(
+        seat.exchange("mutual"),
+        Ended::Status(Some(200)),
+        "the registration presenting its identity is served"
+    );
+    let (completed, presented, bytes) = seen(&rx);
+    assert!(completed, "the mutual handshake completed");
+    assert_eq!(
+        presented.as_deref(),
+        Some(client.der.as_slice()),
+        "the far end saw exactly the registration's own client certificate"
+    );
+    assert!(bytes.starts_with(b"GET /agent "), "{bytes:?}");
+}
+
+/// A registration's bad `tls.client_identity` refuses the seat when it composes (the root composes every seat at
+/// boot, so the boot is refused): a certificate with no key, a key with no certificate, text that is not PEM, a
+/// malformed key section, and a reference custody cannot resolve. Each refusal names the member's
+/// `tls.client_identity` and never repeats a byte of the material, the reference's source, or custody's own text.
+#[test]
+fn a_registrations_bad_client_identity_refuses_the_seat_naming_it_never_echoing_its_material() {
+    let clients = Pki::new("Client Root");
+    let client = clients.leaf("busbar.client", "busbar client");
+    let key_body = client
+        .key_pem
+        .lines()
+        .nth(1)
+        .expect("the key's first base64 line")
+        .to_owned();
+    let cert_body = client
+        .pem
+        .lines()
+        .nth(1)
+        .expect("the certificate's first base64 line")
+        .to_owned();
+    let members = json!({"member": {
+        "url": "https://member.example/",
+        "tls": {"client_identity": identity_ref()},
+    }});
+    for held in [
+        Some(client.pem.clone()),
+        Some(client.key_pem.clone()),
+        Some(format!("not pem at all {key_body}")),
+        Some(format!(
+            "{}-----BEGIN PRIVATE KEY-----\n{key_body}!!\n-----END PRIVATE KEY-----\n",
+            client.pem
+        )),
+        None,
+    ] {
+        let why = compose_with(members.clone(), &custody(held))
+            .err()
+            .expect("a bad identity refuses the seat");
+        assert!(
+            why.contains("upstreams.member.tls.client_identity"),
+            "the member's identity is named: {why}"
+        );
+        for never in [
+            key_body.as_str(),
+            cert_body.as_str(),
+            "PRIVATE KEY",
+            IDENTITY_PATH,
+            UNAVAILABLE,
+        ] {
+            assert!(!why.contains(never), "{never:?} is never echoed: {why}");
+        }
+    }
+}
