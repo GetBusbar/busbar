@@ -121,13 +121,13 @@ fn operator_deployment(operator: &str, token: Option<&str>) -> busbar_kernel::co
     )
 }
 
-/// The generation an operator-credential reload test starts with, built as a boot builds it.
+/// The generation an operator-credential reload test starts with, built as a boot builds it: over
+/// the actual native Store admission and the boot's opened secret plan.
 async fn booted_with(
     cfg: busbar_kernel::config::RootCfg,
     rules: &Arc<dyn busbar_kernel::appbuild::RootRules>,
 ) -> App {
-    let store = crate::root::real_store::core().await;
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+    let (app, rotate, limits) = crate::root::real_store::build_app(
         cfg,
         Default::default(),
         None,
@@ -136,8 +136,6 @@ async fn booted_with(
         (None, None),
         None,
         rules,
-        Some(store),
-        false,
     )
     .await
     .expect("the boot builds");
@@ -164,13 +162,14 @@ async fn booted_with(
 }
 
 /// A reload candidate built over the running generation `running`, as every rebuild (`POST
-/// /config/reload`, `PUT /config/settings`, the plugin reload and rollback) builds it.
+/// /config/reload`, `PUT /config/settings`, the plugin reload and rollback) builds it: over the
+/// running generation's admitted Store and its carried secret plan.
 async fn reloaded(
     cfg: busbar_kernel::config::RootCfg,
     running: &App,
     rules: &Arc<dyn busbar_kernel::appbuild::RootRules>,
 ) -> Result<(), String> {
-    busbar_kernel::appbuild::build_app_from_config_with_store(
+    crate::root::real_store::build_app(
         cfg,
         Default::default(),
         None,
@@ -179,8 +178,6 @@ async fn reloaded(
         (None, None),
         Some(running),
         rules,
-        Some(crate::root::real_store::core().await),
-        false,
     )
     .await
     .map(drop)
