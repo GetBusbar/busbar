@@ -434,10 +434,20 @@ async fn supervise(
                         if let Some(slot) = ingress.slots.iter_mut().find(|slot| Arc::ptr_eq(&slot.owner, &owner)) {
                             slot.node = prepared.native_node_handle();
                         }
-                        let feeds = feeds.clone();
-                        responses.spawn(async move {
-                            ResponseFinished::Delivered(prepared.send(&feeds).await)
-                        });
+                        // The request is in flight: the lanes are made and stay so.
+                        match lanes.feeds().cloned() {
+                            Some(feeds) => {
+                                responses.spawn(async move {
+                                    ResponseFinished::Delivered(prepared.send(&feeds).await)
+                                });
+                            }
+                            None => {
+                                ingress.connection.cancel(&owner);
+                                failure.get_or_insert(InputError::Invalid);
+                                input_open = false;
+                                stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
+                            }
+                        }
                     },
                     Some(Ok((owner, Err(error)))) => {
                         ingress.connection.cancel(&owner);
