@@ -2134,8 +2134,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
         sync_out(max_out, |out| {
-            let answer = s
-                .piece(out, NOW, from, exchange, flags, bytes)
+            let answer = session_calls::piece(s, out, NOW, from, exchange, flags, bytes)
                 .map_err(PortError::Call)?;
             self.finish(Call::Piece(from), &answer, sink, None, Some(exchange))
         })
@@ -2154,8 +2153,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         if !Arc::ptr_eq(self.proxy.instance(), s.instance()) {
             return Err(PortError::Call(CallError::Fault(FaultReason::BadInstance)));
         }
-        let (answer, len) = s
-            .piece_fixed(out, NOW, from, exchange, flags, bytes)
+        let (answer, len) = session_calls::piece_fixed(s, out, NOW, from, exchange, flags, bytes)
             .map_err(PortError::Call)?;
         // Same whole-answer validation and failure translation as pooled piece. No effect escapes
         // until the caller classifies the validated fixed backing and admits its complete answer.
