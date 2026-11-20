@@ -480,8 +480,40 @@ fn try_send(
     })
 }
 
-/// Mint a key through the admin API: unrestricted, or restricted to one pool that no route of
-/// the table reaches (so the grant it holds names nothing a row asks for). A plane that binds an
+/// The root term each linked plane declares, read from the running node (the admin API's `/kinds`
+/// rows of the plane category): the grant of a plane is `allowed_<root term>`, so the table writes
+/// no term of its own.
+fn root_terms(rt: &tokio::runtime::Runtime, booted: &Booted) -> Vec<String> {
+    let kinds = send(
+        rt,
+        &booted.admin,
+        "GET",
+        "/api/v1/admin/kinds?category=plane",
+        Some(ADMIN_TOKEN),
+        (None, Vec::new(), false),
+    );
+    let text = String::from_utf8_lossy(&kinds.body).into_owned();
+    assert_eq!(kinds.status, 200, "the kinds: {text}");
+    let page: serde_json::Value = serde_json::from_str(&text).expect("the kinds are JSON");
+    let terms: Vec<String> = page["items"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row["root_term"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        terms.len() >= 5,
+        "every linked plane declares a root term: {text}"
+    );
+    terms
+}
+
+/// Mint a key through the admin API: granted every item of every plane's one grant
+/// (`allowed_<root term>: ["*"]`, the terms read from the node), or restricted to one pool that no
+/// route of the table reaches (so the grant it holds names nothing a row asks for, and it holds no
+/// other plane's grant at all: deny by default). A plane that binds an
 /// audience (MCP, its `canonical_uri`) admits only a key minted for exactly that audience, so a
 /// key meant for its rows names it.
 fn mint(
@@ -492,14 +524,29 @@ fn mint(
     audience: Option<&str>,
 ) -> String {
     let pools = if restricted {
-        r#","allowed_pools":["a-pool-no-row-names"]"#
+        r#","allowed_pools":["a-pool-no-row-names"]"#.to_owned()
     } else {
-        ""
+        root_terms(rt, booted)
+            .iter()
+            .map(|term| format!(r#","allowed_{term}":["*"]"#))
+            .collect()
     };
+    mint_with_grants(rt, booted, name, &pools, audience)
+}
+
+/// Mint a key whose grant members are exactly `grants` (JSON members, each led by a comma, or
+/// none at all: a key with no `allowed_` member).
+fn mint_with_grants(
+    rt: &tokio::runtime::Runtime,
+    booted: &Booted,
+    name: &str,
+    grants: &str,
+    audience: Option<&str>,
+) -> String {
     let audience = audience
         .map(|uri| format!(r#","audience":"{uri}""#))
         .unwrap_or_default();
-    let body = format!(r#"{{"name":"{name}"{pools}{audience}}}"#);
+    let body = format!(r#"{{"name":"{name}"{grants}{audience}}}"#);
     let minted = send(
         rt,
         &booted.admin,
@@ -719,6 +766,81 @@ fn v155_rows() -> Vec<V155> {
         .collect()
 }
 
+/// The third table of `routes.tsv`: the grant callers (ARCH-DECISIONS section 7, deny by default).
+/// Each key holds a pool list; the first holds no `allowed_` member at all, the second also
+/// `allowed_agents: ["*"]`, the third `allowed_agents: []`. A route of the agent kind reaches
+/// only the second: one judgement at Approve, before the plane sees the request.
+#[test]
+fn inbound_table_a_key_reaches_only_the_kinds_it_is_granted() {
+    let upstream = common::upstream::Responder::start(BTreeMap::new());
+    let booted = boot(&upstream.url(), true);
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let pool_list = r#","allowed_pools":["a-pool-no-row-names"]"#;
+    let callers = [
+        ("no allowed_ member", String::new()),
+        (
+            "allowed_agents [\"*\"]",
+            format!(r#"{pool_list},"allowed_agents":["*"]"#),
+        ),
+        (
+            "allowed_agents []",
+            format!(r#"{pool_list},"allowed_agents":[]"#),
+        ),
+    ];
+    let keys: Vec<String> = callers
+        .iter()
+        .enumerate()
+        .map(|(at, (_, grants))| {
+            mint_with_grants(&rt, &booted, &format!("grant-caller-{at}"), grants, None)
+        })
+        .collect();
+    let third = ROUTES.split("\n\n").nth(2).expect("the grant table");
+    let mut lines = third.lines().filter(|line| !line.trim().is_empty());
+    let header: Vec<&str> = lines.next().expect("a header").split('\t').collect();
+    assert_eq!(
+        header,
+        [
+            "grant_row",
+            "method",
+            "path",
+            "body",
+            "no_allowed_member",
+            "agents_star",
+            "agents_empty",
+            "note"
+        ]
+    );
+    let mut failures: Vec<String> = Vec::new();
+    let mut seen = 0;
+    for line in lines {
+        let fields: Vec<&str> = line.split('\t').collect();
+        assert_eq!(fields.len(), header.len(), "routes.tsv: `{line}`");
+        seen += 1;
+        for (at, (caller, _)) in callers.iter().enumerate() {
+            let got = send(
+                &rt,
+                &booted.data,
+                fields[1],
+                fields[2],
+                Some(&keys[at]),
+                body_of(fields[3], BODY_CAP),
+            );
+            if let Some(why) = judge(&Expect::parse(fields[4 + at]), &got) {
+                failures.push(format!(
+                    "{} {} {} [{caller}]: {why}",
+                    fields[0], fields[1], fields[2]
+                ));
+            }
+        }
+    }
+    assert!(seen >= 2, "the grant table lost rows: {seen}");
+    assert!(
+        failures.is_empty(),
+        "{} grant cells are not as the table says:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
 /// The migration guide that states which admin paths 1.6.0 removed on purpose and why.
 const MIGRATION_DOC: &str = include_str!("../../../docs/migration-1.6.md");
 

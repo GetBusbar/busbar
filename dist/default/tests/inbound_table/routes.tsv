@@ -46,7 +46,7 @@ N09	POST	/v1/messages/count_tokens	llm	walk:pool	anthropic-count	401	401	200	403
 X01	GET	/nope	-	none	-	401	401	404	404	BETTER	gap G4: a good key on an unknown path is told 404
 X02	DELETE	/v1/chat/completions	-	wrong-method	-	401	401	405+Allow	405+Allow	BETTER	
 X03	POST	/v1/chat/completions	llm	walk:pool	oversized	401	401	413	413	RIGHT	answered, connection kept (gap G10)
-X04	POST	/v1/chat/completions	llm	walk:pool	trailers	401	401	400	400	BETTER	answered, connection kept (gap G10)
+X04	POST	/v1/chat/completions	llm	walk:pool	trailers	401	401	400	403	BETTER	Approve refuses the key without the grant before the plane or the transport judges the request shape (GS-1); the good key stays 400, answered, connection kept (gap G10)
 
 v155_row	v155_route	listener	probe	body	outcome	reason
 V01	GET /api/v1/admin/admin-auth	admin	GET /api/v1/admin/admin-auth	-	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
@@ -147,3 +147,7 @@ V95	POST /v1/models/{model}:generateContent	data	POST /v1/models/test-model:gene
 V96	POST /model/{model}/converse	data	POST /model/test-model/converse	bedrock-converse	answers	Bedrock Converse (v1.5.5 catch-all; plane-llm id::BEDROCK)
 V97	POST /model/{model}/converse-stream	data	POST /model/test-model/converse-stream	bedrock-converse	answers	Bedrock ConverseStream (v1.5.5 catch-all; plane-llm id::BEDROCK)
 V98	POST /model/{model}/invoke	data	POST /model/test-model/invoke	bedrock-invoke	answers	Bedrock InvokeModel (v1.5.5 catch-all; plane-llm id::BEDROCK)
+
+grant_row	method	path	body	no_allowed_member	agents_star	agents_empty	note
+G01	POST	/agents/billing	a2a-send	403	200	403	deny by default: a key reaches only the kinds it is granted; [] is none
+G02	POST	/a2a	a2a-send	403	200	403	
