@@ -570,12 +570,7 @@ impl Shape {
 ///
 /// # Errors
 /// A reader this harness does not have, or the reader's own refusal.
-pub fn read_shape(
-    reader: &str,
-    name: &str,
-    bytes: &[u8],
-    pointer: &str,
-) -> Result<Shape, SpecError> {
+fn read_shape(reader: &str, name: &str, bytes: &[u8], pointer: &str) -> Result<Shape, SpecError> {
     match reader {
         "schema" => schema(name, bytes, pointer).map(Shape::Schema),
         "members" => members(name, bytes, pointer).map(Shape::Members),
