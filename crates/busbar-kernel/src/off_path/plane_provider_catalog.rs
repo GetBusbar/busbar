@@ -181,7 +181,8 @@ fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<Str
     let member_paths: Vec<&str> = plane.member_paths.iter().map(String::as_str).collect();
     let group_paths: Vec<&str> = plane.group_paths.iter().map(String::as_str).collect();
     let mut errors = Vec::new();
-    for (name, at, entry) in member_entries(block, &member_paths).map_err(|why| vec![format!("{instance}{why}")])? {
+    for (name, at, entry) in member_entries(block, &member_paths)
+        .map_err(|why| vec![format!("{instance}: {why}")])? {
         match busbar_contract::yaml::from_value::<ModelCfg>(entry.clone()) {
             Ok(model) => {
                 own.models.insert(name, model);
@@ -293,12 +294,86 @@ pub fn resolve(
             errors.push(format!("models.{name}.upstream_model: invalid model name"));
         }
     }
+    // Each plane's own members and groups, judged as the root's are, against that plane alone.
+    let mut owned = BTreeMap::<&str, Own>::new();
+    for schema in &schemas {
+        let plane = schema.plane;
+        let own = match own_members(deploy, plane) {
+            Ok(own) => own,
+            Err(mut refused) => {
+                errors.append(&mut refused);
+                continue;
+            }
+        };
+        let instance = plane.instance.as_str();
+        for (name, model) in &own.models {
+            let at = format!("{instance}.{name}");
+            if model
+                .resource
+                .as_deref()
+                .is_some_and(|resource| !crate::config::groups::valid_selected_identifier(resource))
+            {
+                errors.push(format!("{at}.resource must be a nonempty string of at most 128 UTF-8 bytes without controls"));
+            }
+            if !name_ok(name)
+                || own.pools.contains_key(name)
+                || deploy.models.contains_key(name)
+                || pools.contains_key(name)
+            {
+                errors.push(format!("{at}: invalid or ambiguous member/group name"));
+            }
+            let Some(dialect) = dialect(model, providers) else {
+                errors.push(format!(
+                    "{at}.provider: member '{name}' references unknown provider '{}'",
+                    model.provider
+                ));
+                continue;
+            };
+            if dialect.is_empty() || !plane.dialects.contains(dialect) {
+                errors.push(format!(
+                    "{at}.protocol: the plane `{instance}` declares no dialect `{dialect}`"
+                ));
+            }
+            if model.upstream_model.as_ref().is_some_and(|m| !name_ok(m)) {
+                errors.push(format!("{at}.upstream_model: invalid model name"));
+            }
+        }
+        for (name, pool) in &own.pools {
+            if !name_ok(name) || deploy.models.contains_key(name) || pools.contains_key(name) {
+                errors.push(format!(
+                    "{instance}.{name}: invalid or ambiguous member/group name"
+                ));
+            }
+            let mut members = BTreeSet::new();
+            for member in &pool.members {
+                if !own.models.contains_key(member.name()) {
+                    errors.push(format!(
+                        "{instance}.{name}: member `{}` is no member of this plane",
+                        member.name()
+                    ));
+                }
+                if !members.insert(member.name()) {
+                    errors.push(format!(
+                        "{instance}.{name}: duplicate member {}",
+                        member.name()
+                    ));
+                }
+            }
+        }
+        owned.insert(instance, own);
+    }
+    let own_model = |schema: &PlaneSchema<'_>, name: &str| {
+        owned
+            .get(schema.plane.instance.as_str())
+            .and_then(|own| own.models.get(name))
+    };
     let compatible = |schema: &PlaneSchema<'_>, name: &str| {
         deploy
             .models
             .get(name)
             .and_then(|m| dialect(m, providers))
             .is_some_and(|d| schema.plane.dialects.contains(d))
+            || own_model(schema, name).is_some()
     };
     for (name, pool) in pools {
         // An empty pool serves nothing and needs no plane: neither 41ba31d8d2 nor d3dc7a93fd states
