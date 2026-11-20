@@ -26,6 +26,7 @@ pub mod attempts;
 mod convert;
 pub mod evolve;
 pub mod self_keys;
+pub mod units;
 
 pub use convert::{scale6, MAX_WHOLE_UNITS};
 pub use evolve::{
