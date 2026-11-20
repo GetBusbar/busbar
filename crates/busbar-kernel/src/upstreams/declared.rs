@@ -23,8 +23,44 @@ const CORE_KEYS: &[&str] = &[
     "upstream_credentials",
     "allow_private",
     "resource",
+    INSECURE_TRANSPORT_KEY,
 ];
 const MAX_PATHS: usize = 4;
+
+/// The connection's own acceptance (PV-2, DESIGN-REFINE PROVIDERS question 5): a core key of a library entry and of
+/// an inline registration, never in a plane's bag, judged by the one acceptance grammar (BUSBAR-3163).
+const INSECURE_TRANSPORT_KEY: &str = "insecure_transport";
+
+/// The connection's own `insecure_transport`, as the operator's document states it at `own_at` (`providers.<name>`
+/// for a library entry, the registration's path for an inline one). A library entry's acceptance is consent: one the
+/// providers catalog states for `provider` is refused, never carried. Ok(None) = the connection states none.
+fn own_acceptance(
+    library: &crate::config::providers::Library<'_>,
+    provider: Option<&str>,
+    own_at: &str,
+    stated: Option<&Value>,
+) -> Result<Option<crate::config::min3::InsecureTransport>, String> {
+    if let Some(name) = provider {
+        if library
+            .shipped
+            .get(&name)
+            .is_some_and(|entry| entry.get(INSECURE_TRANSPORT_KEY).is_some())
+        {
+            return Err(format!(
+                "BUSBAR-3163: `providers.{name}.insecure_transport` is stated by the providers catalog: an \
+                 acceptance is the operator's consent, written under `providers.{name}` in config.yaml; a \
+                 catalog entry never grants it"
+            ));
+        }
+    }
+    let Some(stated) = stated.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let at = format!("{own_at}.{INSECURE_TRANSPORT_KEY}");
+    let written = busbar_contract::yaml::to_value(stated)
+        .map_err(|_| format!("BUSBAR-3163: {at} is not an acceptance map"))?;
+    crate::config::min3::insecure_transport_at(&at, &written).map(Some)
+}
 
 /// A plane-visible bag and its separately owned core definitions. The authored input is never mutated.
 pub struct Declared {
@@ -357,7 +393,26 @@ pub fn declared_with_library(
             ));
             continue;
         }
-        let entry = Value::from(connection.core);
+        // The acceptance is the connection's own, judged by the acceptance grammar and carried on the definition;
+        // the upstream entry grammar never sees it.
+        let mut connection_core = connection.core;
+        let own_at = connection
+            .provider
+            .as_ref()
+            .map_or_else(|| at.clone(), |name| format!("providers.{name}"));
+        let acceptance = match own_acceptance(
+            library,
+            connection.provider.as_deref(),
+            &own_at,
+            connection_core.remove(&INSECURE_TRANSPORT_KEY).as_ref(),
+        ) {
+            Ok(acceptance) => acceptance,
+            Err(why) => {
+                refused.push(why);
+                continue;
+            }
+        };
+        let entry = Value::from(connection_core);
         let cfg = match parse_upstream_entry(&at, &entry) {
             Ok(cfg) => cfg,
             Err(mut errors) => {
@@ -367,6 +422,7 @@ pub fn declared_with_library(
         };
         match UpstreamDef::from_config_at(&name, &at, &entry, &cfg, anchor) {
             Ok(mut def) => {
+                def.insecure_transport = acceptance;
                 if let (Some(auth), Some(config)) = (def.auth.as_mut(), cfg.auth.as_ref()) {
                     if !matches!(config.form, UpstreamAuthForm::Instance(_)) {
                         auth.instance = implicit_identity(instance, &name);

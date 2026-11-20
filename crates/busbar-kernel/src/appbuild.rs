@@ -2110,6 +2110,15 @@ async fn build_app_native(
     };
     // #359 SEC-L1: a root listener served in the clear under its acceptance is bannered and audited.
     crate::config::listener_acceptance::announce(&cfg);
+    // PV-2: each provider entry stating its own acceptance is that connection's, audited once at load.
+    for ((section, provider), accepted) in &cfg.min3.insecure_transport {
+        if &**section == crate::config::min3::PROVIDERS_SECTION {
+            crate::upstreams::audit_connection_acceptance(
+                &format!("providers.{provider}"),
+                accepted,
+            );
+        }
+    }
     let plaintext_listeners: Vec<&'static str> = crate::config::listener_acceptance::accepted(&cfg)
         .into_iter()
         .map(|(listener, _)| listener.setting)

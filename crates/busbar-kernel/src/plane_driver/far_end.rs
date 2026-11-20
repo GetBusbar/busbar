@@ -1964,7 +1964,9 @@ impl EgressFarEnd<'_> {
         let mut url_buf = UrlBuf::lend(&self.url);
         join_into(&mut url_buf.buf, base_url, &request.target);
         let url = url_buf.buf.as_str();
-        if !dial_admitted(self.route.accept, url) {
+        // The dial is judged by its own connection's acceptance (the member's route), else its plane section's
+        // (the unit's): one connection's acceptance never reaches another connection's dial.
+        if !dial_admitted(route.accept.unwrap_or(self.route.accept), url) {
             let destination = split(url).0.rsplit('@').next().unwrap_or_default();
             // TRANSPORT-SECURITY-POLICY §4 "Visibility": every refusal is an audit row, as the connector writes
             // for a Need (`dest:<host>:<instance>`; the walk's pool is the plane instance's).
