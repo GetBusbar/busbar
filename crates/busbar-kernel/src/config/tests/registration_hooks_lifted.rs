@@ -8,7 +8,7 @@
 //! plane whose registrations are `deny_unknown_fields` loads a registration that attaches hooks.
 
 use super::lift_registration_hooks;
-use busbar_contract::json::{self, JsonValueTrait as _};
+use busbar_contract::yaml::{self, ValueExt as _};
 
 /// A plane's registration as a strict plane reads it: no `hooks` field of its own.
 #[derive(Debug, serde::Deserialize)]
@@ -19,8 +19,8 @@ struct StubRegistration {
 
 const SECTIONS: &[&str] = &["xyz", "other"];
 
-fn bag(text: &str) -> json::Value {
-    json::parse_str(text).expect("test json")
+fn bag(text: &str) -> yaml::Value {
+    yaml::from_str(text).expect("test document")
 }
 
 #[test]
@@ -42,7 +42,7 @@ fn a_registrations_hooks_are_lifted_and_attached_to_term_member() {
     assert!(a.get("hooks").is_none(), "the plane's bag has no `hooks`");
     for name in ["a", "b"] {
         let entry = visible.get("servers").and_then(|s| s.get(name)).unwrap();
-        let loaded = json::from_value::<StubRegistration>(entry)
+        let loaded = yaml::from_value::<StubRegistration>(entry.clone())
             .unwrap_or_else(|e| panic!("a strict plane loads `{name}`: {e}"));
         assert!(loaded.target.starts_with("https://"));
     }
