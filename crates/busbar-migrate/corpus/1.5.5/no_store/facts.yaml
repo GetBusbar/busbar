@@ -1,2 +1,3 @@
 # The 1.5.5 shape of dist/default/tests/fixtures/no_store_1_5_5.yaml, beside a 1.5.5 catalog entry.
-{}
+env:
+  MOCK_KEY: "corpus-mock-key"

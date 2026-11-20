@@ -1,4 +1,5 @@
 # The operator credential; the service account is a reference the upgrade never reads.
 operator_modules: [admin-tokens]
 env:
+  VERTEX_SA_KEY: "corpus-vertex-sa-key"
   BUSBAR_ADMIN_TOKEN: corpus-admin-token

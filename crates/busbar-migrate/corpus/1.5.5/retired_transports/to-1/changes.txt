@@ -1,0 +1,27 @@
+Core	Pass	transport.wire removed: the `busbar-transport-tcp` plugin is retired in 1.6.0 and its settings are accepted and ignored. Busbar itself now listens on and dials every TCP socket.
+Core	Pass	transport.pipes removed: the `busbar-transport-stdio` plugin is retired in 1.6.0 and its settings are accepted and ignored. Busbar itself now runs and frames `transport: stdio` child-process servers; a line may be at most 4 MiB (the plugin's line limit setting is no longer read).
+Core	Pass	identity-providers.admin-tokens: the 1.5.5 admin token reference (`token:`) becomes the token's SHA-256 digest in `settings: {sha256}` when config.yaml is written, resolved once by core for this upgrade; the digest is not logged and the original reference is kept in config.yaml.1.5.5. Busbar no longer holds the token: keep it wherever your clients read it from, and rotate it through the admin API
+Core	Pass	<dir>/providers.yaml: anthropic.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: z.ai.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: openai.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: oci-genai.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: groq.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: zai-api.path: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: zai-api.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: together.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: fireworks.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: deepseek.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: mistral.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: xai.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: openrouter.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: cerebras.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: deepinfra.path: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: deepinfra.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: moonshot.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: meta-llama.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: nvidia-nim.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: sambanova.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: hyperbolic.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: novita.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: nebius.error_map: removed (1.5.5 ignored this catalog key; removing it preserves the legacy behavior)
+Core	Pass	<dir>/providers.yaml: featherless.error_map: removed (1.5.5 ignored this catalog key; 

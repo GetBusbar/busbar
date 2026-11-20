@@ -47,6 +47,8 @@ mod corpus {
         name: String,
         inputs: BTreeMap<String, Vec<u8>>,
         env: Vec<(String, String)>,
+        /// The codes the shipped binary may refuse the planned document with, by design.
+        refuses: Vec<String>,
     }
 
     fn workdir(tag: &str) -> PathBuf {
@@ -75,9 +77,21 @@ mod corpus {
             .collect()
     }
 
-    fn case_env(facts: &str) -> Vec<(String, String)> {
+    /// The case's environment and the codes it may be refused with (facts `env`, `real_binary_refuses`).
+    fn case_facts(facts: &str) -> (Vec<(String, String)>, Vec<String>) {
         let doc: Value = yaml::from_str(facts).expect("facts.yaml is YAML");
-        doc.get("env")
+        let refuses = doc
+            .get("real_binary_refuses")
+            .and_then(|codes| codes.as_sequence())
+            .map(|codes| {
+                codes
+                    .iter()
+                    .filter_map(|code| code.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let env = doc
+            .get("env")
             .and_then(|env| env.as_mapping())
             .map(|pairs| {
                 pairs
@@ -87,7 +101,8 @@ mod corpus {
                     })
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        (env, refuses)
     }
 
     fn cases() -> Vec<Case> {
@@ -107,9 +122,9 @@ mod corpus {
             dirs.sort();
             for dir in dirs {
                 let mut inputs = files(&dir);
-                let env = inputs
+                let (env, refuses) = inputs
                     .remove("facts.yaml")
-                    .map(|facts| case_env(&String::from_utf8_lossy(&facts)))
+                    .map(|facts| case_facts(&String::from_utf8_lossy(&facts)))
                     .unwrap_or_default();
                 inputs.remove("records.tsv");
                 out.push(Case {
@@ -120,6 +135,7 @@ mod corpus {
                     ),
                     inputs,
                     env,
+                    refuses,
                 });
             }
         }
@@ -152,6 +168,22 @@ mod corpus {
         let out = command.output().expect("run busbar --validate");
         let after = files(&dir);
         let _ = std::fs::remove_dir_all(&dir);
+        if after != before {
+            return Err(format!(
+                "--validate wrote to the directory: {:?} became {:?}",
+                before.keys().collect::<Vec<_>>(),
+                after.keys().collect::<Vec<_>>()
+            ));
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let codes = refusal_codes(&stderr);
+        if !out.status.success()
+            && !case.refuses.is_empty()
+            && !codes.is_empty()
+            && codes.iter().all(|code| case.refuses.contains(code))
+        {
+            return Ok(());
+        }
         if !out.status.success() {
             return Err(format!(
                 "--validate refused ({:?}): stdout={} stderr={}",
@@ -160,14 +192,28 @@ mod corpus {
                 String::from_utf8_lossy(&out.stderr)
             ));
         }
-        if after != before {
-            return Err(format!(
-                "--validate wrote to the directory: {:?} became {:?}",
-                before.keys().collect::<Vec<_>>(),
-                after.keys().collect::<Vec<_>>()
-            ));
-        }
         Ok(())
+    }
+
+    /// The codes a refusal names: each listed error (`- BUSBAR-NNNN: ...`), else the one error line's
+    /// own code (`[error] BUSBAR-NNNN: ...`).
+    fn refusal_codes(stderr: &str) -> Vec<String> {
+        let code = |text: &str| -> Option<String> {
+            let rest = text.strip_prefix("BUSBAR-")?;
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            (!digits.is_empty()).then(|| format!("BUSBAR-{digits}"))
+        };
+        let listed: Vec<String> = stderr
+            .lines()
+            .filter_map(|line| code(line.trim_start().strip_prefix("- ")?))
+            .collect();
+        if !listed.is_empty() {
+            return listed;
+        }
+        stderr
+            .lines()
+            .filter_map(|line| code(line.trim_start().strip_prefix("[error] ")?))
+            .collect()
     }
 
     /// Every corpus case's planned upgrade is accepted by the shipped binary, which writes nothing.

@@ -3,6 +3,9 @@
 listen: 0.0.0.0:8080
 auth:
   chain: [idp1]
+providers:
+  anthropic:
+    api_key: { env: ANTHROPIC_KEY }
 models:
   sonnet:
     provider: anthropic

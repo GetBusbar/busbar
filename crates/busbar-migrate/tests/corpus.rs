@@ -7,11 +7,13 @@
 //! - its files, copied as they are into a fresh config directory: `config.yaml`, the providers
 //!   catalog, the 1.5.5 overlay where the case has one;
 //! - `facts.yaml`, the facts the boot knows that the files do not say (all keys optional):
-//!   `open_units`, `catalog_keys` (default: the six keys of the tests' catalog grammar), `env` (the
-//!   environment, the only variables the case sees), `ephemeral_stores`, `operator_modules` (the
+//!   `open_units`, `catalog_keys` (default: core's catalog grammar and the LLM plane's declared
+//!   keys), `env` (the environment, the only variables the case sees), `ephemeral_stores`,
+//!   `operator_modules` (the
 //!   `identity-providers` modules bound as the operator credential), `legacy` (`term` and
-//!   `columns`, the plane's `D_LEGACY_CLASS` map) and `self_ids` (`[subject, epoch, id]`, the
-//!   self-serve key id derivation);
+//!   `columns`, the plane's `D_LEGACY_CLASS` map), `self_ids` (`[subject, epoch, id]`, the
+//!   self-serve key id derivation) and `real_binary_refuses` (the only codes the shipped binary may
+//!   refuse the planned document with, by design: dist/default/tests/upgrade_corpus.rs);
 //! - `records.tsv`, the record snapshot as the store emits it, where the case has one: for 1.5.5,
 //!   one `head` line per legacy table (`head <table> <role> <primary-key columns> <columns>`) and
 //!   one `row` line per row (`row <table> <cell>...`; a cell is `n` (NULL), `i:<integer>` or
@@ -75,12 +77,18 @@ const KEPT_SUFFIX: &str = ".1.5.5";
 /// A temporary of a holder that died before its rename: no live process has this pid (above
 /// Linux's `pid_max` ceiling of 2^22).
 const DEAD_TEMP: &str = ".busbar-new.4194305";
-/// The catalog keys when a case states none: the tests' 1.6.0 catalog grammar.
-const CATALOG_KEYS: [&str; 6] = [
-    "protocol", "base_url", "auth", "api_key", "models", "headers",
+/// The catalog keys the LLM plane declares when a case states none, beside core's catalog grammar
+/// (`catalog_grammar_keys`): the properties of plane-llm `PROVIDER_KEYS_SCHEMA` at the pinned rev
+/// ada0133f45, as the boot adds them (`provider_keys`).
+const PLANE_CATALOG_KEYS: [&str; 5] = [
+    "error_map",
+    "max_output_key",
+    "anthropic_adaptive_thinking",
+    "native_structured_output",
+    "model_capabilities",
 ];
 /// The facts keys a case may state.
-const FACT_KEYS: [&str; 7] = [
+const FACT_KEYS: [&str; 8] = [
     "open_units",
     "catalog_keys",
     "env",
@@ -88,6 +96,7 @@ const FACT_KEYS: [&str; 7] = [
     "operator_modules",
     "legacy",
     "self_ids",
+    "real_binary_refuses",
 ];
 /// The scale of a 1.6.0 unit count: whole units x 10^6.
 const SCALE: u128 = 1_000_000;
@@ -279,7 +288,11 @@ fn read_facts(text: &str) -> Result<CaseFacts, String> {
     }
     let mut catalog_keys = strings(doc.get("catalog_keys"), "catalog_keys")?;
     if doc.get("catalog_keys").is_none() {
-        catalog_keys = CATALOG_KEYS.iter().map(|key| (*key).to_owned()).collect();
+        catalog_keys = busbar_kernel::config::providers::catalog_grammar_keys()
+            .iter()
+            .chain(PLANE_CATALOG_KEYS.iter())
+            .map(|key| (*key).to_owned())
+            .collect();
     }
     let mut env = Vec::new();
     if let Some(map) = doc.get("env") {

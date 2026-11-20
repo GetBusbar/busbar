@@ -1,2 +1,8 @@
 # The 1.5.5 shape of dist/default/tests/fixtures/upgrade_1_5_5/former_builtins.yaml, beside a 1.5.5 catalog entry.
-{}
+env:
+  TWILIO_AUTH_TOKEN: "corpus-twilio-auth-token"
+  MOCK_KEY: "corpus-mock-key"
+  REQ_LOG_URL: "https://hooks.example/in"
+# 1.6.0 links none of these exporters or the webhook-signature module: until the plugin answering
+# each word is installed, the shipped binary refuses the section naming the word (UD-36).
+real_binary_refuses: [BUSBAR-3131]

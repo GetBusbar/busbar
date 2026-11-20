@@ -1,0 +1,66 @@
+# 1.5.5 docs/configuration.md, "The two reserved keys at the pools: level": a pool whose members
+# carry a word tier and tags, a strategy hook and two named gates, and the all-pools defaults.
+config_version: 1
+listen: "127.0.0.1:8080"
+providers_file: providers.busbar-1.6.yaml
+identity-providers:
+  admin-tokens: {module: admin-tokens, settings: {sha256: e128c9f699f7001271dd416294593f0d4216983db396a11a56007f658696fe8a}}
+auth:
+  chain: [keys]
+  signing_key: { file: /var/lib/busbar/signing.key }
+  admin_auth: [admin-tokens]
+providers:
+  anthropic:
+    api_key: { env: ANTHROPIC_KEY }
+  openai:
+    api_key: { env: OPENAI_KEY }
+models:
+  claude-sonnet-4-5:
+    provider: anthropic
+  gpt-4o:
+    provider: openai
+  gpt-4o-mini:
+    provider: openai
+hooks:
+  audit:
+    module: busbar-webrequest-hook
+    settings: { url: "https://audit.internal/log" }
+    kind: tap
+  pii:
+    module: busbar-webrequest-hook                     # forwards to an HTTPS sidecar
+    settings: { url: "https://sidecar.internal/pii" }
+    groups: [engineering]                              # SCOPE: omit or [] = every caller
+    kind: gate
+    timeout_ms: 5
+    prompt: ro
+    on_error: reject
+  rank:
+    module: busbar-webrequest-hook                     # the SAME module, a second named hook
+    settings: { url: "https://router.internal/rank" }
+    kind: gate
+    timeout_ms: 5
+    on_error: nothing
+groups:
+  engineering: {}
+
+pools:
+  hooks: [audit]                                       # RESERVED: attaches to EVERY pool
+  upstream_credentials: own                            # RESERVED: the all-pools default
+  smart:
+    hooks: [cheapest, pii, rank]                       # base strategy + two gates, BY NAME
+    members:
+      - model: claude-sonnet-4-5
+        weight: 2
+        context_max: 200000
+        tier: primary
+        tags: ["sonnet", "fast"]
+      - model: gpt-4o
+        weight: 1
+        context_max: 128000
+        tier: primary
+        tags: ["gpt4"]
+      - model: gpt-4o-mini
+        weight: 1
+        tier: overflow
+        tags: ["cheap"]
+store: { module: memory }
