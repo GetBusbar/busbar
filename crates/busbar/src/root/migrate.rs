@@ -616,6 +616,10 @@ pub(crate) fn moves_of(
                 .map(|(route, _)| busbar_migrate::SignedRoute {
                     term: term.to_owned(),
                     route: *route,
+                    upgrade: describe.routes.iter().any(|info| {
+                        info.route == *route
+                            && info.flags == busbar_plugin_abi::plane::ROUTE_UPGRADE
+                    }),
                 }),
         );
         moves.groups.push(busbar_migrate::GroupPaths {
