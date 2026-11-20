@@ -28,8 +28,6 @@ use busbar_kernel::config::{PluginsCfg, RootCfg};
 use busbar_kernel::directory::{KernelDirectory, LogEvents};
 use busbar_kernel::host_services::Standing;
 use busbar_kernel::host_services::{DestJudge, KernelServices};
-use busbar_kernel::ingress::replay::StoreReplay;
-use busbar_kernel::ingress::signed_ingress::{RouteSecrets, StandardWebhooks};
 use busbar_kernel::persistence::boot_identity::BootIdentity;
 use busbar_kernel::persistence::startup::Startup;
 use busbar_kernel::plane_driver::plane_judge::PlaneJudge;
@@ -60,7 +58,6 @@ use busbar_ports::store::StoreHandle;
 use busbar_kernel::teller::Kernel;
 
 use super::plane_seats::{compose as compose_seat, ConnTable, SeatShared, SpawnCustody};
-use super::port_mount::Ingress;
 use super::secret_custody::{BootCustody, BootSecrets};
 
 /// The complete records owner shared by serving Needs, replay and plane drivers.
@@ -393,46 +390,6 @@ pub(crate) async fn recover_ports(booted: &Booted, app: Arc<busbar_kernel::state
         }
     }
     attempted
-}
-
-/// Webhook secrets by reference, through custody (a route's secret resolves like any other reference: by reference,
-/// an empty call stack, no source named in an error). A reference that does not resolve verifies nothing.
-struct CustodySecrets(Arc<BootSecrets>);
-
-impl RouteSecrets for CustodySecrets {
-    fn resolve<'a>(&'a self, reference: &'a SecretRef) -> BoxFut<'a, Option<SecureVec>> {
-        Box::pin(async move {
-            self.0
-                .resolve_ref(
-                    busbar_kernel::store::monotonic_ns(),
-                    CORE_SECRET_DEADLINE,
-                    reference,
-                )
-                .await
-                .ok()
-        })
-    }
-}
-
-/// What the plane routes of class AUTH_SIGNED_INGRESS verify with (IF §12.11, TRANSPORT-SECURITY-POLICY): core's
-/// Standard Webhooks verifier over custody and the replay claim in the core store. The IF names no config key for a
-/// route's webhook secret and K7's `Min3Config` carries none yet, so no route has one: every signed route answers
-/// `R_BAD_CREDENTIAL` until the operator's `routes.<id>` block supplies it (the same answer the unwired route gave).
-///
-/// This is the OLD mount's check only (`port_mount::signed_of`), and it admits nothing. A native listener serves
-/// a signed route through the route's own auth instances instead: the opened instances that read its signature
-/// header (`busbar-auth-webhook-signature`, whose signing secret is its own settings' reference), bound as a
-/// `NativeSignedRoute` under the body bound those instances state as `D_BODY_MAX` (`AuthPort::body_max`), by
-/// the listener plan (`min3_listener_plan::signed_admits`, `min3_physical::assemble_slot`). Nothing here is on
-/// that path, and it needs no boot wiring beyond the auth instances every candidate already opens.
-pub(crate) fn signed_ingress(booted: &Booted) -> Arc<Ingress> {
-    Arc::new(Ingress {
-        verifier: Arc::new(StandardWebhooks::new(CustodySecrets(Arc::clone(
-            &booted.secrets,
-        )))),
-        replay: Arc::new(StoreReplay::new(booted.records.clone())),
-        secrets: Arc::new(|_: &str, _: u32| None),
-    })
 }
 
 /// The MIN-3 images the plugins directory's scan holds, each with its signed manifest's `alias` (a plane instance is
