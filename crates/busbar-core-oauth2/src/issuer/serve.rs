@@ -135,7 +135,9 @@ pub(crate) enum ProofRefused {
     AccessTokenHash,
     /// The proof key's thumbprint is not the key the token is bound to (or it is bound to none).
     KeyBinding,
-    /// This server does not hold the token: revoked, expired, or never issued here.
+    /// This server does not hold the token: revoked, expired, or never issued here. Only the
+    /// whole-proof judgement (`Issuer::prove`, tests) names it; `judge` answers `Dead`.
+    #[cfg(test)]
     NotHeld,
     /// This `jti` was already proven under this key.
     Replayed,
@@ -156,6 +158,7 @@ impl ProofRefused {
             Self::Jti => "proof_jti",
             Self::AccessTokenHash => "proof_ath",
             Self::KeyBinding => "proof_key_not_cnf_jkt",
+            #[cfg(test)]
             Self::NotHeld => "token_not_held",
             Self::Replayed => "proof_replayed",
         }
@@ -483,7 +486,7 @@ impl Issuer {
     pub(crate) async fn stake(
         &self,
         id: &str,
-        key: String,
+        key: crate::consent::Key,
         approve: bool,
     ) -> Result<(), oauth_as::store::StorageError> {
         self.carried
@@ -492,7 +495,7 @@ impl Issuer {
             .await
     }
 
-    pub(crate) async fn is_staked(&self, id: &str, key: &str) -> bool {
+    pub(crate) async fn is_staked(&self, id: &str, key: &crate::consent::Key) -> bool {
         self.carried
             .store()
             .is_staked(id, key)
@@ -514,7 +517,12 @@ impl Issuer {
             .open_session(id, subject, crate::consent::SESSION_TTL)
             .await?;
         store
-            .stake(id, key, true, crate::consent::SESSION_TTL)
+            .stake(
+                id,
+                &crate::consent::Key::of(key),
+                true,
+                crate::consent::SESSION_TTL,
+            )
             .await?;
         Ok(())
     }
@@ -531,7 +539,7 @@ impl Issuer {
         if store.session_subject(id).await?.as_deref() != Some(subject) {
             return Ok(false);
         }
-        Ok(store.spend(id, key).await? == Some(true))
+        Ok(store.spend(id, &crate::consent::Key::of(key)).await? == Some(true))
     }
 
     /// The PENDING device grant an operator typed the user code of, for the confirm page: looked up
@@ -575,7 +583,11 @@ impl Issuer {
         outcome
     }
 
-    async fn prepare(&self, staked: Option<String>, browser: &crate::consent::Browser) {
+    async fn prepare(
+        &self,
+        staked: Option<crate::consent::KeyText>,
+        browser: &crate::consent::Browser,
+    ) {
         let store = self.carried.store();
         let id = &browser.session;
         let Ok(Some(subject)) = store.session_subject(id).await else {
@@ -600,7 +612,7 @@ impl Issuer {
 /// The key an answer to this authorization request was staked under (before its T is bound in):
 /// [`crate::consent::pushed_key`] for a pushed request, else [`crate::consent::request_key`] over the
 /// request's exact bytes.
-fn staked_key<B>(request: &http::Request<B>) -> Option<String> {
+fn staked_key<B>(request: &http::Request<B>) -> Option<crate::consent::KeyText> {
     // One pass over the query, each value borrowed unless it had to be decoded.
     let (mut client_id, mut request_uri) = (None, None);
     for (name, value) in request
