@@ -4,7 +4,9 @@
 //! Raw branch custody for a conditional correction. This contains no priced projection.
 
 use super::*;
-use crate::off_path::governance::ledger::{ModelRef, RawCell, RawDebt, RawEra, RawTarget};
+use crate::off_path::governance::ledger::{RawCell, RawDebt, RawEra, RawModel, RawTarget};
+
+type RawFeeEras = busbar_kernel_ledger::usage::FeeEras<RawRateEra>;
 
 fn change_unit(debt: &mut ExactUsageDelta, model: &str, unit: &str, change: i128) {
     if change == 0 {
@@ -347,27 +349,41 @@ impl RawCell {
             billable_requests: cell.billable_requests,
             flushed_requests: cell.flushed_requests,
             flushed_billable_requests: cell.flushed_billable_requests,
-            models: ledger_off_path::ledger_correction_recovery_models(cell.models.iter().map(
-                |model| ModelRef {
-                    model: &model.model,
-                    era: model.era,
-                    current: &model.cur,
-                    flushed: &model.flushed,
-                    flushed_era: &model.flushed_era,
-                },
-            )),
-            fee_eras: ledger_off_path::ledger_correction_recovery_fee_eras(cell.fee_eras.dated()),
-            flushed_fee_eras: ledger_off_path::ledger_correction_recovery_fee_eras(
-                cell.flushed_fee_eras.dated(),
-            ),
-            rolled: ledger_off_path::ledger_correction_recovery_capture_rolled(
-                &cell.rolled,
-                RawDebt::capture,
-            )?,
-            rolled_eras: ledger_off_path::ledger_correction_recovery_capture_rolled(
-                &cell.rolled_eras,
-                RawDebt::capture,
-            )?,
+            models: cell
+                .models
+                .iter()
+                .map(|model| RawModel {
+                    model: model.model.to_string(),
+                    era: model.era.into(),
+                    current: model.cur.clone(),
+                    flushed: model.flushed.clone(),
+                    flushed_era: model.flushed_era.clone(),
+                })
+                .collect(),
+            fee_eras: cell
+                .fee_eras
+                .dated()
+                .iter()
+                .filter(|(_, count)| *count != 0)
+                .map(|(era, count)| ((*era).into(), *count))
+                .collect(),
+            flushed_fee_eras: cell
+                .flushed_fee_eras
+                .dated()
+                .iter()
+                .filter(|(_, count)| *count != 0)
+                .map(|(era, count)| ((*era).into(), *count))
+                .collect(),
+            rolled: cell
+                .rolled
+                .iter()
+                .map(|(window, debt)| Ok((*window, RawDebt::capture(debt)?)))
+                .collect::<RecordStoreResult<_>>()?,
+            rolled_eras: cell
+                .rolled_eras
+                .iter()
+                .map(|(window, debt)| Ok((*window, RawDebt::capture(debt)?)))
+                .collect::<RecordStoreResult<_>>()?,
             last_touch: cell.last_touch,
         })
     }
@@ -383,18 +399,20 @@ impl RawCell {
                 }
             }
         }
-        let (models, dropped) =
-            ledger_off_path::ledger_correction_recovery_named_models(self.models.into_iter().map(
-                |model| -> RecordStoreResult<Option<ModelCell>> {
-                    Ok(ModelCell::new(
-                        model.model.into(),
-                        model.era.into(),
-                        model.current,
-                        model.flushed,
-                        model.flushed_era,
-                    ))
-                },
-            ))?;
+        let mut models = Vec::new();
+        let mut dropped = 0usize;
+        for model in self.models {
+            match ModelCell::new(
+                model.model.into(),
+                model.era.into(),
+                model.current,
+                model.flushed,
+                model.flushed_era,
+            ) {
+                Some(model) => models.push(model),
+                None => dropped += 1,
+            }
+        }
         if dropped != 0 {
             tracing::warn!(
                 bucket,
@@ -414,14 +432,16 @@ impl RawCell {
             models,
             fee_eras,
             flushed_fee_eras,
-            rolled: ledger_off_path::ledger_correction_recovery_restore_rolled(
-                self.rolled,
-                RawDebt::restore,
-            )?,
-            rolled_eras: ledger_off_path::ledger_correction_recovery_restore_rolled(
-                self.rolled_eras,
-                RawDebt::restore,
-            )?,
+            rolled: self
+                .rolled
+                .into_iter()
+                .map(|(window, debt)| Ok((window, debt.restore()?)))
+                .collect::<RecordStoreResult<_>>()?,
+            rolled_eras: self
+                .rolled_eras
+                .into_iter()
+                .map(|(window, debt)| Ok((window, debt.restore()?)))
+                .collect::<RecordStoreResult<_>>()?,
             last_touch: self.last_touch,
             ..Default::default()
         };
@@ -758,13 +778,9 @@ impl Custody {
             RecoveryVerdict::Landed => RawDecision::Applied,
             RecoveryVerdict::NotLanded => RawDecision::ConditionConflict,
         });
-        let (actor, reason) = crate::off_path::governance::ledger::operator_provenance(
-            &resolution.actor,
-            &resolution.reason,
-        );
         self.audit = Some(OperatorAudit {
-            actor,
-            reason,
+            actor: resolution.actor.clone(),
+            reason: resolution.reason.clone(),
             expected_revision: resolution.expected_revision,
             landed: resolution.verdict == RecoveryVerdict::Landed,
             sender_quiesced: resolution.sender_quiesced,
@@ -780,11 +796,19 @@ impl Custody {
         let decision = self
             .decision
             .ok_or_else(|| unresolved("selected correction has no decision"))?;
-        ledger_off_path::ledger_correction_recovery_cuts(
-            self.targets,
-            matches!(decision, RawDecision::Applied),
-            RawCell::restore,
-        )
+        let applied = matches!(decision, RawDecision::Applied);
+        self.targets
+            .into_iter()
+            .map(|target| {
+                let cut = if applied {
+                    target.accepted
+                } else {
+                    target.before
+                };
+                let cell = cut.restore(&target.bucket)?;
+                Ok((target.bucket, target.window, cell))
+            })
+            .collect()
     }
 
     pub(super) fn capture(gov: &GovState, pending: &PendingCorrection) -> RecordStoreResult<Self> {
@@ -801,12 +825,15 @@ impl Custody {
                 .iter()
                 .map(|(bucket, _)| gov.budget.shard_index(bucket)),
         );
-        let guards = ledger_off_path::ledger_correction_hold_shards(&order, |shard| {
-            gov.budget.shard_at(shard).read()
-        });
-        let targets = ledger_off_path::ledger_correction_recovery_capture_targets(
-            &pending.targets,
-            |bucket, window| {
+        let guards: Vec<(usize, _)> = order
+            .iter()
+            .map(|shard| (*shard, gov.budget.shard_at(*shard).read()))
+            .collect();
+        let targets = pending
+            .targets
+            .iter()
+            .map(|(bucket, window)| {
+                let window = *window;
                 let index = order
                     .binary_search(&gov.budget.shard_index(bucket))
                     .expect("target shard held");
@@ -832,8 +859,8 @@ impl Custody {
                     absorbed_plain: None,
                     absorbed_dated: None,
                 })
-            },
-        )?;
+            })
+            .collect::<RecordStoreResult<Vec<RawTarget>>>()?;
         Ok(Self {
             version: 1,
             request: pending.request.clone(),
@@ -861,7 +888,8 @@ impl Custody {
     }
 
     pub(super) fn encode(&self) -> RecordStoreResult<Vec<u8>> {
-        ledger_off_path::ledger_correction_recovery_encode(self)
+        busbar_contract::json::to_vec(self)
+            .ok()
             .ok_or_else(|| unresolved("cannot encode raw correction custody"))
     }
 
@@ -1092,10 +1120,15 @@ impl Custody {
         {
             return Err(unresolved("raw correction custody event identity mismatch"));
         }
-        let targets = ledger_off_path::ledger_correction_recovery_restore_targets(
-            self.targets,
-            |cell, bucket| cell.restore(bucket).map(|_| ()),
-        )?;
+        let targets = self
+            .targets
+            .into_iter()
+            .map(|target| {
+                target.before.restore(&target.bucket)?;
+                target.accepted.restore(&target.bucket)?;
+                Ok((target.bucket, target.window))
+            })
+            .collect::<RecordStoreResult<Vec<(String, u64)>>>()?;
         Ok(PendingCorrection {
             request: self.request,
             intent: self.intent,
@@ -1185,9 +1218,9 @@ pub(super) fn apply_selected_cut(
 }
 
 #[cfg(test)]
-#[path = "tests/ledger_correction_custody_bytes.rs"]
+#[path = "../../governance/tests/ledger_correction_custody_bytes.rs"]
 mod custody_bytes;
 
 #[cfg(test)]
-#[path = "tests/ledger_correction_fee_split_tests.rs"]
+#[path = "../../governance/tests/ledger_correction_fee_split_tests.rs"]
 mod fee_split_tests;
