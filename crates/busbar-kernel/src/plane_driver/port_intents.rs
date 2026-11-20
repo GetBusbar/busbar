@@ -1905,6 +1905,7 @@ pub struct Namespace {
 impl Namespace {
     #[must_use]
     pub fn caller(&self) -> Caller<'_> {
+        let mono_ns = crate::store::monotonic_ns();
         Caller {
             plugin: &self.plugin,
             kind: KindCode::Plane,
@@ -1913,10 +1914,10 @@ impl Namespace {
             slot: self.slot,
             chain: 1,
             // The node's monotonic clock service, read once for this call.
-            deadline: busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns())
-                + Duration::from_secs(30),
+            deadline: busbar_contract::mono_instant::instant_at(mono_ns) + Duration::from_secs(30),
             stack: CallStack::default(),
             out_of_process: false,
+            mono_ns,
             limits: InstanceLimits::default(),
         }
     }

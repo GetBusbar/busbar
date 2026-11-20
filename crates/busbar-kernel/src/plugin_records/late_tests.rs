@@ -21,6 +21,7 @@ fn caller<'a>() -> Caller<'a> {
         deadline: std::time::Instant::now(),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }

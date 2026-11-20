@@ -501,7 +501,7 @@ impl<H: CustodyHost> Custody<H> {
         };
         let stack = pushed(who.stack, who.instance).ok_or(CustodyDenied::Cycle)?;
         let scrub = self.host.scrub(who).ok_or(CustodyDenied::Unavailable)?;
-        // The node's monotonic clock, read once for this resolve and handed to the secret plugin;
+        // The caller's one clock reading for this operation (the node's monotonic clock), handed to the secret plugin;
         // the deadline stays the caller's own.
         let cx = CallCx {
             deadline: who.deadline,
@@ -617,7 +617,7 @@ impl<H: CustodyHost> Custody<H> {
         let answer = target.port.resolve(cx, reference).await.map_err(denied)?;
         let until = answer
             .lease_s
-            .and_then(|lease| self.host.now().checked_add(Duration::from_secs(lease)));
+            .and_then(|lease| now.checked_add(Duration::from_secs(lease)));
         let held = Held::new(Arc::new(answer.value), until);
         if held.until.is_some() {
             lock(&self.sources).insert(id, held.clone());

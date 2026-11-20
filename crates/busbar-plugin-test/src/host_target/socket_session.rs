@@ -167,6 +167,7 @@ impl SocketSession {
             deadline: self.deadline,
             stack: CallStack::default(),
             out_of_process: false,
+            mono_ns: 0,
             limits: self.identity.limits,
         }
     }
