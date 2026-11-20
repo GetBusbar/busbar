@@ -6,8 +6,8 @@ The upgrade path is: any older version → 1.5.5 → 1.6.0. 1.6.0 converts only 
 config. Going through 1.5.5 means every upgrade runs on proven code.
 
 **Everything on this page describes the 1.5.5 binary, not 1.6.0.** Several things below do not exist
-in 1.6.0: `busbar --migrate-config` is gone; the retired environment variables are never read, only
-reported as ignored; `config:` accepts only `locked` (the `config.overlay` block is refused); and a
+in 1.6.0: `busbar --migrate-config` is gone; each retired launch environment variable is reported at boot (BUSBAR-3029), and
+only `BUSBAR_PROVIDERS` and the two upstream HTTP flags are still read as 1.5.5 read them; `config:` accepts only `locked` (the `config.overlay` block is refused); and a
 provider `api_key` that does not resolve refuses startup. The [1.6.0 guide](migration-1.6.md) is
 authoritative for 1.6.0.
 
@@ -501,7 +501,7 @@ purpose.
 
 1.5.3 also moves operational config out of environment variables and **into `config.yaml`**, and makes admin-API
 config mutability explicit and **durable by default**. 
-#### Env var → config.yaml (deprecated since 1.5.3, still honored by 1.5.5; **not read at all by 1.6.0**)
+#### Env var → config.yaml (deprecated since 1.5.3, still honored by 1.5.5; 1.6.0 reads only `BUSBAR_PROVIDERS` and the two upstream flags, and reports each one set)
 
 | Deprecated env var | New home in config.yaml |
 |---|---|
