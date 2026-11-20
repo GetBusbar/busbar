@@ -18,7 +18,7 @@ the [security posture](1.6.0-security-posture.md) records the mechanisms and the
 | A test discipline: a failing test first, then the fix; no weakened assertions; a black-box comparison against the published 1.5.5 binary | [Testing](../testing.md) |
 | Published advisories for confirmed vulnerabilities, with a CVE record where one is assigned | [Advisories](advisories/README.md) |
 
-## What is not yet in place
+## What is not in place in 1.6.0
 
 These are listed on the pages above, and repeated here so the list is not read as a claim of more
 than exists:
