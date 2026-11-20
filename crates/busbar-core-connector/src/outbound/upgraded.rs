@@ -31,11 +31,15 @@ pub(crate) const MSG_BINARY: u32 = 2;
 /// The piece ends its message.
 pub(crate) const MSG_FIN: u32 = 4;
 
-/// Remove the handshake's own lines from a head a plane stated, in place (each value wiped).
-/// `sec-websocket-protocol` and every other line stay, written as handed.
-pub(crate) fn drop_handshake_lines(fields: &mut Vec<(String, Vec<u8>)>) {
+/// Remove the lines the transport declared it owns (`owned`, lowercase) from a head a plane stated, in
+/// place (each value wiped), names compared without case. Every other line stays, written as handed. The
+/// engine never sends an owned line in a head, so it is outside every signed set.
+pub(crate) fn drop_owned_lines(owned: &[Box<str>], fields: &mut Vec<(String, Vec<u8>)>) {
+    if owned.is_empty() {
+        return;
+    }
     fields.retain_mut(|(name, value)| {
-        let own = HANDSHAKE_LINES
+        let own = owned
             .iter()
             .any(|line| name.eq_ignore_ascii_case(line));
         if own {

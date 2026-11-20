@@ -35,8 +35,16 @@ async fn a_refusal_on_a_mounted_path_is_cores_neutral_envelope() {
                 busbar_contract::protocol::KIND_AUTHENTICATION,
                 "{ingress:?}: {body}"
             );
-            assert_eq!(body["jsonrpc"], Value::new(), "{ingress:?}: no plane wire: {body}");
-            assert_eq!(body["id"], Value::new(), "{ingress:?}: no plane wire: {body}");
+            assert_eq!(
+                body["jsonrpc"],
+                Value::new(),
+                "{ingress:?}: no plane wire: {body}"
+            );
+            assert_eq!(
+                body["id"],
+                Value::new(),
+                "{ingress:?}: no plane wire: {body}"
+            );
         }
     }
 }
