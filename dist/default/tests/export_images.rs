@@ -27,9 +27,6 @@ use std::time::{Duration, Instant};
 
 /// The variable a runner names the dropped-in OTLP export image by (`scripts/test-libs.sh` row).
 const OTLP_IMAGE: &str = "BUSBAR_TEST_EXPORT_OTLP_CDYLIB";
-/// The variable a runner names the dropped-in SigV4 auth image by (`scripts/test-libs.sh` row).
-const SIGV4_IMAGE: &str = "BUSBAR_TEST_AUTH_SIGV4_CDYLIB";
-
 /// How long the collector is waited on: delivery is off the request path, batched.
 const HEARD: Duration = Duration::from_secs(30);
 
@@ -230,17 +227,18 @@ fn the_request_paths_spans_reach_the_collector_as_1_5_5_named_them() {
     let (collector, seen) = common::otlp::collector();
     // The Bedrock routes carry their caller's credential in `authorization` (D_ROUTE_CRED_HEADER):
     // 1.6 serves such a route only once an auth instance reads that header, so the chain holds the
-    // dropped-in `sigv4` verifier beside `keys` (as sigv4_both_ways.rs does); a Bearer key is
-    // admitted there.
-    image(SIGV4_IMAGE);
+    // distribution's linked SigV4 verifier (by its image identity) beside `keys`, as
+    // sigv4_both_ways.rs does; a Bearer key is admitted there.
     let node = otlp_on(
         served(
             "otlp-span-names",
             &upstream,
             "  span-pool:\n    members:\n      - { model: test-model }\n",
         )
-        .staged_image("auth", SIGV4_IMAGE)
-        .identity("aws", "{ module: sigv4, issued_kinds: [sigv4] }")
+        .identity(
+            "aws",
+            "{ module: busbar-auth-sigv4, issued_kinds: [sigv4] }",
+        )
         .chain("[keys, aws]"),
         collector,
     );
