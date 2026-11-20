@@ -1318,10 +1318,20 @@ mod declare_open_refusals {
         let target = format!("http://{addr}/v1");
 
         assert_eq!(
-            DeclaredConns::open_request(&connector, OWNER, NEED, &desc(&target), true, 5_000)
-                .map(drop),
+            DeclaredConns::open_request(
+                &connector,
+                OWNER,
+                NEED,
+                &OpenDesc {
+                    plaintext_accepted: false,
+                    ..desc(&target)
+                },
+                true,
+                5_000
+            )
+            .map(drop),
             Err(ConnError::AuthRefused),
-            "an auth that must be delivered secured is refused a plaintext target"
+            "an auth that must be delivered secured is refused a plaintext target without the opener's acceptance"
         );
         assert_eq!(
             open(&connector, OWNER, NeedId(9), &desc(&target)),
