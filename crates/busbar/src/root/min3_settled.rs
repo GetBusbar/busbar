@@ -73,6 +73,13 @@ pub(super) fn answer(
             vec!["identity-providers".to_owned(), instance.name.clone()],
             busbar_migrate::BagPlacement::Settings,
         ),
+        // An export sink is `export.<name>: {module, settings, ..}` in 1.5.5 and 1.6 alike: its settled
+        // bag replaces `settings` and leaves the block's core keys (`streams`, `insecure_transport`, ..)
+        // as written. Its references come back in the operator's form, under the same guards.
+        KindCode::Export => (
+            vec!["export".to_owned(), instance.name.clone()],
+            busbar_migrate::BagPlacement::Settings,
+        ),
         _ => {
             return Err(format!(
                 "CONFIG: instance {index} has no authored settlement path"
