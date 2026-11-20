@@ -725,7 +725,11 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
         )
         .await;
     let settled = matches!(settle, Outcome::Done(()));
-    capture_quiescent &= settled;
+    // Capture producers are request work: a live admission or a running request join. Money still
+    // unsettled at C2 is the money driver's and is classified at exit; it never keeps the journal
+    // from its final flush.
+    capture_quiescent &= gov.is_none_or(|g| g.admissions().live() == 0)
+        && detached_joins.iter().all(DrainHandle::is_finished);
     if !settled {
         failures.push("requests or governed units still running at the settle cut".into());
     }
