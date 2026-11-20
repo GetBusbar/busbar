@@ -56,11 +56,11 @@ fn module(word: &str) -> Value {
 /// schema orders before it, at the siblings' indentation; nothing else moves.
 #[test]
 fn an_added_key_lands_at_the_schema_position() {
-    let source = "# keys\nlisten: x\nmodels: {}   # none yet\n\nsecurity: {}\n";
+    let source = "# keys\nlisten: x\nadmin_listen: y   # none yet\n\nsecurity: {}\n";
     let out = patched(source, |root| schema_insert(root, "store", module("m"))).unwrap();
     assert_eq!(
         out,
-        "# keys\nlisten: x\nmodels: {}   # none yet\nstore:\n  module: m\n\nsecurity: {}\n"
+        "# keys\nlisten: x\nadmin_listen: y   # none yet\nstore:\n  module: m\n\nsecurity: {}\n"
     );
     // A nested entry lands after its preceding sibling, at that sibling's indentation.
     let source = "auth:\n    chain: [sso]   # one\n\nmodels: {}\n";

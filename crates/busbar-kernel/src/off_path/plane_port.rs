@@ -6,15 +6,23 @@
 //! route up in, and its declared usage classes are built here; a request only reads them.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use busbar_contract::services::Caller;
 use busbar_ports::plane::PlanePort;
+use tracing::callsite::Identifier;
+use tracing::field::FieldSet;
+use tracing::metadata::Kind;
+use tracing::Metadata;
 
 use crate::host_services::KernelServices;
 use crate::plane_driver::port::PortDriver;
 use crate::plane_driver::port_auth::NoTickets;
 use crate::plane_driver::port_routes::{plan, Mounted, PortRoutes, RouteRefused};
+use crate::plane_driver::timing::{
+    Entry, Segment, Site, Spans, CORE_SPANS, ENTRY_TARGET, FORWARD_FIELDS, FORWARD_LABELS_MAX,
+    FORWARD_TARGET, SPAN_FIELDS_MAX,
+};
 use crate::plane_driver::CoreAudit;
 use crate::refusal::RefusalMap;
 
@@ -35,6 +43,7 @@ impl PortDriver {
             .map(|u| u.class.to_string())
             .collect();
         let mounted = route_index(&routes);
+        let spans = bind_spans(&*port, &mounted);
         let declared = Arc::from(port.usage_classes());
         Ok(Self {
             port,
@@ -49,8 +58,130 @@ impl PortDriver {
             usage,
             classes: declared,
             hooks: None,
+            spans,
         })
     }
+}
+
+/// The spans the driver opens (DESIGN-REFINE section 14), built once as it binds: `forward` with
+/// core's two fields and one per FK_LABEL fact the plane declared (the first
+/// [`FORWARD_LABELS_MAX`], in describe order; a label named as one of core's fields, or twice, is
+/// not one), and one entry callsite per mounted route that states D_ROUTE_SPAN. Core reads no
+/// word of either: names and fields are the plane's data.
+fn bind_spans(port: &dyn PlanePort, mounted: &BTreeMap<u32, Arc<Mounted>>) -> Spans {
+    use busbar_plugin_abi::plane::FK_LABEL;
+    let mut fields: Vec<&str> = FORWARD_FIELDS.to_vec();
+    for (_, flags, name) in port.fact_keys() {
+        if fields.len() == FORWARD_FIELDS.len() + FORWARD_LABELS_MAX {
+            break;
+        }
+        if flags & FK_LABEL != 0 && !fields.contains(&&**name) {
+            fields.push(&**name);
+        }
+    }
+    let forward = site(FORWARD_TARGET, "forward", &fields);
+    let mut entries = BTreeMap::new();
+    for (route, at) in mounted {
+        let Some(name) = port.route_span(*route) else {
+            continue;
+        };
+        if name.is_empty() || CORE_SPANS.contains(&name) {
+            continue;
+        }
+        let (segments, names) = pattern_fields(&at.pattern);
+        entries.insert(
+            *route,
+            Entry {
+                site: site(ENTRY_TARGET, name, &names),
+                segments,
+            },
+        );
+    }
+    Spans { forward, entries }
+}
+
+/// A route pattern's segments and the field names its placeholders give, in pattern order: one
+/// `{name}` per segment (with literal text around it) or a final `{*name}`. A placeholder named
+/// twice, or past [`SPAN_FIELDS_MAX`], fills no field.
+fn pattern_fields(pattern: &str) -> (Box<[Segment]>, Vec<&str>) {
+    let mut names: Vec<&str> = Vec::new();
+    let mut segments = Vec::new();
+    let path = pattern.strip_prefix('/').unwrap_or(pattern);
+    for part in path.split('/') {
+        let placeholder = part.find('{').and_then(|open| {
+            let close = open + part[open..].find('}')?;
+            Some((open, close))
+        });
+        let Some((open, close)) = placeholder else {
+            segments.push(Segment::Literal);
+            continue;
+        };
+        let inner = &part[open + 1..close];
+        let (catch_all, name) = match inner.strip_prefix('*') {
+            Some(name) => (true, name),
+            None => (false, inner),
+        };
+        if name.is_empty() || names.contains(&name) || names.len() == SPAN_FIELDS_MAX {
+            segments.push(Segment::Literal);
+            continue;
+        }
+        let field = names.len();
+        names.push(name);
+        segments.push(if catch_all {
+            Segment::CatchAll { field }
+        } else {
+            Segment::Param {
+                prefix: part[..open].into(),
+                suffix: part[close + 1..].into(),
+                field,
+            }
+        });
+    }
+    (segments.into_boxed_slice(), names)
+}
+
+/// The bound span callsites, one per distinct (target, name, fields): a plane bound again in a
+/// later serving generation reuses its callsites, so the callsites tracing requires to live for
+/// the process stay bounded by the shapes the planes stated.
+static SITES: Mutex<Vec<&'static Site>> = Mutex::new(Vec::new());
+
+/// The callsite of a span named `name` with `fields` at the hot-path level, made the first time
+/// that shape is bound and registered with tracing.
+fn site(target: &'static str, name: &str, fields: &[&str]) -> &'static Site {
+    let mut sites = SITES.lock().unwrap_or_else(PoisonError::into_inner);
+    let same = |site: &&'static Site| {
+        site.meta.get().is_some_and(|meta| {
+            meta.target() == target
+                && meta.name() == name
+                && meta
+                    .fields()
+                    .iter()
+                    .map(|f| f.name())
+                    .eq(fields.iter().copied())
+        })
+    };
+    if let Some(site) = sites.iter().copied().find(same) {
+        return site;
+    }
+    let leak = |text: &str| -> &'static str { Box::leak(Box::<str>::from(text)) };
+    let names: Vec<&'static str> = fields.iter().map(|field| leak(*field)).collect();
+    let names: &'static [&'static str] = names.leak();
+    let site: &'static Site = Box::leak(Box::new(Site::unset()));
+    let meta = Metadata::new(
+        leak(name),
+        target,
+        crate::observability::HOTPATH_LEVEL,
+        Some(file!()),
+        Some(line!()),
+        Some(target),
+        FieldSet::new(names, Identifier(site)),
+        Kind::SPAN,
+    );
+    if site.meta.set(meta).is_ok() {
+        tracing::callsite::register(site);
+    }
+    sites.push(site);
+    site
 }
 
 /// The data, upgrade and admin routes by id, in that order of precedence (the first that states an
