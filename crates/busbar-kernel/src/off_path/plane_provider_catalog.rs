@@ -367,6 +367,13 @@ pub fn resolve(
             .get(schema.plane.instance.as_str())
             .and_then(|own| own.models.get(name))
     };
+    let own_model_providers = |schema: &PlaneSchema<'_>| {
+        owned
+            .get(schema.plane.instance.as_str())
+            .into_iter()
+            .flat_map(|own| own.models.values())
+            .map(|model| model.provider.as_str())
+    };
     let compatible = |schema: &PlaneSchema<'_>, name: &str| {
         deploy
             .models
@@ -410,6 +417,7 @@ pub fn resolve(
                     .models
                     .iter()
                     .any(|(m, config)| config.provider == *name && compatible(s, m))
+                    || own_model_providers(s).any(|provider| provider == name.as_str())
             })
             .collect();
         let unknown = |key: &str| !CORE_PROVIDER_KEYS.contains(&key);
@@ -493,43 +501,78 @@ pub fn resolve(
             selectors: BTreeMap::new(),
             targets: BTreeMap::new(),
         };
+        let own = owned.get(plane.instance.as_str());
+        // The root's members (served by every plane speaking their dialect) and this plane's own.
+        let root = Members {
+            models: &|name| deploy.models.get(name),
+            credentials: deploy.pools.all_pool_upstream_credentials,
+        };
+        let own_members = Members {
+            models: &|name| own.and_then(|own| own.models.get(name)),
+            credentials: own.and_then(|own| own.credentials),
+        };
         for (name, pool) in pools {
-            if pool.members.iter().all(|m| compatible(schema, m.name())) {
+            if pool.members.iter().all(|m| compatible(schema, m.name()))
+                && pool.members.iter().all(|m| deploy.models.contains_key(m.name()))
+            {
                 add_pool(
                     &mut plan,
                     name,
                     RouteKind::NamedPool(name.clone()),
                     pool.clone(),
+                    &root,
                     deploy,
                     providers,
                     &projections,
                 )?;
             }
         }
-        for (name, model) in &deploy.models {
-            if compatible(schema, name) {
-                let member = PoolMember {
-                    model: name.clone(),
-                    weight: 1,
-                    context_max: None,
-                    tier: None,
-                    attempt_timeout_ms: model.attempt_timeout_ms,
-                    reasoning: model.reasoning,
-                    tags: Vec::new(),
-                };
-                add_pool(
-                    &mut plan,
-                    name,
-                    RouteKind::DirectModel(name.clone()),
-                    PoolCfg {
-                        members: vec![member],
-                        ..PoolCfg::default()
-                    },
-                    deploy,
-                    providers,
-                    &projections,
-                )?;
-            }
+        let own_pools = own.into_iter().flat_map(|own| own.pools.iter());
+        for (name, pool) in own_pools {
+            add_pool(
+                &mut plan,
+                name,
+                RouteKind::NamedPool(name.clone()),
+                pool.clone(),
+                &own_members,
+                deploy,
+                providers,
+                &projections,
+            )?;
+        }
+        let direct = deploy
+            .models
+            .iter()
+            .filter(|(name, _)| compatible(schema, name))
+            .map(|(name, model)| (name, model, &root))
+            .chain(
+                own.into_iter()
+                    .flat_map(|own| own.models.iter())
+                    .map(|(name, model)| (name, model, &own_members)),
+            );
+        for (name, model, members) in direct {
+            let member = PoolMember {
+                model: name.clone(),
+                weight: 1,
+                context_max: None,
+                tier: None,
+                attempt_timeout_ms: model.attempt_timeout_ms,
+                reasoning: model.reasoning,
+                tags: Vec::new(),
+            };
+            add_pool(
+                &mut plan,
+                name,
+                RouteKind::DirectModel(name.clone()),
+                PoolCfg {
+                    members: vec![member],
+                    ..PoolCfg::default()
+                },
+                members,
+                deploy,
+                providers,
+                &projections,
+            )?;
         }
         catalogs.insert(plane.instance.clone(), plan);
     }
