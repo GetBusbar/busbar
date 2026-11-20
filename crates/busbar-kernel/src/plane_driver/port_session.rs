@@ -116,6 +116,11 @@ pub trait Calls {
         false
     }
 
+    /// The fact keys the plane declares (D_FACT_KEY): (key, FK_* flags, name), in describe order.
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        &[]
+    }
+
     fn request(
         &self,
         req: &PlaneIn<'_>,
@@ -198,6 +203,10 @@ impl<'p> Calls for dyn PlanePort + 'p {
 
     fn resource_scoped(&self, route: u32) -> bool {
         !self.resource_kinds(route).is_empty()
+    }
+
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        PlanePort::fact_keys(self)
     }
 
     fn request(
@@ -1542,6 +1551,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 answer.take(&out, Origin::Request, &mut once, &buffered);
             })
             .map_err(SessionError::Port)?;
+        // The request answer's label facts, onto the session's `forward` span.
+        super::timing::record_labels(calls.fact_keys(), &answer.facts);
         let mut task = Self {
             command_called: false,
             active_attempt: None,
