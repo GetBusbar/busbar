@@ -299,7 +299,6 @@ impl Pending {
             .unwrap()
             .take()
             .ok_or_else(|| unresolved("the allocation was already taken"))?;
-        let mut members = members;
         let receipt = match wants {
             Some(wants)
                 if wants
@@ -319,9 +318,8 @@ impl Pending {
                     .map_err(|_| unresolved("the command registration did not resolve"))?
             }
             Some(wants) => {
-                let members = members
-                    .as_deref_mut()
-                    .ok_or_else(|| unresolved("a FORWARD on a seat with no walk"))?;
+                let members =
+                    members.ok_or_else(|| unresolved("a FORWARD on a seat with no walk"))?;
                 let walk = members
                     .request_walk()
                     .ok_or_else(|| unresolved("the seat's members state no walk"))?;

@@ -96,19 +96,146 @@ pub(crate) const LINE_OFFERED: busbar_contract::route::AuthPoints =
 /// The routes whose effective chain is not the data chain (§12.11), by plane instance and route id:
 /// `Some(chain)`, or `None` for a route that is not served (not mounted at all). Resolved once per
 /// candidate, kept by the listener plan's assembly only.
-pub(crate) type RouteChains = std::collections::BTreeMap<
-    String,
-    std::collections::BTreeMap<u32, Option<Vec<super::serve::ChainAuth>>>,
->;
+pub(crate) type RouteChains =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<u32, Option<OwnChain>>>;
+
+/// A route's own effective chain: its opened instances (the guest line's chain entries) and the
+/// built-in members it names (`keys`), which name no opened instance and so are never a guest
+/// line's entry, but are bound into the route's data chain exactly as the data chain's are.
+#[derive(Debug, Default)]
+pub(crate) struct OwnChain {
+    pub(crate) entries: Vec<super::serve::ChainAuth>,
+    pub(crate) built_in: Vec<String>,
+}
+
+/// One listing path more than one plane declares (`ROUTE_CATALOG` on one path, one verb set, one
+/// caller class, one credential carrier, one chain): the plane whose line the request is sealed on,
+/// then the other declaring planes, each by (instance, route id), in the order the listing is
+/// arbitrated ([`guest_lines`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SharedListing {
+    pub(crate) declarers: Vec<(String, u32)>,
+}
+
+/// Every listing path more than one plane declares on one listener.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SharedListings(Vec<SharedListing>);
+
+impl SharedListings {
+    /// The listing sealed on (`instance`, `route`)'s line, when other planes declare it too.
+    pub(crate) fn sealed_on(&self, instance: &str, route: u32) -> Option<&SharedListing> {
+        self.0.iter().find(|shared| {
+            shared
+                .declarers
+                .first()
+                .is_some_and(|(i, r)| i == instance && *r == route)
+        })
+    }
+
+    /// Whether (`instance`, `route`) is served on another plane's line of the same listing: it has
+    /// no line, mount or refusal of its own.
+    pub(crate) fn rides(&self, instance: &str, route: u32) -> bool {
+        self.0.iter().any(|shared| {
+            shared
+                .declarers
+                .iter()
+                .skip(1)
+                .any(|(i, r)| i == instance && *r == route)
+        })
+    }
+}
+
+/// Whether `route`'s record walks the kind core's own table is judged under
+/// (`endpoints::CORE_TABLE_KIND`): the declarer of a shared listing that core's own table lists for.
+fn walks_core_table(route: &Mounted) -> bool {
+    route.record.scope.walk.as_deref() == Some(busbar_kernel::endpoints::CORE_TABLE_KIND)
+}
 
 /// The same native route table admitted by the driver seals physical listener claims. The
 /// route id is the renderer's native selector; native render has no legacy dialect number.
 /// A route in `route_chains` runs its own effective chain; every other one runs `chain`.
+///
+/// A listing (`ROUTE_CATALOG`) that more than one plane declares on one path, under one verb set,
+/// caller class, credential carrier and chain, is sealed as ONE line: its first declarer's, the
+/// plane walking the kind core's own table lists first ([`walks_core_table`], the listing core
+/// served before any other plane declared the path), then the order the planes were opened. The
+/// request is arbitrated between the declarers when it is served
+/// (`listener_native_unbilled::listing`). Two such routes that differ in any of those are two lines
+/// and the guest list refuses them as it refuses any two claimants on one path.
 pub(crate) fn guest_lines(
     seats: &[PortSeat],
     chain: &[super::serve::ChainAuth],
     route_chains: &RouteChains,
-) -> Vec<busbar_kernel::guest::Line> {
+) -> (Vec<busbar_kernel::guest::Line>, SharedListings) {
+    let built = plane_lines(seats, chain, route_chains);
+    let mut ride = vec![false; built.len()];
+    let mut shared = Vec::new();
+    for (i, (line, first)) in built.iter().enumerate() {
+        let Some(first) = first else {
+            continue;
+        };
+        if ride[i] {
+            continue;
+        }
+        let mut group: Vec<usize> = vec![i];
+        for (j, (other, listing)) in built.iter().enumerate().skip(i + 1) {
+            let Some(listing) = listing else {
+                continue;
+            };
+            let same = !ride[j]
+                && other.claimant != line.claimant
+                && other.route.methods == line.route.methods
+                && other.route.path_form == line.route.path_form
+                && other.route.path == line.route.path
+                && other.auth == line.auth
+                && listing.mounted.effective == first.mounted.effective
+                && listing.mounted.cred_header == first.mounted.cred_header
+                && listing.own_chain == first.own_chain;
+            if same && !group.iter().any(|k| built[*k].0.claimant == other.claimant) {
+                group.push(j);
+            }
+        }
+        if group.len() < 2 {
+            continue;
+        }
+        // The plane walking core's own table's kind first, then the order the planes were opened.
+        group.sort_by_key(|k| {
+            !built[*k]
+                .1
+                .as_ref()
+                .is_some_and(|listing| walks_core_table(listing.mounted))
+        });
+        for k in &group[1..] {
+            ride[*k] = true;
+        }
+        shared.push(SharedListing {
+            declarers: group
+                .iter()
+                .filter_map(|k| {
+                    let (line, _) = &built[*k];
+                    let busbar_kernel::guest::Claimant::Plane(instance) = &line.claimant else {
+                        return None;
+                    };
+                    Some((instance.clone(), line.route.rung))
+                })
+                .collect(),
+        });
+    }
+    let lines = built
+        .into_iter()
+        .zip(ride)
+        .filter(|(_, rides)| !rides)
+        .map(|((line, _), _)| line)
+        .collect();
+    (lines, SharedListings(shared))
+}
+
+/// Every served data and upgrade route of `seats` as its line, with its mount when it is a listing.
+fn plane_lines<'s>(
+    seats: &'s [PortSeat],
+    chain: &[super::serve::ChainAuth],
+    route_chains: &RouteChains,
+) -> Vec<(busbar_kernel::guest::Line, Option<Listing<'s>>)> {
     use busbar_contract::route::{method_bit, PATH_EXACT, PATH_PATTERN};
     use busbar_kernel::guest::{Claimant, Line, LineAuth, Route};
     seats
@@ -126,7 +253,7 @@ pub(crate) fn guest_lines(
                     // A route that is not served is not mounted (§12.11 as ruled).
                     let (chain, own_chain) = match own.and_then(|own| own.get(&route.route)) {
                         Some(None) => return None,
-                        Some(Some(own)) => (own.as_slice(), true),
+                        Some(Some(own)) => (own.entries.as_slice(), true),
                         None => (chain, false),
                     };
                     // A signed route's line names its own chain (the readers of its signature
@@ -137,7 +264,12 @@ pub(crate) fn guest_lines(
                     let methods = methods_of(route.methods)
                         .into_iter()
                         .fold(0, |mask, method| mask | method_bit(method.as_str()));
-                    (methods != 0).then(|| Line {
+                    let listing = route.catalog.then(|| Listing {
+                        mounted: route,
+                        own_chain: own_chain
+                            .then(|| chain.iter().map(|(name, _)| name.clone()).collect()),
+                    });
+                    let line = Line {
                         route: Route {
                             methods,
                             path_form: if route.pattern.contains('{') {
@@ -158,10 +290,18 @@ pub(crate) fn guest_lines(
                         },
                         upgrade: None,
                         offered: LINE_OFFERED,
-                    })
+                    };
+                    (methods != 0).then_some((line, listing))
                 })
         })
         .collect()
+}
+
+/// What a listing's line is compared by beside the line itself: its mount, and the chain it runs
+/// when it is its own (`None`: the data chain).
+struct Listing<'s> {
+    mounted: &'s Mounted,
+    own_chain: Option<Vec<String>>,
 }
 
 /// The credential the request carries: the route's own header when it names one (`D_ROUTE_CRED_HEADER`), else the
@@ -229,12 +369,16 @@ pub(crate) fn render_kernel_refusal(
 
 pub(crate) fn refusal_specs(
     seats: &[PortSeat],
+    listings: &SharedListings,
 ) -> Vec<busbar_kernel::plane_routes::PlaneRefusalSpec> {
     use busbar_kernel::plane_routes::{DoorRouteId, PlaneRefusalSpec};
     let mut out = Vec::new();
     for seat in seats {
         for route in &seat.driver.routes().data {
-            if auth_of(route.effective) != RouteAuth::Key {
+            // A listing served on another plane's line is refused in that plane's words alone.
+            if auth_of(route.effective) != RouteAuth::Key
+                || listings.rides(&seat.instance, route.route)
+            {
                 continue;
             }
             for method in methods_of(route.methods) {
@@ -980,6 +1124,13 @@ pub(crate) fn routes(
     let mut out = Vec::new();
     for seat in seats {
         for route in seat.driver.routes().data.iter() {
+            // A listing served on another plane's line of the same path is mounted there alone.
+            if generation
+                .as_ref()
+                .is_some_and(|routes| routes.listings.rides(&seat.instance, route.route))
+            {
+                continue;
+            }
             for method in methods_of(route.methods) {
                 let seat = seat.clone();
                 let mounted = route.clone();

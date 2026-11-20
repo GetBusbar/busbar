@@ -76,7 +76,7 @@ pub struct PortRoutes {
 /// admin gate. Its one value is the config class's label (`"config"`): a plane may hold its own
 /// verb to the tighter config budget (a trust verb that reaches an operator-named endpoint and
 /// replaces the recorded observation), never loosen one. Absent: the path's class.
-pub const RATE_CLASS_EXTENSION: &str = "x-busbar-rate-class";
+const RATE_CLASS_EXTENSION: &str = "x-busbar-rate-class";
 
 /// One admin route's DECLARED mutation budget class, for the methods whose operation declares it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +112,9 @@ pub enum RouteRefused {
     AdminRate { pattern: Box<str> },
     /// More than one ROUTE_LINE route.
     TwoLines,
+    /// A data or upgrade route on a path core reserves for its issuer of credentials
+    /// (`issuer::seam::public_paths`): the plane would answer in the issuer's place.
+    Reserved { route: u32, pattern: Box<str> },
     /// Two routes of one mounted surface that the core router cannot both mount: it would panic at
     /// mount. Both patterns, as the plane declared them.
     Conflict { first: Box<str>, second: Box<str> },
@@ -140,6 +143,10 @@ impl std::fmt::Display for RouteRefused {
                  only `config`, on a mutating operation of one of the plane's admin routes"
             ),
             Self::TwoLines => f.write_str("more than one line route"),
+            Self::Reserved { route, pattern } => write!(
+                f,
+                "route {route} claims {pattern}, a path core reserves for its issuer of credentials"
+            ),
             Self::Conflict { first, second } => write!(
                 f,
                 "route pattern {first} conflicts with {second}: the router cannot mount both"
@@ -268,12 +275,35 @@ pub fn plan(
     if any_admin && admin_openapi.is_none() {
         return Err(RouteRefused::AdminWithoutOpenapi);
     }
+    refuse_reserved(
+        table.data.iter().chain(&table.upgrade),
+        &crate::issuer::seam::public_paths(),
+    )?;
     refuse_conflicts(table.data.iter().chain(&table.upgrade))?;
     refuse_conflicts(table.admin.iter())?;
     table.admin_rates = declared_rates(&table.admin, admin_openapi)?;
     declare_stated_kinds(&table);
     declare_checked_kinds(port.checked_kinds());
     Ok(table)
+}
+
+/// Refuses a data or upgrade route on a path core reserves (`reserved`, the issuer's exact paths),
+/// whatever its method: the path is core's, so a plane serving any verb there would answer beside
+/// (or, where the methods meet, instead of) core. The reserved paths hold no parameter, and the
+/// router prefers a literal to a parameter, so only an equal pattern lands on one.
+fn refuse_reserved<'a>(
+    mounted: impl Iterator<Item = &'a Mounted>,
+    reserved: &[String],
+) -> Result<(), RouteRefused> {
+    for m in mounted {
+        if reserved.iter().any(|path| path.as_str() == &*m.pattern) {
+            return Err(RouteRefused::Reserved {
+                route: m.route,
+                pattern: m.pattern.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Refuses a surface whose routes the router cannot all mount, so the mount never panics. The

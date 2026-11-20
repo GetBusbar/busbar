@@ -7,7 +7,9 @@
 //! (§A3 1t). `module:` values and settings bags are left as written: plugins own them (step 2).
 //!
 //! Not here, by the dead-pass rule: nothing converts a marker's input (1a refuses it) or a section a
-//! plane owns (`tools:`, `agents:`: their plane's own `migrate`).
+//! plane owns (`tools:`, `agents:`: their plane's own `migrate`). The one thing taken out of a 1.5.5
+//! `tools:` section is core's own: its approved tool digests, which 1.6.0 keeps in core's `trust:`
+//! ([`carry_tool_approvals`]); the rest of the section is left for the plane.
 
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
@@ -33,6 +35,7 @@ pub(crate) fn run(
     retire_metadata_carve_outs(root, report);
     crate::retired_carriers::drop_retired(root, resolved, report);
     migrate_plugin_trust(root, resolved, report)?;
+    carry_tool_approvals(root, resolved, report);
     drop_overlay_selector(root, report);
     move_login_client_to_settings(root, report)?;
     // `advanced.response_headers.route_policy` (true or false) is carried as written (owner, UD-34):
@@ -99,6 +102,163 @@ fn migrate_plugin_trust(
     policy.insert_key("allow_untrusted", Value::from(unsigned));
     report.push(format!("plugins.trust.allow_unsigned/allow_third_party replaced with allow_untrusted: {unsigned}; invalid known-publisher signatures, revoked keys and integrity failures always refuse"));
     Ok(())
+}
+
+/// The 1.5.5 section of tool server registrations, and the `trust:` section key their approvals are
+/// filed under in 1.6.0 (`trust.<section key>.<upstream>`, docs/configuration.md `### trust`).
+const TOOL_SECTION: &str = "tools";
+/// The members of a 1.5.5 `tools:` section that are not a registration.
+const TOOL_SECTION_MEMBERS: [&str; 6] = [
+    "hooks",
+    "upstream_credentials",
+    "endpoint",
+    "routes",
+    "pools",
+    "usage_observations",
+];
+/// A 1.5.5 registration's approved tools, and each tool's approved digest within it.
+const TOOL_APPROVALS: &str = "tools_allow";
+const TOOL_DIGEST: &str = "schema_hash";
+/// A 1.5.5 registration's pin, and the out-of-band key its authenticity root is (absent: no root).
+const TOOL_PIN: &str = "pin";
+const TOOL_PIN_KEY: &str = "key";
+/// Core's approvals section, and the item digests of one upstream's approval.
+const TRUST: &str = "trust";
+const TRUST_ITEMS: &str = "items";
+
+/// 1.5.5 approved a tool at `tools.<server>.tools_allow.<tool>.schema_hash`; 1.6.0 keeps every
+/// approval in core's trust, `trust.tools.<server>.items.<tool>`, the one place core's Approve reads,
+/// and the old slot is no approval. Each digest moves, as written; decided on the resolved value:
+///
+/// - a `sha256:` digest is filed there. An approval already held there is the operator's in core's
+///   home and is kept; the 1.5.5 digest is removed and reported, never written over it.
+/// - at a registration with no authenticity root (no `pin.key`, `unpinned`) 1.5.5 approved nothing:
+///   removed and reported, never filed.
+/// - a blank one approved nothing and is removed.
+/// - any other text matched no tool 1.5.5 was offered, so it approved nothing: removed and reported.
+///   The tool stays allowed and is refused until it is approved, as it was.
+///
+/// Nothing is refused and nothing is served that 1.5.5 did not serve. A current section (`format:`
+/// written) is the plane's and is left as written. The report names places, never a digest.
+fn carry_tool_approvals(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) {
+    let Some(Value::Map(section)) = root.get_key(TOOL_SECTION) else {
+        return;
+    };
+    if section.contains_key("format") {
+        return;
+    }
+    let mut approvals: Vec<(String, String, Value)> = Vec::new();
+    for (server, def) in section {
+        let (Some(server), Value::Map(def)) = (server.as_str(), def) else {
+            continue;
+        };
+        if TOOL_SECTION_MEMBERS.contains(&server) {
+            continue;
+        }
+        let Some(Value::Map(allowed)) = def.get_key(TOOL_APPROVALS) else {
+            continue;
+        };
+        for (tool, entry) in allowed {
+            let (Some(tool), Value::Map(entry)) = (tool.as_str(), entry) else {
+                continue;
+            };
+            if let Some(written) = entry.get_key(TOOL_DIGEST) {
+                approvals.push((server.to_owned(), tool.to_owned(), written.clone()));
+            }
+        }
+    }
+    for (server, tool, written) in approvals {
+        let old = format!("{TOOL_SECTION}.{server}.{TOOL_APPROVALS}.{tool}.{TOOL_DIGEST}");
+        let new = format!("{TRUST}.{TOOL_SECTION}.{server}.{TRUST_ITEMS}.{tool}");
+        let registration = resolved.at(TOOL_SECTION).at(server.as_str());
+        let digest = registration
+            .at(TOOL_APPROVALS)
+            .at(tool.as_str())
+            .at(TOOL_DIGEST)
+            .as_str()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        // 1.5.5 approved nothing at a registration with no authenticity root (a pin with no key):
+        // its digests move nowhere, or 1.6.0 would serve what 1.5.5 refused.
+        let rooted = registration
+            .at(TOOL_PIN)
+            .at(TOOL_PIN_KEY)
+            .as_str()
+            .is_some_and(|key| !key.trim().is_empty());
+        // A blank digest approved nothing: it is removed, and nothing moves.
+        let approved = busbar_kernel::trust::plane_book::digest_of(&digest).is_some();
+        if approved && !rooted {
+            report.push(format!(
+                "{old} removed: `{TOOL_SECTION}.{server}` has no authenticity root \
+                 (`{TOOL_PIN}.{TOOL_PIN_KEY}`), so 1.5.5 approved nothing there; the tool stays \
+                 allowed and is refused until the registration is pinned and the tool approved at \
+                 `{new}`"
+            ));
+        } else if approved {
+            let Some(items) = trust_items(root, &server) else {
+                report.push(format!(
+                    "{old} kept: `{TRUST}.{TOOL_SECTION}.{server}` is written as something other \
+                     than a mapping, so the approval cannot be filed at `{new}`, the only place \
+                     1.6.0 approves the tool"
+                ));
+                continue;
+            };
+            if items.contains_key(tool.as_str()) {
+                report.push(format!(
+                    "{old} removed: `{new}` already holds the operator's approval in core's \
+                     trust, which 1.6.0 reads and keeps"
+                ));
+            } else {
+                items.push((Value::from(tool.as_str()), written));
+                report.push(format!(
+                    "{old} moved to `{new}`: 1.6.0 keeps tool approvals in core's trust"
+                ));
+            }
+        } else if !digest.is_empty() {
+            report.push(format!(
+                "{old} removed: it is not a `sha256:` digest, so it approved nothing; the tool \
+                 stays allowed and is refused until it is approved at `{new}`"
+            ));
+        }
+        remove_tool_digest(root, &server, &tool);
+    }
+}
+
+/// `trust.tools.<server>.items`, each level created when absent; `None` when one is written as
+/// something other than a mapping (the boot's strict parse names it).
+fn trust_items<'a>(root: &'a mut Pairs, server: &str) -> Option<&'a mut Pairs> {
+    if root.get_key(TRUST).is_none() {
+        crate::patch::schema_insert(root, TRUST, Value::Map(Pairs::new()));
+    }
+    let mut at: &mut Pairs = root;
+    for key in [TRUST, TOOL_SECTION, server, TRUST_ITEMS] {
+        let slot = at.entry_or_insert_with(key, || Value::Map(Pairs::new()));
+        if slot.is_null() {
+            *slot = Value::Map(Pairs::new());
+        }
+        let Value::Map(inner) = slot else {
+            return None;
+        };
+        at = inner;
+    }
+    Some(at)
+}
+
+/// Remove `tools.<server>.tools_allow.<tool>.schema_hash`, keeping the tool allowed.
+fn remove_tool_digest(root: &mut Pairs, server: &str, tool: &str) {
+    let Some(section) = mapping_mut(root, TOOL_SECTION) else {
+        return;
+    };
+    let Some(def) = mapping_mut(section, server) else {
+        return;
+    };
+    let Some(allowed) = mapping_mut(def, TOOL_APPROVALS) else {
+        return;
+    };
+    if let Some(entry) = mapping_mut(allowed, tool) {
+        remove_kept(entry, TOOL_DIGEST);
+    }
 }
 
 /// Remove `key`, keeping the order of the rest (the patch writer never reorders an entry).

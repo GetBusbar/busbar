@@ -293,6 +293,48 @@ impl RequestRoutes {
         grants
     }
 
+    /// The operator names of this seat a model listing shows `key`: exactly the names admission
+    /// approves the key's call of (the same Approve judgement as [`Self::scope_admits`]), never
+    /// more. A catalog walk, the registration walk, a member group and a registered member on its
+    /// own are each judged on their own name: a pool grant lists the pool and not the members it
+    /// routes (a member group gated on its members, R5, is listed when any member is granted).
+    #[must_use]
+    pub fn listed_for(&self, key: &VirtualKey) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        if let Some(catalog) = &self.catalog {
+            names.extend(
+                catalog
+                    .pools()
+                    .values()
+                    .map(|pool| catalog_name(&pool.kind))
+                    .filter(|name| self.key_admits(key, name))
+                    .map(str::to_owned),
+            );
+        }
+        if let Some(registration) = &self.registration {
+            if self.key_admits(key, &registration.pool) {
+                names.push(registration.pool.clone());
+            }
+            names.extend(
+                registration
+                    .members
+                    .iter()
+                    .map(|member| &*member.upstream)
+                    .filter(|name| self.key_admits(key, name))
+                    .map(str::to_owned),
+            );
+        }
+        names.extend(
+            self.section_pools
+                .keys()
+                .filter(|name| self.section_pool_admits(key, None, name))
+                .cloned(),
+        );
+        names.sort();
+        names.dedup();
+        names
+    }
+
     /// Whether this seat's one walk holds any member to route to, whichever source lent it (the
     /// registration walk, a member group or, for a plane that states dialects, the provider
     /// catalog its declared members feed).
@@ -584,7 +626,7 @@ impl RequestAllocation {
             else {
                 break;
             };
-            if walked.iter().any(|name| *name == to) {
+            if walked.contains(&to) {
                 break;
             }
             let Ok((next, next_walk)) = routes.resolve(Some(&to)) else {
@@ -887,6 +929,17 @@ impl AdmittedRequest {
     }
     pub fn walk_key(&self) -> Option<&str> {
         self.walk.as_ref().map(|(_, key)| key.as_str())
+    }
+    /// The pool name a budget downgrade moved the walk to (`on_exhaust: downgrade`), if one did.
+    pub fn downgraded(&self) -> Option<&str> {
+        self.asked.as_ref().map(|_| self.domain.name())
+    }
+    /// The walk the request named: the one it asked for when a budget downgrade moved it off it.
+    pub fn requested(&self) -> Option<&str> {
+        self.asked
+            .as_ref()
+            .map(|(_, key)| key.as_str())
+            .or_else(|| self.walk_key())
     }
     /// A later FORWARD may only reuse the same frozen route; Local never acquires a route later.
     /// A unit a budget downgrade moved also accepts the route its FORWARD asked for: the plane
