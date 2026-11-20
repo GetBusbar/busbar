@@ -343,7 +343,16 @@ impl NativeEgress {
                 .await
                 .expect("an answer or an error within 20 s");
                 match piece {
-                    Err(error) => break Err(error),
+                    Err(error) => {
+                        // What ended it, for the failure message of a control that was meant to be served.
+                        if let Some(cause) = self.connector.failure_cause(OWNER, conn) {
+                            eprintln!(
+                                "class {class}: `{target}` ended {error:?} at stage {:?}: {:?}",
+                                cause.stage, cause.text
+                            );
+                        }
+                        break Err(error);
+                    }
                     Ok(piece) => match piece.kind {
                         PieceKind::Fields if status.is_none() => status = piece.status_code,
                         PieceKind::Completion => break Ok(status),
