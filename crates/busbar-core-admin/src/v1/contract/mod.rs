@@ -290,7 +290,7 @@ pub struct InfoView {
 }
 
 /// The compiled-in feature proof (`InfoView.build`): what this binary links, read from the binary,
-/// never from configuration, so a smaller build provably shows a smaller surface. No LLM content.
+/// never from configuration, so a smaller build provably shows a smaller surface. No request content.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct BuildInfo {
@@ -353,7 +353,7 @@ pub struct PoolMemberView {
 /// The LIVE per-pool detail (the `core/routing` view `pools`), the reliability/capacity dashboard
 /// data: each member's breaker state, concurrency headroom, in-flight
 /// count, latency EWMA, and success/error tallies, read from the SAME store signals the routing seam
-/// ranks on. No LLM content, no credentials.
+/// ranks on. No request content, no credentials.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct PoolDetailView {
@@ -695,7 +695,7 @@ pub struct HookTransportView {
 /// whether the hook resolves to a LOADED `kind: hook` plugin in the process's plugin registry;
 /// this is a plugin-LOAD status check, not a network reachability probe: it never opens a
 /// connection, and it cannot tell you whether a `kind: hook` plugin's own configured external
-/// endpoint (e.g. `busbar-webrequest-hook`'s `settings.url`) is actually reachable, only that the
+/// endpoint (a URL in the plugin's settings) is actually reachable, only that the
 /// plugin itself is loaded. Never fires the hook. Additive-only.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
@@ -750,8 +750,8 @@ impl PluginTrustView {
 /// plugin ABI; this covers `auth`, `hooks`, and `store` plugin kinds alike as of 1.5.0; the
 /// retired 1.4.x socket/webhook "external" transport is gone). `active` is `Some(true/false)`
 /// where activation is tracked (auth modules: in the chain?; hook plugins: configured = true;
-/// dynamic store: the configured `store.module`) and `None` where it is a per-pool concern not
-/// summarized here (compiled-in ranking policies). Additive-only.
+/// dynamic store: the configured `store.module`) and `None` where it is a per-member-group concern not
+/// summarized here (compiled-in routing policies). Additive-only.
 #[derive(Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct PluginView {
@@ -1077,7 +1077,7 @@ pub struct UsageWindow {
 /// One plane-declared class's consumption on a usage row: its raw count and its cost.
 ///
 /// NEW IN 1.6.0 (1.5.5's usage rows carried the token split alone, and 1.5.5 served no plane that
-/// declares a class of its own): ledgered by the FLIP-A2A ruling. `cost` is in the same MICRO-units
+/// declares a class of its own): carried on every row that ledgers one. `cost` is in the same MICRO-units
 /// as [`UsageBreakdown::spend_micros`], priced by the same card in force at the row's instant, and is
 /// part of that row's `spend_micros`, never added to it a second time.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
