@@ -60,7 +60,7 @@ fn providers() -> IdentityProviders {
             max_admin_scope: None,
             token: None,
             browser_login: None,
-            settings: serde_json::Map::new().into(),
+            settings: Default::default(),
             insecure_transport: None,
             provisioning: None,
             issued_kinds: None,
