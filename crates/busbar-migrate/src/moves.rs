@@ -419,29 +419,19 @@ fn move_card(root: &mut Pairs, term: &str, report: &mut Vec<String>) -> Result<(
     if !has_card && !has_fee {
         return Ok(());
     }
-    // Every refusal is decided before the first edit.
+    // The card's refusals are decided before the first edit (any refusal discards the whole plan).
     let card = if has_card {
         if lookup(root, &[term, CARD]).is_some_and(|value| !value.is_null()) {
             return Err(occupied(&shown(&[term, CARD]), CARD));
         }
-        let lanes = root
-            .get_key(CARD)
-            .map(|card| price_table(card, term))
-            .transpose()?;
-        lanes
+        root.get_key(CARD).map(price_table).transpose()?
     } else {
         None
     };
-    if has_fee {
-        if lookup(root, &[term, "fees", FEE_PER_REQUEST]).is_some_and(|value| !value.is_null()) {
-            return Err(occupied(&shown(&[term, "fees", FEE_PER_REQUEST]), LEGACY_FEE));
-        }
-        if let Some(Value::Map(_)) = root.get_key(LEGACY_FEE) {
-            return Err(Refusal::Config(format!(
-                "`{LEGACY_FEE}` is not a number; 1.5.5 refused this too; write the fee as an \
-                 integer, then boot again; nothing was written"
-            )));
-        }
+    if has_fee
+        && lookup(root, &[term, "fees", FEE_PER_REQUEST]).is_some_and(|value| !value.is_null())
+    {
+        return Err(occupied(&shown(&[term, "fees", FEE_PER_REQUEST]), LEGACY_FEE));
     }
     if let Some(card) = card {
         remove_kept(root, CARD);
@@ -472,7 +462,7 @@ fn move_card(root: &mut Pairs, term: &str, report: &mut Vec<String>) -> Result<(
 /// The 1.5.5 card `card` in the 1.6.0 lane form: every lane's tiers under `units:`. `Err` for a
 /// lane 1.5.5 never wrote (a qualified one), a templated or inexact rate (it would have to be
 /// computed), or a class written twice.
-fn price_table(card: &Value, term: &str) -> Result<Value, Refusal> {
+fn price_table(card: &Value) -> Result<Value, Refusal> {
     let Value::Map(lanes) = card else {
         // Not a mapping: 1.5.5 refused it, and so does the strict parse, in its own words.
         return Ok(card.clone());
@@ -491,14 +481,14 @@ fn price_table(card: &Value, term: &str) -> Result<Value, Refusal> {
             out.push((lane.clone(), entry.clone()));
             continue;
         };
-        out.push((lane.clone(), Value::Map(lane_units(lane_text, fields, term)?)));
+        out.push((lane.clone(), Value::Map(lane_units(lane_text, fields)?)));
     }
     Ok(Value::Map(out))
 }
 
 /// One lane: `<class>_utok: r` becomes `units.<class>: r` (the exact rate, as the card holds it),
 /// with the 1.5.5 tier defaults written explicitly; every other key is kept in place.
-fn lane_units(lane: &str, fields: &Pairs, term: &str) -> Result<Pairs, Refusal> {
+fn lane_units(lane: &str, fields: &Pairs) -> Result<Pairs, Refusal> {
     let rate_of = |class: &str| -> Result<Option<Value>, Refusal> {
         let key = format!("{class}{RATE_SUFFIX}");
         let Some(source) = fields.get_key(key.as_str()) else {
@@ -569,7 +559,6 @@ fn lane_units(lane: &str, fields: &Pairs, term: &str) -> Result<Pairs, Refusal> 
         ordered.push((Value::from(class), rate));
     }
     ordered.append(&mut units);
-    let _ = term;
     kept.push((Value::from("units"), Value::Map(ordered)));
     Ok(kept)
 }
