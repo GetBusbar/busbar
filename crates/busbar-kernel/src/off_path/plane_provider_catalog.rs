@@ -181,8 +181,9 @@ fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<Str
     let member_paths: Vec<&str> = plane.member_paths.iter().map(String::as_str).collect();
     let group_paths: Vec<&str> = plane.group_paths.iter().map(String::as_str).collect();
     let mut errors = Vec::new();
-    for (name, at, entry) in member_entries(block, &member_paths)
-        .map_err(|why| vec![format!("{instance}: {why}")])? {
+    for (name, at, entry) in
+        member_entries(block, &member_paths).map_err(|why| vec![format!("{instance}: {why}")])?
+    {
         match busbar_contract::yaml::from_value::<ModelCfg>(entry.clone()) {
             Ok(model) => {
                 own.models.insert(name, model);
@@ -491,6 +492,11 @@ pub fn resolve(
     if !errors.is_empty() {
         return Err(errors);
     }
+    let inputs = Inputs {
+        deploy,
+        providers,
+        projections: &projections,
+    };
     let mut catalogs = BTreeMap::new();
     for schema in &schemas {
         let plane = schema.plane;
@@ -513,7 +519,10 @@ pub fn resolve(
         };
         for (name, pool) in pools {
             if pool.members.iter().all(|m| compatible(schema, m.name()))
-                && pool.members.iter().all(|m| deploy.models.contains_key(m.name()))
+                && pool
+                    .members
+                    .iter()
+                    .all(|m| deploy.models.contains_key(m.name()))
             {
                 add_pool(
                     &mut plan,
@@ -533,7 +542,7 @@ pub fn resolve(
                 RouteKind::NamedPool(name.clone()),
                 pool.clone(),
                 &own_members,
-                    &inputs,
+                &inputs,
             )?;
         }
         let direct = deploy
@@ -565,7 +574,7 @@ pub fn resolve(
                     ..PoolCfg::default()
                 },
                 members,
-                    &inputs,
+                &inputs,
             )?;
         }
         catalogs.insert(plane.instance.clone(), plan);
