@@ -122,8 +122,7 @@ pub(crate) async fn authorize_on(
         None => error_page(issuer.authorize(request, browser).await),
     };
     if minted {
-        let cookie = super::consent::start_cookie(issuer.identity(), &start);
-        let Ok(cookie) = axum::http::HeaderValue::try_from(cookie) else {
+        let Ok(cookie) = super::consent::start_cookie(issuer.identity(), &start) else {
             return not_representable();
         };
         response
