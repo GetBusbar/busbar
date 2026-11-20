@@ -1045,26 +1045,32 @@ async fn a_keyless_lane_is_not_probed() {
         None,
     );
     let keyed = native_binding(Arc::new(NativePort::default()), 0, 1);
-    r.egress.routes.get_mut(&DestinationId::new(1)).unwrap().auth =
-        Some(AuthBinding::Native(
-            NativeRouteBindings::new([(
-                POOL.into(),
-                "m0".into(),
-                DestinationId::new(1),
-                SelectedCredential::Required(keyed),
-            )])
-            .unwrap(),
-        ));
-    r.egress.routes.get_mut(&DestinationId::new(2)).unwrap().auth =
-        Some(AuthBinding::Native(
-            NativeRouteBindings::new([(
-                POOL.into(),
-                "m1".into(),
-                DestinationId::new(2),
-                SelectedCredential::None,
-            )])
-            .unwrap(),
-        ));
+    r.egress
+        .routes
+        .get_mut(&DestinationId::new(1))
+        .unwrap()
+        .auth = Some(AuthBinding::Native(
+        NativeRouteBindings::new([(
+            POOL.into(),
+            "m0".into(),
+            DestinationId::new(1),
+            SelectedCredential::Required(keyed),
+        )])
+        .unwrap(),
+    ));
+    r.egress
+        .routes
+        .get_mut(&DestinationId::new(2))
+        .unwrap()
+        .auth = Some(AuthBinding::Native(
+        NativeRouteBindings::new([(
+            POOL.into(),
+            "m1".into(),
+            DestinationId::new(2),
+            SelectedCredential::None,
+        )])
+        .unwrap(),
+    ));
     assert!(
         r.egress
             .probe_selected(POOL, "m0", DestinationId::new(1), second)
