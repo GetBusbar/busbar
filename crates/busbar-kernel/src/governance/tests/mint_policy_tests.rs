@@ -111,6 +111,59 @@ fn mint_ceiling_judges_every_scope_by_its_kind() {
     );
 }
 
+/// GRANT-SCOPE rule (b): `["*"]` alone is every item of the kind; `*` inside any other list matches
+/// nothing, and a requested `*` (every item) passes only under the wildcard.
+#[test]
+fn mint_ceiling_wildcard_is_only_the_sole_member() {
+    let roles = vec!["app-admin".to_string()];
+    let any = vec![ScopeRef::pool("anything"), ScopeRef::pool("*")];
+    let wildcard = role_policy(
+        "app-admin",
+        RoleCeiling {
+            allowed_pools: Some(vec!["*".to_string()]),
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(wildcard
+        .check_mint(&MintRequest::new(&roles, Some(&any), DAY, true, None))
+        .is_ok());
+    let other_kind = vec![ScopeRef {
+        kind: "zed".to_string(),
+        value: "z".to_string(),
+    }];
+    assert!(
+        wildcard
+            .check_mint(&MintRequest::new(&roles, Some(&other_kind), DAY, true, None))
+            .is_err(),
+        "a wildcard of one kind is not a grant of another: an unstated kind is none"
+    );
+
+    let mixed = role_policy(
+        "app-admin",
+        RoleCeiling {
+            allowed_pools: Some(vec!["*".to_string(), "a".to_string()]),
+            ..Default::default()
+        },
+        None,
+    );
+    let star = vec![ScopeRef::pool("*")];
+    assert!(
+        mixed
+            .check_mint(&MintRequest::new(&roles, Some(&star), DAY, true, None))
+            .is_err(),
+        "a mixed list never widens to every item"
+    );
+    let b = vec![ScopeRef::pool("b")];
+    assert!(mixed
+        .check_mint(&MintRequest::new(&roles, Some(&b), DAY, true, None))
+        .is_err());
+    let a = vec![ScopeRef::pool("a")];
+    assert!(mixed
+        .check_mint(&MintRequest::new(&roles, Some(&a), DAY, true, None))
+        .is_ok());
+}
+
 #[test]
 fn mint_ceiling_role_ttl_clamps_the_default() {
     let policy = role_policy(
