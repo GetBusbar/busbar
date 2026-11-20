@@ -113,8 +113,11 @@ fn write_configs(dir: &Path, extra: &str) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:0"
+            r#"config_version: 1
+listen: "127.0.0.1:0"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test listener" }}
 admin_listen: "127.0.0.1:0"
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test admin listener" }}
 store: {store}
 {providers}{section}{extra}"#,
             section = plane_section(),

@@ -171,7 +171,7 @@ mod e2e_x_api_key_caller {
     use super::*;
 
     #[test]
-    fn a_key_in_x_api_key_is_served_on_messages_and_the_catalog() {
+    fn a_key_beside_unread_sdk_credential_fields_is_served_on_messages_and_the_catalog() {
         let (far_end, received) = anthropic_far_end();
         let (node, open, _) = node("xkey-served", far_end);
 
@@ -185,7 +185,7 @@ mod e2e_x_api_key_caller {
         assert_eq!(
             served.status,
             200,
-            "POST /v1/messages with the key in x-api-key is served: {}",
+            "POST /v1/messages beside x-api-key and Cookie is served: {}",
             served.text()
         );
         assert_eq!(served.json()["content"][0]["text"], "served");
@@ -194,7 +194,7 @@ mod e2e_x_api_key_caller {
         assert_eq!(
             models.status,
             200,
-            "GET /v1/models with the key in x-api-key lists the catalog: {}",
+            "GET /v1/models beside x-api-key and Cookie lists the catalog: {}",
             models.text()
         );
         assert!(
@@ -213,7 +213,7 @@ mod e2e_x_api_key_caller {
         assert_eq!(
             one.status,
             200,
-            "GET /v1/models/{MODEL} with the key in x-api-key finds it: {}",
+            "GET /v1/models/{MODEL} beside x-api-key and Cookie finds it: {}",
             one.text()
         );
 
@@ -268,7 +268,7 @@ mod e2e_x_api_key_caller {
             );
             assert!(
                 forged.is_the_unverified_answer(),
-                "{method} {path} with a key nobody issued in x-api-key: {} {}",
+                "{method} {path} with a key nobody issued: {} {}",
                 forged.status,
                 forged.text()
             );
@@ -302,7 +302,7 @@ mod e2e_x_api_key_caller {
         assert_eq!(
             granted.status,
             200,
-            "the same scoped key in x-api-key is served on its granted model: {}",
+            "the same scoped key is served on its granted model: {}",
             granted.text()
         );
     }
