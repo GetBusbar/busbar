@@ -75,6 +75,15 @@ impl SectionNames {
             .map(|(key, instance)| (*key, *instance))
     }
 
+    /// The section key of the plane whose instance name is `name`, when that key is another word:
+    /// what a refusal of an instance name written where a key belongs points to.
+    pub(crate) fn key_of_instance(&self, name: &str) -> Option<&'static str> {
+        self.0
+            .iter()
+            .find(|(key, instance)| **instance == name && **key != name)
+            .map(|(key, _)| *key)
+    }
+
     /// The instance whose section `key` is, when no core section uses `key`.
     pub(crate) fn recognize(&self, key: &str) -> Option<&'static str> {
         self.entry(key).map(|(_, instance)| instance)
