@@ -1,32 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `POST /api/v1/admin/agents/{name}/approve`, END TO END over the mounted admin chain (PROOF-076):
+//! `POST /api/v1/admin/{term}/{name}/approve`, END TO END over the mounted admin chain (PROOF-076):
 //! no credential and a wrong credential are refused before any trust code runs; a read-only
-//! credential is refused (approving needs the operator); the operator approves the agent's card at
-//! the fingerprint `connect` reported, and nothing else; every request leaves exactly one audit row.
+//! credential is refused (approving needs the operator); the operator approves the item a plane
+//! sighted at a member, at the fingerprint the sighting reported, and nothing else; every request
+//! leaves exactly one audit row. The term, member and item words are planted: core names none.
 
+use busbar_contract::json::JsonValueTrait as _;
 use std::sync::Arc;
 
-/// The agent the A2A plane instance `a2a` registers, and the card fingerprint `connect` reported.
-const INSTANCE: &str = "a2a";
-const AGENT: &str = "billing";
+/// The member the planted plane instance `xyz` (written under its root term `xyz`) registers, and
+/// the item fingerprint its sighting reported.
+const INSTANCE: &str = "xyz";
+const MEMBER: &str = "billing";
 const FINGERPRINT: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 const CHANGED: &str = "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752";
-/// The card as the book holds its sighting (IF §12.10 `sha256:<hex>`, the A2A plane's SIGHT): what `connect` reports as
-/// [`FINGERPRINT`].
+/// The item as the book holds its sighting (IF §12.10 `sha256:<hex>`, the plane's SIGHT): what the
+/// sighting reports as [`FINGERPRINT`].
 const SIGHTED: &str = "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 
-const THE_OPERATORS_CREDENTIAL: &str = "agent-approve-operator-token";
-const A_READERS_CREDENTIAL: &str = "agent-approve-reader-token";
+const THE_OPERATORS_CREDENTIAL: &str = "member-approve-operator-token";
+const A_READERS_CREDENTIAL: &str = "member-approve-reader-token";
 /// Principals of this file's own, so the audit rows it counts are its own.
-const THE_OPERATOR: &str = "agent-approve-operator";
-const A_READER: &str = "agent-approve-reader";
+const THE_OPERATOR: &str = "member-approve-operator";
+const A_READER: &str = "member-approve-reader";
 
-/// The item the A2A plane sights an agent's card under.
-const CARD: &str = "card";
+/// The item word the planted plane sights the member under.
+const ITEM: &str = "doc";
 
-const PATH: &str = "/api/v1/admin/agents/billing/approve";
+const PATH: &str = "/api/v1/admin/xyz/billing/approve";
 
 struct ADirectoryThatMintedIt;
 
@@ -51,9 +54,9 @@ fn a_door() -> crate::root::units_admin::AdminDoorFn {
     })
 }
 
-/// A bound-custody kernel admitting the agent `billing` at the A2A instance `a2a`, its card sighted
-/// at [`FINGERPRINT`] the way `connect` sights it (the agent and its `card` item).
-async fn a_kernel_that_sighted_the_card() -> Arc<busbar_kernel::host_services::KernelServices> {
+/// A bound-custody kernel admitting the member `billing` at the planted instance `xyz`, its item
+/// sighted at [`FINGERPRINT`] the way a plane sights it (the member and its `doc` item).
+async fn a_kernel_that_sighted_the_item() -> Arc<busbar_kernel::host_services::KernelServices> {
     use busbar_contract::services::{Caller, Ran};
     use busbar_kernel::host_services::InstanceFacts;
     use busbar_kernel::trust::reverify::Policy;
@@ -64,7 +67,7 @@ async fn a_kernel_that_sighted_the_card() -> Arc<busbar_kernel::host_services::K
             &INSTANCE.into(),
             InstanceFacts {
                 trust: vec![(
-                    AGENT.to_string(),
+                    MEMBER.to_string(),
                     TrustEntry {
                         pin: None,
                         policy: Policy {
@@ -86,25 +89,25 @@ async fn a_kernel_that_sighted_the_card() -> Arc<busbar_kernel::host_services::K
     let (sent, settled) = tokio::sync::oneshot::channel();
     if let Ran::Later = kernel.trust_sight(
         &caller,
-        AGENT,
+        MEMBER,
         SIGHTED,
         Box::new(move |stored| {
             let _ = sent.send(stored);
         }),
     ) {
-        settled.await.expect("the agent's sighting settles");
+        settled.await.expect("the member's sighting settles");
     }
     let (sent, settled) = tokio::sync::oneshot::channel();
     if let Ran::Later = kernel.trust_sight_item(
         &caller,
-        AGENT,
-        CARD,
+        MEMBER,
+        ITEM,
         SIGHTED,
         Box::new(move |stored| {
             let _ = sent.send(stored);
         }),
     ) {
-        settled.await.expect("the card's sighting settles");
+        settled.await.expect("the item's sighting settles");
     }
     kernel
 }
@@ -146,7 +149,7 @@ async fn send(
     path: &str,
     body: &str,
     credential: Option<&str>,
-) -> (u16, serde_json::Value) {
+) -> (u16, busbar_contract::json::Value) {
     use tower::ServiceExt;
     let mut request = axum::http::Request::builder().method(method).uri(path);
     if let Some(credential) = credential {
@@ -168,8 +171,8 @@ async fn send(
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the answer's body is readable");
-    let body = serde_json::from_slice(&bytes)
-        .unwrap_or_else(|_| serde_json::Value::from(String::from_utf8_lossy(&bytes).into_owned()));
+    let body = busbar_contract::json::parse_value(&bytes)
+        .unwrap_or_else(|_| busbar_contract::json::Value::from(String::from_utf8_lossy(&bytes)));
     (status, body)
 }
 
@@ -177,8 +180,8 @@ fn approving(fingerprint: &str) -> String {
     format!(r#"{{"fingerprint":"{fingerprint}"}}"#)
 }
 
-/// The `(action, outcome)` audit rows `principal` holds for the two actions an agent approval may
-/// write (the kernel's typed `trust_approve` and the route's own `agent_approve`), newest first.
+/// The `(action, outcome)` audit rows `principal` holds for the two actions a member approval may
+/// write (the kernel's typed `trust_approve` and the route's own `member_approve`), newest first.
 async fn rows_of(principal: &str) -> Vec<(String, String)> {
     busbar_kernel::audit::auditlog::flush_pending()
         .await
@@ -188,19 +191,19 @@ async fn rows_of(principal: &str) -> Vec<(String, String)> {
         .into_iter()
         .filter(|row| {
             row.principal == principal
-                && matches!(row.action.as_str(), "agent_approve" | "trust_approve")
+                && matches!(row.action.as_str(), "member_approve" | "trust_approve")
         })
         .map(|row| (row.action, row.outcome))
         .collect()
 }
 
-fn the_card_is_served(kernel: &busbar_kernel::host_services::KernelServices) -> bool {
+fn the_item_is_served(kernel: &busbar_kernel::host_services::KernelServices) -> bool {
     kernel
         .trust_judge(
             INSTANCE,
             &busbar_kernel::trust::book::TrustFacts {
-                counterparty: AGENT,
-                item: Some(CARD),
+                counterparty: MEMBER,
+                item: Some(ITEM),
                 digest: Some(SIGHTED),
             },
         )
@@ -208,9 +211,9 @@ fn the_card_is_served(kernel: &busbar_kernel::host_services::KernelServices) -> 
 }
 
 #[tokio::test]
-async fn agent_approve_refuses_no_token_and_a_wrong_token() {
+async fn member_approve_refuses_no_token_and_a_wrong_token() {
     let _one = crate::root::PUBLISHING.lock().await;
-    let kernel = a_kernel_that_sighted_the_card().await;
+    let kernel = a_kernel_that_sighted_the_item().await;
     let node = a_node(Arc::clone(&kernel)).await;
     let before = kernel.trust_rows();
     for credential in [None, Some("not-a-credential-this-node-minted")] {
@@ -222,16 +225,16 @@ async fn agent_approve_refuses_no_token_and_a_wrong_token() {
             "{credential:?}: nothing changes"
         );
         assert!(
-            !the_card_is_served(&kernel),
+            !the_item_is_served(&kernel),
             "{credential:?}: nothing approved"
         );
     }
 }
 
 #[tokio::test]
-async fn agent_approve_needs_the_operator() {
+async fn member_approve_needs_the_operator() {
     let _one = crate::root::PUBLISHING.lock().await;
-    let kernel = a_kernel_that_sighted_the_card().await;
+    let kernel = a_kernel_that_sighted_the_item().await;
     let node = a_node(Arc::clone(&kernel)).await;
     let before = kernel.trust_rows();
     let rows_before = rows_of(A_READER).await;
@@ -248,7 +251,7 @@ async fn agent_approve_needs_the_operator() {
         "a read-only credential may not approve: {body:?}"
     );
     assert_eq!(kernel.trust_rows(), before, "nothing changes");
-    assert!(!the_card_is_served(&kernel), "nothing approved");
+    assert!(!the_item_is_served(&kernel), "nothing approved");
     let rows = rows_of(A_READER).await;
     assert_eq!(
         rows.len() - rows_before.len(),
@@ -257,19 +260,19 @@ async fn agent_approve_needs_the_operator() {
     );
     assert_eq!(
         rows[0],
-        ("agent_approve".to_string(), "rejected".to_string())
+        ("member_approve".to_string(), "rejected".to_string())
     );
 }
 
 #[tokio::test]
-async fn agent_approve_locks_the_card_at_the_reviewed_fingerprint_with_one_audit_row() {
+async fn member_approve_locks_the_item_at_the_reviewed_fingerprint_with_one_audit_row() {
     let _one = crate::root::PUBLISHING.lock().await;
-    let kernel = a_kernel_that_sighted_the_card().await;
+    let kernel = a_kernel_that_sighted_the_item().await;
     let node = a_node(Arc::clone(&kernel)).await;
     let op = Some(THE_OPERATORS_CREDENTIAL);
     assert!(
-        !the_card_is_served(&kernel),
-        "a sighted card serves only once approved"
+        !the_item_is_served(&kernel),
+        "a sighted item serves only once approved"
     );
 
     // Refused before the trust book: one route row each, nothing decided.
@@ -283,34 +286,40 @@ async fn agent_approve_locks_the_card_at_the_reviewed_fingerprint_with_one_audit
             400,
         ),
         (
-            "/api/v1/admin/agents/stranger/approve",
+            "/api/v1/admin/xyz/stranger/approve",
+            approving(FINGERPRINT),
+            404,
+        ),
+        // The same member name under a term no instance of this plane is written under.
+        (
+            "/api/v1/admin/qrs/billing/approve",
             approving(FINGERPRINT),
             404,
         ),
     ] {
         let (got, answer) = send(&node, "POST", path, &body, op).await;
         assert_eq!(got, status, "{path} {body}: {answer:?}");
-        assert!(!the_card_is_served(&kernel), "{body}: nothing approved");
+        assert!(!the_item_is_served(&kernel), "{body}: nothing approved");
     }
     let rows = rows_of(THE_OPERATOR).await;
     assert_eq!(
         rows.len() - rows_before.len(),
-        4,
+        5,
         "one row per refusal: {rows:?}"
     );
     assert!(
-        rows[..4]
+        rows[..5]
             .iter()
-            .all(|(action, outcome)| action == "agent_approve" && outcome == "rejected"),
+            .all(|(action, outcome)| action == "member_approve" && outcome == "rejected"),
         "{rows:?}"
     );
 
-    // A fingerprint other than the card's current one is stale: the trust book refuses it.
+    // A fingerprint other than the item's current one is stale: the trust book refuses it.
     let rows_before = rows_of(THE_OPERATOR).await;
     let (status, answer) = send(&node, "POST", PATH, &approving(CHANGED), op).await;
     assert_eq!(status, 409, "a stale review is refused: {answer:?}");
     assert!(
-        !the_card_is_served(&kernel),
+        !the_item_is_served(&kernel),
         "a stale review approves nothing"
     );
     let rows = rows_of(THE_OPERATOR).await;
@@ -320,15 +329,15 @@ async fn agent_approve_locks_the_card_at_the_reviewed_fingerprint_with_one_audit
         ("trust_approve".to_string(), "rejected".to_string())
     );
 
-    // The reviewed fingerprint: the card is approved there, and only the kernel's row is written.
+    // The reviewed fingerprint: the item is approved there, and only the kernel's row is written.
     let rows_before = rows_of(THE_OPERATOR).await;
     let (status, answer) = send(&node, "POST", PATH, &approving(FINGERPRINT), op).await;
     assert_eq!(status, 200, "{answer:?}");
-    assert_eq!(answer["agent"].as_str(), Some(AGENT));
-    assert_eq!(answer["key"].as_str(), Some("a2a/billing/card"));
+    assert_eq!(answer["member"].as_str(), Some(MEMBER));
+    assert_eq!(answer["key"].as_str(), Some("xyz/billing/doc"));
     assert_eq!(answer["fingerprint"].as_str(), Some(FINGERPRINT));
     assert_eq!(answer["state"].as_str(), Some("approved"));
-    assert!(the_card_is_served(&kernel), "the approved card serves");
+    assert!(the_item_is_served(&kernel), "the approved item serves");
     let rows = rows_of(THE_OPERATOR).await;
     assert_eq!(
         rows.len() - rows_before.len(),
@@ -343,8 +352,8 @@ async fn agent_approve_locks_the_card_at_the_reviewed_fingerprint_with_one_audit
         kernel
             .trust_rows()
             .iter()
-            .filter(|row| row.key() != "a2a/billing/card")
+            .filter(|row| row.key() != "xyz/billing/doc")
             .all(|row| row.approved.is_none()),
-        "only the card was approved"
+        "only the item was approved"
     );
 }
