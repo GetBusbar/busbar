@@ -856,7 +856,17 @@ async fn run(
 
     // Data workers are created after Store recovery, on their own runtimes. The
     // control runtime and bootstrap plugin dispatcher already exist and keep their own budgets.
-    let data_workers = *WORKERS;
+    // The count is read once, here, in 1.5.5's order: BUSBAR_WORKER_THREADS, then
+    // `advanced.worker_threads`, then TOKIO_WORKER_THREADS, then the cores this process may use.
+    let workers = config::sections::resolve_data_workers(
+        deploy.advanced.worker_threads,
+        |name| std::env::var_os(name),
+        *WORKERS,
+    );
+    for note in &workers.notes {
+        tracing::warn!("{note}");
+    }
+    let data_workers = workers.count;
     busbar_kernel::topology::set_data_workers(data_workers);
 
     let deregister_delay = deploy.shutdown.delay();
@@ -920,6 +930,8 @@ async fn run(
         version = env!("CARGO_PKG_VERSION"),
         crypto_backend = busbar_contract::crypto::BACKEND,
         crypto_module = busbar_contract::crypto::module_version(),
+        data_workers,
+        data_workers_from = %workers.from,
         "busbar starting"
     );
 
