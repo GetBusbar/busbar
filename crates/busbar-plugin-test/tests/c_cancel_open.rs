@@ -175,9 +175,18 @@ static WATCHED: OnceLock<&'static Registry> = OnceLock::new();
 /// The slot of the parked chain, once known (`u32::MAX` before).
 static SLOT: AtomicU32 = AtomicU32::new(u32::MAX);
 
-/// The pool observer: every block taken and returned, in the fixture's trace, each return with whether its bytes
-/// were all zero and whether the watched slot was still leased (its record still in the slot table).
+/// The thread running the watching test. The observer is process-wide, so it records only the blocks this
+/// thread's calls take and return: the pool is shared with every other test of the process, whose blocks are
+/// none of this test's property (this call's buffers are released, zeroed, the lease last).
+static OWNER: OnceLock<std::thread::ThreadId> = OnceLock::new();
+
+/// The pool observer: every block this test's thread takes and returns, in the fixture's trace, each return
+/// with whether its bytes were all zero and whether the watched slot was still leased (its record still in the
+/// slot table).
 fn observe(event: PoolEvent<'_>) {
+    if OWNER.get() != Some(&std::thread::current().id()) {
+        return;
+    }
     match event {
         PoolEvent::Taken { block } => fx::step(Step::Taken(block)),
         PoolEvent::Released { block, bytes } => {
