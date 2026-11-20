@@ -738,7 +738,7 @@ fn sender_constraint_response(
     reason: dpop::Refusal,
 ) -> Response {
     let ingress = ingress_for_path(app, path);
-    let description = reason.description(app.oauth_as.is_none());
+    let description = reason.description(app.issuer.is_none());
     if let Some(resource_metadata) = resource_metadata {
         return challenge::refuse(
             challenge::ChallengeError::InvalidToken,

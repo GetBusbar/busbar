@@ -1440,7 +1440,7 @@ mod tests {
         for token in ["core_service", "HMAC_PARTS", "HMAC_PARTS_MAX"] {
             assert!(MECHANISM_BLOCK.contains(token), "{token}");
         }
-        assert!(4 + 64 <= busbar_ffi::RawOut::MIN);
+        const { assert!(4 + 64 <= busbar_ffi::RawOut::MIN) };
     }
 
     #[test]

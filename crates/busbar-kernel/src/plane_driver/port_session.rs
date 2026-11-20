@@ -116,6 +116,11 @@ pub trait Calls {
         false
     }
 
+    /// The fact keys the plane declares (D_FACT_KEY): (key, FK_* flags, name), in describe order.
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        &[]
+    }
+
     fn request(
         &self,
         req: &PlaneIn<'_>,
@@ -198,6 +203,10 @@ impl<'p> Calls for dyn PlanePort + 'p {
 
     fn resource_scoped(&self, route: u32) -> bool {
         !self.resource_kinds(route).is_empty()
+    }
+
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        PlanePort::fact_keys(self)
     }
 
     fn request(
@@ -1542,6 +1551,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 answer.take(&out, Origin::Request, &mut once, &buffered);
             })
             .map_err(SessionError::Port)?;
+        // The request answer's label facts, onto the session's `forward` span.
+        super::timing::record_labels(calls.fact_keys(), &answer.facts);
         let mut task = Self {
             command_called: false,
             active_attempt: None,
@@ -2100,7 +2111,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         Ok(answer.seal())
     }
 
-    fn validated_usage(&self, answer: &Answer) -> Result<SessionUsage, SessionError> {
+    /// The session's usage with this answer's USAGE kept, or the first refusal. A class the plane did
+    /// not declare is noted on the session's own usage (NEEDS 142), so its `Failed` end audits it once
+    /// (`usage_class_undeclared`); nothing of the refused answer is kept.
+    fn validated_usage(&mut self, answer: &Answer) -> Result<SessionUsage, SessionError> {
         let mut usage = self.usage.clone();
         for u in &answer.usage {
             let rec = UsageRec {
@@ -2108,9 +2122,12 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 scale: u.scale,
                 source: u.source,
             };
-            usage
-                .answer(&u.class, rec)
-                .map_err(|why| SessionError::Violation(Violation::Usage(why)))?;
+            if let Err(why) = usage.answer(&u.class, rec) {
+                if why == UsageInvalid::Class {
+                    self.usage.refuse_undeclared(&u.class);
+                }
+                return Err(SessionError::Violation(Violation::Usage(why)));
+            }
         }
         Ok(usage)
     }
