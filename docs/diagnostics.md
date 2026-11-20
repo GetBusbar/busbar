@@ -580,7 +580,7 @@ A plugin declares billable classes for a configured lane, but that lane lacks on
 - **Since:** 1.6.0
 - **Slug:** `config-private-reach-retired`
 
-RETIRED. Nothing emits this code. A plane registration (an MCP server, an A2A agent) may set `allow_private`: core reads it as a boolean at the registration its plane declares and grants private reach to that registration's selected route alone, never to another registration, a provider, a request-supplied URL or a callback. A value that is not a boolean, or `allow_private` on a stdio registration, is refused naming the registration. `advanced.allow_destinations` was removed; a configuration that still carries it loads, the key is ignored and one warning line says so.
+RETIRED. Nothing emits this code. A plane registration may set `allow_private`: core reads it as a boolean at the registration its plane declares and grants private reach to that registration's selected route alone, never to another registration, a provider, a request-supplied URL or a callback. A value that is not a boolean, or `allow_private` on a stdio registration, is refused naming the registration. `advanced.allow_destinations` was removed; a configuration that still carries it loads, the key is ignored and one warning line says so.
 
 **What to do:** Nothing emits this code. Set `allow_private: true` only on the registration that must reach a private target; cloud metadata and the gateway's own listeners stay refused whatever is written.
 
@@ -1266,7 +1266,7 @@ A lane's circuit breaker is hard-down (tripped) and this is the FRESH logical tr
 - **Since:** 1.6.0
 - **Slug:** `usage-tap-unknown-protocol`
 
-The usage tap could not recognize the ingress protocol of a same-protocol 2xx body, so it bills 0 tokens for the request. Warned once per (protocol, reason); BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.
+The usage tap could not recognize the ingress protocol of a same-protocol 2xx body, so it bills 0 units for the request. Warned once per (protocol, reason); BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.
 
 **What to do:** None if the protocol is genuinely unmetered. If a metered dialect is billing 0 tokens, the protocol name is unexpected — check the route configuration and for a busbar update covering it.
 
@@ -1277,7 +1277,7 @@ The usage tap could not recognize the ingress protocol of a same-protocol 2xx bo
 - **Since:** 1.6.0
 - **Slug:** `usage-tap-bad-json`
 
-The usage tap could not parse a same-protocol 2xx body as JSON, so it bills 0 tokens for the request. Warned once per (protocol, reason); the raw body is never logged (it may carry secrets). BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.
+The usage tap could not parse a same-protocol 2xx body as JSON, so it bills 0 units for the request. Warned once per (protocol, reason); the raw body is never logged (it may carry secrets). BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.
 
 **What to do:** None — self-heals per request. Sustained occurrence for one upstream means it is returning non-JSON 2xx bodies busbar cannot meter; investigate that upstream.
 
@@ -1288,9 +1288,9 @@ The usage tap could not parse a same-protocol 2xx body as JSON, so it bills 0 to
 - **Since:** 1.6.0
 - **Slug:** `usage-tap-decode-failed`
 
-The usage tap's `read_response` could not decode a same-protocol 2xx body into the IR, so it bills 0 tokens for the request. Warned once per (protocol, reason); BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.
+The usage tap's `read_response` could not decode a same-protocol 2xx body into the IR, so it bills 0 units for the request. Warned once per (protocol, reason); BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.
 
-**What to do:** None — self-heals per request. If a metered dialect bills 0 tokens repeatedly, the upstream's response shape may have changed; check for a busbar update covering it.
+**What to do:** None — self-heals per request. If a metered upstream bills 0 units repeatedly, the upstream's response shape may have changed; check for a busbar update covering it.
 
 <a id="attempt-timeout-degraded"></a>
 ### BUSBAR-5030 — No response headers within the attempt cap (degraded path)
@@ -1389,7 +1389,7 @@ During a /metrics scrape, reading a group budget bucket's ledger from the store 
 
 A plane target's circuit breaker transitioned Closed→Open because the upstream target is failing, so further dispatches fast-fail until the half-open probe recovers it. Names the specific target (every plane target shares one degenerate lane, so without this the operator would not learn WHICH server is down). Emitted once per logical trip, not per failure.
 
-**What to do:** Investigate the named plane target's health (the tool, agent, or server it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.
+**What to do:** Investigate the named plane target's health (the upstream it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.
 
 <a id="plane-breaker-hard-down"></a>
 ### BUSBAR-5039 — Plane breaker tripped hard-down (definitive auth/billing failure; sticky cooldown)
@@ -1633,7 +1633,7 @@ A plugin or hook sent text longer than its documented cap: a hook reject message
 - **Since:** 1.6.0
 - **Slug:** `stateful-plane-ephemeral-store`
 
-busbar resolved the in-memory (ephemeral) store while a STATEFUL plane is configured — a plane subject (a tool, an agent, or a pool of them). Such planes carry per-task state that lives only in RAM with this store, so it is DROPPED on restart: a task that was mid-flight when the process restarts will break on its next request. Stateless planes are deliberately NOT warned — a restart costs them nothing, so warning there would be noise. This is a WARN, not a boot refusal: a durable store is opt-in and RAM is the convenience default.
+busbar resolved the in-memory (ephemeral) store while a STATEFUL plane is configured — a plane subject (a registration or a group of them). Such planes carry per-task state that lives only in RAM with this store, so it is DROPPED on restart: a task that was mid-flight when the process restarts will break on its next request. Stateless planes are deliberately NOT warned — a restart costs them nothing, so warning there would be noise. This is a WARN, not a boot refusal: a durable store is opt-in and RAM is the convenience default.
 
 **What to do:** Configure a durable store plugin so plane task state survives a restart. No action is needed if losing in-flight task state on restart is acceptable for this deployment.
 
