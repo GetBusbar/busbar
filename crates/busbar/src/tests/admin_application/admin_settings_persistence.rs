@@ -14,6 +14,10 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     const CHILD: &str = "BUSBAR_ADMIN_SETTINGS_PERSISTENCE_CHILD";
     const WITNESS: &str = "actual root settings persistence assertions completed";
     isolated!(CHILD, WITNESS, witness = "settings");
+    // The served node says why it ends a connection with nothing written (its warn lines).
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .try_init();
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (module, directory, settings) = crate::distribution::rig::actual_store(
         "test_admin_v1_config_settings_round_trip_survives_reload-actual-store",
