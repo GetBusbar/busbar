@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use busbar_contract::json;
-use busbar_contract::json::JsonValueTrait as _;
+use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
 use busbar_core_admin::v1::contract::taxonomy::{declared_errors, DocErr, MethodTag};
 use busbar_core_admin::v1::contract::ADMIN_PREFIX;
 
@@ -59,7 +59,7 @@ struct Answer {
     request_id: String,
     etag: String,
     text: String,
-    body: serde_json::Value,
+    body: json::Value,
 }
 
 impl Answer {
@@ -110,7 +110,7 @@ impl Served {
         let etag = header("etag");
         let bytes = response.bytes().await.expect("the answer's body reads");
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        let body = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        let body = json::parse_value(&bytes).unwrap_or_default();
         Answer {
             status,
             content_type,
@@ -122,7 +122,7 @@ impl Served {
     }
 
     /// A setup write that must succeed.
-    async fn must(&self, method: &str, path: &str, body: &str) -> serde_json::Value {
+    async fn must(&self, method: &str, path: &str, body: &str) -> json::Value {
         let answer = self.call(method, path, None, Some(body)).await;
         assert!(
             (200..300).contains(&answer.status),
@@ -244,11 +244,7 @@ const DONE: &str = "P095-42-CHILD-DONE ";
 /// Run this exact test once per value of `var`, each in its own process, and return every
 /// observation line the children printed. A child that fails, times out or does not finish fails
 /// the parent.
-fn run_children(
-    var: &str,
-    values: &[String],
-    budget: std::time::Duration,
-) -> Vec<serde_json::Value> {
+fn run_children(var: &str, values: &[String], budget: std::time::Duration) -> Vec<json::Value> {
     struct Child(std::process::Child);
     impl Drop for Child {
         fn drop(&mut self) {
@@ -300,7 +296,7 @@ fn run_children(
         );
         seen.extend(output.lines().filter_map(|l| {
             l.strip_prefix(OBS)
-                .map(|o| serde_json::from_str(o).expect("an observation line parses"))
+                .map(|o| json::parse_value(o.as_bytes()).expect("an observation line parses"))
         }));
     }
     seen
@@ -521,7 +517,7 @@ async fn surface_fixture(s: &Served) -> (String, String) {
     .await;
     s.must("POST", "/keys", r#"{"name":"bound-key","group":"bound"}"#)
         .await;
-    let id = |body: serde_json::Value| {
+    let id = |body: json::Value| {
         body["id"]
             .as_str()
             .unwrap_or_else(|| panic!("a minted key states its id: {body}"))
@@ -593,7 +589,7 @@ async fn run_surface_batch(index: usize) {
             .await;
         println!(
             "{OBS}{}",
-            serde_json::json!({
+            json::json!({
                 "label": case.label,
                 "status": answer.status,
                 "code": answer.code(),
@@ -607,7 +603,7 @@ async fn run_surface_batch(index: usize) {
 }
 
 /// Every case of the surface, answered by fresh actual roots, keyed by label.
-fn surface_answers(var: &str) -> BTreeMap<String, serde_json::Value> {
+fn surface_answers(var: &str) -> BTreeMap<String, json::Value> {
     let count = batches(&surface_cases()).len();
     let values: Vec<String> = (0..count).map(|i| i.to_string()).collect();
     run_children(var, &values, std::time::Duration::from_secs(180))
@@ -634,15 +630,16 @@ fn declares(declared: &[DocErr], status: u16, code: Option<&str>, reason: Option
 }
 
 /// The served document's statuses for one operation.
-fn documented_statuses(doc: &serde_json::Value, method: &str, template: &str) -> BTreeSet<String> {
-    doc["paths"][format!("{ADMIN_PREFIX}{template}")][method.to_ascii_lowercase()]["responses"]
+fn documented_statuses(doc: &json::Value, method: &str, template: &str) -> BTreeSet<String> {
+    doc["paths"][format!("{ADMIN_PREFIX}{template}").as_str()][method.to_ascii_lowercase().as_str()]
+        ["responses"]
         .as_object()
-        .map(|r| r.keys().cloned().collect())
+        .map(|r| r.iter().map(|(status, _)| status.to_owned()).collect())
         .unwrap_or_default()
 }
 
-fn served_document() -> serde_json::Value {
-    serde_json::from_str(&busbar_core_admin::v1::json::openapi_document())
+fn served_document() -> json::Value {
+    json::parse_value(busbar_core_admin::v1::json::openapi_document().as_bytes())
         .expect("the served administrative document parses")
 }
 
@@ -1042,7 +1039,7 @@ fn keys_cases(no_signer: bool) -> Vec<KeysCase> {
 
 /// The frozen envelope rebuilt from its own parsed fields: equal bytes prove the key order, the
 /// absence of whitespace and that nothing else rides in the body.
-fn frozen_bytes(body: &serde_json::Value) -> String {
+fn frozen_bytes(body: &json::Value) -> String {
     let e = &body["error"];
     format!(
         r#"{{"code":{},"error":{{"code":{},"details":{},"message":{},"reason":{},"request_id":{},"retryable":{}}}}}"#,
@@ -1111,7 +1108,7 @@ async fn keys_error_surface_is_byte_stable() {
                 first.text,
                 "{label}: a repeat answers the same bytes but for its own request id"
             );
-            println!("{OBS}{}", serde_json::json!({"label": label}));
+            println!("{OBS}{}", json::json!({"label": label}));
         }
         s.finish();
         println!("{DONE}{fixture}");
@@ -1522,8 +1519,8 @@ async fn plugin_reload_reports_an_unrebuildable_disk_config() {
 /// Whether a request schema is an object in every union branch. A `$ref` resolves (a missing or
 /// scalar component fails), and an explicit non-object type fails.
 fn object_request_schema(
-    schema: &serde_json::Value,
-    schemas: &serde_json::Map<String, serde_json::Value>,
+    schema: &json::Value,
+    schemas: &json::Map,
     depth: usize,
     enclosing_object: bool,
 ) -> bool {
@@ -1538,7 +1535,7 @@ fn object_request_schema(
         return reference
             .as_str()
             .and_then(|reference| reference.strip_prefix("#/components/schemas/"))
-            .and_then(|name| schemas.get(name))
+            .and_then(|name| schemas.get(&name))
             .is_some_and(|target| object_request_schema(target, schemas, depth + 1, object));
     }
     if let Some(branches) = schema.get("oneOf").or_else(|| schema.get("anyOf")) {
@@ -1567,30 +1564,31 @@ fn object_request_schema(
 
 #[test]
 fn openapi_object_body_unions_reject_scalar_and_missing_branches() {
-    let schemas = serde_json::json!({
+    let schemas = json::json!({
         "Object": {"type": "object"},
         "Scalar": {"type": "string"}
     });
     let schemas = schemas.as_object().unwrap();
     for keyword in ["oneOf", "anyOf"] {
-        let mut union = serde_json::json!({
+        let mut union = json::json!({
             (keyword): [{"$ref": "#/components/schemas/Object"}, {"type": "object"}]
         });
         assert!(object_request_schema(&union, schemas, 0, false), "{union}");
         for invalid in [
-            serde_json::json!({"$ref": "#/components/schemas/Scalar"}),
-            serde_json::json!({"$ref": "#/components/schemas/Missing"}),
-            serde_json::json!({"type": "string"}),
+            json::json!({"$ref": "#/components/schemas/Scalar"}),
+            json::json!({"$ref": "#/components/schemas/Missing"}),
+            json::json!({"type": "string"}),
         ] {
             union[keyword][1] = invalid;
             assert!(!object_request_schema(&union, schemas, 0, false), "{union}");
         }
-        union[keyword] = serde_json::json!([]);
+        union[keyword] = json::json!([]);
         assert!(!object_request_schema(&union, schemas, 0, false), "{union}");
     }
-    let all_of = serde_json::json!({"allOf": [{"$ref": "#/components/schemas/Object"}, {"required": ["a"]}]});
+    let all_of =
+        json::json!({"allOf": [{"$ref": "#/components/schemas/Object"}, {"required": ["a"]}]});
     assert!(object_request_schema(&all_of, schemas, 0, false));
-    let scalar_all_of = serde_json::json!({"allOf": [{"$ref": "#/components/schemas/Scalar"}]});
+    let scalar_all_of = json::json!({"allOf": [{"$ref": "#/components/schemas/Scalar"}]});
     assert!(!object_request_schema(&scalar_all_of, schemas, 0, false));
 }
 
@@ -1618,16 +1616,16 @@ fn openapi_every_mutating_operation_declares_a_request_body() {
     for (path, methods) in doc["paths"].as_object().expect("paths") {
         let rel = path.strip_prefix(ADMIN_PREFIX).unwrap_or(path);
         for (method, op) in methods.as_object().expect("methods") {
-            if !matches!(method.as_str(), "post" | "put" | "patch" | "delete") {
+            if !matches!(method, "post" | "put" | "patch" | "delete") {
                 continue;
             }
             let body = op.get("requestBody");
-            if BODYLESS.contains(&(method.as_str(), rel)) {
+            if BODYLESS.contains(&(method, rel)) {
                 assert!(
                     body.is_none(),
                     "{method} {rel} is declared bodyless but documents a requestBody"
                 );
-                bodyless_seen.insert((method.clone(), rel.to_string()));
+                bodyless_seen.insert((method.to_owned(), rel.to_string()));
                 continue;
             }
             let body = body.unwrap_or_else(|| {
@@ -1665,7 +1663,8 @@ async fn openapi_host_authoring_uses_installed_oauth_owner_and_loader_parser() {
     crate::dist_root_install::install();
     // The composition root's registration of its OAuth owner, as main makes it.
     busbar_core_oauth2::install::<busbar_core_oauth2::NoConnections>();
-    let doc = busbar_core_admin::test_support::openapi_doc();
+    let doc = json::to_value(&busbar_core_admin::test_support::openapi_doc())
+        .expect("the generated administrative document is JSON");
     let definitions = &doc["x-busbar-config-schemas"]["schema"]["$defs"];
 
     let oauth = &definitions["OAuthAS"];
@@ -1696,30 +1695,30 @@ async fn openapi_host_authoring_uses_installed_oauth_owner_and_loader_parser() {
         "the loader publishes its fields: {plugins}"
     );
     assert!(
-        published.get("first_party_floors").is_none(),
+        published.get(&"first_party_floors").is_none(),
         "the runtime-only rollback floor is not authored input"
     );
     for (field, form) in published {
         let default = form
             .get("default")
             .unwrap_or_else(|| panic!("the loader publishes the default of `{field}`: {form}"));
-        let document = serde_json::json!({ (field.as_str()): default });
-        serde_json::from_value::<busbar_kernel::config::PluginsCfg>(document.clone())
+        let document = json::json!({ (field): default });
+        <busbar_kernel::config::PluginsCfg as serde::Deserialize>::deserialize(&document)
             .unwrap_or_else(|e| {
                 panic!("the loader's parser refuses `{document}`, a form it publishes: {e}")
             });
     }
-    let defaults: serde_json::Map<String, serde_json::Value> = published
-        .iter()
-        .map(|(field, form)| (field.clone(), form["default"].clone()))
-        .collect();
-    serde_json::from_value::<busbar_kernel::config::PluginsCfg>(serde_json::Value::Object(
+    let mut defaults = json::Map::new();
+    for (field, form) in published {
+        defaults.insert(field, form["default"].clone());
+    }
+    <busbar_kernel::config::PluginsCfg as serde::Deserialize>::deserialize(&json::Value::from(
         defaults,
     ))
     .expect("the loader's parser accepts every published field together");
     assert!(
-        serde_json::from_value::<busbar_kernel::config::PluginsCfg>(
-            serde_json::json!({"not_a_loader_field": true})
+        <busbar_kernel::config::PluginsCfg as serde::Deserialize>::deserialize(
+            &json::json!({"not_a_loader_field": true})
         )
         .is_err(),
         "a field the loader does not publish is refused by its parser"

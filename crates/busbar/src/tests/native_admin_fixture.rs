@@ -333,7 +333,6 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     let shared = crate::root::boot::images::process().expect("the process's one loader resources");
     let images = crate::root::boot::images::fixture(process, &plugins)
         .expect("the deployment's admitted images supply its grammar");
-    let file_images = images.clone();
     let deploy = busbar_kernel::config::deploy_from_deserializer(&document, &images.grammar)
         .expect("the served admin deployment parses");
     let defs = match providers {
@@ -361,6 +360,20 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         .module
         .clone();
     let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
+    // The root's own configuration reader, as main builds it: the start stage's grammar over the
+    // loader's process, the booted images protected and the boot's instances captured, so an admin
+    // verb that reads the configuration file (a plugin rollback's bootstrap check) reads it under
+    // the deployment's grammar.
+    let config_rules = crate::root::boot_app::ProtectedRules {
+        reader: crate::root::boot_app::ConfigRules {
+            process: Arc::clone(&shared),
+        },
+        images: images
+            .protect(&cfg)
+            .expect("the booted images protect the boot's configuration"),
+        instances: Arc::new(crate::root::boot::inputs::BootInstances::capture(&cfg)),
+        booted: Default::default(),
+    };
 
     // The boot's own I/O executor (`process_io.handle()` in `main.rs`), not the test's runtime:
     // a configured secret reference resolves synchronously onto it, so on a current-thread test
@@ -394,22 +407,11 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     });
 
     // The deployment's one destination guard hears each committed configuration's
-    // destinations through the rules, as at boot. A later read of the configuration files (every
-    // configuration write builds its generation on them, as a reload does) is judged by the boot's
-    // own reader: the process's images, held to the images and instances this boot admitted
-    // (`main.rs` ProtectedRules), never a reader that judges nothing.
+    // destinations through the rules, as at boot.
     let rules = Arc::new(crate::root::door_steps::Rules::with_reader(
         Some(crate::root::connector::dest_judge(&cfg)
             as Arc<dyn busbar_kernel::host_services::DestJudge>),
-        Arc::new(crate::root::boot_app::ProtectedRules {
-            reader: crate::root::boot_app::ConfigRules {
-                process: Arc::clone(&shared),
-            },
-            images: file_images
-                .protect(&cfg)
-                .expect("the boot's admitted images protect its Store"),
-            instances: Arc::new(crate::root::boot::inputs::BootInstances::capture(&cfg)),
-        }),
+        Arc::new(config_rules),
     ));
     let (mut app, rotation, limits) =
         busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
