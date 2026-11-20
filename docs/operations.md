@@ -877,7 +877,7 @@ remain explicitly refused.
 | `403` from Busbar | The virtual key's `allowed_pools` doesn't include the target. |
 | Startup panic: "unset environment variable" | A `${VAR}` (possibly in a comment) isn't exported. |
 | Startup panic: "not found in providers.yaml" | A `config.yaml` provider name isn't in the catalog. |
-| Cross-protocol responses missing fields | Check whether the target protocol represents the missing field. Cross-protocol responses are re-encoded, and fields without a target representation may be omitted or normalized. In the 1.6.0 development LLM plane, inspect the request diagnostics for dropped field paths. See [translation behavior and limits](https://getbusbar.com/docs/protocols/#what-lossless-means-here); use a compatible same-protocol backend when you need a provider-specific field. |
+| Cross-protocol responses missing fields | Check whether the target protocol represents the missing field. Cross-protocol responses are re-encoded, and fields without a target representation may be omitted or normalized. In the 1.6.0 development LLM plane, inspect the request diagnostics for dropped field paths. See [translation behavior and limits](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md#what-lossless-means-here); use a compatible same-protocol backend when you need a provider-specific field. |
 | High `busbar_failovers_total` for one lane | That backend is flapping; inspect its `busbar_upstream_failures_total` `disposition`. |
 
 
