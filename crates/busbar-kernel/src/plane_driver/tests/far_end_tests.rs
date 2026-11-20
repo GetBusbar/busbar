@@ -582,9 +582,6 @@ impl Fielding for Done {
     }
 }
 impl OutboundAuth for Bearer {
-    fn open_outbound(&self, _: &str, _: &[u8], _: &serde_json::Value) -> Result<u64, String> {
-        Ok(1)
-    }
     fn fields_now(&self, _: u64, r: &FieldsRequest) -> Option<Fields> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.stall.load(Ordering::SeqCst) {
@@ -3489,9 +3486,6 @@ struct ByHandle {
 }
 
 impl OutboundAuth for ByHandle {
-    fn open_outbound(&self, _: &str, _: &[u8], _: &serde_json::Value) -> Result<u64, String> {
-        Ok(1)
-    }
     fn fields_now(&self, handle: u64, _: &FieldsRequest) -> Option<Fields> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Some(Fields::Ready(vec![AuthField {
