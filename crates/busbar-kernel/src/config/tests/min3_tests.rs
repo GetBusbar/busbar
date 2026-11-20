@@ -1111,18 +1111,16 @@ fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_u
         )),
         "{errors:?}"
     );
-    let errors = crate::config::resolve(
+    let cfg = crate::config::resolve(
         &deploy(
             "providers:\n  p:\n    api_key: none\n    token_url: \"http://127.0.0.1:9/token\"\n",
         ),
         &catalog("  insecure_transport: { accept: plaintext, reason: \"catalog\" }\n"),
     )
-    .err()
-    .expect("a catalog acceptance is refused");
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.contains("providers.yaml") && e.contains("insecure_transport")),
-        "{errors:?}"
+    .expect("resolves");
+    assert_eq!(
+        crate::appbuild::instance_limits(&cfg, PROVIDERS_SECTION, "p").accept,
+        Accept::default(),
+        "a catalog entry never grants the acceptance: it is the operator's, in config.yaml"
     );
 }
