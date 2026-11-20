@@ -15,7 +15,11 @@ fn doc(text: &str) -> Value {
 fn moved(source: &str, moves: &Moves) -> Result<(Value, Vec<String>), Refusal> {
     let mut after = doc(source);
     let mut report = Vec::new();
-    run(after.as_mapping_mut().expect("a mapping"), moves, &mut report)?;
+    run(
+        after.as_mapping_mut().expect("a mapping"),
+        moves,
+        &mut report,
+    )?;
     Ok((after, report))
 }
 
@@ -117,7 +121,11 @@ fn the_card_moves_by_the_declared_map_with_every_class_explicit_and_exact() {
         "an omitted write rate prices at input, as on 1.5.5"
     );
     assert_eq!(m.get("b").cloned(), Some(Value::from(0)), "omitted at 0");
-    assert_eq!(m.get("open").cloned(), Some(Value::from(2)), "open classes kept");
+    assert_eq!(
+        m.get("open").cloned(),
+        Some(Value::from(2)),
+        "open classes kept"
+    );
     assert!(at(&after, &["xyz", "rate_card", "m", "a_utok"]).is_none());
     let n = at(&after, &["xyz", "rate_card", "n", "units"]).expect("n");
     assert_eq!(n.get("w").cloned(), exact(5));
@@ -162,7 +170,11 @@ fn a_bare_declared_word_becomes_a_structured_strategy_unless_it_names_a_hook() {
         .and_then(ValueExt::as_sequence)
         .unwrap();
     assert_eq!(hooks[0], doc("{strategy: cheapest}"));
-    assert_eq!(hooks[1].as_str(), Some("mine"), "a defined hook keeps its name");
+    assert_eq!(
+        hooks[1].as_str(),
+        Some("mine"),
+        "a defined hook keeps its name"
+    );
     assert_eq!(hooks[2].as_str(), Some("g"));
     assert_eq!(
         at(&after, &["xyz", "hooks"]),
@@ -184,7 +196,10 @@ fn the_chained_keys_instance_gains_its_carriers() {
     };
     let (after, _) = moved("auth: {chain: [keys]}\n", &moves).unwrap();
     assert_eq!(
-        at(&after, &["identity-providers", "keys", "settings", "carriers"]),
+        at(
+            &after,
+            &["identity-providers", "keys", "settings", "carriers"]
+        ),
         Some(&doc("[authorization, x-corp-key]"))
     );
     let (unchained, report) = moved("auth: {chain: [sso]}\n", &moves).unwrap();

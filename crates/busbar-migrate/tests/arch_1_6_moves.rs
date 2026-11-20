@@ -210,7 +210,9 @@ fn arch_1_6_moves_a_1_5_5_config_to_the_plane_owned_shapes() {
 #[test]
 fn arch_1_6_moves_never_overwrite_an_occupied_destination() {
     let dir = Dir::new();
-    let path = dir.deployment(&format!("{SOURCE}{TERM}:\n  models:\n    members: [gemini]\n"));
+    let path = dir.deployment(&format!(
+        "{SOURCE}{TERM}:\n  models:\n    members: [gemini]\n"
+    ));
     let facts = declared(&LEGACY);
     let refusal = plan(&Inputs::new(&path, &facts, &accept)).expect_err("occupied destination");
     assert_eq!(refusal.word(), "CONFIG", "{refusal}");
@@ -231,7 +233,11 @@ fn arch_1_6_moves_nothing_without_declarations() {
     let planned = plan(&Inputs::new(&path, &facts, &accept)).expect("plans");
     let doc: Value = yaml::from_str(planned.planned()).expect("parses");
     for root in ["models", "rate_card", "per_request_fee", "oauth_as"] {
-        assert!(doc.get(root).is_some(), "{root} kept:\n{}", planned.planned());
+        assert!(
+            doc.get(root).is_some(),
+            "{root} kept:\n{}",
+            planned.planned()
+        );
     }
 }
 
@@ -250,7 +256,9 @@ fn undeclared_legacy_column_refused() {
     let refusal = plan(&Inputs::new(&path, &facts, &accept)).expect_err("undeclared field");
     assert_eq!(refusal.word(), "CONFIG", "{refusal}");
     assert!(
-        refusal.to_string().contains("`rate_card.gemini.output_utok`"),
+        refusal
+            .to_string()
+            .contains("`rate_card.gemini.output_utok`"),
         "{refusal}"
     );
 
@@ -329,7 +337,10 @@ fn arch_1_6_moves_a_1_5_5_ledger_round_trips_with_identical_totals() {
         assert_eq!(row.lane, units::qualified(TERM, lane));
         assert_ne!(row.lane, lane);
     }
-    assert_eq!(rows.iter().map(|row| row.requests).sum::<u64>(), 3 + 1 + 3 + 1);
+    assert_eq!(
+        rows.iter().map(|row| row.requests).sum::<u64>(),
+        3 + 1 + 3 + 1
+    );
 
     // The per-unit totals equal the 1.5.5 per-column totals, exactly.
     let sources: Vec<Units> = metering

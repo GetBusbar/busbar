@@ -473,7 +473,10 @@ fn settled_limits_and_route_media_are_not_written_to_the_config() {
 const ROOT_KEY: &str = "MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=";
 
 fn approval(key: &str) -> String {
-    format!(r#"{{"root": {{"mechanism": "jws_issuer_key", "key": "{key}"}}, "fingerprint": "sha256:{}"}}"#, "ab".repeat(32))
+    format!(
+        r#"{{"root": {{"mechanism": "jws_issuer_key", "key": "{key}"}}, "fingerprint": "sha256:{}"}}"#,
+        "ab".repeat(32)
+    )
 }
 
 fn plane_approving(frags: Vec<CoreCfg>) -> Settled {
