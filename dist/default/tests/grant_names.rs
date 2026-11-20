@@ -22,8 +22,8 @@
 mod common;
 mod e2e_support;
 
-use busbar_contract::json::{json, JsonContainerTrait as _};
-use e2e_support::{Deployment, Node};
+use busbar_contract::json::{json, JsonContainerTrait as _, Value};
+use e2e_support::{Deployment, Node, Reply};
 
 /// The root term of every plane this distribution links: its one grant is `allowed_<term>`.
 const ROOT_TERMS: [&str; 5] = ["pools", "tools", "agents", "decisions", "streams"];
@@ -55,6 +55,14 @@ fn boot(tag: &str) -> Node {
     Deployment::new(tag).boot()
 }
 
+/// Ask the admin API to mint a key `name` granted every item under the member `field`.
+fn mint(node: &Node, name: &str, field: &str) -> Reply {
+    let body = format!(r#"{{"name":"{name}","{field}":["*"]}}"#);
+    let spec: Value = busbar_contract::json::parse_value(body.as_bytes())
+        .unwrap_or_else(|_| panic!("the mint body is JSON: {body}"));
+    node.operator("POST", "/api/v1/admin/keys", Some(&spec))
+}
+
 fn keys_listed(node: &Node) -> String {
     let listed = node.operator("GET", "/api/v1/admin/keys", None);
     assert_eq!(listed.status, 200, "the key list: {}", listed.text());
@@ -68,9 +76,7 @@ fn allowed_root_term_is_the_grant_name_of_every_plane() {
     for term in ROOT_TERMS {
         let field = format!("allowed_{term}");
         let name = format!("granted-{term}");
-        let mut spec = json!({ "name": name.as_str() });
-        spec[field.as_str()] = json!(["*"]);
-        let reply = node.operator("POST", "/api/v1/admin/keys", Some(&spec));
+        let reply = mint(&node, &name, &field);
         if reply.status != 201 {
             failures.push(format!(
                 "{field}: answered {} {}",
@@ -112,9 +118,7 @@ fn allowed_misspellings_are_refused_and_mint_nothing() {
     let mut failures = Vec::new();
     for (index, field) in MISSPELT.iter().enumerate() {
         let name = format!("misspelt-{index}");
-        let mut spec = json!({ "name": name.as_str() });
-        spec[*field] = json!(["*"]);
-        let reply = node.operator("POST", "/api/v1/admin/keys", Some(&spec));
+        let reply = mint(&node, &name, field);
         if reply.status != 400 {
             failures.push(format!(
                 "{field:?}: answered {} {}",
