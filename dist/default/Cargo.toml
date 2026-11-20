@@ -25,14 +25,15 @@ async-trait = { workspace = true }
 # The engine (busbar-core absorbed INTO busbar-kernel, W4.a #19/#37) is the merged `busbar-kernel`
 # dep declared below with the loop crate; `default-features = false` there so the binary's OWN
 # feature list stays the single decision point.
-# THE OAUTH 2.1 AUTHORIZATION-SERVER PLANE (`oauth_as:`), a NORMAL (non-optional) dependency — it
+# THE OAUTH 2.1 AUTHORIZATION SERVER (`oauth_as:`), an AUTH-kind component (it is no plane), a
+# NORMAL (non-optional) dependency until it moves into its auth plugin (ARCH-DECISIONS §4, D7). It
 # carries no feature flag, unlike the protocol crates below, because `oauth-as` (the underlying
 # crate) was always a normal dependency of the engine and 1.6.0's extraction did not change that:
-# the plane costs nothing until `oauth_as:` is configured. The composition root (`main`) calls
+# it costs nothing until `oauth_as:` is configured. The composition root (`main`) calls
 # `busbar_core_oauth2::install()` once, registering this crate's seam implementation into
 # `busbar_core::oauth_as::seam` — core cannot name this crate directly (one-way dependency; core
 # depends on nothing here), so the registration is the one place the binary's own manifest and
-# `main.rs` have to know this plane exists.
+# `main.rs` have to know this component exists.
 busbar-core-oauth2 = { path = "../../crates/busbar-core-oauth2" }
 # The boot's one-time config upgrade (MIGRATE-ON-BOOT), cold library code.
 busbar-migrate = { path = "../../crates/busbar-migrate" }
@@ -750,7 +751,7 @@ metrics-util = { version = "0.20.4", default-features = false }
 #                      by the ES256 verifier busbar already installs over `ring`.
 #   client-assertion   RFC 7523 `private_key_jwt`, the profile's client authentication.
 #
-# The plain posture's RFC 8414 document stays the bytes it was: the plane serves it with the
+# The plain posture's RFC 8414 document stays the bytes it was: the server serves it with the
 # members these three add removed (`busbar_core_oauth2::plane`), so a deployment that did not ask
 # for the profile advertises none of it.
 oauth-as = { version = "1.1", default-features = false, features = [
