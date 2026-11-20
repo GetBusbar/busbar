@@ -198,8 +198,7 @@ fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<Str
     {
         match busbar_contract::yaml::from_value::<ModelCfg>(entry.clone()) {
             Ok(model) => {
-                own.written_at
-                    .insert(name.clone(), key_path(instance, &at));
+                own.written_at.insert(name.clone(), key_path(instance, &at));
                 own.models.insert(name, model);
             }
             Err(why) => errors.push(format!("{instance}{at}: {why}")),
