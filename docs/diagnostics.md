@@ -1423,26 +1423,26 @@ The auth chain was built with no verifiers and no keys-in-chain, so every data-p
 **What to do:** Configure `auth.chain` (a `keys` verifier and/or an auth plugin) before exposing busbar to any untrusted network. An open relay in production forwards anyone's traffic on your upstream credentials.
 
 <a id="auth-offload-saturated"></a>
-### BUSBAR-4005 — Auth chain offload saturated (permit not acquired; request denied fail-closed)
+### BUSBAR-4005 — Auth chain offload saturated (permit not acquired; request denied fail-closed) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `auth-offload-saturated`
 
-The auth chain could not obtain a blocking-offload permit within the wait window because the offload budget is fully in flight — an auth plugin is wedged and not returning. The chain never ran, so the credential is unverified and busbar denies fail-closed. Warned once on entry to the saturated state; recurrence logs at debug.
+RETIRED. Nothing emits this code: it came from the kernel router auth chain, which waited for a blocking-offload permit before running the chain. That chain is deleted; the native data chain runs on the async path with no offload permit, so this state cannot occur. A login plugin that is not returning still reports as BUSBAR-4002.
 
-**What to do:** Investigate the auth plugin — it is blocking past its timeout and starving the offload budget. Restore or restart it; the saturation clears once chain calls return within budget.
+**What to do:** Nothing emits this code. See BUSBAR-4002.
 
 <a id="auth-chain-panicked"></a>
-### BUSBAR-4006 — Auth chain panicked (request denied fail-closed)
+### BUSBAR-4006 — Auth chain panicked (request denied fail-closed) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `auth-chain-panicked`
 
-The auth chain's blocking task panicked, so busbar denies the request fail-closed rather than admit an unverified credential. A panicking chain is a plugin bug. Warned once on entry to the panicking state; recurrence logs at debug.
+RETIRED. Nothing emits this code: it came from the join of the kernel router auth chain's blocking task, which is deleted. The native data chain runs on the async path with no such task to join. A panicking login plugin still reports as BUSBAR-4003.
 
-**What to do:** Fix the auth plugin — a panic in the chain is a bug in one of its modules. Capture the logged error and the plugin's own logs; requests are denied until it is corrected.
+**What to do:** Nothing emits this code. See BUSBAR-4003.
 
 <a id="admin-module-unresolved"></a>
 ### BUSBAR-4007 — admin_auth names a module with no resolved plugin
