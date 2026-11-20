@@ -7,14 +7,11 @@ use busbar_kernel_identity::operator;
 use crate::config::RootCfg;
 use crate::diagnostics::{
     coded, diag_warn, CONFIG_AUTH_CHAIN_FULL_SCOPE, CONFIG_OPEN_ADMIN_MINT, CONFIG_OPERATOR_INERT,
-    CONFIG_PASSTHROUGH_UNUSED_APIKEY, CONFIG_RATE_CARD_ALL_ZERO,
-    CONFIG_RATE_CARD_MISSING,
+    CONFIG_PASSTHROUGH_UNUSED_APIKEY, CONFIG_RATE_CARD_ALL_ZERO, CONFIG_RATE_CARD_MISSING,
 };
 use crate::plane_driver::registry::plane_decl_for;
 use busbar_contract::abi::export::CheckPhase;
-use busbar_kernel_ledger::cost::{
-    flat_card_present, split_plane_lane, PER_REQUEST, PER_SESSION,
-};
+use busbar_kernel_ledger::cost::{flat_card_present, split_plane_lane, PER_REQUEST, PER_SESSION};
 
 const MAX_AFFINITY_HEADER_NAME_LEN: usize = 64;
 
@@ -241,7 +238,6 @@ fn judge_with_plugins(
 
     errors.extend(instance_ids::instance_id_collisions(cfg));
 
-
     for provider_name in cfg.providers.keys() {
         if reserved_legacy_admin_name(provider_name) {
             errors.push(coded::config_name_reserved_route(format!(
@@ -264,7 +260,6 @@ fn judge_with_plugins(
             check_pool_breaker(pool_name, breaker, &mut errors);
         }
     }
-
 
     for (hook_name, hook) in &cfg.hooks {
         if let Err(refusal) = validate_hook_timeout(hook_name, hook.timeout_ms) {
@@ -657,7 +652,6 @@ fn judge_with_plugins(
             );
         }
     }
-
 
     if let Some(auth) = &cfg.auth {
         let verifies_signed_keys = auth
