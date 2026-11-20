@@ -92,13 +92,17 @@ test_lib() { # test_lib <name> <variable> <repository>
 # under both URLs a plugin names busbar by. A cargo `--config` patch wins over the plugin manifest's own patch of
 # the same crate. A crate this tree's workspace does not carry is a failure (return 1), never an unpatched row.
 test_lib_contract_patches() {
-  local root=$1 lock=$2 members crates crate dir url
-  members=$(cargo metadata --no-deps --format-version 1 --manifest-path "$root/Cargo.toml") || return 1
+  local root=$1 lock=$2 members manifest crates crate dir url
+  # name and directory of every crate of this tree, workspace member or its own lock root (busbar-crypto-backend)
+  members=$(for manifest in "$root"/crates/*/Cargo.toml; do
+    awk -v dir="${manifest%/Cargo.toml}" '/^\[/ { on = ($0 == "[package]") } on && $1 == "name" && $2 == "=" { gsub(/"/, "", $3); print $3, dir; exit }' "$manifest"
+  done)
   crates=$(awk '/^\[\[package\]\]/ { name = "" } /^name = / { name = $3; gsub(/"/, "", name) }
     /^source = "git\+https:\/\/(github\.com|git\.getbusbar\.dev)\/GetBusbar\/busbar(\.git)?[?#]/ { print name }' "$lock" | sort -u)
   test -n "$crates" || return 1
   for crate in $crates; do
-    dir=$(jq -er --arg crate "$crate" '[.packages[] | select(.name == $crate)] | select(length == 1) | .[0].manifest_path | rtrimstr("/Cargo.toml")' <<<"$members") || return 1
+    dir=$(awk -v crate="$crate" '$1 == crate { print $2 }' <<<"$members")
+    test -n "$dir" && test "${dir//$'\n'/}" = "$dir" || { echo "test-libs: no single crate $crate in this tree" >&2; return 1; }
     for url in https://github.com/GetBusbar/busbar https://git.getbusbar.dev/GetBusbar/busbar.git; do
       printf '%s\n' "--config=patch.\"$url\".$crate.path=\"$dir\""
     done
