@@ -528,10 +528,6 @@ impl Drop for HeldBody {
 pub(crate) type SectionPoolsByInstance =
     BTreeMap<String, Arc<BTreeMap<String, ConfiguredSectionPool>>>;
 
-/// A section pool's core-owned `breaker:` block (the top-level pools' key), lifted off before the
-/// plane sees its section ([`plane_section`]).
-const SECTION_POOL_BREAKER_KEY: &str = "breaker";
-
 /// One plane section pool as configured: what its walk and its request admission read, and its
 /// `breaker:` block, which goes to its walk (never to the plane).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -675,48 +671,6 @@ fn member_tiers(pool: &busbar_contract::yaml::Value) -> Vec<u32> {
     }
 }
 
-/// The section a plane is handed: as written, with each section pool's core-owned words lifted off.
-/// Its `breaker:` block goes to its walk, never to the plane; each member reaches the plane as its
-/// bare name (its tier is the walk's). A section that states no pool is handed as written.
-pub(crate) fn plane_section(
-    section: &busbar_contract::yaml::Value,
-) -> busbar_contract::yaml::Value {
-    use busbar_contract::section::{
-        POOL_MEMBERS_KEY, POOL_MEMBER_MODEL_KEY, POOL_MEMBER_NAME_KEY, RESERVED_POOLS_KEY,
-    };
-    use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
-    let mut handed = section.clone();
-    let Some(pools) = handed
-        .get_mut(RESERVED_POOLS_KEY)
-        .and_then(|pools| pools.as_mapping_mut())
-    else {
-        return handed;
-    };
-    for pool in pools.values_mut() {
-        let Some(fields) = pool.as_mapping_mut() else {
-            continue;
-        };
-        fields.remove_key(SECTION_POOL_BREAKER_KEY);
-        let Some(members) = fields
-            .get_key_mut(POOL_MEMBERS_KEY)
-            .and_then(|members| members.as_sequence_mut())
-        else {
-            continue;
-        };
-        for member in members.iter_mut() {
-            let bare = member
-                .get(POOL_MEMBER_NAME_KEY)
-                .or_else(|| member.get(POOL_MEMBER_MODEL_KEY))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            if let Some(bare) = bare {
-                *member = Value::from(bare);
-            }
-        }
-    }
-    handed
-}
-
 /// The section pools this seat walks: each pool keeps only its members that are walked URL
 /// registrations (a command is never walked; it is reached by registration selection). A pool
 /// left with no walked member is no walk. Each kept pool joins egress beside the registration pool.
@@ -765,18 +719,11 @@ fn extend_sections(
                     "{instance}{}{member}",
                     busbar_kernel::governance::PLANE_LANE_SEP
                 );
-                let mut walked = busbar_kernel_egress::Member::new(walked.destination, lane, 1);
-                // The member's configured tier, read off its declared position.
-                let _red = sections.get(name.as_str()).map_or(0, |declared| {
-                    declared
-                        .pool
-                        .members
-                        .iter()
-                        .position(|listed| listed == member)
-                        .and_then(|at| declared.tiers.get(at).copied())
-                        .unwrap_or(0)
-                });
-                Some(walked)
+                Some(busbar_kernel_egress::Member::new(
+                    walked.destination,
+                    lane,
+                    1,
+                ))
             })
             .collect();
         let mut pool = busbar_kernel_egress::Pool::new(name, members);
