@@ -14,8 +14,8 @@
 mod common;
 mod e2e_support;
 
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use e2e_support::{Deployment, Node, Scripted};
-use serde_json::{json, Value};
 
 /// The registered agent.
 const AGENT: &str = "billing";
@@ -65,7 +65,7 @@ fn approve(node: &Node, fingerprint: &str) -> (u16, Value) {
         &format!("/api/v1/admin/agents/{AGENT}/approve"),
         Some(&json!({ "fingerprint": fingerprint })),
     );
-    let body = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+    let body = busbar_contract::json::parse_value(&reply.body).unwrap_or_default();
     (reply.status, body)
 }
 

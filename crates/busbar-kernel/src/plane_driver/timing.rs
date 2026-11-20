@@ -16,6 +16,21 @@ use busbar_contract::caps::ReasonCode;
 
 use super::route::FarPiece;
 
+/// The kernel's own `forward` span (docs/observability.md, the request path's spans): one per
+/// session the driver dispatches once admitted, beneath the arrival's entry span where there is
+/// one; each attempt's `forward_once` opens beneath it. `pool` is recorded once the walk has
+/// resolved the member group it walked; a session that walked none records none. Below the
+/// hot-path level it is disabled: no field is built and nothing is recorded.
+pub(super) fn forward_span(request_id: u64) -> tracing::Span {
+    tracing::span!(
+        target: "busbar::proxy::engine::walk",
+        crate::observability::HOTPATH_LEVEL,
+        "forward",
+        pool = tracing::field::Empty,
+        request_id = request_id
+    )
+}
+
 pub(super) fn attempt_span() -> tracing::Span {
     tracing::span!(
         target: "busbar::proxy::engine::walk",
