@@ -213,8 +213,8 @@ fn the_deleted_passes_inputs_reach_the_strict_parse_unchanged() {
         let refused = plan(&Inputs::new(&path, &facts(), &check)).unwrap_err();
         assert_eq!(
             seen.borrow().as_deref(),
-            Some(format!("config_version: 1\n{source}").as_str()),
-            "{shape:?} reaches the parse unchanged"
+            Some(format!("config_version: 1\n{CARRIED_LISTEN}{source}").as_str()),
+            "{shape:?} reaches the parse unchanged (beside the carried listener acceptance, UD-22)"
         );
         assert_eq!(
             refused.to_string(),
