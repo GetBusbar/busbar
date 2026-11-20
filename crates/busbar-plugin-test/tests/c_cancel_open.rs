@@ -11,7 +11,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::caller::CallStack;
+use busbar_plugin_abi::host_side::caller::{CallStack, Caller};
+use busbar_plugin_abi::host_side::needs::{
+    ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
+};
 use busbar_plugin_abi::host_side::pool::{observe_pool, PoolEvent};
 use busbar_plugin_loader::instance::{OpenError, Registry};
 use busbar_ports::CallCx;
@@ -170,6 +173,113 @@ fn an_open_parked_mid_need_is_cancelled_three_ways_once_inline() {
     assert_eq!(fx::count("cancel-after", "built"), 1);
 }
 
+/// [`ParkNeeds`] that remembers the slot of the chain it parked: slots come from the process's one slot table,
+/// and the fixture's trace names the slots of every test's chains, so only the Needs this test owns can say
+/// which parked slot is this test's.
+struct SlotNeeds(ParkNeeds);
+
+/// The slot `SlotNeeds::secret` parked, `u32::MAX` before (one `SlotNeeds` per process).
+static PARKED_SLOT: AtomicU32 = AtomicU32::new(u32::MAX);
+
+impl SlotNeeds {
+    fn slot(&self) -> Option<u32> {
+        Some(PARKED_SLOT.load(Ordering::SeqCst)).filter(|&slot| slot != u32::MAX)
+    }
+}
+
+impl Needs for SlotNeeds {
+    fn open(
+        &self,
+        cx: &Caller<'_>,
+        n: OpenNeed<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.0.open(cx, n, res)
+    }
+
+    fn starttls(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        tls: TlsMode<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.0.starttls(cx, c, tls, res)
+    }
+
+    fn write(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        bytes: &[u8],
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.0.write(cx, c, bytes, res)
+    }
+
+    fn read(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        max: u32,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.0.read(cx, c, max, res)
+    }
+
+    fn close(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        reusable: bool,
+    ) -> impl core::future::Future<Output = ()> + Send {
+        self.0.close(cx, c, reusable)
+    }
+
+    fn fetch(
+        &self,
+        cx: &Caller<'_>,
+        n: FetchNeed<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.0.fetch(cx, n, res)
+    }
+
+    fn secret(
+        &self,
+        cx: &Caller<'_>,
+        handle: u32,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        if handle == ParkNeeds::PARK {
+            PARKED_SLOT.store(cx.slot, Ordering::SeqCst);
+        }
+        self.0.secret(cx, handle, res)
+    }
+
+    fn record(
+        &self,
+        cx: &Caller<'_>,
+        n: RecordNeed<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.0.record(cx, n, res)
+    }
+
+    fn directory(
+        &self,
+        cx: &Caller<'_>,
+        n: DirNeed<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.0.directory(cx, n, res)
+    }
+
+    fn release(&self, cx: &Caller<'_>) {
+        self.0.release(cx);
+    }
+}
+
 /// The registry the pool observer asks about the watched slot.
 static WATCHED: OnceLock<&'static Registry> = OnceLock::new();
 /// The slot of the parked chain, once known (`u32::MAX` before).
@@ -178,7 +288,7 @@ static SLOT: AtomicU32 = AtomicU32::new(u32::MAX);
 /// The thread running the watching test. The observer is process-wide, so it records only the blocks this
 /// thread's calls take and return: the pool is shared with every other test of the process, whose blocks are
 /// none of this test's property (this call's buffers are released, zeroed, the lease last).
-static OWNER:OnceLock<std::thread::ThreadId> = OnceLock::new();
+static OWNER: OnceLock<std::thread::ThreadId> = OnceLock::new();
 
 /// The pool observer: every block this test's thread takes and returns, in the fixture's trace, each return
 /// with whether its bytes were all zero and whether the watched slot was still leased (its record still in the
@@ -241,18 +351,11 @@ fn buffers_are_released_zeroed_after_cancel_returns_and_the_lease_last() {
         rt.block_on(async { tokio::time::timeout(Duration::from_millis(200), &mut boot).await });
     assert!(polled.is_err(), "the parked open never finished");
     let parked = fx::trace();
-    // The trace is process-wide: other tests park chains of their own registries into it. This test's chain is
-    // the parked slot leased in this test's own registry, and every block this thread took before this point
-    // was taken by this test's calls (the observer records no other thread's blocks).
+    // The trace is process-wide: other tests park chains into it. This test's chain is the slot its own
+    // `SlotNeeds` saw park, and every block this thread took before this point was taken by this test's calls
+    // (the observer records no other thread's blocks).
     let at_park = parked.len();
-    let slot = parked[start..]
-        .iter()
-        .rev()
-        .find_map(|s| match s {
-            Step::Parked(slot) if registry.scrub_of(*slot).is_some() => Some(*slot),
-            _ => None,
-        })
-        .expect("the open chain parked on its SECRET");
+    let slot = needs.slot().expect("the open chain parked on its SECRET");
     let mut held: Vec<usize> = Vec::new();
     for s in &parked[start..at_park] {
         match s {

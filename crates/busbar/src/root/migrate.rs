@@ -514,6 +514,80 @@ fn linked_plane_units() -> Result<Vec<busbar_kernel::config_validate::PlaneUnits
     Ok(plane_units(&files))
 }
 
+/// The one admitted plane's map from the 1.5.5 count columns it owned to its declared classes
+/// (`D_LEGACY_CLASS`), with its root term (the qualifier of its 1.5.5 lanes): what the records
+/// step converts legacy usage rows by. `None` when no admitted plane declares one.
+pub(crate) struct LegacyMap {
+    /// The plane's root term.
+    pub(crate) term: String,
+    /// `(1.5.5 column, declared class)`.
+    pub(crate) columns: Vec<(String, String)>,
+}
+
+impl LegacyMap {
+    /// The map as the records step takes it.
+    pub(crate) fn columns(&self) -> Vec<(&str, &str)> {
+        self.columns
+            .iter()
+            .map(|(from, class)| (from.as_str(), class.as_str()))
+            .collect()
+    }
+}
+
+/// [`LegacyMap`] of the admitted images. Two planes declaring one is refused (an unqualified 1.5.5
+/// lane belongs to exactly one plane), and so is a declaring plane with no root term.
+fn legacy_map(files: &crate::root::boot::images::FileImages) -> Result<Option<LegacyMap>, String> {
+    let mut found: Option<LegacyMap> = None;
+    for (identity, _) in &files.aliases {
+        let Some(describe) = files
+            .images
+            .described(identity)
+            .and_then(|described| described.plane_describe())
+        else {
+            continue;
+        };
+        if describe.legacy_classes.is_empty() {
+            continue;
+        }
+        if found.is_some() {
+            return Err(format!(
+                "CONFIG: two admitted planes declare the 1.5.5 count columns (the second is \
+                 `{identity}`); the 1.5.5 ledger can belong to only one"
+            ));
+        }
+        let term = describe.root_term.as_deref().ok_or_else(|| {
+            format!(
+                "CONFIG: the plane `{identity}` declares the 1.5.5 count columns and no root \
+                 term to qualify its 1.5.5 lanes by"
+            )
+        })?;
+        found = Some(LegacyMap {
+            term: term.to_owned(),
+            columns: describe
+                .legacy_classes
+                .iter()
+                .map(|(from, class)| (from.to_string(), class.to_string()))
+                .collect(),
+        });
+    }
+    Ok(found)
+}
+
+/// [`legacy_map`] of the linked images, prepared as [`linked_plane_units`] prepares them.
+pub(crate) fn linked_legacy_map() -> Result<Option<LegacyMap>, String> {
+    let process = crate::root::boot::images::process()?;
+    let plugins = busbar_kernel::config::PluginsCfg {
+        enabled: false,
+        ..Default::default()
+    };
+    let files = crate::root::boot::images::prepare(
+        &process,
+        &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
+    )
+    .map_err(|refusal| refusal.0)?;
+    legacy_map(&files)
+}
+
 /// The composition root's [`busbar_kernel::config_validate::DeclaredUnits`]: the units the plane
 /// images of the read's own admission declared (its root context), else those of the linked images.
 pub(crate) fn declared_units(
