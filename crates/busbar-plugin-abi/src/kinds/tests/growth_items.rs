@@ -138,6 +138,7 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
             ("DC_SCHEME", a::DC_SCHEME, 0x0189),
             ("D_SERVE_PUBLIC", a::D_SERVE_PUBLIC, 0x018A),
             ("D_STYLE_SCHEMA", a::D_STYLE_SCHEMA, 0x018B),
+            ("D_JUDGE_CREDENTIAL", a::D_JUDGE_CREDENTIAL, 0x018C),
         ],
     );
     assert_eq!(
