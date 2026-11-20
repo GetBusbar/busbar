@@ -31,9 +31,9 @@ use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLi
 use busbar_plugin_abi::plane::{
     CONNECT_BEGIN, CONNECT_REVOKE, CONNECT_STATUS, CONN_NONE, CONN_PENDING, CONN_REFUSED,
     DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, ISSUE_ONCE, LK_CALLER, LK_CHAIN, LK_PREFIX,
-    MINT_ONCE, OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_CONNECT, P_ENTITLE, P_ERROR, P_ISSUED,
-    P_JUDGED, P_LOOKUP, P_MINTED, P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SIGNAL, P_SIGNED,
-    P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_MALFORMED_ROOT,
+    LK_RETAIN, MINT_ONCE, OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_CONNECT, P_ENTITLE, P_ERROR,
+    P_ISSUED, P_JUDGED, P_LOOKUP, P_MINTED, P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SIGNAL,
+    P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_MALFORMED_ROOT,
     SIGN_JWS_DETACHED, TRUST_SERVES, TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE,
     WORK_SETTLED,
 };
@@ -1941,6 +1941,8 @@ pub struct KernelIntents<R: PluginRecords> {
     work: Arc<dyn WorkDecider>,
     services: Services,
     who: Namespace,
+    /// D_RETAIN_MAX: how many LK_RETAIN records this instance keeps; 0 = the plane states none.
+    retain_max: u64,
 }
 
 /// Decides WORK intents (§12.24).
@@ -2099,6 +2101,7 @@ impl<R: PluginRecords> KernelIntents<R> {
             work: Arc::new(NoWork),
             services: Services::default(),
             who,
+            retain_max: 0,
         }
     }
 
@@ -2113,6 +2116,14 @@ impl<R: PluginRecords> KernelIntents<R> {
     #[must_use]
     pub fn with_services(mut self, services: Services) -> Self {
         self.services = services;
+        self
+    }
+
+    /// The plane's D_RETAIN_MAX: an LK_RETAIN STORE keeps at most `max` such records for this instance, across
+    /// every caller scope, the oldest-written out first. 0 (the default) = the plane states none: the STORE fails.
+    #[must_use]
+    pub fn with_retain_max(mut self, max: u64) -> Self {
+        self.retain_max = max;
         self
     }
 }
@@ -2220,6 +2231,15 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
                     .append(&who, scope, key, value)
                     .await
                     .map(|_| ());
+            }
+            if flags & LK_RETAIN != 0 {
+                if self.retain_max == 0 {
+                    return Err(RecordsDenied::Invalid);
+                }
+                return self
+                    .records
+                    .put_retained(&who, scope, key, value, ttl_s, self.retain_max)
+                    .await;
             }
             self.records.put(&who, scope, key, value, ttl_s).await
         })
