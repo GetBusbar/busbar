@@ -31,7 +31,6 @@ async fn test_admin_v1_mutation_rate_limit_config_class() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
@@ -102,7 +101,6 @@ async fn test_admin_v1_put_auth_refuses_clearing_a_protected_chain() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
@@ -172,7 +170,6 @@ async fn test_admin_v1_config_validate_dry_run() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
@@ -203,8 +200,7 @@ async fn test_admin_v1_config_validate_dry_run() {
         "config": {
             "providers": { "acme": { "api_key": { "env": "ACME_KEY" } } },
             "store": {"module": module, "settings": settings},
-            "plugins": plugin_document,
-            "models": {}
+            "plugins": plugin_document
         },
         "providers": {}
     });
@@ -233,8 +229,7 @@ async fn test_admin_v1_config_validate_dry_run() {
             "secrets": { "acme-vault": { "settings": {} } },
             "providers": {},
             "store": {"module": module, "settings": settings},
-            "plugins": plugin_document,
-            "models": {}
+            "plugins": plugin_document
         },
         "providers": {}
     });
@@ -291,7 +286,6 @@ async fn test_admin_v1_config_validate_accepts_1_6_0_additive_top_level_keys() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
@@ -311,8 +305,7 @@ async fn test_admin_v1_config_validate_accepts_1_6_0_additive_top_level_keys() {
             "oauth_as": null,
             "providers": {},
             "store": {"module": module, "settings": settings},
-            "plugins": plugin_document,
-            "models": {}
+            "plugins": plugin_document
         },
         "providers": {}
     });
@@ -364,7 +357,6 @@ async fn test_admin_v1_config_apply_accepts_the_boot_shape_and_refuses_an_unknow
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
@@ -398,8 +390,7 @@ async fn test_admin_v1_config_apply_accepts_the_boot_shape_and_refuses_an_unknow
         "oauth_as": null,
         "providers": {},
         "store": {"module": module, "settings": settings},
-        "plugins": plugin_document,
-        "models": {}
+        "plugins": plugin_document
     }))
     .await
     .unwrap();
@@ -411,8 +402,7 @@ async fn test_admin_v1_config_apply_accepts_the_boot_shape_and_refuses_an_unknow
         "not_a_config_key": true,
         "providers": {},
         "store": {"module": module, "settings": settings},
-        "plugins": plugin_document,
-        "models": {}
+        "plugins": plugin_document
     }))
     .await
     .unwrap();
@@ -451,7 +441,6 @@ async fn test_admin_v1_overlay_reset_unknown_section_400() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,

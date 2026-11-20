@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{PlaneFeesMap, PlaneRateCards, RateEntryCfg, RootCfg};
 
-/// The card, as the configuration spells it: the flat `rate_card:` and `per_request_fee:`, and each
-/// other plane's own `rate_card:` and `fees:` by plane registry key (#47).
+/// The card, as its STORED form spells it: each plane's own `rate_card:` and `fees:` by plane key
+/// (#47), and the flat `rate_card:` and `per_request_fee:` a stored 1.5.5 card (rate history, a
+/// 1.5.5 journal entry) still reads with. A card of a current configuration has no flat card and
+/// no flat fee (ROOT-TERM-CUT): its every lane and fee is a plane's.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CardFields {
     /// The flat card (the pools plane's), `None` when no `rate_card:` is configured.
@@ -80,22 +82,9 @@ struct StoredCard {
 }
 
 impl CardFields {
-    pub fn apply_to(&self, cfg: &mut RootCfg) {
-        cfg.rate_card = busbar_kernel_ledger::cost::compose_plane_cards(
-            self.rate_card.as_ref(),
-            &self.plane_rate_cards,
-        );
-        cfg.per_request_fee = self.per_request_fee;
-        cfg.plane_fees = self.plane_fees.clone();
-    }
-
     #[must_use]
     pub fn of_root(cfg: &RootCfg) -> Self {
-        Self::from_composed(
-            cfg.rate_card.as_ref(),
-            cfg.per_request_fee,
-            cfg.plane_fees.clone(),
-        )
+        Self::from_composed(cfg.rate_card.as_ref(), 0, cfg.plane_fees.clone())
     }
 
     #[must_use]

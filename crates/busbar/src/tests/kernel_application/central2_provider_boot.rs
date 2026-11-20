@@ -38,16 +38,24 @@ async fn boot_refuses_a_provider_api_key_that_does_not_resolve() {
         .next()
         .expect("the actual distribution declares a provider dialect");
     let provider_defs = serde_json::from_value(serde_json::json!({
-        "acme": {"protocol": dialect, "base_url": "https://api.example.com"}
+        "acme": {"protocol": dialect, "base_url": "https://api.example.com"},
+        "resolves": {"protocol": dialect, "base_url": "https://api.example.com"}
     }))
     .expect("the actual provider catalog entry parses");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
-        "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
-        "models": {},
+    // Two models, one per provider, in the llm plane's `pools:` block.
+    let deploy = crate::distribution::config_validation_application::boot_read(serde_json::json!({
+        "providers": {
+            "acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"},
+            "resolves": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}
+        },
+        "pools": {"models": {
+            "m-unset": model_for_provider("acme"),
+            "m-set": model_for_provider("resolves")
+        }},
         "auth": { "chain": [] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-    }), &crate::root::boot::axis_test_grammar())
+    }))
     .expect("the product deployment parses");
     let mut cfg = busbar_kernel::config::resolve(&deploy, &provider_defs)
         .expect("the product deployment resolves");
@@ -60,10 +68,6 @@ async fn boot_refuses_a_provider_api_key_that_does_not_resolve() {
         .expect("fixture provider");
     resolving.api_key = crate::distribution::config_validation_application::source_fill(&set_var);
     cfg.providers.insert("resolves".to_string(), resolving);
-    for (model, provider) in [("m-unset", "acme"), ("m-set", "resolves")] {
-        cfg.models
-            .insert(model.to_string(), model_cfg_for_provider(provider));
-    }
 
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
@@ -133,19 +137,17 @@ async fn boot_starts_a_keyless_lane_declared_none() {
         "acme": {"protocol": dialect, "base_url": "https://api.example.com"}
     }))
     .expect("the actual provider catalog entry parses");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
+    let deploy = crate::distribution::config_validation_application::boot_read(serde_json::json!({
         "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
-        "models": {},
+        "pools": {"models": {"m0": model_for_provider("acme")}},
         "auth": { "chain": [] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-    }), &crate::root::boot::axis_test_grammar())
+    }))
     .expect("the product deployment parses");
-    let mut cfg = busbar_kernel::config::resolve(&deploy, &provider_defs)
+    let cfg = busbar_kernel::config::resolve(&deploy, &provider_defs)
         .expect("the product deployment resolves");
 
-    cfg.models
-        .insert("m0".to_string(), model_cfg_for_provider("acme"));
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
     let result = crate::root::real_store::build_app(
@@ -184,17 +186,7 @@ async fn boot_starts_a_keyless_lane_declared_none() {
 
     println!("{WITNESS}");
 }
-fn model_cfg_for_provider(provider: &str) -> busbar_kernel::config::ModelCfg {
-    busbar_kernel::config::ModelCfg {
-        resource: None,
-        protocol: None,
-        provider: provider.into(),
-        max_concurrent: Some(1),
-        max_requests: -1,
-        default_max_tokens: None,
-        upstream_model: None,
-        attempt_timeout_ms: None,
-        reasoning: None,
-        prompt_caching: None,
-    }
+/// One model of the llm plane's `pools.models`, served through `provider` with one lane slot.
+fn model_for_provider(provider: &str) -> serde_json::Value {
+    serde_json::json!({"provider": provider, "max_concurrent": 1})
 }

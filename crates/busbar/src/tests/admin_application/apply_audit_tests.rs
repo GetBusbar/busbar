@@ -29,7 +29,6 @@ async fn admin_apply_parse_refusal_is_audited() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
@@ -59,8 +58,7 @@ async fn admin_apply_parse_refusal_is_audited() {
                     "not_a_config_key": true,
                     "providers": {},
                     "store": {"module": module, "settings": settings},
-                    "plugins": plugin_document,
-                    "models": {}
+                    "plugins": plugin_document
                 },
                 "providers": {}
             })
@@ -112,7 +110,6 @@ async fn admin_rows_seal_under_scheme4() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
@@ -143,8 +140,7 @@ async fn admin_rows_seal_under_scheme4() {
                     "not_a_config_key": true,
                     "providers": {},
                     "store": {"module": module, "settings": settings},
-                    "plugins": plugin_document,
-                    "models": {}
+                    "plugins": plugin_document
                 },
                 "providers": {}
             })
@@ -216,7 +212,6 @@ async fn admin_rows_seal_the_request_correlation() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
@@ -254,8 +249,7 @@ async fn admin_rows_seal_the_request_correlation() {
                         "not_a_config_key": true,
                         "providers": {},
                         "store": {"module": module, "settings": settings},
-                        "plugins": plugin_document,
-                        "models": {}
+                        "plugins": plugin_document
                     },
                     "providers": {}
                 })

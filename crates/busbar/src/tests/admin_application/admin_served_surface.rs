@@ -165,7 +165,6 @@ async fn serve(tag: &str, shape: Shape) -> Served {
     };
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": auth,
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,

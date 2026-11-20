@@ -324,8 +324,6 @@ pools:
   pool-a:
     members:
       - {{ model: test-model }}
-llm:
-  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 {plugins}{planes}"#,
             signing = dir.join("signing.key").display(),
             admin_sha = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes())

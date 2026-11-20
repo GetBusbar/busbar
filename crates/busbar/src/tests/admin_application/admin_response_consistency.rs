@@ -26,7 +26,6 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -52,8 +51,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     document["providers"] = json::json!({
         "test-provider": { "api_key": { "file": upstream_key } },
     });
-    document["models"] = json::json!({ "test-model": { "provider": "test-provider" } });
-    document["pools"] = json::json!({ "pa": { "members": [{ "model": "test-model" }] } });
+    document["pools"] = json::json!({"models": { "test-model": { "provider": "test-provider" } }, "pa": { "members": [{ "model": "test-model" }] }});
     // The deployment's own request-body limit (the typed body-limit contract below).
     document["limits"] = json::json!({ "request_body_max_bytes": 2048 });
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(

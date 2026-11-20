@@ -9,8 +9,6 @@ fn deploy_with_a_base_provider() -> DeployCfg {
     busbar_contract::yaml::from_str(
         r#"
 providers: {}
-models: {}
-pools: {}
 identity-providers:
   corp:
     module: test-idp-double

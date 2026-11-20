@@ -207,7 +207,6 @@ async fn the_audit_naming_is_derived_from_the_plane() {
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

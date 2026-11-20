@@ -189,7 +189,7 @@ fn role_shadowing_walk() {
 
     let errors_with_role = |role: &str| {
         let deploy: crate::config::DeployCfg =
-            busbar_contract::json::from_value(&json!({"providers": {}, "models": {}}))
+            busbar_contract::json::from_value(&json!({"providers": {}}))
                 .expect("the config parses");
         let mut cfg =
             crate::config::resolve(&deploy, &Default::default()).expect("the config resolves");

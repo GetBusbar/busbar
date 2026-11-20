@@ -34,7 +34,6 @@ async fn test_audience_bound_token_is_rejected_on_the_data_plane() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },
@@ -203,7 +202,6 @@ async fn test_governance_rejects_empty_token_even_if_empty_secret_key_exists() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },
@@ -328,7 +326,6 @@ async fn test_governance_active_with_admin_token_rejects_missing_vkey() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },
@@ -434,7 +431,6 @@ async fn test_1_5_2_keys_chain_disabled_vkey_rejected() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },
@@ -565,7 +561,6 @@ async fn test_admin_prefix_is_boundary_safe() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },
@@ -693,7 +688,6 @@ async fn test_unauthorized_body_carries_no_busbar_vocabulary_on_the_live_stack()
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },

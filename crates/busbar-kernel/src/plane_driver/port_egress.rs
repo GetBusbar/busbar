@@ -233,14 +233,11 @@ impl PortUpstream for OperatorUpstream {
 /// The member in hand: its candidate, its preparation number, its provider and its target definition.
 type InHand = (Candidate, u32, Box<str>, Option<TargetDefinition>);
 
-/// The lane a member's money is priced, ledgered and metered under. A provider model is its
-/// configured model name, the key the root `rate_card:` prices it by (v1.5.5's lane); any other
-/// member is its plane-qualified name, priced by its plane's own card.
+/// The lane a member's money is priced, ledgered and metered under: its plane-qualified name
+/// (`<instance><SEP><member>`), priced by its plane's own card. A provider model is a member of
+/// its plane like any other (ROOT-TERM-CUT: no flat root card prices a bare model name).
 fn money_lane(member: &Candidate) -> &str {
-    match member.identity {
-        TargetIdentity::Model { .. } => &member.upstream,
-        TargetIdentity::Registration => &member.qualified_member,
-    }
+    &member.qualified_member
 }
 
 /// One session's walk over a [`FarEnd`] built from the session's wants. What changes as the walk goes is kept in

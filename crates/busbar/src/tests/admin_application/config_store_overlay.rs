@@ -98,7 +98,6 @@ async fn apply_refuses_unrecoverable_store_overlay_before_replacing_security_sta
         let operator = crate::root::test_plugins::bind_operator();
         let mut document = json::json!({
             "providers": {},
-            "models": {},
             "groups": {"security_team": {}},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
@@ -265,7 +264,6 @@ async fn reload_refuses_a_store_read_failure_and_preserves_the_running_generatio
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "groups": {"persisted_team": {}},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
@@ -440,7 +438,6 @@ async fn group_creation_refuses_store_failure_and_unknown_commit() {
         let operator = crate::root::test_plugins::bind_operator();
         let mut document = json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -562,7 +559,6 @@ async fn settings_preserves_a_large_store_overlay_across_reload() {
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
@@ -653,7 +649,7 @@ async fn settings_preserves_a_large_store_overlay_across_reload() {
     let response = crate::root::test_plugins::operator_client()
         .put(format!("http://{addr}/api/v1/admin/config/settings"))
         .header("authorization", "Bearer admintok")
-        .json(&json::json!({"per_request_fee": 31}))
+        .json(&json::json!({"routing": {"default_policy_timeout_ms": 31}}))
         .send()
         .await
         .unwrap();
@@ -674,7 +670,13 @@ async fn settings_preserves_a_large_store_overlay_across_reload() {
     .await
     .unwrap();
     let doc = loaded.overlay_doc.unwrap();
-    assert_eq!(doc.root.unwrap().per_request_fee, Some(31));
+    assert_eq!(
+        doc.root
+            .unwrap()
+            .routing
+            .and_then(|r| r.default_policy_timeout_ms),
+        Some(31)
+    );
     assert_eq!(
         json::to_value(&doc.groups).unwrap(),
         json::to_value(&groups).unwrap()
@@ -718,7 +720,6 @@ async fn unknown_settings_receipt_requires_successful_reload_before_new_mutation
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
@@ -802,7 +803,7 @@ async fn unknown_settings_receipt_requires_successful_reload_before_new_mutation
         async move {
             client
                 .put(format!("http://{addr}/api/v1/admin/config/settings"))
-                .json(&json::json!({"per_request_fee": fee}))
+                .json(&json::json!({"routing": {"default_policy_timeout_ms": fee}}))
                 .send()
                 .await
                 .unwrap()
@@ -818,7 +819,8 @@ async fn unknown_settings_receipt_requires_successful_reload_before_new_mutation
             .unwrap()
             .root
             .unwrap()
-            .per_request_fee,
+            .routing
+            .and_then(|r| r.default_policy_timeout_ms),
         Some(17),
         "the Store applied the candidate before its reply was lost"
     );
@@ -894,7 +896,8 @@ async fn unknown_settings_receipt_requires_successful_reload_before_new_mutation
             .unwrap()
             .root
             .unwrap()
-            .per_request_fee,
+            .routing
+            .and_then(|r| r.default_policy_timeout_ms),
         Some(17),
         "reload publishes the recovered Store generation"
     );
@@ -911,7 +914,8 @@ async fn unknown_settings_receipt_requires_successful_reload_before_new_mutation
             .unwrap()
             .root
             .unwrap()
-            .per_request_fee,
+            .routing
+            .and_then(|r| r.default_policy_timeout_ms),
         Some(41),
         "the new mutation persists to the same configured Store"
     );
@@ -954,7 +958,6 @@ async fn an_unknown_store_overlay_commit_never_swaps_or_claims_success() {
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
@@ -1025,7 +1028,9 @@ async fn an_unknown_store_overlay_commit_never_swaps_or_claims_success() {
                     busbar_kernel::config::overlay::persist_root_async(
                         Some(&overlay),
                         &busbar_kernel::config::overlay::RootSettings {
-                            per_request_fee: Some(17),
+                            routing: Some(busbar_kernel::config::patch::RoutingPatch {
+                                default_policy_timeout_ms: Some(17),
+                            }),
                             ..Default::default()
                         },
                     )
@@ -1051,7 +1056,8 @@ async fn an_unknown_store_overlay_commit_never_swaps_or_claims_success() {
             .unwrap()
             .root
             .unwrap()
-            .per_request_fee,
+            .routing
+            .and_then(|r| r.default_policy_timeout_ms),
         Some(17),
         "this exercises an applied write whose reply was lost"
     );
@@ -1095,7 +1101,6 @@ async fn a_cancelled_store_overlay_persist_finishes_before_releasing_the_domain(
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
@@ -1171,7 +1176,9 @@ async fn a_cancelled_store_overlay_persist_finishes_before_releasing_the_domain(
                         busbar_kernel::config::overlay::persist_root_async(
                             Some(&backend),
                             &busbar_kernel::config::overlay::RootSettings {
-                                per_request_fee: Some(23),
+                                routing: Some(busbar_kernel::config::patch::RoutingPatch {
+                                    default_policy_timeout_ms: Some(23),
+                                }),
                                 ..Default::default()
                             },
                         )
@@ -1219,7 +1226,8 @@ async fn a_cancelled_store_overlay_persist_finishes_before_releasing_the_domain(
             .unwrap()
             .root
             .unwrap()
-            .per_request_fee,
+            .routing
+            .and_then(|r| r.default_policy_timeout_ms),
         Some(23),
         "the Store persistence completed before the generation became live"
     );

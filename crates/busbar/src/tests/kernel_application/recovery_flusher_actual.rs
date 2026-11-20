@@ -299,7 +299,6 @@ async fn actual_root_flusher_resumes_not_landed_using_the_current_cost_without_b
     let operator = busbar_kernel::config::operator_provider();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing } },
         "identity-providers": {},
         "store": { "module": module, "settings": settings },

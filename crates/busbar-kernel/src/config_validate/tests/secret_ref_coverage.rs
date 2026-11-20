@@ -323,7 +323,6 @@ fn unreferenced_identity_provider_token_is_enumerated_but_not_resolved_by_valida
     let yaml = r#"
 listen: "127.0.0.1:8080"
 providers: {}
-models: {}
 identity-providers:
   oracle-keys:
     module: keys
@@ -357,7 +356,6 @@ auth:
     let yaml = r#"
 listen: "127.0.0.1:8080"
 providers: {}
-models: {}
 identity-providers:
   OPERATOR:
     module: OPERATOR
@@ -402,7 +400,6 @@ fn browser_login_client_secret_is_refused_never_skipped() {
 listen: "127.0.0.1:8080"
 public_url: "https://busbar.example.com"
 providers: {}
-models: {}
 identity-providers:
   corp-oidc:
     module: oidc
@@ -446,7 +443,6 @@ providers:
     api_key: { module: fixture-source, settings: { slot: BUSBAR_TEST_HOSTED_KEY } }
   local:
     api_key: none
-models: {}
 tls:
   cert: { module: fixture-source, settings: { slot: /run/secrets/cert.pem } }
   key: { module: fixture-source, settings: { slot: /run/secrets/key.pem } }
