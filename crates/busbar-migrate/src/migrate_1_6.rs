@@ -46,6 +46,12 @@ pub(crate) fn run(
     price_open_units(root, facts, report)?;
     bind_ungoverned_principals(root, report);
     keep_pool_reach(root, report);
+    crate::former_builtins::carry_exporters(
+        root,
+        resolved,
+        &facts.moves.installed_exporters,
+        report,
+    );
     crate::former_builtins::report_plugins(resolved, facts.moves.modules.as_deref(), report);
     Ok(())
 }

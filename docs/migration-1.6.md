@@ -708,6 +708,14 @@ address is derived only from a loopback `admin_listen` (`http(s)://127.0.0.1:808
   your convenience. A `transport:` entry in an older configuration that names the module
   `tcp` or `stdio` is removed by the upgrade, with one line in its report. One difference you may notice: a line from a `transport: stdio` server may be
   at most 4 MiB. The stdio plugin's line limit was a setting; that setting is no longer read.
+- **The four exporters 1.5.5 linked in are separately installed plugins.** `prometheus`,
+  `otlp`, `request-log-webhook` and `request-log-file` are `busbar-export-prometheus`,
+  `busbar-export-otlp`, `busbar-export-webhook` and `busbar-export-file`, not linked into the
+  default build. The upgrade keeps each `export:` instance that names one as written and adds
+  `uninstalled: { accept: skip, reason: "..." }` to it, with one report line naming the plugin to
+  install, so the deployment boots. Until that plugin is installed the instance is skipped with
+  a warning at every boot and exports nothing (no `/metrics`, no request log). Install the plugin,
+  then remove the acceptance; see [`export`](configuration.md#export).
 
 ### Requests and callers
 
