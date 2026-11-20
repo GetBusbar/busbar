@@ -605,36 +605,36 @@ impl ScriptedUpstream {
     }
 }
 
-/// The fixture serves a configured plane: an anonymous OpenAI chat call on the deployment's one
-/// pool is admitted through the native data listener, installed on the fixture node
-/// (`Node::install_native`), served by the linked LLM plane image from the loopback upstream
-/// exactly once, and retired: nothing stays installed or in the terminal book.
-#[tokio::test]
-async fn native_listener_fixture_serves_a_configured_plane() {
-    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
-    const MODEL: &str = "fixture-model";
-    const POOL: &str = "fixture";
-    // The prices this test states: the model per token, every open class explicit 0, no flat fee.
-    const PER_REQUEST_FEE: i64 = 0;
-    let lanes = format!(
-        "{{ {MODEL}: {{ input_utok: 2000, output_utok: 8000, units: {{ search_units: 0, \
-         classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, images: 0, \
-         audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }} }}"
-    );
-    let upstream = ScriptedUpstream::start(
-        r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#
-            .to_owned(),
-    );
-    let deployment = Deployment {
-        card: RateCard {
-            lanes: lanes.clone(),
-            per_request_fee: PER_REQUEST_FEE,
-        },
+/// The plane deployment's one model, the only lane its card prices.
+const MODEL: &str = "fixture-model";
+/// The plane deployment's one pool, the anonymous caller's whole grant.
+const POOL: &str = "fixture";
+
+/// The card the plane deployment states: [`MODEL`] per token, every open class explicit 0, no
+/// flat fee.
+fn plane_card() -> RateCard {
+    RateCard {
+        lanes: format!(
+            "{{ {MODEL}: {{ input_utok: 2000, output_utok: 8000, units: {{ search_units: 0, \
+             classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, images: 0, \
+             audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
+             guardrail_automated_reasoning_policy_units: 0, \
+             guardrail_content_policy_image_units: 0, guardrail_content_policy_units: 0, \
+             guardrail_contextual_grounding_policy_units: 0, \
+             guardrail_sensitive_information_policy_free_units: 0, \
+             guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
+             guardrail_word_policy_units: 0 }} }} }}"
+        ),
+        per_request_fee: 0,
+    }
+}
+
+/// One configured LLM plane instance served from the linked plane image: an OpenAI provider at
+/// the loopback `upstream`, [`MODEL`] on it, the pool [`POOL`], and the anonymous caller granted
+/// exactly that pool.
+fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
+    Deployment {
+        card: plane_card(),
         sections: format!(
             "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ \
              allowed_pools: [{POOL}] }}\nproviders:\n  upstream:\n    api_key: none\n\
@@ -647,15 +647,87 @@ async fn native_listener_fixture_serves_a_configured_plane() {
              error_map: {{}}\n",
             upstream.port
         ),
-    };
+    }
+}
+
+/// The chat answer the scripted upstream gives every call.
+const CHAT_ANSWER: &str = r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#;
+
+/// One anonymous OpenAI chat call naming `model`, over a real socket: its status and body.
+async fn chat(addr: std::net::SocketAddr, model: &str) -> (u16, String) {
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(format!(
+            r#"{{"model":"{model}","messages":[{{"role":"user","content":"ping"}}]}}"#
+        ))
+        .send()
+        .await
+        .expect("the native listener answers the chat call");
+    let status = resp.status().as_u16();
+    (status, resp.text().await.expect("the chat answer reads"))
+}
+
+/// Wait until no native unit is installed on the node and its terminal book is empty.
+async fn retired(node: &root::plane_node::Node) {
+    let gone = tokio::time::timeout(Duration::from_secs(10), async {
+        while node.native_pending() != 0 || node.terminal_pending() != 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        gone.is_ok(),
+        "the unit retires: {} installed, {} in the terminal book",
+        node.native_pending(),
+        node.terminal_pending()
+    );
+}
+
+/// The sealed audit records the money book holds.
+fn sealed(fixture: &NativeFixture) -> Vec<busbar_contract::caps::Outcome> {
+    fixture
+        .book
+        .durability
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .audit_records()
+        .iter()
+        .map(|record| record.outcome.unit_end.clone())
+        .collect()
+}
+
+/// Wait until the money book holds more than `before` sealed records; then exactly the ones
+/// sealed since.
+async fn sealed_since(fixture: &NativeFixture, before: usize) -> Vec<busbar_contract::caps::Outcome> {
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while sealed(fixture).len() <= before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // Anything still in flight is sealed by now, so a second record cannot hide behind the first.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    sealed(fixture).split_off(before)
+}
+
+/// The fixture serves a configured plane: an anonymous OpenAI chat call on the deployment's one
+/// pool is admitted through the native data listener, installed on the fixture node
+/// (`Node::install_native`), served by the linked LLM plane image from the loopback upstream
+/// exactly once, sealed once as completed, and retired: nothing stays installed, open or in the
+/// terminal book.
+#[tokio::test]
+async fn native_listener_fixture_serves_a_configured_plane() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let upstream = ScriptedUpstream::start(CHAT_ANSWER.to_owned());
     let posts = Arc::clone(&upstream.posts);
-    with_native_fixture(deployment, |fixture| async move {
+    with_native_fixture(plane_deployment(&upstream), |fixture| async move {
         assert_eq!(
             fixture.rate_card.clone().unwrap_or_default(),
-            stated(&lanes),
+            stated(&plane_card().lanes),
             "the resolved rate card is exactly the stated one"
         );
-        assert_eq!(fixture.per_request_fee, PER_REQUEST_FEE);
+        assert_eq!(fixture.per_request_fee, plane_card().per_request_fee);
         assert!(
             !fixture.served.ports.is_empty(),
             "the configured plane is served through its seat"
@@ -667,39 +739,85 @@ async fn native_listener_fixture_serves_a_configured_plane() {
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
-        let resp = reqwest::Client::new()
-            .post(format!("http://{addr}/v1/chat/completions"))
-            .header("content-type", "application/json")
-            .body(format!(
-                r#"{{"model":"{POOL}","messages":[{{"role":"user","content":"ping"}}]}}"#
-            ))
-            .send()
-            .await
-            .expect("the native listener answers the chat call");
-        let status = resp.status();
-        let body = resp.text().await.expect("the chat answer reads");
+        let before = sealed(&fixture).len();
+        let (status, body) = chat(addr, POOL).await;
         assert_eq!(status, 200, "the configured plane serves the call: {body}");
         assert_eq!(
             posts.load(std::sync::atomic::Ordering::SeqCst),
             1,
             "the call reached the upstream exactly once"
         );
-        // The unit retires once its answer is delivered and its record is sealed.
-        let retired = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while fixture.node.native_pending() != 0 || fixture.node.terminal_pending() != 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        })
-        .await;
+        retired(&fixture.node).await;
+        let records = sealed_since(&fixture, before).await;
         assert!(
-            retired.is_ok(),
-            "the served unit retires: {} installed, {} in the terminal book",
-            fixture.node.native_pending(),
-            fixture.node.terminal_pending()
+            matches!(
+                records.as_slice(),
+                [busbar_contract::caps::Outcome::Completed]
+            ),
+            "the served unit seals exactly one completed record: {records:?}"
+        );
+        assert_eq!(fixture.node.native_open_unit_count(), 0, "its money closed");
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}
+
+/// CONSUMER ROW, LEDGER M-1 (OWED-095 F:107, PROOF-093-F:107; the cut
+/// `an_unknown_route_is_refused_before_admission_and_opens_no_hold`), end to end through the
+/// fixture: a chat call naming a model no route serves is refused not-found, reaches no upstream,
+/// leaves no native unit installed, no money open and no node hold, and is sealed exactly once as
+/// a refusal with no destination.
+#[tokio::test]
+async fn native_listener_fixture_refuses_an_unknown_route_before_admission_and_opens_no_hold() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let upstream = ScriptedUpstream::start(CHAT_ANSWER.to_owned());
+    let posts = Arc::clone(&upstream.posts);
+    with_native_fixture(plane_deployment(&upstream), |fixture| async move {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let before = sealed(&fixture).len();
+        let (status, body) = chat(addr, "nowhere").await;
+        assert_eq!(status, 404, "no route serves the model: {body}");
+        assert_eq!(
+            posts.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no upstream is dialled"
+        );
+        retired(&fixture.node).await;
+        assert_eq!(
+            fixture.node.native_open_unit_count(),
+            0,
+            "its money facts closed at its end"
+        );
+        assert_eq!(
+            fixture
+                .served
+                .post
+                .as_ref()
+                .expect("the fixture's end post")
+                .open_units(),
+            0,
+            "no node hold remains"
+        );
+        let records = sealed_since(&fixture, before).await;
+        assert!(
+            matches!(
+                records.as_slice(),
+                [busbar_contract::caps::Outcome::Refused(
+                    _,
+                    busbar_contract::caps::ReasonCode::NoDestination
+                )]
+            ),
+            "the refusal is sealed once, with no destination: {records:?}"
         );
 
         shutdown_tx.send(()).expect("signal the listener to stop");
-        tokio::time::timeout(std::time::Duration::from_secs(2), serving)
+        tokio::time::timeout(Duration::from_secs(2), serving)
             .await
             .expect("the listener stops once shutdown fires")
             .expect("the listener task joins");
