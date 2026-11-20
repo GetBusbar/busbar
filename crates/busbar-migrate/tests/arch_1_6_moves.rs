@@ -404,7 +404,11 @@ impl RecordStore for Import {
     }
 
     fn read(&self, _: NamespaceId, key: &[u8]) -> Result<Option<SecureVec>, StoreFail> {
-        Ok(self.rows.borrow().get(key).map(|v| SecureVec::from(v.clone())))
+        Ok(self
+            .rows
+            .borrow()
+            .get(key)
+            .map(|v| SecureVec::from(v.clone())))
     }
 
     fn commit(&self, c: Candidate) -> Result<Committed, StoreFail> {
@@ -441,11 +445,7 @@ fn import(table: &str, names: &[&str], values: &[Vec<Cell<'_>>], headless: bool)
     {
         let mut rows = store.rows.borrow_mut();
         if !headless {
-            let mut head = vec![
-                Cell::Text(table),
-                Cell::Int(METERING_ROLE),
-                Cell::Int(1),
-            ];
+            let mut head = vec![Cell::Text(table), Cell::Int(METERING_ROLE), Cell::Int(1)];
             head.extend(names.iter().map(|name| Cell::Text(name)));
             rows.insert(cells::key(HEAD, &[Cell::Text(table)]), cells::value(&head));
         }
@@ -512,8 +512,17 @@ fn legacy_columns_read_by_name() {
         columns: &columns,
     };
     let first = [
-        "bucket", "key_id", "provider", "model", "key_group_at_use", "pricing_version",
-        "requests", "billable_requests", "tokens_input", "tokens_output", "tokens_cache_read",
+        "bucket",
+        "key_id",
+        "provider",
+        "model",
+        "key_group_at_use",
+        "pricing_version",
+        "requests",
+        "billable_requests",
+        "tokens_input",
+        "tokens_output",
+        "tokens_cache_read",
         "tokens_cache_write",
     ];
     let row = |model: &'static str, input: i64, output: i64| {
@@ -545,7 +554,11 @@ fn legacy_columns_read_by_name() {
     records::run_with(&a, &STAMPED, Some(&legacy)).expect("converts");
     records::run_with(&b, &STAMPED, Some(&legacy)).expect("converts");
     let converted = written(&a);
-    assert_eq!(converted, written(&b), "one meaning whatever the column order");
+    assert_eq!(
+        converted,
+        written(&b),
+        "one meaning whatever the column order"
+    );
     let s6 = |n: u64| n * 1_000_000;
     assert_eq!(
         converted,
@@ -553,7 +566,10 @@ fn legacy_columns_read_by_name() {
             (
                 "flash".to_owned(),
                 2,
-                vec![("cache_write".to_owned(), s6(7)), ("input".to_owned(), s6(1))]
+                vec![
+                    ("cache_write".to_owned(), s6(7)),
+                    ("input".to_owned(), s6(1))
+                ]
             ),
             (
                 "gemini".to_owned(),
@@ -566,7 +582,10 @@ fn legacy_columns_read_by_name() {
             ),
         ]
     );
-    assert!(a.rows.borrow().is_empty(), "rows, head and SUMMARY consumed");
+    assert!(
+        a.rows.borrow().is_empty(),
+        "rows, head and SUMMARY consumed"
+    );
 }
 
 #[test]
@@ -595,8 +614,15 @@ fn unknown_legacy_column_refused() {
         columns: &columns,
     };
     let names = [
-        "bucket", "key_id", "provider", "model", "key_group_at_use", "pricing_version",
-        "requests", "billable_requests", "tokens_mystery",
+        "bucket",
+        "key_id",
+        "provider",
+        "model",
+        "key_group_at_use",
+        "pricing_version",
+        "requests",
+        "billable_requests",
+        "tokens_mystery",
     ];
     let row = vec![
         Cell::Text("1700"),
@@ -612,6 +638,9 @@ fn unknown_legacy_column_refused() {
     let store = import("usage_metering", &names, &[row], false);
     let refusal = records::run_with(&store, &STAMPED, Some(&legacy)).expect_err("unknown");
     assert_eq!(refusal.word(), "UNKNOWN", "{refusal}");
-    assert!(refusal.to_string().contains("`tokens_mystery`"), "{refusal}");
+    assert!(
+        refusal.to_string().contains("`tokens_mystery`"),
+        "{refusal}"
+    );
     assert!(store.written.borrow().is_empty(), "nothing written");
 }
