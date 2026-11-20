@@ -477,6 +477,16 @@ impl RequestAllocation {
         self.downgrades = Some(governance);
         self
     }
+    /// BUDGET-FLEET-CAP: before the plane's admission callback runs, top up this node's fleet
+    /// credit on every capped bucket of the unit's key, so the synchronous admission finds it.
+    /// Off the admission path and never a refusal by itself: the admission still decides.
+    pub async fn prepare_fleet_caps(&self) {
+        if let Some(governance) = &self.downgrades {
+            governance
+                .prepare_fleet_caps(&self.cost, &self.key, self.context.instance(), self.arrived)
+                .await;
+        }
+    }
     /// Bind this native unit's authorized resource selection: its walk grants become the
     /// selected tuples' own targets, and a registration outside them is refused (K2).
     pub fn with_selection(mut self, selected: Arc<SelectedResources>) -> Self {
