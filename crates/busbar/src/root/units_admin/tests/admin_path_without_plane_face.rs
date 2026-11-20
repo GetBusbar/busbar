@@ -1261,7 +1261,7 @@ async fn sight_settled(
     caller: &busbar_contract::services::Caller,
     hash: &str,
 ) {
-    use busbar_contract::services::{HostServices, Ran};
+    use busbar_contract::services::Ran;
     let (sent, settled) = tokio::sync::oneshot::channel();
     if let Ran::Later = kernel.trust_sight(
         caller,
