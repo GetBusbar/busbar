@@ -1427,7 +1427,6 @@ mod native_route_plan {
             &[pool("fast", 0), pool("slow", 1)],
             by_model.iter(),
             busbar_contract::config::UpstreamCreds::Own,
-            true,
         )
     }
 
