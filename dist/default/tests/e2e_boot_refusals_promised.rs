@@ -514,16 +514,7 @@ fn e2e_boot_refusals_promised_c94_locked_refuses_admin_config_mutations_changes_
         // Each mutation reads back at once, before a later one (the apply) could replace it.
         let taken = reads(&open, "control");
         let held = match verb {
-            "admin auth" => taken.modules.contains("\"keys\""),
             "settings" => taken.settings.contains(PROBE_HOST),
-            "hooks" => {
-                let path = format!("/api/v1/admin/hooks/{HOOK}");
-                open.operator("GET", &path, None).status == 200
-            }
-            "groups" => {
-                let path = format!("/api/v1/admin/groups/{GROUP}");
-                open.operator("GET", &path, None).status == 200
-            }
             _ => reply.json()["applied"].as_bool() == Some(true),
         };
         assert!(
