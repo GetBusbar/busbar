@@ -49,7 +49,7 @@ impl PinFacts {
 
 /// One kept durable decision, redacted (r3 §2.1): pin material never leaves the kernel.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeptDecision {
+pub struct KeptRuling {
     pub instance: String,
     pub counterparty: String,
     pub item: Option<String>,
@@ -61,10 +61,10 @@ pub struct KeptDecision {
     pub operation: Option<String>,
 }
 
-/// Every kept trust row the `decisions` view lists.
+/// Every kept trust row the `rulings` view lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept {
-    pub rulings: Vec<KeptDecision>,
+    pub rulings: Vec<KeptRuling>,
     pub quarantines: Vec<DemotionRow>,
 }
 
@@ -160,7 +160,7 @@ impl TrustReadout {
             rulings: snapshot
                 .rulings
                 .into_iter()
-                .map(|row| KeptDecision {
+                .map(|row| KeptRuling {
                     pin: row.declared.as_ref().map(PinFacts::of),
                     instance: row.instance,
                     counterparty: row.counterparty,

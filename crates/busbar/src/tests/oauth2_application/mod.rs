@@ -265,7 +265,6 @@ async fn build_application(
     let mut document = document.unwrap_or_else(|| {
         serde_json::json!({
             "providers": {},
-            "models": {},
             "auth": { "chain": [] },
             "advanced": {  },
         })

@@ -66,8 +66,6 @@ section_patch!(
         tls_handshake_timeout_secs: u64,
         request_body_read_timeout_secs: u64,
         max_honored_retry_after_secs: u64,
-        default_max_tokens: u32,
-        reasoning_effort_budgets: crate::config::ReasoningEffortBudgets,
     }
 );
 

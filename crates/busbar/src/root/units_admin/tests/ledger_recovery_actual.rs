@@ -132,7 +132,7 @@ async fn actual_retained_usage_resolution(compatibility_history: bool) {
     });
     let inner = crate::root::real_store::core_over(boundary.clone()).await;
     let config = busbar_kernel::config::deploy_from_deserializer(&json!({
-        "providers": {}, "models": {}, "auth": {"chain": [], "admin_auth": [busbar_kernel::config::operator_provider()]},
+        "providers": {}, "auth": {"chain": [], "admin_auth": [busbar_kernel::config::operator_provider()]},
         "store": {"module": module, "settings": {}}
     }), &crate::root::boot::axis_test_grammar())
     .unwrap();

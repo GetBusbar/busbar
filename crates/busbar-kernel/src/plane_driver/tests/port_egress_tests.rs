@@ -1147,10 +1147,10 @@ fn b_request_of_held_against_moved() {
 }
 
 /// MONEY (#42): the lane a served member's money is filed under is the lane the rate card is asked
-/// about before the member is dialled. A provider model is billed under its configured model name,
-/// the root `rate_card:` key (never under the plane's bare session lane, which no card prices);
-/// a model the card in force does not name is unpriced and is never dialled; a registration is
-/// billed under its plane-qualified name, priced by its plane's own card.
+/// about before the member is dialled. A provider model is billed under its plane-qualified model
+/// name, the key its plane's own card (`pools.rate_card`, ROOT-TERM-CUT) prices it by (never under
+/// the plane's bare session lane, which no card prices); a model the card in force does not name is
+/// unpriced and is never dialled; a registration is billed under its plane-qualified name too.
 #[test]
 fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not_price_is_never_dialled(
 ) {
@@ -1164,7 +1164,8 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
         upstream: name.into(),
         ..candidate()
     };
-    let card: std::collections::BTreeMap<String, crate::config::RateEntryCfg> = [(
+    // The llm plane's own card, composed under its plane as the configuration composes it.
+    let plane_card: std::collections::BTreeMap<String, crate::config::RateEntryCfg> = [(
         "priced".to_string(),
         crate::config::RateEntryCfg {
             input_utok: 2000.0,
@@ -1173,10 +1174,17 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
         },
     )]
     .into();
-    let cost = crate::cost::CostModel::resolve_parts(Some(&card), 0, &Default::default());
+    let card = busbar_kernel_ledger::cost::compose_plane_cards(
+        None,
+        &std::collections::BTreeMap::from([("llm".to_string(), plane_card)]),
+    );
+    let cost = crate::cost::CostModel::resolve_parts(card.as_ref(), 0, &Default::default());
 
     let priced = model("priced");
-    assert_eq!(super::money_lane(&priced), "priced");
+    assert_eq!(
+        super::money_lane(&priced),
+        format!("llm{}priced", crate::governance::PLANE_LANE_SEP)
+    );
     assert!(!cost.model_unpriced(super::money_lane(&priced)));
     let mut tokens = std::collections::BTreeMap::new();
     tokens.insert("input".to_string(), busbar_contract::Count::from(7u64));
@@ -1188,7 +1196,10 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
     );
 
     let unpriced = model("unpriced");
-    assert_eq!(super::money_lane(&unpriced), "unpriced");
+    assert_eq!(
+        super::money_lane(&unpriced),
+        format!("llm{}unpriced", crate::governance::PLANE_LANE_SEP)
+    );
     assert!(
         cost.model_unpriced(super::money_lane(&unpriced)),
         "a model the present card does not name is refused before it is dialled"
@@ -1208,11 +1219,11 @@ mod staged_attempt_caps {
     const SCHEMA: &str = r#"{"type":"object","properties":{},"additionalProperties":false}"#;
     /// `patient` states a model cap, `plain` none; `fast` overrides `patient`'s for its member and
     /// states none for `plain`; `slow` states none of its own.
-    const DEPLOY: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\nmodels:\n  patient:\n    provider: p\n    attempt_timeout_ms: 10000\n  plain:\n    provider: p\npools:\n  fast:\n    members:\n      - model: patient\n        attempt_timeout_ms: 50\n      - model: plain\n  slow:\n    members:\n      - model: patient\n";
+    const DEPLOY: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\npools:\n  models:\n    patient:\n      provider: p\n      attempt_timeout_ms: 10000\n    plain:\n      provider: p\n  fast:\n    members:\n      - model: patient\n        attempt_timeout_ms: 50\n      - model: plain\n  slow:\n    members:\n      - model: patient\n";
 
     /// The cap the route `selector` (a pool, or a model named directly) stages for its member `model`.
     fn staged(selector: &str, model: &str) -> Option<u64> {
-        let grammar = crate::config::Grammar::empty();
+        let grammar = crate::tests::pools_grammar("chat");
         let definitions = crate::config::providers::catalog_from_str(CATALOG, &grammar)
             .expect("catalog core grammar");
         let deploy =
@@ -1222,8 +1233,8 @@ mod staged_attempt_caps {
             image: "image-chat".into(),
             dialects: ["wire-a".to_owned()].into(),
             schema: SCHEMA.into(),
-            member_paths: Vec::new(),
-            group_paths: Vec::new(),
+            member_paths: vec!["/models/*".into()],
+            group_paths: vec!["/*".into()],
         }];
         let resolved = crate::config::resolve_with_provider_planes(&deploy, &definitions, &planes)
             .unwrap_or_else(|errors| panic!("{errors:?}"));

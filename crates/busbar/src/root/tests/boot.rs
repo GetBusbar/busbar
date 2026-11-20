@@ -643,7 +643,7 @@ async fn the_admin_catalog_row_for_a_harness_signed_plugin(
     .unwrap();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
-            "providers": {}, "models": {}, "auth": {"chain": []},
+            "providers": {}, "auth": {"chain": []},
             "store": {"module": module, "settings": settings},
             "advanced": {}
         }),
@@ -989,7 +989,7 @@ __attribute__((constructor)) static void mark_loaded(void) {{
             })
             .collect();
         let document = serde_json::json!({
-            "providers": {}, "models": {}, "store": {"module": ALIAS, "settings": {}},
+            "providers": {}, "store": {"module": ALIAS, "settings": {}},
             "listen": "127.0.0.1:0", "admin_listen": "127.0.0.1:0",
             "plugins": {
                 "enabled": true, "dir": plugins,

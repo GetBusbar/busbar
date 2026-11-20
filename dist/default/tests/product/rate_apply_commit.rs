@@ -79,7 +79,7 @@ async fn build(
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
+            "pools": { "fees": { "per_request": per_request_fee } },
             "auth": { "chain": [] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
@@ -87,9 +87,8 @@ async fn build(
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the product deployment parses");
-    let mut config = busbar_kernel::config::resolve(&deploy, &Default::default())
+    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
-    config.per_request_fee = per_request_fee;
     let plugin_config = plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;

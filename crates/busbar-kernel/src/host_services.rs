@@ -2159,7 +2159,7 @@ impl KernelServices {
         }) else {
             return Resolution::Unknown;
         };
-        let snapshot = self.trust.decision_snapshot();
+        let snapshot = self.trust.ruling_snapshot();
         self.trust
             .resync_decided(&snapshot, std::slice::from_ref(&row));
         let in_force = self.trust.rows().into_iter().find(|current| {
@@ -2737,7 +2737,7 @@ impl KernelServices {
         let upkeep = Upkeep::admit(&self.upkeep);
         pool.run_async(Box::pin(async move {
             let (_resync, _upkeep) = (resync, upkeep);
-            let snapshot = trust.decision_snapshot();
+            let snapshot = trust.ruling_snapshot();
             match record.rulings().await {
                 Ok(rows) => trust.resync_decided(&snapshot, &rows),
                 Err(why) => crate::diagnostics::diag_warn!(

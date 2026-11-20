@@ -59,7 +59,6 @@ async fn rollback_refuses_the_anchor_below_its_operator_bootstrap_floor_before_a
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -246,7 +245,6 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
         );
         let mut document = serde_json::json!({
             "providers": {},
-            "models": {},
             "groups": {},
             "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
             "identity-providers": {},
@@ -423,7 +421,6 @@ async fn an_upload_cannot_replace_the_anchor_with_a_target_only_the_running_pin_
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
