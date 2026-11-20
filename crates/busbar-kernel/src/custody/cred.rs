@@ -49,8 +49,7 @@ pub enum CredGet<'a> {
 ///    cell keeps its `AbortHandle`; no request owns it, so dropping the trigger does not cancel it). Success
 ///    publishes (rule 7); failure keeps the old value served and opens the window (rule 4). A caller that
 ///    arrives after `expires` while that mint is in flight joins it under rule 3. `evict_instance` aborts the
-///    instance's detached mints. This is today's auth-oauth background refresh (mint/mod.rs:40-42,
-///    REFRESH_SKEW_SECS ahead), now core's, started on demand rather than by a per-key scheduler.
+///    instance's detached mints. Refresh-ahead is core's, started on demand rather than by a per-key scheduler.
 /// 3. **Miss or expired** (no value, or now ≥ `expires`; an expired value is never served; the only rule that
 ///    answers `Wait`; rule 5 answers `Direct`): every caller gets `Wait` on the one in-flight mint, started now (after waiting out what remains of `min_mint_interval_s`,
 ///    at most that long). The leader's mint is `mint()` under its own deadline `mint_deadline_s`; if the leading
@@ -58,7 +57,7 @@ pub enum CredGet<'a> {
 /// 4. **Failure window**: a mint that ends `PortError::Failed` or `Call(Deadline)` opens the window: `streak`
 ///    += 1, `failed_until` = now + d where `RetryPolicy::next(RetrySite::AuthOutbound, streak, &err)` (K3) is
 ///    `After(d)` (its schedule, §12.3: 30 s × 2^(streak − 1), max 300 s, never shorter than the error's
-///    `retry_after_s` clamped to 300 s; today's EXCHANGE_BACKOFF_SECS/MAX_BACKOFF_SECS) and `Stop` = 300 s. Inside
+///    `retry_after_s` clamped to 300 s) and `Stop` = 300 s. Inside
 ///    the window a still-valid value is served (rule 2, no mint) and a caller with none gets `Ready(Err(the
 ///    stored Failed, retry_after_s = the window's remaining seconds))` without calling the plugin; core audits
 ///    `outbound_credential_backoff` once per window (core text, attributed by §12.20). A successful mint
@@ -78,12 +77,11 @@ pub enum CredGet<'a> {
 ///    a rule-3 miss that waits out `min_mint_interval_s` (the rate floor) and joins one mint; a failed mint opens
 ///    the window (rule 4). Core audits `outbound_credential_no_lifetime` (core text, §12.20) once per key per
 ///    process. So such an issuer costs at most one token-endpoint FETCH per `min_mint_interval_s` per key, and
-///    a down endpoint at most one per window, never one per request (today's MIN_SLEEP_SECS/MIN_MINT_INTERVAL_SECS
-///    behaviour, mint/mod.rs:67-71, :259-272, now core's).
+///    a down endpoint at most one per window, never one per request.
 /// 6. **Cap**: at `max_keys_per_instance` keys for the instance, inserting a key drops expired entries, then the
 ///    least recently used entry with no mint in flight; if every entry is minting, the call is `Ready(Err(
 ///    PortError::Failed { code: F_BUSY, text: core's "outbound credential cache full for this binding", .. }))`
-///    (today's SCOPES_BUSY, now core's).
+///    (core's alone).
 /// 7. A published value is replaced only by a successful mint (compare-and-replace under the shard lock, as
 ///    custody step 5); its `grant_update`, if any, is stored by K10 before the value is published (§12.12).
 pub trait CredentialCache: Send + Sync + 'static {

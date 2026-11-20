@@ -9,8 +9,8 @@ use crate::cold::refusal;
 /// of NANO-units per unit**.
 ///
 /// Every unit is a plane-declared one (D3): any unit string a plane declares with its meter, such as
-/// `calls` or `stuff`, has its rate configured in the SAME unit (micro-units per unit) but never as a float: the
-/// configured text is read EXACTLY, by integer arithmetic over its digits
+/// `calls` or `stuff`, has its rate configured in micro-units per unit, never as a float: the configured
+/// text is read EXACTLY, by integer arithmetic over its digits
 /// ([`busbar_contract::Count`]), straight into the card's own representation. A rate finer than one
 /// nano-unit, negative, or past a `u64` of nano-units is REFUSED at parse — a card that cannot hold
 /// a configured rate must not claim to, and a refusal at the config boundary is the boot

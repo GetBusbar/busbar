@@ -610,8 +610,10 @@ busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", 
 # `jwt-bearer` STYLE_ENDPOINT_FROM_CREDENTIAL rank 3, `oauth-client-credentials`
 # STYLE_ENDPOINT_TOKEN_URL rank 4. Its mint needs are in the provider class (security item 3,
 # busbar-auth-oauth #43, dev ce2dbffe28): a private token endpoint is refused unless
-# advanced.allow_destinations names it, as BUSBAR-3025 says.
-busbar-auth-oauth = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth", rev = "1a85a2e926c764378bf485916c8becf4e74532fe" }
+# advanced.allow_destinations names it, as BUSBAR-3025 says. Its `open` judges the credential as the
+# mint reads it (P077, LEDGER S-R38, line/all 645fc19b1f): a malformed `client_id:client_secret` pair or
+# service account is refused at boot and at `--validate`, as 1.5.5 refused it.
+busbar-auth-oauth = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth", rev = "645fc19b1f5077ec89ac3b38b47f317139586cee" }
 # THE SIGV4 STYLE (kind: auth): outbound signing and the inbound SigV4 verify, linked on the root's
 # `auths` axis (row `auth-sigv4`; P2 D1: the kernel's own SigV4 copies are deleted). One pin. The
 # pin carries the sealed-Secret port (#1021, Part 2 #54): its signing secret and session token are a
