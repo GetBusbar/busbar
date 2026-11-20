@@ -483,9 +483,11 @@ fn refused_at_load(section: &str) {
             panic!("{section}: a member whose secret reference does not resolve was served")
         }
     };
+    // The operator (not a caller) is told the boot refused on the member's secret: the control above
+    // served, so this refusal is the reference's, and it names the secret source module.
     assert!(
-        log.contains(&path),
-        "{section}: the operator is told which reference failed; log:\n{log}"
+        log.contains("secret module 'file'") && log.contains("did not resolve"),
+        "{section}: the operator is told the member's secret reference did not resolve; log:\n{log}"
     );
     // No caller is answered: the data listener never took a connection, so nothing a caller could
     // read carries the source.

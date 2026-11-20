@@ -489,6 +489,25 @@ pub fn linked() -> Result<Arc<dyn PluginRows>, String> {
     )
 }
 
+/// The refusal for identity providers whose `module:` is not a built-in while `plugins.enabled` is
+/// false (BOOT-133). `refs` are `(provider name, module)`; `dir` is `plugins.dir`. The one text,
+/// shared by the preflight and by the boot's auth image check.
+#[must_use]
+pub fn identity_providers_need_plugins(refs: &[(&str, &str)], dir: &str) -> String {
+    let human = refs
+        .iter()
+        .map(|(n, m)| format!("identity-providers.{n} (module '{m}')"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{human} require(s) the plugin subsystem, but plugins.enabled is false (the default). With \
+         plugins off, a provider's `module:` must be one of the built-ins: {}. Set \
+         plugins.enabled: true and place the signed `kind: auth` plugin tarball(s) in the \
+         plugins directory ('{dir}'), or name a built-in.",
+        config::builtin_identity_providers().join(" | "),
+    )
+}
+
 /// Build a complete `App` from a RESOLVED config — the ONE construction path shared by boot
 /// (`prior = None`) and the config plane's apply/reload (`prior = Some(current)`). On apply,
 /// process-lifetime state is REUSED from the prior snapshot (HTTP client pool, governance key DB,
