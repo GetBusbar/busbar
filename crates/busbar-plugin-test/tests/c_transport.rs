@@ -16,6 +16,14 @@
 //! core refuses BUSBAR-3160/3163 before any open and any dial. Arm 10 reaches the loader's ENDPOINT decode through
 //! a hand-wired image whose CHECK answer carries records the SDK writer will not emit. Where only part of an arm
 //! runs here, the arm stays ignored naming what is missing and a sibling test carries the part that runs.
+//!
+//! The Need halves run in busbar-core-connector beside `HostNeeds` (this crate has no `Registry<HostNeeds>`
+//! harness): test 4's later OPEN TLS_NONE DENIED and audited, `busbar_core_connector::need::need_host::transport_in_process_needs_nothing`;
+//! test 5's self-signed dial under `accept: unverified_tls` (TLS_NONE refused, the waived conn never lent to a
+//! verifying instance), `busbar_core_connector::need::need_host::transport_accept_unverified_tls`; test 13's kept acceptance applied at the
+//! Need (TLS_NONE under plaintext, a TLS_INBAND upgrade to the self-signed end under unverified_tls),
+//! `busbar_core_connector::need::need_host::transport_undeclared_acceptance_kept`. Their check halves run here
+//! (`transport_in_process_needs_nothing_at_check`, `transport_undeclared_acceptance_kept_at_check`).
 
 use busbar_plugin_abi::fail::refused::R_CONFIG;
 use busbar_plugin_abi::host_side::caller::{transport_verdict, Accept, InstanceLimits, Verdict};
@@ -223,12 +231,6 @@ fn transport_plaintext_refused_at_check() {
 }
 
 #[test]
-#[ignore = "owner: W1-C1A; the zero-endpoint boot half runs as `transport_in_process_needs_nothing_at_check`. Remaining: the later OPEN TLS_NONE DENIED and audited is the connector's gate (busbar-core-connector `HostNeeds::open` -> need/policy.rs `refused`, audit row `egress.insecure_transport_refused` through `audit_ring::AUDIT`, which lands only in the store-backed admin log); the suite harness runs `Registry<FakeNeeds>` (no gate) and busbar-plugin-test has no `Registry<HostNeeds>` harness (NeedIo/Resolve doubles) nor an audit readback"]
-fn transport_in_process_needs_nothing() {
-    todo!("owner: W1-C1A (C-TRANSPORT)")
-}
-
-#[test]
 #[ignore = "owner: W1-C1A (with W1-K8C for the admin half). Remaining: BUSBAR-3162 once per boot and reload is logged only for plane seats (busbar root/plane_seats.rs); no boot opens the other kinds through the MIN-3 Registry (min3_boot configured(), OUTSTANDING rows 7 to 10); `config.insecure_transport_accepted` waits for MR !2617 (audit actions); `inst.runtime.transport` and the `transport` health check are absent from busbar-core-admin; the self-signed TLS dial is the connector's (`HostNeeds::open` over `ConnectorIo`), with no harness here"]
 fn transport_accept_plaintext_visible() {
     todo!("owner: W1-C1A (C-TRANSPORT)")
@@ -238,12 +240,6 @@ fn transport_accept_plaintext_visible() {
 #[ignore = "owner: W1-K8C. Remaining: `config.insecure_transport_accepted` and `egress.insecure_transport_refused` in AUDIT_ACTIONS / `x-busbar-audit-actions` wait for MR !2617 to land on dev; `inst.runtime.transport`, the `transport` health check and an admin DRY_RUN that calls `Registry::check_endpoints` are absent from busbar-core-admin"]
 fn admin_dry_run_runtime_transport_and_health() {
     todo!("owner: W1-K8C (C-TRANSPORT)")
-}
-
-#[test]
-#[ignore = "owner: W1-C1A. Remaining: the self-signed server dial, TLS_NONE refused at the Need and the PoolKey `verify` bit across two instances are busbar-core-connector `HostNeeds::open` (need.rs, `NeedKey.waived`) over `ConnectorIo`; no `Registry<HostNeeds>` harness with a self-signed TLS server in busbar-plugin-test. The connector's own units cover the parts (need_key_tests `a_waived_conn_never_serves_a_verified_open`, need_net_tests `only_a_held_accept_waives_verification`); the verdict half is `each_acceptance_bit_admits_exactly_what_it_names`"]
-fn transport_accept_unverified_tls() {
-    todo!("owner: W1-C1A (C-TRANSPORT)")
 }
 
 /// TRANSPORT-SECURITY-POLICY §8 test 7, the config arms (W1-K7): a missing, empty or placeholder `reason`, a
@@ -553,11 +549,5 @@ fn upgrade_from_155_shape_carries_acceptance() {
 #[test]
 #[ignore = "owner: W1-C1A. Remaining: K7's listing of a transport instance's core-known client endpoints (its `ws://`/h2c upstreams from core config) at check is not on dev: `check_endpoints` (plugin-loader instance.rs) judges only the ENDPOINT records the plugin's own `check` declared; BUSBAR-3161 and the self-signed `wss://` dial are the connector's, with no harness here. The transport fixture (`min3_endpoints::transport`) is ready"]
 fn transport_instance_client_dial() {
-    todo!("owner: W1-C1A (C-TRANSPORT)")
-}
-
-#[test]
-#[ignore = "owner: W1-C1A; the kept-acceptance half runs as `transport_undeclared_acceptance_kept_at_check`. Remaining: the TLS_NONE dial in `open` admitted under the acceptance is the connector gate (`HostNeeds::open`; the suite harness runs FakeNeeds), and `accept: unverified_tls` over a TLS_INBAND upgrade against the self-signed server is `HostNeeds::starttls` over `ConnectorIo`; no `Registry<HostNeeds>` harness with a self-signed TLS server here"]
-fn transport_undeclared_acceptance_kept() {
     todo!("owner: W1-C1A (C-TRANSPORT)")
 }

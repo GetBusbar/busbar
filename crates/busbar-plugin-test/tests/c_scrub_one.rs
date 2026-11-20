@@ -8,6 +8,11 @@
 //!
 //! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
 //! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
+//!
+//! The corpus arm over all three spans busbar-kernel, busbar-kernel-egress and the connector, none a dependency
+//! of this crate, so it runs in the connector beside the proxy redactor it pins:
+//! `busbar_core_connector::off_path::egress::proxy::scrub_one::config_validate_egress_and_connector_masking_agree_on_the_corpus`
+//! (config_validate renders through kernel-egress `redact_userinfo`, which is `mask_url`).
 
 use busbar_plugin_abi::host_side::scrub::{mask_url, strip_userinfo, Scrub};
 
@@ -28,10 +33,4 @@ fn the_scrub_set_and_mask_url_agree_and_strip_userinfo_drops_it() {
     assert!(!mask_url(CORPUS[1]).contains("s3cret"));
     assert_eq!(strip_userinfo(CORPUS[0]), "https://db.test:5432/app");
     assert_eq!(strip_userinfo(CORPUS[3]), CORPUS[3]);
-}
-
-#[test]
-#[ignore = "owner: W1-C1A; blocked (re-checked on dev 2026-11-16): the connector's URL masking (busbar-core-connector off_path/egress.rs redact_userinfo) is its own code, not abi::host::scrub (C1's 'redact_userinfo onto abi::host::scrub' is not on dev; busbar-kernel-egress trust/net.rs already delegates to scrub::mask_url), so the outputs do not agree by construction yet; the arm spans config_validate (busbar-kernel), busbar-kernel-egress and the connector, none a dependency of this crate"]
-fn config_validate_egress_and_connector_masking_agree_on_the_corpus() {
-    todo!("owner: W1-C1A (C-SCRUB-ONE)")
 }
