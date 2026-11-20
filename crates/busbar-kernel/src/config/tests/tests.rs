@@ -1338,10 +1338,10 @@ providers:
 #[test]
 fn an_inline_literal_refusal_names_its_config_position() {
     for (literal, line) in [
-        ("sk-live-0123456789abcdef", 5),
-        ("\"sk-live-0123456789abcdef\"", 5),
-        ("483920175534", 5),
-        ("true", 5),
+        ("sk-live-0123456789abcdef", 4),
+        ("\"sk-live-0123456789abcdef\"", 4),
+        ("483920175534", 4),
+        ("true", 4),
     ] {
         let yaml =
             format!("store: {{module: memory}}\nproviders:\n  myprov:\n    api_key: {literal}\n");
@@ -2823,8 +2823,8 @@ fn auth_refusals_describe_the_current_schema_and_source_location() {
         .expect_err("refused")
     };
     for (auth, line) in [
-        ("auth:\n  bogus_key: 1\n", 4),
-        ("auth:\n  policy: {}\n  bogus_key: 1\n", 5),
+        ("auth:\n  bogus_key: 1\n", 3),
+        ("auth:\n  policy: {}\n  bogus_key: 1\n", 4),
     ] {
         let error = refusal(auth);
         let message = error.to_string();
@@ -2844,7 +2844,7 @@ fn auth_refusals_describe_the_current_schema_and_source_location() {
     assert!(typo
         .to_string()
         .contains("auth.policy.slef_mint: unknown field `slef_mint`"));
-    assert_eq!(typo.location().unwrap().line(), 5);
+    assert_eq!(typo.location().unwrap().line(), 4);
     assert!(refusal("auth: 5\n")
         .to_string()
         .contains("expected mapping start"));
