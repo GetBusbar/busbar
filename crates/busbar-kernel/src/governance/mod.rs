@@ -1330,8 +1330,11 @@ pub(crate) fn issue_credential(
     crate::off_path::governance::state::mod_issue_credential(shape)
 }
 
+/// Whether `key` reaches the pool `pool`, judged by the one Approve rule
+/// ([`crate::plane_grants::grant::Grants::permits`]): deny by default, `["*"]` alone is every
+/// pool, an admin credential holds no data-plane grant.
 pub fn pool_allowed(key: &VirtualKey, pool: &str) -> bool {
-    key.scope_allowed("pool", pool)
+    crate::plane_grants::grant::Grants::of(key).permits("pool", pool)
 }
 
 pub fn budget_window(period: &str, now: u64) -> u64 {
