@@ -503,7 +503,7 @@ auth:
 | `settings` | map | no | `{}` | The module's own opaque config, pushed verbatim (SecretRef-typed values resolve first). |
 | `max_admin_scope` | string | no | `read-only` | This provider's ADMIN ceiling, regardless of what `role_bindings` grants. The accepted tokens are exactly `read-only` \| `full`; any other value (including `none`) is an unknown scope token and fails `--validate`/boot. OMIT the key to get the MOST RESTRICTIVE default (`read-only`). There is no lower ceiling to write. The built-in `admin-tokens` operator credential is exempt (full by definition). `full` from an external IdP is always an explicit opt-in. To give a provider NO admin authority at all, leave this omitted and grant no `admin_scope` under its `role_bindings`. |
 | `token` | secret reference | no | none | The operator ADMIN credential, only meaningful on a provider whose `module` is the built-in `admin-tokens`; anywhere else it is a boot error. |
-| `browser_login` | map | no | none | `{ client_id?, client_secret? }`. PRESENCE puts a button on the hosted login page; a provider without it is headless-only (still usable via `POST /auth/token`). Failed credential sign-ins are limited by fixed engine constants (see [Login attempt limits](#login-attempt-limits)). <!-- docs-truth: depends on !2696 (unmerged; deletes `browser_login.failure_window`, `auth.login_limits.*`) and the owner ruling fixing `browser_login.max_failures` at 3 (no MR yet) --> |
+| `browser_login` | map | no | none | `{ max_failures?, failure_window? }`; it holds no credential (the login client's `client_id`/`client_secret` are the plugin's own `settings:`, a `client_secret` there being a secret reference; `client_id`/`client_secret` under `browser_login` are refused, and the 1.5.5 upgrade moves them into `settings`). PRESENCE puts a button on the hosted login page; a provider without it is headless-only (still usable via `POST /auth/token`). Failed credential sign-ins are limited by fixed engine constants (see [Login attempt limits](#login-attempt-limits)). <!-- docs-truth: depends on !2696 (unmerged; deletes `browser_login.failure_window`, `auth.login_limits.*`) and the owner ruling fixing `browser_login.max_failures` at 3 (no MR yet) --> |
 
 **Where did `auth.upstream_credentials` go?** To `pools.upstream_credentials`: whose credential reaches the provider is a ROUTING property, not an inbound-auth one. See [`pools`](#pools).
 
@@ -602,9 +602,9 @@ identity-providers:
   <operator-auth>: { module: <operator-auth-module>, token: { env: BUSBAR_ADMIN_TOKEN } }   # mints the keys
   sso:                                          # the provider NAME
     module: <auth-plugin>                       # the `kind: auth` plugin
-    settings: { }                               # the plugin's own settings
-    browser_login:
-      client_secret: { env: SSO_CLIENT_SECRET }
+    settings:                                   # the plugin's own settings
+      client_secret: { env: SSO_CLIENT_SECRET }   # the IdP app's secret, a reference
+    browser_login: {}                           # presence = a hosted-login button
     # max_admin_scope omitted ⇒ read-only, the most restrictive ceiling; with no
     # `admin_scope` in the role_bindings below, SSO grants no admin authority at all.
 auth:
@@ -1239,7 +1239,7 @@ a fully live deletion returns `204`. Route mounting has its separate restart req
 absent at boot remains unavailable until restart. Export definitions are not part of the single-value
 `PUT /config/settings` overlay.
 
-**Response headers moved.** `Server-Timing: busbar;dur=<ms>` (formerly `observability.emit_server_timing`) is now a `telemetry.response_headers` toggle, default `false` (1.6 development builds read it under `advanced.response_headers`; that key is carried there with one warning line). The 1.5.5 `x-busbar-route-policy` / `x-busbar-route-target` headers and their `route_policy` toggle are removed (see [migration-1.6.md](migration-1.6.md)). See [`telemetry.response_headers`](#telemetryresponse_headers) below and [observability.md#response-headers](observability.md#response-headers) for the full catalogue. the first-boot migration moves an old `observability.emit_server_timing` key for you; the old key is otherwise an `unknown field` boot error.
+**Response headers moved.** `Server-Timing: busbar;dur=<ms>` (formerly `observability.emit_server_timing`) is now a `telemetry.response_headers` toggle, default `false` (1.6 development builds read it under `advanced.response_headers`; that key is carried there with one warning line). The 1.5.5 `x-busbar-route-policy` / `x-busbar-route-target` headers are kept as the opt-in `telemetry.response_headers.route_policy` toggle, default `false` (the 1.5.5 `advanced.response_headers.route_policy` is carried as written; see [migration-1.6.md](migration-1.6.md)). See [`telemetry.response_headers`](#telemetryresponse_headers) below and [observability.md#response-headers](observability.md#response-headers) for the full catalogue. the first-boot migration moves an old `observability.emit_server_timing` key for you; the old key is otherwise an `unknown field` boot error.
 
 ---
 
@@ -1848,7 +1848,13 @@ Opt-in busbar-injected response headers, all off by default.
 telemetry:
   response_headers:
     server_timing: true   # `Server-Timing: busbar;dur=<ms>`
+    route_policy: true    # `x-busbar-route-policy` / `x-busbar-route-target`
 ```
+
+`route_policy` adds `x-busbar-route-policy: <route id>` and `x-busbar-route-target: <member>` to a
+data-plane answer core routed (the 1.5.5 transparency headers, kept by the owner's UD-34 ruling).
+The member is the name you wrote, never a URL, host, credential or key id. Off by default for the
+same fingerprinting reason as `server_timing`, and restart-to-apply like it.
 
 `server_timing` adds `Server-Timing: busbar;dur=<ms>` to every response: the engine's own added
 latency in milliseconds (request time minus the upstream round trip). When to change it: to measure

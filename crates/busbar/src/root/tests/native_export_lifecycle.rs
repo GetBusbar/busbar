@@ -111,6 +111,23 @@ impl NativeExport {
                 other => panic!("native Export fixture did not admit: {other:?}"),
             }
         }
+        // Boot's deployment point (`boot/walk.rs`): the id is kept through the admitted Store and
+        // published to every plugin's `Host::deployment` before any serving instance opens. An
+        // exporter that binds to it (the webhook's Idempotency-Key prefix) answers F_BUSY until
+        // then. The published id is process-wide and keep-once: a test process publishes its
+        // first fixture's id and every later fixture reads that one, as one deployment.
+        let kept =
+            busbar_kernel::persistence::boot_identity::BootIdentity::new(startup.store().unwrap())
+                .expect("the admitted Store's boot identity")
+                .keep_deployment_id()
+                .await
+                .expect("the admitted Store keeps the deployment id");
+        if busbar_plugin_abi::host_side::host_vt::vt::deployment().0 == [0; 16] {
+            busbar_plugin_abi::host_side::host_vt::set_deployment(
+                crate::root::boot::walk::deployment_bytes(&kept)
+                    .expect("the kept deployment identity"),
+            );
+        }
         let serving = ServingFixture {
             owners: fixture.owners,
             core: startup.store().unwrap(),
@@ -734,7 +751,10 @@ impl NativeExport {
     }
 
     fn persist(&self, document: &serde_json::Value) -> Result<(), String> {
-        let value = busbar_contract::json::to_yaml(document)?;
+        let tree: busbar_contract::json::Value =
+            busbar_contract::json::parse_value(document.to_string().as_bytes())
+                .map_err(|error| error.to_string())?;
+        let value = busbar_contract::json::to_yaml(&tree)?;
         let yaml = busbar_contract::yaml::to_string(&value).map_err(|error| error.to_string())?;
         std::fs::write(self.directory.join("config.yaml"), yaml).map_err(|error| error.to_string())
     }

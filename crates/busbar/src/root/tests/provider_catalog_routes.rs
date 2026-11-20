@@ -92,7 +92,7 @@ fn allocated(plan: &CatalogPlan) -> Allocations {
 
 fn empty_registration() -> (ConfiguredUpstreams, SeatPool) {
     let definitions = ConfiguredUpstreams::default();
-    let pool = SeatPool::of("chat", &definitions, &Default::default()).unwrap();
+    let pool = SeatPool::of("chat", &definitions).unwrap();
     (definitions, pool)
 }
 
@@ -276,7 +276,7 @@ fn catalog_allocations_cannot_reuse_an_actual_registration_destination_or_need()
     );
     let definitions =
         ConfiguredUpstreams::from_definitions([(definition.name.clone(), definition)].into());
-    let registrations = SeatPool::of("chat", &definitions, &Default::default()).unwrap();
+    let registrations = SeatPool::of("chat", &definitions).unwrap();
     let first = plan.targets().keys().next().unwrap();
     let mut allocations = allocated(&plan);
     allocations.get_mut(first).unwrap().destination = registrations.members[0].destination;
