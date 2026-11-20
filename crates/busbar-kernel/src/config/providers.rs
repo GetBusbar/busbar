@@ -1367,10 +1367,10 @@ const URL_ALIAS: &str = "base_url";
 /// Core's egress-policy key: carried beside the upstream keys, never to a plane.
 const METADATA_KEY: &str = "allow_metadata_hosts";
 
-/// 1.5.5 credential keys of a provider entry. A credential belongs to an outbound auth instance
-/// (`identity-providers.<n>`, bound by `providers.<p>.auth`); migrate moves these there. Refused by the library so
-/// a secret can never travel to a plane as a plane-owned key.
-const RETIRED_LIBRARY_KEYS: &[&str] = &["api_key", "token_url", "scope", "subject"];
+/// The entry's credential: a secret reference core resolves and hands only to the outbound auth instance its
+/// `auth` binds (a style word resolved to the declaring auth image, D_OUTBOUND_STYLE, or a configured instance).
+/// Core's, never a plane's: the 1.5.5 entry format is unchanged (DESIGN-REVIEW E06-C1).
+pub const LIBRARY_CREDENTIAL_KEY: &str = "api_key";
 
 /// One resolved connection: the library entry it came from, core's keys and the referencing plane's keys.
 /// No `Debug`: the core keys hold URLs and secret references.
@@ -1381,6 +1381,11 @@ pub struct Connection {
     pub core: busbar_contract::json::Map,
     /// The metadata hosts this connection's destination may reach (core egress policy); empty = none.
     pub allow_metadata_hosts: Vec<String>,
+    /// The entry's credential reference (`api_key`), for the binding only; never a plane's.
+    pub credential: Option<busbar_contract::json::Value>,
+    /// The keys the bound auth style declares in its settings schema (D_STYLE_SCHEMA), handed to that auth image
+    /// as the binding's settings. Never a plane's.
+    pub auth_settings: busbar_contract::json::Map,
     /// The keys the referencing plane owns, as its schema accepted them. Never holds a core key.
     pub plane: busbar_contract::json::Map,
 }
@@ -1396,6 +1401,8 @@ impl std::fmt::Debug for Connection {
             .field("provider", &self.provider)
             .field("core", &keys(&self.core))
             .field("allow_metadata_hosts", &self.allow_metadata_hosts.len())
+            .field("credential", &self.credential.is_some())
+            .field("auth_settings", &keys(&self.auth_settings))
             .field("plane", &keys(&self.plane))
             .finish()
     }
@@ -1403,13 +1410,16 @@ impl std::fmt::Debug for Connection {
 
 /// Resolve the connection a registration at `at` writes: `{provider: <name>, <plane keys>...}` names the library
 /// entry `library[<name>]`, else the written core fields are an unnamed entry. Plane-owned keys are judged by the
-/// referencing plane's `schema` (its whole-entry table); a plane that states no schema takes no plane key.
+/// referencing plane's `schema` (its whole-entry table); a plane that states no schema takes no plane key. A key the
+/// bound auth style declares (`style_keys`: the property names of that style's D_STYLE_SCHEMA) goes to the auth
+/// image as binding settings instead, and the credential (`api_key`) stays core's: neither ever reaches a plane.
 /// Err = every refusal, each naming `at` or the library entry, never a value.
 pub fn resolve_connection(
     library: &busbar_contract::json::Map,
     at: &str,
     written: &busbar_contract::json::Value,
     schema: Option<&busbar_contract::provider_keys::ProviderKeys>,
+    style_keys: &[&str],
 ) -> Result<Connection, Vec<String>> {
     use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Map};
 
@@ -1436,7 +1446,7 @@ pub fn resolve_connection(
             // Security: the entry's credential binding belongs to its destination. A reference restating a core
             // key could send that credential somewhere else, so it may only add the plane's own keys.
             for (key, _) in written.iter() {
-                if LIBRARY_CORE_KEYS.contains(&key) {
+                if LIBRARY_CORE_KEYS.contains(&key) || key == LIBRARY_CREDENTIAL_KEY {
                     refused.push(format!(
                         "`{at}.{key}`: `{at}` names `providers.{name}`, which states the connection; a reference \
                          adds only its plane's keys. Change `providers.{name}`, or write the connection inline \
@@ -1453,8 +1463,8 @@ pub fn resolve_connection(
     };
     for (key, value) in written.iter() {
         // A reference's restated core keys were refused above; never let one through.
-        if key == LIBRARY_REFERENCE_KEY || (provider.is_some() && LIBRARY_CORE_KEYS.contains(&key))
-        {
+        let core_key = LIBRARY_CORE_KEYS.contains(&key) || key == LIBRARY_CREDENTIAL_KEY;
+        if key == LIBRARY_REFERENCE_KEY || (provider.is_some() && core_key) {
             continue;
         }
         entry.insert(&key, value.clone());
@@ -1462,13 +1472,14 @@ pub fn resolve_connection(
 
     let mut core = Map::new();
     let mut plane = Map::new();
+    let mut auth_settings = Map::new();
+    let mut credential = None;
     let mut allow_metadata_hosts = Vec::new();
     for (key, value) in entry.iter() {
-        if RETIRED_LIBRARY_KEYS.contains(&key) {
-            refused.push(format!(
-                "`{entry_at}.{key}` is a 1.5.5 credential key: a credential belongs to an outbound auth instance \
-                 bound by `{entry_at}.auth`. Run `busbar migrate`, which moves it there"
-            ));
+        if key == LIBRARY_CREDENTIAL_KEY {
+            credential = (!value.is_null()).then(|| value.clone());
+        } else if style_keys.contains(&key) {
+            auth_settings.insert(&key, value.clone());
         } else if key == METADATA_KEY {
             match value.as_array().map(|hosts| {
                 hosts
@@ -1521,6 +1532,8 @@ pub fn resolve_connection(
             provider,
             core,
             allow_metadata_hosts,
+            credential,
+            auth_settings,
             plane,
         })
     } else {

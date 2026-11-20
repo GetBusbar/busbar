@@ -54,6 +54,65 @@ fn every_kind_is_judged_by_the_same_rule() {
     }
 }
 
+/// The grant key is built only as `allowed_` + the declared kind + `s`: a plane declaring a kind
+/// core never heard of (`zed`) is judged by `allowed_zeds`, read like every other kind; and the
+/// authz files of this package name no kind of their own.
+#[test]
+fn grant_key_has_no_literal() {
+    let mut binding = crate::config::RoleBindingCfg::default();
+    binding
+        .plane_grants
+        .insert("allowed_zeds".to_owned(), vec!["z1".to_owned()]);
+    assert_eq!(
+        binding.kind_grant("zed"),
+        Some(&["z1".to_owned()][..]),
+        "kind `zed` is granted by `allowed_zeds`"
+    );
+    assert_eq!(
+        binding.kind_grant("other"),
+        None,
+        "an absent field grants every value"
+    );
+
+    // The word is assembled so this file does not hold it either.
+    let word = ["po", "ol"].concat();
+    for (file, text) in [
+        ("auth/route_record.rs", include_str!("../route_record.rs")),
+        (
+            "plane_driver/port_routes.rs",
+            include_str!("../../plane_driver/port_routes.rs"),
+        ),
+        (
+            "governance/mint_policy.rs",
+            include_str!("../../governance/mint_policy.rs"),
+        ),
+        (
+            "governance/selected_policy.rs",
+            include_str!("../../governance/selected_policy.rs"),
+        ),
+        (
+            "governance/selected_resource.rs",
+            include_str!("../../governance/selected_resource.rs"),
+        ),
+        (
+            "cold/governance/runtime.rs",
+            include_str!("../../cold/governance/runtime.rs"),
+        ),
+        (
+            "cold/governance/state.rs",
+            include_str!("../../cold/governance/state.rs"),
+        ),
+    ] {
+        let hits: Vec<(usize, &str)> = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.to_ascii_lowercase().contains(&word))
+            .map(|(index, line)| (index + 1, line))
+            .collect();
+        assert!(hits.is_empty(), "{file} names a kind of its own: {hits:?}");
+    }
+}
+
 /// One image may state a kind on as many of its own routes as it likes.
 #[test]
 fn one_image_restating_its_own_kind_is_not_contested() {

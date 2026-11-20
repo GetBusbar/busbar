@@ -11,10 +11,14 @@
 //!   document the operator approved, whole or by item. When the book holds the subject, the book
 //!   decides: a configured registration never outranks the operator's distrust.
 //! - CORE CONFIG: a destination the operator wrote (`upstreams.<name>`, a providers-library
-//!   entry or an inline registration) is operator-approved with origin config. Its identity, the
-//!   host and the TLS anchor written with it (`tls.pin_spki`, `tls.trust`), is checked by the
-//!   connector at dial, before any request byte (a mismatch is `R_NOT_TRUSTED`, audited
-//!   `upstream_pin_mismatch`).
+//!   entry or an inline registration) is operator-approved with origin config. Origin config
+//!   approves THE DESTINATION ONLY: its URL host and the TLS anchors or pins written with it
+//!   (`tls.trust`, `tls.pin_spki`), checked by the connector at dial before any request byte (a
+//!   mismatch is `R_NOT_TRUSTED`, audited `upstream_pin_mismatch`). The identity is always the
+//!   configured anchor or pin, never a leaf certificate observed at an earlier dial, so an
+//!   ordinary renewal under the same anchor keeps serving. It approves no item: on a plane that
+//!   declares a checked kind the subject is held by the book, which decides as above, and the
+//!   plane's items keep needing the operator's book approval (DESIGN-REVIEW E11-C1).
 //!
 //! A subject neither record names is refused: Verify fails closed. A sighting probe (`TGT_SIGHT`)
 //! to a counterparty the book holds but has not approved is let through: it fetches only the
@@ -24,7 +28,10 @@
 //! [`AUDIT_DESTINATION_UNVERIFIED`].
 
 use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
-use busbar_plugin_abi::plane::TGT_SIGHT;
+use busbar_plugin_abi::plane::{
+    DISTRUST_CHANGED, DISTRUST_NOT_APPROVED, DISTRUST_QUARANTINED, DISTRUST_UNKNOWN,
+    DISTRUST_UNKNOWN_ITEM, DISTRUST_UNSIGHTED, TGT_SIGHT,
+};
 
 use crate::trust::book::{Distrust, TrustBook};
 use crate::trust::plane_book::TrustAudit;
@@ -58,6 +65,20 @@ impl Unverified {
     #[must_use]
     pub const fn code(self) -> u32 {
         R_NOT_TRUSTED
+    }
+
+    /// The `DISTRUST_*` number the refusal carries (IF §12.14): what the plane renders and the
+    /// operator reads. A subject no record names is `DISTRUST_UNKNOWN`.
+    #[must_use]
+    pub const fn distrust(self) -> u32 {
+        match self {
+            Self::Unregistered | Self::Distrusted(Distrust::Unknown) => DISTRUST_UNKNOWN,
+            Self::Distrusted(Distrust::Unsighted) => DISTRUST_UNSIGHTED,
+            Self::Distrusted(Distrust::Quarantined) => DISTRUST_QUARANTINED,
+            Self::Distrusted(Distrust::NotApproved) => DISTRUST_NOT_APPROVED,
+            Self::Distrusted(Distrust::Changed) => DISTRUST_CHANGED,
+            Self::Distrusted(Distrust::UnknownItem) => DISTRUST_UNKNOWN_ITEM,
+        }
     }
 
     /// The audit detail.

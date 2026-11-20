@@ -93,6 +93,11 @@ pub struct ProviderView<'a> {
     pub protocol: &'a str,
     pub auth: ProviderAuth<'a>,
     pub has_api_key: bool,
+    /// The forwarded keys (§8.6 item 2), for a catalog-styled binding: the entry keeps its 1.5.5 format
+    /// (DESIGN-REVIEW E06-C1) and the declaring auth image reads them.
+    pub token_url: Option<&'a str>,
+    pub scope: Option<&'a str>,
+    pub subject: Option<&'a str>,
 }
 
 /// One pool member as the serving plane reaches it.
@@ -345,8 +350,11 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
                 } else {
                     CredentialFrom::None
                 },
-                // The instance owns its settings (ARCH-PLAN D2): core copies no provider key into them.
-                settings: Settings::Empty,
+                settings: Settings::Forwarded {
+                    token_url: view.token_url.map(Box::from),
+                    scope: view.scope.map(Box::from),
+                    subject: view.subject.map(Box::from),
+                },
             }),
             Err(why) => refused.push(why.text(&format!("auth.{name}"), word)),
         }

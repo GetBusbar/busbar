@@ -275,3 +275,66 @@ fn every_replaced_tag_is_retired() {
         missing.join(", ")
     );
 }
+
+/// DESIGN-REVIEW E01-C4: the legacy-class map migrate reads, in the plane's describe range.
+#[test]
+fn legacy_class() {
+    use plane::tag as p;
+    for (name, got, frozen) in [
+        ("D_LEGACY_CLASS", p::D_LEGACY_CLASS, 0x01A8),
+        ("LG_FROM", p::LG_FROM, 0x01A9),
+        ("LG_CLASS", p::LG_CLASS, 0x01AA),
+    ] {
+        assert_eq!(got, frozen, "plane::{name}");
+        assert!(is_describe(got) && p::LIST.contains(&got), "plane::{name}");
+    }
+}
+
+/// DESIGN-REVIEW E01-C11: the member-group position, beside D_UPSTREAM_PATH in the wide describe range.
+#[test]
+fn group_path() {
+    use plane::tag as p;
+    assert_eq!(p::D_GROUP_PATH, 0x4003);
+    assert!(is_describe(p::D_GROUP_PATH) && p::LIST.contains(&p::D_GROUP_PATH));
+    assert_eq!(
+        plane::CARRIER_DATAGRAM,
+        4,
+        "a rename moves no number (E01-C12)"
+    );
+}
+
+/// DESIGN-REVIEW E01-C7: the hook view names no plane; 0x119 is reserved, never reused.
+#[test]
+fn hook_view_names_no_plane() {
+    assert!(hook::RETIRED_VALUES.contains(&("S_PLANE", 0x119)));
+    for key in [
+        hook::S_CONTENT_TYPE,
+        hook::S_STAGE_MEMBER,
+        hook::S_GROUP,
+        hook::S_ROUTING_POLICY,
+    ] {
+        assert!(hook::RETIRED_VALUES.iter().all(|(_, v)| *v != key));
+    }
+}
+
+/// DESIGN-REVIEW E01-C9: a challenge may hold only `{public_url}` and `{mount}`.
+#[test]
+fn challenge_placeholders() {
+    for ok in [
+        "Scheme realm=\"x\"",
+        "Scheme realm=\"{public_url}\"",
+        "Scheme doc=\"{public_url}/x{mount}\"",
+    ] {
+        assert!(auth::challenge_ok(ok), "{ok}");
+    }
+    for bad in [
+        "",
+        "Scheme aud=\"{audience}\"",
+        "Scheme x=\"{mount\"",
+        "Scheme x=\"}\"",
+        "Scheme x=\"{{mount}}\"",
+    ] {
+        assert!(!auth::challenge_ok(bad), "{bad}");
+    }
+    assert!(!auth::challenge_ok(&"a".repeat(257)));
+}

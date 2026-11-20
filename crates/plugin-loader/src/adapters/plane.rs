@@ -114,6 +114,10 @@ pub struct PlaneDescribe {
     pub project_keys: Vec<Box<str>>,
     /// D_CONTENT_TYPE: the plane's content document name.
     pub content_type: Option<Box<str>>,
+    /// D_LEGACY_CLASS*: (legacy name, declared usage class), for migrate.
+    pub legacy_classes: Vec<(Box<str>, Box<str>)>,
+    /// D_GROUP_PATH*: RFC 6901 pointers to this plane's member groups (`*`-final), at most four.
+    pub group_paths: Vec<Box<str>>,
 }
 
 /// A 1.6 name: `[a-z]` then up to `max - 1` of `[a-z0-9]` and `extra`.
@@ -453,6 +457,43 @@ pub fn decode_describe(
                 }
                 d.refusal_envelope_routes.push(h.route);
             }
+            t::D_LEGACY_CLASS => {
+                let bad = DescribeInvalid("describe.legacy_class");
+                let mut parts = Records::new(rec.body);
+                let mut text = |tag: u16| -> Result<&str, DescribeInvalid> {
+                    let r = parts.next().ok_or(bad)?.map_err(|_| bad)?;
+                    if r.tag != tag {
+                        return Err(bad);
+                    }
+                    r.text().map_err(|_| bad)
+                };
+                let (from, class) = (text(t::LG_FROM)?, text(t::LG_CLASS)?);
+                if parts.next().is_some()
+                    || !word_ok(from, 64)
+                    || class_text(class.as_bytes()).is_err()
+                    || d.legacy_classes.len() == 64
+                    || d.legacy_classes.iter().any(|(f, _)| f.as_ref() == from)
+                {
+                    return Err(bad);
+                }
+                d.legacy_classes.push((from.into(), class.into()));
+            }
+            t::D_GROUP_PATH => {
+                let bad = DescribeInvalid("describe.group_path");
+                let pointer = rec.text().map_err(|_| bad)?;
+                let path = crate::upstream_paths::tokens(pointer).ok_or(bad)?;
+                let starred = path.last().map(String::as_str) == Some("*")
+                    && !path[..path.len() - 1].iter().any(|t| t == "*");
+                let overlaps = d.group_paths.iter().any(|prior| {
+                    let prior = crate::upstream_paths::tokens(prior).unwrap_or_default();
+                    let n = prior.len().min(path.len());
+                    prior[..n] == path[..n]
+                });
+                if !starred || overlaps || d.group_paths.len() == 4 {
+                    return Err(bad);
+                }
+                d.group_paths.push(pointer.into());
+            }
             t::D_CONTENT_TYPE => {
                 let bad = DescribeInvalid("describe.content_type");
                 let name = rec.text().map_err(|_| bad)?;
@@ -556,6 +597,14 @@ pub fn decode_describe(
         return Err(DescribeInvalid("describe.probes"));
     }
     d.usage_classes = usage_classes.into();
+    // D_LEGACY_CLASS maps a legacy name onto a class this plane declares, never onto one it does not.
+    if !d
+        .legacy_classes
+        .iter()
+        .all(|(_, class)| d.usage_classes.iter().any(|u| u.class == *class))
+    {
+        return Err(DescribeInvalid("describe.legacy_class"));
+    }
     d.attempt_classes = attempt_classes.into();
     Declaration::new(facts, &d.usage_classes, &d.attempt_classes)
         .map_err(|_| DescribeInvalid("describe.attempt_class"))?;
@@ -1006,7 +1055,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         }
         t::UP_CARRIER => {
             let c: p::UpCarrier = rec.pod()?;
-            check(c.carrier <= p::CARRIER_RTC && c.outbound <= p::OUTBOUND_NONE)?;
+            check(c.carrier <= p::CARRIER_DATAGRAM && c.outbound <= p::OUTBOUND_NONE)?;
             PlaneOut::UpCarrier {
                 carrier: c.carrier,
                 outbound: c.outbound,
@@ -1020,7 +1069,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::UP_CUT => empty(PlaneOut::UpCut)?,
         t::UP_NEW => {
             let n: p::UpNew = rec.pod()?;
-            check(n.exchange >= 1 && n.carrier <= p::CARRIER_RTC)?;
+            check(n.exchange >= 1 && n.carrier <= p::CARRIER_DATAGRAM)?;
             check(n.outbound <= p::OUTBOUND_NONE && n._r == 0)?;
             PlaneOut::UpNew {
                 exchange: n.exchange,

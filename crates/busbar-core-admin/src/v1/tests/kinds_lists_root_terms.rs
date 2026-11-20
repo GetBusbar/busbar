@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! ARCH-E14 red-first (D4, D4b): the admin API reports what the planes declared, in kind terms.
+//! ARCH-E14 red-first (D4): the admin API reports what the planes declared, in kind terms.
 //! `/kinds` names each plane's root config term from its own declaration (core holds no list of
 //! them), and `/usage` reports counts per declared class, with no token fields of its own.
 
@@ -56,8 +56,9 @@ fn kinds_lists_root_terms_from_declarations() {
     assert_eq!(terms, ["pools", "tools", "agents", "decisions", "streams"]);
 }
 
-/// `/usage` counts ride in `classes` (the plane's declared units); core serves no token field and
-/// no model dimension (D3, D4b).
+/// `/usage` counts ride in `classes` (the plane's declared units) and rows name a `member`; core
+/// serves no token field and no model dimension (D3, D4b; owner, 19 Nov: nothing is locked before
+/// 1.6.0 ships).
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn kinds_lists_root_terms_usage_has_no_token_fields() {

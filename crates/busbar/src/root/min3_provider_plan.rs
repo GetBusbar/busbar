@@ -168,25 +168,14 @@ pub(crate) fn capture(
             .get("protocol")
             .and_then(|protocol| protocol.as_str())
             .ok_or("catalog provider protocol is missing")?;
-        // ARCH-PLAN D2: an outbound auth instance owns its settings. Core copies no provider key into them,
-        // so a 1.5.5 entry still carrying one is refused (never silently dropped) until migrate moves it.
-        for (key, set) in [
-            ("token_url", provider.token_url.is_some()),
-            ("scope", provider.scope.is_some()),
-            ("subject", provider.subject.is_some()),
-        ] {
-            if set {
-                return Err(format!(
-                    "`providers.{name}.{key}` is a setting of the outbound auth instance bound by \
-                     `providers.{name}.auth`; move it into that instance's `settings` (`busbar migrate` does)"
-                ));
-            }
-        }
         providers.push(ProviderView {
             name,
             protocol,
             auth: auth.as_view(),
             has_api_key: !provider.api_key.is_none(),
+            token_url: provider.token_url.as_deref(),
+            scope: provider.scope.as_deref(),
+            subject: provider.subject.as_deref(),
         });
     }
     let members: Vec<_> = catalogs

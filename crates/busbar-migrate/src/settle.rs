@@ -8,7 +8,8 @@
 //! reload it is the seam's patch-writer edit of the same answer.
 //!
 //! UPSTREAM fragments are retired by UPSTREAMS-DECLARED r3. LIMITS (empty name, once) is validated and filed nowhere (the plugin's answer is applied in
-//! memory at its open); TRUST_APPROVAL and ROUTE_MEDIA are filed nowhere either (no key in the grammar). LIFT (empty name, one JSON pointer, once per
+//! memory at its open); TRUST_APPROVAL (a plane instance's only) is filed at core's `trust.<instance>.<name>`;
+//! ROUTE_MEDIA is filed nowhere (no key in the grammar). LIFT (empty name, one JSON pointer, once per
 //! pointer) moves a literal secret out of the settings bag into a planned 0600 secret file under the
 //! config directory and leaves a `{file: <path>}` reference; the value never enters a report. Any
 //! other section, and any fragment at all on a stamped boot (a current config moves nothing), refuses
@@ -581,7 +582,10 @@ pub fn apply_settled(
         for frag in &answer.core_cfg {
             match frag.section {
                 section::LIMITS | section::LIFT => {}
-                section::TRUST_APPROVAL | section::ROUTE_MEDIA => {
+                section::TRUST_APPROVAL => {
+                    file_trust_approval(root, answer, frag, &mut report)?;
+                }
+                section::ROUTE_MEDIA => {
                     report.push(format!(
                         "{shown}: instance {index}'s core config section {} is not filed: \
                          the grammar has no key for it",
@@ -606,6 +610,71 @@ pub fn apply_settled(
         report,
         secrets,
     })
+}
+
+/// TRUST_APPROVAL (IF §12.10, §12.14): file one approval of a plane instance at `trust.<instance>.<name>`,
+/// core's top-level `trust` key (`name` = the instance's configured upstream). Only a plane instance has
+/// counterparties, so any other instance's answer refuses. The value is filed verbatim; its grammar, and
+/// whether `name` is an upstream the instance has, are the boot's strict parse of the planned document
+/// (`Check`), which runs before anything is written. An approval already held there with another value is
+/// the operator's and is never overwritten. The report names the place, never the value.
+fn file_trust_approval(
+    root: &mut Pairs,
+    answer: &Settled,
+    frag: &CoreCfg,
+    report: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    const KEY: &str = "trust";
+    let index = answer.index;
+    let (BagPlacement::Block, [instance]) = (answer.placement, answer.path.as_slice()) else {
+        return Err(refuse(
+            index,
+            "answered a trust approval (core config section 2), which only a plane instance has: \
+             no other kind has counterparties",
+        ));
+    };
+    let name = frag.name.as_str();
+    if name.trim().is_empty() {
+        return Err(refuse(
+            index,
+            "answered a trust approval that names no upstream",
+        ));
+    }
+    if root.get_key(KEY).is_none() {
+        schema_insert(root, KEY, Value::Map(Vec::new()));
+    }
+    let Some(Value::Map(trust)) = root.get_key_mut(KEY) else {
+        return Err(refuse(index, "`trust` is not a mapping of this document"));
+    };
+    if trust.get_key(instance.as_str()).is_none() {
+        trust.push((Value::from(instance.as_str()), Value::Map(Vec::new())));
+    }
+    let Some(Value::Map(approvals)) = trust.get_key_mut(instance.as_str()) else {
+        return Err(refuse(
+            index,
+            &format!("`trust.{instance}` is not a mapping of this document"),
+        ));
+    };
+    match approvals.get_key(name) {
+        Some(held) if yaml::same_tree(held, &frag.value) => {}
+        Some(_) => {
+            return Err(refuse(
+                index,
+                &format!(
+                    "`trust.{instance}.{name}` already holds another approval; the operator's \
+                     approval is never overwritten"
+                ),
+            ));
+        }
+        None => {
+            approvals.push((Value::from(name), frag.value.clone()));
+            report.push(format!(
+                "{instance}: instance {index}'s trust approval for upstream `{name}` is filed at \
+                 `trust.{instance}.{name}`"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// 5a: write each planned secret file (`O_EXCL`, 0600, fsynced). A file already there with the same
