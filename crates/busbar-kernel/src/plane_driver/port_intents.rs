@@ -30,9 +30,9 @@ use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_RATE_LIMITED, R_UN
 use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
 use busbar_plugin_abi::plane::{
     CONNECT_BEGIN, CONNECT_REVOKE, CONNECT_STATUS, CONN_NONE, CONN_PENDING, CONN_REFUSED,
-    DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, LK_CALLER, LK_CHAIN, LK_PREFIX, MINT_ONCE,
+    DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, ISSUE_ONCE, LK_CALLER, LK_CHAIN, LK_PREFIX, MINT_ONCE,
     OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_CONNECT, P_ENTITLE, P_ERROR, P_JUDGED, P_LOOKUP,
-    P_MINTED, P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SIGNAL, P_SIGNED, P_STORE_FAILED, P_TRUST,
+    P_ISSUED, P_MINTED, P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SIGNAL, P_SIGNED, P_STORE_FAILED, P_TRUST,
     P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_MALFORMED_ROOT, SIGN_JWS_DETACHED, TRUST_SERVES,
     TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
 };
@@ -40,7 +40,7 @@ use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, 
 use busbar_plugin_abi::types::KindCode;
 use busbar_ports::codec::plane::{
     encode_chain_state, encode_chan_attach, encode_committed, encode_connect_answers,
-    encode_entitle_answers, encode_judged, encode_lookup_hits, encode_minted, encode_observed,
+    encode_entitle_answers, encode_issued, encode_judged, encode_lookup_hits, encode_minted, encode_observed,
     encode_refusal, encode_signed, encode_trust_answers, encode_work_answers, SignedAnswer,
 };
 use busbar_ports::plane::{ObservedAnswer, TrustAnswer, TrustItem, WorkAnswer};
@@ -1425,6 +1425,77 @@ impl<'h> Resolver<'h> {
                 Err(status) => encode_minted(reply, &[(*check, *status, 0, "")]),
             };
             debug_assert!(put.is_ok(), "MINTED records fit a Reply");
+        }
+        reply
+    }
+
+    /// The I_ISSUED of every I_ISSUE_FOR_RESOURCE of the answer, in intent order; `None` when it has none.
+    ///
+    /// Core issues only to a verified caller that is not the anonymous principal and that holds the grant of the
+    /// very resource the credential is good for: the ENTITLE judgement, asked here by core whatever the plane
+    /// asked before, so a plane can never obtain a credential for a resource its caller is not granted. Anything
+    /// else is `R_DENIED` and the ticket store is never asked (deny by default). The credential is sealed to the
+    /// caller as its subject and the resource as its scope, for the ticket door; it is handed to the plane in
+    /// I_ISSUED and nowhere else: the audit line names the route, the resource and the outcome, never the text.
+    async fn issues(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
+        let mut reply: Option<Reply> = None;
+        for intent in intents {
+            let Intent::Issue {
+                check,
+                flags,
+                ttl_s,
+                resource,
+                record,
+            } = intent
+            else {
+                continue;
+            };
+            let resource = lent.text(*resource);
+            let granted = match self.principal {
+                Some(p) if !self.anonymous && self.host.entitle(p.identity, resource) => Some(p),
+                _ => None,
+            };
+            let issued = match granted {
+                None => Err(R_DENIED),
+                Some(p) => {
+                    self.host
+                        .mint(TicketMint {
+                            subject: p.subject,
+                            scope: resource,
+                            audience: crate::auth::native_ticket::TICKET_DOOR,
+                            ttl_s: *ttl_s,
+                            once: flags & ISSUE_ONCE != 0,
+                            prefix: "",
+                            record: record.map_or(&[][..], |r| lent.bytes(r)),
+                        })
+                        .await
+                }
+            };
+            match &issued {
+                Ok((_, expires_at_s)) => tracing::info!(
+                    audit = "credential_issued",
+                    route = self.route,
+                    resource,
+                    expires_at_s,
+                    "a credential was issued for a resource the caller is granted"
+                ),
+                Err(status) => tracing::warn!(
+                    audit = "credential_refused",
+                    route = self.route,
+                    resource,
+                    status,
+                    granted = granted.is_some(),
+                    "a credential was not issued"
+                ),
+            }
+            let reply = reply.get_or_insert_with(Reply::new);
+            let put = match &issued {
+                Ok((credential, expires_at_s)) => {
+                    encode_issued(reply, &[(*check, 0, *expires_at_s, &**credential)])
+                }
+                Err(status) => encode_issued(reply, &[(*check, *status, 0, "")]),
+            };
+            debug_assert!(put.is_ok(), "I_ISSUED records fit a Reply");
         }
         reply
     }

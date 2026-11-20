@@ -56,6 +56,12 @@ pub(super) struct DataSettlement {
     retirement: Option<NativeTaskRetirement>,
     ran: bool,
     status: u16,
+    /// The dials the unit's walk made, as its session reported them.
+    attempts: u32,
+    /// The request's one arrival reading (`store::monotonic_ns`), what the answer is timed from.
+    arrived_ns: u64,
+    /// The reading at the answer's first body write: 0 until one is handed over.
+    first_write: Arc<std::sync::atomic::AtomicU64>,
     node: NativeNodeHandle,
     ordinary: Arc<NativeOrdinaryTerminalSlot>,
 }
@@ -128,6 +134,9 @@ impl DataSettlement {
             match work.await {
                 Ok(Ok(served)) => {
                     let (served, retirement) = served.into_parts();
+                    if let Served::Ran(ran) = &served {
+                        self.attempts = ran.attempts;
+                    }
                     self.ran = matches!(served, Served::Ran(_));
                     self.retirement = Some(retirement);
                     false
@@ -140,6 +149,9 @@ impl DataSettlement {
         } else {
             false
         };
+        // The answer's last frame is handed over once its delivery's terminal joined: the one
+        // reading that ends its timing.
+        let ended_ns = busbar_kernel::store::monotonic_ns();
         if snapshot.terminal.is_none() || delivery.reader().snapshot() != *snapshot {
             return Err(InputError::Invalid);
         }

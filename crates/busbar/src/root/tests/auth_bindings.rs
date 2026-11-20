@@ -36,7 +36,23 @@ fn an_unbound_node_binds_no_authority() {
     assert!(bindings.revocations().is_none());
 }
 
+/// What process start hands the kernel: the start stage publishes the admitted auth images'
+/// operator claims (`publish_operator`, here over this build's linked images), then the root binds
+/// the operator from them.
 fn hand_in_the_root_words() {
+    static PUBLISHED: std::sync::Once = std::sync::Once::new();
+    PUBLISHED.call_once(|| {
+        let process = crate::root::boot::images::process().expect("the process plugin resources");
+        crate::root::boot::images::fixture(
+            &process,
+            &busbar_kernel::config::PluginsCfg {
+                enabled: false,
+                ..Default::default()
+            },
+        )
+        .expect("the linked images describe")
+        .publish_operator();
+    });
     busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
 }
 

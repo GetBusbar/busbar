@@ -458,11 +458,15 @@ pub(crate) const NATIVE_PULSE_CANDIDATES: usize = 64;
 impl NativeNodeHandle {
     /// Registered output: its genuine terminal reader snapshot is the physical retirement proof.
     /// A successfully delivered stream retires at delivery and receives no carrier notice.
-    /// `delivery` is the same final verdict's record, which the unit's line seals.
+    /// `delivery` is the same final verdict's record, which the unit's line seals; `answered` is
+    /// what the caller was answered (its status and timing) and `attempts` the dials its walk
+    /// made, sealed on the same line.
     pub(crate) fn delivered(
         &self,
         snapshot: &DeliverySnapshot,
         delivery: Option<busbar_kernel_audit::DeliveryFacts>,
+        answered: super::Measured,
+        attempts: u32,
         work_ran: bool,
         work_failed: bool,
     ) -> Result<(), InputError> {
@@ -477,6 +481,11 @@ impl NativeNodeHandle {
         };
         self.with_native(|native| {
             native.freeze_terminal(outcome, snapshot.first_payload_written)?;
+            // One answer, measured once: the first delivery's readings stay. Lock order Node
+            // entry -> post, as the seal takes them.
+            if !native.delivered {
+                native.post.answered(self.key, answered, attempts);
+            }
             native.delivered = true;
             // The first verdict stays: one answer has one delivery.
             if native.delivery.is_none() {

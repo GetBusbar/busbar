@@ -12,11 +12,11 @@ use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_NOT_FOUND, R_UNSUPPORTED};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::{
-    CommittedRec, ConnectAns, LookupHit, MintedRec, ObsReceipt, ObsScopeAns, RefusalRec, SignedRec,
+    CommittedRec, ConnectAns, IssuedRec, LookupHit, MintedRec, ObsReceipt, ObsScopeAns, RefusalRec, SignedRec,
     TrustAns, TrustItemState, UsageRec, WorkAns, CONNECT_BEGIN, CONNECT_STATUS, CONN_READY,
     CONN_REFUSED, DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED, DISTRUST_NONE,
-    DISTRUST_NOT_APPROVED, DISTRUST_UNSIGHTED, FROM_CORE, JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE,
-    LK_CALLER, LK_PREFIX, MINT_ONCE, OBS_ATTACH, OBS_CREATE, OBS_FINAL, OBS_READY, OBS_REFUSED,
+    DISTRUST_NOT_APPROVED, DISTRUST_UNSIGHTED, FROM_CORE, ISSUE_ONCE, JUDGE_REFUSE_PRIVATE,
+    JUDGE_RESOLVE, LK_CALLER, LK_PREFIX, MINT_ONCE, P_ISSUED, OBS_ATTACH, OBS_CREATE, OBS_FINAL, OBS_READY, OBS_REFUSED,
     P_COMMITTED, P_CONNECT, P_ENTITLE, P_JUDGED, P_LOOKUP, P_MINTED, P_OBSERVED, P_RENDEZVOUS,
     P_RV_FAILED, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_ALGORITHM,
     SIGNED_VERIFIED, SIGN_JWS_COMPACT, SIGN_JWS_DETACHED, TRUST_SERVES, TRUST_STATE, TS_APPROVED,
@@ -136,6 +136,11 @@ enum It {
     },
     Sign {
         flags: u32,
+    },
+    /// I_ISSUE_FOR_RESOURCE for `resource`, single use.
+    Issue {
+        resource: &'static str,
+        record: Option<&'static [u8]>,
     },
     Connect {
         op: u32,
@@ -288,6 +293,13 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 check: 6,
                 flags: *flags,
                 payload: b"card",
+            }),
+            It::Issue { resource, record } => sink(PlaneOut::IssueForResource {
+                check: 9,
+                flags: ISSUE_ONCE,
+                ttl_s: 600,
+                resource,
+                record: *record,
             }),
             It::Connect { op, return_to } => sink(PlaneOut::Connect {
                 check: 7,
