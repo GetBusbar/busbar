@@ -558,8 +558,13 @@ pub(crate) async fn build_on_store(
             .await
             .map_err(|error| native_open_error(error.to_string()))?;
     }
+    let heads = durability
+        .journal
+        .audit_heads()
+        .await
+        .map_err(native_open_error)?;
     durability
-        .resume_audit(&records)
+        .resume_audit(&records, heads)
         .map_err(native_open_error)?;
     findings.extend(
         durability
