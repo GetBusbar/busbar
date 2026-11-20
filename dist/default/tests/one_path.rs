@@ -1,0 +1,942 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! THE ONE PATH (BOUNDARY-AUDIT rule 8, R-ONE-PATH; ONE-PATH.md): every governed action takes the
+//! same path, whichever plane the request rides: Authenticate, Verify, Approve, Admit, Route,
+//! Audit. One parameterised run over EVERY plane the default distribution links, under
+//! `auth.chain: [anonymous]` with no `public_url`, through the real binary. Each case is one step,
+//! asserted identically for every plane; a plane that takes another path fails the case by name.
+//!
+//! - `auth_anonymous_every_plane`: served as the anonymous principal, granted only by
+//!   `role_bindings.anonymous`.
+//! - `verify_every_plane`: the destination is verified against what the operator approved: a
+//!   destination whose TLS identity moved from the one written with it is refused, and never sent
+//!   a request byte, on every plane alike.
+//! - `approve_same_grammar_every_plane`: one grant grammar, `allowed_<kind>s` over the kinds the
+//!   planes declare; absent grants nothing, on every plane alike.
+//! - `admit_audit_same_row_every_plane`: one unit record shape, usage as (unit, count).
+//! - `route_one_walk_every_plane`: one member walk; the lane is `<plane>/<member>`, a direct
+//!   member request and a named-group request alike.
+//! - `empty_chain_same_refusal_every_plane`: `auth.chain: []` is refused at load with one text,
+//!   whichever planes are configured.
+
+#![cfg(unix)]
+#![cfg(all(
+    linked_section_pools,
+    linked_section_tools,
+    linked_section_agents,
+    linked_section_decisions,
+    linked_section_streams
+))]
+
+mod common;
+mod e2e_support;
+
+use std::collections::BTreeSet;
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use e2e_support::{bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES};
+use serde_json::{json, Value};
+
+/// The operator's token, and its SHA-256 as the admin-tokens plugin's settings state it.
+const ADMIN_TOKEN: &str = "one-path-test-admin-token";
+const ADMIN_TOKEN_SHA256: &str = "9e5b1c3f0d1d0b5d1e5f7f5b0d8f2b1c6c0e7a4d4b0f6f1e3c2b9a8d7e6f5a4b";
+
+/// The MCP session revision the tests open, and the tool every registration serves.
+const REVISION: &str = "2025-06-18";
+const TOOL: &str = "ping";
+const TOOL_DESCRIPTION: &str = "Returns the label it was given.";
+
+/// The plane instances the default distribution links, by the root term each declares.
+const PLANES: [&str; 5] = ["llm", "decisions", "streaming", "a2a", "mcp"];
+
+/// The refusal every plane answers for a destination that is not verified (`R_NOT_TRUSTED`).
+const NOT_TRUSTED: u16 = 403;
+
+// ── the node ─────────────────────────────────────────────────────────────────────────────────
+
+struct Node {
+    child: std::process::Child,
+    dir: PathBuf,
+    data: u16,
+    admin: u16,
+    log: PathBuf,
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if std::thread::panicking() {
+            eprintln!("--- the node's log:\n{}", self.log());
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Node {
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    fn operator(&self, method: &str, path: &str) -> Reply {
+        let operator = bearer(ADMIN_TOKEN);
+        send(
+            self.admin,
+            method,
+            path,
+            &[("Authorization", operator.as_str())],
+            &[],
+        )
+    }
+}
+
+fn fixture_dir(tag: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-one-path-{tag}-{}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos()),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("the deployment's directory");
+    dir
+}
+
+/// One upstream data source the deployment registers beyond the base one: its name, its URL and
+/// the TLS identity written with it (the key pin and the CA it chains to).
+struct Destination {
+    name: &'static str,
+    port: u16,
+    pin: String,
+    ca_pem: String,
+}
+
+/// What one deployment writes: the chain, the anonymous caller's grant, and the destinations of
+/// each plane beyond the base LLM provider `mock` (plaintext loopback, model `test-model`, pools
+/// `e2e` and `other`).
+struct Shape<'a> {
+    chain: &'a str,
+    binding: &'a str,
+    /// Providers-library entries; each gets the model `<name>-model` and the pool `<name>`.
+    providers: &'a [Destination],
+    /// MCP registrations (`tools:`).
+    tools: &'a [Destination],
+    /// A2A registrations (`a2a.agents`).
+    agents: &'a [Destination],
+}
+
+fn yaml_text(text: &str) -> String {
+    serde_json::to_string(text).expect("a YAML-compatible string")
+}
+
+/// The registration body every plane's destination is written with: the URL, the key pin and the
+/// CA, the same core fields for every plane (ARCH-PLAN D2, D2a).
+fn registration(indent: &str, d: &Destination, path: &str) -> String {
+    format!(
+        "{indent}{name}:\n{indent}  url: \"https://127.0.0.1:{port}{path}\"\n\
+         {indent}  pin: {{ mechanism: cert_spki, key: \"{pin}\" }}\n\
+         {indent}  tls: {{ ca_cert_pem: {ca} }}\n",
+        name = d.name,
+        port = d.port,
+        pin = d.pin,
+        ca = yaml_text(&d.ca_pem),
+    )
+}
+
+fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shape<'_>) -> PathBuf {
+    let mut catalog = format!(
+        "mock:\n  protocol: openai\n  base_url: \"{}\"\n  error_map: {{}}\n",
+        base.url("")
+    );
+    let mut keyed = "  mock:\n    api_key: { env: MOCK_KEY }\n".to_owned();
+    let mut models = "  test-model:\n    provider: mock\n".to_owned();
+    let mut pools = "  e2e:\n    members:\n      - { model: test-model }\n  other:\n    members:\n      - { model: test-model }\n".to_owned();
+    for d in shape.providers {
+        catalog.push_str(&format!(
+            "{name}:\n  protocol: openai\n  base_url: \"https://127.0.0.1:{port}\"\n  error_map: {{}}\n",
+            name = d.name,
+            port = d.port
+        ));
+        keyed.push_str(&format!(
+            "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n    tls:\n      pin_spki: [\"{pin}\"]\n      trust: {ca}\n",
+            name = d.name,
+            pin = d.pin,
+            ca = yaml_text(&d.ca_pem),
+        ));
+        models.push_str(&format!(
+            "  {name}-model:\n    provider: {name}\n",
+            name = d.name
+        ));
+        pools.push_str(&format!(
+            "  {name}:\n    members:\n      - {{ model: {name}-model }}\n",
+            name = d.name
+        ));
+    }
+    std::fs::write(dir.join("providers.yaml"), catalog).expect("write providers.yaml");
+
+    let digest = tool_digest(TOOL, TOOL_DESCRIPTION, &ping_schema());
+    let mut tools = String::new();
+    for d in shape.tools {
+        tools.push_str(&registration("  ", d, "/mcp"));
+        tools.push_str(&format!(
+            "    verify_ttl: \"0s\"\n    tools_allow:\n      {TOOL}:\n        schema_hash: \"{digest}\"\n        description: \"{TOOL_DESCRIPTION}\"\n"
+        ));
+    }
+    let tools = if tools.is_empty() {
+        String::new()
+    } else {
+        format!("mcp:\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\ntools:\n{tools}")
+    };
+    let mut agents = String::new();
+    for d in shape.agents {
+        agents.push_str(&registration("    ", d, "/a2a"));
+    }
+    let agents = if agents.is_empty() {
+        String::new()
+    } else {
+        format!("a2a:\n  agents:\n{agents}")
+    };
+
+    let path = dir.join("config.yaml");
+    std::fs::write(
+        &path,
+        format!(
+            r#"config_version: 1
+listen: "127.0.0.1:{data}"
+admin_listen: "127.0.0.1:{admin}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_require_mtls: false
+store: {{module: memory}}
+identity-providers:
+  admin-tokens:
+    module: admin-tokens
+    settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
+auth:
+  chain: {chain}
+  admin_auth: [admin-tokens]
+  role_bindings:
+    anonymous:
+      "*": {binding}
+providers:
+{keyed}models:
+{models}pools:
+{pools}# The base upstream is plaintext loopback: only the llm plane's own audited acceptance admits that dial.
+llm:
+  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
+{streams}{tools}{agents}"#,
+            chain = shape.chain,
+            binding = shape.binding,
+            streams = streams_section(""),
+        ),
+    )
+    .expect("write config.yaml");
+    path
+}
+
+fn busbar(config: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(common::boot::exe());
+    command
+        .args(args)
+        .env("BUSBAR_CONFIG", config)
+        .env_remove("BUSBAR_PROVIDERS")
+        .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
+        .env("MOCK_KEY", "k")
+        .env("RUST_LOG", "info");
+    command
+}
+
+/// Boots `shape` (no `public_url`), and has the operator approve every MCP registration it writes.
+/// `Err` carries the node's log when it does not serve.
+fn boot(tag: &str, base: &Scripted, shape: &Shape<'_>) -> Result<Node, String> {
+    let dir = fixture_dir(tag);
+    let data = common::boot::free_port();
+    let admin = common::boot::free_port();
+    let config = write_config(&dir, data, admin, base, shape);
+    let log = dir.join("node.log");
+    let out = std::fs::File::create(&log).expect("the node's log");
+    let child = busbar(&config, &[])
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().expect("the node's log, twice"))
+        .stderr(out)
+        .spawn()
+        .expect("spawn busbar");
+    let mut node = Node {
+        child,
+        dir,
+        data,
+        admin,
+        log,
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(status) = node.child.try_wait().expect("try_wait") {
+            return Err(format!("the node did not boot ({status:?}):\n{}", node.log()));
+        }
+        if common::boot::log_shows_data_and_admin_listening(&node.log())
+            && common::boot::healthz_answers(node.data)
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("the node never served:\n{}", node.log()));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for d in shape.tools {
+        // A registration whose identity does not verify cannot be approved; what it answers is
+        // the Verify case's to judge, through the data path.
+        let _ = node.operator("POST", &format!("/api/v1/admin/tools/{}/connect", d.name));
+    }
+    Ok(node)
+}
+
+/// `--validate` on `shape`: the exit code and everything it printed.
+fn validate(tag: &str, base: &Scripted, shape: &Shape<'_>) -> (Option<i32>, String) {
+    let dir = fixture_dir(tag);
+    let config = write_config(
+        &dir,
+        common::boot::free_port(),
+        common::boot::free_port(),
+        base,
+        shape,
+    );
+    let out = busbar(&config, &["--validate"])
+        .output()
+        .expect("run busbar --validate");
+    let _ = std::fs::remove_dir_all(&dir);
+    (
+        out.status.code(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+// ── the planes' requests: one request per plane, at one target ───────────────────────────────
+
+fn post(port: u16, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
+    let mut all = vec![("Content-Type", "application/json")];
+    all.extend_from_slice(headers);
+    send(port, "POST", path, &all, body.as_bytes())
+}
+
+const ACCEPT: (&str, &str) = ("Accept", "application/json, text/event-stream");
+
+fn mcp(port: u16, session: Option<&str>, method: &str, params: Value) -> Reply {
+    let mut headers = vec![ACCEPT];
+    if let Some(id) = session {
+        headers.push(("Mcp-Session-Id", id));
+        headers.push(("MCP-Protocol-Version", REVISION));
+    }
+    post(
+        port,
+        "/mcp",
+        &headers,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string(),
+    )
+}
+
+/// One request of `plane` at `target` (a pool for the planes that walk pools, an agent or an MCP
+/// registration otherwise), as an anonymous caller.
+fn request(node: &Node, plane: &str, target: &str) -> Reply {
+    match plane {
+        "llm" => post(
+            node.data,
+            "/v1/chat/completions",
+            &[],
+            &json!({ "model": target, "messages": [{ "role": "user", "content": "hi" }] })
+                .to_string(),
+        ),
+        "decisions" => post(
+            node.data,
+            "/v1/systemone",
+            &[],
+            &json!({ "model": target, "state": { "amount": 7 } }).to_string(),
+        ),
+        "streaming" => post(
+            node.data,
+            "/v1/realtime/client_secrets",
+            &[],
+            &json!({ "session": { "type": "realtime", "model": target } }).to_string(),
+        ),
+        "a2a" => post(
+            node.data,
+            &format!("/a2a/agents/{target}"),
+            &[],
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
+                "message": { "role": "user", "parts": [{ "kind": "text", "text": "hi" }],
+                             "messageId": "m1" },
+            } })
+            .to_string(),
+        ),
+        "mcp" => {
+            let opened = mcp(
+                node.data,
+                None,
+                "initialize",
+                json!({ "protocolVersion": REVISION, "capabilities": {},
+                        "clientInfo": { "name": "one-path", "version": "1" } }),
+            );
+            let Some(session) = opened.header("mcp-session-id").map(str::to_owned) else {
+                return opened;
+            };
+            mcp(
+                node.data,
+                Some(&session),
+                "tools/call",
+                json!({ "name": format!("{target}_{TOOL}"), "arguments": { "label": target } }),
+            )
+        }
+        other => panic!("no request is written for plane `{other}`"),
+    }
+}
+
+fn admission_refused(reply: &Reply) -> bool {
+    ADMISSION_STATUSES.contains(&reply.status)
+}
+
+/// Whether a reply is a success: a 2xx whose body carries no in-band error (JSON-RPC planes answer
+/// some refusals inside a 200).
+fn succeeded(reply: &Reply) -> bool {
+    if !(200..300).contains(&reply.status) {
+        return false;
+    }
+    let body: Value = serde_json::from_str(&reply.text()).unwrap_or(Value::Null);
+    body.get("error").is_none() && body.pointer("/result/isError") != Some(&Value::Bool(true))
+}
+
+// ── TLS destinations: one CA, leaf keys the test chooses ─────────────────────────────────────
+
+use busbar_contract::crypto::testing::rcgen;
+
+struct Ca {
+    issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
+    pem: String,
+}
+
+impl Ca {
+    fn new() -> Ca {
+        let key = rcgen::KeyPair::generate().expect("a CA key");
+        let mut params = rcgen::CertificateParams::new(Vec::new()).expect("CA parameters");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let cert = params.self_signed(&key).expect("the CA certificate");
+        Ca {
+            pem: cert.pem(),
+            issuer: rcgen::Issuer::new(params, key),
+        }
+    }
+}
+
+/// A leaf key for `127.0.0.1` and its key pin (the SHA-256 of its SubjectPublicKeyInfo).
+struct Leaf {
+    key: rcgen::KeyPair,
+    pin: String,
+}
+
+impl Leaf {
+    fn new() -> Leaf {
+        use rcgen::PublicKeyData as _;
+        let key = rcgen::KeyPair::generate().expect("a leaf key");
+        let pin = busbar_contract::transport::trust::key_pin(&key.subject_public_key_info());
+        Leaf { key, pin }
+    }
+}
+
+/// A far end on a loopback TLS socket presenting `presented`, answering every plane's request,
+/// and keeping the HTTP requests that reached it (`method path`).
+struct TlsServer {
+    port: u16,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl TlsServer {
+    fn start(ca: &Ca, presented: &Leaf) -> TlsServer {
+        let leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])
+            .expect("the leaf SAN")
+            .signed_by(&presented.key, &ca.issuer)
+            .expect("the leaf certificate");
+        let tls = busbar_contract::crypto::tls::server_config(|b| {
+            b.with_no_client_auth().with_single_cert(
+                vec![leaf.der().clone()],
+                rustls_pki_types::PrivateKeyDer::try_from(presented.key.serialize_der())
+                    .expect("leaf key DER"),
+            )
+        })
+        .expect("the far end's TLS configuration");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the far end");
+        let port = listener.local_addr().expect("its address").port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let (tls, kept) = (Arc::clone(&tls), Arc::clone(&kept));
+                std::thread::spawn(move || {
+                    let _ = conn.set_read_timeout(Some(Duration::from_secs(20)));
+                    let session = rustls::ServerConnection::new(tls).expect("a TLS session");
+                    answer(rustls::StreamOwned::new(session, conn), &kept);
+                });
+            }
+        });
+        TlsServer { port, seen }
+    }
+
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().expect("the requests").clone()
+    }
+
+    fn destination(&self, name: &'static str, pinned: &Leaf, ca: &Ca) -> Destination {
+        Destination {
+            name,
+            port: self.port,
+            pin: pinned.pin.clone(),
+            ca_pem: ca.pem.clone(),
+        }
+    }
+}
+
+fn answer(mut conn: rustls::StreamOwned<rustls::ServerConnection, TcpStream>, seen: &Mutex<Vec<String>>) {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        if conn.read_exact(&mut byte).is_err() {
+            return;
+        }
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let line = head.lines().next().unwrap_or("").to_owned();
+    let len = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    let mut body = vec![0; len];
+    if conn.read_exact(&mut body).is_err() {
+        return;
+    }
+    seen.lock()
+        .expect("the requests")
+        .push(line.rsplit_once(' ').map_or(line.clone(), |(l, _)| l.to_owned()));
+    let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let id = req.get("id").cloned().unwrap_or_default();
+    let answer = match req.get("method").and_then(Value::as_str) {
+        Some("tools/list") => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [{
+            "name": TOOL, "description": TOOL_DESCRIPTION, "inputSchema": ping_schema(),
+        }] } }),
+        Some("tools/call") => json!({ "jsonrpc": "2.0", "id": id, "result": {
+            "content": [{ "type": "text", "text": "ping" }], "isError": false,
+        } }),
+        Some(_) => json!({ "jsonrpc": "2.0", "id": id, "result": {
+            "kind": "message", "role": "agent", "messageId": "r1",
+            "parts": [{ "kind": "text", "text": "ok" }],
+        } }),
+        None => serde_json::from_str(&chat_answer(1, 1).to_string()).unwrap_or_default(),
+    };
+    let raw = answer.to_string();
+    let _ = write!(
+        conn,
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+         connection: close\r\n\r\n{raw}",
+        raw.len()
+    );
+    let _ = conn.flush();
+}
+
+fn ping_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "label": { "type": "string" } },
+        "additionalProperties": false,
+    })
+}
+
+fn canonical(value: &Value) -> String {
+    if let Some(map) = value.as_object() {
+        let mut members: Vec<(&String, &Value)> = map.iter().collect();
+        members.sort_by(|a, b| a.0.cmp(b.0));
+        let body: Vec<String> = members
+            .into_iter()
+            .map(|(k, v)| format!("{}:{}", Value::from(k.as_str()), canonical(v)))
+            .collect();
+        format!("{{{}}}", body.join(","))
+    } else if let Some(items) = value.as_array() {
+        let body: Vec<String> = items.iter().map(canonical).collect();
+        format!("[{}]", body.join(","))
+    } else {
+        value.to_string()
+    }
+}
+
+/// The approval digest of a tool (`tools.<server>.tools_allow.<tool>.schema_hash`).
+fn tool_digest(name: &str, description: &str, schema: &Value) -> String {
+    let mut h = busbar_contract::crypto::Sha256::new();
+    for part in [name, description, &canonical(schema)] {
+        h.update(&(part.len() as u64).to_be_bytes());
+        h.update(part.as_bytes());
+    }
+    format!("sha256:{}", hex::encode(h.finish()))
+}
+
+/// The grant naming every target the cases use, by the kind each plane declares.
+const FULL_BINDING: &str =
+    "{ allowed_pools: [e2e, good, moved], allowed_agents: [conformance-agent, good, moved], allowed_mcp_servers: [probe, good, moved] }";
+
+/// The node every non-Verify case boots: one MCP registration `probe` (plaintext-free TLS far end).
+fn standard(tag: &str, base: &Scripted, binding: &str) -> (Node, TlsServer) {
+    let ca = Ca::new();
+    let leaf = Leaf::new();
+    let far = TlsServer::start(&ca, &leaf);
+    let tools = [far.destination("probe", &leaf, &ca)];
+    let shape = Shape {
+        chain: "[anonymous]",
+        binding,
+        providers: &[],
+        tools: &tools,
+        agents: &[],
+    };
+    let node = boot(tag, base, &shape).unwrap_or_else(|log| panic!("{log}"));
+    (node, far)
+}
+
+/// Each plane's target within the standard node.
+fn target(plane: &str) -> &'static str {
+    match plane {
+        "a2a" => "conformance-agent",
+        "mcp" => "probe",
+        _ => "e2e",
+    }
+}
+
+// ── the cases ────────────────────────────────────────────────────────────────────────────────
+
+/// AUTHENTICATE: every plane serves a caller presenting no credential under `[anonymous]` with no
+/// `public_url`, within `role_bindings.anonymous`; and the same node shape with an anonymous
+/// binding that grants nothing refuses that caller on every plane.
+#[test]
+fn auth_anonymous_every_plane() {
+    let base = Scripted::start(200, &chat_answer(1, 1));
+    let mut failures = Vec::new();
+    {
+        let (node, _far) = standard("auth-granted", &base, FULL_BINDING);
+        for plane in PLANES {
+            let reply = request(&node, plane, target(plane));
+            if admission_refused(&reply) {
+                failures.push(format!(
+                    "{plane}: an anonymous caller within the binding is refused: {} {}",
+                    reply.status,
+                    reply.text()
+                ));
+            }
+        }
+    }
+    {
+        let (node, _far) = standard("auth-nothing", &base, "{}");
+        for plane in PLANES {
+            let reply = request(&node, plane, target(plane));
+            if succeeded(&reply) {
+                failures.push(format!(
+                    "{plane}: an anonymous caller the binding grants nothing is served: {} {}",
+                    reply.status,
+                    reply.text()
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// VERIFY: on every plane, a destination presenting the TLS identity written with it is served,
+/// and a destination whose identity moved (another key under the same CA) is refused like every
+/// other plane's, `R_NOT_TRUSTED`, before any request byte reaches it. One node per plane, so one
+/// plane's grammar cannot hide another's answer.
+#[test]
+fn verify_every_plane() {
+    let base = Scripted::start(200, &chat_answer(1, 1));
+    let mut failures = Vec::new();
+    for plane in PLANES {
+        let ca = Ca::new();
+        let (approved, moved_to) = (Leaf::new(), Leaf::new());
+        let good = TlsServer::start(&ca, &approved);
+        let moved = TlsServer::start(&ca, &moved_to);
+        let destinations = [
+            good.destination("good", &approved, &ca),
+            moved.destination("moved", &approved, &ca),
+        ];
+        let (providers, tools, agents): (&[Destination], &[Destination], &[Destination]) =
+            match plane {
+                "mcp" => (&[], &destinations, &[]),
+                "a2a" => (&[], &[], &destinations),
+                _ => (&destinations, &[], &[]),
+            };
+        let shape = Shape {
+            chain: "[anonymous]",
+            binding: FULL_BINDING,
+            providers,
+            tools,
+            agents,
+        };
+        let node = match boot(&format!("verify-{plane}"), &base, &shape) {
+            Ok(node) => node,
+            Err(log) => {
+                failures.push(format!(
+                    "{plane}: a destination written with its TLS identity does not load:\n{log}"
+                ));
+                continue;
+            }
+        };
+        let served = request(&node, plane, "good");
+        if admission_refused(&served) || good.seen().is_empty() {
+            failures.push(format!(
+                "{plane}: the verified destination is not served: {} {} (it saw {:?})",
+                served.status,
+                served.text(),
+                good.seen()
+            ));
+        }
+        let refused = request(&node, plane, "moved");
+        if !moved.seen().is_empty() {
+            failures.push(format!(
+                "{plane}: a destination whose identity moved was sent {:?}",
+                moved.seen()
+            ));
+        }
+        if succeeded(&refused) {
+            failures.push(format!(
+                "{plane}: a destination whose identity moved is served: {} {}",
+                refused.status,
+                refused.text()
+            ));
+        }
+        if matches!(plane, "llm" | "decisions" | "streaming") && refused.status != NOT_TRUSTED {
+            failures.push(format!(
+                "{plane}: a destination whose identity moved is not refused {NOT_TRUSTED} as an \
+                 untrusted counterparty: {} {}",
+                refused.status,
+                refused.text()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// APPROVE: one grant grammar. Each plane is granted by the `allowed_<kind>s` of the kind it
+/// declares and by nothing else: a binding that leaves one kind out refuses exactly the planes of
+/// that kind and serves the others, the same way for every kind.
+#[test]
+fn approve_same_grammar_every_plane() {
+    let base = Scripted::start(200, &chat_answer(1, 1));
+    let kinds: [(&str, &str, &[&str]); 3] = [
+        ("allowed_pools: [e2e]", "pool", &["llm", "decisions", "streaming"]),
+        ("allowed_agents: [conformance-agent]", "agent", &["a2a"]),
+        ("allowed_mcp_servers: [probe]", "mcp_server", &["mcp"]),
+    ];
+    let mut failures = Vec::new();
+    for (left_out, kind, planes_of_kind) in kinds {
+        let binding = format!(
+            "{{ {} }}",
+            kinds
+                .iter()
+                .filter(|(grant, _, _)| *grant != left_out)
+                .map(|(grant, _, _)| *grant)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let (node, _far) = standard(&format!("approve-no-{kind}"), &base, &binding);
+        for plane in PLANES {
+            let reply = request(&node, plane, target(plane));
+            let of_kind = planes_of_kind.contains(&plane);
+            if of_kind && succeeded(&reply) {
+                failures.push(format!(
+                    "{plane}: served with no `allowed_{kind}s` grant ({binding}): {} {}",
+                    reply.status,
+                    reply.text()
+                ));
+            }
+            if !of_kind && admission_refused(&reply) {
+                failures.push(format!(
+                    "{plane}: refused when only `allowed_{kind}s` is left out ({binding}): {} {}",
+                    reply.status,
+                    reply.text()
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The unit records sealed so far, once every plane in `planes` has at least one (by `instance`).
+fn records(node: &Node, planes: &[&str]) -> Result<Vec<Value>, String> {
+    let deadline = Instant::now() + e2e_support::WAIT;
+    loop {
+        let reply = node.operator("GET", "/api/v1/admin/records?limit=1000");
+        let page: Value = serde_json::from_str(&reply.text()).unwrap_or(Value::Null);
+        let items = page["items"].as_array().cloned().unwrap_or_default();
+        let missing: Vec<&str> = planes
+            .iter()
+            .copied()
+            .filter(|plane| {
+                !items
+                    .iter()
+                    .any(|r| r["instance"].as_str() == Some(*plane))
+            })
+            .collect();
+        if missing.is_empty() {
+            return Ok(items);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "no unit record of {missing:?} was sealed: {} {}",
+                reply.status,
+                reply.text()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The member-level keys a unit record states, sorted.
+fn keys(record: &Value) -> BTreeSet<String> {
+    record
+        .as_object()
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// ADMIT and AUDIT: one served request per plane leaves one unit record per plane, every record
+/// of one shape: the plane instance, its usage as (unit, count) pairs the plane declared, and no
+/// column of one plane's vocabulary (`model`, token counts).
+#[test]
+fn admit_audit_same_row_every_plane() {
+    let base = Scripted::start(200, &chat_answer(1, 1));
+    let (node, _far) = standard("admit", &base, FULL_BINDING);
+    for plane in PLANES {
+        let _ = request(&node, plane, target(plane));
+    }
+    let items = records(&node, &PLANES).unwrap_or_else(|why| panic!("{why}"));
+    let mut failures = Vec::new();
+    let mut shapes = BTreeSet::new();
+    for plane in PLANES {
+        for record in items.iter().filter(|r| r["instance"].as_str() == Some(plane)) {
+            shapes.insert(keys(record).into_iter().collect::<Vec<_>>().join(","));
+            if record.get("model").is_some() {
+                failures.push(format!("{plane}: the record has a `model` column: {record}"));
+            }
+            let pairs = record["usage"].as_array().cloned().unwrap_or_default();
+            let unit_count = |u: &Value| {
+                u.as_object().is_some_and(|m| {
+                    m.len() == 2 && m["unit"].is_string() && m["count"].is_u64()
+                })
+            };
+            if record["usage"].as_array().is_none() || !pairs.iter().all(unit_count) {
+                failures.push(format!(
+                    "{plane}: the record's usage is not (unit, count) pairs: {}",
+                    record["usage"]
+                ));
+            }
+        }
+    }
+    if shapes.len() != 1 {
+        failures.push(format!("the planes' records have {} shapes: {shapes:?}", shapes.len()));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ROUTE: one member walk. Every plane's record names its lane `<plane>/<member>`; on the plane
+/// that walks member groups, a request naming the member directly and one naming its group walk to
+/// the same lane.
+#[test]
+fn route_one_walk_every_plane() {
+    let base = Scripted::start(200, &chat_answer(1, 1));
+    let (node, _far) = standard("route", &base, FULL_BINDING);
+    for plane in PLANES {
+        let _ = request(&node, plane, target(plane));
+    }
+    let direct = request(&node, "llm", "test-model");
+    let items = records(&node, &PLANES).unwrap_or_else(|why| panic!("{why}"));
+    let mut failures = Vec::new();
+    for plane in PLANES {
+        for record in items.iter().filter(|r| r["instance"].as_str() == Some(plane)) {
+            let lane = record["target"].as_str().unwrap_or("");
+            let member = lane.strip_prefix(&format!("{plane}/")).unwrap_or("");
+            if member.is_empty() {
+                failures.push(format!(
+                    "{plane}: the lane is not `{plane}/<member>`: {:?}",
+                    record["target"]
+                ));
+            }
+        }
+    }
+    let llm_lanes: BTreeSet<&str> = items
+        .iter()
+        .filter(|r| r["instance"].as_str() == Some("llm"))
+        .filter_map(|r| r["target"].as_str())
+        .collect();
+    if admission_refused(&direct) || llm_lanes.len() != 1 {
+        failures.push(format!(
+            "llm: a direct member request and a group request walk to one lane: {} {}; lanes {llm_lanes:?}",
+            direct.status,
+            direct.text()
+        ));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `auth.chain: []` is refused at load with one text, whichever planes are configured: the same
+/// refusal with every plane's destinations written as with none.
+#[test]
+fn empty_chain_same_refusal_every_plane() {
+    let base = Scripted::start(200, &chat_answer(1, 1));
+    let ca = Ca::new();
+    let leaf = Leaf::new();
+    let far = TlsServer::start(&ca, &leaf);
+    let written = [far.destination("probe", &leaf, &ca)];
+    let none: &[Destination] = &[];
+    let shapes: [(&str, &[Destination], &[Destination], &[Destination]); 4] = [
+        ("base", none, none, none),
+        ("providers", &written, none, none),
+        ("tools", none, &written, none),
+        ("agents", none, none, &written),
+    ];
+    let mut refusals = BTreeSet::new();
+    let mut failures = Vec::new();
+    for (tag, providers, tools, agents) in shapes {
+        let shape = Shape {
+            chain: "[]",
+            binding: FULL_BINDING,
+            providers,
+            tools,
+            agents,
+        };
+        let (code, text) = validate(&format!("empty-{tag}"), &base, &shape);
+        if code == Some(0) {
+            failures.push(format!("{tag}: an empty chain loads:\n{text}"));
+        }
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("chain"))
+            .collect();
+        if lines.is_empty() {
+            failures.push(format!("{tag}: the refusal does not name the chain:\n{text}"));
+        }
+        refusals.insert(lines.join("\n"));
+    }
+    if refusals.len() != 1 {
+        failures.push(format!("the empty chain is refused {} ways: {refusals:?}", refusals.len()));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

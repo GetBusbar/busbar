@@ -1418,8 +1418,8 @@ impl NativeConnection {
     fn apply_last(&mut self) -> Result<Option<u64>, NativeFailure> {
         let outcome = self.apply_outbound()?;
         let opened = outcome.opened;
-        // A WebSocket upstream's body pieces are messages: a piece ends its frame only with MSG_FIN.
-        let messages = self.located.carrier == busbar_plugin_abi::plane::CARRIER_WEBSOCKET;
+        // A message-framing upstream's body pieces are messages: a piece ends its frame only with MSG_FIN.
+        let messages = self.frames_messages();
         let Self {
             session,
             streams,

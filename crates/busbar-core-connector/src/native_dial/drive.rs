@@ -511,9 +511,7 @@ impl NativeConnection {
         handed_back: Option<Slots>,
         destination_accepts: bool,
     ) -> Result<SecureVec, NativeFailure> {
-        if self.located.carrier == busbar_plugin_abi::plane::CARRIER_WEBSOCKET {
-            crate::outbound::upgraded::drop_handshake_lines(&mut head.fields);
-        }
+        crate::outbound::upgraded::drop_owned_lines(&self.carrier.owned_head, &mut head.fields);
         let slots = match handed_back {
             Some(slots) => slots,
             None => Slots::take_from(&mut head.fields).map_err(NativeFailure::outbound)?,
@@ -592,19 +590,20 @@ impl NativeConnection {
         self.wire.in_use().shares()
     }
 
-    /// The upstream frames messages, so its opening is an upgrade and its connection is never kept.
+    /// The upstream's transport declares that it frames messages (`D_MESSAGES`): its opening is an upgrade and
+    /// its connection is never kept.
     pub(crate) fn frames_messages(&self) -> bool {
-        self.located.carrier == busbar_plugin_abi::plane::CARRIER_WEBSOCKET
+        self.carrier.messages
     }
 
     /// REPLACES `reusable()`: live, no stream open, nothing queued, and the session has said
-    /// neither `CLOSE` nor `NO_NEW_STREAMS`. A WebSocket connection is never kept.
+    /// neither `CLOSE` nor `NO_NEW_STREAMS`. A message-framing connection is never kept.
     pub(super) fn session_reusable(&self) -> bool {
         self.live()
             && self.phase == Phase::Open
             && self.out.is_empty()
             && self.wire.in_use().idle()
-            && self.located.carrier != busbar_plugin_abi::plane::CARRIER_WEBSOCKET
+            && !self.frames_messages()
     }
 
     /// REPLACES the `self.inbox_held() >= INBOX_HELD_MAX` and `self.paused` tests of
