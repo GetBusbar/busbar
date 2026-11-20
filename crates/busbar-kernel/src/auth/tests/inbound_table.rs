@@ -691,13 +691,14 @@ fn the_refusal_rows() {
     );
 }
 
-/// The one 401 (gap G11, decision 12): identical bytes with and without a credential, on a route
-/// and on none; a JSON body; `WWW-Authenticate` always.
+/// The one 401 (gap G11, decision 12): the same status and body with and without a credential, on
+/// a route and on none; a JSON body; `WWW-Authenticate` always. RFC 6750 §3.1: a Bearer challenge
+/// to a caller whose presented credential was rejected carries `error="invalid_token"`, and one to
+/// a caller that presented none carries no `error`. Which check failed changes no byte.
 #[test]
 fn the_one_401() {
     let absent = core_answer::unverified(false, None);
     let wrong = core_answer::unverified(true, None);
-    assert_eq!(absent, wrong);
     assert_eq!(absent.status, 401);
     assert_eq!(
         absent.fields,
@@ -710,24 +711,46 @@ fn the_one_401() {
         absent.body,
         br#"{"error":{"code":"authentication_required","message":"authentication required"}}"#
     );
+    assert_eq!((wrong.status, &wrong.body), (absent.status, &absent.body));
+    assert_eq!(
+        wrong.fields,
+        vec![
+            (b"content-type".to_vec(), b"application/json".to_vec()),
+            (
+                b"www-authenticate".to_vec(),
+                b"Bearer error=\"invalid_token\"".to_vec()
+            ),
+        ]
+    );
     // A body that does not match its signed digest is answered as any bad credential is.
     let digest = Refusal::DigestMismatch;
     assert_eq!(
         core_answer::answer(digest, &digest.row(false), "", None),
-        absent
+        wrong
     );
-    // A declared challenge changes that one header and nothing else.
-    let declared = core_answer::unverified(
-        false,
-        Some(
-            "Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"",
-        ),
-    );
+    // A declared challenge changes that one header and nothing else; a rejected credential adds
+    // its `error` to the declared Bearer challenge and keeps every declared parameter.
+    let metadata = "Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"";
+    let declared = core_answer::unverified(false, Some(metadata));
     assert_eq!(declared.status, absent.status);
     assert_eq!(declared.body, absent.body);
     assert_eq!(declared.fields[0], absent.fields[0]);
-    assert_eq!(declared.fields[1].0, b"www-authenticate".to_vec());
-    assert_ne!(declared.fields[1].1, absent.fields[1].1);
+    assert_eq!(
+        declared.fields[1],
+        (b"www-authenticate".to_vec(), metadata.as_bytes().to_vec())
+    );
+    let declared_wrong = core_answer::unverified(true, Some(metadata));
+    assert_eq!(
+        (declared_wrong.status, &declared_wrong.body),
+        (absent.status, &absent.body)
+    );
+    assert_eq!(
+        declared_wrong.fields[1],
+        (
+            b"www-authenticate".to_vec(),
+            b"Bearer error=\"invalid_token\", resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"".to_vec()
+        )
+    );
 }
 
 #[test]
@@ -879,7 +902,9 @@ fn www_authenticate_on_the_uniform_401_is_the_routes_declared_challenge() {
     let generic = core_answer::unverified(false, None);
     let absent = core_answer::unverified(false, mounted.as_deref());
     let wrong = core_answer::unverified(true, mounted.as_deref());
-    // No oracle: whether a credential was presented, and which check failed, change no byte.
+    // No oracle: which check failed changes no byte. The RFC 6750 `error` is the Bearer scheme's
+    // own, so a challenge in another scheme is sent as declared whether or not a credential was
+    // presented.
     assert_eq!(absent, wrong);
     assert_eq!(absent.status, 401);
     assert_eq!(absent.body, generic.body);

@@ -8,8 +8,9 @@
 # deploy by referencing a provider name in config.yaml and supplying its key via an env var.
 #
 # busbar's thesis is "protocols, not providers": it implements a small set of wire protocols
-# (anthropic, openai, gemini, bedrock, responses, cohere) natively on both sides, and any provider speaking one of
-# those protocols is just a catalog entry here - no new code. A client speaking any protocol can
+# (anthropic, openai, gemini, bedrock, responses, cohere for LLMs; jev and openai-decisions for the decisions
+# plane, in the last section) natively on both sides, and any provider speaking one of
+# those protocols is just a catalog entry here - no new code. The words are the ones the loaded planes declare. A client speaking any protocol can
 # target any provider; busbar translates through its superset IR when they differ.
 #
 # Auth is a per-protocol seam, not a single scheme: most providers use `Authorization: Bearer <key>`,
@@ -923,3 +924,59 @@ cohere:
   protocol: cohere
   base_url: https://api.cohere.com
   error_map: {}
+
+# -- Decisions protocols (jev, openai-decisions) ---------------------------------------------------
+# Entries for the decisions plane. An entry is a connection plus `protocol`: it carries no type,
+# plane or kind key, and the plane that declares the protocol word judges it. An entry whose word no
+# loaded plane declares does nothing until a decisions model names it. The decisions plane declares
+# no native credential presentation, so every entry states its `auth`. No entry writes `error_map`
+# (a plane-owned key that the decisions plane does not own). Each source is the vendor's own page,
+# read 2026-11-19. Cloudflare Clef is not listed: its REST path and answer envelope are not shown
+# to be Jev's. Self-hosted servers (Ollama local, Strands Decider, CLM) are operator examples in
+# docs/providers.md, not shipped entries. A Gemini Decisions entry is not shipped yet: it needs the
+# key in the `x-goog-api-key` header, and a catalog entry cannot state the header name (the
+# `auth: api-key` style sends `api-key` unless a binding's settings name another header).
+
+# TypeSafe System One (Jev): POST /v1/systemone, bearer.
+# Source: https://api.typesafe.ai/openapi.json (0.2.0).
+typesafe:
+  protocol: jev
+  base_url: https://api.typesafe.ai
+  auth: bearer
+
+# OpenAI Decisions: POST /v1/decisions, bearer.
+# Source: https://developers.openai.com/api/docs/guides/decisions.md
+openai-decisions:
+  protocol: openai-decisions
+  base_url: https://api.openai.com
+  auth: bearer
+
+# Liquid d1 (hosted): implements TypeSafe's System One API; the TypeSafe SDKs work with this base.
+# Source: https://docs.liquid.ai/api/reference/decision-models/make-decisions.md
+liquid-decisions:
+  protocol: jev
+  base_url: https://api.liquid.ai/decisions
+  auth: bearer
+
+# Upstage Solar Decide (hosted). BETA: Upstage says "the /v1/systemone schema may change before
+# general availability". The base host is taken from Upstage's chat page, not the Decide page:
+# confirm it at staging before relying on it.
+# Source: https://console.upstage.ai/api/systemone.md
+upstage-decisions:
+  protocol: jev
+  base_url: https://api.upstage.ai
+  auth: bearer
+
+# OpenRouter: POST /api/v1/systemone for the TypeSafe SDK.
+# Source: https://openrouter.ai/docs/guides/community/jev.md
+openrouter-decisions:
+  protocol: jev
+  base_url: https://openrouter.ai/api
+  auth: bearer
+
+# Ollama cloud: POST /v1/systemone (the cloud needs Ollama v0.40.5).
+# Source: https://docs.ollama.com/api/systemone.md
+ollama-cloud-decisions:
+  protocol: jev
+  base_url: https://ollama.com
+  auth: bearer

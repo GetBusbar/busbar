@@ -43,7 +43,7 @@ pub(crate) fn base_data_router_scoped(
                 crate::auth::READYZ_PATH,
                 RouteMethod::Get,
                 RouteAuth::None,
-                endpoints::readyz,
+                endpoints::readyz_route,
             );
 
         router
@@ -246,7 +246,7 @@ pub(crate) fn admin_routes(
             crate::auth::READYZ_PATH,
             RouteMethod::Get,
             RouteAuth::None,
-            endpoints::readyz,
+            endpoints::readyz_route,
         );
     // The authorization server's operator approval pages (#140, OAUTH-APPROVAL-LISTENER r2): admin pages,
     // mounted on every admin listener whether or not `oauth_as:` is on (each answers 404 while it is off).

@@ -37,7 +37,7 @@ async fn served(tag: &str) -> Served {
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "test-scope-module", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let editor = common::credentials::token_for("editors", &["editors"], AUDIENCE);
     let viewer = common::credentials::token_for("viewers", &["viewers"], AUDIENCE);
     let signing_key = directory.join("signing-key");

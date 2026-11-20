@@ -7,13 +7,23 @@ use busbar_kernel::auth::{AuthMiddleware, ChainVerdict};
 
 const AUDIENCE: &str = "api://auth-ordinary-chain";
 
+/// The module name the engine admits the OIDC image under: the image's own alias (its first
+/// former name), as `busbar pack` stamps it.
+fn oidc_alias(artifact: &std::path::Path) -> String {
+    crate::root::test_plugins::native_image(artifact)
+        .former
+        .first()
+        .cloned()
+        .expect("a native image states its alias among its former_names")
+}
+
 fn chain_cfg(modules: &[&str]) -> busbar_kernel::config::AuthCfg {
     let mut cfg = busbar_kernel::config::AuthCfg::default_none();
     cfg.chain = modules
         .iter()
         .map(|module| {
             let mut entry = busbar_kernel::config::AuthChainEntry::bare(*module);
-            if *module == "test-groups-module" {
+            if *module != "keys" {
                 entry.settings = common::credentials::settings(AUDIENCE).into();
             }
             entry
@@ -27,11 +37,11 @@ fn test_chain_identifies_with_module_and_principal() {
     crate::dist_root_install::install();
     let artifact = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
-    let module = crate::root::test_plugins::native_image(&artifact).name;
+    let module = oidc_alias(&artifact);
     let directory = common::plugins::scratch(
         "auth-ordinary-chain-test_chain_identifies_with_module_and_principal",
     );
-    common::credentials::install_auth_plugin(&directory, &module, "test-groups-module", true);
+    common::credentials::install_auth_plugin(&directory, &module, true);
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     let registry = busbar_kernel::plugins_preflight(
         None,
@@ -43,7 +53,7 @@ fn test_chain_identifies_with_module_and_principal() {
     )
     .expect("the actual root admits the signed OIDC product");
     let mw = AuthMiddleware::new(
-        &chain_cfg(&["test-groups-module"]),
+        &chain_cfg(&[module.as_str()]),
         &registry,
         &busbar_kernel::config::secret::SecretResolver::builtins_only(),
     )
@@ -54,9 +64,11 @@ fn test_chain_identifies_with_module_and_principal() {
         AUDIENCE,
     ))) {
         ChainVerdict::Identified {
-            module, principal, ..
+            module: identified,
+            principal,
+            ..
         } => {
-            assert_eq!(module, "test-groups-module");
+            assert_eq!(identified, module);
             assert_eq!(
                 principal.id,
                 "oidc-v2:aHR0cHM6Ly9pc3N1ZXIuZTJlLmludmFsaWQ:dev"
@@ -78,11 +90,11 @@ fn test_nonempty_chain_fails_closed_on_all_pass() {
     crate::dist_root_install::install();
     let artifact = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
-    let module = crate::root::test_plugins::native_image(&artifact).name;
+    let module = oidc_alias(&artifact);
     let directory = common::plugins::scratch(
         "auth-ordinary-chain-test_nonempty_chain_fails_closed_on_all_pass",
     );
-    common::credentials::install_auth_plugin(&directory, &module, "test-groups-module", true);
+    common::credentials::install_auth_plugin(&directory, &module, true);
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     let registry = busbar_kernel::plugins_preflight(
         None,
@@ -94,7 +106,7 @@ fn test_nonempty_chain_fails_closed_on_all_pass() {
     )
     .expect("the actual root admits the signed OIDC product");
     let mw = AuthMiddleware::new(
-        &chain_cfg(&["test-groups-module"]),
+        &chain_cfg(&[module.as_str()]),
         &registry,
         &busbar_kernel::config::secret::SecretResolver::builtins_only(),
     )
@@ -142,10 +154,10 @@ fn test_keys_in_chain_sets_flag_not_module() {
     crate::dist_root_install::install();
     let artifact = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
-    let module = crate::root::test_plugins::native_image(&artifact).name;
+    let module = oidc_alias(&artifact);
     let directory =
         common::plugins::scratch("auth-ordinary-chain-test_keys_in_chain_sets_flag_not_module");
-    common::credentials::install_auth_plugin(&directory, &module, "test-groups-module", true);
+    common::credentials::install_auth_plugin(&directory, &module, true);
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     let registry = busbar_kernel::plugins_preflight(
         None,
@@ -181,7 +193,7 @@ fn test_keys_in_chain_sets_flag_not_module() {
     assert!(mw.is_open());
 
     let mw = AuthMiddleware::new(
-        &chain_cfg(&["keys", "test-groups-module"]),
+        &chain_cfg(&["keys", module.as_str()]),
         &registry,
         &busbar_kernel::config::secret::SecretResolver::builtins_only(),
     )
@@ -194,7 +206,7 @@ fn test_keys_in_chain_sets_flag_not_module() {
     );
     assert!(!mw.is_open());
     let reversed = AuthMiddleware::new(
-        &chain_cfg(&["test-groups-module", "keys"]),
+        &chain_cfg(&[module.as_str(), "keys"]),
         &registry,
         &busbar_kernel::config::secret::SecretResolver::builtins_only(),
     )
@@ -213,10 +225,10 @@ fn test_auth_middleware_debug_redacts_tokens() {
     crate::dist_root_install::install();
     let artifact = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
-    let module = crate::root::test_plugins::native_image(&artifact).name;
+    let module = oidc_alias(&artifact);
     let directory =
         common::plugins::scratch("auth-ordinary-chain-test_auth_middleware_debug_redacts_tokens");
-    common::credentials::install_auth_plugin(&directory, &module, "test-groups-module", true);
+    common::credentials::install_auth_plugin(&directory, &module, true);
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     let registry = busbar_kernel::plugins_preflight(
         None,
@@ -227,7 +239,7 @@ fn test_auth_middleware_debug_redacts_tokens() {
         &Default::default(),
     )
     .expect("the actual root admits the signed OIDC product");
-    let cfg = chain_cfg(&["keys", "test-groups-module"]);
+    let cfg = chain_cfg(&["keys", module.as_str()]);
     let mw = AuthMiddleware::new(
         &cfg,
         &registry,
@@ -259,10 +271,10 @@ fn a_keys_only_chain_is_not_an_open_front_door() {
     crate::dist_root_install::install();
     let artifact = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
-    let module = crate::root::test_plugins::native_image(&artifact).name;
+    let module = oidc_alias(&artifact);
     let directory =
         common::plugins::scratch("auth-ordinary-chain-a_keys_only_chain_is_not_an_open_front_door");
-    common::credentials::install_auth_plugin(&directory, &module, "test-groups-module", true);
+    common::credentials::install_auth_plugin(&directory, &module, true);
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     let registry = busbar_kernel::plugins_preflight(
         None,
@@ -299,7 +311,7 @@ fn a_keys_only_chain_is_not_an_open_front_door() {
     assert!(none.is_open(), "no module and no keys arm IS the open door");
 
     let both = AuthMiddleware::new(
-        &chain_cfg(&["keys", "test-groups-module"]),
+        &chain_cfg(&["keys", module.as_str()]),
         &registry,
         &busbar_kernel::config::secret::SecretResolver::builtins_only(),
     )
@@ -312,11 +324,11 @@ fn a_verified_oidc_role_is_bound_under_the_provider_name() {
     crate::dist_root_install::install();
     let artifact = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
-    let module = crate::root::test_plugins::native_image(&artifact).name;
+    let module = oidc_alias(&artifact);
     let directory = common::plugins::scratch(
         "auth-ordinary-chain-a_verified_oidc_role_is_bound_under_the_provider_name",
     );
-    common::credentials::install_auth_plugin(&directory, &module, "idp", true);
+    common::credentials::install_auth_plugin(&directory, &module, true);
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     let registry = busbar_kernel::plugins_preflight(
         None,
@@ -375,9 +387,9 @@ fn a_slow_auth_door_does_not_park_the_reactor() {
     crate::dist_root_install::install();
     let artifact = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
-    let module = crate::root::test_plugins::native_image(&artifact).name;
+    let module = oidc_alias(&artifact);
     let directory = common::plugins::scratch("auth-real-pending-jwks");
-    common::credentials::install_auth_plugin(&directory, &module, "slow-idp", true);
+    common::credentials::install_auth_plugin(&directory, &module, true);
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     let registry = busbar_kernel::plugins_preflight(
         None,
