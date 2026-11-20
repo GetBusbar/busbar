@@ -10,13 +10,13 @@
 //! store (`test_host::NativeStores`: describe, the DRY_RUN check, open, `info`), and called through the
 //! `PersistenceBackend` the kernel holds.
 //!
-//! The counters are process-wide and other tests of this binary cross concurrently. Every case runs under one
-//! test-local lock and measures the least of [`TRIALS`] identical runs: concurrent work only ever adds to a
-//! difference, so the least run is this run's own work, and it is asserted EXACTLY (a count that doubled is as
-//! red as a count that vanished).
+//! The counters are process-wide and other tests of this binary cross concurrently. Every case therefore runs in
+//! its own process (`own_process`: a fresh child of this test binary that runs only that test), where nothing
+//! else crosses, and measures ONE run, asserted EXACTLY (a count that doubled is as red as a count that
+//! vanished). No lock serialises the cases and no best-of-N hides another test's work.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use busbar_contract::caps::SlotSeal;
 use busbar_contract::persistence::control::SLOT_NS;
@@ -37,9 +37,6 @@ use busbar_ports::store::StoreHandle;
 
 use crate::instance::{InstanceSpec, OpenPurpose, StoreSeal};
 use crate::test_host::NativeStores;
-
-/// Identical runs per measurement; the least is the run's own work.
-const TRIALS: usize = 8;
 
 /// The stub's dataset, atomic domain and clock authority (its `info` states them; every answer names them).
 const DATASET: [u8; 16] = [0x31; 16];
@@ -160,10 +157,33 @@ mod image {
     busbar_plugin_abi::plugin!(Store, TallyStore, name: "work-tally-store");
 }
 
-static SERIAL: Mutex<()> = Mutex::new(());
+/// Names the one test a child process of this binary runs (the child runs the case itself).
+const OWN_PROCESS: &str = "BUSBAR_WORK_TALLY_OWN_PROCESS";
 
-fn serial() -> MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+/// Runs `case` in a fresh process of this test binary that runs only the test `name` of this module: the work
+/// counters are the process's, so no other test may cross while it measures. The parent passes only when that
+/// child ran exactly this one test and it passed.
+fn own_process(name: &str, case: impl FnOnce()) {
+    let path = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+    let full = format!("{path}::{name}");
+    if std::env::var_os(OWN_PROCESS).is_some_and(|child| *child == *full) {
+        case();
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", &full, "--test-threads=1", "--nocapture"])
+        .env(OWN_PROCESS, &full)
+        .output()
+        .expect("run this test in its own process");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        out.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed"),
+        "{full} in its own process: {}\n{stdout}\n{stderr}",
+        out.status
+    );
 }
 
 /// The two counts the work-budget gate reads.
@@ -173,20 +193,15 @@ struct Work {
     store_round_trips: u64,
 }
 
-/// The least work of [`TRIALS`] runs of `run`, counter by counter.
-fn least(mut run: impl FnMut()) -> Work {
-    let mut work = Work {
-        crossings: u64::MAX,
-        store_round_trips: u64::MAX,
-    };
-    for _ in 0..TRIALS {
-        let before = Tally::now();
-        run();
-        let done = Tally::now().since(before);
-        work.crossings = work.crossings.min(done.crossings);
-        work.store_round_trips = work.store_round_trips.min(done.store_round_trips);
+/// The work of one run of `run`, counter by counter.
+fn measure(run: impl FnOnce()) -> Work {
+    let before = Tally::now();
+    run();
+    let done = Tally::now().since(before);
+    Work {
+        crossings: done.crossings,
+        store_round_trips: done.store_round_trips,
     }
-    work
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -387,134 +402,144 @@ fn key() -> CommitKey {
 /// store adapter makes (a plain call of the table).
 #[test]
 fn work_tally_an_open_counts_its_check_its_open_and_its_info() {
-    let _serial = serial();
-    let rt = runtime();
-    let stores = stores();
-    let mut opened = 0usize;
-    let work = least(|| {
-        opened += 1;
-        let name = format!("open-{opened}");
-        let handle = rt
-            .block_on(stores.open(&spec(&name), seal()))
-            .expect("the stub store opens");
-        drop(handle);
-    });
-    assert_eq!(
-        work,
-        Work {
-            crossings: 3,
-            store_round_trips: 0
+    own_process(
+        "work_tally_an_open_counts_its_check_its_open_and_its_info",
+        || {
+            let rt = runtime();
+            let stores = stores();
+            let mut opened = 0usize;
+            let work = measure(|| {
+                opened += 1;
+                let name = format!("open-{opened}");
+                let handle = rt
+                    .block_on(stores.open(&spec(&name), seal()))
+                    .expect("the stub store opens");
+                drop(handle);
+            });
+            assert_eq!(
+                work,
+                Work {
+                    crossings: 3,
+                    store_round_trips: 0
+                },
+                "an open is its check, its open and its info, and no store request"
+            );
         },
-        "an open is its check, its open and its info, and no store request"
     );
 }
 
 /// N calls into the image through the loader's call path raise the crossings by exactly N.
 #[test]
 fn work_tally_n_calls_into_a_plugin_are_n_crossings() {
-    const N: u64 = 5;
-    let _serial = serial();
-    let rt = runtime();
-    let store = opened(&rt, "n-calls");
-    let backend = &store.handle.backend;
-    let work = least(|| {
-        for _ in 0..N {
-            let clock = rt
-                .block_on(backend.clock(DatasetId(DATASET)))
-                .expect("the stub answers its clock");
-            assert_eq!(clock.authority, AUTHORITY);
-        }
+    own_process("work_tally_n_calls_into_a_plugin_are_n_crossings", || {
+        const N: u64 = 5;
+        let rt = runtime();
+        let store = opened(&rt, "n-calls");
+        let backend = &store.handle.backend;
+        let work = measure(|| {
+            for _ in 0..N {
+                let clock = rt
+                    .block_on(backend.clock(DatasetId(DATASET)))
+                    .expect("the stub answers its clock");
+                assert_eq!(clock.authority, AUTHORITY);
+            }
+        });
+        assert_eq!(
+            work,
+            Work {
+                crossings: N,
+                store_round_trips: N
+            },
+            "{N} store calls"
+        );
     });
-    assert_eq!(
-        work,
-        Work {
-            crossings: N,
-            store_round_trips: N
-        },
-        "{N} store calls"
-    );
 }
 
 /// One read, one scan, one commit and one clock request are each exactly one store round trip and one crossing.
 #[test]
 fn work_tally_each_store_request_is_one_round_trip() {
-    let one = Work {
-        crossings: 1,
-        store_round_trips: 1,
-    };
-    let _serial = serial();
-    let rt = runtime();
-    let store = opened(&rt, "each-request");
-    let backend = &store.handle.backend;
+    own_process("work_tally_each_store_request_is_one_round_trip", || {
+        let one = Work {
+            crossings: 1,
+            store_round_trips: 1,
+        };
+        let rt = runtime();
+        let store = opened(&rt, "each-request");
+        let backend = &store.handle.backend;
 
-    let work = least(|| {
-        let got = rt.block_on(backend.read(read(DATASET, 0)));
-        assert!(
-            matches!(&got, Ok(ReadResult::Values { values, .. }) if values.is_empty()),
-            "{got:?}"
-        );
-    });
-    assert_eq!(work, one, "one read");
+        let work = measure(|| {
+            let got = rt.block_on(backend.read(read(DATASET, 0)));
+            assert!(
+                matches!(&got, Ok(ReadResult::Values { values, .. }) if values.is_empty()),
+                "{got:?}"
+            );
+        });
+        assert_eq!(work, one, "one read");
 
-    let work = least(|| {
-        let page = rt
-            .block_on(backend.scan(scan(false)))
-            .expect("the stub answers a page");
-        assert!(page.rows.is_empty() && page.next.is_none());
-    });
-    assert_eq!(work, one, "one scan");
+        let work = measure(|| {
+            let page = rt
+                .block_on(backend.scan(scan(false)))
+                .expect("the stub answers a page");
+            assert!(page.rows.is_empty() && page.next.is_none());
+        });
+        assert_eq!(work, one, "one scan");
 
-    let work = least(|| {
-        let got = rt.block_on(backend.commit(candidate(false), key()));
-        assert!(matches!(got, Ok(Decision::Applied(_))), "{got:?}");
-    });
-    assert_eq!(work, one, "one commit");
+        let work = measure(|| {
+            let got = rt.block_on(backend.commit(candidate(false), key()));
+            assert!(matches!(got, Ok(Decision::Applied(_))), "{got:?}");
+        });
+        assert_eq!(work, one, "one commit");
 
-    let work = least(|| {
-        let clock = rt
-            .block_on(backend.clock(DatasetId(DATASET)))
-            .expect("the stub answers its clock");
-        assert_eq!(clock.unix_seconds, OBSERVED_AT);
+        let work = measure(|| {
+            let clock = rt
+                .block_on(backend.clock(DatasetId(DATASET)))
+                .expect("the stub answers its clock");
+            assert_eq!(clock.unix_seconds, OBSERVED_AT);
+        });
+        assert_eq!(work, one, "one clock");
     });
-    assert_eq!(work, one, "one clock");
 }
 
 /// A store request refused before it is submitted (another dataset, a continued scan that states no generation,
 /// a commit the `control::admit` choke point refuses) never reaches the store: no round trip, no crossing.
 #[test]
 fn work_tally_a_store_request_refused_before_submit_is_not_a_round_trip() {
-    let none = Work {
-        crossings: 0,
-        store_round_trips: 0,
-    };
-    let _serial = serial();
-    let rt = runtime();
-    let store = opened(&rt, "refused");
-    let backend = &store.handle.backend;
+    own_process(
+        "work_tally_a_store_request_refused_before_submit_is_not_a_round_trip",
+        || {
+            let none = Work {
+                crossings: 0,
+                store_round_trips: 0,
+            };
+            let rt = runtime();
+            let store = opened(&rt, "refused");
+            let backend = &store.handle.backend;
 
-    let work = least(|| {
-        let got = rt.block_on(backend.read(read([0x77; 16], 1)));
-        assert!(matches!(got, Err(Failure::Refused)), "{got:?}");
-    });
-    assert_eq!(work, none, "a read for another dataset");
+            let work = measure(|| {
+                let got = rt.block_on(backend.read(read([0x77; 16], 1)));
+                assert!(matches!(got, Err(Failure::Refused)), "{got:?}");
+            });
+            assert_eq!(work, none, "a read for another dataset");
 
-    let work = least(|| {
-        let got = rt.block_on(backend.scan(scan(true)));
-        assert!(matches!(got, Err(Failure::Refused)), "{got:?}");
-    });
-    assert_eq!(work, none, "a continued scan with no generation");
+            let work = measure(|| {
+                let got = rt.block_on(backend.scan(scan(true)));
+                assert!(matches!(got, Err(Failure::Refused)), "{got:?}");
+            });
+            assert_eq!(work, none, "a continued scan with no generation");
 
-    let work = least(|| {
-        let got = rt.block_on(backend.commit(candidate(true), key()));
-        assert!(matches!(got, Err(Failure::Refused)), "{got:?}");
-    });
-    assert_eq!(work, none, "a commit guarding SLOT_NS");
+            let work = measure(|| {
+                let got = rt.block_on(backend.commit(candidate(true), key()));
+                assert!(matches!(got, Err(Failure::Refused)), "{got:?}");
+            });
+            assert_eq!(work, none, "a commit guarding SLOT_NS");
 
-    let work = least(|| {
-        let got = rt.block_on(backend.clock(DatasetId([0x77; 16])));
-        assert!(matches!(got, Err(Failure::Refused)), "{got:?}");
-    });
-    assert_eq!(work, none, "a clock for another dataset");
+            let work = measure(|| {
+                let got = rt.block_on(backend.clock(DatasetId([0x77; 16])));
+                assert!(matches!(got, Err(Failure::Refused)), "{got:?}");
+            });
+            assert_eq!(work, none, "a clock for another dataset");
+        },
+    );
 }
 
 /// What the code does with a resume: the loader counts the one call into the table entry (the chain's start);
@@ -523,37 +548,41 @@ fn work_tally_a_store_request_refused_before_submit_is_not_a_round_trip() {
 /// one store round trip, exactly as a read that never parks.
 #[test]
 fn work_tally_a_call_counts_once_however_often_it_is_resumed() {
-    const ADDRESSES: usize = 4;
-    let one = Work {
-        crossings: 1,
-        store_round_trips: 1,
-    };
-    let _serial = serial();
-    let rt = runtime();
-    let store = opened(&rt, "resumed");
-    let backend = &store.handle.backend;
+    own_process(
+        "work_tally_a_call_counts_once_however_often_it_is_resumed",
+        || {
+            const ADDRESSES: usize = 4;
+            let one = Work {
+                crossings: 1,
+                store_round_trips: 1,
+            };
+            let rt = runtime();
+            let store = opened(&rt, "resumed");
+            let backend = &store.handle.backend;
 
-    let work = least(|| {
-        let resumed = RESUMED.load(Ordering::Relaxed);
-        let got = rt.block_on(backend.read(read(DATASET, ADDRESSES)));
-        assert!(
-            matches!(&got, Ok(ReadResult::Values { values, .. })
+            let work = measure(|| {
+                let resumed = RESUMED.load(Ordering::Relaxed);
+                let got = rt.block_on(backend.read(read(DATASET, ADDRESSES)));
+                assert!(
+                    matches!(&got, Ok(ReadResult::Values { values, .. })
                 if values.len() == ADDRESSES && values.iter().all(Option::is_none)),
-            "{got:?}"
-        );
-        assert_eq!(
-            RESUMED.load(Ordering::Relaxed) - resumed,
-            ADDRESSES,
-            "the read's chain was resumed once per NEED"
-        );
-    });
-    assert_eq!(work, one, "a read resumed {ADDRESSES} times");
+                    "{got:?}"
+                );
+                assert_eq!(
+                    RESUMED.load(Ordering::Relaxed) - resumed,
+                    ADDRESSES,
+                    "the read's chain was resumed once per NEED"
+                );
+            });
+            assert_eq!(work, one, "a read resumed {ADDRESSES} times");
 
-    let work = least(|| {
-        let resumed = RESUMED.load(Ordering::Relaxed);
-        let got = rt.block_on(backend.read(read(DATASET, 0)));
-        assert!(got.is_ok(), "{got:?}");
-        assert_eq!(RESUMED.load(Ordering::Relaxed), resumed, "never parked");
-    });
-    assert_eq!(work, one, "a read that never parks");
+            let work = measure(|| {
+                let resumed = RESUMED.load(Ordering::Relaxed);
+                let got = rt.block_on(backend.read(read(DATASET, 0)));
+                assert!(got.is_ok(), "{got:?}");
+                assert_eq!(RESUMED.load(Ordering::Relaxed), resumed, "never parked");
+            });
+            assert_eq!(work, one, "a read that never parks");
+        },
+    );
 }
