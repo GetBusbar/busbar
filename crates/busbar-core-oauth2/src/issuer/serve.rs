@@ -136,6 +136,7 @@ pub(crate) enum ProofRefused {
     /// The proof key's thumbprint is not the key the token is bound to (or it is bound to none).
     KeyBinding,
     /// This server does not hold the token: revoked, expired, or never issued here.
+    #[cfg(test)]
     NotHeld,
     /// This `jti` was already proven under this key.
     Replayed,
@@ -156,6 +157,7 @@ impl ProofRefused {
             Self::Jti => "proof_jti",
             Self::AccessTokenHash => "proof_ath",
             Self::KeyBinding => "proof_key_not_cnf_jkt",
+            #[cfg(test)]
             Self::NotHeld => "token_not_held",
             Self::Replayed => "proof_replayed",
         }
