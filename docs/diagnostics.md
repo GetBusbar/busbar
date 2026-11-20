@@ -1354,9 +1354,9 @@ A /metrics scrape could not list virtual keys from the governance store (a trans
 - **Since:** 1.6.0
 - **Slug:** `metrics-key-gauge-limit-exceeded`
 
-The number of virtual keys exceeds the per-key gauge limit (`metrics.key_gauge_limit`), so busbar emits gauges for only the first `limit` keys to bound the exposition's cardinality and scrape-path DB load. Some keys have no per-key series. Warned once until the count drops back under the limit.
+The number of virtual keys exceeds the per-key gauge limit (the metrics export instance's `key_gauge_limit` setting), so busbar emits gauges for only the first `limit` keys to bound the exposition's cardinality and scrape-path DB load. Some keys have no per-key series. Warned once until the count drops back under the limit.
 
-**What to do:** Raise `metrics.key_gauge_limit` if you need per-key series for all keys and can afford the cardinality, or reduce the number of active virtual keys. Aggregate group gauges are unaffected.
+**What to do:** Raise the metrics export instance's `key_gauge_limit` setting if you need per-key series for all keys and can afford the cardinality, or reduce the number of active virtual keys. Aggregate group gauges are unaffected.
 
 <a id="metrics-scrape-key-usage-read-failed"></a>
 ### BUSBAR-5036 — Metrics scrape: usage read failed; skipping key
