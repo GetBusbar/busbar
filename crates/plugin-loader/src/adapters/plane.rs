@@ -489,7 +489,10 @@ pub fn decode_describe(
                 let overlaps = d.group_paths.iter().any(|prior| {
                     let prior = crate::upstream_paths::tokens(prior).unwrap_or_default();
                     let n = prior.len().min(path.len());
-                    prior[..n] == path[..n]
+                    prior[..n]
+                        .iter()
+                        .zip(&path[..n])
+                        .all(|(a, b)| a == b || a == "*" || b == "*")
                 });
                 if !starred || overlaps || d.group_paths.len() == 4 {
                     return Err(bad);
