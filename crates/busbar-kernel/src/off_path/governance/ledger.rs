@@ -22,50 +22,89 @@ pub(crate) fn ledger_adjust_slot(key_id: &str, lane: &str, era_tag: &str) -> Str
     format!("{key_id}{SLOT_SEP}{lane}{SLOT_SEP}{era_tag}")
 }
 
-/// `ledger_adjust`: a named plane's metering lane, `plane SEP model` (operator adjustments and the
-/// admin usage view).
-pub(crate) fn ledger_adjust_plane_lane(plane: &str, model: &str) -> String {
-    format!("{plane}{}{model}", crate::governance::PLANE_LANE_SEP)
+/// `ledger_adjust`: the metering lane a row of `model` served by `provider` is recorded under: a
+/// named plane's lane is `plane SEP model`; any other row is its model name, borrowed. Off the
+/// request path: read by the operator usage adjustments and the admin usage view.
+#[must_use]
+pub fn metering_lane<'a>(model: &'a str, provider: &str) -> std::borrow::Cow<'a, str> {
+    if model.contains(crate::governance::PLANE_LANE_SEP) {
+        return std::borrow::Cow::Borrowed(model);
+    }
+    match crate::plane_driver::registry::plane_decl_for(provider) {
+        Some(decl) if !decl.fallback => std::borrow::Cow::Owned(format!(
+            "{}{}{model}",
+            decl.key,
+            crate::governance::PLANE_LANE_SEP
+        )),
+        _ => std::borrow::Cow::Borrowed(model),
+    }
 }
 
-/// `ledger_adjust`: an operator's whole-unit delta as exact counts.
-pub(crate) fn ledger_adjust_whole_delta(delta: &BTreeMap<String, i64>) -> BTreeMap<String, Count> {
-    delta
-        .iter()
-        .map(|(class, value)| {
-            (
-                class.clone(),
-                Count::from_integer(i128::from(*value)).expect("i64 whole count fits"),
-            )
-        })
-        .collect()
-}
-
-/// `ledger_adjust`: the admin usage-adjustment view in whole units; a fractional net is refused.
-pub(crate) fn ledger_adjust_whole_adjustments(
-    rows: Vec<UsageAdjustment<Count>>,
-) -> RecordStoreResult<Vec<UsageAdjustment>> {
-    rows.into_iter()
-        .map(|row| {
-            let delta = row
-                .delta
-                .into_iter()
-                .map(|(class, count)| {
-                    if count.micros() % 1_000_000 != 0 {
-                        return Err(RecordStoreError("fractional whole-unit adjustment".into()));
-                    }
-                    Ok((class, count.micros() / 1_000_000))
-                })
-                .collect::<RecordStoreResult<_>>()?;
-            Ok(UsageAdjustment {
-                key_id: row.key_id,
-                lane: row.lane,
-                era: row.era,
-                entry_id: row.entry_id,
-                delta,
+impl crate::governance::GovState {
+    /// `ledger_adjust`: an operator's whole-unit usage adjustment, as exact counts. Off the
+    /// request path: an operator-issued control-plane correction.
+    pub async fn adjust_usage_async(
+        &self,
+        cost: &crate::cost::CostModel,
+        adj: &crate::governance::Adjustment<'_>,
+    ) -> RecordStoreResult<Result<(), crate::governance::AdjustRefused>> {
+        let delta: BTreeMap<String, Count> = adj
+            .delta
+            .iter()
+            .map(|(class, value)| {
+                (
+                    class.clone(),
+                    Count::from_integer(i128::from(*value)).expect("i64 whole count fits"),
+                )
             })
-        })
-        .collect()
+            .collect();
+        self.adjust_usage_exact_async(
+            cost,
+            &crate::governance::Adjustment {
+                key_id: adj.key_id,
+                pool: adj.pool,
+                model: adj.model,
+                entry_era: adj.entry_era,
+                entry_id: adj.entry_id,
+                card_epoch_ms: adj.card_epoch_ms,
+                delta: &delta,
+                now: adj.now,
+            },
+        )
+        .await
+    }
+
+    /// `ledger_adjust`: the admin usage-adjustment view of `day` in whole units; a fractional net
+    /// is refused. Off the request path: the admin control plane.
+    pub async fn usage_adjustments_async(
+        &self,
+        day: u64,
+    ) -> RecordStoreResult<Vec<UsageAdjustment>> {
+        let rows = self.usage_adjustments_exact_async(day).await?;
+        rows.into_iter()
+            .map(|row| {
+                let delta = row
+                    .delta
+                    .into_iter()
+                    .map(|(class, count)| {
+                        if count.micros() % 1_000_000 != 0 {
+                            return Err(RecordStoreError(
+                                "fractional whole-unit adjustment".into(),
+                            ));
+                        }
+                        Ok((class, count.micros() / 1_000_000))
+                    })
+                    .collect::<RecordStoreResult<_>>()?;
+                Ok(UsageAdjustment {
+                    key_id: row.key_id,
+                    lane: row.lane,
+                    era: row.era,
+                    entry_id: row.entry_id,
+                    delta,
+                })
+            })
+            .collect()
+    }
 }
 
 /// `ledger_adjust`: one day's net adjustment per (key, lane, era) from its up and down rows (the
