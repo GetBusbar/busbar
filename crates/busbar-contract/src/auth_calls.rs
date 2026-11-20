@@ -446,7 +446,9 @@ pub struct DeclaredStyle {
 }
 
 /// One attempt's fixed facts at one AUTH POINT, as the kernel hands them to `fields` (THE
-pub struct FieldsRequest {
+/// DESIGN's auth point): lent from the outbound request the framer will send, so no byte of it is
+/// copied to make the call (the request's owner keeps, and wipes, its own bytes).
+pub struct FieldsRequest<'a> {
     /// The point the call is made at: one of the style's `StyleDecl::points`.
     pub point: AuthPoint,
     /// The connection the binding sends on; `0` while none is dialed yet.
@@ -454,43 +456,38 @@ pub struct FieldsRequest {
     /// The unit the request belongs to; `0` = none.
     pub unit: u64,
     /// The whole body; `Some` only at [`AuthPoint::HeadBody`]. A style that signs the body hashes
-    pub body: Option<Vec<u8>>,
+    pub body: Option<&'a [u8]>,
     /// The method.
-    pub method: Vec<u8>,
+    pub method: &'a [u8],
     /// The authority (host\[:port\]).
-    pub authority: String,
+    pub authority: &'a str,
     /// The path exactly as the framer will send it.
-    pub path: Vec<u8>,
+    pub path: &'a [u8],
     /// The query without `?`, as it will be sent; `None` = none.
-    pub query: Option<Vec<u8>>,
+    pub query: Option<&'a [u8]>,
     /// Wall-clock seconds since the Unix epoch, read once by the kernel for this call.
     pub timestamp: u64,
     /// The exact head envelope the framer will send, in order, when the style declares
-    pub headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// `STYLE_NEEDS_HEADERS`: these fields, then [`Self::defaults`] ([`Self::head`] reads both).
+    pub headers: &'a [(Vec<u8>, Vec<u8>)],
+    /// The transport's default fields, sent after [`Self::headers`].
+    pub defaults: &'a [(Vec<u8>, Vec<u8>)],
     /// The caller's verified credential, for a passthrough binding (`abi::auth::MODE_PASSTHROUGH`):
     /// a handle on the unit's one shared buffer, lent to the plugin without a copy (SP-AU6).
     pub caller_credential: Option<crate::redacted::SharedSecret>,
     /// The call's extensions blob (`abi::mechanism::extensions`), lent as `FieldsIn::head.extensions`:
-    pub extensions: Vec<u8>,
+    pub extensions: &'a [u8],
 }
 
-impl Drop for FieldsRequest {
-    fn drop(&mut self) {
-        use zeroize::Zeroize as _;
-        self.body.zeroize();
-        self.method.zeroize();
-        self.authority.zeroize();
-        self.path.zeroize();
-        self.query.zeroize();
-        self.extensions.zeroize();
-        for (name, value) in &mut self.headers {
-            name.zeroize();
-            value.zeroize();
-        }
+impl FieldsRequest<'_> {
+    /// The head envelope the framer will send, in order: [`Self::headers`], then
+    /// [`Self::defaults`].
+    pub fn head(&self) -> impl Iterator<Item = &(Vec<u8>, Vec<u8>)> {
+        self.headers.iter().chain(self.defaults)
     }
 }
 
-impl Default for FieldsRequest {
+impl Default for FieldsRequest<'_> {
     /// A request at [`AuthPoint::Head`] with nothing in it.
     fn default() -> Self {
         Self {
@@ -498,23 +495,24 @@ impl Default for FieldsRequest {
             conn: 0,
             unit: 0,
             body: None,
-            method: Vec::new(),
-            authority: String::new(),
-            path: Vec::new(),
+            method: &[],
+            authority: "",
+            path: &[],
             query: None,
             timestamp: 0,
-            headers: Vec::new(),
+            headers: &[],
+            defaults: &[],
             caller_credential: None,
-            extensions: Vec::new(),
+            extensions: &[],
         }
     }
 }
 
-impl std::fmt::Debug for FieldsRequest {
+impl std::fmt::Debug for FieldsRequest<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FieldsRequest")
             .field("point", &self.point)
-            .field("method", &String::from_utf8_lossy(&self.method))
+            .field("method", &String::from_utf8_lossy(self.method))
             .field("authority", &self.authority)
             .field(
                 "caller_credential",
@@ -617,10 +615,17 @@ pub trait PerRequestHandle: Send + Sync {
 /// ONE AUTH INSTANCE'S OUTBOUND CALLS, as the kernel's egress walk makes them.
 pub trait OutboundAuth: Send + Sync {
     /// `fields` ON THE SPOT: one ticket-less crossing on the caller's thread. `Some` only for a
-    fn fields_now(&self, handle: u64, request: &FieldsRequest) -> Option<Fields>;
+    fn fields_now(&self, handle: u64, request: &FieldsRequest<'_>) -> Option<Fields>;
 
     /// Submit `fields` on a dispatcher worker; its answer is a future, so no thread is parked.
-    fn fields(&self, handle: u64, request: FieldsRequest, deadline_ns: u64) -> Box<dyn Fielding>;
+    /// The request is lent for the submission only: what the worker's call needs is taken from
+    /// it while it is submitted.
+    fn fields(
+        &self,
+        handle: u64,
+        request: &FieldsRequest<'_>,
+        deadline_ns: u64,
+    ) -> Box<dyn Fielding>;
 
     /// `outbound_ready`: whether `fields` would answer with a credential now (`false` before a
     fn ready(&self, handle: u64) -> bool {

@@ -143,8 +143,13 @@ impl PortDemuxer {
 }
 
 impl Demuxer for PortDemuxer {
-    fn demux(&self, key: &str, message: &[u8]) -> Result<Option<Demuxed>, PortError> {
-        demux(&*self.0, key, message)
+    fn demux(
+        &self,
+        key: &str,
+        message: &[u8],
+        tail: &mut Vec<u8>,
+    ) -> Result<Option<Demuxed>, PortError> {
+        demux(&*self.0, key, message, tail)
     }
 }
 
@@ -241,12 +246,12 @@ impl UpstreamHost {
 }
 
 /// Where one inbound channel message goes (§8.6 DemuxRec): `slot` ≠ 0 to that attachment, else by `flags`
-/// (DX_OUTSTANDING with `tail` as its fallback, DX_BROADCAST with `tail` as the key, DX_FINAL, DX_RESIGHT).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// (DX_OUTSTANDING with the tail as its fallback, DX_BROADCAST with the tail as the key, DX_FINAL, DX_RESIGHT).
+/// The tail is written into the caller's buffer ([`demux`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Demuxed {
     pub slot: u64,
     pub flags: u32,
-    pub tail: Vec<u8>,
 }
 
 /// `PlanePort::demux`: the plane's answer for one framed inbound `message` on channel `key`. `None` = the plane
@@ -259,51 +264,92 @@ pub fn demux(
     port: &dyn PlanePort,
     key: &str,
     message: &[u8],
+    tail: &mut Vec<u8>,
 ) -> Result<Option<Demuxed>, PortError> {
     let mut found = None;
+    tail.clear();
     port.demux(key, message, &mut |out| {
-        if let PlaneOut::Demux { slot, flags, tail } = out {
-            found = Some(Demuxed {
-                slot,
-                flags,
-                tail: tail.to_vec(),
-            });
+        if let PlaneOut::Demux {
+            slot,
+            flags,
+            tail: lent,
+        } = out
+        {
+            tail.clear();
+            tail.extend_from_slice(lent);
+            found = Some(Demuxed { slot, flags });
         }
     })?;
     Ok(found)
 }
 
-/// What an `ADMIN_TICK` answer asks core to do, in answer order within each list.
+/// What an `ADMIN_TICK` answer asks core to do, read off the answer itself in answer order: no
+/// push or emit is copied out of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TickOut {
-    /// (ttl_s, the nested push records) for the push queue.
-    pub pushes: Vec<(u64, Vec<u8>)>,
-    /// (carrier, bytes) for `LineCarriers::emit_from_plane`.
-    pub emits: Vec<(u64, Vec<u8>)>,
+    answer: Vec<u8>,
 }
 
-/// Reads the answer of `admin(ADMIN_TICK)`. The adapter admits PUSH and EMIT only; anything else here is a core
-/// bug and is skipped.
+impl TickOut {
+    /// (ttl_s, the nested push records) for the push queue, in answer order.
+    pub fn pushes(&self) -> impl Iterator<Item = (u64, &[u8])> {
+        self.items().filter_map(|item| match item {
+            TickItem::Push(ttl_s, nested) => Some((ttl_s, nested)),
+            TickItem::Emit(..) => None,
+        })
+    }
+
+    /// (carrier, bytes) for `LineCarriers::emit_from_plane`, in answer order.
+    pub fn emits(&self) -> impl Iterator<Item = (u64, &[u8])> {
+        self.items().filter_map(|item| match item {
+            TickItem::Emit(carrier, bytes) => Some((carrier, bytes)),
+            TickItem::Push(..) => None,
+        })
+    }
+
+    /// Every PUSH and EMIT of the answer ([`decode_tick`] read each one whole).
+    fn items(&self) -> impl Iterator<Item = TickItem<'_>> {
+        tick_items(&self.answer).filter_map(Result::ok)
+    }
+}
+
+/// One PUSH or EMIT of an `ADMIN_TICK` answer, lent from it.
+enum TickItem<'a> {
+    Push(u64, &'a [u8]),
+    Emit(u64, &'a [u8]),
+}
+
+/// The PUSHes and EMITs of `answer`, in order; anything else is skipped.
+fn tick_items(answer: &[u8]) -> impl Iterator<Item = Result<TickItem<'_>, RecErr>> {
+    Records::new(answer).filter_map(|rec| {
+        let rec = match rec {
+            Ok(rec) => rec,
+            Err(error) => return Some(Err(error)),
+        };
+        match rec.tag {
+            t::PUSH => Some(
+                rec.pod_tail::<PushRec>()
+                    .map(|(push, nested)| TickItem::Push(push.ttl_s, nested)),
+            ),
+            t::EMIT => Some(
+                rec.pod_tail::<EmitRec>()
+                    .map(|(emit, bytes)| TickItem::Emit(emit.carrier, bytes)),
+            ),
+            _ => None,
+        }
+    })
+}
+
+/// Reads the answer of `admin(ADMIN_TICK)`, kept whole: its PUSHes and EMITs are read off it where they
+/// are used. The adapter admits PUSH and EMIT only; anything else here is a core bug and is skipped.
 ///
 /// # Errors
 /// The bytes do not frame as records.
-pub fn decode_tick(answer: &[u8]) -> Result<TickOut, RecErr> {
-    let mut out = TickOut::default();
-    for rec in Records::new(answer) {
-        let rec = rec?;
-        match rec.tag {
-            t::PUSH => {
-                let (push, nested) = rec.pod_tail::<PushRec>()?;
-                out.pushes.push((push.ttl_s, nested.to_vec()));
-            }
-            t::EMIT => {
-                let (emit, bytes) = rec.pod_tail::<EmitRec>()?;
-                out.emits.push((emit.carrier, bytes.to_vec()));
-            }
-            _ => {}
-        }
+pub fn decode_tick(answer: Vec<u8>) -> Result<TickOut, RecErr> {
+    if let Some(error) = tick_items(&answer).find_map(Result::err) {
+        return Err(error);
     }
-    Ok(out)
+    Ok(TickOut { answer })
 }
 
 #[cfg(test)]

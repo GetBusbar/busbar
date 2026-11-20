@@ -255,14 +255,16 @@ pub trait Members: Send {
         None
     }
 
-    /// Inspect the same configured walk that will choose the first member.
-    fn hook_candidates(&mut self, _wants: &Wants) -> Option<super::hooks::Candidates> {
-        None
+    /// Inspect the same configured walk that will choose the first member: its candidates, each
+    /// with its pricing lane, handed to `each` in pool order. `false` = there is none to inspect.
+    fn hook_candidates(
+        &mut self,
+        _wants: &Wants,
+        _each: &mut dyn FnMut(super::hooks::CandidateFacts, &busbar_contract::kept::Text),
+    ) -> bool {
+        false
     }
     fn hook_scope(&mut self, _wants: &Wants) -> Option<super::RoutedScope> {
-        None
-    }
-    fn hook_lane(&mut self, _wants: &Wants, _index: usize) -> Option<String> {
         None
     }
     /// False means no enforcing constraint was installed; core must not dial.
