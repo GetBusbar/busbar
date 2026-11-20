@@ -2265,33 +2265,10 @@ fn validate_providers_with(
             }
         }
 
-        validate_token_endpoint_fields(
-            provider_name,
-            provider_cfg,
-            style,
-            style_flags,
-            cfg,
-            unset_env_vars,
-            errors,
-        );
-        if style_flags & busbar_contract::abi::auth::STYLE_ENDPOINT_TOKEN_URL != 0 {
-            let settings_concrete = !provider_cfg
-                .token_url
-                .as_deref()
-                .is_some_and(is_env_placeholder);
-            let plaintext = provider_cfg
-                .token_url
-                .as_deref()
-                .filter(|_| settings_concrete)
-                .and_then(token_url_plaintext_refusal);
-            if let Some(refusal) = plaintext {
-                errors.push(format!("provider '{provider_name}' {refusal}"));
-            }
-        }
-
-        // KA-F34: core never reads the credential's contents. Its format (and any endpoint inside it)
-        // is the declaring auth image's: the image states the endpoint it dials in `check`, which core
-        // judges at open (BUSBAR-3160) and again at every FETCH (TLS and the metadata guard).
+        // KA-F34: core reads neither the credential's contents nor the style's settings (a token
+        // endpoint included). The declaring auth image states every endpoint it dials in `check`;
+        // the loader refuses a plaintext one (BUSBAR-3160) and a cloud-metadata one (BUSBAR-3132)
+        // when the instance opens, and the FETCH guard judges each dial again.
         if style_flags & busbar_contract::abi::auth::STYLE_ENDPOINT_FROM_CREDENTIAL != 0
             && provider_cfg.api_key.is_none()
         {
