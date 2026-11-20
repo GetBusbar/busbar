@@ -193,14 +193,19 @@ fn every_request_class_settles_its_money_checkpoint_and_the_budget_holds_exactly
         .boot();
 
     // Key access is deny by default: a key reaches only what it is granted.
-    let served_key =
-        node.mint(&json!({ "name": "ckpt-served", "group": "metered", "allowed_pools": ["*"] }));
-    let refused_key = node.mint(&json!({
-        "name": "ckpt-refused", "group": "metered", "allowed_pools": ["a-pool-no-request-names"]
-    }));
-    let locked_key =
-        node.mint(&json!({ "name": "ckpt-locked", "group": "metered", "allowed_pools": ["*"] }));
-    let catalog_key = node.mint(&json!({ "name": "ckpt-catalog", "allowed_pools": ["*"] }));
+    let served_key = mint(
+        &node,
+        r#"{"name":"ckpt-served","group":"metered","allowed_pools":["*"]}"#,
+    );
+    let refused_key = mint(
+        &node,
+        r#"{"name":"ckpt-refused","group":"metered","allowed_pools":["a-pool-no-request-names"]}"#,
+    );
+    let locked_key = mint(
+        &node,
+        r#"{"name":"ckpt-locked","group":"metered","allowed_pools":["*"]}"#,
+    );
+    let catalog_key = mint(&node, r#"{"name":"ckpt-catalog","allowed_pools":["*"]}"#);
 
     // SERVED: the provider answers; the unit seals one completed record.
     let served = post_json(
@@ -210,7 +215,8 @@ fn every_request_class_settles_its_money_checkpoint_and_the_budget_holds_exactly
         &chat(SERVED),
     );
     assert_eq!(served.status, 200, "served: {}", served.text());
-    let records = sealed(&node, &served_key, 1, "served");
+    sealed(&node, &served_key, 1, "served");
+    let records = node.records_of(&served_key);
     assert_eq!(
         records.len(),
         1,
@@ -239,7 +245,7 @@ fn every_request_class_settles_its_money_checkpoint_and_the_budget_holds_exactly
 
     // CATALOG: GET /v1/models (the 502 family while it lasts). Whatever it answers, any unit it
     // opened settles.
-    let authorization = e2e_support::bearer(&catalog_key.token);
+    let authorization = bearer(&catalog_key.token);
     let catalog = send(
         node.data,
         "GET",
@@ -264,7 +270,8 @@ fn every_request_class_settles_its_money_checkpoint_and_the_budget_holds_exactly
         &chat(LOCKED),
     );
     assert_eq!(locked.status, 503, "no upstream: {}", locked.text());
-    let records = sealed(&node, &locked_key, 1, "no upstream (503)");
+    sealed(&node, &locked_key, 1, "no upstream (503)");
+    let records = node.records_of(&locked_key);
     assert_eq!(
         records.len(),
         1,
