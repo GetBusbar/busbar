@@ -132,6 +132,9 @@ pub(crate) enum Parsed {
 pub(crate) struct Argv {
     pub(crate) config: Option<String>,
     pub(crate) providers: Option<String>,
+    /// `--providers` was on the command line. `providers` may instead hold a 1.5.5 launcher's
+    /// `BUSBAR_PROVIDERS` path, which is not the flag (1.5.5 had none).
+    providers_flag: bool,
     pub(crate) ignore_overlay: bool,
     /// `--stdio`: serve the one configured plane line route on stdin/stdout (WP1-GAP r3 §1.3).
     pub(crate) stdio: bool,
@@ -146,6 +149,11 @@ pub(crate) struct Argv {
 }
 
 impl Argv {
+    /// Whether `--providers` was given (1.5.5 had no such flag).
+    pub(crate) fn providers_flag_given(&self) -> bool {
+        self.providers_flag
+    }
+
     pub(crate) fn parse(args: impl IntoIterator<Item = impl Into<std::ffi::OsString>>) -> Self {
         use super::principal_transition::{FLAGS, INPUT_FLAG};
         let mut parser = lexopt::Parser::from_args(args);
@@ -181,6 +189,7 @@ impl Argv {
                 }
                 (OPTION_PROVIDERS, _) => {
                     argv.providers = Some(argv.value(&mut parser, PATH_VALUES, false));
+                    argv.providers_flag = true;
                 }
                 (OPTION_LOG, _) => {
                     let value = argv.value(&mut parser, LOG_VALUE, false);
@@ -233,14 +242,20 @@ impl Argv {
 /// This process's command line.
 pub(crate) fn argv() -> &'static Argv {
     static ARGV: std::sync::OnceLock<Argv> = std::sync::OnceLock::new();
-    ARGV.get_or_init(|| {
-        let mut argv = Argv::parse(std::env::args_os().skip(1));
-        // A 1.5.5 launcher's catalog path, read as 1.5.5 read it, unless the command line names one.
-        if argv.providers.is_none() {
-            argv.providers = crate::root::retired_env::providers_path(|n| std::env::var_os(n));
-        }
-        argv
-    })
+    ARGV.get_or_init(|| argv_with_env(std::env::args_os().skip(1), |n| std::env::var_os(n)))
+}
+
+/// The command line, then a 1.5.5 launcher's environment folded in under it.
+pub(crate) fn argv_with_env(
+    args: impl IntoIterator<Item = impl Into<std::ffi::OsString>>,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Argv {
+    let mut argv = Argv::parse(args);
+    // A 1.5.5 launcher's catalog path, read as 1.5.5 read it, unless the command line names one.
+    if argv.providers.is_none() {
+        argv.providers = crate::root::retired_env::providers_path(env);
+    }
+    argv
 }
 
 /// Explicit informational commands exit; ordinary startup owns data upgrades.
@@ -505,12 +520,36 @@ pub(crate) async fn validate_judged(
     .map_err(ValidateRefusal::Load)?;
     let unset_env_vars = loaded.unset_env_vars.clone();
 
+    let process = crate::root::boot::images::process().map_err(ValidateRefusal::Load)?;
+    let images = crate::root::boot::images::prepare(
+        &process,
+        &busbar_kernel::config::grammar::PhaseOneIn::of(&loaded.deploy.plugins),
+    )
+    .map_err(|refusal| ValidateRefusal::Load(refusal.0))?;
+    // The full resolution reads references (an export sink's `{ env: .. }` settings among them)
+    // through the kernel's secret axis, so the linked secret instances open first, over the
+    // Store-bootstrap projection of the file as boot's step 2a opens them before boot resolves
+    // (1.5.5 resolved these at validate and boot alike). They close once the resolution is made;
+    // the judgement below opens its own over the resolved configuration.
+    let base =
+        crate::root::boot_app::store_bootstrap(&loaded.deploy).map_err(ValidateRefusal::Resolve)?;
+    let base_guard = crate::root::connector::dest_judge(&base).guard().clone();
+    let resolving = crate::root::min3_boot::ValidateOpened::open(
+        &process,
+        images.images.clone(),
+        &base,
+        base_guard,
+    )
+    .await
+    .map_err(ValidateRefusal::Load)?;
+
     if let Some(doc) = loaded.overlay_doc.as_ref() {
         config::overlay::apply_root_to_deploy(&mut loaded.deploy, doc)
             .map_err(ValidateRefusal::Load)?;
     }
-    let mut cfg =
-        config::resolve(&loaded.deploy, &loaded.defs).map_err(ValidateRefusal::Resolve)?;
+    let resolved = config::resolve(&loaded.deploy, &loaded.defs);
+    drop(resolving);
+    let mut cfg = resolved.map_err(ValidateRefusal::Resolve)?;
 
     if let Some(doc) = loaded.overlay_doc.take() {
         config::overlay::merge_into(&mut cfg, doc);
@@ -526,19 +565,13 @@ pub(crate) async fn validate_judged(
     // so every reference boot resolves through them resolves here too (`resolve_builtins` below), and each
     // provider credential is judged by its auth image's `open` as boot judges it. The caller's runtime drives
     // the opens and every later resolution; the opened instances close when this function returns.
-    let process = crate::root::boot::images::process().map_err(ValidateRefusal::Load)?;
-    let images = crate::root::boot::images::prepare(
-        &process,
-        &busbar_kernel::config::grammar::PhaseOneIn::of(&loaded.deploy.plugins),
-    )
-    .map_err(|refusal| ValidateRefusal::Load(refusal.0))?;
     let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
     let aliases = images.aliases.clone();
     let opened = crate::root::min3_boot::ValidateOpened::open(&process, images.images, &cfg, guard)
         .await
         .map_err(ValidateRefusal::Load)?;
     // The native secret images the start stage prepared (WP3 step 2): one source for every reader.
-    let registry = config_validate::check(
+    let checked = config_validate::check(
         &cfg,
         config_validate::Check {
             plugins: &loaded.deploy.plugins,
@@ -548,9 +581,21 @@ pub(crate) async fn validate_judged(
             resolve_builtins: true,
             secret_axis: Some(&crate::root::native_secrets::NATIVE),
         },
-    )
-    .map_err(ValidateRefusal::Check)?;
+    );
+    let registry = match checked {
+        Ok(registry) => registry,
+        // The semantic pass lists every error at once; the export images' own settings refusals
+        // (boot's) are listed with them, after the limits', not hidden behind them.
+        Err(config_validate::Refusal::Config(mut errors)) => {
+            errors.extend(opened.export_refusals(&cfg).await);
+            return Err(ValidateRefusal::Check(config_validate::Refusal::Config(
+                errors,
+            )));
+        }
+        Err(other) => return Err(ValidateRefusal::Check(other)),
+    };
     let mut refusals = opened.outbound_refusals(&cfg).await;
+    refusals.extend(opened.export_refusals(&cfg).await);
     // A stamped config's plane sections are judged by each plane's own check over the bag boot opens it with, so
     // `--validate` refuses what boot refuses. An unstamped (1.5.5) config's planes are converted by the upgrade
     // boot, which judges them there.
@@ -584,7 +629,7 @@ pub(crate) async fn validate_config_command() -> i32 {
     // is written.
     match crate::root::migrate::plan_for_validate(
         &config_path,
-        providers_override.is_some(),
+        argv.providers_flag_given(),
         ignore_overlay,
         "validated",
     ) {
@@ -736,6 +781,7 @@ impl busbar_kernel::appbuild::RootRules for InventoryRead {
 fn list_plugins_config(
     config_path: &std::path::Path,
     providers: Option<&std::path::Path>,
+    providers_flag: bool,
 ) -> Result<(config::PluginsCfg, Option<String>), String> {
     if !config_path.exists() {
         eprintln!(
@@ -746,12 +792,8 @@ fn list_plugins_config(
     }
     // Report mode: a plan the migration refuses (boot would refuse it in the same words) is printed as
     // an inventory line, and the document is then read as written.
-    match crate::root::migrate::plan_for_validate(
-        config_path,
-        providers.is_some(),
-        false,
-        "inventoried",
-    ) {
+    match crate::root::migrate::plan_for_validate(config_path, providers_flag, false, "inventoried")
+    {
         Ok(lines) => {
             for line in lines {
                 println!("migration: {line}");
@@ -777,12 +819,17 @@ fn list_plugins_config(
         },
     )
     .and_then(|raw| {
-        let grammar = match crate::root::boot::start_grammar() {
-            Ok(grammar) => grammar.clone(),
-            Err(refusal) => {
-                println!("grammar: {refusal}");
-                crate::root::boot::linked_grammar()
-            }
+        // The boot reads under the image prepare's grammar (its native plane sections such as
+        // `pools`, secret words and items); the inventory reads the deployment under the same one.
+        let grammar = match crate::root::boot::images::start_images_grammar() {
+            Some(grammar) => grammar.clone(),
+            None => match crate::root::boot::start_grammar() {
+                Ok(grammar) => grammar.clone(),
+                Err(refusal) => {
+                    println!("grammar: {refusal}");
+                    crate::root::boot::linked_grammar()
+                }
+            },
         };
         raw.typed(&grammar)
     });
@@ -806,6 +853,7 @@ fn list_plugins_command() -> i32 {
     let (plugins_cfg, store_ref) = match list_plugins_config(
         &config_path,
         argv.providers.as_deref().map(std::path::Path::new),
+        argv.providers_flag_given(),
     ) {
         Ok(c) => c,
         Err(e) => {

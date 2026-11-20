@@ -428,15 +428,11 @@ fn fixture() -> Fixture {
         .build()
         .expect("a runtime");
     busbar_core_connector::io::install_process_reactor(runtime.handle().clone());
-    let connector = Connector::serving(
-        Arc::new(loopback),
-        None,
-        Arc::new(|_, _| {}),
-    )
-    .pooling(PoolPosture {
-        max_idle_per_host: 4,
-        idle_timeout: Duration::from_secs(60),
-    });
+    let connector =
+        Connector::serving(Arc::new(loopback), None, Arc::new(|_, _| {})).pooling(PoolPosture {
+            max_idle_per_host: 4,
+            idle_timeout: Duration::from_secs(60),
+        });
     connector
         .carry_natively(
             vec![NativeCarrier {
@@ -711,7 +707,10 @@ fn a_framer_that_covers_a_slot_in_two_ordered_runs_is_served_whole() {
     fixture.close(conn);
     assert_eq!(read.ended, Ok(()), "the exchange ended whole");
     assert_eq!(read.status, Some(200));
-    assert!(!fixture.transport_saw(KEY), "the transport was handed the credential");
+    assert!(
+        !fixture.transport_saw(KEY),
+        "the transport was handed the credential"
+    );
     let requests = up.requests.lock().expect("the requests").clone();
     assert_eq!(requests.len(), 1);
     let header = format!("{KEY_NAME}: {}\r\n", String::from_utf8_lossy(KEY));

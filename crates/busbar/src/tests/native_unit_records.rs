@@ -24,7 +24,9 @@
 
 use super::*;
 
-use crate::native_listener_fixture::{with_native_fixture_serving, NativeFixture, RateCard};
+use crate::native_listener_fixture::{
+    the_rest_free, with_native_fixture_serving, NativeFixture, RateCard, SERVING_POOL,
+};
 use crate::root::units_admin::{AuditView, NodeAudit};
 use busbar_contract::caps::{Abort, Outcome, ReasonCode};
 use busbar_kernel_audit::AuditRecord;
@@ -62,30 +64,45 @@ fn sealed_for<'a>(
         .collect()
 }
 
-/// Pulse the node until no native unit is installed; panics if it never empties.
+/// Pulse the node until no native unit is installed and its terminal book is empty; panics if
+/// it never empties. The served seats' own ticks pulse it too.
 async fn retire_all(fixture: &NativeFixture) {
     let mut cursor = None;
     for _ in 0..PULSES {
-        if fixture.node.native_pending() == 0 {
+        if fixture.node.native_pending() == 0 && fixture.node.terminal_pending() == 0 {
             return;
         }
         fixture.node.drive_native(&mut cursor).await;
-        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     panic!(
-        "{} native units never retired in {PULSES} pulses",
-        fixture.node.native_pending()
+        "the units never retired in {PULSES} pulses: {} installed, {} in the terminal book",
+        fixture.node.native_pending(),
+        fixture.node.terminal_pending()
     );
 }
 
+/// The chain once a unit's record had its bound to land (`before` is the length it grows from):
+/// then a settle, so a second record cannot hide behind the first.
+async fn chain_after(fixture: &NativeFixture, before: usize) -> Vec<AuditRecord> {
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while chain(fixture).len() <= before {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    chain(fixture)
+}
+
 /// The one record sealed for `request_id`, asserted unique and contiguous on the chain.
-fn exactly_one(
+async fn exactly_one(
     fixture: &NativeFixture,
     before: usize,
     request_id: &str,
     case: &str,
 ) -> AuditRecord {
-    let records = chain(fixture);
+    let records = chain_after(fixture, before).await;
     assert_eq!(
         records.len(),
         before + 1,
@@ -112,8 +129,8 @@ fn chat(addr: std::net::SocketAddr, key: &str, stream: bool) -> reqwest::Request
     reqwest::Client::new()
         .post(format!("http://{addr}/v1/chat/completions"))
         .bearer_auth(key)
-        .json(&serde_json::json!({
-            "model": MODEL,
+        .json(&busbar_contract::json::json!({
+            "model": SERVING_POOL,
             "stream": stream,
             "messages": [{"role": "user", "content": "ping"}],
         }))
@@ -173,7 +190,7 @@ async fn upstream(mode: Arc<std::sync::Mutex<Upstream>>) -> (String, tokio::task
                 }
                 match mode {
                     Upstream::Answer => {
-                        let body = serde_json::json!({
+                        let body = busbar_contract::json::json!({
                             "id": "chatcmpl-1",
                             "object": "chat.completion",
                             "model": MODEL,
@@ -232,11 +249,22 @@ async fn served(fixture: &NativeFixture, addr: std::net::SocketAddr, key: &str) 
         .send()
         .await
         .expect("the unit is answered");
-    assert_eq!(response.status(), 200, "the plane serves the model");
-    let id = request_id(&response);
-    response.bytes().await.expect("the whole answer reads");
+    let status = response.status();
+    let id = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let body = response.bytes().await.expect("the whole answer reads");
+    assert_eq!(
+        status,
+        200,
+        "the plane serves the pool: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let id = id.expect("every answer of an opened unit names it");
     retire_all(fixture).await;
-    let record = exactly_one(fixture, before, &id, "served");
+    let record = exactly_one(fixture, before, &id, "served").await;
     assert_eq!(record.outcome.unit_end, Outcome::Completed);
     let billing = record
         .unit
@@ -264,7 +292,7 @@ async fn failed_upstream(fixture: &NativeFixture, addr: std::net::SocketAddr, ke
     let id = request_id(&response);
     let _ = response.bytes().await;
     retire_all(fixture).await;
-    let record = exactly_one(fixture, before, &id, "failed upstream");
+    let record = exactly_one(fixture, before, &id, "failed upstream").await;
     assert!(
         !matches!(record.outcome.unit_end, Outcome::Completed),
         "a failed unit's record says it failed: {:?}",
@@ -288,7 +316,7 @@ async fn client_gone(fixture: &NativeFixture, addr: std::net::SocketAddr, key: &
         .expect("the stream carries its first event");
     drop(response);
     retire_all(fixture).await;
-    let record = exactly_one(fixture, before, &id, "client gone");
+    let record = exactly_one(fixture, before, &id, "client gone").await;
     assert_eq!(
         record.outcome.unit_end,
         Outcome::Aborted(Abort::Kernel {
@@ -350,17 +378,23 @@ async fn refused_terminal_stage(fixture: &NativeFixture, addr: std::net::SocketA
     );
 }
 
-#[tokio::test]
+// A multi-thread runtime, as `main` boots on: the `{file:}` signing key is resolved by a
+// synchronous reader that hands the resolve to the boot's runtime and waits for it
+// (`BootSecrets::resolve_blocking`), which a current-thread runtime could never run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn seals_exactly_one_record() {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let mode = Arc::new(std::sync::Mutex::new(Upstream::Answer));
     let (url, upstream_task) = upstream(Arc::clone(&mode)).await;
     let card = RateCard {
-        lanes: serde_json::json!({ MODEL: { "units": { "input": 1, "output": 1, "cache_read": 0, "cache_write": 1 } } }),
+        // A present card prices every class the plane declares: the rest explicitly free.
+        lanes: busbar_contract::json::json!({ MODEL: { "units": the_rest_free(busbar_contract::json::json!({
+            "input": 1, "output": 1, "cache_read": 0, "cache_write": 1
+        })) } }),
         per_request_fee: PER_REQUEST_FEE,
     };
     with_native_fixture_serving(card, MODEL, &url, |fixture| async move {
-        let key = fixture.mint("p084").await;
+        let key = fixture.mint("p084", &[SERVING_POOL]).await;
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
 
