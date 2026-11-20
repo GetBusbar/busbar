@@ -138,6 +138,7 @@ mod tests {
             on_empty: PolicyOnError::Reject,
             fallbacks: Vec::new(),
             strategy: None,
+            child_dispatch: None,
         };
         let facts = vec![
             (PJ_END_USER, FactVal::Text("private-user".into())),
@@ -163,6 +164,7 @@ mod tests {
             on_empty: PolicyOnError::Reject,
             fallbacks: Vec::new(),
             strategy: None,
+            child_dispatch: None,
         }
     }
 

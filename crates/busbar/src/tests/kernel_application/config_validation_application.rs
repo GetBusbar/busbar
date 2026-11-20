@@ -554,41 +554,9 @@ fn test_validate_accepts_omitted_max_concurrent() {
         .expect("a model omitting max_concurrent must validate (unbounded is the default)");
 }
 
-#[test]
-fn test_validate_rejects_bad_reasoning_effort_budgets() {
-    let base = || {
-        let mut providers = HashMap::new();
-        providers.insert(
-            "p".to_string(),
-            make_provider(proto_a(), "https://api.example.com", "K"),
-        );
-        make_root_cfg(providers)
-    };
-
-    let mut cfg = base();
-    cfg.limits.reasoning_effort_budgets = busbar_kernel::config::ReasoningEffortBudgets {
-        minimal: 0,
-        low: 4096,
-        medium: 8192,
-        high: 16384,
-    };
-    let errs = validate(&cfg).expect_err("zero budget must fail");
-    assert!(errs
-        .iter()
-        .any(|e| e.contains("reasoning_effort_budgets") && e.contains("> 0")));
-
-    let mut cfg2 = base();
-    cfg2.limits.reasoning_effort_budgets = busbar_kernel::config::ReasoningEffortBudgets {
-        minimal: 4096,
-        low: 1024,
-        medium: 8192,
-        high: 16384,
-    };
-    let errs2 = validate(&cfg2).expect_err("non-ascending must fail");
-    assert!(errs2
-        .iter()
-        .any(|e| e.contains("reasoning_effort_budgets") && e.contains("ascending")));
-}
+// `limits.reasoning_effort_budgets` (zero or non-ascending rungs) and `limits.default_max_tokens: 0`
+// (BUSBAR-3117) are the llm plane's refusals of its own `pools.limits` (ROOT-TERM-CUT, KR-I7):
+// plane-llm `pools_block::the_plane_refuses_what_core_refused`, with core's number and text.
 
 /// A member's `attempt_timeout_ms: 0` is core's group grammar (BUSBAR-3105). A model's own
 /// `attempt_timeout_ms: 0` (BUSBAR-3102) is the llm plane's refusal of its block: plane-llm
@@ -3960,24 +3928,6 @@ fn test_pool_gate_ref_accepts_a_real_gate() {
             "a real gate reference must not be flagged wrong-kind; got: {errs:?}"
         );
     }
-}
-
-#[test]
-fn test_reasoning_effort_budgets_rejects_a_single_zero_field() {
-    let mut cfg = make_root_cfg(valid_providers());
-
-    cfg.limits.reasoning_effort_budgets = config::ReasoningEffortBudgets {
-        minimal: 1024,
-        low: 0,
-        medium: 4096,
-        high: 8192,
-    };
-    let errs = validate(&cfg).expect_err("a single zero budget field must be rejected");
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("reasoning_effort_budgets entries must be > 0")),
-        "expected the zero-entry error; got: {errs:?}"
-    );
 }
 
 /// A provider's probe durations are core's; a member's attempt cap is core's group grammar; a

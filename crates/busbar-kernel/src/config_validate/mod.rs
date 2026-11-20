@@ -217,25 +217,6 @@ fn judge_with_plugins(
         errors.push(open_relay_by_omission(&cfg.listen));
     }
 
-    {
-        let b = cfg.limits.reasoning_effort_budgets;
-        if b.minimal == 0 || b.low == 0 || b.medium == 0 || b.high == 0 {
-            errors.push(
-                coded::config_setting_out_of_range(format!(
-                    "limits.reasoning_effort_budgets entries must be > 0 (got {}/{}/{}/{})",
-                    b.minimal, b.low, b.medium, b.high
-                ))
-                .into(),
-            );
-        }
-        if !(b.minimal <= b.low && b.low <= b.medium && b.medium <= b.high) {
-            errors.push(coded::config_setting_out_of_range(format!(
-                "limits.reasoning_effort_budgets must be ascending (minimal <= low <= medium <= high); got {}/{}/{}/{}",
-                b.minimal, b.low, b.medium, b.high
-            )).into());
-        }
-    }
-
     errors.extend(instance_ids::instance_id_collisions(cfg));
 
     for provider_name in cfg.providers.keys() {
@@ -423,13 +404,35 @@ fn judge_with_plugins(
             .as_deref()
             .and_then(|t| parse_policy_ttl("auth.policy.max_ttl", t, &mut errors));
         for (role, ceiling) in &policy.mint_ceilings {
-            if let Some(refusal) = ceiling.allowed_pools.as_deref().and_then(|list| {
-                grant_list_refusal(
-                    &format!("auth.policy.mint_ceilings.{role}.allowed_pools"),
-                    list,
-                )
-            }) {
-                errors.push(coded::config_auth_policy_invalid(refusal).into());
+            for field in ceiling.plane_grants.keys() {
+                if !plane_grant_declared(field) {
+                    errors.push(
+                        coded::config_auth_policy_invalid(format!(
+                            "auth.policy.mint_ceilings.{role}.{field} names no loaded plane's \
+                             grant: a plane grant is `allowed_<root term>`, the root term exactly \
+                             as the plane declares it; remove it, or install the plane it names"
+                        ))
+                        .into(),
+                    );
+                }
+            }
+            let lists = ceiling
+                .allowed_pools
+                .as_deref()
+                .map(|list| ("allowed_pools", list))
+                .into_iter()
+                .chain(
+                    ceiling
+                        .plane_grants
+                        .iter()
+                        .map(|(field, list)| (field.as_str(), list.as_slice())),
+                );
+            for (field, list) in lists {
+                if let Some(refusal) =
+                    grant_list_refusal(&format!("auth.policy.mint_ceilings.{role}.{field}"), list)
+                {
+                    errors.push(coded::config_auth_policy_invalid(refusal).into());
+                }
             }
             if let (Some(block), Some(modes)) = (&policy.binding_modes, &ceiling.binding_modes) {
                 for mode in modes.iter().filter(|m| !block.contains(m)) {
@@ -553,13 +556,7 @@ fn judge_with_plugins(
                 }
 
                 for field in binding.plane_grants.keys() {
-                    let declared =
-                        crate::governance::plane_grant_kinds(field).is_some_and(|kinds| {
-                            kinds
-                                .iter()
-                                .all(|kind| crate::governance::plane_declares_kind(kind))
-                        });
-                    if !declared {
+                    if !plane_grant_declared(field) {
                         errors.push(
                             coded::config_role_binding_invalid(format!(
                                 "role_bindings.{module}.{role}.{field} names no loaded plane's grant: \
@@ -871,11 +868,6 @@ fn validate_limits_with(
                 ).into());
     }
 
-    if limits.default_max_tokens < 1 {
-        errors.push(coded::config_setting_out_of_range("limits.default_max_tokens must be >= 1 (0 would be injected verbatim and rejected upstream)"
-                ).into());
-    }
-
     if limits.default_probe_interval_secs < 1 {
         errors.push(
             coded::config_setting_out_of_range("health.default_probe_interval_secs must be >= 1")
@@ -928,9 +920,6 @@ fn validate_limit_ceilings(limits: &crate::config::LimitsResolved, errors: &mut 
         max_auto_provisioned_groups: _,
         upstream_error_body_max_bytes: _,
         key_gauge_limit: _,
-
-        default_max_tokens: _,
-        reasoning_effort_budgets: _,
 
         upstream_http1_only: _,
         upstream_h2_prior_knowledge: _,
@@ -1888,6 +1877,16 @@ impl MetadataPosture {
 /// The metadata denylist judged with no carve-out: `url`'s blocked host, if it names one.
 fn metadata_blocked(url: &str, blocked: &[String]) -> Option<String> {
     ssrf_blocked_host(url, &[], false, blocked)
+}
+
+/// Whether a plane grant field (`allowed_<root term>`, on a role binding or a mint ceiling) names a
+/// loaded plane's grant: the root term is declared and every kind it grants is a declared kind.
+fn plane_grant_declared(field: &str) -> bool {
+    crate::governance::plane_grant_kinds(field).is_some_and(|kinds| {
+        kinds
+            .iter()
+            .all(|kind| crate::governance::plane_declares_kind(kind))
+    })
 }
 
 /// GRANT-SCOPE (ARCH-DECISIONS 7, deny by default): an `allowed_<kind>s` list is absent or `[]` (none of the
