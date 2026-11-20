@@ -322,6 +322,17 @@ impl Node {
         }
     }
 
+    /// A node as production builds it before the boot binds its terminal storage
+    /// ([`Node::bind_terminal_storage`]): no terminal book (the test-only fixture book is not made).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn without_terminal_storage() -> Self {
+        Self {
+            lost: Arc::new(RetainedBook(Mutex::new(None))),
+            ..Self::new()
+        }
+    }
+
     /// Open a native unit's record-to-be on `post`, as [`Node::install_native`] does once its
     /// owner has entered: under its principal, at its one arrival reading, with its checkpoint
     /// identity (`data`, its origin), and the rate-card history pinned once, here, so its record

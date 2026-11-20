@@ -521,9 +521,7 @@ pub fn resolve(
                     RouteKind::NamedPool(name.clone()),
                     pool.clone(),
                     &root,
-                    deploy,
-                    providers,
-                    &projections,
+                    &inputs,
                 )?;
             }
         }
@@ -535,9 +533,7 @@ pub fn resolve(
                 RouteKind::NamedPool(name.clone()),
                 pool.clone(),
                 &own_members,
-                deploy,
-                providers,
-                &projections,
+                    &inputs,
             )?;
         }
         let direct = deploy
@@ -569,9 +565,7 @@ pub fn resolve(
                     ..PoolCfg::default()
                 },
                 members,
-                deploy,
-                providers,
-                &projections,
+                    &inputs,
             )?;
         }
         catalogs.insert(plane.instance.clone(), plan);
@@ -579,22 +573,41 @@ pub fn resolve(
     Ok(catalogs)
 }
 
+/// Where a pool's members are read from: the root's `models:` or one plane's own members (ROOT-TERM-CUT
+/// G4), with the all-group `upstream_credentials` default that applies to them.
+struct Members<'a> {
+    models: &'a dyn Fn(&str) -> Option<&'a ModelCfg>,
+    credentials: Option<busbar_contract::config::UpstreamCreds>,
+}
+
+/// What every pool of one resolve reads beside its members.
+struct Inputs<'a> {
+    deploy: &'a DeployCfg,
+    providers: &'a ResolvedProviders,
+    projections: &'a BTreeMap<(String, String), Arc<str>>,
+}
+
 fn add_pool(
     plan: &mut CatalogPlan,
     name: &str,
     kind: RouteKind,
     pool: PoolCfg,
-    deploy: &DeployCfg,
-    providers: &ResolvedProviders,
-    projections: &BTreeMap<(String, String), Arc<str>>,
+    members: &Members<'_>,
+    inputs: &Inputs<'_>,
 ) -> Result<(), Vec<String>> {
+    let Inputs {
+        deploy,
+        providers,
+        projections,
+    } = *inputs;
     let domain = match kind {
         RouteKind::NamedPool(_) => "pool",
         RouteKind::DirectModel(_) => "model",
     };
     let key = walk_key(&plan.instance, domain, name);
     for member in &pool.members {
-        let model = &deploy.models[member.name()];
+        let model = (members.models)(member.name())
+            .ok_or_else(|| vec![format!("validated member `{}` is missing", member.name())])?;
         let provider = &providers[&model.provider];
         let deployed = &deploy.providers[&model.provider];
         let auth_selection = if deployed.authored.unset.contains("auth") {
@@ -644,7 +657,7 @@ fn add_pool(
                 params,
                 credential_mode: pool
                     .upstream_credentials
-                    .or(deploy.pools.all_pool_upstream_credentials)
+                    .or(members.credentials)
                     .unwrap_or_default(),
                 max_concurrent: model.max_concurrent,
                 max_requests: model.max_requests,
