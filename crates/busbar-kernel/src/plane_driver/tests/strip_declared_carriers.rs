@@ -75,6 +75,119 @@ fn strip_declared_carriers_withholds_an_instance_declared_carrier_from_every_pla
     );
 }
 
+/// An auth image that states its carriers only as `D_CARRIER` (1.6; `D_CRED_HEADER` retires in phase 2), no
+/// `D_CRED_HEADER`. It answers no call: only what it declares is read.
+struct CarrierOnly {
+    carriers: Box<[DeclaredCarrier]>,
+}
+
+fn not_declared<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
+    Box::pin(async { Err(PortError::Call(CallError::NotDeclared)) })
+}
+
+impl AuthPort for CarrierOnly {
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn cred_headers(&self) -> &[Box<str>] {
+        &[]
+    }
+    fn carriers(&self) -> &[DeclaredCarrier] {
+        &self.carriers
+    }
+    fn issued_kind(&self) -> Option<&str> {
+        None
+    }
+    fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
+        Verify::Done(Err(PortError::Call(CallError::NotDeclared)))
+    }
+    fn login<'a>(
+        &'a self,
+        _: CallCx,
+        _: LoginIn<'a>,
+    ) -> BoxFut<'a, Result<LoginAnswer, PortError>> {
+        not_declared()
+    }
+    fn outbound<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a UpstreamIn<'a>,
+    ) -> BoxFut<'a, Result<OutboundAnswer, PortError>> {
+        not_declared()
+    }
+    fn refresh<'a>(&'a self, _: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
+        not_declared()
+    }
+    fn serve<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a ServeIn<'a>,
+    ) -> BoxFut<'a, Result<ServeOut, PortError>> {
+        not_declared()
+    }
+}
+
+fn carrier(place: CarrierPlace, field: &str, proof: bool) -> DeclaredCarrier {
+    DeclaredCarrier {
+        place,
+        field: field.into(),
+        scheme: None,
+        proof,
+    }
+}
+
+#[test]
+fn strip_declared_carriers_withholds_every_header_carrier_an_admitted_image_states_as_d_carrier() {
+    let port = CarrierOnly {
+        carriers: Box::new([
+            carrier(CarrierPlace::Header, "x-strip-carrier-only-key", false),
+            // A sender-constraint proof rides beside the credential: it is the caller's too.
+            carrier(CarrierPlace::Header, "x-strip-carrier-only-proof", true),
+            // A cookie carrier names a cookie, not a head field: `cookie` itself is always withheld.
+            carrier(CarrierPlace::Cookie, "x-strip-carrier-only-cookie", false),
+        ]),
+    };
+    assert!(!is_client_credential("x-strip-carrier-only-key"));
+    assert!(!is_client_credential("x-strip-carrier-only-proof"));
+
+    // The instance is admitted (root `AuthSet::new`).
+    declare_auth_carriers(&port);
+
+    assert!(
+        is_client_credential("x-strip-carrier-only-key"),
+        "a D_CARRIER header carrier is a client credential field once its instance is admitted"
+    );
+    assert!(
+        is_client_credential("X-Strip-Carrier-Only-Proof"),
+        "a D_CARRIER proof header is withheld like the credential it binds"
+    );
+    assert!(is_client_credential("cookie"));
+    assert!(
+        !is_client_credential("x-strip-carrier-only-cookie"),
+        "a cookie name is not a head field"
+    );
+
+    let lent = lent(&HttpIn::new(
+        HttpHead::Text {
+            method: "POST".into(),
+            path: "/v1/anything".into(),
+            query: String::new(),
+            headers: vec![
+                ("accept".to_owned(), b"application/json".to_vec()),
+                ("x-strip-carrier-only-key".to_owned(), b"key-secret".to_vec()),
+                ("x-strip-carrier-only-proof".to_owned(), b"proof".to_vec()),
+            ],
+        },
+        bytes::Bytes::new(),
+        1,
+    ));
+    assert_eq!(
+        lent,
+        vec!["accept".to_owned()],
+        "the plane is lent no carrier the admitted image states"
+    );
+}
+
 #[test]
 fn strip_declared_carriers_never_withholds_a_field_nobody_declared() {
     declare_carriers(["x-strip-declared-other"]);
