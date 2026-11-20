@@ -110,6 +110,10 @@ pub(crate) fn facts() -> crate::Facts {
         cwd: std::env::temp_dir(),
         ephemeral_stores: None,
         moves: crate::Moves::default(),
+        operator: crate::Operator {
+            names: |_| false,
+            digest: |_| Err("no secret source resolves in this test".to_owned()),
+        },
     }
 }
 
