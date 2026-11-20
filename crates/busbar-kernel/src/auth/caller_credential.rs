@@ -72,7 +72,6 @@ impl ConsumedCredentials {
             consumed.strip(headers);
         }
     }
-
 }
 
 /// The caller's verified credential, retained in host request context. Its `Debug` prints
