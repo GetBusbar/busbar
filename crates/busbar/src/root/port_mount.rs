@@ -857,9 +857,11 @@ pub(crate) enum UpgradeStep<'a> {
     HandOver(&'a super::min3_boot::transports::ServedTransport),
 }
 
-/// The words of core's two refusals before any 101.
-pub(crate) const NOT_AN_UPGRADE: &str = "this route accepts only a websocket upgrade request";
-pub(crate) const NO_WEBSOCKET: &str = "no transport on this listener can carry a websocket upgrade";
+/// The words of core's two refusals before any 101: the native admission table's own texts (KA-F47: core
+/// names no transport), so the port mount and the native listener answer the same.
+pub(crate) use busbar_kernel::auth::admission_table::{
+    TEXT_NOT_AN_UPGRADE as NOT_AN_UPGRADE, TEXT_NO_UPGRADE_TRANSPORT as NO_UPGRADE_TRANSPORT,
+};
 
 pub(crate) fn upgrade_step(
     asks: bool,
@@ -876,7 +878,7 @@ pub(crate) fn upgrade_step(
         (true, None) => UpgradeStep::Refuse(ClientRefusal {
             status: 501,
             code: R_UNSUPPORTED,
-            text: NO_WEBSOCKET.into(),
+            text: NO_UPGRADE_TRANSPORT.into(),
         }),
         (true, Some(websocket)) => UpgradeStep::HandOver(websocket),
     }
