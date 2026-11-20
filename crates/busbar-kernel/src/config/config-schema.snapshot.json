@@ -63,7 +63,7 @@
         },
         "worker_threads": {
           "optional": true,
-          "type": "IgnoredAny"
+          "type": "NonZeroUsize"
         }
       },
       "kind": "struct",
