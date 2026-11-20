@@ -55,12 +55,13 @@ pub(crate) struct Deployment {
 }
 
 impl Deployment {
-    /// A deployment that configures no plane, no provider and an empty data chain: the listener
-    /// serves core's own public routes only.
+    /// A deployment that configures no plane and no provider, and whose data chain admits only
+    /// the anonymous caller with no grant (an empty chain is refused: nobody could be admitted):
+    /// the listener serves core's own public routes only.
     pub(crate) fn bare(card: RateCard) -> Self {
         Self {
             card,
-            sections: "providers: {}\nmodels: {}\nauth: { chain: [] }\n".into(),
+            sections: "providers: {}\nmodels: {}\nauth: { chain: [anonymous] }\n".into(),
             catalog: "{}\n".into(),
         }
     }
