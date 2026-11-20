@@ -72,22 +72,19 @@ fn assert_call_price() {
 fn capped(tag: &str, upstream_url: &str, cap: &str) -> Node {
     Deployment::new(tag)
         .keyless_provider("mock", "openai", upstream_url)
-        .section(&format!("models:\n  {MODEL}:\n    provider: mock\n"))
         .section(&format!(
-            "pools:\n  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n"
-        ))
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
-        )
-        .section(&format!(
-            "rate_card:\n  {MODEL}: {{ input_utok: {UTOK}, output_utok: {UTOK}, units: {{ \
-             search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
+            "pools:\n  models:\n    {MODEL}:\n      provider: mock\n  \
+             {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+             rate_card:\n    {MODEL}: {{ units: {{ input: {UTOK}, output: {UTOK}, cache_read: 0, \
+             cache_write: {UTOK}, search_units: 0, classifications: 0, web_fetch_requests: 0, \
+             unitemized_tokens: 0, \
              images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
              guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
              guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
              guardrail_sensitive_information_policy_free_units: 0, \
              guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-             guardrail_word_policy_units: 0 }} }}\nper_request_fee: 0\n"
+             guardrail_word_policy_units: 0 }} }}\n  fees: {{ per_request: 0 }}\n"
         ))
         .section(&format!("groups:\n  capped:\n    limits:\n      - {cap}\n"))
         .boot()
