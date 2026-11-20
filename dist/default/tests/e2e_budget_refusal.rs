@@ -44,11 +44,20 @@ const CALL_CENTS: u64 = 2;
 /// The seconds in the `day` window every windowed cap here uses.
 const DAY_SECS: u64 = 86_400;
 
-/// One OpenAI chat request naming [`MODEL`].
+/// One OpenAI chat request naming [`POOL`].
 fn chat() -> Vec<u8> {
-    json!({ "model": MODEL, "messages": [{ "role": "user", "content": "hi" }] })
+    json!({ "model": POOL, "messages": [{ "role": "user", "content": "hi" }] })
         .to_string()
         .into_bytes()
+}
+
+/// A key granted [`POOL`] and nothing else, bound to `group` when one is named.
+fn mint(node: &Node, name: &str, group: Option<&str>) -> Key {
+    let mut spec = json!({ "name": name, "allowed_pools": [POOL] });
+    if let Some(group) = group {
+        spec["group"] = json!(group);
+    }
+    node.mint(&spec)
 }
 
 /// The fixture's own arithmetic: the rate card prices one call at [`CALL_CENTS`] exactly.
@@ -64,6 +73,9 @@ fn capped(tag: &str, upstream_url: &str, cap: &str) -> Node {
     Deployment::new(tag)
         .keyless_provider("mock", "openai", upstream_url)
         .section(&format!("models:\n  {MODEL}:\n    provider: mock\n"))
+        .section(&format!(
+            "pools:\n  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n"
+        ))
         .section(
             "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
         )
@@ -121,7 +133,7 @@ fn charged_after(node: &Node, key: &Key, requests: u64) -> Charged {
 /// usage. Usage is written in the order it is handed over, so once this call has landed, whatever
 /// an earlier refusal handed over has landed too: a refusal's charge, if any, is readable now.
 fn barrier(node: &Node, tag: &str) {
-    let key = node.mint(&json!({ "name": format!("{tag}-barrier") }));
+    let key = mint(node, &format!("{tag}-barrier"), None);
     let served = post_json(node.data, "/v1/chat/completions", &key.token, &chat());
     assert_eq!(served.status, 200, "the barrier call: {}", served.text());
     charged_after(node, &key, 1);
@@ -193,7 +205,7 @@ fn e2e_budget_refusal_a_request_cap_refuses_before_dispatch_naming_its_bucket_an
         &upstream.url(""),
         "{ requests: 1, per: day }",
     );
-    let key = node.mint(&json!({ "name": "budget-requests", "group": "capped" }));
+    let key = mint(&node, "budget-requests", Some("capped"));
 
     let served = post_json(node.data, "/v1/chat/completions", &key.token, &chat());
     assert_eq!(
