@@ -201,6 +201,10 @@ struct Entry {
     degraded: bool,
     /// The held value's lapse timer, started by its first failed or definitive read.
     lapse: Option<tokio::task::AbortHandle>,
+    /// A mint of this key has succeeded (a never-resolved key's definitive answers are windowed, rule 4).
+    resolved: bool,
+    /// A never-resolved key's run of definitive answers reached the 8027 state and was reported.
+    revoked: bool,
 }
 
 struct Held {
@@ -706,6 +710,8 @@ impl Entry {
             pending: None,
             degraded: false,
             lapse: None,
+            resolved: false,
+            revoked: false,
         }
     }
 

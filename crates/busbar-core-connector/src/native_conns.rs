@@ -137,8 +137,12 @@ fn credential_in_clear_audited(
     authority: &str,
     addr: std::net::SocketAddr,
 ) {
-    // The host as a record may name it (at most 256 characters), the address and the instance number.
-    let resource = super::StackText::<{ 256 + super::SOCKET_TEXT + 64 }>::of(&format_args!(
+    // The host as a record may name it (`shown`: at most 256 characters), the address and the instance number.
+    const RESOURCE_TEXT: usize = 256
+        + super::SOCKET_TEXT
+        + "dest: addr: instance:".len()
+        + (u64::MAX.ilog10() as usize + 1);
+    let resource = super::StackText::<RESOURCE_TEXT>::of(&format_args!(
         "dest:{} addr:{addr} instance:{}",
         crate::conns::egress_audit::shown(authority),
         owner.0
