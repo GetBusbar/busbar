@@ -1,31 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The RFC 9449 proof a protected resource of this deployment asks this server to judge for the
-//! URL the resource states (`AsPlane::prove_dpop`, the seam's `prove_dpop`): each field wrong is
-//! refused for its own reason, and only a whole proof for this request, this token and this
-//! token's key is proven, once.
+//! The RFC 9449 proof presented with a sender-constrained token at a route of this deployment,
+//! judged by the issuer for the URL the request was received at (`Issuer::prove`, and the seam's
+//! `judge`, which answers the same judgement as one verdict): each field wrong is refused for its
+//! own reason, and only a whole proof for this request, this token and this token's key is
+//! proven, once.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 use base64::Engine as _;
 use busbar_contract::crypto::ecdsa_p256;
 use busbar_contract::json::{json, JsonValueTrait as _, Value};
-use busbar_kernel::oauth_as::seam::{DpopAtResource, DpopPresentation, DpopRefused, DpopVerdict};
-use oauth_as::client::{Client, ClientAuth, ClientId};
-use oauth_as::grant::GrantType;
-use oauth_as::scope::ScopeSet;
+use busbar_kernel::issuer::seam::IssuerVerdict;
 use oauth_as::store::Storage as _;
 
 use crate::config::OauthAsCfg;
-
-const ISSUER: &str = "https://as.example.com";
-const RESOURCE: &str = "https://gw.example.com/mcp";
-const REDIRECT_URI: &str = "http://127.0.0.1:9999/cb";
-const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-const CLIENT_ID: &str = "native-dpop-test-client";
+use crate::issuer::{ProofAt, ProofRefused, ProofVerdict};
+use crate::testkit::{Serving, PUBLIC_URL as ISSUER, RESOURCE};
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -93,96 +85,27 @@ impl Key {
     }
 }
 
-async fn plane() -> Arc<crate::plane::AsPlane> {
+async fn plane() -> Serving {
     let config = OauthAsCfg {
-        issuer: ISSUER.into(),
         default_grant: vec!["read".into()],
         ..Default::default()
     };
-    let block = busbar_contract::yaml::to_value(
-        config.authoring(&busbar_kernel::test_hooks::tokens::seal()),
-    )
-    .expect("owner config serializes");
-    let plane = crate::plane::seam_build::<crate::NoConnections>(
-        block,
-        Vec::new(),
-        vec![RESOURCE.to_string()],
-        None,
-        crate::testkit::memory_store().await,
-        crate::testkit::ADMIN_ORIGIN.to_string(),
-    )
-    .await
-    .expect("the owner seam builds over the store")
-    .downcast::<crate::plane::AsPlane>()
-    .unwrap_or_else(|_| panic!("the owner seam returns its plane"));
-    let scope = ScopeSet::parse("read").expect("scope");
-    plane
-        .server()
-        .register_client(Client {
-            client_id: ClientId::new(CLIENT_ID),
-            auth: ClientAuth::Public,
-            grant_types: vec![GrantType::AuthorizationCode, GrantType::RefreshToken],
-            redirect_uris: vec![REDIRECT_URI.into()],
-            allowed_scopes: scope.clone(),
-            default_scopes: scope,
-            name: None,
-            registration: None,
-        })
-        .await
-        .expect("the store registers the client");
-    plane
+    let issuer = Serving::over(Some(&config), crate::testkit::memory_store().await).await;
+    crate::testkit::register_client(&issuer).await;
+    issuer
 }
 
 /// An access token for [`RESOURCE`]: bound to `key` (RFC 9449 s5: the token request carried its
 /// proof) or, with none, an ordinary bearer.
-async fn token(plane: &crate::plane::AsPlane, key: Option<&Key>) -> String {
-    let request = oauth_as::authorization::AuthorizationRequest::from_pairs(vec![
-        ("response_type", "code"),
-        ("client_id", CLIENT_ID),
-        ("redirect_uri", REDIRECT_URI),
-        ("code_challenge", CHALLENGE),
-        ("code_challenge_method", "S256"),
-        ("resource", RESOURCE),
-    ]);
-    let validated = plane
-        .server()
-        .validate_authorization_request(&request)
-        .await
-        .expect("request validates");
-    let code = plane
-        .server()
-        .issue_authorization_code(oauth_as::server::UserApproval::granted(
-            &validated,
-            "busbar-operator",
-        ))
-        .await
-        .expect("the approved request mints a code");
+async fn token(plane: &crate::issuer::Issuer, key: Option<&Key>) -> String {
     let proof = key.map(|key| key.proof("POST", &format!("{ISSUER}/token"), None, now()));
-    let mut context = oauth_as::server::TokenRequestContext::default();
-    if let Some(proof) = proof.as_deref() {
-        context = context.with_dpop_proof(proof);
-    }
-    plane
-        .server()
-        .token_with_context(
-            oauth_as::server::TokenRequest::AuthorizationCode {
-                client_id: ClientId::new(CLIENT_ID),
-                client_secret: None,
-                code: code.code,
-                redirect_uri: Some(REDIRECT_URI.into()),
-                code_verifier: Some(VERIFIER.into()),
-            },
-            context,
-        )
-        .await
-        .expect("the approved code exchanges")
-        .access_token
+    crate::testkit::code_token(plane, Some(RESOURCE), proof.as_deref()).await
 }
 
 /// One `POST` to [`RESOURCE`] presenting `token` with `proof`.
-async fn judged(plane: &crate::plane::AsPlane, token: &str, proof: &str) -> DpopVerdict {
+async fn judged(plane: &crate::issuer::Issuer, token: &str, proof: &str) -> ProofVerdict {
     plane
-        .prove_dpop(DpopAtResource {
+        .prove(ProofAt {
             method: "POST",
             htu: RESOURCE,
             token,
@@ -191,18 +114,27 @@ async fn judged(plane: &crate::plane::AsPlane, token: &str, proof: &str) -> Dpop
         .await
 }
 
-/// One `GET /stats` at the door, which states only its path.
-fn at_door<'a>(token: &'a str, proof: &'a str) -> DpopPresentation<'a> {
-    DpopPresentation {
-        method: "GET",
-        path: "/stats",
-        token,
-        proof,
-    }
+/// Core's one question about `token` presented under the `DPoP` scheme with `proof`, for
+/// `method url`.
+async fn judged_whole(
+    issuer: &Serving,
+    method: &str,
+    url: &str,
+    token: &str,
+    proof: &str,
+) -> IssuerVerdict {
+    let authorization = format!("DPoP {token}");
+    issuer
+        .judge(
+            method,
+            url,
+            &[("authorization", authorization.as_str()), ("dpop", proof)],
+        )
+        .await
 }
 
-fn refused(reason: DpopRefused) -> DpopVerdict {
-    DpopVerdict::Refused(reason)
+fn refused(reason: ProofRefused) -> ProofVerdict {
+    ProofVerdict::Refused(reason)
 }
 
 #[tokio::test]
