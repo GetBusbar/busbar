@@ -270,6 +270,7 @@ fn shared(table: Option<ConnTable>) -> SeatShared {
         table,
         section_pools: BTreeMap::new(),
         trust: None,
+        registration_auth: BTreeMap::new(),
     }
 }
 
@@ -2402,4 +2403,140 @@ mod breaker_across_applies {
             "the next generation reads the trip: its breaker is the instance's, not its own"
         );
     }
+}
+
+/// MCP-UPSTREAM-AUTH: a registration's `auth:` is resolved before its seat composes, and only an
+/// opened binding carries it. A `bearer` form is answered with the implicit auth instance core opens
+/// for it, holding the form's secret REFERENCE (never a value); its route selects that instance on
+/// every pool that walks it. An operator instance is selected by name. A per-caller binding
+/// (`oauth-connection`, STYLE_CALLER) selects nothing shared: its route requires the caller's own
+/// connection. A registration that binds `auth:` with no opened binding does not compose.
+#[tokio::test]
+async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled_bare() {
+    use super::super::min3_outbound_auth::Selection;
+    use busbar_kernel::auth_bindings::OperatorAuth;
+    let mut split = busbar_kernel::upstreams::declared(
+        "mcp",
+        &json!({"servers": {
+            "keyed": {"url": "https://keyed.internal/mcp",
+                      "auth": {"bearer": {"module": "env", "settings": {"key": "KEYED_TOKEN"}}}},
+            "named": {"url": "https://named.internal/mcp", "auth": "named-auth"},
+            "mine": {"url": "https://mine.internal/mcp", "auth": "caller-auth"},
+            "open": {"url": "https://open.internal/mcp"}
+        }}),
+        &["/servers/*"],
+        &busbar_kernel::plugin_config::upstream_anchor,
+    )
+    .expect("the registrations split");
+    let operator = [
+        OperatorAuth {
+            name: "named-auth",
+            module: "auth-header",
+            style: Some("bearer"),
+            settings_keys: Vec::new(),
+        },
+        OperatorAuth {
+            name: "caller-auth",
+            module: "auth-oauth",
+            style: Some("oauth-connection"),
+            settings_keys: Vec::new(),
+        },
+    ];
+    let implicit = split
+        .resolve_bindings(
+            &[
+                ("auth-header", vec!["bearer"]),
+                ("auth-oauth", vec!["oauth-connection"]),
+            ],
+            &operator,
+            &|_, style| {
+                if style == "oauth-connection" {
+                    busbar_plugin_abi::auth::STYLE_CALLER
+                } else {
+                    0
+                }
+            },
+        )
+        .expect("the bindings resolve");
+    let [keyed] = implicit.as_slice() else {
+        panic!("one implicit instance, for the `bearer` form alone");
+    };
+    assert_eq!(&*keyed.upstream, "keyed");
+    assert_eq!(&*keyed.spec.module, "auth-header");
+    assert_eq!(&*keyed.spec.style, "bearer");
+    assert_eq!(
+        keyed
+            .credential
+            .as_ref()
+            .and_then(|reference| reference.source_module()),
+        Some("env"),
+        "the implicit instance holds the form's reference, resolved by custody when it opens"
+    );
+    let pool = SeatPool::of("mcp", &split.definitions).expect("the seat's pool");
+    let sections = BTreeMap::from([(
+        "both".to_owned(),
+        ConfiguredSectionPool {
+            pool: SectionPool {
+                members: vec!["keyed".to_owned(), "open".to_owned()],
+                ..SectionPool::default()
+            },
+            ..ConfiguredSectionPool::default()
+        },
+    )]);
+    let rows = registration_rows("mcp", &split, &pool, Some(&sections));
+    let selected: Vec<(String, String, String)> = rows
+        .iter()
+        .map(|row| {
+            let Selection::Instance(instance) = &row.selection else {
+                panic!("a registration row selects its bound instance by name");
+            };
+            (
+                row.key.pool.to_string(),
+                row.upstream.to_string(),
+                instance.to_string(),
+            )
+        })
+        .collect();
+    let lane = |member: &str| format!("mcp{}{member}", busbar_kernel::governance::PLANE_LANE_SEP);
+    assert!(rows.iter().all(|row| *row.key.plane == *"mcp"
+        && *row.key.member == *lane(&row.upstream)
+        && row.mode == busbar_contract::config::UpstreamCreds::Own));
+    assert_eq!(
+        selected,
+        [
+            ("mcp".to_owned(), "keyed".to_owned(), keyed.spec.name.to_string()),
+            ("both".to_owned(), "keyed".to_owned(), keyed.spec.name.to_string()),
+            ("mcp".to_owned(), "named".to_owned(), "named-auth".to_owned()),
+        ],
+        "each shared binding on every pool that walks it; no row for a per-caller or unbound registration"
+    );
+    for member in &pool.members {
+        assert_eq!(
+            pool.routes[&member.destination].connection_required,
+            &*member.upstream == "mine",
+            "{}: only the per-caller registration requires the caller's own connection",
+            member.upstream
+        );
+    }
+
+    // No opened binding for a registration that binds `auth:`: the seat refuses to compose.
+    let mut shared = shared(None);
+    shared
+        .upstreams
+        .insert("mcp".to_owned(), Arc::new(split.definitions.clone()));
+    let refused = compose(
+        &shared,
+        "mcp",
+        Accept::default(),
+        &who(7),
+        caller(),
+        Arc::new(Quiet),
+        &PortRoutes::default(),
+    )
+    .err()
+    .expect("a registration that binds `auth:` with no binding does not compose");
+    assert!(
+        refused.contains("binds `auth:`"),
+        "the refusal names the unbound registration: {refused}"
+    );
 }

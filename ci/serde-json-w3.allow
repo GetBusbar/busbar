@@ -216,7 +216,6 @@ crates/busbar/src/tests/kernel_application/central2_generation_limits.rs        
 crates/busbar/src/tests/kernel_application/central2_handler_panic.rs                       # D
 crates/busbar/src/tests/kernel_application/central2_provider_boot.rs                       # D
 crates/busbar/src/tests/kernel_application/central2_root_rules.rs                          # D
-crates/busbar/src/tests/kernel_application/central2_router_boundaries.rs                   # D
 crates/busbar/src/tests/kernel_application/central2_validator_order.rs                     # D
 crates/busbar/src/tests/kernel_application/config_parser_deploy.rs                         # D
 crates/busbar/src/tests/kernel_application/config_parser_groups_collision.rs               # D
