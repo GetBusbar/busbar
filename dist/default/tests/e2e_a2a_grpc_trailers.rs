@@ -176,7 +176,7 @@ fn assert_closes_with_status(answer: &Answer, what: &str) {
 #[test]
 fn e2e_a2a_grpc_trailers_call_whose_request_ends_in_trailers_is_answered_with_a_grpc_status() {
     let node = boot("a2a-grpc-trailers");
-    let key = node.mint(&json!({ "name": "e2e-a2a-grpc" }));
+    let key = node.mint(&json!({ "name": "e2e-a2a-grpc", "audience": audience(&node) }));
 
     let with = run(&node, &key.token, "GetTask", true);
     assert_closes_with_status(&with, "a request with trailers");
