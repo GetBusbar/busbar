@@ -229,7 +229,7 @@ async fn serve(
     // The plane is given the request minus the carriers the route's chain read, and the verified
     // identity, never the credential.
     http.withhold(withheld);
-    let (pipe, producer) = ClientPipe::open(source.clone());
+    let (pipe, producer) = ClientPipe::open(source.clone(), super::data::plane_fault(&seat));
     let executing = Arc::clone(&owner);
     // The registration lives until the session's task has ended (it is joined, never dropped
     // running): the hooks are heard under it for exactly that long.

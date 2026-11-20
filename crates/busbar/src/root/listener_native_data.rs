@@ -833,6 +833,7 @@ pub(super) async fn prepare_for(
                 trailers: false,
             }),
             ended: ended.clone(),
+            fault: plane_fault(&seat),
         });
         // An upgrade request's caller side: this same sink until the plane commits with a 101, the
         // session's messages after it (`listener_native_handover.rs`).
