@@ -451,7 +451,7 @@ impl RawDocuments<'_> {
     }
 
     /// Phase 1 over this read's own block alone: its own directory, no pins, no fetch.
-    pub fn own_grammar(&self) -> Result<config::Grammar, String> {
+    fn own_grammar(&self) -> Result<config::Grammar, String> {
         let plugins = self.plugins_block()?;
         config::grammar::grammar_for(
             &config::grammar::PhaseOneIn::of(&plugins),
@@ -1551,7 +1551,7 @@ pub fn bootstrap_dependency_names_from_metadata(
     modules
 }
 
-pub fn validate_bootstrap_artifacts(
+fn validate_bootstrap_artifacts(
     registry: &dyn busbar_contract::plugin_rows::PluginRows,
     dependencies: &std::collections::BTreeSet<String>,
     plugins: &config::PluginsCfg,
