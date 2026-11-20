@@ -36,7 +36,8 @@ pub struct WalkPorts<'p> {
 pub trait Shape {
     /// `members` of a pick, as the unit's hooks leave them: the walk's own pool (`primary`) or a
     /// The members are lent: a unit whose hooks leave them as they are answers the same list
-    /// (`Cow::Borrowed`) and copies nothing; a narrowed or re-tiered list is its own.
+    /// (`Cow::Borrowed`) and copies nothing; a narrowed or re-tiered list is its own. A borrowed
+    /// answer is `members` itself or a run of it, never a list from elsewhere.
     fn shape<'m>(
         &self,
         pool: &str,
@@ -94,7 +95,51 @@ pub struct Wait {
     max_ms: u64,
     /// The pool's members as the unit's hooks kept them: the shed this wait may end on reads its
     /// wait off these and no others.
-    members: Vec<Member>,
+    members: Kept,
+}
+
+/// The members a wait keeps across its park: a run of the pool's own admissible members the
+/// hooks left as they were, named by its place there (copied nowhere), or the list the hooks made,
+/// moved in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Kept {
+    /// These admissible members of the pool.
+    Run(std::ops::Range<usize>),
+    /// The unit's own list.
+    Own(Vec<Member>),
+}
+
+impl Kept {
+    /// What a wait keeps of `members`, a shape's answer over `admissible`.
+    fn of(members: Cow<'_, [Member]>, admissible: &[Member]) -> Self {
+        match members {
+            Cow::Owned(own) => Kept::Own(own),
+            Cow::Borrowed(lent) => {
+                // A borrowed answer is a run of `admissible` ([`Shape::shape`]): its place there.
+                let start = (lent.as_ptr() as usize)
+                    .checked_sub(admissible.as_ptr() as usize)
+                    .map(|offset| offset / std::mem::size_of::<Member>().max(1));
+                let run = start.map(|start| start..start + lent.len()).filter(|run| {
+                    admissible
+                        .get(run.clone())
+                        .is_some_and(|there| std::ptr::eq(there, lent))
+                });
+                debug_assert!(
+                    run.is_some() || lent.is_empty(),
+                    "a shape lent a list of its own"
+                );
+                Kept::Run(run.unwrap_or(0..0))
+            }
+        }
+    }
+
+    /// The kept members, read against the pool's `admissible` members they were kept from.
+    fn members<'a>(&'a self, admissible: &'a [Member]) -> &'a [Member] {
+        match self {
+            Kept::Run(run) => admissible.get(run.clone()).unwrap_or_default(),
+            Kept::Own(own) => own,
+        }
+    }
 }
 
 /// What one step of the walk answers.
@@ -114,7 +159,7 @@ pub struct Parked<'p> {
     name: Text,
     pool: &'p Pool,
     /// The members the hooks kept ([`Wait`]'s), handed on to the shed.
-    members: Vec<Member>,
+    members: Kept,
     waiting: Vec<DestinationId>,
     /// When the wait gives up: the pool's bound from the park, capped by the walk's deadline.
     until: Deadline,
@@ -126,7 +171,7 @@ pub struct Parked<'p> {
 pub struct Waited<'p> {
     name: Text,
     pool: &'p Pool,
-    members: Vec<Member>,
+    members: Kept,
     won: Option<(Member, Permit, Option<u64>)>,
     /// The reading of the wake that ended the wait: the wake's own, or the deadline's time when it ran out.
     at: Reading,
@@ -329,11 +374,12 @@ impl Walk {
                         }
                         OnExhausted::Queue { max_ms } => {
                             return match kept(self) {
-                                // The wait keeps its members across the park: its own list.
+                                // The wait keeps its members across the park: their run of the
+                                // pool, or the list the hooks made, moved in.
                                 Ok(members) => Step::Wait(Wait {
                                     pool: name,
                                     max_ms: *max_ms,
-                                    members: crate::cold::owned_members(members),
+                                    members: Kept::of(members, pool.admissible_members()),
                                 }),
                                 Err(shed) => Step::Shed(shed),
                             };
@@ -497,7 +543,13 @@ impl Walk {
             }
         }
         if waiting.is_empty() {
-            let shed = pool_shed(ports, &wait.pool, &wait.members, now, token);
+            let shed = pool_shed(
+                ports,
+                &wait.pool,
+                wait.members.members(pool.admissible_members()),
+                now,
+                token,
+            );
             self.phase = Phase::Shed(shed.clone());
             return Err(shed);
         }
@@ -524,7 +576,13 @@ impl Walk {
         let taken = waited.won.map(|(member, permit, probe)| {
             self.take(&waited.pool.name, member, permit, probe, true)
         });
-        let shed = pool_shed(ports, &waited.name, &waited.members, secs(at), token);
+        let shed = pool_shed(
+            ports,
+            &waited.name,
+            waited.members.members(waited.pool.admissible_members()),
+            secs(at),
+            token,
+        );
         self.phase = Phase::Shed(shed.clone());
         taken.ok_or(shed)
     }

@@ -13,20 +13,24 @@ pub(crate) fn scheme_of(url: &str) -> String {
     }
 }
 
-/// A URL as a refusal repeats it, owned, through core's one redactor (`abi::host::scrub::mask_url`,
-/// IF §12.16): spelled only when a URL is refused, or once when configuration is checked.
+/// The refusal of a URL that claims no http(s) scheme: the URL as core's one redactor
+/// (`abi::host::scrub::mask_url`, IF §12.16) spells it, and the scheme it claims. Spelled only when
+/// a URL is refused.
 #[cold]
-pub(crate) fn redact_userinfo(url: &str) -> String {
-    busbar_plugin_abi::host_side::scrub::mask_url(url).into_owned()
+pub(crate) fn scheme_refused(url: &str) -> crate::trust::net::AddressRefusal {
+    let masked = busbar_plugin_abi::host_side::scrub::mask_url(url);
+    crate::trust::net::AddressRefusal::Scheme {
+        url: format!("{masked}"),
+        scheme: scheme_of(url),
+    }
 }
 
-/// The members a bounded wait keeps across its park, owned: spelled only when a pool is exhausted
-/// and its `on_exhausted` is `queue`.
+/// The refusal of a URL with no usable host, the URL as core's one redactor spells it. Spelled only
+/// when a URL is refused.
 #[cold]
-pub(crate) fn owned_members(
-    members: std::borrow::Cow<'_, [crate::pool::Member]>,
-) -> Vec<crate::pool::Member> {
-    members.into_owned()
+pub(crate) fn no_host(url: &str) -> crate::trust::net::AddressRefusal {
+    let masked = busbar_plugin_abi::host_side::scrub::mask_url(url);
+    crate::trust::net::AddressRefusal::NoHost(format!("{masked}"))
 }
 
 /// A destination whose breaker refused a woken wait, dropped from the wait's list: spelled only
