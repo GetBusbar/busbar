@@ -110,12 +110,16 @@ pub struct DescribedPlane<'a> {
     /// The scope kinds its routes state (each route's walk kind) and those it checks
     /// (`D_CHECKED_KIND`), distinct, in declared order. The first names one registration.
     pub kinds: &'a [&'a str],
-    /// Its declared usage classes (`D_USAGE_CLASS`), in declared order.
-    pub classes: &'a [&'a str],
+    /// Its declared usage classes (`D_USAGE_CLASS`), in declared order, each with the unit family
+    /// its declared unit counts in.
+    pub classes: &'a [BillableClassOf<'a>],
     /// Whether it declared legacy names (`D_LEGACY_CLASS`): the plane an unqualified 1.5.5 lane
     /// belongs to, so the fallback plane.
     pub legacy: bool,
 }
+
+/// One declared usage class of a [`DescribedPlane`]: `(class, unit family)`.
+pub type BillableClassOf<'a> = (&'a str, &'a str);
 
 fn leaked(text: &str) -> &'static str {
     Box::leak(Box::from(text))
@@ -133,7 +137,7 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
     let noun = leaked(plane.kinds.first().copied().unwrap_or(plane.section));
     let fee_units: &'static [&'static str] = [PER_REQUEST, PER_SESSION]
         .into_iter()
-        .filter(|unit| plane.classes.contains(unit))
+        .filter(|unit| plane.classes.iter().any(|(class, _)| class == unit))
         .collect::<Vec<_>>()
         .leak();
     let scope_kinds: &'static [&'static str] = plane
