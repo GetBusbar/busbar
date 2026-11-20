@@ -74,6 +74,7 @@ use busbar_kernel_egress::{
 };
 
 use super::hooks::{CandidateFacts, Candidates, Constraint};
+use super::port_upstream::Need;
 use super::route::{FarEnd, FarMessage, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
 
 use busbar_contract::conn::CONTENT_LENGTH;
@@ -508,6 +509,7 @@ impl Egress {
             described: None,
             signals: None,
             constraint: Mutex::new(None),
+            needs: Mutex::new(Vec::new()),
             scratch: Mutex::new(Vec::new()),
             url: Mutex::new(String::new()),
         }
@@ -597,6 +599,7 @@ impl Egress {
             described: None,
             signals: None,
             constraint: Mutex::new(None),
+            needs: Mutex::new(Vec::new()),
             scratch: Mutex::new(Vec::new()),
             url: Mutex::new(String::new()),
         }
@@ -843,6 +846,10 @@ pub struct EgressFarEnd<'e> {
 
     constraint: Mutex<Option<Constraint>>,
 
+    /// The needs (W_NEEDS) the walk's picks are made under: a member is taken only when its capacity
+    /// meets every one. Raised in place when a retry elsewhere states a stricter need.
+    needs: Mutex<Vec<Need>>,
+
     scratch: Mutex<Vec<u8>>,
 
     /// The attempt's joined target URL, reused attempt to attempt ([`UrlBuf`]).
@@ -887,6 +894,23 @@ pub struct MemberFacts {
 }
 
 impl EgressFarEnd<'_> {
+    /// The needs (W_NEEDS) the walk starts under: the FORWARD's.
+    #[must_use]
+    pub fn needing(self, needs: &[Need]) -> Self {
+        if !needs.is_empty() {
+            let mut held = self.held_needs();
+            held.clear();
+            held.extend_from_slice(needs);
+        }
+        self
+    }
+
+    fn held_needs(&self) -> std::sync::MutexGuard<'_, Vec<Need>> {
+        self.needs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[must_use]
     pub fn described(mut self, facts: Arc<foldhash::HashMap<String, MemberFacts>>) -> Self {
         self.described = Some(facts);
@@ -923,16 +947,19 @@ impl EgressFarEnd<'_> {
             || self.route.allowed_member.is_some()
     }
 
-    /// Whether `m` survives the unit's grants and binding on `pool`: every one present admits it.
-    fn grants_member(&self, pool: &str, m: &Member) -> bool {
-        self.route
-            .native_member_grants
-            .as_ref()
-            .is_none_or(|grants| {
-                grants
-                    .get(pool)
-                    .is_some_and(|allowed| allowed.contains(&m.name))
-            })
+    /// Whether `m` survives the unit's grants and binding on `pool` (every one present admits it)
+    /// and its capacity meets every one of the request's `needs`.
+    fn grants_member(&self, pool: &str, m: &Member, needs: &[Need]) -> bool {
+        meets(needs, m)
+            && self
+                .route
+                .native_member_grants
+                .as_ref()
+                .is_none_or(|grants| {
+                    grants
+                        .get(pool)
+                        .is_some_and(|allowed| allowed.contains(&m.name))
+                })
             && self.route.member_grants.as_ref().is_none_or(|grants| {
                 grants.get(pool).is_some_and(|allowed| {
                     allowed.iter().any(|name| {
@@ -959,7 +986,9 @@ impl EgressFarEnd<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let narrows = self.narrows();
+        // The request's needs narrow the list too, to the members whose capacity meets every one.
+        let needs = self.held_needs();
+        let narrows = self.narrows() || members.iter().any(|m| !meets(&needs, m));
         let Some(c) = constraint else {
             if !narrows {
                 return Ok((Cow::Borrowed(members), Vec::new()));
@@ -968,7 +997,7 @@ impl EgressFarEnd<'_> {
             kept.extend(
                 members
                     .iter()
-                    .filter(|m| self.grants_member(pool, m))
+                    .filter(|m| self.grants_member(pool, m, &needs))
                     .cloned(),
             );
             return Ok((Cow::Owned(kept), Vec::new()));
@@ -995,7 +1024,7 @@ impl EgressFarEnd<'_> {
                     .iter()
                     .enumerate()
                     .filter(|(i, _)| c.keep.as_ref().is_none_or(|k| k.contains(i)))
-                    .filter(|(_, m)| self.grants_member(pool, m))
+                    .filter(|(_, m)| self.grants_member(pool, m, &needs))
                     .map(|(i, m)| {
                         let mut member = m.clone();
                         if let Some(preferred) = &c.prioritize {
@@ -1027,7 +1056,7 @@ impl EgressFarEnd<'_> {
             enforced
                 .into_iter()
                 .filter_map(|i| members.get(i))
-                .filter(|m| self.grants_member(pool, m))
+                .filter(|m| self.grants_member(pool, m, &needs))
                 .cloned(),
         );
         Ok((Cow::Owned(kept), Vec::new()))
@@ -1045,6 +1074,13 @@ impl Shape for EgressFarEnd<'_> {
         // from the lent one once, member by kept member, only then.
         self.constrained(pool, members, primary).ok()
     }
+}
+
+/// Whether `member` carries a capacity meeting every one of `needs` (none: every member does).
+fn meets(needs: &[Need], member: &Member) -> bool {
+    needs
+        .iter()
+        .all(|need| member.carries(&need.name, need.at_least))
 }
 
 fn exhausted(shed: &Shed) -> Pick {
@@ -3181,12 +3217,13 @@ impl FarEnd for EgressFarEnd<'_> {
     fn candidates(&self, _token: &Pass<Route>) -> Option<Candidates> {
         let pool = self.egress.pools.get(&self.route.pool)?;
         let members = pool.admissible_members();
+        let needs = self.held_needs();
         let mut kept = Vec::with_capacity(members.len());
         kept.extend(
             members
                 .iter()
                 .enumerate()
-                .filter(|(_, m)| self.grants_member(pool.name.as_str(), m))
+                .filter(|(_, m)| self.grants_member(pool.name.as_str(), m, &needs))
                 .map(|(idx, m)| {
                     let facts = self.facts_of(m);
                     let standing = self
@@ -3241,7 +3278,7 @@ impl FarEnd for EgressFarEnd<'_> {
         let pool = self.egress.pools.get(&self.route.pool)?;
         pool.admissible_members()
             .get(index)
-            .filter(|member| self.grants_member(pool.name.as_str(), member))
+            .filter(|member| self.grants_member(pool.name.as_str(), member, &self.held_needs()))
             .map(|member| member.name.as_str().to_owned())
     }
 
@@ -3274,6 +3311,14 @@ impl FarEnd for EgressFarEnd<'_> {
 
     fn credential_refused(&self, _token: &Pass<Route>) -> bool {
         self.lock().credential_refused
+    }
+
+    fn need(&self, _token: &Pass<Route>, needs: &[Need]) {
+        let mut held = self.held_needs();
+        if held.as_slice() != needs {
+            held.clear();
+            held.extend_from_slice(needs);
+        }
     }
 
     fn constrain(&self, _token: &Pass<Route>, constraint: Constraint) {

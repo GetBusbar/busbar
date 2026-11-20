@@ -107,7 +107,7 @@ pub const TICKET_DOOR: &str = "ticket";
 
 /// The largest record a plane may store with a ticket (IF §12.11 `MAX_TICKET_RECORD`), less the
 /// room the issuer binding takes in the same row.
-pub const PLANE_RECORD_MAX: usize = 65_536 - BINDING_ROOM;
+const PLANE_RECORD_MAX: usize = 65_536 - BINDING_ROOM;
 
 /// The room kept for the issuer binding in a ticket's row.
 const BINDING_ROOM: usize = 16_384;

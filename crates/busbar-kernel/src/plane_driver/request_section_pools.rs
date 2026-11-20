@@ -77,7 +77,7 @@ impl RequestRoutes {
     /// Whether `key` may route over section pool `name` (`DoorPools::pool_granted`): an ordinary
     /// pool on its own name; a member-granted pool on any member the key grants, never on its
     /// name (#108, R5).
-    fn section_pool_admits(
+    pub(super) fn section_pool_admits(
         &self,
         key: &VirtualKey,
         selection: Option<&SelectedResources>,

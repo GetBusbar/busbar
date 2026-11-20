@@ -70,7 +70,7 @@ impl ServingPlanes for Declared {
     fn declares_term(&self, term: &str) -> bool {
         self.0.iter().any(|(t, _)| *t == term)
     }
-    fn routes_serving(&self, term: &str, operation: &str, target: &str) -> Vec<Vec<String>> {
+    fn routes_serving(&self, term: &str, operation: &str, target: &str, member: &str) -> Vec<bool> {
         self.0
             .iter()
             .filter(|(t, _)| *t == term)
@@ -82,7 +82,7 @@ impl ServingPlanes for Declared {
                             .strip_suffix("/*")
                             .is_some_and(|prefix| target.starts_with(prefix)))
             })
-            .map(|(_, _, members)| members.iter().map(|m| (*m).to_string()).collect())
+            .map(|(_, _, members)| members.iter().any(|m| *m == member))
             .collect()
     }
 }
