@@ -646,18 +646,14 @@ impl NativeDataRoute {
             )?;
             if let Some(core) = core {
                 binding.check_live().map_err(|_| DataRefused::Cancelled)?;
-                return Ok((chain.core_identity(cx, snapshot, core), true));
+                return Ok(chain.core_identity(cx, snapshot, core));
             }
             // An access token of this deployment's own authorization server, on an
             // audience-bound plane: its issuer's store must still hold it for this resource.
             // The chain below still verifies it.
-            let minted_here = match audience {
-                Some(audience) => {
-                    super::native_keys::as_standing(binding.app(), &snapshot, chain, audience)
-                        .await?
-                }
-                None => false,
-            };
+            if let Some(audience) = audience {
+                super::native_keys::as_standing(binding.app(), &snapshot, chain, audience).await?;
+            }
             let now_s = snapshot.now_s();
             let prepared = chain
                 .prepare_snapshot(cx, snapshot)
@@ -680,16 +676,15 @@ impl NativeDataRoute {
             let judged_audience = audience.filter(|_| facts.audience.is_some());
             super::verdict_facts::judge(&facts, judged_audience, now_s)
                 .map_err(|_| DataRefused::Credential)?;
-            Ok((prepared, minted_here))
+            Ok(prepared)
         }
         .await;
         match result {
-            Ok((prepared, minted_here)) => Ok(PendingData {
+            Ok(prepared) => Ok(PendingData {
                 preparation,
                 route: self.clone(),
                 selected: None,
                 prepared,
-                minted_here,
                 deadline: cx.deadline,
             }),
             Err(reason) => Err(preparation_failed(
@@ -796,8 +791,6 @@ impl NativeDataRoute {
                 route: self.clone(),
                 selected: None,
                 prepared,
-                // A ticket is not a token: no audience scope of a minted token is asked of it.
-                minted_here: false,
                 deadline: cx.deadline,
             })),
             Ok(None) if self.record.who.has(Who::PRINCIPAL) => TicketStep::Chain(preparation),
@@ -1124,9 +1117,6 @@ pub struct PendingData {
     route: Arc<NativeDataRoute>,
     selected: Option<Arc<SelectedResources>>,
     prepared: Arc<PreparedNativeIdentity>,
-    /// The credential is this engine's own: a core-signed token `keys` verified, or an access
-    /// token this deployment's authorization server still holds for the route's audience.
-    minted_here: bool,
     deadline: Instant,
 }
 impl PendingData {
@@ -1215,6 +1205,24 @@ impl PendingData {
             // No other row is an input's own: nothing is answered, the request is cancelled.
             _ => DataRefused::Binding,
         };
+        // Approve before the request's shape (DESIGN-REFINE GS-1, ONE-PATH step 3): a verified
+        // caller whose key holds no grant of any kind the route names is refused for that (403),
+        // not told how its body, its trailers or its upgrade request fell short. The same
+        // judgement [`Self::complete`] makes, at the generation the request was admitted by; it
+        // only ever turns one refusal into another.
+        let reason = if reason.after_verification()
+            && governed_key(
+                self.preparation.binding().app(),
+                &self.prepared,
+                &self.route.owners.chain,
+                crate::store::now(),
+            )
+            .is_ok_and(|key| !super::native_keys::holds_record_scope(&self.route.record, &key))
+        {
+            DataRefused::Scope
+        } else {
+            reason
+        };
         preparation_failed(
             self.preparation,
             self.route,
@@ -1263,14 +1271,12 @@ impl PendingData {
                     }
                     let resolved = governed_key(app, &self.prepared, &self.route.owners.chain, now)
                         .inspect_err(|reason| refused = *reason)?;
-                    // An engine-minted token on an audience-bound plane must carry the scope
-                    // the route's record requires: a restricted key with no grant of any kind
-                    // the record names is refused here (403), before the plane is asked. The
-                    // names it may use are still judged by the selection and the walk.
-                    if self.minted_here
-                        && self.route.audience.is_some()
-                        && !super::native_keys::holds_record_scope(&self.route.record, &resolved)
-                    {
+                    // Approve before the plane (ONE-PATH step 3, ARCH-DECISIONS 7): on every
+                    // route whose record names a kind, a key holding no grant of any of those
+                    // kinds is refused here (403), before the plane is asked, whoever minted its
+                    // credential and whatever audience the route is bound to. The names it may
+                    // use are still judged by the selection and the walk.
+                    if !super::native_keys::holds_record_scope(&self.route.record, &resolved) {
                         refused = DataRefused::Scope;
                         return Err(DataRefused::Scope);
                     }
