@@ -180,6 +180,7 @@ mod chain;
 mod late;
 #[cfg(test)]
 mod late_tests;
+mod retain;
 pub(crate) mod store;
 
 pub use late::LateRecords;
