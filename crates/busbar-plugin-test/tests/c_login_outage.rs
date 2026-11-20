@@ -70,7 +70,7 @@ fn login_failures_map_to_outage_security_check_and_declined() {
 }
 
 #[test]
-#[ignore = "owner: W2-SW-AUTH; re-checked 2026-11-16: the hosted page driven through a login port (draft MR !2481, IF gap in OUTSTANDING section B; the auth port needs the redesign ruled 2026-11-16 ~21:30Z)"]
+#[ignore = "owner: W2-SW-AUTH hosted login (#275); re-checked 2026-11-20 (NO-SKIP-AUTH): the hosted login still runs the legacy door (busbar-kernel auth/login.rs door_login_call over AuthCalls), AuthPort::login has no production caller outside the caller-connection flow (connections/store.rs) and login_facts::login_failure has none at all, so no outage page is yet rendered from a login port's error"]
 fn login_outage_pages() {
     todo!("owner: W2-SW-AUTH (C-LOGIN-OUTAGE end-to-end arm)")
 }
