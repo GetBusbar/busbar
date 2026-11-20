@@ -45,20 +45,10 @@ const OTHER_POOL: &str = "route-hdr-other-pool";
 /// `-`): a header that echoed any part of it is caught byte by byte.
 const PROVIDER_KEY: &str = "SK_QZWXYV_JPQ_ACGBFINS";
 
-/// One `pools.rate_card:` entry: the model priced per token (an unwritten write tier at the input
-/// rate, as 1.5.5 billed it), every open class explicit 0, so a call is never refused for want of
-/// a price.
+/// One `pools.rate_card:` entry: the model priced per token, every declared class at the figure
+/// 1.5.5 billed it at (`common::llm_card`), so a call is never refused for want of a price.
 fn rate_entry(model: &str) -> String {
-    format!(
-        "    {model}: {{ units: {{ input: 1, output: 1, cache_read: 0, cache_write: 1, \
-         search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
-         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }}\n"
-    )
+    common::llm_card::lane(model, 1, 1)
 }
 
 /// A keys-chain node over two OpenAI providers at `upstream`, two pools each routing its own
