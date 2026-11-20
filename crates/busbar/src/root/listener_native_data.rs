@@ -402,6 +402,15 @@ fn fields(source: &StorageSource, fields: HeadFields) -> Result<(HeaderMap, Stor
     Ok((map, credit))
 }
 
+/// Whether the HTTP wire can carry a head: an HTTP status, every field name a token and every
+/// value a field value.
+fn wire_fit(status: u16, values: &HeadFields) -> bool {
+    StatusCode::from_u16(status).is_ok()
+        && values.iter().all(|(name, value)| {
+            HeaderName::from_bytes(name).is_ok() && HeaderValue::from_bytes(value).is_ok()
+        })
+}
+
 impl Sink {
     /// One item, whose body room (if it needs any) is already reserved.
     fn put(&self, state: &mut SinkState, item: ToClient) -> Result<(), ()> {
