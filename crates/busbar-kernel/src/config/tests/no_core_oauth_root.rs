@@ -5,7 +5,7 @@
 //! settings, never core keys (RED until BrowserLoginCfg loses client_id/client_secret); the `keys`
 //! reader's carriers are the `keys` entry's own settings.
 
-use crate::config::{augment_config_error, BrowserLoginCfg};
+use crate::config::{augment_config_error, BrowserLoginCfg, DeployCfg};
 
 fn refused<T: serde::de::DeserializeOwned + std::fmt::Debug>(yaml: &str, key: &str) {
     let err = match busbar_contract::yaml::from_str::<T>(yaml).map_err(augment_config_error) {
@@ -18,9 +18,21 @@ fn refused<T: serde::de::DeserializeOwned + std::fmt::Debug>(yaml: &str, key: &s
     );
 }
 
-
 /// RED until `BrowserLoginCfg` loses `client_id`/`client_secret` (KR-I9): the plugin reads its own
 /// client credentials from its settings; core keeps only the generic attempt-limit keys.
+/// S11 (OAUTH-CORE.md; owned by OAC-4 once E03 releases this file): a legacy top-level `oauth_as:`
+/// is refused at load, naming the key; it is never ignored. RED until DeployCfg holds no `oauth_as`.
+#[test]
+fn a_top_level_oauth_as_root_is_not_a_core_key() {
+    let yaml = "oauth_as:\n  issuer: https://as.example\n";
+    let err = match busbar_contract::yaml::from_str::<DeployCfg>(yaml).map_err(augment_config_error)
+    {
+        Ok(_) => panic!("a top-level `oauth_as:` must be refused, naming the key"),
+        Err(err) => err,
+    };
+    assert!(err.contains("oauth_as"), "{err}");
+}
+
 #[test]
 fn browser_login_holds_no_client_credentials() {
     refused::<BrowserLoginCfg>("client_id: busbar\n", "client_id");
