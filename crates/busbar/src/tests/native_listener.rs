@@ -88,6 +88,8 @@ where
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 
     busbar_core_admin::install();
+    // The operator credential's binding, installed as the production boot installs it.
+    busbar_kernel::preflight::install_operator(root::auth_bindings::operator_binding());
     root::connector::install_io_reactor();
 
     let directory = std::path::PathBuf::from(
