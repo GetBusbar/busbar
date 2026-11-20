@@ -4,6 +4,5 @@
 //! The 1.6 interface growth as the loader reads it (ARCH E01).
 
 mod growth_describe;
-mod retired_items;
 mod route_span;
 mod transport_declares;
