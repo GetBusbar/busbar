@@ -36,9 +36,12 @@ fn workdir(tag: &str) -> PathBuf {
 /// holding `key_path`, through the first boot's write-back and automatic restart.
 fn boot_1_5_5(dir: &Path, key_path: &Path) -> common::chat_spend::Gateway {
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
-    // A 1.5.5 document (no `config_version`): loopback listeners accepted in the clear, the 1.5.5
-    // admin token and a `keys` chain, so the only provider credential in it is the jwt-bearer one.
+    // A 1.5.5 document (no `config_version`): loopback listeners accepted in the clear, the
+    // operator credential in the form 1.6 reads (`settings: {sha256}`; a `token:` is refused by
+    // ADMIN-TOKEN-MIGRATE and is not this file's subject) and a `keys` chain, so the only provider
+    // credential in it is the jwt-bearer one.
     let signing = common::chat_spend::signing_key(dir);
+    let digest = busbar_contract::redacted::sha256_hex(common::chat_spend::ADMIN_TOKEN.as_bytes());
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
@@ -48,7 +51,7 @@ fn boot_1_5_5(dir: &Path, key_path: &Path) -> common::chat_spend::Gateway {
              admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
              admin_require_mtls: false\nstore: {{ module: memory }}\n\
              identity-providers:\n  admin-tokens:\n    module: admin-tokens\n    \
-             token: {{ env: BUSBAR_ADMIN_TOKEN }}\n\
+             settings: {{ sha256: \"{digest}\" }}\n\
              auth:\n  chain: [keys]\n  signing_key: {{ file: \"{signing}\" }}\n  \
              admin_auth: [admin-tokens]\n\
              providers:\n  mock:\n    api_key: {{ env: SA_PATH }}\n    auth: jwt-bearer\n\
