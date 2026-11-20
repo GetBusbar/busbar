@@ -1063,6 +1063,18 @@ impl NodeEndPost {
         }
     }
 
+    /// THE ANSWER, AS THE DRIVE SAW IT LEAVE (`docs/audit-link-v1.md`: "`status`, `ttft_us` and
+    /// `total_us` are the answer's HTTP status and timing in microseconds"): what the caller was
+    /// answered, onto the unit's record-to-be before it seals. `attempts` is the dials the unit's
+    /// walk made; a walk whose dials no journal tap saw is counted from it, one tap or the other,
+    /// never both.
+    pub(crate) fn answered(&self, key: UnitKey, measured: Measured, attempts: u32) {
+        if let Some(open) = self.lock(key).get_mut(&key) {
+            open.sealing.ran.measured = measured;
+            open.sealing.ran.walked_unseen(attempts);
+        }
+    }
+
     fn ended_as(&self, key: UnitKey, outcome: Outcome) {
         if let Some(open) = self.lock(key).get_mut(&key) {
             open.sealing.said = Some(outcome);
@@ -1307,6 +1319,27 @@ pub(crate) struct Measured {
     pub(crate) ttft_us: u64,
     /// Microseconds until the last frame was handed over.
     pub(crate) total_us: u64,
+}
+
+impl Measured {
+    /// The readings of an answer of `status` to a unit that arrived at `arrived_ns`, whose first
+    /// body write was at `first_write_ns` (`None`: no body was written) and whose last frame was
+    /// handed over at `ended_ns`, all on the one monotonic clock (`store::monotonic_ns`), in
+    /// microseconds after the arrival.
+    #[must_use]
+    pub(crate) fn of(
+        status: u16,
+        arrived_ns: u64,
+        first_write_ns: Option<u64>,
+        ended_ns: u64,
+    ) -> Self {
+        let after = |ns: u64| ns.saturating_sub(arrived_ns) / 1_000;
+        Self {
+            status,
+            ttft_us: first_write_ns.map_or(0, after),
+            total_us: after(ended_ns),
+        }
+    }
 }
 
 /// One dial of an egress walk, as the journal port saw it: copies only.
