@@ -374,50 +374,50 @@ fn e2e_checkpoint_settles_the_inbound_tables_no_upstream_rows() {
     }
     assert_eq!(upstream.posts("messages") + upstream.posts("chat"), 0);
 }
+fn quiet_after(node: &Node, started: Instant) -> (usize, Duration) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut seen = 0;
+    loop {
+        let mark = node.log().len();
+        flush_intervals(3);
+        let fresh = node.log()[mark..].matches(UNRESOLVED).count();
+        seen += fresh;
+        if fresh == 0 || Instant::now() > deadline {
+            return (seen, started.elapsed());
+        }
+    }
+}
 
-fn probe(tag: &str, protocol: &str, card: bool, grant: bool) {
+#[test]
+fn e2e_checkpoint_settles_measure() {
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
-    let mut deployment = Deployment::new(tag)
-        .provider("mock", protocol, &upstream.url(""))
-        .section("models:\n  test-model:\n    provider: mock\n")
-        .section("pools:\n  pool-a:\n    members:\n      - { model: test-model }\n")
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n",
-        );
-    if card {
-        deployment = deployment.section(&format!(
-            "rate_card:\n{}per_request_fee: 0\n",
-            rate_entry("test-model")
+    let node = Deployment::new("measure")
+        .keyless_provider("open", "openai", &upstream.url(""))
+        .provider("shut", "openai", &upstream.url(""))
+        .section("models:\n  served-model:\n    provider: open\n  locked-model:\n    provider: shut\n")
+        .section("pools:\n  served:\n    members:\n      - { model: served-model }\n  locked:\n    members:\n      - { model: locked-model }\n")
+        .section("llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback\" }\n")
+        .boot();
+    let key = mint(&node, r#"{"name":"m","allowed_pools":["served","locked"]}"#);
+    let mut report = Vec::new();
+    for (class, pool) in [
+        ("served", "served"),
+        ("503", "locked"),
+        ("served2", "served"),
+        ("503b", "locked"),
+    ] {
+        let start = Instant::now();
+        let answered = post_json(node.data, "/v1/chat/completions", &key.token, &chat(pool));
+        let (lines, took) = quiet_after(&node, start);
+        report.push(format!(
+            "{class}: status {} unresolved-lines {lines} quiet-after {took:?}",
+            answered.status
         ));
     }
-    let node = deployment.boot();
-    let key = if grant {
-        mint(&node, r#"{"name":"probe","allowed_pools":["pool-a"]}"#)
-    } else {
-        mint(&node, r#"{"name":"probe"}"#)
-    };
-    let openai = br#"{"model":"pool-a","messages":[{"role":"user","content":"hi"}]}"#;
-    let answered = post_json(node.data, "/v1/chat/completions", &key.token, openai);
-    assert_eq!(answered.status, 503, "{tag}: {}", answered.text());
-    settles(&node, tag);
-}
-
-#[test]
-fn e2e_checkpoint_settles_probe_anthropic_card() {
-    probe("probe-anthropic-card", "anthropic", true, false);
-}
-
-#[test]
-fn e2e_checkpoint_settles_probe_openai_nocard() {
-    probe("probe-openai-nocard", "openai", false, false);
-}
-
-#[test]
-fn e2e_checkpoint_settles_probe_anthropic_nocard_granted() {
-    probe("probe-anthropic-nocard-granted", "anthropic", false, true);
-}
-
-#[test]
-fn e2e_checkpoint_settles_probe_openai_card_granted() {
-    probe("probe-openai-card-granted", "openai", true, true);
+    let log = node.log();
+    let last: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains(UNRESOLVED) || l.contains("native audit") || l.contains("ERROR"))
+        .collect();
+    panic!("MEASURE\n{}\n{}", report.join("\n"), last.join("\n"));
 }

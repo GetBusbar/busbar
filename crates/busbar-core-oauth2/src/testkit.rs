@@ -55,6 +55,86 @@ pub(crate) async fn generation(
     std::sync::Arc::new(crate::issuer::generation::<crate::NoConnections>(build, Some(custody)).await)
 }
 
+/// The public client [`code_token`] obtains its tokens as.
+pub(crate) const CLIENT_ID: &str = "issuer-test-client";
+const REDIRECT_URI: &str = "http://127.0.0.1:9999/cb";
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
+/// Register [`CLIENT_ID`], a public authorization-code client allowed `read`.
+pub(crate) async fn register_client(issuer: &crate::issuer::Issuer) {
+    let scope = oauth_as::scope::ScopeSet::parse("read").expect("scope");
+    issuer
+        .server()
+        .register_client(oauth_as::client::Client {
+            client_id: oauth_as::client::ClientId::new(CLIENT_ID),
+            auth: oauth_as::client::ClientAuth::Public,
+            grant_types: vec![
+                oauth_as::grant::GrantType::AuthorizationCode,
+                oauth_as::grant::GrantType::RefreshToken,
+            ],
+            redirect_uris: vec![REDIRECT_URI.into()],
+            allowed_scopes: scope.clone(),
+            default_scopes: scope,
+            name: None,
+            registration: None,
+        })
+        .await
+        .expect("the store registers the client");
+}
+
+/// An access token for [`CLIENT_ID`] from an operator-approved authorization code: granted for
+/// `resource` (RFC 8707) or for none, and bound to the key of `proof` (RFC 9449) when one is given.
+pub(crate) async fn code_token(
+    issuer: &crate::issuer::Issuer,
+    resource: Option<&str>,
+    proof: Option<&str>,
+) -> String {
+    let mut pairs = vec![
+        ("response_type", "code"),
+        ("client_id", CLIENT_ID),
+        ("redirect_uri", REDIRECT_URI),
+        ("code_challenge", CHALLENGE),
+        ("code_challenge_method", "S256"),
+    ];
+    if let Some(resource) = resource {
+        pairs.push(("resource", resource));
+    }
+    let request = oauth_as::authorization::AuthorizationRequest::from_pairs(pairs);
+    let validated = issuer
+        .server()
+        .validate_authorization_request(&request)
+        .await
+        .expect("request validates");
+    let code = issuer
+        .server()
+        .issue_authorization_code(oauth_as::server::UserApproval::granted(
+            &validated,
+            "busbar-operator",
+        ))
+        .await
+        .expect("the approved request mints a code");
+    let mut context = oauth_as::server::TokenRequestContext::default();
+    if let Some(proof) = proof {
+        context = context.with_dpop_proof(proof);
+    }
+    issuer
+        .server()
+        .token_with_context(
+            oauth_as::server::TokenRequest::AuthorizationCode {
+                client_id: oauth_as::client::ClientId::new(CLIENT_ID),
+                client_secret: None,
+                code: code.code,
+                redirect_uri: Some(REDIRECT_URI.into()),
+                code_verifier: Some(VERIFIER.into()),
+            },
+            context,
+        )
+        .await
+        .expect("the approved code exchanges")
+        .access_token
+}
+
 /// The serving issuer of a handle [`generation`] built, owned for the test.
 pub(crate) fn serving_of(
     handle: &busbar_kernel::issuer::seam::IssuerHandle,

@@ -956,6 +956,22 @@ impl TransportConn {
         self.call(Called::Emit { stream, piece }, call, now)
     }
 
+    /// ONE TURN, ONE WRITE: [`Self::emit`], its answer judged on its own and kept after the turn's
+    /// answers already in the session's array, so the turn's bytes go to the connection together.
+    fn emit_gathered(
+        &mut self,
+        stream: u64,
+        piece: u32,
+        arg: u32,
+        bytes: &[u8],
+        now: Instant,
+    ) -> Result<(), Ended> {
+        self.answers.gathering = true;
+        let answered = self.emit(stream, piece, arg, bytes, now).map(|_| ());
+        self.answers.gathering = false;
+        answered
+    }
+
     /// The reader of `stream` took `count` inbound body bytes: `emit(stream, E_CONSUMED)` with the
     /// count in the call's `credit`. Only for a session that stated S_MULTIPLEX (the delivery driver
     /// says when, and how much: `Wire::taken`, `Wire::over`); a session with one stream is given no
@@ -1468,15 +1484,110 @@ impl Task {
             Err(fault) => return Flow::Rejected(fault),
         };
         let deadline = tokio::time::Instant::from_std(wake_clock(clock).0) + write_timeout;
-        if answered.wrote() {
-            // The one copy of the answer's bytes is the session's own, charged: the connection is
-            // given them from it. A write that fails returns here, and `apply` wipes them.
-            if let Err(error) = io.deliver(&answered, acts, deadline).await {
+        self.carry(std::slice::from_ref(&answered), acts, io, deadline)
+            .await
+    }
+
+    /// ONE FEED TURN, ONE WRITE: `piece` of `stream` is emitted, and so is every further piece of
+    /// the stream core has already queued, each answered and checked whole on its own as it is
+    /// emitted (the driver is told of each emit before its answer is judged, exactly as for one).
+    /// The answers' runs then go to the connection in one write, flushed once, on this task: no
+    /// wait, no timer and no hand-over between "the answer is ready" and "written". The turn stops
+    /// gathering at an answer that asks core for more than bytes (an end, a hold, a timer), at a
+    /// held or ended stream, or when the feed has nothing more ready. However it ends, the
+    /// session's output buffer is wiped before it returns.
+    async fn feed<S: AsyncWrite + Unpin>(
+        &mut self,
+        conn: &mut TransportConn,
+        io: &mut DeliveryIo<S>,
+        (stream, piece): (u64, Piece),
+        write_timeout: Duration,
+        clock: &mut Option<(Instant, u64)>,
+    ) -> Flow {
+        let flow = self
+            .feed_turn(conn, io, (stream, piece), write_timeout, clock)
+            .await;
+        conn.actions().clear();
+        flow
+    }
+
+    async fn feed_turn<S: AsyncWrite + Unpin>(
+        &mut self,
+        conn: &mut TransportConn,
+        io: &mut DeliveryIo<S>,
+        (stream, piece): (u64, Piece),
+        write_timeout: Duration,
+        clock: &mut Option<(Instant, u64)>,
+    ) -> Flow {
+        // The wake's one reading: every emit of the turn is stated at it.
+        let (now, _) = wake_clock(clock);
+        let mut answered: smallvec::SmallVec<[delivery::Answered; 4]> = smallvec::SmallVec::new();
+        let mut piece = piece;
+        loop {
+            let gathered = !answered.is_empty();
+            let from = if gathered { conn.actions().len() } else { 0 };
+            let emitted = emit_piece(
+                conn,
+                &mut self.slots,
+                io.ledger(),
+                stream,
+                &piece,
+                now,
+                gathered,
+            );
+            if let Err(ended) = emitted {
+                return Flow::Ended(ended);
+            }
+            let acts = conn.actions();
+            let checked = if gathered {
+                io.answered_next(acts, from)
+            } else {
+                io.answered(acts)
+            };
+            match checked {
+                Ok(answer) => answered.push(answer),
+                Err(fault) => return Flow::Rejected(fault),
+            }
+            let bytes_only = acts.as_slice()[from..]
+                .iter()
+                .all(|act| matches!(act, Act::WirePart { .. }));
+            if !bytes_only || !conn.is_live() || !io.ledger().takes_pieces(stream) {
+                break;
+            }
+            let Some(slot) = self.slots.by_stream.get_mut(&stream) else {
+                break;
+            };
+            if slot.held {
+                break;
+            }
+            // Only what core has already queued: the turn never waits for a piece.
+            match slot.pieces.try_recv() {
+                Ok(next) => piece = next,
+                Err(_) => break,
+            }
+        }
+        let deadline = tokio::time::Instant::from_std(wake_clock(clock).0) + write_timeout;
+        self.carry(&answered, conn.actions(), io, deadline).await
+    }
+
+    /// The turn's answers, checked and placed: their runs go to the connection in one write and are
+    /// flushed; only then are their other acts taken, in order.
+    async fn carry<S: AsyncWrite + Unpin>(
+        &mut self,
+        answered: &[delivery::Answered],
+        acts: &mut Actions,
+        io: &mut DeliveryIo<S>,
+        deadline: tokio::time::Instant,
+    ) -> Flow {
+        if answered.iter().any(delivery::Answered::wrote) {
+            // The one copy of the answers' bytes is the session's own, charged: the connection is
+            // given them from it. A write that fails returns here, and the caller wipes them.
+            if let Err(error) = io.deliver(answered, acts, deadline).await {
                 return Flow::Lost(error);
             }
             self.flushed = true;
         }
-        // The connection took the run: the session's copy is wiped now, and the acts stay to be
+        // The connection took the runs: the session's copy is wiped now, and the acts stay to be
         // taken in order.
         acts.handed_over();
         for act in acts.drain() {
@@ -1578,11 +1689,22 @@ async fn applied<S: AsyncWrite + Unpin>(
     write_timeout: Duration,
     clock: &mut Option<(Instant, u64)>,
 ) -> Flow {
+    match task.apply(conn.actions(), io, write_timeout, clock).await {
+        Flow::Go => owed(task, conn, io, write_timeout, clock).await,
+        flow => flow,
+    }
+}
+
+/// Every credit the driver says is owed after an answer was applied (see [`applied`]), each
+/// credit's own answer applied in turn.
+async fn owed<S: AsyncWrite + Unpin>(
+    task: &mut Task,
+    conn: &mut TransportConn,
+    io: &mut DeliveryIo<S>,
+    write_timeout: Duration,
+    clock: &mut Option<(Instant, u64)>,
+) -> Flow {
     loop {
-        match task.apply(conn.actions(), io, write_timeout, clock).await {
-            Flow::Go => {}
-            flow => return flow,
-        }
         let mut gave = false;
         while let Some((stream, count)) = io.ledger().take_owed() {
             if !conn.is_live() {
@@ -1597,6 +1719,10 @@ async fn applied<S: AsyncWrite + Unpin>(
         }
         if !gave {
             return Flow::Go;
+        }
+        match task.apply(conn.actions(), io, write_timeout, clock).await {
+            Flow::Go => {}
+            flow => return flow,
         }
     }
 }
@@ -1991,11 +2117,39 @@ where
             Step::Feed(Next::Piece(stream, Some(piece))) => {
                 if piece.piece == wire::E_HEAD {
                     probe[3] = Some(now);
-                } else if piece.piece == wire::E_END {
-                    probe[4] = Some(now);
                 }
                 if io.ledger().takes_pieces(stream) {
-                    emit_piece(&mut conn, &mut task.slots, io.ledger(), stream, &piece, now)
+                    // The piece and every piece of the stream already queued behind it: one turn,
+                    // one write.
+                    let flow = match task
+                        .feed(
+                            &mut conn,
+                            &mut io,
+                            (stream, piece),
+                            wiring.write_timeout,
+                            &mut clock,
+                        )
+                        .await
+                    {
+                        Flow::Go => {
+                            owed(
+                                &mut task,
+                                &mut conn,
+                                &mut io,
+                                wiring.write_timeout,
+                                &mut clock,
+                            )
+                            .await
+                        }
+                        flow => flow,
+                    };
+                    if !task.slots.by_stream.contains_key(&stream) {
+                        probe[4] = Some(Instant::now());
+                    }
+                    match flow {
+                        Flow::Go => continue,
+                        flow => return finished(flow, conn, io),
+                    }
                 } else {
                     // The stream's output is over (its end mark, a reset), or the transport never
                     // announced it: nothing is emitted on it.
@@ -2409,6 +2563,7 @@ fn attach(slots: &mut Slots, feed: Feed) {
 
 /// A piece on a stream that is not held. The delivery driver is told what the engine asks before the
 /// transport is: a body's bytes, an end, a refusal, a reset (what L5 and L6 are judged against).
+/// `gathered`: the answer goes after the turn's answers already in the session's array.
 fn emit_piece(
     conn: &mut TransportConn,
     slots: &mut Slots,
@@ -2416,9 +2571,14 @@ fn emit_piece(
     stream: u64,
     piece: &Piece,
     now: Instant,
+    gathered: bool,
 ) -> Result<(), Ended> {
     ledger.emitting(stream, piece.piece, piece.bytes.len() as u64);
-    conn.emit(stream, piece.piece, piece.arg, &piece.bytes, now)?;
+    if gathered {
+        conn.emit_gathered(stream, piece.piece, piece.arg, &piece.bytes, now)?;
+    } else {
+        conn.emit(stream, piece.piece, piece.arg, &piece.bytes, now)?;
+    }
     if matches!(piece.piece, wire::E_END | wire::E_RESET | wire::E_REFUSE) {
         slots.by_stream.remove(&stream);
     } else if let Some(slot) = slots.by_stream.get_mut(&stream) {

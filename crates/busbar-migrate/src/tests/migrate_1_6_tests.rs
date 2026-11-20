@@ -324,10 +324,11 @@ fn the_shipped_clean_config_migrates_and_drops_its_empty_carve_outs() {
     assert_eq!(lines.len(), 1, "{report:?}");
 }
 
-/// RED before §C (#457): a 1.5.5 `route_policy: true` refuses the upgrade with the remedy, since
-/// 1.6.0 names no routing policy or member in a response header; nothing is rewritten.
+/// UD-34 (owner): a 1.5.5 `route_policy: true` is carried as written, an env reference included:
+/// 1.6.0 serves the opt-in headers, so the upgrade neither refuses nor drops the operator's
+/// setting, and says nothing about it.
 #[test]
-fn route_policy_true_is_refused_with_remedy() {
+fn route_policy_true_is_carried_as_written() {
     // An env reference is quoted: a bare `${..}` cannot stand in a YAML flow mapping (d85176ae4b).
     for on in ["true", "\"${ROUTE_HEADERS}\""] {
         let source =
@@ -335,21 +336,17 @@ fn route_policy_true_is_refused_with_remedy() {
         let resolved = value(&source.replace("\"${ROUTE_HEADERS}\"", "true"));
         let mut after = value(&source);
         let mut report = Vec::new();
-        let refusal = run(
+        run(
             after.as_mapping_mut().expect("a mapping"),
             &resolved,
             &facts(),
             &mut report,
         )
-        .expect_err("route_policy: true refuses");
-        let Refusal::Config(text) = refusal else {
-            panic!("a config refusal");
-        };
+        .expect("route_policy: true migrates");
+        assert_eq!(after, value(&source), "nothing is rewritten: {report:?}");
         assert!(
-            text.starts_with("`advanced.response_headers.route_policy` was removed in 1.6.0")
-                && text.contains("GET /api/v1/admin/records")
-                && text.ends_with("Delete the key."),
-            "{text}"
+            !report.iter().any(|line| line.contains("route_policy")),
+            "{report:?}"
         );
     }
 }
@@ -595,22 +592,24 @@ fn worker_threads_is_carried_and_a_zero_is_removed() {
     );
 }
 
-/// RED before §C (#457): `route_policy: false` (no header, the 1.5.5 default) is dropped and
-/// reported; `server_timing` is kept.
+/// UD-34 (owner): `route_policy: false` (no header, the 1.5.5 default) is carried as written beside
+/// `server_timing`, and nothing is reported for it.
 #[test]
-fn route_policy_false_migrates_away_and_is_reported() {
+fn route_policy_false_is_carried_as_written() {
     let (after, report) = passes(
         "advanced:\n  response_headers: {server_timing: true, route_policy: false}\n",
         &facts(),
     )
     .unwrap();
     let headers = after.at("advanced").at("response_headers");
-    assert!(headers.get("route_policy").is_none(), "{report:?}");
+    assert_eq!(
+        headers.at("route_policy").as_bool(),
+        Some(false),
+        "{report:?}"
+    );
     assert_eq!(headers.at("server_timing").as_bool(), Some(true));
     assert!(
-        report
-            .iter()
-            .any(|line| line.starts_with("advanced.response_headers.route_policy: false removed")),
+        !report.iter().any(|line| line.contains("route_policy")),
         "{report:?}"
     );
 }

@@ -859,28 +859,102 @@ fn outbound_lines(planned: &str, facts: &Facts) -> Vec<String> {
     lines
 }
 
-/// #359 SEC-L1 (owner ruling L1): the upgrade writes no plaintext acceptance. For each root listener the
-/// planned document leaves with neither TLS nor its acceptance, the plan warns with the one-line remedy (a
-/// change the chain did not make); the stamped boot then refuses it with BUSBAR-3172. The planned text
-/// is the post-fold document, so a 1.5.5 overlay `tls` the upgrade folded counts.
-fn plaintext_listener_lines(planned: &str) -> Vec<String> {
-    use busbar_contract::yaml::ValueExt as _;
-    let Ok(doc) = busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(planned) else {
-        return Vec::new();
-    };
-    let written = |key: &str| doc.get(key).is_some_and(|value| !value.is_null());
+/// The reason the upgrade writes in each listener acceptance it carries from 1.5.5 (UD-22): one printable
+/// line, well under the acceptance's 256 characters, that says who wrote it and why.
+pub const CARRIED_LISTENER_REASON: &str =
+    "carried from 1.5.5 by the 1.6.0 upgrade because 1.5.5 served this listener without TLS";
+
+/// The audit action of a listener acceptance the upgrade wrote, shaped as the other insecure-transport
+/// actions (`config.insecure_transport_accepted`, `egress.insecure_transport_refused`); its resource is the
+/// boot's own row's, `listener:<setting>:accept=plaintext`.
+pub const LISTENER_ACCEPTED_ACTION: &str = "migrate.insecure_transport_accepted";
+
+/// The report line of a carried acceptance starts `BUSBAR-3172: <key>` followed by this.
+const CARRIED_LISTENER_MARK: &str = " was written by the migration";
+
+/// UD-22 (owner, 19 Nov 17:09), 1d: 1.5.5 served a root listener without TLS in plaintext, silently. 1.6.0
+/// refuses a listener that is not bound only to loopback without TLS or an acceptance (BUSBAR-3172), so for
+/// each listener 1.5.5 served to the network in the clear the 1.5.5 -> 1 step WRITES its acceptance, with
+/// [`CARRIED_LISTENER_REASON`], and reports one BUSBAR-3172 warning naming it; the boot that completes the
+/// write records one [`LISTENER_ACCEPTED_ACTION`] row per listener ([`carried_listener_audit`]). Judged on the
+/// resolved, post-fold document, so a 1.5.5 overlay `tls` the upgrade folded counts. Nothing is written for a
+/// listener with TLS, one whose acceptance the operator wrote, one bound only to loopback (it boots with its
+/// warning), or an address 1.5.5 could not have bound (no `host:port`: the boot's own bind reports it).
+pub(crate) fn carry_plaintext_listeners(
+    root: &mut busbar_contract::yaml::Pairs,
+    resolved: &busbar_contract::yaml::Value,
+    report: &mut Vec<String>,
+) {
+    use busbar_contract::yaml::{Value, ValueExt as _};
+    use busbar_kernel::config::listener_acceptance::{binds_loopback_only, ROOT_LISTENERS};
+    let written = |key: &str| resolved.get(key).is_some_and(|value| !value.is_null());
+    for listener in ROOT_LISTENERS {
+        if written(listener.tls) || written(listener.acceptance) {
+            continue;
+        }
+        let address = match resolved.get(listener.setting) {
+            None => listener.default_address(),
+            Some(value) => match value.as_str() {
+                Some(address) => address,
+                // Not an address 1.5.5 bound; the strict parse refuses it in its own words.
+                None => continue,
+            },
+        };
+        if binds_loopback_only(address) || !bindable(address) {
+            continue;
+        }
+        patch::schema_insert(
+            root,
+            listener.acceptance,
+            Value::Map(vec![
+                (
+                    Value::from("accept"),
+                    Value::Array(vec![Value::from("plaintext")]),
+                ),
+                (Value::from("reason"), Value::from(CARRIED_LISTENER_REASON)),
+            ]),
+        );
+        report.push(
+            busbar_kernel::diagnostics::coded::config_plaintext_listener(format!(
+                "{key}{CARRIED_LISTENER_MARK}: `{setting}` {address} has no TLS and 1.5.5 served it in \
+                 plaintext to the network, which 1.6.0 refuses without an acceptance, so the upgrade wrote \
+                 `{key}: {{ accept: [plaintext], reason: \"{CARRIED_LISTENER_REASON}\" }}` to keep it \
+                 serving. Anything sent to it, credentials included, can be read and altered on the network \
+                 path: add `{tls}:` (cert and key) and remove `{key}`, or bind it to a loopback address",
+                key = listener.acceptance,
+                setting = listener.setting,
+                tls = listener.tls,
+            ))
+            .into(),
+        );
+    }
+}
+
+/// Whether 1.5.5 could have bound `address`: a literal socket address, or `host:port` with a port.
+fn bindable(address: &str) -> bool {
+    address.parse::<std::net::SocketAddr>().is_ok()
+        || address.rsplit_once(':').is_some_and(|(host, port)| {
+            !host.is_empty() && !host.contains(':') && port.parse::<u16>().is_ok()
+        })
+}
+
+/// The audit row a completed write owes for one report line of [`carry_plaintext_listeners`]: the action
+/// [`LISTENER_ACCEPTED_ACTION`] and the listener's resource; `None` for any other line. The row names the
+/// listener, never the address or the reason.
+#[must_use]
+pub fn carried_listener_audit(line: &str) -> Option<(&'static str, String)> {
+    let (key, _) = line
+        .strip_prefix("BUSBAR-3172: ")?
+        .split_once(CARRIED_LISTENER_MARK)?;
     busbar_kernel::config::listener_acceptance::ROOT_LISTENERS
         .iter()
-        .filter(|listener| !written(listener.tls) && !written(listener.acceptance))
+        .find(|listener| listener.acceptance == key)
         .map(|listener| {
-            format!(
-                "`{setting}` has no TLS and the upgrade writes no plaintext acceptance, so the boot refuses it \
-                 (BUSBAR-3172): {remedy}",
-                setting = listener.setting,
-                remedy = listener.remedy(),
+            (
+                LISTENER_ACCEPTED_ACTION,
+                busbar_kernel::config::listener_acceptance::audit_resource(listener),
             )
         })
-        .collect()
 }
 
 /// Proof three (§A7 "Authored text"): the planned document and catalog, interpolated as every later
