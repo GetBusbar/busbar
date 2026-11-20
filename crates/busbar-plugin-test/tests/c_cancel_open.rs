@@ -178,12 +178,22 @@ static SLOT: AtomicU32 = AtomicU32::new(u32::MAX);
 /// The thread running the watching test. The observer is process-wide, so it records only the blocks this
 /// thread's calls take and return: the pool is shared with every other test of the process, whose blocks are
 /// none of this test's property (this call's buffers are released, zeroed, the lease last).
-static OWNER: OnceLock<std::thread::ThreadId> = OnceLock::new();
+static DIAG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static OWNER:OnceLock<std::thread::ThreadId> = OnceLock::new();
 
 /// The pool observer: every block this test's thread takes and returns, in the fixture's trace, each return
 /// with whether its bytes were all zero and whether the watched slot was still leased (its record still in the
 /// slot table).
 fn observe(event: PoolEvent<'_>) {
+    DIAG.lock().unwrap().push(format!(
+        "{:?} {:?} {}",
+        std::thread::current().id(),
+        match &event {
+            PoolEvent::Taken { block } => format!("T{block:x}"),
+            PoolEvent::Released { block, .. } => format!("R{block:x}"),
+        },
+        OWNER.get() == Some(&std::thread::current().id())
+    ));
     if OWNER.get() != Some(&std::thread::current().id()) {
         return;
     }
@@ -261,7 +271,7 @@ fn buffers_are_released_zeroed_after_cancel_returns_and_the_lease_last() {
     assert_eq!(
         held.len(),
         4,
-        "req, both OutBufs and results are out of the pool while the chain is parked: {held:x?}"
+        "req, both OutBufs and results are out of the pool while the chain is parked: {held:x?} DIAG {:#?} me {me:?}", DIAG.lock().unwrap()
     );
     assert!(
         registry.scrub_of(slot).is_some(),
