@@ -84,6 +84,15 @@ impl NativeSecrets {
         })));
     }
 
+    /// Forget the opened prefix when it is `prefix` (its instances are closing): a later resolution answers
+    /// "no secret instance is open" instead of reaching a closed instance. A prefix published since is kept.
+    pub(crate) fn withdraw_opened(&self, prefix: &Arc<BootSecrets>) {
+        self.opened.rcu(|opened| match opened {
+            Some(opened) if Arc::ptr_eq(&opened.prefix, prefix) => None,
+            other => other.clone(),
+        });
+    }
+
     /// The shorthand the admitted native secret images declare.
     pub(crate) fn sugars(&self) -> Sugars {
         self.admitted
