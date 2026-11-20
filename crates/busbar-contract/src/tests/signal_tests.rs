@@ -206,19 +206,18 @@ fn the_retired_signal_loads_with_a_warning_and_is_gone() {
     assert!(only_retired.signals.is_empty());
 }
 
-/// The two are the only retired entries, and retiring one moves no other signal's bit: the
-/// catalog stays append-only.
+/// `response_tokens_out` is the only retired entry (a plane's usage, not core vocabulary;
+/// `candidate_error_rate` is core's own breaker fact and was restored by the owner's UD-07), and
+/// retiring or restoring one moves no signal's bit: the catalog stays append-only.
 #[test]
-fn only_the_two_signals_hook_3_0_stopped_sending_are_retired() {
+fn only_response_tokens_out_is_retired_and_candidate_error_rate_is_live() {
     let retired: Vec<Signal> = Signal::ALL
         .iter()
         .copied()
         .filter(|signal| signal.retired())
         .collect();
-    assert_eq!(
-        retired,
-        [Signal::CandidateErrorRate, Signal::ResponseTokensOut]
-    );
+    assert_eq!(retired, [Signal::ResponseTokensOut]);
+    assert!(!Signal::CandidateErrorRate.retired());
     assert_eq!(Signal::CandidateErrorRate.bit(), 6);
     assert_eq!(Signal::ResponseTokensOut.bit(), 9);
 }
