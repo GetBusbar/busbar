@@ -2030,3 +2030,40 @@ fn read_and_validate_settings_schema(path: &str) -> Result<String, String> {
     validate_secret_fields(&value).map_err(|e| format!("--settings-schema-file '{path}': {e}"))?;
     Ok(text)
 }
+
+/// #260: `release-manifest --attest` reads the gate claim by the release manifest's own wire rules,
+/// so it never writes a claim the loader would refuse, and the claim round-trips into each entry.
+#[test]
+fn the_attest_file_is_read_by_the_wire_rules_and_written_into_every_entry() {
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    let good =
+        format!(r#"{{"backend":"fips","gates":{{"crypto-graph":"{a}","fips-verify":"{b}"}}}}"#);
+    let claim = read_attest_file(good.as_bytes()).expect("a well-formed claim reads");
+    assert_eq!(claim.backend, "fips");
+    assert_eq!(claim.gates.get("fips-verify"), Some(&b));
+    for bad in [
+        "not json".to_string(),
+        format!(r#"{{"backend":"fips","gates":{{"crypto-graph":"{a}"}},"by":"me"}}"#),
+        format!(
+            r#"{{"backend":"fips","gates":{{"crypto-graph":"{}"}}}}"#,
+            "A".repeat(40)
+        ),
+        r#"{"backend":"fips","gates":{}}"#.to_string(),
+    ] {
+        assert!(read_attest_file(bad.as_bytes()).is_err(), "{bad}");
+    }
+    let mut entry =
+        release_entry(&unsigned_first_party("busbar-store-x", b"x on a"), TARGET_A).unwrap();
+    entry.attest = Some(claim.clone());
+    let signed = release_manifest_bytes(
+        1,
+        wire::parse_time("2099-01-01T00:00:00Z").unwrap(),
+        vec![entry],
+    )
+    .unwrap();
+    let read = wire::read_targets(
+        &wire::write_envelope(&busbar_contract::json::parse_value(&signed).unwrap(), &[]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(read.doc.targets[0].attest, Some(claim));
+}
