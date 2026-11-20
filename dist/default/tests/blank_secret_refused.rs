@@ -103,7 +103,7 @@ fn validate_refuses_a_whitespace_only_env_secret() {
         !ok,
         "a whitespace-only env secret must not validate: {output}"
     );
-    assert_blank_refusal(&output, "busbar-secret-env", "   ");
+    assert_blank_refusal(&output, "env", "   ");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -119,7 +119,7 @@ fn validate_refuses_a_blank_file_secret() {
             !ok,
             "a blank file secret ({content:?}) must not validate: {output}"
         );
-        assert_blank_refusal(&output, "busbar-secret-file", content);
+        assert_blank_refusal(&output, "file", content);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
