@@ -2,6 +2,8 @@
 # rows of plane-llm D_LEGACY_CLASS at the pinned rev ada0133f45.
 operator_modules: [admin-tokens]
 env:
+  OPENAI_KEY: "corpus-openai-key"
+  ANTHROPIC_KEY: "corpus-anthropic-key"
   BUSBAR_ADMIN_TOKEN: corpus-admin-token
 legacy:
   term: pools

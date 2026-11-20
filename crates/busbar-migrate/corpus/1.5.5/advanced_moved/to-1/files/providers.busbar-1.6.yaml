@@ -1,0 +1,420 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Busbar Inc and contributors
+#
+# Verified provider catalog for busbar.
+#
+# Each entry maps a provider NAME to its wire `protocol`, `base_url`, and an optional `error_map`
+# (provider-specific JSON error code -> canonical disposition: billing | rate_limit). Operators
+# deploy by referencing a provider name in config.yaml and supplying its key via an env var.
+#
+# busbar's thesis is "protocols, not providers": it implements a small set of wire protocols
+# (anthropic, openai, gemini, bedrock, responses, cohere) losslessly, and any provider speaking one of
+# those protocols is just a catalog entry here - no new code. A client speaking any protocol can
+# target any provider; busbar translates through its superset IR when they differ.
+#
+# Auth is a per-protocol seam, not a single scheme: most providers use `Authorization: Bearer <key>`,
+# gemini uses the `x-goog-api-key` header, and bedrock signs each request with AWS SigV4 (see below).
+# Azure OpenAI is supported today via the `auth: api-key` override (a fill-in template is below); Google
+# Vertex AI via the `auth: jwt-bearer` OAuth adapter (a fill-in template is below the gemini entry).
+# HTTP-status errors (429/5xx/401/...) are classified by the circuit breaker without an error_map;
+# error_map is only for provider-specific JSON codes.
+
+# -- Anthropic protocol (/v1/messages) -----------------------------------------------------------
+anthropic:
+  protocol: anthropic
+  base_url: https://api.anthropic.com
+
+# z.ai exposes two surfaces. `z.ai` is the Anthropic-compatible coding-agent endpoint
+# (/api/anthropic + /v1/messages). `zai-api` (below, in the OpenAI section) is the general
+# pay-as-you-go API (OpenAI-compatible, version in the base path). Pick the one your key targets.
+z.ai:
+  protocol: anthropic
+  base_url: https://api.z.ai/api/anthropic
+
+# -- OpenAI Chat Completions protocol (/v1/chat/completions) --------------------------------------
+# Any provider exposing an OpenAI-compatible chat-completions endpoint. The `base_url` is composed
+# with `/v1/chat/completions`; the entries below place each provider's prefix accordingly.
+openai:
+  protocol: openai
+  base_url: https://api.openai.com
+
+# Oracle OCI Generative AI, the OpenAI-compatible surface (/openai/v1/chat/completions), serving
+# OCI's hosted catalog (OpenAI, Meta Llama, xAI, Google, and Cohere models). Since Jan 2026 OCI
+# issues plain API keys (Bearer), so NO OCI request-signing is needed - set api_key_env to an env var
+# holding the key. REGIONAL: the region is in the host - set it to yours (`us-chicago-1` /
+# `us-ashburn-1` carry the broadest model set). Throttling is HTTP 429 (classified by the breaker);
+# OCI can also return a 400 carrying `TooManyRequests`/`QuotaExceeded`/`LimitExceeded`, and the
+# OpenAI-compat layer may emit OpenAI-style codes - both are mapped. (An OCI Responses transport also
+# exists at /openai/v1/responses; add a `protocol: responses` entry if you want it.)
+oci-genai:
+  protocol: openai
+  base_url: https://inference.generativeai.us-chicago-1.oci.oraclecloud.com/openai
+
+groq:
+  protocol: openai
+  base_url: https://api.groq.com/openai
+
+# z.ai general API (pay-as-you-go), OpenAI-compatible. The version lives in the base path
+# (/api/paas/v4) and the endpoint is <base>/chat/completions, so the appended path is overridden.
+zai-api:
+  protocol: openai
+  base_url: https://api.z.ai/api/paas/v4
+
+together:
+  protocol: openai
+  base_url: https://api.together.xyz
+
+# Fireworks signals errors by HTTP status only (docs.fireworks.ai/guides/inference-error-codes);
+# live error bodies carry gRPC-style codes (NOT_FOUND), so no JSON code map applies.
+fireworks:
+  protocol: openai
+  base_url: https://api.fireworks.ai/inference
+
+# DeepSeek signals errors by HTTP status only (api-docs.deepseek.com/quick_start/error_codes):
+# 402 = insufficient balance, 429 = rate limit. No machine-readable code strings documented.
+deepseek:
+  protocol: openai
+  base_url: https://api.deepseek.com
+
+mistral:
+  protocol: openai
+  base_url: https://api.mistral.ai
+
+xai:
+  protocol: openai
+  base_url: https://api.x.ai
+
+# Codes per openrouter.ai/docs/api/reference/errors-and-debugging: 402 payment_required
+# (insufficient credits), 429 rate_limit_exceeded.
+openrouter:
+  protocol: openai
+  base_url: https://openrouter.ai/api
+
+cerebras:
+  protocol: openai
+  base_url: https://api.cerebras.ai
+
+deepinfra:
+  protocol: openai
+  # base_url embeds the API version (/v1/openai) and serves /chat/completions directly, so override
+  # the appended path to avoid a doubled /v1.
+  base_url: https://api.deepinfra.com/v1/openai
+  # DeepInfra signals rate limits as plain HTTP 429 (docs.deepinfra.com/account/rate-limits);
+  # no JSON code strings documented.
+
+# Codes per platform.kimi.ai/docs/api/errors.md (Moonshot's own error types, not OpenAI's).
+moonshot:
+  protocol: openai
+  base_url: https://api.moonshot.ai
+
+# Additional OpenAI-compatible providers (base_urls verified against provider docs). Most signal
+# errors via HTTP status (classified by the breaker), so error_map is empty; add billing/rate
+# codes per provider only when documented. `path` overrides are set where the version lives in the
+# base path and the endpoint is <base>/chat/completions.
+meta-llama:
+  protocol: openai
+  base_url: https://api.llama.com/compat
+
+nvidia-nim:
+  protocol: openai
+  base_url: https://integrate.api.nvidia.com
+
+sambanova:
+  protocol: openai
+  base_url: https://api.sambanova.ai
+
+hyperbolic:
+  protocol: openai
+  base_url: https://api.hyperbolic.xyz
+
+# novita.ai/docs/api-reference: base https://api.novita.ai/openai, standard /v1 path.
+novita:
+  protocol: openai
+  base_url: https://api.novita.ai/openai
+
+# Nebius AI Studio became Nebius Token Factory (Nov 2025); docs.tokenfactory.nebius.com
+# documents only the new host.
+nebius:
+  protocol: openai
+  base_url: https://api.tokenfactory.nebius.com
+
+featherless:
+  protocol: openai
+  base_url: https://api.featherless.ai
+
+friendliai:
+  protocol: openai
+  base_url: https://api.friendli.ai/serverless
+
+scaleway:
+  protocol: openai
+  base_url: https://api.scaleway.ai
+
+ovhcloud:
+  protocol: openai
+  base_url: https://oai.endpoints.kepler.ai.cloud.ovh.net
+
+nscale:
+  protocol: openai
+  base_url: https://inference.api.nscale.com
+
+gmi:
+  protocol: openai
+  base_url: https://api.gmi-serving.com
+
+baseten:
+  protocol: openai
+  base_url: https://inference.baseten.co
+
+chutes:
+  protocol: openai
+  base_url: https://llm.chutes.ai
+
+# Alibaba DashScope (Qwen) international host; the version lives in /compatible-mode/v1 so the
+# default /v1/chat/completions composes correctly.
+dashscope:
+  protocol: openai
+  base_url: https://dashscope-intl.aliyuncs.com/compatible-mode
+
+minimax:
+  protocol: openai
+  base_url: https://api.minimax.io
+
+sarvam:
+  protocol: openai
+  base_url: https://api.sarvam.ai
+
+# Multi-model aggregators exposing one OpenAI-compatible chat-completions endpoint.
+aimlapi:
+  protocol: openai
+  base_url: https://api.aimlapi.com
+
+cometapi:
+  protocol: openai
+  base_url: https://api.cometapi.com
+
+nano-gpt:
+  protocol: openai
+  base_url: https://nano-gpt.com/api
+
+publicai:
+  protocol: openai
+  base_url: https://api.publicai.co
+
+synthetic:
+  protocol: openai
+  base_url: https://api.synthetic.new/openai
+
+wandb:
+  protocol: openai
+  base_url: https://api.inference.wandb.ai
+
+# Azure OpenAI is the OpenAI chat-completions protocol behind a different auth shape: the `api-key`
+# header (not bearer), with the API version and deployment in the path. Its host and deployment are
+# per-resource, so it is not shipped as a live entry - copy this template into your config.yaml
+# providers map and fill in your values:
+#
+#   azure:
+#     protocol: openai
+#     base_url: https://YOUR-RESOURCE.openai.azure.com
+#     auth: api-key                                  # send `api-key: <key>` instead of bearer
+#     path: /openai/deployments/YOUR-DEPLOYMENT/chat/completions?api-version=2024-06-01
+#     error_map: {}
+#     api_key_env: AZURE_OPENAI_KEY
+#
+# Azure OpenAI via Microsoft Entra ID (AAD) instead of an API key: same OpenAI protocol + deployment
+# path, but authed with `auth: oauth-client-credentials` — busbar exchanges an app registration's
+# client_id:client_secret at the tenant token endpoint for an auto-refreshed bearer. Tenant + app are
+# per-account, so it is a fill-in template. `api_key_env` holds `client_id:client_secret`:
+#
+#   azure-entra:
+#     protocol: openai
+#     base_url: https://YOUR-RESOURCE.openai.azure.com
+#     path: /openai/deployments/YOUR-DEPLOYMENT/chat/completions?api-version=2024-06-01
+#     auth: oauth-client-credentials
+#     token_url: https://login.microsoftonline.com/YOUR-TENANT/oauth2/v2.0/token
+#     scope: https://cognitiveservices.azure.com/.default
+#     error_map: {}
+#     api_key_env: AZURE_ENTRA_CREDS                 # value = "client_id:client_secret"
+
+
+# --- Added 2026-07-09: docs-verified against each provider's own API documentation ---------------
+
+# DigitalOcean Gradient serverless inference.
+digitalocean:
+  protocol: openai
+  base_url: https://inference.do-ai.run
+
+# GitHub Models inference endpoint (no /v1 segment in the documented path).
+github-models:
+  protocol: openai
+  base_url: https://models.github.ai/inference
+
+# Hugging Face Inference Providers router.
+huggingface:
+  protocol: openai
+  base_url: https://router.huggingface.co
+
+# SiliconFlow international endpoint. The mainland-China host is api.siliconflow.cn.
+siliconflow:
+  protocol: openai
+  base_url: https://api.siliconflow.com
+
+# Upstage Solar.
+upstage:
+  protocol: openai
+  base_url: https://api.upstage.ai
+
+# StepFun international endpoint. The mainland-China host is api.stepfun.com.
+stepfun:
+  protocol: openai
+  base_url: https://api.stepfun.ai
+
+# Zhipu bigmodel.cn (mainland-China GLM API; the international surface is z.ai, above).
+# Numeric JSON codes per their error reference: 1113 arrears / 1309 plan expired,
+# 1302/1305/1308/1310/1313 rate and usage limits.
+zhipuai:
+  protocol: openai
+  base_url: https://open.bigmodel.cn/api/paas/v4
+
+# Xiaomi MiMo. Their documented key env convention is MIMO_API_KEY.
+xiaomi:
+  protocol: openai
+  base_url: https://api.xiaomimimo.com
+
+# Vultr serverless inference.
+vultr:
+  protocol: openai
+  base_url: https://api.vultrinference.com
+
+# Ollama Cloud.
+ollama-cloud:
+  protocol: openai
+  base_url: https://ollama.com
+
+# Inception Labs (Mercury diffusion LLMs).
+inception:
+  protocol: openai
+  base_url: https://api.inceptionlabs.ai
+
+# Morph (code-apply models).
+morph:
+  protocol: openai
+  base_url: https://api.morphllm.com
+
+# Meituan LongCat. The documented endpoint already ends in /v1/chat/completions.
+longcat:
+  protocol: openai
+  base_url: https://api.longcat.chat/openai
+
+# Sakana AI (fugu models).
+sakana:
+  protocol: openai
+  base_url: https://api.sakana.ai
+
+# NEAR AI cloud.
+nearai:
+  protocol: openai
+  base_url: https://cloud-api.near.ai
+
+
+# --- Added 2026-07-09: verified against each provider's own API documentation ---
+
+# Evidence: doc-en.302.ai documents POST https://api.302.ai/v1/chat/completions, Bearer auth.
+302ai:
+  protocol: openai
+  base_url: https://api.302.ai
+
+# Evidence: abacus.ai/help/developer-platform/route-llm/ gives base https://routellm.abacus.ai/v1, Bearer.
+abacus:
+  protocol: openai
+  base_url: https://routellm.abacus.ai
+
+# Evidence: abliteration.ai/docs/openai-compatibility documents /v1/chat/completions, Bearer (ak_ keys).
+abliteration-ai:
+  protocol: openai
+  base_url: https://api.abliteration.ai
+
+# Evidence: desktop.ambient.xyz/reference/api-endpoints/ shows curl to /v1/chat/completions with Bearer $AMBIENT_KEY.
+ambient:
+  protocol: openai
+  base_url: https://api.ambient.xyz
+
+# Evidence: docs.anyapi.ai/guides/errors.md documents 402 budget_exceeded, 429 rate_limit_error.
+anyapi:
+  protocol: openai
+  base_url: https://api.anyapi.ai
+
+# Evidence: docs.auriko.ai/contract/error-codes enumerates all three codes.
+auriko:
+  protocol: openai
+  base_url: https://api.auriko.ai
+
+# Evidence: alipaytbox.yuque.com/sxs0ba/ling/api_chat documents POST https://api.ant-ling.com/v1/chat/completions, Bearer sk-studio- token.
+bailing:
+  protocol: openai
+  base_url: https://api.ant-ling.com
+
+# Evidence: api.berget.ai/openapi.json lists /v1/chat/completions with HTTP bearer securityScheme.
+berget:
+  protocol: openai
+  base_url: https://api.berget.ai
+
+# best-effort: codes from native API status reference, not the OpenAI shim
+# Evidence: docs.clarifai.com/compute/inference/open-ai/ documents base https://api.clarifai.com/v2/ext/openai/v1 with PAT as Bearer.
+clarifai:
+  protocol: openai
+  base_url: https://api.clarifai.com/v2/ext/openai
+
+# Evidence: claudin.io/docs/clients/openai-compatible/ shows curl to https://api.claudin.io/v1/chat/completions, Bearer.
+claudinio:
+  protocol: openai
+  base_url: https://api.claudin.io
+
+# Evidence: docs.sherlock.cloudferro.com/chat-completion-endpoint/ documents https://api-sherlock.cloudferro.com/openai/v1/chat/completions, Bearer $SHERLOCK_API_KEY.
+cloudferro-sherlock:
+  protocol: openai
+  base_url: https://api-sherlock.cloudferro.com/openai
+
+# Evidence: docs.cortecs.ai/quickstart shows exact curl to https://api.cortecs.ai/v1/chat/completions, Bearer.
+cortecs:
+  protocol: openai
+  base_url: https://api.cortecs.ai
+
+# Evidence: crof.ai/docs.md documents https://crof.ai/v1/chat/completions, Bearer (note: bare domain, no api. subdomain).
+crof:
+  protocol: openai
+  base_url: https://crof.ai
+
+# Evidence: crossmodel.ai/docs/errors documents 402 insufficient_balance/no_wallet, 429 rate_limit_exceeded.
+crossmodel:
+  protocol: openai
+  base_url: https://api.crossmodel.ai
+
+# Evidence: dinference.com/docs documents base https://api.dinference.com/v1, /v1/chat/completions, DINFERENCE_KEY.
+dinference:
+  protocol: openai
+  base_url: https://api.dinference.com
+
+# Evidence: docs.d.run/en/models/api-call documents MaaS base https://chat.d.run/v1, Bearer sk- key. (Dedicated instances use per-region hosts, e.g. sh-02.d.run.)
+drun:
+  protocol: openai
+  base_url: https://chat.d.run
+
+# Evidence: docs.evroc.com/products/think/apis/v1/openapi.yaml - server https://models.think.evroc.com/v1, path /chat/completions, bearer. (Public beta; APIs may change.)
+evroc:
+  protocol: openai
+  base_url: https://models.think.evroc.com
+
+# Evidence: docs.fastrouter.ai/api-reference/chat-completions - endpoint https://api.fastrouter.ai/api/v1/chat/completions (note extra /api segment).
+fastrouter:
+  protocol: openai
+  base_url: https://api.fastrouter.ai/api
+
+# Evidence: docs.frogbot.ai/api-reference - base https://app.frogbot.ai/api/v1, Bearer $FROGBOT_API_KEY.
+frogbot:
+  protocol: openai
+  base_url: https://app.frogbot.ai/api
+
+# error_map deliberately omitted: type "request_failed" is not unique to billing ("Insufficient credits"
+# arrives as HTTP 42

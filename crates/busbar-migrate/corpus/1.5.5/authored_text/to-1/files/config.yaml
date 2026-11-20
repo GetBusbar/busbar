@@ -1,0 +1,41 @@
+# busbar 1.5.5, written by hand: comments everywhere, an anchor and its aliases, flow maps, and
+# values templated from the environment. Every byte the upgrade does not change stays as written.
+
+config_version: 1
+listen: "${BUSBAR_LISTEN}"   # the data listener, per host
+admin_listen: '127.0.0.1:8081'
+providers_file: providers.busbar-1.6.yaml
+
+identity-providers:
+  admin-tokens: {module: admin-tokens, settings: {sha256: e128c9f699f7001271dd416294593f0d4216983db396a11a56007f658696fe8a}}
+
+auth:
+  chain: [keys]                          # signed virtual keys
+  signing_key: { file: "${BUSBAR_STATE}/signing.key" }
+  admin_auth: [admin-tokens]
+
+providers:
+  anthropic: { api_key: { env: ANTHROPIC_KEY } }   # inherits the catalog's base_url
+  openai:
+    api_key: { env: OPENAI_KEY }
+
+models:
+  sonnet: &frontier { provider: anthropic, max_concurrent: 20, max_requests: -1 }
+  sonnet-batch: *frontier                # the same lane settings, a second name
+  gpt-4o:
+    provider: openai
+    max_concurrent: 20
+
+pools:
+  # The default pool every key reaches.
+  fast: { members: [ { model: sonnet }, { model: gpt-4o, weight: 2 } ] }
+  batch:
+    members:
+      - model: sonnet-batch
+    failover: { timeout_secs: 30, max_hops: 2, exclusions: [] }
+
+rate_card:
+  sonnet: { input_utok: 3, output_utok: 15, cache_read_utok: 0.3 }   # list price
+
+store:
+  module: memory   # a trial node: nothing persists

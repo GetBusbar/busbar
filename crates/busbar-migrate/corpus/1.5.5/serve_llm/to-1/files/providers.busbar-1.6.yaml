@@ -1,0 +1,4 @@
+# the operator's own OpenAI-protocol endpoint; config.yaml sets its address
+mock:
+  protocol: openai
+  base_url: "http://127.0.0.1:9"

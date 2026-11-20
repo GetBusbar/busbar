@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Busbar Inc and contributors
+#
+# busbar deployment configuration (config.yaml).
+#
+# Two-file model:
+#   • providers.yaml  — the vetted provider catalog (protocol, base_url, error_map). Shipped.
+#   • config.yaml     — THIS file: your deployment. References providers by NAME and supplies their
+#                       keys as SECRET REFERENCES (never the keys themselves).
+#
+# Flow: clients call busbar; busbar routes each request to a `model` or a `pool` of models, tracks
+# per-member health with a circuit breaker, and translates between protocols when a client speaks a
+# different wire format than the chosen backend. Secrets are never written here - every secret value
+# is a SECRET REFERENCE resolved through a secret module: `{ env: VAR }` (environment variable),
+# `{ file: /path }` (file contents), or `{ module: <secret-plugin>, settings: {…} }`.
+#
+# This example builds up from the simplest case to progressively richer pools — read top to bottom.
+
+# ── Listen address ───────────────────────────────────────────────────────────────────────────────
+config_version: 1
+listen: "0.0.0.0:8080"
+listen_insecure_transport:
+  accept:
+  - plaintext
+  reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade
+providers_file: providers.busbar-1.6.yaml
+
+# ── Admin plane (always its own listener) ──────────────────────────────────────────────────────────
+# The admin API (/api/v1/admin/…) ALWAYS runs on its OWN listener — it is never served on the data
+# `listen` above. The management plane is privileged, so it stays isolated with its own TLS/mTLS,
+# bind, and firewall posture, independent of public LLM traffic. `admin_listen` defaults to loopback
+# (127.0.0.1:8081), so a zero-config deployment boots with admin reachable only on-host.
+#
+# SECURITY: a network-exposed admin_listen (any non-loopback bind) REFUSES TO BOOT unless it requires
+# client-certificate mTLS via admin_tls.client_ca. A loopback bind (127.0.0.1 / ::1 / localhost)
+# is exempt. To run a token-only admin plane on an exposed address on purpose — e.g. behind a mesh
+# that terminates mTLS — set `admin_require_mtls: false` to waive the guard deliberately.
+#
+# admin_listen: "127.0.0.1:8081"    # default; set an exposed address (+ admin_tls) to manage off-host
+# admin_tls:
+#   cert:      { file: /etc/busbar/admin-cert.pem }
+#   key:       { file: /etc/busbar/admin-key.pem }
+#   client_ca: { file: /etc/busbar/admin-client-ca.pem }   # present ⇒ mTLS required on the admin plane
+# admin_require_mtls: true                               # false ⇒ waive the exposed-admin mTLS guard
+
+# ── Client authentication ────────────────────────────────────────────────────────────────────────
+# identity-providers - DEFINE each identity provider ONCE (name -> {module, settings,
+# max_admin_scope, token}); auth.chain / auth.admin_auth / role_bindings then REFERENCE it BY BARE
+# NAME. The built-ins `keys` (signed-key verifier) and `admin-tokens` (operator credential) are
+# referenced bare and need a definition only when they carry config.
+identity-providers:
+  admin-tokens: {module: admin-tokens, settings: {sha256: e128c9f699f7001271dd416294593f0d4216983db396a11a56007f658696fe8a}}
+  # corp-ad:
+  #   module: ad
+  #   settings: { server: "ldaps://corp", base_dn: "dc=corp" }
+  #   max_admin_scope: read-only # per-provider ADMIN ceiling; `read-only` | `full` ONLY.
+  #                              # OMIT it for read-only, the most restrictive default.
+
+# auth.chain - an ORDERED list of identity-provider NAMES identifying the caller. `keys` is the
+# built-in signed-key verifier: clients present busbar-minted keys (POST /api/v1/admin/keys).
+# An EMPTY chain is an open relay (no client auth; dev only). admin_auth gates /api/v1/admin/*
+# (default [admin-tokens]); role_bindings map a provider's asserted ROLES to policy (allowed_pools /
+# group / admin_scope), NESTED BY PROVIDER NAME. Whose key hits the provider is
+# `pools.upstream_credentials` (see the pools section), not an auth concern.
+auth:
+  chain: [keys]
+  admin_auth: [admin-tokens]                                 # guards the admin API (mint keys etc.)
+  # role_bindings:
+  #   corp-ad:
+  #     growth-eng: { allowed_pools: [fast], group: growth }
+  #     platform:   { group: acme, admin_scope: full }       # allowed_pools omitted = ALL pools
+  signing_key: { file: /var/lib/busbar/signing.key }        # REQUIRED with `keys` above; fleet-shared
+  #                                                          # key. Generate: `busbar --generate-signing-key`.
+
+# ── Providers ────────────────────────────────────────────────────────────────────────────────────
+# Reference a provider NAME from providers.yaml and give a secret reference for its key. protocol /
+# base_url / error_map are inherited from providers.yaml; override here only in unusual case

@@ -1,4 +1,5 @@
 # Nothing beyond the operator credential.
 operator_modules: [admin-tokens]
 env:
+  VLLM_KEY: "corpus-vllm-key"
   BUSBAR_ADMIN_TOKEN: corpus-admin-token
