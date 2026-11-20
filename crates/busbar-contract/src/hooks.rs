@@ -1,15 +1,61 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The HOOK contract's host-side answer shapes and grant projections. The request view a hook reads
-//! is the hook ABI's ([`crate::abi::hook`]): member, provider-library entry, tags, cost per declared
-//! class and the plane's own content document. Core defines no request shape of its own here.
+//! The HOOK contract: the request view a hook reads and the answer shapes it writes
+
+/// A read-only, cheaply-constructed projection of the request for routing decisions. Built ONCE per
+/// request from the NORMALIZED IR — the same representation the request that goes upstream is built
+/// from — BEFORE the failover loop, and ONLY for non-default pools. Borrows where possible; owns
+/// only small derived scalars. A policy never touches the mutable IR or engine state.
+#[derive(Debug, Clone)]
+pub struct RoutingRequest<'a> {
+    /// This request's correlation id — a single `u64` stamped once at ingress (busbar core's
+    /// `RequestCtx::request_id`), unique-per-process-lifetime and Copy-cheap (no UUID/String). Lets
+    /// a hook (or a log line reading the same id off busbar's tracing span) join THIS routing
+    /// decision to the request's eventual OUTCOME on the completion-tap notification, which carries
+    /// the identical value for the same request.
+    pub request_id: u64,
+    pub pool: &'a str,
+    pub ingress_protocol: &'a str,
+    /// The model the caller asked for (may be a pool name or a member model), if any. RESERVED for
+    /// the gate/rewrite hook projections — the shared webhook/socket wire omits it today, so it has
+    /// no reader yet.
+    pub requested_model: Option<&'a str>,
+    pub message_count: usize,
+    /// Number of tool definitions on the request. RESERVED for the hook seam (no reader yet).
+    pub tool_count: usize,
+    pub has_tools: bool,
+    /// Sum of all text-block chars across system + messages. A v1 SIZE signal (NOT a token count).
+    pub total_chars: usize,
+    /// System-prompt text chars only. RESERVED for the hook seam (no reader yet).
+    pub system_chars: usize,
+    pub max_tokens: Option<u32>,
+    pub stream: bool,
+    /// The request's prompt content — `Some` ONLY when the hook was granted `prompt: ro` or `rw`
+    /// (default `no`). The default projection is shape-only; this is the operator-granted exception
+    /// that lets a trusted hook screen content (PII, guardrails, audit) or rewrite it (`rw`). Borrows
+    /// from the parsed body where it can (bare-string content); only block-array flattening
+    /// allocates, and that cost is paid only behind the grant.
+    pub prompt: Option<PromptProjection<'a>>,
+    /// Caller identity — `Some` ONLY when the hook was granted `user: ro` (default `no`). Carries the
+    /// governance virtual-key `id`/`name` and the body's end-user field. NEVER the caller's
+    /// secret/token, regardless of configuration.
+    pub identity: Option<CallerIdentity>,
+    /// The declared-signal bag: request-phase [`crate::Signal`] entries a
+    /// consumer explicitly declared (see `busbar::hooks::RequestedSignals`), computed ONLY when
+    /// declared — EMPTY (never allocated past the inline `SmallVec` capacity) on the default path,
+    /// where the wire's `#[serde(flatten)]` renders it as zero additional keys. ADDITIVE: every
+    /// existing typed field above is unchanged; a consumer that reads only them sees the identical
+    /// projection it always has.
+    pub signals: crate::SignalBag,
+    /// The request's session, opaque octets the plane named (the memory ABI's
+    /// [`RequestView::session`](crate::abi::hook::RequestView::session)); `None` = no session.
+    /// Never on the 1.5.5 JSON wire ([`crate::hook_wire::build`] does not read it): only the memory
+    /// ABI's view carries it.
+    pub session: Option<&'a [u8]>,
+}
 
 /// The prompt content projection (the hook's `prompt: ro|rw` grant), read from the normalized IR.
-///
-/// RETIRING (ARCH-E13): core reads no message shape; the native view carries the plane's own
-/// content document (`CONTENT`, typed by `S_CONTENT_TYPE`). Kept only for the contract's
-/// redaction test until that test moves to the content document; nothing builds it.
 ///
 /// Text only: every content block that carries screenable text is flattened, including reasoning
 /// text, tool-call arguments and tool-result content. Content busbar cannot read (provider-encrypted
@@ -75,6 +121,91 @@ impl std::fmt::Debug for CallerIdentity {
     }
 }
 
+/// One routable member, with the metadata + live signals a policy ranks on. Projected from the
+/// engine's lane table + the pool member config + the store. `idx` is the stable handle the
+/// failover loop already speaks.
+#[derive(Debug, Clone)]
+pub struct Candidate<'a> {
+    /// Index into the engine's lane table — the failover loop's lingua franca.
+    pub idx: usize,
+    pub model: &'a str,
+    /// Upstream provider name. Projected to the hook wire so a hook can implement a
+    /// provider-preference strategy.
+    pub provider: &'a str,
+    /// The configured SWRR weight. Projected to the hook wire so an external hook can implement a
+    /// weighted-variant strategy (the signal the built-in `weighted` floor uses).
+    pub weight: u32,
+    /// Member context-window ceiling. Projected to the hook wire so a hook can route by context-fit.
+    pub context_max: Option<usize>,
+
+    pub tier: Option<&'a str>,
+    pub cost_per_mtok: Option<f64>,
+    /// Free-form operator tags. Projected to the hook wire (omitted when empty).
+    pub tags: &'a [String],
+
+    /// Rolling EWMA of recent end-to-end latency for this lane, in milliseconds. `None` until the
+    /// lane has served at least one request.
+    pub latency_ms: Option<f64>,
+    /// Currently-available concurrency permits on this lane's semaphore (free slots), for a hook
+    /// that ranks by load.
+    pub available_concurrency: usize,
+    /// Per-lane lifetime request budget remaining (`None` = unlimited); cheap (read from the
+    /// store).
+    pub budget_remaining: Option<i64>,
+    /// Rate-limit HEADROOM as a fraction in `[0.0, 1.0]`: how much of the request's governance
+    /// rate budget (the tighter of the caller key's RPM / TPM limit) is still available this window —
+    /// `1.0` is fully-unused, `0.0` is at the cap. `None` when no rate limit applies (governance
+    /// disabled, or the key has neither RPM nor TPM set). Rate limits are per-KEY in busbar today,
+    /// so this value is currently the same across a request's candidates, but the field is
+    /// per-candidate so a future per-lane rate signal drops in without a contract change.
+    pub rate_headroom: Option<f64>,
+    /// The declared-signal bag: candidate-phase [`crate::Signal`] entries a
+    /// consumer explicitly declared (e.g. `CandidateBreakerState`/`CandidateErrorRate`), computed
+    /// ONLY when declared. See [`RoutingRequest::signals`] for the full contract; identical here.
+    pub signals: crate::SignalBag,
+}
+
+/// One bucket of the request's BUDGET-CHAIN state, exposed read-only into the pre-forward routing
+/// seam so a policy can be budget-aware (e.g. downshift to a cheaper model/tier as a bucket nears
+/// its cap). Busbar builds only this READ surface - routing POLICY lives in the hook, never in
+/// core. All figures are ABSTRACT cost units in MICRO-units (1e-6), derived at the moment of the
+/// projection from the token ledger x the operator's current rate card (never stored, no currency).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BudgetBucketState {
+    /// The bucket id: the key's own id (innermost bucket) or `group:<name>@<window>[#<pool>]`
+    /// for an ancestor group's budget-window bucket.
+    pub bucket_id: String,
+    /// The budget-group name for a group bucket; `None` for the key's own bucket.
+    pub budget_group: Option<String>,
+    /// The bucket's pool scope: `Some(pool)` for a pool-qualified limit's bucket (it accounts
+    /// only that pool's traffic); `None` for a group-wide bucket. Additive - absent on the wire
+    /// from older busbars reads as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// The bucket's spend so far this window, derived at the CURRENT rate card.
+    pub spend_micros_at_current_rate: i64,
+    /// Micro-units remaining under the bucket's cap (`None` = uncapped bucket).
+    pub remaining_micros: Option<i64>,
+    /// Epoch start of the bucket's current budget window.
+    pub window_start: u64,
+    /// This bucket's own window kind: `minute` | `hour` | `day` | `month` | `total` (nouns).
+    pub budget_period: String,
+}
+
+/// Read-only context a policy may consult beyond the request + candidates themselves.
+#[derive(Debug, Clone)]
+pub struct RoutingContext<'a> {
+    pub pool: &'a str,
+    /// Per-KEY governance budget remaining for this request, when known/plumbed. `None` when
+    /// governance is disabled or per-key budget is not visible at the seam (v1 default).
+    pub budget_remaining: Option<i64>,
+    /// The request's BUDGET-CHAIN state: the caller key's bucket plus every ancestor budget group,
+    /// innermost first (see [`BudgetBucketState`]). Empty when governance is disabled or no key
+    /// resolved. The budget-aware-routing read seam: a policy may downshift on it; busbar itself
+    /// never routes on budget.
+    pub budget: &'a [BudgetBucketState],
+}
+
 /// The decision: an ordered preference, or an explicit abstention.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoutingDecision {
@@ -87,10 +218,10 @@ pub enum RoutingDecision {
     /// ranking or weighted policy still selects within each group. Existing session affinity
     /// keeps precedence, so this does not migrate a pinned session.
     Prioritize(Vec<usize>),
-    /// "No preference" — fall back to the member group's default (weighted/SWRR). Identical to the policy not
+    /// "No preference" — fall back to the pool's default (weighted/SWRR). Identical to the policy not
     /// being configured. A timeout / error / malformed response is coerced to this (per `on_error`).
     Abstain,
-    /// REJECT the request: no upstream is dispatched and the caller receives the plane's refusal.
+    /// REJECT the request: no upstream is dispatched and the caller receives a dialect-native error.
     /// The verb that makes content-seeing hooks (`prompt: ro`/`rw`) useful — a PII screen or
     /// guardrail can stop a request before it leaves the network. The engine's transports produce
     /// this only via their fail-closed normalizer (status clamped to 4xx, message sanitized), and
@@ -123,4 +254,14 @@ impl RoutingDecision {
             RoutingDecision::Prefer(order)
         }
     }
+}
+
+/// A parsed, validated `rewrite` reply: the replacement message body and any injected tools. Both are
+/// opaque dialect-agnostic JSON arrays busbar re-renders per target protocol. FAIL-CLOSED —
+/// the engine's parser returns `None` for a malformed rewrite so the caller proceeds with the
+/// ORIGINAL body, never a corrupted one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewriteReply {
+    pub messages: Vec<serde_json::Value>,
+    pub tools: Vec<serde_json::Value>,
 }

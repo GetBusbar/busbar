@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-L        } else if r.auth & !bits_of_class(class) != 0 {cense-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The plane adapter: `PlanePort` over the plane kind's `Proxy` (IF §11.3, §8.6).
@@ -139,22 +139,28 @@ fn dotted_ok(w: &str) -> bool {
         })
 }
 
-/// The caller class an old AUTH_* bit means (D6): one class per bit.
-fn class_of_bit(bit: u32) -> u32 {
-    match bit {
-        p::AUTH_OPTIONAL | p::AUTH_PUBLIC => p::CALLER_ANYONE,
+/// The old AUTH_* bits that mean caller class `class` (D6). A signed sender is a principal once its bound
+/// auth instance has verified it, so SIGNED admits the principal bit beside the signed-ingress one.
+fn bits_of_class(class: u32) -> u32 {
+    match class {
+        p::CALLER_ANYONE => p::AUTH_OPTIONAL | p::AUTH_PUBLIC,
+        p::CALLER_SIGNED => p::AUTH_PRINCIPAL | p::AUTH_SIGNED_INGRESS,
+        _ => p::AUTH_PRINCIPAL | p::AUTH_TICKET | p::AUTH_OPERATOR,
+    }
+}| p::AUTH_PUBLIC => p::CALLER_ANYONE,
         p::AUTH_SIGNED_INGRESS => p::CALLER_SIGNED,
         _ => p::CALLER_HOLDER,
     }
 }
 
 /// The AUTH_* mask a stated caller class stands for while core still reads the mask (phase 1 of the
-/// 1.6 growth): HOLDER is a principal (an operator on a ROUTE_ADMIN route), ANYONE is optional, SIGNED is a
-/// signed ingress.
+/// 1.6 growth): HOLDER is a principal (an operator on a ROUTE_ADMIN route), ANYONE is optional. SIGNED is
+/// a principal too: the route's bound auth instances (core config, D6) verify the signature and yield the
+/// principal, so money may move on it; core's own signed-ingress verifier is not this class. The rule "a
+/// signed route is not served until bound" is core's, read from `PlaneDescribe::route_callers`.
 fn mask_of_class(class: u32, flags: u32) -> u32 {
     match class {
         p::CALLER_ANYONE => p::AUTH_OPTIONAL,
-        p::CALLER_SIGNED => p::AUTH_SIGNED_INGRESS,
         _ if flags & p::ROUTE_ADMIN != 0 => p::AUTH_OPERATOR,
         _ => p::AUTH_PRINCIPAL,
     }
