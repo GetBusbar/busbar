@@ -1360,9 +1360,9 @@ impl super::Connector {
         }
         // HTTP keep-alive: an idle connection this core dialled to the same key carries the exchange (it was judged
         // when it was dialled, under this very key and the guard's publication still in force, and tunnelled then
-        // where the operator's proxy carries it: nothing about the proxy is done again). A plaintext one is lent only to an open whose own plaintext
-        // admission holds: the key does not carry the opener's acceptance, so an open without it dials and is held
-        // to the plaintext rule.
+        // where the operator's proxy carries it: nothing about the proxy is done again). A plaintext one is lent
+        // only to an open whose own plaintext admission holds: the key does not carry the opener's acceptance, so
+        // an open without it dials and is held to the plaintext rule.
         if let Some(conn) = key
             .as_ref()
             .filter(|_| lendable)
