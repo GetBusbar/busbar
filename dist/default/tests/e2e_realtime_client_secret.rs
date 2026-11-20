@@ -42,12 +42,16 @@ a=fingerprint:sha-256 4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF:3E:5D:49:6B:19:E5:7C:A
 a=setup:actpass\r\na=mid:1\r\na=sctp-port:5000\r\n";
 
 /// A node whose streaming sessions dial `test-model`; `other-model` is a second model on the same
-/// realtime provider, so a key can be granted a real model that is not the session's.
+/// realtime provider, so a key can be granted a real model that is not the session's. The provider
+/// is a loopback plaintext upstream that takes no credential, as the conformance judge's is.
 fn boot(tag: &str, provider: &Scripted) -> Node {
+    const LOOPBACK: &str =
+        "insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n";
     Deployment::new(tag)
-        .provider("rt", "openai", &provider.url(""))
+        .keyless_provider("rt", "openai", &provider.url(""))
         .section("models:\n  test-model:\n    provider: rt\n  other-model:\n    provider: rt\n")
-        .section(&streams_section(""))
+        .section(&streams_section(&format!("  {LOOPBACK}")))
+        .section(&format!("llm:\n  {LOOPBACK}"))
         .boot()
 }
 
