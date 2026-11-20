@@ -39,6 +39,7 @@ pub(crate) struct Work<'a> {
 
 impl Work<'_> {
     /// Record one typed change of the running step, and its report line.
+    #[cfg(test)]
     pub(crate) fn record(&mut self, change: Change) {
         self.typed.push(self.report.len());
         self.report.push(change.line());
@@ -51,6 +52,7 @@ impl Work<'_> {
     ///
     /// # Errors
     /// VERIFY for an edit no change claims or a text the writer cannot keep; nothing is written.
+    #[cfg(test)]
     pub(crate) fn rewrite(
         &self,
         text: &str,
