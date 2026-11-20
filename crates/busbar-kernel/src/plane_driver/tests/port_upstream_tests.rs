@@ -633,6 +633,35 @@ fn wants_are_read_as_typed_facts_and_a_wrong_shape_or_an_unknown_key_is_ignored(
     assert_eq!(wrong.sticky, None);
 }
 
+/// ONE-PATH Route: the walk's selector and sticky key are the generic W_MEMBER and W_STICKY. The older
+/// W_MODEL and W_AFFINITY still name them until the interface retires them, but never over a new name, in
+/// either order.
+#[test]
+fn the_generic_member_and_sticky_wants_win_over_the_older_names_in_either_order() {
+    let new_first = Wants::from_facts(&[
+        (W_MEMBER, FactVal::Text("group".into())),
+        (W_STICKY, FactVal::Text("s".into())),
+        (W_MODEL, FactVal::Text("old".into())),
+        (W_AFFINITY, FactVal::Text("a".into())),
+    ]);
+    let old_first = Wants::from_facts(&[
+        (W_MODEL, FactVal::Text("old".into())),
+        (W_AFFINITY, FactVal::Text("a".into())),
+        (W_MEMBER, FactVal::Text("group".into())),
+        (W_STICKY, FactVal::Text("s".into())),
+    ]);
+    for wants in [new_first, old_first] {
+        assert_eq!(wants.member.as_deref(), Some("group"));
+        assert_eq!(wants.sticky.as_deref(), Some("s"));
+    }
+    let too_long = Wants::from_facts(&[
+        (W_STICKY, FactVal::Text("s".repeat(257).into())),
+        (W_MEMBER, FactVal::U(1)),
+    ]);
+    assert_eq!(too_long.sticky, None, "an over-long sticky key is ignored");
+    assert_eq!(too_long.member, None, "a member stated as a number is ignored");
+}
+
 #[test]
 fn a_candidate_is_the_plane_s_target_with_its_params() {
     let seen = candidate("openai").with_target(2, "chat", "m", |t| {
