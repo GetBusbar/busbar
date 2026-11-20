@@ -200,7 +200,10 @@ fn a_malformed_group_is_refused_naming_where_it_is() {
     let twice = block("a: {q: {members: [m1]}}\nb: {q: {members: [m2]}}\n");
     let refused = declared_groups(&twice, &["/a/*", "/b/*"], &[]).expect_err("held twice");
     assert!(refused.contains("`q`"), "{refused}");
-    assert!(declared_groups(&twice, &["/a/x"], &[]).is_err(), "no `*`-final pointer");
+    assert!(
+        declared_groups(&twice, &["/a/x"], &[]).is_err(),
+        "no `*`-final pointer"
+    );
 }
 
 /// Whether a seat routes at all is read off the one walk, not off a model catalog: a seat whose walk
