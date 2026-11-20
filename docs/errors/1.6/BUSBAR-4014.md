@@ -1,5 +1,5 @@
 ---
-title: "BUSBAR-4014: Minted OAuth token contains invalid header bytes (auth header omitted)"
+title: "BUSBAR-4014: Minted egress credential contains invalid header bytes (auth header omitted)"
 description: "What Busbar error BUSBAR-4014 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-4014
 ---
@@ -8,11 +8,11 @@ slug: docs/1.6/errors/BUSBAR-4014
 
 ## What it means
 
-A token minted for egress contains bytes invalid in a header value, so the `Bearer` auth header is omitted and the upstream rejects the request with 401. It is raised when such a token is minted.
+A credential minted for egress contains bytes invalid in a header value, so the auth header is omitted and the upstream rejects the request with 401. It is raised when such a credential is minted.
 
 ## How to fix it
 
-Investigate the token endpoint: a minted token with a control character in it is malformed. Egress to that upstream 401s until a well-formed token is minted.
+Investigate the credential source: a minted credential with a control character in it is malformed. Egress to that upstream 401s until a well-formed credential is minted.
 
 ---
 

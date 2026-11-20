@@ -78,7 +78,7 @@ pub enum ChainVerdict {
         module: busbar_contract::kept::Text,
         principal: Principal,
         /// ENGINE-ONLY resolved governance key. Populated ONLY by engine arms (the built-in `keys`
-        /// verifier and the ingress-protocol AWS SigV4 request-signing pre-step), which authenticate
+        /// verifier, and an engine arm that verifies a busbar-issued credential), which authenticate
         /// a busbar-MINTED credential
         /// and can therefore hand back the enforced [`VirtualKey`]. ALWAYS `None` for a plugin
         /// module: the plugin ABI ([`AuthVerdict`]) can only `Identify(Principal)` — it can never
