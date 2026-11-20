@@ -283,7 +283,7 @@ pub(crate) fn lookup<'a>(root: &'a Pairs, path: &[&str]) -> Option<&'a Value> {
     Some(at)
 }
 
-/// THE MOVE EXECUTOR, shared by every step's op table ([`crate::ops`]) and the adopted roots: the
+/// THE MOVE EXECUTOR, shared by every step's op table (`crate::ops`, test builds) and the adopted roots: the
 /// value at `from` moves, as written, to `to` (the mappings on the way made, every mapping `from`
 /// leaves empty removed). The caller has checked that `from` holds a value; a destination that
 /// holds one refuses CONFIG naming it (`from_text` names the source), never overwritten or merged.
