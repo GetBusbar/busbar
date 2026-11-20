@@ -261,16 +261,47 @@ pub trait Kind: sealed::Kind + 'static {
 pub mod kind {
     use super::{Kind, KindCode, sealed};
 
-    macro_rules! markers {
-        ($($K:ident)*) => {$(
-            pub struct $K;
-            impl sealed::Kind for $K {}
-            impl Kind for $K {
-                const CODE: KindCode = KindCode::$K;
-            }
-        )*};
+    pub struct Store;
+    impl sealed::Kind for Store {}
+    impl Kind for Store {
+        const CODE: KindCode = KindCode::Store;
     }
-    markers!(Store Secret Auth Hook Export Plane Transport);
+
+    pub struct Secret;
+    impl sealed::Kind for Secret {}
+    impl Kind for Secret {
+        const CODE: KindCode = KindCode::Secret;
+    }
+
+    pub struct Auth;
+    impl sealed::Kind for Auth {}
+    impl Kind for Auth {
+        const CODE: KindCode = KindCode::Auth;
+    }
+
+    pub struct Hook;
+    impl sealed::Kind for Hook {}
+    impl Kind for Hook {
+        const CODE: KindCode = KindCode::Hook;
+    }
+
+    pub struct Export;
+    impl sealed::Kind for Export {}
+    impl Kind for Export {
+        const CODE: KindCode = KindCode::Export;
+    }
+
+    pub struct Plane;
+    impl sealed::Kind for Plane {}
+    impl Kind for Plane {
+        const CODE: KindCode = KindCode::Plane;
+    }
+
+    pub struct Transport;
+    impl sealed::Kind for Transport {}
+    impl Kind for Transport {
+        const CODE: KindCode = KindCode::Transport;
+    }
 }
 
 #[cfg(test)]
