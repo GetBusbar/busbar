@@ -203,11 +203,22 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
 
     let digest = tool_digest(TOOL, TOOL_DESCRIPTION, &ping_schema());
     let mut tools = String::new();
+    let mut approvals = String::new();
     for d in shape.tools {
         tools.push_str(&registration("  ", d, "/mcp"));
         tools.push_str(&format!(
-            "    verify_ttl: \"0s\"\n    tools_allow:\n      {TOOL}:\n        schema_hash: \"{digest}\"\n        description: \"{TOOL_DESCRIPTION}\"\n"
+            "    verify_ttl: \"0s\"\n    tools_allow:\n      {TOOL}:\n        description: \"{TOOL_DESCRIPTION}\"\n"
         ));
+        // `UNAPPROVED` is configured and never approved: core's trust holds no approval for it.
+        if d.name != UNAPPROVED {
+            approvals.push_str(&format!(
+                "    {name}:\n      items:\n        {TOOL}: \"{digest}\"\n",
+                name = d.name
+            ));
+        }
+    }
+    if !approvals.is_empty() {
+        tools.push_str(&format!("trust:\n  tools:\n{approvals}"));
     }
     let tools = if tools.is_empty() {
         String::new()
@@ -604,7 +615,7 @@ fn canonical(value: &Value) -> String {
     }
 }
 
-/// The approval digest of a tool (`tools.<server>.tools_allow.<tool>.schema_hash`).
+/// The approval digest of a tool (`trust.tools.<server>.items.<tool>`).
 fn tool_digest(name: &str, description: &str, schema: &Value) -> String {
     let mut h = busbar_contract::crypto::Sha256::new();
     for part in [name, description, &canonical(schema)] {

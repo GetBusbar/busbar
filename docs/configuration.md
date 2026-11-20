@@ -1355,10 +1355,44 @@ trust:
     billing:                              # the upstream the section configures
       root: { mechanism: jws_issuer_key, key: "MCowBQYDK2VwAyEA..." }   # Ed25519 SubjectPublicKeyInfo, standard base64
       # fingerprint: <64 lowercase hex>   # optional: an approved document digest
-      # items: ...                        # optional: approved item digests, in the shape the plane documents
+      # items: ...                        # optional: approved item digests (below)
 ```
 
-Each entry is `{root: {mechanism, key}, fingerprint?, items?}`. A key that is not an admitted plane's
+Each entry is `{root?: {mechanism, key}, fingerprint?, items?}`; every key is optional and any other
+key is refused. `items` maps each item the upstream offers, named as the plane names it (an MCP tool by
+the name its server spells it, not its published `<server>_<tool>` name), to the one digest the
+operator approved it at, `sha256:` and 64 hex digits. An item with no digest here is not approved and
+is refused; an item offered at another digest than the one approved is refused until the operator
+approves it again. How the plane computes an item's digest is the plane's documentation. This is the
+only place an MCP tool is approved:
+
+```yaml
+tools:
+  format: 2
+  servers:
+    acme:
+      url: https://tools.acme.example/mcp
+      tls: { pin_spki: ["sha256:<64 lowercase hex>"] }
+      core_upstream: true
+      pin: { mechanism: cert_spki }
+      tools_allow:
+        search_code: { description: Search the code index. }   # allowed; approved under trust
+        send_email: {}                                         # allowed, never approved: refused
+
+trust:
+  tools:                                  # the MCP plane's section key
+    acme:                                 # the server the section configures
+      items:
+        search_code: "sha256:<64 lowercase hex>"
+```
+
+A 1.5.5 configuration that approved a tool at `tools.<server>.tools_allow.<tool>.schema_hash` is
+moved here by the upgrade (`trust.tools.<server>.items.<tool>`); an approval already written here is
+the operator's and is kept, and a 1.5.5 value that is not a `sha256:` digest approved nothing and is
+removed, leaving the tool allowed and refused until it is approved. A current configuration's
+`schema_hash` approves nothing.
+
+A key that is not an admitted plane's
 section key is refused (the refusal names `trust.<section key>` when you wrote the instance name), and
 so is an upstream the section does not configure. A 1.5.5 configuration that carried an inline
 `pin: {mechanism, key}` is moved here by the upgrade; a current configuration states the pin

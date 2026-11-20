@@ -691,12 +691,50 @@ fn a_login_client_that_differs_from_settings_is_refused() {
     );
 }
 
-/// A 1.5.5 tool server's section, with `tools_allow` as written.
-fn tool_section(tools_allow: &str) -> String {
+/// A 1.5.5 tool server's section, pinned by `pin`, with `tools_allow` as written.
+fn pinned_tool_section(pin: &str, tools_allow: &str) -> String {
     format!(
-        "tools:\n  hooks: [audit]\n  acme:\n    url: https://tools.example/mcp\n    pin: {{mechanism: \
-         unpinned}}\n    tools_allow:\n{tools_allow}"
+        "tools:\n  hooks: [audit]\n  acme:\n    url: https://tools.example/mcp\n    pin: \
+         {pin}\n    tools_allow:\n{tools_allow}"
     )
+}
+
+/// A 1.5.5 tool server's section with an authenticity root, with `tools_allow` as written.
+fn tool_section(tools_allow: &str) -> String {
+    pinned_tool_section(
+        "{mechanism: cert_spki, key: \"sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"}",
+        tools_allow,
+    )
+}
+
+#[test]
+fn a_1_5_5_tool_approval_at_an_unpinned_server_approves_nothing_after() {
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let (after, report) = passes(
+        &pinned_tool_section(
+            "{mechanism: unpinned}",
+            &format!("      search: {{schema_hash: \"{digest}\"}}\n"),
+        ),
+        &facts(),
+    )
+    .unwrap();
+    assert!(
+        after.get("trust").is_none(),
+        "1.5.5 approved nothing at a registration with no root: {after:?}"
+    );
+    assert!(after
+        .at("tools")
+        .at("acme")
+        .at("tools_allow")
+        .at("search")
+        .get("schema_hash")
+        .is_none());
+    assert!(
+        report
+            .iter()
+            .any(|line| line.contains("tools.acme.tools_allow.search") && line.contains("root")),
+        "{report:?}"
+    );
 }
 
 #[test]
