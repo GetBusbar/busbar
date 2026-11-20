@@ -281,11 +281,16 @@ fn declare_kind_names<'a>(names: impl Iterator<Item = &'a str>) {
 /// Add the kinds a loaded plane image's describe states, before any instance opens: each route's
 /// record built from its `D_ROUTE` and `D_ROUTE_ADMISSION` (and `D_ROUTE_RESOURCES`) exactly as
 /// [`plan`] builds it at mount, and the kinds it checks grants under that no route states
-/// (`D_CHECKED_KIND`, `checked`), so the configuration's `role_bindings.*.allowed_<kind>s` are
+/// (`D_CHECKED_KIND`, `checked`), so the configuration's `role_bindings.*.allowed_<root term>` are
 /// judged against the kinds the loaded planes will state, on the first boot as on every later one.
 /// A describe with a route that states no admission, or whose admission builds no record, declares
 /// nothing, its checked kinds included (as a refused plane declares nothing at mount).
+///
+/// `root_term` is the describe's `D_ROOT_TERM`: the plane's grant is named `allowed_<root term>`
+/// and grants every kind declared here, its routes' kinds first
+/// ([`crate::plane_grants::grant::declare_root_term`]). A describe without one names no grant.
 pub fn declare_described_kinds(
+    root_term: Option<&str>,
     routes: &[RouteInfo],
     admissions: &[wire::AdmissionItem<'_>],
     checked: &[Box<str>],
@@ -309,6 +314,15 @@ pub fn declare_described_kinds(
     }
     declare_kinds(records.iter());
     declare_checked_kinds(checked);
+    if let Some(term) = root_term {
+        crate::plane_grants::grant::declare_root_term(
+            term,
+            records
+                .iter()
+                .flat_map(|record| record.scope.kinds())
+                .chain(checked.iter().map(|kind| &**kind)),
+        );
+    }
 }
 
 /// Whether a mounted route's record states `kind`.
