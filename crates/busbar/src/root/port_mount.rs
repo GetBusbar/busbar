@@ -374,12 +374,19 @@ pub(crate) enum Seen {
     Rejected,
 }
 
-/// The chain's verdict, as the principal the route is handed.
-pub(crate) fn seen_of(resolved: Result<(AuthPrincipal, GovCtx), IdentityRefusal>) -> Seen {
+/// The principal the route is handed (BA-F-9: one Authenticate implementation). It is only what the native chain
+/// resolved before the plane saw a byte (`resolved`); the mount runs no chain of its own. No credential presented,
+/// or an open chain, is anonymous; a presented credential the native chain did not resolve is refused, never
+/// downgraded to anonymous.
+pub(crate) fn seen_of(
+    resolved: Option<busbar_contract::auth::Principal>,
+    presented: bool,
+    open: bool,
+) -> Seen {
     match resolved {
-        Ok((AuthPrincipal(Some(principal)), _)) => Seen::Verified(principal),
-        Ok((AuthPrincipal(None), _)) => Seen::Anonymous,
-        Err(_) => Seen::Rejected,
+        Some(principal) => Seen::Verified(principal),
+        None if !presented || open => Seen::Anonymous,
+        None => Seen::Rejected,
     }
 }
 
@@ -393,54 +400,6 @@ fn app_of(engine: &Arc<dyn std::any::Any + Send + Sync>) -> Option<Arc<App>> {
     match Arc::clone(engine).downcast::<App>() {
         Ok(app) => Some(app),
         Err(engine) => Some(engine.downcast::<AppHandle>().ok()?.load()),
-    }
-}
-
-/// The principal `bearer` names under the data auth chain, for a route the chain did not gate. No credential, or a
-/// chain with nothing configured, is anonymous.
-async fn chain_principal(
-    ctx: &PlaneReqCtx,
-    bearer: Option<&str>,
-) -> (
-    Seen,
-    Option<GovCtx>,
-    Option<busbar_kernel::auth::SignedRequestAuthority>,
-) {
-    let Some(token) = bearer else {
-        return (Seen::Anonymous, None, None);
-    };
-    let Some(app) = app_of(&ctx.engine) else {
-        return (Seen::Rejected, None, None);
-    };
-    if app.auth.is_open() {
-        return (Seen::Anonymous, None, None);
-    }
-    let target = ctx
-        .uri
-        .path_and_query()
-        .map_or_else(|| ctx.uri.path(), |pq| pq.as_str());
-    let head = ChainHead::of_parts(ctx.method.as_str(), target, &ctx.headers);
-    let verdict = busbar_kernel::auth::AuthMiddleware::run_chain_on_request_path(
-        &app.auth,
-        Some(token.to_owned()),
-        head,
-        app.governance.clone(),
-        None,
-    )
-    .await;
-    let signed = match &verdict {
-        busbar_kernel::auth::ChainVerdict::Identified {
-            signed_authority, ..
-        } => signed_authority.clone(),
-        _ => None,
-    };
-    match busbar_kernel::auth::resolve_data_plane_identity(&app, verdict) {
-        Ok((principal, gov)) => (
-            seen_of(Ok((principal, GovCtx::default()))),
-            Some(gov),
-            signed,
-        ),
-        Err(why) => (seen_of(Err(why)), None, None),
     }
 }
 
