@@ -129,7 +129,7 @@ fn count_lines(node: &Node) -> Vec<String> {
 /// The topology the operator reads back: `GET /config`'s `models`, `pools` and `providers`, and
 /// the config ETag it carries.
 fn topology(node: &Node) -> (String, String) {
-    let reply = node.operator("GET", "/api/v1/admin/config", None);
+    let reply = operator(node, "GET", "/api/v1/admin/config", &[], b"");
     assert_eq!(reply.status, 200, "the config read: {}", reply.text());
     let etag = reply
         .header("etag")
@@ -140,7 +140,7 @@ fn topology(node: &Node) -> (String, String) {
             )
         })
         .to_owned();
-    let config = reply.json();
+    let config = body(&reply);
     let shape = format!(
         "models={} pools={} providers={}",
         config["models"], config["pools"], config["providers"]
@@ -175,22 +175,6 @@ fn booted_documents(node: &Node, groups: &[&str]) -> Vec<u8> {
         .insert("groups".to_owned(), serde_json::Value::Object(table));
     serde_json::to_vec(&serde_json::json!({ "config": config, "providers": providers }))
         .expect("the apply body")
-}
-
-/// One admin POST carrying the config ETag in `If-Match`, as the Console sends an apply.
-fn guarded_post(node: &Node, path: &str, etag: &str, body: &[u8]) -> Reply {
-    let authorization = bearer(ADMIN_TOKEN);
-    send(
-        node.admin,
-        "POST",
-        path,
-        &[
-            ("Authorization", authorization.as_str()),
-            ("Content-Type", "application/json"),
-            ("If-Match", etag),
-        ],
-        body,
-    )
 }
 
 /// One chat call naming `target` (the model or the pool): it must be served.
