@@ -27,9 +27,9 @@ pub enum Reported {
 /// The (plugin, field) pairs already warned, one bit per [`TextField`] under each plugin name, so a
 /// repeat is found by a borrowed `&str` under the read lock. The name is keyed once, on its first
 /// cut, and shared from then on as the counter's `plugin` label. Never cleared in-process.
-static WARNED: RwLock<Option<HashMap<Arc<str>, u8>>> = RwLock::new(None);
+pub(crate) static WARNED: RwLock<Option<HashMap<Arc<str>, u8>>> = RwLock::new(None);
 
-const fn bit(field: TextField) -> u8 {
+pub(crate) const fn bit(field: TextField) -> u8 {
     1 << field as u8
 }
 
@@ -40,21 +40,6 @@ fn warned(plugin: &str, field: TextField) -> Option<(Arc<str>, bool)> {
         .as_ref()
         .and_then(|m| m.get_key_value(plugin))
         .map(|(name, bits)| (Arc::clone(name), bits & bit(field) != 0))
-}
-
-/// Marks `field` cut for `plugin`: its shared name, and whether this was the first such cut.
-fn latch(plugin: &str, field: TextField) -> (Arc<str>, bool) {
-    let mut guard = WARNED.write().unwrap_or_else(|e| e.into_inner());
-    let map = guard.get_or_insert_with(HashMap::default);
-    match map.get_key_value(plugin).map(|(name, _)| Arc::clone(name)) {
-        Some(name) => {
-            let bits = map.entry(Arc::clone(&name)).or_default();
-            let first = *bits & bit(field) == 0;
-            *bits |= bit(field);
-            (name, first)
-        }
-        None => (crate::cold::first_text_cut(map, plugin, bit(field)), true),
-    }
 }
 
 /// Records that `count` values of `field` from `plugin` were over `cap`, the longest
@@ -69,7 +54,7 @@ pub fn report(
 ) -> Reported {
     let (name, first) = match warned(plugin, field) {
         Some((name, true)) => (name, false),
-        _ => latch(plugin, field),
+        _ => crate::cold::text_cut_latch(plugin, field),
     };
     metrics::counter!(
         crate::snapshot::PLUGIN_TEXT_CUT_TOTAL,
