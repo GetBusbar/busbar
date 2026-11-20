@@ -294,7 +294,7 @@
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "045e4714e271626f39d85d602f06a2dcd10ca523",
+      "commit": "ea29166c54802d2e712ab4212dc77dcd9375cff3",
       "package": "busbar-plane-mcp-plugin",
       "kind": "plane",
       "alias": "mcp",
@@ -305,7 +305,7 @@
     {
       "repo": "busbar-plane-streaming",
       "url": "https://github.com/GetBusbar/busbar-plane-streaming",
-      "commit": "0d0bdbf0ff384b22ff4d72eeec3d83d847d8b434",
+      "commit": "471e9d74a209655317f7f9e664c4f3711b4e6fca",
       "package": "busbar-plane-streaming-plugin",
       "kind": "plane",
       "alias": "streaming",
