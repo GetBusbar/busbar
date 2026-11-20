@@ -494,19 +494,6 @@ pub mod api {
             unit,
         )
     }
-    #[cfg(test)]
-    /// [`starttls`], answering the upgraded conn's channel binding (STARTTLS data1): the far end's
-    /// RFC 5929 `tls-server-end-point` value, for SCRAM-*-PLUS and the like.
-    fn starttls_bound<'a>(c: &'a Conn, tls: Tls<'a>) -> NeedFut<'a, Upgraded> {
-        NeedFut::new(
-            Req::StartTls {
-                conn: c.id,
-                chain: c.chain,
-                tls,
-            },
-            upgraded,
-        )
-    }
     pub fn write<'a>(c: &'a Conn, bytes: &'a [u8]) -> NeedFut<'a, ()> {
         NeedFut::new(
             Req::Write {

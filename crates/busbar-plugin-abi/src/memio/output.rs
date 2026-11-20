@@ -25,9 +25,10 @@
 use std::collections::HashMap;
 
 use crate::memio::labels::{Ended, Shape};
+#[cfg(test)]
+use crate::memio::records::RecordPut;
 use crate::memio::records::{
-    END_FAILED, END_FLUSH, END_NO_BODY, END_SHUTDOWN, RecordPut, WIRE_CONTROL, WIRE_PAYLOAD,
-    WireEnd,
+    END_FAILED, END_FLUSH, END_NO_BODY, END_SHUTDOWN, WIRE_CONTROL, WIRE_PAYLOAD, WireEnd,
 };
 
 #[derive(Default)]
