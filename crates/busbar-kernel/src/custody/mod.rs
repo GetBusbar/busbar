@@ -507,7 +507,7 @@ impl<H: CustodyHost> Custody<H> {
             deadline: who.deadline,
             request_id: who.chain,
             stack,
-            mono_ns: crate::store::monotonic_ns(),
+            mono_ns: who.reading(crate::store::monotonic_ns),
         };
         let seeded = lock(&self.seeds).get(&key.instance).cloned();
         // Plugin-facing: the denial only, never the source's text (step 4).
