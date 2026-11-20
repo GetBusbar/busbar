@@ -213,6 +213,9 @@ impl TransportPort for TransportAdapter {
     fn owned_head(&self) -> &[Box<str>] {
         &self.declares.owned_head
     }
+    fn idle_notice(&self) -> bool {
+        self.declares.idle
+    }
 
     fn facts(&self) -> u64 {
         self.facts

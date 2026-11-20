@@ -67,10 +67,12 @@ pub(super) fn answer(
             vec!["secrets".to_owned(), instance.name.clone()],
             busbar_migrate::BagPlacement::Settings,
         ),
-        // LEGACY-KEYFILE-MARKER r2 §6: an auth binding's `config:` object `{style, credential, settings}`.
+        // An authored auth instance is `identity-providers.<name>: {module, settings}`, the only place
+        // the 1.6 reader takes one from (`auth:` is the inbound chain and refuses any other key). A
+        // provider's implicit binding never reaches here: it files as the provider's `api_key`.
         KindCode::Auth => (
-            vec!["auth".to_owned(), instance.name.clone()],
-            busbar_migrate::BagPlacement::Config,
+            vec!["identity-providers".to_owned(), instance.name.clone()],
+            busbar_migrate::BagPlacement::Settings,
         ),
         _ => {
             return Err(format!(
