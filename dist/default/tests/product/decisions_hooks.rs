@@ -21,7 +21,7 @@ mod decisions_hooks {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
-    use serde_json::{json, Value};
+    use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 
     use crate::common;
     use crate::e2e_support::{post_json, Deployment, Node, Reply, WEBREQUEST_HOOK_IMAGE};
@@ -88,7 +88,7 @@ mod decisions_hooks {
             self.bodies()
                 .iter()
                 .filter(|body| {
-                    serde_json::from_slice::<Value>(body)
+                    busbar_contract::json::parse_value(body)
                         .is_ok_and(|envelope| envelope["op"].as_str() == Some(op))
                 })
                 .count()
@@ -96,7 +96,7 @@ mod decisions_hooks {
     }
 
     fn op_of(body: &[u8]) -> String {
-        serde_json::from_slice::<Value>(body)
+        busbar_contract::json::parse_value(body)
             .ok()
             .and_then(|envelope| envelope["op"].as_str().map(str::to_owned))
             .unwrap_or_default()

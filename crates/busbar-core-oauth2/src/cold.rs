@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The crate's one cold module: refusal and failure text the request path (`routes`, `shared`,
-//! `plane::serve`) needs only when something went wrong. Out of line and rare.
+//! `issuer::serve`) needs only when something went wrong. Out of line and rare.
 
 use busbar_contract::json::{self, JsonValueTrait as _};
 use oauth_as::store::StorageError;
@@ -62,4 +62,29 @@ pub(crate) fn no_version_won(kind_name: &str, attempts: u32) -> StorageError {
 #[inline(never)]
 pub(crate) fn signing_key_not_kept() -> String {
     "the store did not keep the signing key".to_string()
+}
+
+/// A kept signing key row that is neither an envelope core opens nor a base64 PKCS#8 document.
+#[cold]
+#[inline(never)]
+pub(crate) fn signing_key_undecodable() -> String {
+    "oauth_as store: the kept signing key did not decode".to_string()
+}
+
+/// A kept signing key sealed under an at-rest key core no longer holds.
+#[cold]
+#[inline(never)]
+pub(crate) fn signing_key_sealed_elsewhere() -> String {
+    "oauth_as store: the kept signing key is sealed under an at-rest key core no longer holds \
+     (auth.signing_key was rotated). Set oauth_as.signing_key, or restore the previous \
+     auth.signing_key."
+        .to_string()
+}
+
+/// Why a flow that needs an operator approval page is refused: busbar cannot know the admin
+/// listener's address. The OAuth error document (RFC 6749 section 5.2 shape).
+#[cold]
+#[inline(never)]
+pub(crate) fn no_approval_page() -> &'static str {
+    r#"{"error":"access_denied","error_description":"this server has no operator approval page a browser can reach: admin_listen is not a loopback address"}"#
 }

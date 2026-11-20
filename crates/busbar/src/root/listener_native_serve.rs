@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use busbar_core_connector::framed_stream::session::{self, Inbound, Wiring};
+use busbar_core_connector::framed_stream::session::{self, Inbound, ReadHolders, Wiring};
 use busbar_core_connector::listen::{Admits, Admitted};
 use busbar_kernel::inbound::native::StreamOwner;
 use busbar_plugin_abi::transport::{CR_DRAIN, CR_NORMAL, CR_REVOKED, CR_TIMEOUT};
@@ -48,10 +48,24 @@ pub(crate) async fn serve_admitted(
     let mut connections = JoinSet::new();
     let mut task_failure = None;
     let mut shutdown = std::pin::pin!(shutdown);
+    // THE HOUSEKEEPING TICK of this listener's connections, the engine's own
+    // (`advanced.usage_flush_interval_ms`, read at each tick as the flusher reads it): each tick
+    // takes back, wiped, the read block of every connection that read nothing since the one
+    // before (`ReadHolders::walk`, the owner's keep-while-active, release-when-idle ruling), so a
+    // kept-alive connection gone idle holds no request bytes.
+    let holders = Arc::new(ReadHolders::default());
+    let mut housekeeping = std::pin::pin!(tokio::time::sleep(housekeeping_every()));
     loop {
         let (admitted, guard) = tokio::select! {
             biased;
             () = &mut shutdown => break,
+            () = &mut housekeeping => {
+                holders.walk();
+                housekeeping
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + housekeeping_every());
+                continue;
+            },
             finished = connections.join_next(), if !connections.is_empty() => {
                 // The connection has already retired its original owners before returning.
                 if let Some(Err(error)) = finished {
@@ -81,6 +95,7 @@ pub(crate) async fn serve_admitted(
             node.clone(),
             Arc::clone(&core),
             stopped.clone(),
+            Arc::clone(&holders),
         ));
     }
     drop(admits);
@@ -94,6 +109,7 @@ pub(crate) async fn serve_admitted(
                 node.clone(),
                 Arc::clone(&core),
                 stopped.clone(),
+                Arc::clone(&holders),
             ));
         }
     }
@@ -117,6 +133,7 @@ async fn accepted(
     node: Arc<Node>,
     core: Arc<CoreAudit>,
     stopped: watch::Receiver<bool>,
+    holders: Arc<ReadHolders>,
 ) -> Result<(), InputError> {
     // The original connector connection permit lives through every terminal join.
     let _hold = admitted.hold;
@@ -124,7 +141,7 @@ async fn accepted(
     let ended = async {
         let stream = tokio::net::TcpStream::from_std(admitted.stream).map_err(InputError::Io)?;
         let opened = native.accepted(stream, security.as_deref()).await?;
-        Box::pin(supervise(opened, native, node, core, stopped)).await
+        Box::pin(supervise(opened, native, node, core, stopped, holders)).await
     }
     .await;
     if let Err(stop) = &ended {
@@ -205,6 +222,7 @@ async fn supervise(
     node: Arc<Node>,
     core: Arc<CoreAudit>,
     mut stopped: watch::Receiver<bool>,
+    holders: Arc<ReadHolders>,
 ) -> Result<(), InputError> {
     let OpenedConnection {
         mut ingress,
@@ -240,10 +258,9 @@ async fn supervise(
             write_timeout: native.limits.write_timeout,
             drain_grace: native.limits.drain_grace,
             counters: Arc::default(),
-            // No housekeeping tick walks a listener's read blocks yet (the usage flush tick runs
-            // in the kernel's budget flusher, started in main.rs): until it does, a read block,
-            // once made, is kept until its connection ends.
-            read_holders: None,
+            // The listener's housekeeping tick takes a read block back once the connection is
+            // idle (`serve_admitted`).
+            read_holders: Some(holders),
         },
     );
     let mut driver = std::pin::pin!(driver);
