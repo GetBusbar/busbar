@@ -81,10 +81,12 @@ pub(crate) fn signing_key_sealed_elsewhere() -> String {
         .to_string()
 }
 
-/// Why a flow that needs an operator approval page is refused: busbar cannot know the admin
-/// listener's address. The OAuth error document (RFC 6749 section 5.2 shape).
-#[cold]
-#[inline(never)]
-pub(crate) fn no_approval_page() -> &'static str {
-    r#"{"error":"access_denied","error_description":"this server has no operator approval page a browser can reach: admin_listen is not a loopback address"}"#
-}
+/// Why the authorization endpoint refuses every request while busbar cannot know the admin
+/// listener's address: RFC 6749 section 4.1.2.1 `access_denied`, the server denying the request.
+/// Answered directly, never to the request's `redirect_uri`, which nothing has validated.
+pub(crate) const NO_APPROVAL_PAGE_AUTHORIZE: &[u8] = br#"{"error":"access_denied","error_description":"this server has no operator approval page a browser can reach (admin_listen is not a loopback address)"}"#;
+
+/// The device authorization endpoint's refusal for the same reason: RFC 8628 section 3.2 answers
+/// with an RFC 6749 section 5.2 error, and `unauthorized_client` is the one that says this grant
+/// is not available to the client here.
+pub(crate) const NO_APPROVAL_PAGE_DEVICE: &str = r#"{"error":"unauthorized_client","error_description":"this server has no operator approval page a browser can reach (admin_listen is not a loopback address)"}"#;
