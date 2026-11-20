@@ -364,13 +364,23 @@ Three things are worth understanding before you scale out:
   splitting traffic can admit up to ~N times a configured cap. For a strict single
   ceiling, run a single instance (scale vertically); the proxy path itself scales
   horizontally without this caveat.
-- **The durable audit log takes exactly ONE writer.** Audit sequence numbers are
-  allocated in-process, so two nodes sharing a store reach for the same numbers and
-  overwrite each other's entries, breaking the hash chain the next boot verifies. A
-  node that detects another writer logs an error and detaches its durable sink,
-  continuing to audit to its in-memory ring (ephemeral) rather than corrupting
-  the shared log. Point at most one node at a durable audit store; `GET /audit` is
-  per-instance either way (it serves that node's in-memory ring, never the store).
+- **Every node writes the durable admin audit log, each to its own chain.** A node
+  appends its audit rows to a hash chain of its own in the shared store, named by
+  the node id boot allocates it (`node_<16 hex>`, the id `core/process` lists; a
+  restarted process is a new node and opens a new chain). Sequence numbers and
+  `prev_hash` count within that chain, so no node waits on, retries against or
+  overwrites another, and no node ever detaches its durable sink because another
+  exists. Every boot verifies every chain on its own: a break is reported for the
+  chain it is in and hides no other. A store upgraded from 1.5.5 keeps its single
+  chain as the closed chain `admin`, read and verified in place, never appended to
+  or rewritten. `GET /audit` reads the store, so every instance answers for the whole
+  fleet: without `chain=` it merges every chain by time (each row names its `chain`;
+  each page lists every chain with its retained range and count, so a missing row
+  shows); with `chain=<id>` it serves that chain in `seq` order, the exact feed to
+  follow per node when you need every row (`complete` is only claimed for one
+  chain). The exported `events` stream carries the chain as `node_id`. The store
+  alone cannot show a whole chain, or a chain's newest rows, being deleted: keep the
+  exported stream as the external record.
 - **The signing key (`auth.signing_key`) must be the SAME secret on every node.**
   It is fleet-shared: every node verifying the same virtual-key tokens must resolve
   the same ed25519 signing key. A token minted on one instance fails verification on
