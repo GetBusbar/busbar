@@ -304,6 +304,7 @@ async fn test_admin_v1_config_validate_accepts_1_6_0_additive_top_level_keys() {
         "config": {
             "oauth_as": null,
             "providers": {},
+            "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
             "store": {"module": module, "settings": settings},
             "plugins": plugin_document
         },
