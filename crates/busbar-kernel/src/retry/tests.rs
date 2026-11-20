@@ -195,10 +195,22 @@ fn store_secret_and_admin_calls_get_three_attempts() {
 fn a_push_gets_three_attempts_250_then_500_ms_apart_with_up_to_20_percent_jitter() {
     let e = failed_with(F_UNAVAILABLE, None);
     let ms = Duration::from_millis;
-    assert_eq!(low().next(RetrySite::PlanePush, 1, &e), Retry::After(ms(250)));
-    assert_eq!(low().next(RetrySite::PlanePush, 2, &e), Retry::After(ms(500)));
-    assert_eq!(high().next(RetrySite::PlanePush, 1, &e), Retry::After(ms(300)));
-    assert_eq!(high().next(RetrySite::PlanePush, 2, &e), Retry::After(ms(600)));
+    assert_eq!(
+        low().next(RetrySite::PlanePush, 1, &e),
+        Retry::After(ms(250))
+    );
+    assert_eq!(
+        low().next(RetrySite::PlanePush, 2, &e),
+        Retry::After(ms(500))
+    );
+    assert_eq!(
+        high().next(RetrySite::PlanePush, 1, &e),
+        Retry::After(ms(300))
+    );
+    assert_eq!(
+        high().next(RetrySite::PlanePush, 2, &e),
+        Retry::After(ms(600))
+    );
     assert_eq!(
         low().next(RetrySite::PlanePush, 3, &e),
         Retry::Stop,
