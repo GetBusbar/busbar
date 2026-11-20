@@ -190,3 +190,67 @@ fn the_operator_refusals_name_the_root_words() {
         "{misplaced}"
     );
 }
+
+/// The operator's admin credential reference (`auth.admin_auth.<operator>.token`, written on the operator's
+/// `identity-providers` definition) never boots open on a bad shape. A canonical `env` reference that states
+/// no `settings.key` is refused by validation, naming the operator's definition and its `token:`; so is the
+/// well-formed one: 1.6 takes the operator credential only as `settings: {sha256: ..}` (ADMIN-TOKEN-MIGRATE),
+/// so no `token:` shape, well formed or not, is the credential a node boots with.
+#[test]
+fn the_operator_token_ref_is_checked_by_shape_only() {
+    crate::dist_root_install::install();
+    hand_in_the_root_words();
+    let op = busbar_kernel::config::operator_provider();
+    assert!(!op.is_empty(), "the root declares its operator credential");
+    let refused = |token: serde_json::Value| -> Vec<String> {
+        let mut document = serde_json::json!({
+            "listen": "127.0.0.1:8080", "providers": {}, "models": {},
+            "identity-providers": {},
+            "auth": { "chain": ["keys"], "admin_auth": [op] },
+        });
+        document["identity-providers"][op] = serde_json::json!({ "module": op, "token": token });
+        let deploy = busbar_kernel::config::deploy_from_deserializer(
+            document,
+            &crate::root::boot::axis_test_grammar(),
+        )
+        .expect("the operator definition parses");
+        let cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
+            .expect("the operator definition resolves");
+        let boot_token = cfg
+            .auth
+            .as_ref()
+            .and_then(|auth| auth.admin_auth.first())
+            .and_then(|entry| entry.token.as_ref());
+        assert!(
+            boot_token.is_some(),
+            "the reference is the operator's admin token (auth.admin_auth.{op}.token)"
+        );
+        busbar_kernel::config_validate::validate(&cfg)
+            .expect_err("the operator's `token:` reference is refused at validation")
+    };
+    let names_the_token = |errors: &[String]| {
+        errors
+            .iter()
+            .any(|e| e.contains(&format!("identity-providers.{op}")) && e.contains("`token:`"))
+    };
+
+    let keyless = refused(serde_json::json!({ "module": "env", "settings": {} }));
+    assert!(
+        names_the_token(&keyless),
+        "an env reference without settings.key is refused naming the operator's token: {keyless:?}"
+    );
+    let well_formed = refused(serde_json::json!({
+        "module": "env", "settings": { "key": "BUSBAR_TEST_NEVER_SET_ADMIN_TOKEN" }
+    }));
+    assert!(
+        names_the_token(&well_formed),
+        "a well-formed env reference is the 1.5 operator credential, refused with its remedy: {well_formed:?}"
+    );
+    assert!(
+        well_formed
+            .iter()
+            .chain(&keyless)
+            .all(|e| !e.contains("BUSBAR_TEST_NEVER_SET_ADMIN_TOKEN")),
+        "the refusal never reads or echoes the variable"
+    );
+}

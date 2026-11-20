@@ -273,24 +273,7 @@ impl Settings {
                 out.push(("families", format!("[{}]", items.join(","))));
                 out.push(("protocol", quote(protocol)));
             }
-            Settings::Sign {
-                service,
-                region,
-                region_unread,
-            } => {
-                out.push(("service", quote(service)));
-                out.push(("region", quote(region)));
-                opt(&mut out, "region_unread", region_unread);
-            }
-            Settings::Forwarded {
-                token_url,
-                scope,
-                subject,
-            } => {
-                opt(&mut out, "token_url", token_url);
-                opt(&mut out, "scope", scope);
-                opt(&mut out, "subject", subject);
-            }
+            Settings::Sign { service } => out.push(("service", quote(service))),
             Settings::Empty => {}
             Settings::ApiKey { header } => out.push(("header", quote(header))),
             Settings::TokenExchange {
@@ -333,48 +316,10 @@ impl Settings {
     }
 }
 
-/// Core's text when the signing region could not be derived from the provider host (auth-sigv4 logs it per
-/// signature; the wording is core's).
-#[must_use]
-pub fn region_unread_text(host: &str, default: &str, labels: &[Box<str>]) -> String {
-    format!(
-        "could not derive the signing region from the provider host '{host}'; signing with the default region \
-         '{default}' (use a host whose label after one of {} is the region)",
-        labels.join(", ")
-    )
-}
-
-/// The region of a `Sign` row for a provider host: the DNS label after the first label equal to one of
-/// `region_after`, else `region_default` (with core's unread text).
-#[must_use]
-pub fn derive_region(
-    host: &str,
-    region_after: &[Box<str>],
-    region_default: &str,
-) -> (Box<str>, Option<Box<str>>) {
-    let labels: Vec<&str> = host.split('.').collect();
-    let found = labels
-        .iter()
-        .position(|l| region_after.iter().any(|a| a.as_ref() == *l))
-        .and_then(|i| labels.get(i + 1))
-        .filter(|l| !l.is_empty());
-    match found {
-        Some(region) => ((*region).into(), None),
-        None => (
-            region_default.into(),
-            Some(region_unread_text(host, region_default, region_after).into()),
-        ),
-    }
-}
-
 /// `CORE_DIALECT_STYLES` applied to one row: the binding's style word and settings. `protocol` = the resolved
-/// dialect (core's word); `base_url` = the provider's resolved `base_url` (read only by a `Sign` row).
+/// dialect (core's word). Core reads no destination here: a binding's settings never depend on a host.
 #[must_use]
-pub fn dialect_binding(
-    row: &Row<'_>,
-    protocol: &str,
-    base_url: Option<&str>,
-) -> (&'static str, Settings) {
+pub fn dialect_binding(row: &Row<'_>, protocol: &str) -> (&'static str, Settings) {
     let style = dialect_style(row.class());
     let settings = match row {
         Row::Header {
@@ -396,19 +341,9 @@ pub fn dialect_binding(
                 .collect(),
             protocol: protocol.into(),
         },
-        Row::Sign {
-            service,
-            region_after,
-            region_default,
-        } => {
-            let host = base_url.and_then(crate::net::url_host).unwrap_or_default();
-            let (region, region_unread) = derive_region(&host, region_after, region_default);
-            Settings::Sign {
-                service: (*service).into(),
-                region,
-                region_unread,
-            }
-        }
+        Row::Sign { service } => Settings::Sign {
+            service: (*service).into(),
+        },
     };
     (style, settings)
 }
@@ -435,7 +370,7 @@ mod tests {
             passthrough_header: None,
             families: &families,
         };
-        let (style, settings) = dialect_binding(&row, "anthropic", None);
+        let (style, settings) = dialect_binding(&row, "anthropic");
         assert_eq!(style, API_KEY);
         assert_eq!(
             settings.to_json(),
@@ -452,7 +387,7 @@ mod tests {
             passthrough_header: None,
             families: &[],
         };
-        let (style, settings) = dialect_binding(&row, "openai", None);
+        let (style, settings) = dialect_binding(&row, "openai");
         assert_eq!(style, BEARER);
         assert_eq!(
             settings.to_json(),
@@ -462,23 +397,13 @@ mod tests {
 
     /// Guards ARCH-PLAN E06 (CC-28, cross-area #3): core derives no signing region from a destination host. The
     /// auth instance that signs owns its region (from the URL it is handed, or its own `region` setting); core
-    /// writes only the row's service, whatever the host says.
+    /// writes only the row's service and is handed no host to read one from.
     #[test]
     fn a_sign_row_writes_its_service_and_core_derives_no_region() {
-        let after: Vec<Box<str>> = ["runtime"].into_iter().map(Box::from).collect();
-        let row = Row::Sign {
-            service: "svc",
-            region_after: &after,
-            region_default: "zone-1",
-        };
-        for host in [
-            "https://runtime.zone-9.example.com/model",
-            "https://proxy.example.com",
-        ] {
-            let (style, settings) = dialect_binding(&row, "d", Some(host));
-            assert_eq!(style, SIGV4);
-            assert_eq!(settings.to_json(), r#"{"service":"svc"}"#, "{host}");
-        }
+        let row = Row::Sign { service: "svc" };
+        let (style, settings) = dialect_binding(&row, "d");
+        assert_eq!(style, SIGV4);
+        assert_eq!(settings.to_json(), r#"{"service":"svc"}"#);
     }
 
     /// Guards the upstream form table (C-STYLE-VOCAB's two auth-oauth styles included).
