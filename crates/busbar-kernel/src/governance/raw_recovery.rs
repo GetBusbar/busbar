@@ -84,10 +84,7 @@ fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> RecordStoreResult<T> 
     busbar_contract::json::parse(bytes).map_err(invalid)
 }
 fn fingerprint<T: Serialize>(kind: &[u8], value: &T) -> RecordStoreResult<[u8; 32]> {
-    let mut digest = crate::hashing::Sha256::new();
-    digest.update(kind);
-    busbar_contract::json::to_writer(DigestWriter(&mut digest), value).map_err(invalid)?;
-    Ok(digest.finalize())
+    json_digest(kind, value, 0).map_err(invalid)
 }
 fn usage_fingerprint(custody: &UsageCustody) -> RecordStoreResult<[u8; 32]> {
     fingerprint(
