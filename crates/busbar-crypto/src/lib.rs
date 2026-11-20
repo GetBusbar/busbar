@@ -24,6 +24,8 @@ pub mod conformance;
 mod contract;
 #[cfg(feature = "tls")]
 pub mod dtls;
+/// The power-on self-test beside the start, and the gate every call to the backend passes (#172).
+pub mod power_on;
 mod signer;
 #[cfg(feature = "test-support")]
 pub mod testing;

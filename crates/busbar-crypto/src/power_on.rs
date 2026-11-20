@@ -193,7 +193,9 @@ mod tests {
         let state: &'static PowerOn = Box::leak(Box::new(PowerOn::new()));
         state.start_with(failing_check, panic_on_failure);
         let call = std::thread::spawn(move || state.gate());
-        let refusal = call.join().expect_err("a call went through a failed self-test");
+        let refusal = call
+            .join()
+            .expect_err("a call went through a failed self-test");
         let text = refusal
             .downcast_ref::<String>()
             .cloned()
