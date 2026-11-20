@@ -76,8 +76,9 @@ pub trait Books: Sync {
     }
 
     /// The session refused a USAGE the plane stated (`why`); the refused report is never billed and is
-    /// audited. Called before the session's `Failed` end. Default: kept nowhere.
-    fn refused(&self, _why: UsageInvalid) {}
+    /// audited (a class the plane did not declare once, as `usage`'s [`SessionUsage::undeclared`] names
+    /// it). Called before the session's `Failed` end. Default: kept nowhere.
+    fn refused(&self, _why: UsageInvalid, _usage: &SessionUsage) {}
 
     /// The session's far end is being dialled: the unit has run. Default: kept nowhere.
     fn dialled(&self) {}
@@ -124,8 +125,8 @@ impl Books for UnitBooks<'_> {
             .ended_taken(self.ctx, ending, usage, taken, self.principal);
     }
 
-    fn refused(&self, why: UsageInvalid) {
-        self.money.refused(self.ctx, why, self.principal);
+    fn refused(&self, why: UsageInvalid, usage: &SessionUsage) {
+        self.money.refused(self.ctx, why, usage, self.principal);
     }
 
     fn dialled(&self) {
@@ -414,7 +415,7 @@ pub async fn run_session<K: Calls + ?Sized, M: Members, S: UpSend>(
 /// which bills the usage it accepted before it broke, once (P087B).
 fn failed(books: &dyn Books, usage: &SessionUsage, error: &SessionError) {
     if let SessionError::Violation(Violation::Usage(why)) = error {
-        books.refused(*why);
+        books.refused(*why, usage);
     }
     books.ended(Ending::Failed, usage);
 }

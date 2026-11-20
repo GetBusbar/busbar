@@ -74,11 +74,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::json;
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
     chat_answer, post_json, Deployment, Node, Scripted, WAIT, WEBREQUEST_HOOK_IMAGE,
 };
-use serde_json::Value;
 
 /// The pool every call here names.
 const POOL: &str = "e2e";
@@ -207,7 +206,7 @@ fn secret_run_in(haystack: &[u8], secret: &[u8]) -> Option<String> {
 fn admin_json(node: &Node, path: &str) -> Value {
     let reply = node.operator("GET", path, None);
     assert_eq!(reply.status, 200, "GET {path}: {}", reply.text());
-    serde_json::from_slice(&reply.body)
+    busbar_contract::json::parse_value(&reply.body)
         .unwrap_or_else(|why| panic!("GET {path} answers JSON ({why}): {}", reply.text()))
 }
 
@@ -225,7 +224,7 @@ fn mint(node: &Node, name: &str, pools: &[&str]) -> e2e_support::Key {
 mod verifier {
     use std::collections::BTreeMap;
 
-    use serde_json::Value;
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Value};
 
     /// The link line's recipe name (`docs/audit-link-v1.md`).
     pub const LINK_V1: &str = "busbar.audit.link.v1";
@@ -840,7 +839,7 @@ mod e2e_audit_and_egress_promised {
         assert!(!op_class.is_empty(), "a line's op_class is not empty");
         op_class[0] ^= 0x01;
         tampered.records[at]["op_class"] =
-            Value::String(String::from_utf8(op_class).expect("still text"));
+            Value::from(String::from_utf8(op_class).expect("still text"));
         let why = verifier::verify(&fields, &keys, &tampered, 1, tip_seq)
             .expect_err("a record with one byte changed is refused");
         assert!(why.contains("does not recompute"), "{why}");
@@ -859,7 +858,7 @@ mod e2e_audit_and_egress_promised {
             .to_vec();
         signature[0] = if signature[0] == b'0' { b'1' } else { b'0' };
         forged.stamps[at]["signature"] =
-            Value::String(String::from_utf8(signature).expect("still hex"));
+            Value::from(String::from_utf8(signature).expect("still hex"));
         let why = verifier::verify(&fields, &keys, &forged, 1, tip_seq)
             .expect_err("a stamp with one byte of its signature changed is refused");
         assert!(why.contains("does not verify"), "{why}");
@@ -915,7 +914,9 @@ mod e2e_audit_and_egress_promised {
             "{when}: ledger verification: {verified}"
         );
         assert_eq!(
-            verified["findings"].as_array().map(Vec::len),
+            verified["findings"]
+                .as_array()
+                .map(|findings| findings.len()),
             Some(0),
             "{when}: no finding: {verified}"
         );
