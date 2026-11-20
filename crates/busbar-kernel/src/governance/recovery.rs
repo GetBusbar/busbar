@@ -41,6 +41,11 @@ pub struct RecoveryEvent {
 /// Per-opened-Store persistence. A repeated operation/revision must name exactly
 #[async_trait::async_trait]
 pub trait RecoverySink: Send + Sync {
+    /// Test probe (RSS-PER-CALL): the size of each collection this sink keeps in RAM.
+    #[cfg(feature = "test-support")]
+    fn census(&self) -> Vec<(&'static str, usize)> {
+        Vec::new()
+    }
     async fn persist(&self, event: &RecoveryEvent) -> Result<(), RecoveryError>;
     async fn replay(&self) -> Result<Vec<RecoveryEvent>, RecoveryError>;
 
@@ -1018,6 +1023,30 @@ impl RecoveryAdmin<'_> {
 }
 
 impl super::GovState {
+    /// Test probe (RSS-PER-CALL): the size of each collection the money book keeps in RAM: its
+    /// own, its recovery and unit checkpoint sinks' and its Store's.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn retained_census(&self) -> Vec<(&'static str, usize)> {
+        let mut census = vec![(
+            "gov.recovery_entries",
+            self.recovery_book
+                .entries
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .len(),
+        )];
+        census.extend(self.money_census());
+        if let Some(sink) = self.recovery_book.sink.get() {
+            census.extend(sink.census());
+        }
+        census.extend(self.unit_checkpoint_census());
+        if let Ok(store) = self.core_store() {
+            census.extend(store.census());
+        }
+        census
+    }
+
     /// `(staged, selected)` counts of recovery custody at a non-retired exit (SHUTDOWN-HANG §5).
     pub(super) fn recovery_custody_counts(&self) -> (usize, usize) {
         let entries = self
