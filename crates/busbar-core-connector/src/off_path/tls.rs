@@ -307,6 +307,26 @@ pub(crate) fn build_client_config(
     }
 }
 
+/// The client config of a dial that trusts ONLY `roots` (DER CA certificates): no platform root is in its store, and
+/// the outbound trust store is not consulted for it. Built as the bundled-roots config is, through the crypto
+/// backend; empty `roots`, or one rustls cannot use as an anchor, is refused.
+pub(crate) fn pinned_roots_config(roots: &[Vec<u8>]) -> Result<rustls::ClientConfig, String> {
+    if roots.is_empty() {
+        return Err("no pinned root was given".into());
+    }
+    let mut store = RootCertStore::empty();
+    for der in roots {
+        store
+            .add(rustls_pki_types::CertificateDer::from(der.clone()))
+            .map_err(|e| format!("a pinned root is not a usable trust anchor: {e}"))?;
+    }
+    crypto_tls::client_config(|builder| {
+        select_client_output(builder.with_root_certificates(store).with_no_client_auth())
+    })
+    .map(Arc::unwrap_or_clone)
+    .map_err(|e| e.to_string())
+}
+
 /// The client config for a need whose `trust_from` names an operator CA (`pem`, the PEM the need's
 /// destination holds).
 pub(crate) fn operator_ca_config(pem: &[u8]) -> Result<rustls::ClientConfig, String> {
