@@ -93,6 +93,9 @@ pub struct UnitRecord {
     pub group: Option<String>,
     /// The `/keys` id of the caller; null for an arrival that never resolved.
     pub key: Option<String>,
+    /// Who minted the credential the unit was admitted on, when core's issuer did (sealed); null
+    /// for every other credential and on a record sealed without it.
+    pub minted_via: Option<UnitMintedVia>,
     /// The end user, when `records.user` is on (null until the plane projects one).
     pub user: Option<String>,
     /// The allow-listed request labels (empty unless `records.labels` names some).
@@ -168,6 +171,16 @@ pub struct UnitDelivery {
     pub reason: Option<&'static str>,
     /// The body bytes made for the answer, HTTP framing excluded.
     pub body_bytes: u64,
+}
+
+/// Who minted the credential a unit was admitted on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
+pub struct UnitMintedVia {
+    /// The issuing provider: `oauth_as` for core's own issuer.
+    pub issuer: String,
+    /// The client the credential was issued to, as the issuer names it.
+    pub client: String,
 }
 
 /// A unit's timing, in microseconds; a member is null when it was not measured.

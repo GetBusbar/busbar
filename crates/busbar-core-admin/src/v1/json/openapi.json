@@ -8853,6 +8853,24 @@
         ],
         "type": "object"
       },
+      "UnitMintedVia": {
+        "description": "Who minted the credential a unit was admitted on.",
+        "properties": {
+          "client": {
+            "description": "The client the credential was issued to, as the issuer names it.",
+            "type": "string"
+          },
+          "issuer": {
+            "description": "The issuing provider: `oauth_as` for core's own issuer.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer",
+          "client"
+        ],
+        "type": "object"
+      },
       "UnitReason": {
         "description": "Why a unit did not complete.",
         "properties": {
@@ -9003,6 +9021,17 @@
             "description": "The allow-listed request labels (empty unless `records.labels` names some).",
             "type": "object"
           },
+          "minted_via": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnitMintedVia"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who minted the credential the unit was admitted on, when core's issuer did (sealed); null\nfor every other credential and on a record sealed without it."
+          },
           "model": {
             "description": "The model, derived from the sealed destination.",
             "type": [
@@ -9144,6 +9173,7 @@
           "pool",
           "group",
           "key",
+          "minted_via",
           "user",
           "labels",
           "attributes",

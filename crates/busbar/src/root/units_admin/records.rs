@@ -369,6 +369,15 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
             Subject::PrincipalId(key) => Some(key.as_str().to_owned()),
             _ => None,
         },
+        // OAUTH-CORE S14: the client core's issuer minted the unit's credential for, as sealed.
+        minted_via: record
+            .unit
+            .minted_via
+            .as_ref()
+            .map(|minted| wire::UnitMintedVia {
+                issuer: minted.issuer.clone(),
+                client: minted.client.clone(),
+            }),
         // §3.5: what `records.user` and `records.labels` sealed, from the record's own bytes; a
         // record sealed before either was on, or with both off, keeps neither.
         user: record.unit.records.user.clone(),

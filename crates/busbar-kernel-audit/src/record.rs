@@ -319,7 +319,26 @@ pub struct UnitFacts {
     /// final (the optional delivery tail). `None` on every record sealed before it, and on a line
     /// that is not a delivered answer's.
     pub delivery: Option<DeliveryFacts>,
+    /// Who minted the credential that admitted the unit, when core's issuer did (OAUTH-CORE S14):
+    /// sealed as the optional minted-via tail, last of the unit's facts. `None` on every record
+    /// sealed before it, and for a unit any other credential admitted.
+    pub minted_via: Option<MintedVia>,
 }
+
+/// THE MINTED-VIA GROUP OF A UNIT'S RECORD (OAUTH-CORE S14): the provider that issued the credential
+/// the unit was admitted on and the client that credential was issued to. Opaque texts, as the
+/// issuer states them: core reads no meaning into either.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MintedVia {
+    /// The issuing provider's name (`oauth_as` for core's own issuer).
+    pub issuer: String,
+    /// The client reference the credential was issued to.
+    pub client: String,
+}
+
+/// The text a journal body frames before the minted-via tail, so it stands apart from a delivery
+/// tail (whose first text is a delivery state) without a second spelling.
+pub(crate) const MINTED_VIA_MARK: &str = "minted_via";
 
 /// The delivery states a record frames, in tag order.
 const DELIVERY_STATES: [&str; 3] = ["whole", "part", "none"];

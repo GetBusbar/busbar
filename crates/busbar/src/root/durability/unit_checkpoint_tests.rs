@@ -1561,6 +1561,7 @@ async fn selected_recovery_keeps_signed_partition_and_rejects_replayed_attributi
             boot_nonce: [7; 16],
             user: Some("original-user".into()),
             labels: vec![("purpose".into(), "original".into())],
+            minted_via: None,
         }),
         incarnation: 7,
         principal: report.principal.clone(),

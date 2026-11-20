@@ -433,15 +433,33 @@ fn read_unit_facts(r: &mut Reader<'_>, billing: bool) -> Option<UnitFacts> {
     }
     // The optional delivery tail, last: present only when the record seals the answer's delivery.
     // Words that are not the frozen tags, or a reason that disagrees with the state, refuse it.
+    // Then the optional minted-via tail, last of all, behind its mark (which no delivery state is):
+    // a body reads the next text once, as the delivery state or as the mark, so each record has
+    // one spelling.
     if !r.done() {
-        let state = r.bounded_text(16)?;
-        let reason = r.bounded_text(16)?;
-        let body_bytes = r.num()?;
-        unit.delivery = Some(crate::record::DeliveryFacts::new(
-            &state,
-            (!reason.is_empty()).then_some(reason.as_str()),
-            body_bytes,
-        )?);
+        let mut next = r.bounded_text(16)?;
+        if next != crate::record::MINTED_VIA_MARK {
+            let reason = r.bounded_text(16)?;
+            let body_bytes = r.num()?;
+            unit.delivery = Some(crate::record::DeliveryFacts::new(
+                &next,
+                (!reason.is_empty()).then_some(reason.as_str()),
+                body_bytes,
+            )?);
+            if r.done() {
+                return Some(unit);
+            }
+            next = r.bounded_text(16)?;
+            if next != crate::record::MINTED_VIA_MARK {
+                return None;
+            }
+        }
+        let (issuer, client) = if billing {
+            (r.bounded_text(4096)?, r.bounded_text(4096)?)
+        } else {
+            (r.text()?, r.text()?)
+        };
+        unit.minted_via = Some(crate::record::MintedVia { issuer, client });
     }
     Some(unit)
 }

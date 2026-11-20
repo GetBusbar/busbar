@@ -835,6 +835,7 @@ impl Node {
                 attempts_total,
                 records: ran.records.clone(),
                 delivery: None,
+                minted_via: ran.minted_via.clone(),
             },
         })
     }
@@ -990,6 +991,14 @@ impl NodeEndPost {
         );
     }
 
+    /// The issuer and client of the core-issued credential the unit was admitted on, onto its
+    /// record-to-be (OAUTH-CORE S14). Nothing is taken for a unit another credential admitted.
+    pub(crate) fn minted_via(&self, key: UnitKey, minted: busbar_kernel_audit::MintedVia) {
+        if let Some(open) = self.lock(key).get_mut(&key) {
+            open.sealing.ran.minted_via = Some(minted);
+        }
+    }
+
     pub(crate) fn checkpoint_identity(&self, key: UnitKey, class: OpClassId, origin: OriginKind) {
         if let Some(open) = self.lock(key).get_mut(&key) {
             open.checkpoint_class = Some(class);
@@ -1136,6 +1145,8 @@ struct SelectedIdentityFacts<'a> {
     boot_nonce: [u8; 16],
     user: Option<&'a str>,
     labels: LabelFacts<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minted_via: Option<(&'a str, &'a str)>,
 }
 
 /// A unit's kept request labels, spelled as the record's `(name, value)` pairs.
@@ -1182,6 +1193,12 @@ impl busbar_kernel::plane_driver::EndPost for NodeEndPost {
                 boot_nonce: busbar_kernel::snapshot::boot_nonce(),
                 user: open.sealing.ran.records.user.as_deref(),
                 labels: LabelFacts(&open.sealing.ran.records.labels),
+                minted_via: open
+                    .sealing
+                    .ran
+                    .minted_via
+                    .as_ref()
+                    .map(|minted| (minted.issuer.as_str(), minted.client.as_str())),
             }),
             incarnation: book.incarnation,
             principal: open.principal.as_str(),
@@ -1259,6 +1276,9 @@ struct Ran {
     /// What `records.user` and `records.labels` keep of the unit (ADMIN-API-1.6 §3.5): empty, with
     /// no allocation, unless the operator switched them on.
     records: busbar_kernel_audit::RecordFacts,
+    /// Who minted the credential the unit was admitted on, when core's issuer did (OAUTH-CORE
+    /// S14): sealed as the record's minted-via tail. `None` for every other credential.
+    minted_via: Option<busbar_kernel_audit::MintedVia>,
 }
 
 /// The three readings the drive takes of a unit before it seals: all `0` when not measured.
@@ -1542,6 +1562,7 @@ fn the_captured_selected_identity_is_the_bytes_its_record_reads_back() {
                 boot_nonce: [0xab; 16],
                 user,
                 labels: LabelFacts(labels),
+                minted_via: None,
             };
             let owned = crate::root::durability::SelectedAuditIdentity {
                 node: 7,
@@ -1551,6 +1572,7 @@ fn the_captured_selected_identity_is_the_bytes_its_record_reads_back() {
                     .iter()
                     .map(|(name, value)| (name.to_string(), value.clone()))
                     .collect(),
+                minted_via: None,
             };
             let written = busbar_kernel::json::to_vec(&borrowed).expect("it serializes");
             assert_eq!(
@@ -1730,6 +1752,7 @@ impl Sealing {
                 records: ran.records,
                 // This seal runs on the port path, which holds no answer verdict of its own.
                 delivery: None,
+                minted_via: ran.minted_via,
             },
         };
         let unit = seal.key.get();
