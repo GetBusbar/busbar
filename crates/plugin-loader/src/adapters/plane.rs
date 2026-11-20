@@ -122,6 +122,26 @@ pub struct PlaneDescribe {
     /// per name at bind and reads no word of it. Empty: the plane states none (a describe written before
     /// the item), and its routes open core's `forward` span alone.
     pub route_spans: Vec<(u32, Box<str>)>,
+    /// D_MOUNT, at most once: the path below core's `public_url` at which the instance is one protected
+    /// resource ([`mount_ok`]). `None`: the plane states none (a describe written before the item).
+    pub mount: Option<Box<str>>,
+}
+
+/// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
+/// (`[A-Za-z0-9._~-]`), none empty, `.` or `..` (so the resource `<public_url><mount>` is a path no
+/// normalisation moves), no trailing `/`, at most 128 bytes.
+fn mount_ok(mount: &str) -> bool {
+    mount.len() <= 128
+        && mount.strip_prefix('/').is_some_and(|path| {
+            path.split('/').all(|segment| {
+                !segment.is_empty()
+                    && segment != "."
+                    && segment != ".."
+                    && segment
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
+            })
+        })
 }
 
 /// The spans core opens itself: a plane may not state either as a route's entry span.
@@ -472,6 +492,13 @@ pub fn decode_describe(
                     return Err(bad);
                 }
                 d.route_spans.push((h.route, name.into()));
+            }
+            t::D_MOUNT => {
+                let bad = DescribeInvalid("describe.mount");
+                let mount = rec.text().map_err(|_| bad)?;
+                if !mount_ok(mount) || d.mount.replace(mount.into()).is_some() {
+                    return Err(bad);
+                }
             }
             t::D_LEGACY_CLASS => {
                 let bad = DescribeInvalid("describe.legacy_class");
@@ -2072,6 +2099,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn checked_kinds(&self) -> &[Box<str>] {
         &self.describe.checked_kinds
+    }
+
+    fn mount(&self) -> Option<&str> {
+        self.describe.mount.as_deref()
     }
 
     fn refusal_envelope(&self, route: u32) -> bool {
