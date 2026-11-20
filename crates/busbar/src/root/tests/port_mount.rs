@@ -1151,7 +1151,6 @@ mod native_route_plan {
             caller_credential: None,
             ticket: None,
             host_ticket_admission: None,
-            consumed_fields: Vec::new(),
             engine: Arc::clone(&app) as Arc<dyn std::any::Any + Send + Sync>,
             slot: Arc::new(()),
             scheme: 0,
