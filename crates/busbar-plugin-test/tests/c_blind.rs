@@ -138,7 +138,6 @@ fn no_stamp_name_reaches_a_config_view_or_need_result() {
 }
 
 #[test]
-#[ignore = "owner: W1-K8C; blocked (re-checked on dev 2026-11-16): the kernel export pump, DiskSink and stream routing are not on dev (OUTSTANDING row 4)"]
 fn no_stamp_name_reaches_a_deliver_batch_or_render_snapshot() {
     todo!("owner: W1-K8C (C-BLIND)")
 }
