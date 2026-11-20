@@ -817,16 +817,14 @@ fn default_admin_require_mtls() -> bool {
     true
 }
 
+/// Whether the admin listener at `addr` binds only to loopback, for the admin mTLS rule (BUSBAR-3130):
+/// judged on the literal socket address it binds, `ip:port` with the ip in 127.0.0.0/8 or `::1`. Never a
+/// host name: the binder (`tokio::net::TcpListener::bind`) resolves a name through the system resolver
+/// when it binds, so a name's spelling (`localhost` included) proves nothing about where it binds.
+#[must_use]
 pub fn bind_is_loopback(addr: &str) -> bool {
-    let host = addr.rsplit_once(':').map_or(addr, |(h, _port)| h);
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    match host.parse::<std::net::IpAddr>() {
-        Ok(ip) => ip.is_loopback(),
-        Err(_) => false,
-    }
+    addr.parse::<std::net::SocketAddr>()
+        .is_ok_and(|at| at.ip().is_loopback())
 }
 
 pub type PlaneRateCards =
