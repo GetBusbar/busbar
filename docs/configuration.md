@@ -1395,8 +1395,11 @@ removed, leaving the tool allowed and refused until it is approved. A current co
 A key that is not an admitted plane's
 section key is refused (the refusal names `trust.<section key>` when you wrote the instance name), and
 so is an upstream the section does not configure. A 1.5.5 configuration that carried an inline
-`pin: {mechanism, key}` is moved here by the upgrade; a current configuration states the pin
-mechanism in the section and the key here. The plane reads the approval through core's trust book
+`pin: {mechanism, key}` is moved here by the upgrade, and so is a stamped configuration whose
+section still carries it (no `format`): that boot serves with the key approved here and writes the
+section back in the documented form (an approval you already hold for that upstream with another
+key refuses the boot, never overwritten). A current configuration states the pin mechanism in the
+section and the key here. The plane reads the approval through core's trust book
 at admit; core alone approves (see the plane's own documentation for its approval route).
 
 ### `security`
