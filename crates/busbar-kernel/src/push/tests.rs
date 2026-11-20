@@ -12,9 +12,11 @@ use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::fail::CallError;
 use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
 use busbar_plugin_abi::plane::tag as plane;
+use busbar_plugin_abi::plane::PUSH_DELIVERED;
 use busbar_plugin_abi::records::{tag, Reply, Writer};
 use busbar_plugin_abi::types::KindCode;
 
+use super::outcome::Finished;
 use super::{ConnectorPushSink, Dropped, Round, StorePushQueue, MAX_PUSH};
 use crate::plane_driver::port_fetch::{PlaneFetch, PlaneFetchReply, PlaneFetchRequest};
 use crate::plugin_records::RecordsDenied;
@@ -26,8 +28,9 @@ thread_local! {
     static NOW: Cell<u64> = const { Cell::new(START) };
 }
 
+/// The queue's clock answers UNIX milliseconds; these tests step it in whole seconds.
 fn clock() -> u64 {
-    NOW.with(Cell::get)
+    NOW.with(Cell::get) * 1000
 }
 
 fn advance(s: u64) {
@@ -152,7 +155,11 @@ async fn a_push_is_delivered_once_under_the_live_instance_and_leaves_the_queue()
         Round {
             delivered: 1,
             retried: 0,
-            dropped: vec![]
+            dropped: vec![],
+            finished: vec![Finished {
+                reference: None,
+                outcome: PUSH_DELIVERED,
+            }],
         }
     );
     assert_eq!(

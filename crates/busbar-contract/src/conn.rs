@@ -436,6 +436,21 @@ pub trait DeclaredConns: Conns {
         trust: Option<&str>,
     ) -> Result<(), ConnError>;
 
+    /// HOST-ONLY, never reached from a plugin ABI descriptor: declare `need` (an outbound, untargeted, untrusted
+    /// `spec`) whose every connection trusts ONLY `roots` (DER CA certificates): never the platform roots, never the
+    /// outbound trust store's selection. Core's own deliveries pinned to an operator CA ride it. A table that cannot
+    /// pin roots refuses; an empty `roots` or one that is not a usable anchor is refused.
+    fn declare_pinned(
+        &self,
+        owner: InstanceId,
+        need: NeedId,
+        spec: &ReadNeed,
+        roots: &[Vec<u8>],
+    ) -> Result<(), ConnError> {
+        let _ = (owner, need, spec, roots);
+        Err(ConnError::Refused)
+    }
+
     /// What [`DeclaredConns::declare`] answered for `owner`'s `need`; `None` = never declared.
     fn declared(&self, owner: InstanceId, need: NeedId) -> Option<Result<(), ConnError>>;
 

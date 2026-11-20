@@ -917,7 +917,7 @@ fn a_data_plane_door_overloaded_or_without_a_verdict_denies_the_chain() {
             chain_position_verdict(&"door".into(), judged.verdict).unwrap_or(ChainVerdict::Denied)
         });
         assert_eq!(
-            deny_unavailable_chain(judged),
+            judged.unwrap_or(ChainVerdict::Denied),
             ChainVerdict::Denied,
             "{verified:?} must deny, not pass"
         );
@@ -1288,7 +1288,12 @@ async fn a_replayed_verified_identity_inside_its_ttl_is_denied() {
             gov,
         );
         async move {
-            deny_unavailable_chain(claimed_chain_identity(Ok(verdict), pending.as_ref()).await)
+            match verdict {
+                ChainVerdict::Identified { .. } if !claim_won(pending.as_ref()).await => {
+                    ChainVerdict::Denied
+                }
+                verdict => verdict,
+            }
         }
     };
     let first = run("standard-webhooks/msg_1", Some(gov.clone())).await;

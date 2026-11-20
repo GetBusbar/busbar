@@ -48,7 +48,7 @@ struct Served {
     addr: std::net::SocketAddr,
     handle: tokio::task::JoinHandle<()>,
     client: reqwest::Client,
-    _book: crate::root::durability::NodeBook,
+    _kept: crate::distribution::rig::native_admin::Kept,
 }
 
 /// One answer, as the wire carried it.
@@ -150,7 +150,9 @@ async fn serve(tag: &str, shape: Shape) -> Served {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([0x42u8; 32])).expect("write the signing input");
     std::fs::write(&operator_token, TOKEN).expect("write the operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let plugin_document = crate::root::test_plugins::config_document(
         &crate::root::test_plugins::trusted_config(&directory),
     );
@@ -176,48 +178,13 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
 
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        std::collections::HashSet::new(),
-        std::collections::HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     if shape.probe_plane {
         app.plane_sections
             .get_or_insert_with(Default::default)
@@ -233,11 +200,8 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         app.config_path = Some(config_path);
         app.providers_path = Some(providers_path);
     }
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, kept) = served.into_parts();
     Served {
         addr,
         handle,
@@ -245,7 +209,7 @@ async fn serve(tag: &str, shape: Shape) -> Served {
             .timeout(std::time::Duration::from_secs(20))
             .build()
             .expect("the bounded client builds"),
-        _book: book,
+        _kept: kept,
     }
 }
 

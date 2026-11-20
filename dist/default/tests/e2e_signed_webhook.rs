@@ -214,3 +214,60 @@ fn a_replayed_delivery_is_refused_and_no_delivery_spends() {
         "a signed delivery is never billed upstream"
     );
 }
+
+/// OWED-095 P095-19 E:47 (cut-root/TESTS.tsv:130), SECURITY (LEDGER S-R34). The 1.5.5
+/// identity provider `twilio` (`module: webhook-signature`, its 1.5.5 settings as written:
+/// variant, origin and an `{env: …}` signing secret) resolves to the separately installed
+/// webhook-signature image, dropped in as an operator installs it: the node boots on it with no
+/// unresolved module, and the signed route the operator binds to it (1.6.0 binds a verifier per
+/// route, `llm.routes.<id>.auth_instances`, where 1.5.5 named it in `auth.chain`) is served
+/// guarded by it: an unsigned delivery gets the one 401, not the no-route answer, and spends
+/// nothing upstream.
+#[test]
+fn a_chain_naming_the_webhook_signature_plugin_resolves_to_the_linked_row() {
+    const TWILIO_SECRET_ENV: &str = "E2E_TWILIO_SIGNING_SECRET";
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let node = llm("webhook-signature-row", &upstream, None)
+        .staged_image("auth", WEBHOOK_SIGNATURE_IMAGE)
+        .identity(
+            "twilio",
+            &format!(
+                "{{ module: webhook-signature, settings: {{ variant: twilio, \
+                 origin: \"wss://edge.example.com\", signing_secret: {{ env: {TWILIO_SECRET_ENV} }} }} }}"
+            ),
+        )
+        .env(TWILIO_SECRET_ENV, "test-webhook-dropped-in-signing-secret")
+        .section(&format!(
+            "llm:\n  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [twilio] }}\n"
+        ))
+        .boot();
+    let log = node.log();
+    assert!(
+        !log.contains("no plugin matching") && !log.contains("was not loaded"),
+        "the webhook-signature module resolves to the dropped-in row:\n{log}"
+    );
+    assert!(
+        !log.contains(&format!("route 'llm/{WEBHOOK_ROUTE}'")),
+        "the bound signed route is served:\n{log}"
+    );
+
+    let unsigned = deliver(&node, &[], EVENT);
+    assert!(
+        unsigned.is_the_unverified_answer(),
+        "an unsigned delivery on the route the dropped-in verifier guards: answered {} {}",
+        unsigned.status,
+        unsigned.text()
+    );
+    let nowhere = send(
+        node.data,
+        "POST",
+        "/v1/llm/webhooks/nowhere",
+        &[("Content-Type", "application/json")],
+        EVENT,
+    );
+    assert_ne!(
+        unsigned.status, nowhere.status,
+        "the guarded route is not answered as no route"
+    );
+    assert_eq!(upstream.posts(""), 0, "nothing reached a provider");
+}
