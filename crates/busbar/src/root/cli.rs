@@ -133,6 +133,8 @@ pub(crate) struct Argv {
     pub(crate) ignore_overlay: bool,
     /// `--stdio`: serve the one configured plane line route on stdin/stdout (WP1-GAP r3 §1.3).
     pub(crate) stdio: bool,
+    /// `--log <filter>`: this run's console log filter, as given; read by the logging install.
+    pub(crate) log: Option<String>,
     /// Every other argument, in order: the first one is the command.
     pub(crate) words: Vec<String>,
     /// The principal-transition values, in `principal_transition::FLAGS` order.
@@ -177,6 +179,12 @@ impl Argv {
                 }
                 (OPTION_PROVIDERS, _) => {
                     argv.providers = Some(argv.value(&mut parser, PATH_VALUES, false));
+                }
+                (OPTION_LOG, _) => {
+                    let value = argv.value(&mut parser, LOG_VALUE, false);
+                    if argv.log.replace(value).is_some() {
+                        argv.refusal.get_or_insert("--log is given more than once");
+                    }
                 }
                 (OPTION_STDIO, _) => {
                     // B-N9: `--stdio` takes no value and is stated once; either is a usage refusal.
