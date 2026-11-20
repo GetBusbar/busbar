@@ -60,9 +60,24 @@ impl std::fmt::Debug for CoreKey {
 }
 
 impl CoreKey {
+    /// A core-signed token the admin chain's built-in `keys` position verified
+    /// (`off_path::auth::chain::admin_keys_arm`): verified for no audience, as an admin key is
+    /// minted for none. Only that position makes one, and only for a key holding an `admin` grant.
+    pub(crate) fn admin(authority: VerifiedKeyAuthority) -> Self {
+        Self {
+            authority,
+            audience: None,
+        }
+    }
+
     /// The key's stable id: the subject the request is served as.
     pub fn subject(&self) -> &str {
         &self.authority.original_key().id
+    }
+
+    /// The key as it stood when its token verified.
+    pub(crate) fn key(&self) -> &Arc<VirtualKey> {
+        self.authority.original_key()
     }
 
     /// The key as it stands now, re-judged with no verifier call: the token unexpired, its
