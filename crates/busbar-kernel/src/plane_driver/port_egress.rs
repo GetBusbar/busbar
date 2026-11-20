@@ -141,6 +141,9 @@ pub struct SessionFacts {
     /// Where the walk notes its attempts for the unit's `busbar::request` summary
     /// ([`super::timing::UnitSummary`]); `None` while the summary is off: the walk keeps none.
     pub(crate) log: Option<AttemptLog>,
+    /// The request's verified ID_SUBJECT (`None` = no principal, or the anonymous one): whose own connection a
+    /// caller-mode member presents on the customer walk. Never read by an operator egress.
+    pub subject: Option<Arc<str>>,
 }
 
 /// The production seam of `PortDriver::serve`: runs one session's walk. The seat holds it as a trait object, so this
@@ -827,8 +830,17 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
     fn refusal(&self) -> Option<u32> {
         let s = self.0;
         // No verified member remained: the unit is refused as not trusted, alike on every plane.
-        (s.untrusted.get() && !s.verified.get())
-            .then_some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED)
+        if s.untrusted.get() && !s.verified.get() {
+            return Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED);
+        }
+        // The last member wanted the caller's own connection, which the caller does not hold.
+        self.connect_required()
+            .map(|_| busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED)
+    }
+
+    fn connect_required(&self) -> Option<Box<str>> {
+        let s = self.0;
+        s.far.get()?.connect_required(s.token)
     }
 }
 
@@ -1366,6 +1378,7 @@ impl PortEgress {
             .unwrap_or(&self.pool);
         // The unit routes under the pools' own shared name for its pool.
         let mut route = route_of(self.egress.pool_name(pool), facts.unit, self.accept, wants);
+        route.subject = facts.subject.clone();
         if let Some(receipt) = receipt {
             route.native_member_grants = Some(Arc::clone(receipt.shared_member_grants()));
             route.authorization = facts
