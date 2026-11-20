@@ -45,8 +45,7 @@ async fn node(
         Decode::Native(reframe_audit),
         MAX_AUDIT_ENTRIES,
     );
-    let _ = chain;
-    let native = install_native(kind, store).unwrap();
+    let native = install_native_as(kind, store, chain.into()).unwrap();
     let log = PlaneAuditLog::with_kind_id(kind);
     let restored = restore_native(&log, &native).await.unwrap();
     native.storage.ready.store(true, Ordering::Release);
@@ -219,6 +218,68 @@ async fn native_restore_retains_tampered_legacy_preimage_and_continues_its_actua
     assert_eq!(held, vec![record]);
 }
 
+/// Upgrade from the single-chain layout (1.5.5): the old chain is read in place as chain `admin`
+/// and verified on its own; a node opens its own chain beside it and never appends to, rewrites
+/// or reseals the old one.
+#[tokio::test]
+async fn a_node_opens_its_own_chain_beside_the_single_chain_it_upgraded_from() {
+    let backend = Arc::new(Backend::default());
+    let store = Arc::new(attach(backend.clone()).await);
+    let record = busbar_contract::records::AuditRecord {
+        seq: 1,
+        ts: 7,
+        action: "from.1.5.5".into(),
+        resource: "untouched".into(),
+        outcome: "applied".into(),
+        principal: "operator".into(),
+        prev_hash: String::new(),
+        hash: "the-1.5.5-hash".into(),
+    };
+    let rows =
+        crate::persistence::history::migration_audit_rows(PERSISTENCE_OWNER, &record).unwrap();
+    let prepared = PreparedCandidate::new(Candidate {
+        id: store.next_id().unwrap(),
+        codec: CANDIDATE_VERSION,
+        predicates: Vec::new(),
+        mutations: rows
+            .into_iter()
+            .map(|(address, value)| Mutation::Put { address, value })
+            .collect(),
+        time: None,
+        result: busbar_contract::Secret::default(),
+    })
+    .unwrap();
+    assert!(matches!(
+        store.submit(prepared).await.unwrap().result,
+        crate::persistence::commit::SubmitResult::Decided(_)
+    ));
+    let (node, log, restored) = node(&backend, "node_00000000000000aa").await;
+    assert_eq!(restored.records, 1, "the single chain is read in place");
+    let queue = PendingAuditQueue::new(2);
+    queue.enqueue(event(21, "after.upgrade"));
+    drain_native(&queue, &log, node).await.unwrap();
+    let served = log.list_filtered(0, 10, None, None);
+    let new = served
+        .iter()
+        .find(|row| row.action == "after.upgrade")
+        .unwrap();
+    assert_eq!(new.chain, "node_00000000000000aa");
+    assert_eq!((new.seq, new.prev_hash.as_str()), (1, ""), "a new chain");
+    let old = served
+        .iter()
+        .find(|row| row.action == "from.1.5.5")
+        .unwrap();
+    assert_eq!(old.chain, ADMIN_LOG);
+    assert_eq!((old.seq, old.hash.as_str()), (1, "the-1.5.5-hash"));
+    let held = crate::persistence::history::Audit::authorized(&store, PERSISTENCE_OWNER)
+        .list()
+        .await
+        .unwrap();
+    assert_eq!(held, vec![record], "the old chain is never rewritten");
+    let (_, _, again) = node(&backend, "node_00000000000000bb").await;
+    assert_eq!(again.records, 2, "both chains restore at the next boot");
+}
+
 /// HA (owner 20 Nov): two nodes on one store BOTH keep durable audit. Neither waits on, retries
 /// against or interleaves with the other's writes; each node's rows link only to its own; a third
 /// node's boot restores every row and verifies each chain on its own.
@@ -277,7 +338,21 @@ async fn two_nodes_on_one_store_both_keep_durable_audit_and_each_chain_verifies(
             "{} links its own node's row, never the other node's",
             second.action
         );
+        assert_eq!(first.chain, second.chain, "one node, one chain");
     }
+    let chain_of = |action: &str| {
+        rows.iter()
+            .find(|row| row.action == action)
+            .map(|row| row.chain.clone())
+    };
+    assert_eq!(
+        chain_of("a.first").as_deref(),
+        Some("node_000000000000000a")
+    );
+    assert_eq!(
+        chain_of("b.first").as_deref(),
+        Some("node_000000000000000b")
+    );
 }
 
 #[test]

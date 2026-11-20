@@ -7,6 +7,9 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **Every node writes the durable admin audit log, each to its own chain (HA).**
+  1.6.0 Changed: 1.5.5 took one durable audit writer and a second node detached its durable sink. Now each node appends to its own hash chain in the shared store (`chain` = its node id; `seq` and `prev_hash` count within it), every chain is verified on its own at boot, and a 1.5.5 store's single chain stays readable as the closed chain `admin`. `GET /audit` reads the store: without `chain=` it merges every chain by time, with `chain=<id>` it is one chain in `seq` order, and each page lists every chain (`chains`). Disclosure change: the exported `events` stream gains `node_id` (the chain) in its default and pinned fields.
+
 - **Key access is deny by default (security).**
   1.6.0 Changed: a key or role binding reaches only the kinds it is granted: per plane `allowed_<root term>` (`allowed_pools`, `allowed_tools`, `allowed_agents`, `allowed_decisions`, `allowed_streams`; never pluralised, any other spelling refused) is a list (those items), `["*"]` (every item of that kind) or `[]`/absent (none), so a key with no `allowed_*` reaches nothing and a newly installed plane is reachable by no existing key until granted. The upgrade keeps 1.5.5 reach: every key and binding keeps `allowed_pools` as it had it, and one with none gets `allowed_pools: ["*"]`.
 
