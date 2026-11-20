@@ -1004,7 +1004,7 @@ fn r0_row_ledger_postgres_migrates_exactly() {
 /// A read key's rows that do not sort together (another table between them, a page boundary) still
 /// fold into one record: the postgres head and model rows sit in two tables.
 #[test]
-fn a_read_key_split_across_tables_folds_once() {
+fn r0_row_ledger_a_read_key_split_across_tables_folds_once() {
     let tables = postgres();
     let store = import(&tables);
     migrate(&store).expect("migrates");
@@ -1032,7 +1032,7 @@ fn refused(store: &Import, table: &str) -> records::Refusal {
 }
 
 #[test]
-fn an_unknown_legacy_table_is_refused() {
+fn r0_row_ledger_an_unknown_legacy_table_is_refused() {
     let mut tables = sqlite();
     tables.push(Table {
         id: "usage_quota",
@@ -1047,7 +1047,7 @@ fn an_unknown_legacy_table_is_refused() {
 }
 
 #[test]
-fn a_row_with_no_head_is_refused() {
+fn r0_row_ledger_a_row_with_no_head_is_refused() {
     let store = import(&sqlite());
     store
         .rows
@@ -1058,7 +1058,7 @@ fn a_row_with_no_head_is_refused() {
 }
 
 #[test]
-fn a_row_whose_cell_count_differs_from_its_head_is_refused() {
+fn r0_row_ledger_a_row_whose_cell_count_differs_from_its_head_is_refused() {
     let store = import(&mysql());
     {
         let mut rows = store.rows.borrow_mut();
@@ -1083,7 +1083,7 @@ fn a_row_whose_cell_count_differs_from_its_head_is_refused() {
 }
 
 #[test]
-fn a_count_that_does_not_fit_is_refused() {
+fn r0_row_ledger_a_count_that_does_not_fit_is_refused() {
     let mut tables = postgres();
     let metering = tables
         .iter_mut()
@@ -1098,7 +1098,7 @@ fn a_count_that_does_not_fit_is_refused() {
 /// Money is never guessed: two rows for one model in one read key (mysql rows that differ only by
 /// bucket_scope; 1.5.5 never writes this) refuse rather than merge.
 #[test]
-fn a_model_twice_in_one_read_key_is_refused() {
+fn r0_row_ledger_a_model_twice_in_one_read_key_is_refused() {
     let mut tables = mysql();
     let usage = tables.iter_mut().find(|t| t.id == "usage_windows").unwrap();
     usage.rows.push(vec![
