@@ -859,9 +859,10 @@ fn outbound_lines(planned: &str, facts: &Facts) -> Vec<String> {
 }
 
 /// The reason the upgrade writes in each listener acceptance it carries from 1.5.5 (UD-22): one printable
-/// line, well under the acceptance's 256 characters, that says who wrote it and why.
+/// line, well under the acceptance's 256 characters, that says who wrote it and why. Short enough that the
+/// writer emits it as one plain line under `reason:`.
 pub const CARRIED_LISTENER_REASON: &str =
-    "carried from 1.5.5 by the 1.6.0 upgrade because 1.5.5 served this listener without TLS";
+    "served without TLS by 1.5.5, carried by the 1.6.0 upgrade";
 
 /// The audit action of a listener acceptance the upgrade wrote, shaped as the other insecure-transport
 /// actions (`config.insecure_transport_accepted`, `egress.insecure_transport_refused`); its resource is the
