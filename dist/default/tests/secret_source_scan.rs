@@ -389,8 +389,8 @@ fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, Strin
                 "providers: {{}}\nmodels: {{}}\nmcp:\n  format: 2\n  \
                  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  \
                  resource: {{ authorization_servers: [\"http://127.0.0.1:{admin}\"] }}\n  \
-                 servers:\n    s1:\n      transport: stdio\n      command: /bin/cat\n      \
-                 cwd: /tmp\n      pin: {{ mechanism: local_program, key: /bin/cat }}\n      \
+                 servers:\n    s1:\n      command:\n        argv: [/bin/cat]\n        \
+                 cwd: /tmp\n        pin: {{ mechanism: local_program, key: /bin/cat }}\n        \
                  env: {{ TOKEN: {{ file: \"{path}\" }} }}\n"
             ),
         ),
