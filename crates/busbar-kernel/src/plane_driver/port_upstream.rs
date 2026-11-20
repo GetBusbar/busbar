@@ -61,7 +61,23 @@ pub struct Wants {
     pub sticky: Option<Box<str>>,
 }
 
+/// The name a FORWARD's walk is resolved on and the key's grant judged on (Approve): the member or
+/// member group the request names (W_MEMBER), else the one member it pins (W_UPSTREAM). A pinned walk
+/// reaches that member alone, so the grant judged is the member's own, never that of the registration
+/// walk it belongs to (a name no grant of the member's kind states). Neither named: the configured
+/// registration default.
+#[must_use]
+pub fn walk_selector<'a>(member: Option<&'a str>, upstream: Option<&'a str>) -> Option<&'a str> {
+    member.or(upstream)
+}
+
 impl Wants {
+    /// [`walk_selector`] of this FORWARD's wants.
+    #[must_use]
+    pub fn walk_selector(&self) -> Option<&str> {
+        walk_selector(self.member.as_deref(), self.upstream.as_deref())
+    }
+
     #[must_use]
     pub fn from_facts(facts: &[(u32, FactVal)]) -> Self {
         let mut wants = Wants::default();
