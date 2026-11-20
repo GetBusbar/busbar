@@ -753,6 +753,295 @@ fn an_exhausted_walk_keeps_the_wait_it_stated_for_the_client() {
     assert_eq!(members.retry_after(), Some(30));
 }
 
+// ---- probe verdicts: one probe round, one finding, the plane's first ------------------------------------
+
+/// How a scripted probe plane reads the far end's answer to its probe.
+#[derive(Clone, Copy, Debug)]
+enum Reads {
+    /// It states no reading: no ATTEMPT on the answer, no F_PROBE_OK at `end`.
+    Nothing,
+    /// `end` states F_PROBE_OK: 1 (well) or 0.
+    Well(bool),
+    /// The answer's HEAD is answered ATTEMPT(verdict, class).
+    Verdict(u32, u32),
+}
+
+struct ProbePlane(Reads);
+
+struct ProbeSession;
+
+fn unasked() -> busbar_ports::PortError {
+    busbar_ports::PortError::Refused {
+        code: 1,
+        text: "not a probe call".into(),
+        error: None,
+    }
+}
+
+impl crate::plane_driver::port_session::Calls for ProbePlane {
+    type Session = ProbeSession;
+
+    fn request(
+        &self,
+        _: &busbar_ports::plane::PlaneIn<'_>,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<ProbeSession, busbar_ports::PortError> {
+        Err(unasked())
+    }
+
+    fn piece(
+        &self,
+        _: &mut ProbeSession,
+        _: u32,
+        _: u32,
+        flags: u32,
+        _: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        if let (Reads::Verdict(verdict, class), busbar_plugin_abi::plane::P_HEAD) = (self.0, flags) {
+            sink(busbar_ports::plane::PlaneOut::Attempt {
+                verdict,
+                class,
+                retry_after_s: 0,
+                reason: "",
+            });
+        }
+        Ok(())
+    }
+
+    fn rewrite(
+        &self,
+        _: &mut ProbeSession,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        Ok(())
+    }
+
+    fn end(
+        &self,
+        _: ProbeSession,
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        if let Reads::Well(well) = self.0 {
+            sink(busbar_ports::plane::PlaneOut::Fact(
+                busbar_plugin_abi::plane::F_PROBE_OK,
+                busbar_ports::FactRef::U(u64::from(well)),
+            ));
+        }
+        Ok(())
+    }
+
+    fn probe(
+        &self,
+        _: &busbar_ports::plane::TargetIn<'_>,
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<ProbeSession, busbar_ports::PortError> {
+        sink(busbar_ports::plane::PlaneOut::UpMethod("GET"));
+        sink(busbar_ports::plane::PlaneOut::UpPath("/health"));
+        sink(busbar_ports::plane::PlaneOut::UpEnd);
+        Ok(ProbeSession)
+    }
+
+    fn render(
+        &self,
+        _: &busbar_ports::plane::PlaneIn<'_>,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        Err(unasked())
+    }
+
+    fn upstream(
+        &self,
+        _: &mut ProbeSession,
+        _: &busbar_ports::plane::TargetIn<'_>,
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        Err(unasked())
+    }
+}
+
+struct NoEffects;
+
+impl crate::plane_driver::port_session::Effects for NoEffects {
+    fn emit(&self, _: u64, _: &[u8]) {}
+}
+
+/// The production probe walk ([`super::EgressProbes`]) over `rig`'s member `m0` (pool `p`, destination 1).
+fn probe_walk(rig: &crate::plane_driver::far_end::tests::ProbeEgress) -> super::EgressProbes {
+    use std::sync::Arc;
+    let targets: super::Targets = Arc::new(|_: &str, _: &str| {
+        Some(MemberTarget {
+            base_path: "/v1".into(),
+            ..MemberTarget::bare()
+        })
+    });
+    super::PortEgress::new(
+        Arc::clone(&rig.egress),
+        Arc::new(crate::teller::Kernel::new()),
+        "p".into(),
+        Accept::default(),
+        targets,
+    )
+    .probes(vec![super::ProbeTarget {
+        destination: busbar_kernel_egress::ports::DestinationId::new(1),
+        pool: "p".into(),
+        qualified_member: "m0".into(),
+    }])
+}
+
+/// One probe round of member `m0`, whose far end answers `status`, the plane reading the answer as `reads`,
+/// within `timeout`: answers every finding the breaker was told as a probe's, after asserting the round
+/// was dialled once and told the breaker nothing as organic traffic.
+async fn probe_round(
+    status: u32,
+    reads: Reads,
+    timeout: std::time::Duration,
+) -> Vec<(
+    busbar_kernel_egress::ports::DestinationId,
+    busbar_kernel_egress::ports::Outcome,
+)> {
+    use crate::probe::ProbeTarget as _;
+    use std::sync::Arc;
+    let rig = crate::plane_driver::far_end::tests::ProbeEgress::answering(status);
+    let probes = crate::plane_driver::port_probes::PortProbes::new(
+        Arc::new(ProbePlane(reads)),
+        Arc::new(probe_walk(&rig)),
+        "openai".into(),
+        "probe-model".into(),
+        Arc::new(NoEffects),
+    );
+    probes.probe(0, timeout).await;
+    assert_eq!(rig.opened(), 1, "{status} {reads:?}: the probe was sent once");
+    let (observed, probed) = rig.outcomes();
+    assert!(
+        observed.is_empty(),
+        "{status} {reads:?}: a probe is no organic traffic: {observed:?}"
+    );
+    probed
+}
+
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn found(
+    outcome: busbar_kernel_egress::ports::Outcome,
+) -> Vec<(
+    busbar_kernel_egress::ports::DestinationId,
+    busbar_kernel_egress::ports::Outcome,
+)> {
+    vec![(busbar_kernel_egress::ports::DestinationId::new(1), outcome)]
+}
+
+/// v1.5.5 `test_probe_auth_failure_is_hard_down_not_transient` (PROOF-093-D row 71, P094 ruling on NEEDS
+/// 156): a probe answered 401, the plane stating no reading of it, trips the member HARD-DOWN (the breaker's
+/// `probed(HardDown)` arms the long sticky cooldown on every cell of the destination, busbar-kernel-breaker
+/// `hard_down_all`), and that is the round's one finding: no transient is recorded beside it.
+#[tokio::test]
+async fn test_probe_auth_failure_is_hard_down_not_transient() {
+    use busbar_kernel_egress::ports::Outcome;
+    assert_eq!(
+        probe_round(401, Reads::Nothing, PROBE_TIMEOUT).await,
+        found(Outcome::HardDown),
+        "a refused credential is the member's own: hard-down, never retried on the short transient cooldown"
+    );
+}
+
+/// v1.5.5 `test_probe_server_error_is_transient_not_hard_down` (PROOF-093-D row 72): what the probe service
+/// reports reaches the breaker as a probe's finding: Healthy is a success, Unhealthy a transient (never a
+/// hard-down), Declined nothing at all; one report, one finding.
+#[tokio::test]
+async fn test_probe_server_error_is_transient_not_hard_down() {
+    use crate::plane_driver::port_probes::ProbeFar as _;
+    use crate::plane_driver::port_upstream::ProbeOutcome;
+    use busbar_kernel_egress::ports::Outcome;
+    let rig = crate::plane_driver::far_end::tests::ProbeEgress::new(true);
+    let walk = probe_walk(&rig);
+    walk.reported(0, ProbeOutcome::Healthy);
+    walk.reported(0, ProbeOutcome::Unhealthy);
+    walk.reported(0, ProbeOutcome::Declined);
+    let (observed, probed) = rig.outcomes();
+    let mut want = found(Outcome::Success);
+    want.extend(found(Outcome::Transient { retry_after: None }));
+    assert_eq!(probed, want);
+    assert!(observed.is_empty(), "{observed:?}");
+    assert_eq!(rig.opened(), 0, "a report dials nothing");
+}
+
+/// v1.5.5 `test_probe_with_an_unrepresentable_timeout_still_classifies` (PROOF-093-D row 73): a probe given a
+/// timeout no deadline can represent (2^63 seconds) still completes, and classifies its 401 as hard-down.
+#[tokio::test]
+async fn test_probe_with_an_unrepresentable_timeout_still_classifies() {
+    use busbar_kernel_egress::ports::Outcome;
+    assert_eq!(
+        probe_round(
+            401,
+            Reads::Nothing,
+            std::time::Duration::from_secs(1u64 << 63)
+        )
+        .await,
+        found(Outcome::HardDown)
+    );
+}
+
+/// v1.5.5 `a_client_fault_answer_records_nothing` (PROOF-093-D row 76): a probe answered 400 (the probe's
+/// own request was at fault, not the member), the plane stating no reading, records nothing against the
+/// member: its one finding is `RecordNothing`, which the breaker folds into no cell.
+#[tokio::test]
+async fn a_client_fault_answer_records_nothing() {
+    use busbar_kernel_egress::ports::Outcome;
+    assert_eq!(
+        probe_round(400, Reads::Nothing, PROBE_TIMEOUT).await,
+        found(Outcome::RecordNothing)
+    );
+}
+
+/// v1.5.5 `a_probe_answer_the_plane_reads_as_a_fault_records_that_fault` (PROOF-093-D row 78): the plane's
+/// reading of a probe's answer is the finding, whatever the transport read: a 400 the plane answers
+/// ATTEMPT(RETRY) records a transient, a 502 it answers ATTEMPT(HARD, AUTH) records a hard-down.
+#[tokio::test]
+async fn a_probe_answer_the_plane_reads_as_a_fault_records_that_fault() {
+    use busbar_kernel_egress::ports::Outcome;
+    use busbar_plugin_abi::plane::FC_AUTH;
+    for (status, reads, outcome) in [
+        (
+            400,
+            Reads::Verdict(ATT_RETRY, FC_SERVER),
+            Outcome::Transient { retry_after: None },
+        ),
+        (502, Reads::Verdict(ATT_HARD, FC_AUTH), Outcome::HardDown),
+    ] {
+        assert_eq!(
+            probe_round(status, reads, PROBE_TIMEOUT).await,
+            found(outcome),
+            "{status} {reads:?}"
+        );
+    }
+}
+
+/// v1.5.5 `a_probe_answer_the_plane_states_no_reading_of_records_the_tables` (PROOF-093-D row 79): a probe
+/// answer the plane states no reading of is recorded by the transport's status table, once: a 502 is a
+/// transient. A plane that states F_PROBE_OK speaks for itself (0: a transient, 1: a success).
+#[tokio::test]
+async fn a_probe_answer_the_plane_states_no_reading_of_records_the_tables() {
+    use busbar_kernel_egress::ports::Outcome;
+    let transient = Outcome::Transient { retry_after: None };
+    assert_eq!(
+        probe_round(502, Reads::Nothing, PROBE_TIMEOUT).await,
+        found(transient)
+    );
+    assert_eq!(
+        probe_round(502, Reads::Well(false), PROBE_TIMEOUT).await,
+        found(transient)
+    );
+    assert_eq!(
+        probe_round(502, Reads::Well(true), PROBE_TIMEOUT).await,
+        found(Outcome::Success)
+    );
+}
+
 /// B-REQUEST-OF: what turning one exchange (12 header fields, 4 KiB body) into the far end's request
 /// costs, copied (the exchange cloned first, as the selected path does) against moved, in time and in bytes allocated on this thread. Prints the
 /// numbers (run with `--no-capture`); asserts the moved request equals the held one.

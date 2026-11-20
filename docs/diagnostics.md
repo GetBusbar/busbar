@@ -762,38 +762,38 @@ A configured static egress credential contains bytes that are invalid in a heade
 
 **What to do:** Fix the credential's configured value: strip the control character (often a trailing newline in the secret's source). Egress to that upstream 401s until it is fixed.
 
-<a id="egress-oauth-token-invalid-bytes"></a>
-### BUSBAR-4014 — Minted OAuth token contains invalid header bytes (auth header omitted)
+<a id="egress-credential-invalid-bytes"></a>
+### BUSBAR-4014 — Minted egress credential contains invalid header bytes (auth header omitted)
 
 - **Severity:** actionable
 - **Since:** 1.6.0
-- **Slug:** `egress-oauth-token-invalid-bytes`
+- **Slug:** `egress-credential-invalid-bytes`
 
-A token minted for egress contains bytes invalid in a header value, so the `Bearer` auth header is omitted and the upstream rejects the request with 401. It is raised when such a token is minted.
+A credential minted for egress contains bytes invalid in a header value, so the auth header is omitted and the upstream rejects the request with 401. It is raised when such a credential is minted.
 
-**What to do:** Investigate the token endpoint: a minted token with a control character in it is malformed. Egress to that upstream 401s until a well-formed token is minted.
+**What to do:** Investigate the credential source: a minted credential with a control character in it is malformed. Egress to that upstream 401s until a well-formed credential is minted.
 
-<a id="egress-oauth-empty-token"></a>
-### BUSBAR-4015 — OAuth token endpoint returned a 200 with an empty access_token
-
-- **Severity:** actionable
-- **Since:** 1.6.0
-- **Slug:** `egress-oauth-empty-token`
-
-The upstream OAuth token endpoint answered 200 but with an EMPTY access_token. busbar treats it as a (retryable) mint failure rather than storing it, because an empty token collides with the pre-first-mint sentinel and would wedge the lane permanently. It retries on the refresh cadence.
-
-**What to do:** Investigate the OAuth token endpoint / client-credentials configuration — a 200 with no token usually means a misconfigured client, scope, or audience. Egress to that upstream 401s until a non-empty token is minted.
-
-<a id="egress-oauth-mint-failed"></a>
-### BUSBAR-4016 — OAuth token mint (refresh) failed; retrying
+<a id="egress-credential-empty"></a>
+### BUSBAR-4015 — Credential source returned a 200 with an empty credential
 
 - **Severity:** actionable
 - **Since:** 1.6.0
-- **Slug:** `egress-oauth-mint-failed`
+- **Slug:** `egress-credential-empty`
 
-The background OAuth token refresh failed to mint a new token. busbar keeps serving the current token and retries soon; if retries keep failing past expiry, egress requests carry a stale/empty token and the upstream 401s. Fires on the refresh cadence, not per request.
+The upstream credential source answered 200 but with an EMPTY credential. busbar treats it as a (retryable) mint failure rather than storing it, because an empty credential collides with the pre-first-mint sentinel and would wedge the lane permanently. It retries on the refresh cadence.
 
-**What to do:** Investigate the OAuth token endpoint — a transient outage self-heals on the next retry; sustained failures mean a credential/endpoint/network problem that will 401 egress once the current token expires.
+**What to do:** Investigate the credential source configuration — a 200 with no credential usually means a misconfigured client, scope, or audience. Egress to that upstream 401s until a non-empty credential is minted.
+
+<a id="egress-credential-mint-failed"></a>
+### BUSBAR-4016 — Credential mint (refresh) failed; retrying
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `egress-credential-mint-failed`
+
+The background credential refresh failed to mint a new credential. busbar keeps serving the current credential and retries soon; if retries keep failing past expiry, egress requests carry a stale/empty credential and the upstream 401s. Fires on the refresh cadence, not per request.
+
+**What to do:** Investigate the credential source — a transient outage self-heals on the next retry; sustained failures mean a credential/endpoint/network problem that will 401 egress once the current credential expires.
 
 <a id="trust-sweep-not-attempted"></a>
 ### BUSBAR-4017 — Scheduled trust sweep could not be attempted (registration not contacted) — RETIRED *(retired)*

@@ -430,23 +430,23 @@ diagnostics! {
         "A configured static egress credential contains bytes that are invalid in a header value (an ASCII control character, such as a trailing newline), so the auth plugin omits the auth header and the upstream rejects the request with 401. It is raised on each request that would have carried the header.",
         "Fix the credential's configured value: strip the control character (often a trailing newline in the secret's source). Egress to that upstream 401s until it is fixed.";
 
-    /// A minted token contains bytes invalid for a header value: the auth plugin that mints it omits the header and raises this code, at warn, when such a token is minted.
-    EGRESS_OAUTH_TOKEN_INVALID_BYTES = 4014, Auth, Actionable, "egress-oauth-token-invalid-bytes", "1.6.0", false,
-        "Minted OAuth token contains invalid header bytes (auth header omitted)",
-        "A token minted for egress contains bytes invalid in a header value, so the `Bearer` auth header is omitted and the upstream rejects the request with 401. It is raised when such a token is minted.",
-        "Investigate the token endpoint: a minted token with a control character in it is malformed. Egress to that upstream 401s until a well-formed token is minted.";
+    /// A minted credential contains bytes invalid for a header value: the auth plugin that mints it omits the header and raises this code, at warn, when such a credential is minted.
+    EGRESS_CREDENTIAL_INVALID_BYTES = 4014, Auth, Actionable, "egress-credential-invalid-bytes", "1.6.0", false,
+        "Minted egress credential contains invalid header bytes (auth header omitted)",
+        "A credential minted for egress contains bytes invalid in a header value, so the auth header is omitted and the upstream rejects the request with 401. It is raised when such a credential is minted.",
+        "Investigate the credential source: a minted credential with a control character in it is malformed. Egress to that upstream 401s until a well-formed credential is minted.";
 
-    /// The OAuth token endpoint returned a 200 with an empty access_token. Warn-once (latched).
-    EGRESS_OAUTH_EMPTY_TOKEN = 4015, Auth, Actionable, "egress-oauth-empty-token", "1.6.0", false,
-        "OAuth token endpoint returned a 200 with an empty access_token",
-        "The upstream OAuth token endpoint answered 200 but with an EMPTY access_token. busbar treats it as a (retryable) mint failure rather than storing it, because an empty token collides with the pre-first-mint sentinel and would wedge the lane permanently. It retries on the refresh cadence.",
-        "Investigate the OAuth token endpoint / client-credentials configuration — a 200 with no token usually means a misconfigured client, scope, or audience. Egress to that upstream 401s until a non-empty token is minted.";
+    /// The Credential source returned a 200 with an empty credential. Warn-once (latched).
+    EGRESS_CREDENTIAL_EMPTY = 4015, Auth, Actionable, "egress-credential-empty", "1.6.0", false,
+        "Credential source returned a 200 with an empty credential",
+        "The upstream credential source answered 200 but with an EMPTY credential. busbar treats it as a (retryable) mint failure rather than storing it, because an empty credential collides with the pre-first-mint sentinel and would wedge the lane permanently. It retries on the refresh cadence.",
+        "Investigate the credential source configuration — a 200 with no credential usually means a misconfigured client, scope, or audience. Egress to that upstream 401s until a non-empty credential is minted.";
 
-    /// An OAuth token mint (background refresh) failed; busbar keeps the current token and retries.
-    EGRESS_OAUTH_MINT_FAILED = 4016, Auth, Actionable, "egress-oauth-mint-failed", "1.6.0", false,
-        "OAuth token mint (refresh) failed; retrying",
-        "The background OAuth token refresh failed to mint a new token. busbar keeps serving the current token and retries soon; if retries keep failing past expiry, egress requests carry a stale/empty token and the upstream 401s. Fires on the refresh cadence, not per request.",
-        "Investigate the OAuth token endpoint — a transient outage self-heals on the next retry; sustained failures mean a credential/endpoint/network problem that will 401 egress once the current token expires.";
+    /// A credential mint (background refresh) failed; busbar keeps the current credential and retries.
+    EGRESS_CREDENTIAL_MINT_FAILED = 4016, Auth, Actionable, "egress-credential-mint-failed", "1.6.0", false,
+        "Credential mint (refresh) failed; retrying",
+        "The background credential refresh failed to mint a new credential. busbar keeps serving the current credential and retries soon; if retries keep failing past expiry, egress requests carry a stale/empty credential and the upstream 401s. Fires on the refresh cadence, not per request.",
+        "Investigate the credential source — a transient outage self-heals on the next retry; sustained failures mean a credential/endpoint/network problem that will 401 egress once the current credential expires.";
 
     /// RETIRED before 1.6.0 shipped: nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
     TRUST_SWEEP_NOT_ATTEMPTED = 4017, Auth, Actionable, "trust-sweep-not-attempted", "1.6.0", true,
