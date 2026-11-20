@@ -11,14 +11,13 @@ use super::{
     ListenIn, LocateIn, ReadIn, RefuseIn, WriteIn,
 };
 use super::{
-    AcceptOut, ArrivalOut, Claim, EmitIn, FaultRow, FinishIn, FramePiece, FrameSpan, FramerOut,
-    HeadSlots, IoOut, ListenOut, LocateOut, SettingDecl, StatusRow, TransportTail,
-    CANCEL_COMPLETED, CANCEL_NOTHING_MOVED, FACT_ACCEPTS, FACT_ADOPTS, FACT_DECODES_PAYLOAD,
-    FACT_DETACHES, FACT_DIALS, FAULT_CALLER, FAULT_RATE_LIMIT, FRAMING_DATAGRAM, FRAMING_STREAM,
-    MAX_ADDR, PIECE_CODE_HANDOFF, PIECE_CONTINUED, PIECE_END, PIECE_END_OF_FRAME, PIECE_FIELDS,
-    PIECE_HAS_CODE, PIECE_HAS_DECLARED_LEN, PIECE_HAS_RETRY_AFTER, PIECE_INTERIM,
-    PIECE_STREAM_FAILED, PIECE_TEXT, PIECE_WRITABLE, ROLE_CARRIER, ROLE_FRAMER, SETTING_FLAG,
-    SETTING_TEXT, STATUS_AT_TERMINAL, STATUS_OTHER, STATUS_SUCCESS, UNIT0_HANDSHAKE, YIELD_ENDED,
+    AcceptOut, ArrivalOut, Claim, EmitIn, FinishIn, FramePiece, FrameSpan, FramerOut, HeadSlots,
+    IoOut, ListenOut, LocateOut, TransportTail, CANCEL_COMPLETED, CANCEL_NOTHING_MOVED,
+    FACT_ACCEPTS, FACT_ADOPTS, FACT_DECODES_PAYLOAD, FACT_DETACHES, FACT_DIALS, FAULT_RATE_LIMIT,
+    FRAMING_DATAGRAM, FRAMING_STREAM, MAX_ADDR, PIECE_CODE_HANDOFF, PIECE_CONTINUED, PIECE_END,
+    PIECE_END_OF_FRAME, PIECE_FIELDS, PIECE_HAS_CODE, PIECE_HAS_DECLARED_LEN,
+    PIECE_HAS_RETRY_AFTER, PIECE_INTERIM, PIECE_STREAM_FAILED, PIECE_TEXT, PIECE_WRITABLE,
+    ROLE_CARRIER, ROLE_FRAMER, STATUS_AT_TERMINAL, STATUS_OTHER, UNIT0_HANDSHAKE, YIELD_ENDED,
     YIELD_HAS_DEADLINE, YIELD_MORE, YIELD_STREAM_FULL,
 };
 use super::{AuthPoints, POINT_HEAD, POINT_HEAD_BODY, POINT_PEER};
@@ -505,34 +504,6 @@ abi_op! {
         code(session_bound, 0u8, 1u8);
         code(unit0_trigger, 0u8, UNIT0_HANDSHAKE);
         code(status_at, 0u8, STATUS_AT_TERMINAL);
-    }
-}
-
-abi_op! {
-    /// One status row, as `check_status_rows` states.
-    fn check_status_row(r: &StatusRow, claims_len: u64) as "status_row", STATUS_ROW_RULES for r: StatusRow {
-        index(claim, claims_len);
-        deny(r.lo > r.hi, Contradiction, "status_row.lo_hi");
-        code(class, STATUS_SUCCESS, STATUS_OTHER);
-    }
-}
-
-abi_op! {
-    /// One fault row, as `check_fault_rows` states.
-    fn check_fault_row(r: &FaultRow, claims_len: u64) as "fault_row", FAULT_ROW_RULES for r: FaultRow {
-        index(claim, claims_len);
-        deny(r.lo > r.hi, Contradiction, "fault_row.lo_hi");
-        code(fault, FAULT_CALLER, FAULT_RATE_LIMIT);
-    }
-}
-
-abi_op! {
-    /// One setting, as `check_settings` states.
-    fn check_setting(s: &SettingDecl) as "setting", SETTING_RULES for s: SettingDecl {
-        deny(s.path.len == 0, Missing, "setting.path");
-        text(path);
-        text(default);
-        code(kind, SETTING_FLAG, SETTING_TEXT);
     }
 }
 

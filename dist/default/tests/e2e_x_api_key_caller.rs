@@ -117,7 +117,7 @@ fn node(tag: &str, far_end: u16) -> (Node, Key, Key) {
         ))
         .boot();
     // The mint spec is built as the JSON object the support module's `mint` takes.
-    let open = node.mint(&mint_spec!({ "name": "xkey-open" }));
+    let open = node.mint(&mint_spec!({ "name": "xkey-open", "allowed_pools": ["*"] }));
     let scoped = node.mint(&mint_spec!({ "name": "xkey-scoped", "allowed_pools": [GRANTED_POOL] }));
     (node, open, scoped)
 }
@@ -178,7 +178,7 @@ mod e2e_x_api_key_caller {
             "POST",
             "/v1/messages",
             Some(&open.token),
-            &message(MODEL),
+            &message(GRANTED_POOL),
         );
         assert_eq!(
             served.status,
@@ -196,7 +196,7 @@ mod e2e_x_api_key_caller {
             models.text()
         );
         assert!(
-            models.text().contains(MODEL),
+            models.text().contains(GRANTED_POOL),
             "the listing names the model: {}",
             models.text()
         );
@@ -204,7 +204,7 @@ mod e2e_x_api_key_caller {
         let one = sdk(
             &node,
             "GET",
-            &format!("/v1/models/{MODEL}"),
+            &format!("/v1/models/{GRANTED_POOL}"),
             Some(&open.token),
             &[],
         );
