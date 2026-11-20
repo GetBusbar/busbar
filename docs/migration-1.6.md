@@ -278,6 +278,13 @@ old overlay or invent historical core settings. Supported settings normalization
 before guarded write-back; if that write fails, the authored file is retained and a warning is
 logged. A stamp does not bypass Store format admission or plugin initialization.
 
+A settled answer is never allowed to carry a secret's value into the configuration file. Outside
+the positions an instance's plugin declares secret, no setting may hold a value resolved for that
+instance (or a base64, hex or percent encoding of it) unless you wrote that same text there. A
+plugin that hands one back is refused as a configuration error naming the instance and the
+setting, never the value, and nothing is written. Settled changes that carry no resolved secret
+are written as before.
+
 The production boot now passes settled settings to the writer, including its literal-secret
 externalization path (`0600` `.secret` files and references in place of literals). This source
 integration is not complete release evidence: verify the selected artifacts' actual converted
