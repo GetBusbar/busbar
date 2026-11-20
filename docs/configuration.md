@@ -1374,6 +1374,7 @@ Rename the registration; any other name works.
 | `upstream_credentials` | The all-section default credential mode (`own` or `passthrough`) for upstream calls; a registration may override it. |
 | `usage_observations` | Durable usage accounting policy keyed by configured member (accounting namespace, usage classes, reservation). Host-owned; never a registration. |
 | `routes` | Core's per-route settings, by route id: `routes.<id>.auth_instances` binds a route to the auth instances that judge it (see [Binding a route to its auth instances](#binding-a-route-to-its-auth-instances-planeroutesidauth_instances)). Never part of the plane's settings. |
+| `insecure_transport` | The block's audited plaintext acceptance (`{ accept: plaintext, reason: "..." }`, BUSBAR-3141): core's, read by core before the plane sees the block, never part of the plane's settings. |
 
 ### Reserved settings Busbar owns
 
