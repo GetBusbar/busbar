@@ -1234,6 +1234,9 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 &[
                     (g::H_METHOD, 1, 1),
                     (t::PUSH_URL, 1, 1),
+                    // PUSH-CORE: the operator CA handle and the plane's own reference, each optional, once.
+                    (t::PUSH_TRUST, 0, 1),
+                    (t::PUSH_REF, 0, 1),
                     (g::PAIR, 0, usize::MAX),
                     (t::BODY, 1, 1),
                 ],
