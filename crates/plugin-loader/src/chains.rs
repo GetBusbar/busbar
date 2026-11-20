@@ -30,6 +30,17 @@ use busbar_plugin_abi::host_side::needs::{
     ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, OpenNeed, RecordNeed, TlsMode,
 };
 
+/// How `prepare` binds an image's D_SECRET_PATH positions.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Secrets {
+    /// Each becomes a `{"$secret": n}` handle: every open and every check.
+    Handles,
+    /// Each is bound as a D_REF_PATH node, its resolved value written as a JSON string (registered in the
+    /// instance's scrub set): only the DRY_RUN credential judgement of an auth image that states
+    /// `auth::tag::D_JUDGE_CREDENTIAL` for the binding's style (1.6 growth).
+    Resolved,
+}
+
 /// DRY_RUN never receives a serving capability or performs I/O.
 pub(crate) struct DeniedNeeds;
 pub(crate) struct DeniedRefs;
@@ -314,6 +325,7 @@ pub(crate) fn decode_described(
     crate::upstream_paths::validate(kind, &items)?;
     if kind == KindCode::Auth {
         style_schemas(&items)?;
+        judge_credentials(&items)?;
     }
     if kind == KindCode::Transport {
         busbar_ports::codec::transport::decode_listener_slots(
@@ -370,6 +382,28 @@ fn style_schemas(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
         crate::settings_schema::authoritative_schema(schema.as_bytes(), "D_STYLE_SCHEMA")
             .map_err(|why| invalid("describe.style_schema", why, want))?;
         seen.push(style);
+    }
+    Ok(())
+}
+
+/// The auth image's D_JUDGE_CREDENTIAL items (1.6 growth): each names one of the image's own D_OUTBOUND_STYLE
+/// words, at most once. Anything else is DescribeInvalid.
+fn judge_credentials(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
+    use busbar_plugin_abi::auth::tag as at;
+    let want = "a D_OUTBOUND_STYLE word of this image, at most once";
+    let mut seen: Vec<&[u8]> = Vec::new();
+    for (_, style) in items.iter().filter(|(t, _)| *t == at::D_JUDGE_CREDENTIAL) {
+        let declared = items
+            .iter()
+            .any(|(t, b)| *t == at::D_OUTBOUND_STYLE && b == style);
+        if !declared || seen.contains(&style.as_slice()) {
+            return Err(invalid(
+                "describe.judge_credential",
+                String::from_utf8_lossy(style).into_owned(),
+                want,
+            ));
+        }
+        seen.push(style.as_slice());
     }
     Ok(())
 }
@@ -818,6 +852,7 @@ impl Registry {
         slot: u32,
         refs: &dyn RefSource,
         marks: Vec<Box<str>>,
+        secrets: Secrets,
     ) -> Result<Prepared, OpenError> {
         let entry = self.entry_of(s.identity).ok_or_else(|| {
             OpenError::Unknown(format!(
@@ -861,17 +896,27 @@ impl Registry {
             OpenPurpose::Canonical => ConfigBinder::bind,
             OpenPurpose::ConvertUnstamped => ConfigBinder::bind_any,
         };
+        let (secret_paths, ref_paths) = match secrets {
+            Secrets::Handles => (paths(tag::D_SECRET_PATH), paths(tag::D_REF_PATH)),
+            Secrets::Resolved => (
+                Vec::new(),
+                paths(tag::D_REF_PATH)
+                    .into_iter()
+                    .chain(paths(tag::D_SECRET_PATH))
+                    .collect(),
+            ),
+        };
         let bound = bind(
             &*self.binder,
             id,
             s.config_json,
-            &paths(tag::D_SECRET_PATH),
+            &secret_paths,
             &paths(tag::D_TRUST_PATH),
             &kind_paths(
                 KindCode::Export,
                 busbar_plugin_abi::export::tag::D_DEST_PATH,
             ),
-            &paths(tag::D_REF_PATH),
+            &ref_paths,
         )
         .map_err(|e| bind_error(s.name, e))?;
         let unbind = Unbind {
@@ -897,9 +942,14 @@ impl Registry {
             KindCode::Export,
             busbar_plugin_abi::export::tag::D_DEST_PATH,
         );
+        let scope_paths = kind_paths(
+            KindCode::Export,
+            busbar_plugin_abi::export::tag::D_SCOPES_PATH,
+        );
         let write_urls = s.public_url.is_some() && !urls.is_empty();
         let marked = !marks.is_empty();
-        let (bound, dests) = if write_urls || !ups.is_empty() || !dest_paths.is_empty() || marked {
+        let rewrite = write_urls || !ups.is_empty() || !scope_paths.is_empty() || marked;
+        let (bound, dests) = if rewrite || !dest_paths.is_empty() {
             let mut v: json::Value = json::parse_value(resolved.as_slice()).map_err(|e| {
                 plan_error(format!("{}: the bound config is not JSON: {e}", s.name))
             })?;
@@ -910,7 +960,7 @@ impl Registry {
                 .described
                 .write_core_values(&mut v, s.public_url, s.caller_upstreams, s.name)?;
             let dests = count_dests(&v);
-            if write_urls || !ups.is_empty() || marked {
+            if rewrite {
                 (SecureVec::from(json::to_vec(&v).unwrap_or_default()), dests)
             } else {
                 (resolved, dests)
@@ -1053,7 +1103,15 @@ impl Registry {
             ));
         }
         let p = self
-            .prepare_with_id(s, kind, id, lease.slot(), refs, self.take_legacy(s.name))
+            .prepare_with_id(
+                s,
+                kind,
+                id,
+                lease.slot(),
+                refs,
+                self.take_legacy(s.name),
+                Secrets::Handles,
+            )
             .await?;
         let retirement = RetireNeeds {
             needs: Arc::clone(needs),
@@ -1237,11 +1295,29 @@ impl Registry {
         s: &InstanceSpec<'_>,
         refs: &dyn RefSource,
     ) -> Result<Vec<crate::instance::DeclaredEndpoint>, OpenError> {
+        self.dry_run_with::<K>(s, refs, Secrets::Handles).await
+    }
+
+    /// [`Self::dry_run`] with the D_SECRET_PATH positions bound as `secrets` says.
+    pub(crate) async fn dry_run_with<K: Kind>(
+        &self,
+        s: &InstanceSpec<'_>,
+        refs: &dyn RefSource,
+        secrets: Secrets,
+    ) -> Result<Vec<crate::instance::DeclaredEndpoint>, OpenError> {
         let kind = K::CODE;
         let reserved = self.reserve(s)?;
         let lease = reserved.lease;
         let p = self
-            .prepare_with_id(s, kind, reserved.id, lease.slot(), refs, Vec::new())
+            .prepare_with_id(
+                s,
+                kind,
+                reserved.id,
+                lease.slot(),
+                refs,
+                Vec::new(),
+                secrets,
+            )
             .await?;
         let finished = self
             .run_open::<K, DeniedNeeds>(
