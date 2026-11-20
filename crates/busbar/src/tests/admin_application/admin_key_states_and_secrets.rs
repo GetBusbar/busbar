@@ -26,7 +26,6 @@ async fn test_signed_mint_verify_then_delete_denies() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -114,7 +113,6 @@ async fn test_signed_revoke_denylists_without_deleting() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -220,7 +218,6 @@ async fn test_key_state_distinguishes_disable_revoke_and_tombstone() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -364,7 +361,6 @@ async fn test_list_keys_include_tombstoned() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -479,7 +475,6 @@ async fn test_signed_mint_group_none_and_pool_acl_matrix() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -572,7 +567,6 @@ async fn a_repeated_key_post_keys_replays_the_first_response_byte_for_byte() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -631,7 +625,6 @@ async fn test_create_key_with_aws_credential_returns_secret_once_and_hides_on_re
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

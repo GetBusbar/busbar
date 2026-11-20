@@ -107,7 +107,6 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -135,8 +134,7 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
         .expect("actual provider definition"),
     )]);
     document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
-    document["models"] = json::json!({"m0":{"provider":"test-provider","max_concurrent":4}});
-    document["pools"] = json::json!({"p":{"members":[{"model":"m0"}]}});
+    document["pools"] = json::json!({"models": {"m0":{"provider":"test-provider","max_concurrent":4}}, "p":{"members":[{"model":"m0"}]}});
     document["groups"] = json::json!({"team":{"limits":[{"budget":20000,"per":"month"}]}});
     let config_path = dir.join("config.json");
     let providers_path = dir.join("providers.json");

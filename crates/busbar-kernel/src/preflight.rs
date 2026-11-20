@@ -371,9 +371,22 @@ pub(crate) fn builtin_ranking_known(name: &str) -> bool {
     hook_facts().is_some_and(|facts| facts.declares_word(name))
 }
 
-/// Every pool ranking strategy is a D_WORD of an admitted native hook image.
+/// Every pool ranking strategy is a D_WORD of an admitted native hook image: each named pool of
+/// every plane's provider catalog (the plane's own pools, ROOT-TERM-CUT G4).
 pub(crate) fn validate_pool_strategies(cfg: &config::RootCfg) -> Result<(), String> {
-    for (pool_name, pool) in &cfg.pools {
+    let named = cfg
+        .grammar
+        .provider_catalogs()
+        .into_iter()
+        .flat_map(|catalogs| catalogs.values())
+        .flat_map(|plan| plan.pools().values())
+        .filter_map(|pool| match &pool.kind {
+            crate::plane_driver::provider_catalog::RouteKind::NamedPool(name) => {
+                Some((name, &pool.config))
+            }
+            crate::plane_driver::provider_catalog::RouteKind::DirectModel(_) => None,
+        });
+    for (pool_name, pool) in named {
         if let Some(name) = pool.policy.native_name() {
             if !builtin_ranking_known(name) {
                 return Err(format!(

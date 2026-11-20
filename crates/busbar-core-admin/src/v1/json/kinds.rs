@@ -73,9 +73,7 @@ const CORE_SECTIONS: [(&str, &[&str]); 9] = [
     (
         "routing",
         &[
-            "models",
             "providers",
-            "pools",
             "provider_catalog",
             "routing",
             "health",
@@ -84,7 +82,7 @@ const CORE_SECTIONS: [(&str, &[&str]); 9] = [
     ),
     ("units", &["global_hooks", "records"]),
     ("limits", &["groups", "limits", "export_limits"]),
-    ("ledger", &["per_request_fee", "rate_card"]),
+    ("ledger", &["rate_card"]),
     ("credentials", &["auth", "credentials", "oauth_as"]),
     ("durability", &[]),
     ("connector", &[]),

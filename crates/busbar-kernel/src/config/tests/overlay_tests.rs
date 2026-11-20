@@ -14,7 +14,7 @@ fn gate() -> HookCfg {
 
 fn minimal_cfg() -> RootCfg {
     let deploy: super::super::DeployCfg =
-        serde_json::from_value(serde_json::json!({"providers": {}, "models": {}})).unwrap();
+        serde_json::from_value(serde_json::json!({"providers": {}})).unwrap();
     super::super::resolve(&deploy, &HashMap::new()).expect("minimal config resolves")
 }
 
@@ -157,7 +157,7 @@ fn section_is_empty_tracks_entries_and_tombstones() {
 }
 
 fn minimal_deploy() -> DeployCfg {
-    busbar_contract::yaml::from_str("providers: {}\nmodels: {}\n").expect("minimal deploy parses")
+    busbar_contract::yaml::from_str("providers: {}\n").expect("minimal deploy parses")
 }
 
 fn sample_root() -> RootSettings {
@@ -187,15 +187,20 @@ fn root_apply_overwrites_only_named_fields() {
         "including a deliberately tightened body cap"
     );
     assert_eq!(deploy.listen, "0.0.0.0:9000", "listen overridden");
-    assert_eq!(deploy.per_request_fee, 7, "fee overridden");
+    // ROOT-TERM-CUT: the overlay's root fee and card apply to the llm plane's (E07 P6).
+    assert_eq!(
+        deploy.plane_fees[crate::tests::LLM].per_request,
+        7,
+        "fee overridden"
+    );
     assert_eq!(
         deploy.limits.max_inbound_concurrent, 512,
         "a limits field overridden"
     );
     assert!(
         deploy
-            .rate_card
-            .as_ref()
+            .plane_rate_cards
+            .get(crate::tests::LLM)
             .is_some_and(|rc| rc.contains_key("m0")),
         "rate_card overridden"
     );
@@ -235,16 +240,20 @@ fn clear_root_section_only() {
 fn apply_root_to_deploy_noop_and_active() {
     let mut deploy = minimal_deploy();
     apply_root_to_deploy(&mut deploy, &OverlayDoc::default()).expect("the overlay applies");
-    assert_eq!(
-        deploy.per_request_fee, 0,
-        "no root override → base unchanged"
-    );
+    // ROOT-TERM-CUT: the overlay's root fee applies to the llm plane's fees (E07 P6).
+    let fee = |deploy: &DeployCfg| {
+        deploy
+            .plane_fees
+            .get(crate::tests::LLM)
+            .map_or(0, |fees| fees.per_request)
+    };
+    assert_eq!(fee(&deploy), 0, "no root override → base unchanged");
     let doc = OverlayDoc {
         root: Some(sample_root()),
         ..Default::default()
     };
     apply_root_to_deploy(&mut deploy, &doc).expect("the overlay applies");
-    assert_eq!(deploy.per_request_fee, 7, "root override applied");
+    assert_eq!(fee(&deploy), 7, "root override applied");
 }
 
 #[test]

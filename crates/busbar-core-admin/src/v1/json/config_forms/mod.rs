@@ -190,8 +190,6 @@ pub(super) fn schema_document() -> Value {
             "identity-providers":dictionary(reference("IdentityProvider")),
             "export":dictionary(reference("Export")),
             "providers":dictionary(reference("ProviderDeployment")),
-            "models":dictionary(reference("Model")),
-            "pools":reference("Pools"),
             "plugins":reference("Plugins"),
             "oauth_as":nullable(reference("OAuthAS")),
             "groups":dictionary(reference("Group")),
@@ -293,8 +291,6 @@ pub(super) fn extension() -> Value {
             "secrets":"host SecretModuleCfg map keyed by module; initialization settings resolve only bootstrap env/file SecretRefs",
             "providers":"host ProviderDeploy grammar; protocol-specific remainder belongs to the plane",
             "provider_catalog":"separate document: map of ProviderCatalogEntry",
-            "models":"host ModelCfg",
-            "pools":"owning PoolsCfg/PoolCfg grammar; requires the installed pool plane",
             "other_plane_sections":"declaring plane owns its user-input grammar; lifecycle settings_schema is not a substitute"
         },
         "validation":"This generated form contract does not certify boot. Resolve plugin and plane capabilities, references, secret material, duration/URL semantics and cross-field policy using the normal configuration validation path. Plugin lifecycle schemas describe the resolved settings crossing, not raw user SecretRef input."})

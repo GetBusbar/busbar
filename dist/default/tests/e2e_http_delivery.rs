@@ -190,8 +190,10 @@ fn a_caller_that_goes_away_mid_body_is_recorded_part_and_its_unit_settles() {
     let provider = streaming_provider(released);
     let node = Deployment::new("part")
         .provider("mock", "openai", &format!("http://127.0.0.1:{provider}"))
-        .section("models:\n  test-model:\n    provider: mock\n")
-        .section("pools:\n  e2e:\n    members:\n      - { model: test-model }\n")
+        .section(
+            "pools:\n  models:\n    test-model:\n      provider: mock\n  \
+             e2e:\n    members:\n      - { model: test-model }\n",
+        )
         .section("groups:\n  one-at-a-time:\n    limits:\n      - { concurrent: 1 }\n")
         .boot();
     let key = node.mint(&json!({ "name": "e2e-part", "group": "one-at-a-time" }));

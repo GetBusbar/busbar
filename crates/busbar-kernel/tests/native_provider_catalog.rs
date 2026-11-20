@@ -21,7 +21,7 @@ fn configured_model_accepts_its_adopted_dialect_override() {
 fn selected_resource_is_shared_by_actual_direct_and_pool_targets() {
     let deployment = DEPLOY.replace(
         "upstream_model: wire-model-a",
-        "upstream_model: wire-model-a\n    resource: shared",
+        "upstream_model: wire-model-a\n      resource: shared",
     );
     let result = resolved(
         CATALOG,
@@ -51,7 +51,7 @@ fn selected_resource_is_shared_by_actual_direct_and_pool_targets() {
     ] {
         let invalid = DEPLOY.replace(
             "upstream_model: wire-model-a",
-            &format!("upstream_model: wire-model-a\n    resource: {value}"),
+            &format!("upstream_model: wire-model-a\n      resource: {value}"),
         );
         assert!(refused(
             CATALOG,
@@ -73,11 +73,14 @@ fn provider_protocol_is_core_owned_and_cannot_enter_a_plane_projection() {
     assert!(CORE_PROVIDER_KEYS.contains(&"protocol"));
 }
 
+#[path = "common/pools_block.rs"]
+mod pools_block;
+
 use busbar_kernel::config::{self, providers, Grammar, ResolvedConfig};
 use busbar_kernel::plane_driver::provider_catalog::{ProviderPlane, RouteKind};
 
 const CATALOG: &str = "p:\n  protocol: wire-a\n  base_url: https://upstream.example/api\n  path: /chat?fixed=one\n  path_base: /models\n  required_option: catalog\n  capabilities: [{models: ['wire-*'], enabled: true}]\nunused:\n  protocol: unsupported\n  base_url: https://unused.example\n  arbitrary_menu_property: [false, 5]\n";
-const DEPLOY: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\nmodels:\n  m0:\n    provider: p\n    upstream_model: wire-model-a\n    max_concurrent: 2\n    max_requests: 19\n    default_max_tokens: 23\n    reasoning: true\n    prompt_caching: false\n  m1:\n    provider: p\n    dialect: wire-b\n    upstream_model: wire-model-b\npools:\n  fast:\n    members: [{model: m0, reasoning: false, context_max: 1000}, m1]\n    weights: {m0: 7}\n    tier: standard\n    attempt_timeout_ms: 41\n  slow:\n    members: [m0]\n    upstream_credentials: passthrough\n    attempt_timeout_ms: 99\n";
+const DEPLOY: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\npools:\n  models:\n    m0:\n      provider: p\n      upstream_model: wire-model-a\n      max_concurrent: 2\n      max_requests: 19\n      default_max_tokens: 23\n      reasoning: true\n      prompt_caching: false\n    m1:\n      provider: p\n      dialect: wire-b\n      upstream_model: wire-model-b\n  fast:\n    members: [{model: m0, reasoning: false, context_max: 1000}, m1]\n    weights: {m0: 7}\n    tier: standard\n    attempt_timeout_ms: 41\n  slow:\n    members: [m0]\n    upstream_credentials: passthrough\n    attempt_timeout_ms: 99\n";
 const SCHEMA: &str = r#"{"type":"object","properties":{"required_option":{"type":"string"},"capabilities":{"type":"array","items":{"type":"object","properties":{"models":{"type":"array","items":{"type":"string"}},"enabled":{"type":"boolean"}},"required":["models"],"additionalProperties":false}}},"required":["required_option"],"additionalProperties":false}"#;
 
 fn plane(instance: &str, dialects: &[&str], schema: &str) -> ProviderPlane {
@@ -86,8 +89,8 @@ fn plane(instance: &str, dialects: &[&str], schema: &str) -> ProviderPlane {
         image: format!("image-{instance}"),
         dialects: dialects.iter().map(|d| (*d).to_owned()).collect(),
         schema: schema.into(),
-        member_paths: Vec::new(),
-        group_paths: Vec::new(),
+        member_paths: vec!["/models/*".into()],
+        group_paths: vec!["/*".into()],
     }
 }
 
@@ -96,7 +99,26 @@ fn resolve(
     deployment: &str,
     planes: &[ProviderPlane],
 ) -> Result<ResolvedConfig, Vec<String>> {
-    let grammar = Grammar::empty();
+    // The first plane owns the `pools:` block; any further plane owns a `pools_<instance>:` block of the
+    // same shape (a root term is one plane's).
+    let mut owners = vec![(
+        pools_block::POOLS.to_owned(),
+        planes
+            .first()
+            .map_or("chat", |p| p.instance.as_str())
+            .to_owned(),
+    )];
+    owners.extend(planes.iter().skip(1).map(|p| {
+        (
+            format!("{}_{}", pools_block::POOLS, p.instance),
+            p.instance.clone(),
+        )
+    }));
+    let owners: Vec<(&str, &str)> = owners
+        .iter()
+        .map(|(k, i)| (k.as_str(), i.as_str()))
+        .collect();
+    let grammar = pools_block::with_planes(Grammar::empty(), &owners);
     let definitions = providers::catalog_from_str(catalog, &grammar).expect("catalog core grammar");
     let deploy =
         config::deploy_from_yaml_str(deployment, &grammar).expect("deployment core grammar");
@@ -205,7 +227,7 @@ fn merged_required_options_can_come_from_deployment_and_unused_catalog_data_is_i
 
 #[test]
 fn same_provider_gets_each_reached_images_projection_and_unrelated_images_cannot_forgive_keys() {
-    let deployment = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: key}}\nmodels:\n  m0: {provider: p}\n";
+    let deployment = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: key}}\npools:\n  models:\n    m0: {provider: p}\npools_b:\n  models:\n    m0: {provider: p}\n";
     let catalog =
         "p:\n  protocol: wire-a\n  base_url: https://upstream.example\n  alpha: a\n  beta: b\n";
     let a = plane(
@@ -353,7 +375,7 @@ fn request_alias_cannot_ambiguously_name_both_model_and_pool() {
 #[test]
 fn merged_string_map_preserves_each_members_document_origin() {
     let catalog = "p:\n  protocol: wire-a\n  base_url: https://upstream.example\n  options: {catalog: DO_NOT_ECHO, replaced: old}\n";
-    let deploy = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: key}}\n    options: {replaced: good}\nmodels:\n  m: {provider: p}\n";
+    let deploy = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: key}}\n    options: {replaced: good}\npools:\n  models:\n    m: {provider: p}\n";
     let schema = r#"{"type":"object","properties":{"options":{"type":"object","additionalProperties":{"enum":["good"]}}}}"#;
     let error = refused(catalog, deploy, &[plane("chat", &["wire-a"], schema)]);
     assert!(
@@ -383,7 +405,7 @@ fn validation_paths_does_not_change_ordinary_schema_validation() {
 fn declared_pattern_properties_own_header_options_without_core_header_knowledge() {
     let catalog =
         "p:\n  protocol: wire-a\n  base_url: https://upstream.example\n  X-Option: catalog\n";
-    let deploy = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: key}}\nmodels:\n  m: {provider: p}\n";
+    let deploy = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: key}}\npools:\n  models:\n    m: {provider: p}\n";
     let schema = r#"{"type":"object","properties":{},"patternProperties":{"^[Xx]-[Oo]ption$":{"type":"string"}},"additionalProperties":false}"#;
     let result = resolved(catalog, deploy, &[plane("chat", &["wire-a"], schema)]);
     assert_eq!(
@@ -458,7 +480,7 @@ fn auth_binding_form_retains_catalog_style_deployment_instance_and_explicit_unse
 #[test]
 fn the_1_5_5_descriptor_typed_provider_keys_reach_the_plane_that_owns_them() {
     let catalog = "p:\n  protocol: wire-a\n  base_url: https://upstream.example/api\n  max_output_key: max_completion_tokens\n  anthropic_adaptive_thinking: true\n  native_structured_output: false\n  model_capabilities: [{models: ['wire-*'], native_structured_output: true, reasoning_none: true}]\n";
-    let deployment = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\nmodels:\n  m0: {provider: p, upstream_model: wire-model-a}\n";
+    let deployment = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\npools:\n  models:\n    m0: {provider: p, upstream_model: wire-model-a}\n";
     let schema = r#"{"type":"object","properties":{"max_output_key":{"enum":["max_tokens","max_completion_tokens"]},"anthropic_adaptive_thinking":{"type":"boolean"},"native_structured_output":{"type":"boolean"},"model_capabilities":{"type":"array"}},"additionalProperties":false}"#;
     let result = resolved(catalog, deployment, &[plane("llm", &["wire-a"], schema)]);
     let targets: Vec<_> = result.catalogs["llm"].targets().values().collect();

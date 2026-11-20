@@ -16,9 +16,15 @@ const LANE: &str = "adjustment-range-model";
 const PROVIDER: &str = "adjustment-range-provider";
 const DISPLAY_NAME: &str = "adjustment range";
 
+/// The LLM plane's qualified lane for [`LANE`]: where a priced llm unit is metered and corrected.
+fn lane() -> String {
+    super::admin_usage_history::llm_lane(LANE)
+}
+
+/// The enforcement card: the composed card, whose llm lanes are plane-qualified, at zero.
 fn zero_cost() -> CostModel {
     let rates = BTreeMap::from([(
-        LANE.into(),
+        lane(),
         busbar_kernel::config::RateEntryCfg {
             input_utok: 0.0,
             output_utok: 0.0,
@@ -64,11 +70,10 @@ impl Fixture {
         let operator = crate::root::test_plugins::bind_operator();
         let mut document = serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
-            "rate_card": { (LANE): {"input_utok":0.0,"output_utok":0.0,"cache_read_utok":0.0,"cache_write_utok":0.0} },
+            "pools": {"rate_card": { (LANE): {"input_utok":0.0,"output_utok":0.0,"cache_read_utok":0.0,"cache_write_utok":0.0} }},
             "advanced": {  },
         });
         let provider_defs = super::admin_usage_history::complete_usage_fixture(
@@ -141,7 +146,7 @@ impl Fixture {
                 scale: 0,
                 key_id: KEY.into(),
                 bucket: day,
-                model: LANE.into(),
+                model: lane(),
                 provider: PROVIDER.into(),
                 tokens_input: i128::from(initial),
                 tokens_output: 0,
@@ -168,7 +173,7 @@ impl Fixture {
             &cost,
             &key,
             "",
-            LANE,
+            &lane(),
             None,
             &BTreeMap::from([(UNIT_INPUT.into(), initial)]),
             now,
@@ -189,13 +194,14 @@ impl Fixture {
 
     async fn adjust(&self, change: i64) {
         let delta = BTreeMap::from([(UNIT_INPUT.into(), change)]);
+        let lane = lane();
         self.gov
             .adjust_usage_async(
                 &self.cost,
                 &Adjustment {
                     key_id: &self.key.id,
                     pool: "",
-                    model: LANE,
+                    model: &lane,
                     entry_era: self.era,
                     entry_id: self.entry_id,
                     card_epoch_ms: self.epoch,

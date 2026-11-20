@@ -40,17 +40,12 @@ const COUNTS: &str = "busbar: 1 models, 1 pools";
 const GROUP: &str = "apply-group-1";
 const SECOND_GROUP: &str = "apply-group-2";
 
-/// The rate card: the model priced per token, every open class explicit 0, no flat fee.
+/// The rate card and fees of the `pools:` block: the model priced per token, every declared class
+/// at the figure 1.5.5 billed it at (`common::llm_card`), no flat fee.
 fn rate_card() -> String {
     format!(
-        "rate_card:\n  {MODEL}: {{ input_utok: {INPUT_UTOK}, output_utok: {OUTPUT_UTOK}, units: {{ \
-         search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
-         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }}\nper_request_fee: 0\n"
+        "  rate_card:\n{}  fees: {{ per_request: 0 }}\n",
+        common::llm_card::lane(MODEL, INPUT_UTOK, OUTPUT_UTOK)
     )
 }
 
@@ -328,14 +323,12 @@ fn e2e_apply_keeps_priced_pools_served_and_priced_as_booted() {
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
     let node = Deployment::new("apply-keeps-pools")
         .keyless_provider(PROVIDER, "openai", &upstream.url(""))
-        .section(&format!("models:\n  {MODEL}:\n    provider: {PROVIDER}\n"))
         .section(&format!(
-            "pools:\n  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n"
+            "pools:\n  models:\n    {MODEL}:\n      provider: {PROVIDER}\n  \
+             {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback stand-in upstream\" }}\n{}",
+            rate_card()
         ))
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback stand-in upstream\" }\n",
-        )
-        .section(&rate_card())
         .boot();
 
     // Boot: the counts the node states, and the topology the operator reads.

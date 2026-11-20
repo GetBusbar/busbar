@@ -26,23 +26,15 @@ use e2e_support::{chat_answer, post_json, Deployment, Node, Scripted};
 const MODEL: &str = "admin-mutation-model";
 
 /// The LLM deployment the Console's live engine runs: one keyless loopback provider, the model,
-/// and a rate card pricing it per token (every open class explicit 0, no flat fee).
+/// and a rate card pricing it per token (every declared class priced, no flat fee).
 fn llm_node(tag: &str, upstream: &Scripted) -> Node {
     Deployment::new(tag)
         .keyless_provider("mock", "openai", &upstream.url(""))
-        .section(&format!("models:\n  {MODEL}:\n    provider: mock\n"))
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
-        )
         .section(&format!(
-            "rate_card:\n  {MODEL}: {{ input_utok: 2000, output_utok: 8000, units: {{ \
-             search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
-             images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-             guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-             guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-             guardrail_sensitive_information_policy_free_units: 0, \
-             guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-             guardrail_word_policy_units: 0 }} }}\nper_request_fee: 0\n"
+            "pools:\n  models:\n    {MODEL}:\n      provider: mock\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+             rate_card:\n{}  fees: {{ per_request: 0 }}\n",
+            common::llm_card::lane(MODEL, 2000, 8000)
         ))
         .boot()
 }

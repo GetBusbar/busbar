@@ -9,22 +9,6 @@ use crate::test_common as common;
 
 const AUDIENCE: &str = "api://admin-settings-audit";
 
-fn free_open_units() -> json::Value {
-    crate::dist_root_install::install();
-    let plane = busbar_kernel::plane_driver::registry::plane_decls()
-        .iter()
-        .find(|decl| decl.fallback)
-        .expect("the actual linked planes carry the fallback plane");
-    plane
-        .billable_classes
-        .iter()
-        .filter(|c| !plane.fee_units.contains(&c.class))
-        .map(|c| c.class)
-        .filter(|c| !busbar_contract::records::RESERVED_UNITS.contains(c))
-        .map(|c| (c, &0_u64))
-        .collect()
-}
-
 #[tokio::test]
 async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     const CHILD: &str = "BUSBAR_ADMIN_SETTINGS_PERSISTENCE_CHILD";
@@ -56,7 +40,6 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -91,9 +74,7 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     )]);
     document["providers"] =
         json::json!({ "test-provider": { "api_key": { "file": upstream_key } } });
-    document["models"] =
-        json::json!({ "m0": { "provider": "test-provider", "max_concurrent": 4 } });
-    document["pools"] = json::json!({ "p": { "members": [{ "model": "m0" }] } });
+    document["pools"] = json::json!({"models": { "m0": { "provider": "test-provider", "max_concurrent": 4 } }, "p": { "members": [{ "model": "m0" }] }});
     document["groups"] =
         json::json!({ "team": { "limits": [{ "budget": 20000, "per": "month" }] } });
     let config_path = dir.join("config.json");
@@ -146,10 +127,8 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
         .header("content-type", "application/json")
         .body(
             json::json!({
-                "per_request_fee": 7,
-                "rate_card": { "m0": {
-                    "input_utok": 1.5, "output_utok": 2.0, "units": free_open_units()
-                } },
+                "routing": { "default_policy_timeout_ms": 7 },
+                "health": { "default_probe_interval_secs": 45 },
                 "limits": { "tls_handshake_timeout_secs": 30 }
             })
             .to_string(),
@@ -168,18 +147,23 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(body["settings"]["per_request_fee"], 7);
+    assert_eq!(body["settings"]["routing"]["default_policy_timeout_ms"], 7);
     assert_eq!(body["settings"]["limits"]["tls_handshake_timeout_secs"], 30);
-    assert!(
-        body["settings"]["rate_card"]["m0"].is_object(),
-        "rate_card round-trips"
+    assert_eq!(
+        body["settings"]["health"]["default_probe_interval_secs"], 45,
+        "health round-trips"
     );
 
     let doc = busbar_kernel::config::overlay::read_async(&overlay)
         .await
         .expect("overlay written");
     let root = doc.root.expect("root section present");
-    assert_eq!(root.per_request_fee, Some(7));
+    assert_eq!(
+        root.routing
+            .as_ref()
+            .and_then(|r| r.default_policy_timeout_ms),
+        Some(7)
+    );
 
     let after = json::parse_value(
         &admin(client.get(format!("http://{addr}/api/v1/admin/info")))
@@ -212,15 +196,16 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
         .await
         .expect("disk reload");
         assert_eq!(
-            loaded.deploy.per_request_fee, 0,
-            "base config.json has no fee (the override lives only in the overlay)"
+            loaded.deploy.routing.default_policy_timeout_ms,
+            busbar_kernel::config::DEFAULT_POLICY_TIMEOUT_MS,
+            "base config.json sets no policy timeout (the override lives only in the overlay)"
         );
         if let Some(doc) = loaded.overlay_doc.as_ref() {
             busbar_kernel::config::overlay::apply_root_to_deploy(&mut loaded.deploy, doc)
                 .expect("the overlay applies");
         }
         assert_eq!(
-            loaded.deploy.per_request_fee, 7,
+            loaded.deploy.routing.default_policy_timeout_ms, 7,
             "the root overlay re-merges onto base at boot (survives a restart)"
         );
     }
@@ -275,7 +260,6 @@ async fn test_admin_v1_config_settings_process_level_flagged_reload_to_apply() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -303,9 +287,7 @@ async fn test_admin_v1_config_settings_process_level_flagged_reload_to_apply() {
     )]);
     document["providers"] =
         json::json!({ "test-provider": { "api_key": { "file": upstream_key } } });
-    document["models"] =
-        json::json!({ "m0": { "provider": "test-provider", "max_concurrent": 4 } });
-    document["pools"] = json::json!({ "p": { "members": [{ "model": "m0" }] } });
+    document["pools"] = json::json!({"models": { "m0": { "provider": "test-provider", "max_concurrent": 4 } }, "p": { "members": [{ "model": "m0" }] }});
     document["groups"] =
         json::json!({ "team": { "limits": [{ "budget": 20000, "per": "month" }] } });
     let config_path = dir.join("config.json");
@@ -354,7 +336,7 @@ async fn test_admin_v1_config_settings_process_level_flagged_reload_to_apply() {
                     "key": { "file": "/etc/busbar/tls/admin-key.pem" },
                     "client_ca": { "file": "/etc/busbar/tls/admin-ca.pem" }
                 },
-                "per_request_fee": 3
+                "routing": { "default_policy_timeout_ms": 3 }
             })
             .to_string(),
         )
@@ -381,7 +363,9 @@ async fn test_admin_v1_config_settings_process_level_flagged_reload_to_apply() {
         );
     }
     assert!(
-        !flagged.contains(&"per_request_fee"),
+        !flagged
+            .iter()
+            .any(|f| *f == "routing" || f.starts_with("routing.")),
         "a live-swappable field is NOT flagged: {flagged:?}"
     );
     assert!(
@@ -434,7 +418,6 @@ async fn test_admin_v1_config_settings_partial_update_preserves_prior() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -462,9 +445,7 @@ async fn test_admin_v1_config_settings_partial_update_preserves_prior() {
     )]);
     document["providers"] =
         json::json!({ "test-provider": { "api_key": { "file": upstream_key } } });
-    document["models"] =
-        json::json!({ "m0": { "provider": "test-provider", "max_concurrent": 4 } });
-    document["pools"] = json::json!({ "p": { "members": [{ "model": "m0" }] } });
+    document["pools"] = json::json!({"models": { "m0": { "provider": "test-provider", "max_concurrent": 4 } }, "p": { "members": [{ "model": "m0" }] }});
     document["groups"] =
         json::json!({ "team": { "limits": [{ "budget": 20000, "per": "month" }] } });
     let config_path = dir.join("config.json");
@@ -496,19 +477,14 @@ async fn test_admin_v1_config_settings_partial_update_preserves_prior() {
 
     let first = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
         .header("content-type", "application/json")
-        .body(
-            json::json!({ "rate_card": { "m0": {
-                "input_utok": 9.0, "units": free_open_units()
-            } } })
-            .to_string(),
-        )
+        .body(json::json!({ "health": { "default_probe_interval_secs": 9 } }).to_string())
         .send()
         .await
         .unwrap();
     assert_eq!(first.status().as_u16(), 200, "{:?}", first.text().await);
     let second = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
         .header("content-type", "application/json")
-        .body(json::json!({ "per_request_fee": 5 }).to_string())
+        .body(json::json!({ "routing": { "default_policy_timeout_ms": 5 } }).to_string())
         .send()
         .await
         .unwrap();
@@ -523,10 +499,13 @@ async fn test_admin_v1_config_settings_partial_update_preserves_prior() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(body["settings"]["per_request_fee"], 5, "new field set");
-    assert!(
-        body["settings"]["rate_card"]["m0"].is_object(),
-        "the earlier rate_card override is preserved by the partial update"
+    assert_eq!(
+        body["settings"]["routing"]["default_policy_timeout_ms"], 5,
+        "new field set"
+    );
+    assert_eq!(
+        body["settings"]["health"]["default_probe_interval_secs"], 9,
+        "the earlier health override is preserved by the partial update"
     );
 
     handle.abort();
@@ -554,7 +533,6 @@ async fn test_admin_v1_config_settings_put_refuses_retired_persist_without_store
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -582,9 +560,7 @@ async fn test_admin_v1_config_settings_put_refuses_retired_persist_without_store
     )]);
     document["providers"] =
         json::json!({ "test-provider": { "api_key": { "file": upstream_key } } });
-    document["models"] =
-        json::json!({ "m0": { "provider": "test-provider", "max_concurrent": 4 } });
-    document["pools"] = json::json!({ "p": { "members": [{ "model": "m0" }] } });
+    document["pools"] = json::json!({"models": { "m0": { "provider": "test-provider", "max_concurrent": 4 } }, "p": { "members": [{ "model": "m0" }] }});
     document["groups"] =
         json::json!({ "team": { "limits": [{ "budget": 20000, "per": "month" }] } });
     let config_path = dir.join("config.json");
@@ -635,8 +611,8 @@ async fn test_admin_v1_config_settings_put_refuses_retired_persist_without_store
         json::json!("yes"),
     ] {
         for body in [
-            json::json!({"per_request_fee": 7, "persist": value}),
-            json::json!({"document_patch": {"set": {"/per_request_fee": 7}}, "persist": value}),
+            json::json!({"routing": {"default_policy_timeout_ms": 7}, "persist": value}),
+            json::json!({"document_patch": {"set": {"/routing/default_policy_timeout_ms": 7}}, "persist": value}),
         ] {
             let put = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
                 .json(&body)
@@ -687,7 +663,6 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -715,9 +690,7 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
     )]);
     document["providers"] =
         json::json!({ "test-provider": { "api_key": { "file": upstream_key } } });
-    document["models"] =
-        json::json!({ "m0": { "provider": "test-provider", "max_concurrent": 4 } });
-    document["pools"] = json::json!({ "p": { "members": [{ "model": "m0" }] } });
+    document["pools"] = json::json!({"models": { "m0": { "provider": "test-provider", "max_concurrent": 4 } }, "p": { "members": [{ "model": "m0" }] }});
     document["groups"] =
         json::json!({ "team": { "limits": [{ "budget": 20000, "per": "month" }] } });
     let config_path = dir.join("config.json");
@@ -871,7 +844,7 @@ async fn test_admin_v1_config_settings_restart_only_refused_on_ephemeral_store()
     let response = client
         .put(&endpoint)
         .header("If-Match", format!("\"{}\"", before.config_version))
-        .json(&json::json!({"per_request_fee": 3}))
+        .json(&json::json!({"routing": {"default_policy_timeout_ms": 3}}))
         .send()
         .await
         .unwrap();

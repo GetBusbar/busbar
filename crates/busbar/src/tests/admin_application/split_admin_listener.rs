@@ -26,7 +26,6 @@ async fn split_admin_listener_no_double_exposure() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -52,8 +51,7 @@ async fn split_admin_listener_no_double_exposure() {
     document["providers"] = json::json!({
         "test-provider": { "api_key": { "file": upstream_key } },
     });
-    document["models"] = json::json!({ "test-model": { "provider": "test-provider" } });
-    document["pools"] = json::json!({ "pa": { "members": [{ "model": "test-model" }] } });
+    document["pools"] = json::json!({"models": { "test-model": { "provider": "test-provider" } }, "pa": { "members": [{ "model": "test-model" }] }});
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &document,
         &crate::root::boot::axis_test_grammar(),

@@ -10,7 +10,7 @@ use crate::config::grammar::{Item, ItemKind, Standing};
 use crate::config::resolve;
 use std::collections::HashMap;
 
-const BASE: &str = "providers: {}\nmodels: {}\npools: {}\n";
+const BASE: &str = "providers: {}\n";
 
 fn grammar(instances: &[&str]) -> Grammar {
     Grammar::new(Default::default(), Default::default(), Vec::new()).with_items(
