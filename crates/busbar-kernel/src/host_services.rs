@@ -3860,7 +3860,8 @@ impl KernelServices {
         })
     }
 
-    fn trust_state(&self, caller: &Caller, counterparty: &str) -> Stored {
+    /// `trust.state`: the kernel's trust state of `counterparty` and its items.
+    pub fn trust_state(&self, caller: &Caller, counterparty: &str) -> Stored {
         let all = self.trust.rows();
         let rows = || {
             all.iter().filter(|r| {
