@@ -35,6 +35,7 @@ pub use evolve::{
     evolve_with, has_step, initial_cursor, published, Manifest, Publication, RecordStep,
     CURSOR_KEY, RECORD_FORMAT, RECORD_STEPS,
 };
+use legacy_rows::{Fold, Read, ReadKey, Totals};
 use units::LegacyColumns;
 
 /// The most rows one page (one commit) carries.
