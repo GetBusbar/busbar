@@ -8,5 +8,8 @@ pub(crate) mod ledger;
 pub(crate) mod persistence;
 pub(crate) mod principal_transition;
 pub(crate) mod runtime;
+pub(crate) mod self_serve;
 pub(crate) mod state;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_recorders;
 pub mod unit_checkpoint_store;

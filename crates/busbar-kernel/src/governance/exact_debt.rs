@@ -106,39 +106,6 @@ impl ExactUsageDelta {
             .checked_add(change)
             .expect("raw debt exceeds Count range");
     }
-    /// [`Self::unit`] for the dated row of `model` in `era`, whose name is `era SEP model`: an
-    /// existing row is found by its parts, and the dated name is built only for a new row, which
-    /// keeps it.
-    fn unit_in_era(&mut self, era: &str, model: &str, unit: &str, change: i128) {
-        if change == 0 {
-            return;
-        }
-        let position = crate::off_path::governance::runtime::exact_debt_era_model_index(
-            &self.models,
-            era,
-            ERA_MODEL_SEP,
-            model,
-        );
-        let row = match position {
-            Some(position) => &mut self.models[position],
-            None => {
-                self.models.push(ExactModelDelta {
-                    model: crate::off_path::governance::runtime::exact_debt_era_model(
-                        era,
-                        ERA_MODEL_SEP,
-                        model,
-                    ),
-                    scale: COUNT_SCALE,
-                    usage_units: BTreeMap::new(),
-                });
-                self.models.last_mut().expect("just inserted raw model")
-            }
-        };
-        let slot = row.usage_units.entry(unit.into()).or_default();
-        *slot = slot
-            .checked_add(change)
-            .expect("raw debt exceeds Count range");
-    }
     fn subtract_unit(&mut self, model: &str, unit: &str, count: i128) -> Option<()> {
         if let Some(position) =
             crate::off_path::governance::runtime::exact_debt_model_index(&self.models, model)
@@ -444,7 +411,14 @@ impl SegmentedUsage {
             UsageSegment::Unit { model, unit, era } => {
                 plain.unit(model, unit, count);
                 if let Some(era) = era {
-                    dated.unit_in_era(era, model, unit, count);
+                    crate::off_path::governance::runtime::exact_debt_unit_in_era(
+                        &mut dated,
+                        era,
+                        ERA_MODEL_SEP,
+                        model,
+                        unit,
+                        count,
+                    );
                 }
             }
         }
@@ -1080,13 +1054,13 @@ impl GovState {
     }
 
     pub(super) async fn resume_budget_flushes(&self, final_flush: bool) -> (usize, Vec<String>) {
-        let flights = crate::off_path::governance::runtime::exact_debt_flights(
-            self.budget_flushes
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .values(),
-        );
-        self.resume_budget_flush_list(flights, final_flush).await
+        crate::off_path::governance::runtime::exact_debt_resume_flights(
+            self,
+            &self.budget_flushes,
+            None,
+            final_flush,
+        )
+        .await
     }
 
     pub(super) async fn resume_budget_flush_list(
@@ -1094,31 +1068,25 @@ impl GovState {
         flights: Vec<Arc<BudgetFlushFlight>>,
         final_flush: bool,
     ) -> (usize, Vec<String>) {
-        crate::off_path::governance::runtime::exact_debt_resume_flights(self, flights, final_flush)
-            .await
+        crate::off_path::governance::runtime::exact_debt_resume_flights(
+            self,
+            &self.budget_flushes,
+            Some(flights),
+            final_flush,
+        )
+        .await
     }
 
     pub(super) async fn settle_budget_flush_for_delete_async(
         &self,
         bucket: &str,
     ) -> RecordStoreResult<()> {
-        let flights = crate::off_path::governance::runtime::exact_debt_bucket_flights(
-            &self
-                .budget_flushes
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()),
+        crate::off_path::governance::runtime::exact_debt_settle_bucket_flights(
+            self,
+            &self.budget_flushes,
             bucket,
-        );
-        for flight in flights {
-            if let (_, Some(error)) = self.drive_budget_flush_flight(&flight, false).await {
-                return Err(error);
-            }
-        }
-        if self.has_unsettled_raw_bucket(bucket)? {
-            return Err(RecordStoreError(
-                "deletion requires confirmed raw usage custody".into(),
-            ));
-        }
+        )
+        .await?;
         // FEE-DEBT r1: a live native fee observer still owns this original cell; deletion
         // reports it unresolved instead of discarding the frontier it depends on.
         if self
