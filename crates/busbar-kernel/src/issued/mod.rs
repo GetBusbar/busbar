@@ -143,7 +143,10 @@ impl KeyCarriers {
             if name.is_empty()
                 || name.len() > MAX_CARRIER_FIELD
                 || !name.bytes().all(|byte| {
-                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || byte == b'-'
+                        || byte == b'_'
                 })
             {
                 return Err(format!(

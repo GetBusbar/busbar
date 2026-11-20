@@ -16,7 +16,10 @@ fn facts(audience: Option<&str>, live_until_s: Option<u64>) -> VerdictFacts<'_> 
 #[test]
 fn a_bound_route_admits_only_the_exact_stated_audience() {
     let route = Some("https://gw.example/m");
-    assert_eq!(judge(&facts(Some("https://gw.example/m"), None), route, NOW), Ok(()));
+    assert_eq!(
+        judge(&facts(Some("https://gw.example/m"), None), route, NOW),
+        Ok(())
+    );
     for other in [
         Some("https://gw.example/m/"),
         Some("https://gw.example/M"),
