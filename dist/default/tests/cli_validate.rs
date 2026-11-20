@@ -2273,7 +2273,8 @@ fn validate_token_url(token_url: &str, stamped: bool, acceptance: bool) -> (i32,
 #[test]
 fn validate_refuses_an_http_token_url_on_any_host() {
     for stamped in [true, false] {
-        let (code, out) = validate_token_url("http://token.example.com/oauth2/token", stamped, false);
+        let (code, out) =
+            validate_token_url("http://token.example.com/oauth2/token", stamped, false);
         assert_ne!(code, 0, "stamped={stamped}: {out}");
         assert!(
             out.contains("BUSBAR-3160"),
@@ -2301,7 +2302,10 @@ fn validate_accepts_a_loopback_http_token_url_under_the_providers_acceptance() {
         let (code, out) = validate_token_url(url, true, true);
         assert_eq!(code, 0, "{url}: the provider's acceptance admits it: {out}");
         let (code, out) = validate_token_url(url, false, false);
-        assert_eq!(code, 0, "{url}: the upgrade carries 1.5.5's loopback token_url: {out}");
+        assert_eq!(
+            code, 0,
+            "{url}: the upgrade carries 1.5.5's loopback token_url: {out}"
+        );
     }
 }
 
