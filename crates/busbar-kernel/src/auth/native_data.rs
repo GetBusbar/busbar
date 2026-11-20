@@ -1494,6 +1494,13 @@ impl DataAuthorization {
         &self.key
     }
 
+    /// When the standing this request was admitted on ends (Unix seconds; `None` = no expiry):
+    /// the key row's `expires_at`, or the expiry of the core-signed token that admitted it,
+    /// whichever is first. A live request goes on no longer than a new one would be admitted.
+    pub fn standing_until(&self) -> Option<u64> {
+        self.prepared.standing_until(&self.key)
+    }
+
     /// The verified identity: what the plane is given in place of the credential.
     pub fn identity(&self) -> &busbar_ports::auth::Identity {
         self.prepared.identity()
@@ -2252,9 +2259,12 @@ pub async fn verify_core_key(
         super::native_admin::NativeReplayClaim::Inconsistent => return Err(DataRefused::Binding),
     }
     binding.check_live().map_err(|_| DataRefused::Cancelled)?;
+    let key = key.ok_or(DataRefused::Policy)?;
+    let until = prepared.standing_until(&key);
     Ok(crate::inbound::native::CoreKeyAuthorization::new(
         Arc::clone(binding),
-        key.ok_or(DataRefused::Policy)?,
+        key,
+        until,
         lease,
     ))
 }
