@@ -288,6 +288,24 @@ impl Output {
         self.taken = 0;
     }
 
+    /// IDLE RELEASE (owner's ruling: keep while active, release when idle): between answers, the
+    /// block (wiped by its drop) and then its whole charge go; the next answer makes one again.
+    /// A buffer that still holds bytes is never let go here: that is an [`Held`] and nothing changes.
+    pub(crate) fn release_idle(&mut self) -> Result<(), Held> {
+        if self.bytes.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
+            return Err(Held);
+        }
+        self.release();
+        self.taken = 0;
+        Ok(())
+    }
+
+    /// Whether a block is made (tests only).
+    #[cfg(test)]
+    pub(crate) fn is_made(&self) -> bool {
+        self.bytes.is_some()
+    }
+
     /// The whole block, written or not (tests only: the wipe proofs read it).
     #[cfg(test)]
     pub(crate) fn allocation(&self) -> Option<&[u8]> {
