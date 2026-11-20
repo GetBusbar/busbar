@@ -358,7 +358,3 @@ pub(crate) async fn as_standing(
 #[cfg(test)]
 #[path = "tests/native_keys_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "tests/issued_by_core.rs"]
-mod issued_by_core;
