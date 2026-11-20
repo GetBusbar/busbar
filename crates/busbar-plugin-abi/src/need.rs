@@ -77,6 +77,9 @@ pub mod op {
     pub const RECORD: u32 = 8;
     /// Round 29 (auth v4 provisioning, §8.3 `serve`): one kernel directory operation (`dir::*`).
     pub const DIRECTORY: u32 = 9;
+    /// 1.6 growth: append bytes to a file destination granted to this instance (`{"$dest": n}` in its config).
+    /// Core owns the path, rotation and pruning by its own policy; the plugin never sees the path or a handle.
+    pub const APPEND: u32 = 10;
 }
 /// Round 29: the DIRECTORY Need (dev's seven `directory.*` host services, busbar-contract abi/host/directory.rs at
 /// f6e2cf05d7, same numbers and caps, as one Need). NeedRec.flags = `op | kind << KIND_SHIFT | apply << APPLY_SHIFT
@@ -174,6 +177,7 @@ pub mod need_flag {
 /// under `guard::judged_class(stated, configured)` (§12.1); the plugin never learns the verdict's reason.
 pub mod egress {
     pub const DEFAULT: u32 = 0;
+    /// A dial to an entry of the core providers library (a named upstream data source, any kind).
     pub const PROVIDER: u32 = 1;
     pub const OPERATOR_INFRASTRUCTURE: u32 = 2;
     pub const OPEN_WEB: u32 = 3;

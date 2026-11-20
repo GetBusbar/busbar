@@ -458,7 +458,7 @@ fn key_meta(k: &VirtualKey) -> Value {
     meta
 }
 
-/// The shape `issue_aws_credential` mints with (IF §12.8): the declaring auth plugin's D_ISSUED_SHAPE, read from
+/// The shape an issued credential mints with (IF §12.8): the declaring auth plugin's D_ISSUED_SHAPE, read from
 /// the kernel's `IssuedShapes`, never from the plugin's statement marks. No admitted plugin declaring `kind`
 /// answers core's refusal text. Minting is unchanged: CSPRNG through `busbar_crypto`, every symbol after the
 /// prefix with equal weight.
