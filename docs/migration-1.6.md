@@ -232,6 +232,12 @@ that lack that binding. This explicitly preserves access 1.5.5 admitted without 
 prints a warning. Review and narrow it: the empty binding grants every pool without a group
 or budget. Keep any deliberately configured per-role restrictions.
 
+A binding or stored key that states `allowed_pools` is scoped: a scoped grant reaches only the kinds it
+states. To keep the reach 1.5.5 gave it, the migrator writes `allowed_<kind>s: ["*"]` for every other
+kind 1.5.5 served to it (one warning per binding; the report gives the count and kinds). A key or
+binding with no `allowed_*` stays unscoped (everything). See the grant rule in
+[configuration](configuration.md#authrole_bindings-provider-scoped-role-policy).
+
 Hook definitions use `module:` and `phase: [...]`. Old overlay hooks are converted from
 `plugin:` and `at:` during folding. For authored configuration or API requests, use the current
 spellings; for example, `at: response` becomes `phase: [response]`. Read `fires_at` for effective

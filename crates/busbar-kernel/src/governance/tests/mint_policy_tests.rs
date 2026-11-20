@@ -134,7 +134,13 @@ fn mint_ceiling_wildcard_is_only_the_sole_member() {
     }];
     assert!(
         wildcard
-            .check_mint(&MintRequest::new(&roles, Some(&other_kind), DAY, true, None))
+            .check_mint(&MintRequest::new(
+                &roles,
+                Some(&other_kind),
+                DAY,
+                true,
+                None
+            ))
             .is_err(),
         "a wildcard of one kind is not a grant of another: an unstated kind is none"
     );
