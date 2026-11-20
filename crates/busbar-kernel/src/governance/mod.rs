@@ -1242,12 +1242,7 @@ pub fn grant_scopes(
 /// kind that plane declares ([`crate::plane_grants::grant::grant_kinds`]). `allowed_pools` is the
 /// named pool grant, never a plane grant here; any other spelling grants nothing (`None`).
 pub fn plane_grant_kinds(field: &str) -> Option<Vec<String>> {
-    let kinds: Vec<String> = crate::plane_grants::grant::grant_kinds(field)?
-        .iter()
-        .filter(|kind| **kind != "pool")
-        .map(|kind| (*kind).to_string())
-        .collect();
-    (!kinds.is_empty()).then_some(kinds)
+    crate::off_path::governance::state::mod_plane_grant_kinds(field)
 }
 
 /// Whether `field` has the shape of a plane grant: `allowed_` and a nonempty root term, other than

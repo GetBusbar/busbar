@@ -549,10 +549,13 @@ impl RecoveryBook {
         }
         let missing = || store_error("recovery keep batch result missing");
         let Some(sink) = self.sink.get() else {
-            return events
-                .iter()
-                .map(|_| Err(store_error("recovery Store is not attached")))
-                .collect();
+            let mut refused = Vec::with_capacity(events.len());
+            refused.extend(
+                events
+                    .iter()
+                    .map(|_| Err(store_error("recovery Store is not attached"))),
+            );
+            return refused;
         };
         let mut out: Vec<Option<super::RecordStoreResult<()>>> = Vec::with_capacity(events.len());
         out.resize_with(events.len(), || None);
@@ -602,9 +605,12 @@ impl RecoveryBook {
             }
         }
         drop(running);
-        out.into_iter()
-            .map(|answer| answer.unwrap_or_else(|| Err(missing())))
-            .collect()
+        let mut answers = Vec::with_capacity(out.len());
+        answers.extend(
+            out.into_iter()
+                .map(|answer| answer.unwrap_or_else(|| Err(missing()))),
+        );
+        answers
     }
 
     /// `keep`'s bookkeeping before the sink call: `None` when the event is already selected with

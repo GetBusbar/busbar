@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use super::REVOCATION_SYNC_TTL_SECS;
 
-/// The live cuts of each subject, each with its watch id.
-type Watchers = HashMap<Box<str>, Vec<(u64, Weak<RevocationCut>)>>;
+/// The live cuts of each subject, by watch id: a watch is listed in id order and dropped by its id.
+type Watchers = HashMap<Box<str>, std::collections::BTreeMap<u64, Weak<RevocationCut>>>;
 
 pub(crate) struct RevocationSync {
     /// This sync itself, for the refresher's call (it hands `&self`; a refresh needs the `Arc`).
@@ -94,7 +94,7 @@ impl Drop for RevocationWatch {
         };
         let mut watchers = sync.watchers.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(listed) = watchers.get_mut(&self.subject) {
-            listed.retain(|(id, _)| *id != self.id);
+            listed.remove(&self.id);
             if listed.is_empty() {
                 watchers.remove(&self.subject);
             }
@@ -187,7 +187,7 @@ impl RevocationSync {
         watchers
             .entry(sub.into())
             .or_default()
-            .push((id, Arc::downgrade(cut)));
+            .insert(id, Arc::downgrade(cut));
         if self.contains(sub) {
             cut.fire(sub);
         }
