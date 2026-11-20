@@ -54,7 +54,7 @@ async fn a_reload_carries_the_servers_records_sessions_and_key() {
         .await
         .expect("the store keeps the session");
     first
-        .stake(&session, "request-1".to_string(), true)
+        .stake(&session, crate::consent::Key::of("request-1"), true)
         .await
         .expect("the store keeps the answer");
     let key = first.server().jwks();
@@ -91,7 +91,9 @@ async fn a_reload_carries_the_servers_records_sessions_and_key() {
         );
     }
     assert!(
-        second.is_staked(&session, "request-1").await,
+        second
+            .is_staked(&session, &crate::consent::Key::of("request-1"))
+            .await,
         "the operator's consent session and its staked answer survive the reload"
     );
     assert_eq!(
