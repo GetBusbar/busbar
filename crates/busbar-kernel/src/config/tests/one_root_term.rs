@@ -328,7 +328,7 @@ fn a_planes_own_member_naming_a_dialect_it_does_not_state_is_refused() {
     .expect("a member whose dialect its plane does not state is refused")
     .join("\n");
     assert!(
-        errors.contains("dec.m1"),
+        errors.contains("dec.models.m1"),
         "the refusal names the member: {errors}"
     );
 }
