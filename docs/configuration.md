@@ -674,7 +674,6 @@ other limit's.
 ---
 
 ### `rate_card` and `per_request_fee`
-### `rate_card` and `per_request_fee`
 
 Each plane declares its billable units and records a count per unit; core prices `count x rate_card[plane][unit]` from the card under the plane's root block (`<term>.rate_card`, `<term>.fees.per_request`), see [per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). The model plane's per-model card and its legacy `*_utok` spelling are documented in [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#rate_card-and-per_request_fee).
 
