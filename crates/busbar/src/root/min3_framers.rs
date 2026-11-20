@@ -280,10 +280,16 @@ pub(crate) fn listing() -> Result<Vec<String>, String> {
 }
 
 /// What the connector needs to know of a carrier's framing: whether it frames messages, and the head lines it
-/// writes itself on its opening. PHASE-1 BRIDGE (ARCH-E12): the transport kind 2.1 states both in its describe
-/// (`D_MESSAGES`, `D_OWNED_HEAD`); until the port exposes them (NEEDS, E01) they are read off the carrier the
-/// plane interface still numbers, and this function goes with `CARRIER_WEBSOCKET` in phase 2.
-fn declared_framing(carrier: u32) -> (bool, Arc<[Box<str>]>) {
+/// writes itself on its opening, AS THE TRANSPORT DECLARES THEM (transport 2.1 `D_MESSAGES`, `D_OWNED_HEAD`).
+/// PHASE-1 BRIDGE (ARCH-E12): an image built before 2.1 declares neither; for it alone the facts its carrier
+/// number stood for are used. The bridge goes with `CARRIER_WEBSOCKET` in phase 2, once every transport repins.
+fn declared_framing(
+    carrier: u32,
+    port: &dyn busbar_ports::transport::TransportPort,
+) -> (bool, Arc<[Box<str>]>) {
+    if port.messages() || !port.owned_head().is_empty() {
+        return (port.messages(), Arc::from(port.owned_head()));
+    }
     if carrier == CARRIER_WEBSOCKET {
         (
             true,
@@ -372,7 +378,7 @@ impl NativeFramers {
             .iter()
             .filter_map(|(carrier, _)| {
                 self.for_carrier(*carrier).ok().map(|one| {
-                    let (messages, owned_head) = declared_framing(*carrier);
+                    let (messages, owned_head) = declared_framing(*carrier, &*one.port);
                     busbar_core_connector::native_dial::NativeCarrier {
                         instance: Arc::clone(&one.instance),
                         port: Arc::clone(&one.port),
