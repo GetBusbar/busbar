@@ -100,7 +100,9 @@ pub enum Refusal {
     Verify,
     /// The patch writer could not keep the operator's text at a path (a proof failed); VERIFY.
     Authored(String),
-    /// A shape no release this busbar upgrades from wrote.
+    /// A shape no release this busbar upgrades from wrote: one older than 1.5.5 inside format 0
+    /// ([`UPGRADE_FIRST`]), or a format below the window's floor
+    /// (`busbar_contract::upgrade::OLDEST_FORMAT`), with the route `upgrade::window` computes.
     Unsupported(String),
     /// The config, its directory or the environment must change first.
     Config(String),
@@ -131,7 +133,9 @@ impl fmt::Display for Refusal {
                 f,
                 "NEWER: config.yaml has `{STAMP_KEY}: {found}`, written by a newer busbar; this \
                  busbar reads `{STAMP_KEY}: {CONFIG_FORMAT}`. Boot the newer busbar, or restore the \
-                 config.yaml this one wrote"
+                 config.yaml this one wrote, which the newer busbar kept beside it as \
+                 config.yaml{}",
+                busbar_contract::upgrade::backup_suffix(CONFIG_FORMAT)
             ),
             Self::Verify => write!(
                 f,
