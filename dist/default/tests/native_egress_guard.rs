@@ -831,14 +831,15 @@ struct AuthRig {
     names: Names,
     opened: AtomicUsize,
     _network: ServingConnector,
-    _process: busbar_plugin_loader::process::ProcessResources,
 }
 
 impl AuthRig {
     fn new(destinations: &Destinations) -> Self {
         let runtime = runtime();
-        let process =
-            busbar_plugin_loader::process::ProcessResources::new().expect("the process resources");
+        // The process's one set of plugin resources (its sinks are installed once per process), the one every
+        // harness in this binary shares.
+        let process = busbar_plugin_loader::test_host::shared_process()
+            .unwrap_or_else(|e| panic!("the process resources: {e}"));
         let mut sugars = Sugars::default();
         sugars
             .declare(
@@ -900,7 +901,6 @@ impl AuthRig {
             names,
             opened: AtomicUsize::new(0),
             _network: network,
-            _process: process,
         }
     }
 
