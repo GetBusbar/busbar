@@ -214,14 +214,6 @@ impl Caller {
 
 /// Stage filler records until the journal's custody buffer refuses one for its budget; returns how
 /// many records the buffer then holds. Synchronous: no task of this runtime runs meanwhile.
-/// A progress line on the child's stderr: where the exercise is and what the journal holds.
-fn step(name: &str, journal: &RuntimeJournal) {
-    eprintln!(
-        "P107 step: {name}: {} records held",
-        journal.pending_records()
-    );
-}
-
 fn fill(journal: &RuntimeJournal) -> usize {
     let mut index: u32 = 0;
     loop {
