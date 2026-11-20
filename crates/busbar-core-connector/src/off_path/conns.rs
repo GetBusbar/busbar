@@ -51,7 +51,7 @@ fn seal_registration<V>(members: &mut BTreeMap<String, V>, member: &str, sealed:
 impl crate::Connector {
     /// [`DeclaredConns::declare`](busbar_contract::conn::DeclaredConns::declare): the need recorded
     /// over the entry serving its scheme, its target judged, or the refusal and its reason kept.
-    pub(crate) fn declare_need(
+    pub(crate) fn declare_read_need(
         &self,
         owner: InstanceId,
         need: NeedId,
