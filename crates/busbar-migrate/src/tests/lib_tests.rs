@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
-use crate::scratch::{accept, facts, Scratch};
+use crate::scratch::{accept, facts, Scratch, CARRIED_LISTEN};
 
 /// A 1.5.5 deployment whose core sections 1.6.0 reads unchanged (it names its store: AGREED QM2
 /// writes the block a store-less 1.5.5 config implied, which red (j) pins).
