@@ -27,7 +27,7 @@ use busbar_kernel::audit_ring as audit;
 use busbar_kernel::config::parse::parse_duration_secs;
 use busbar_kernel::diagnostics::{
     diag_debug, diag_error, ADMIN_CREATEKEY_MALFORMED_BODY, ADMIN_STORE_OPERATION_FAILED,
-    ADMIN_STORE_TASK_JOIN_FAILED, ADMIN_UPDATEKEY_MALFORMED_BODY, CREATEKEY_UNKNOWN_POOL,
+    ADMIN_STORE_TASK_JOIN_FAILED, ADMIN_UPDATEKEY_MALFORMED_BODY,
 };
 use busbar_kernel::governance::{NewKeySpec, VirtualKey};
 
@@ -1199,22 +1199,6 @@ async fn create_key_owned(
     };
 
     let allowed_pools = req.allowed_pools;
-    for pool in allowed_pools.iter().flatten() {
-        if !app
-            .engine_tables_view()
-            .pools()
-            .iter()
-            .any(|(n, _)| *n == pool.as_str())
-        {
-            diag_debug!(
-                CREATEKEY_UNKNOWN_POOL,
-                pool = %pool,
-                key_name = %req.name,
-                "create_key: allowed_pools entry names no configured pool (possible typo; \
-                 key still created - configure the pool later to activate this entry)"
-            );
-        }
-    }
 
     if req.group.is_none() && req.parent.is_some() {
         return key_err(
