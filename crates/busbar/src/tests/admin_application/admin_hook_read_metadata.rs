@@ -105,7 +105,6 @@ async fn test_admin_v1_hooks_read_surface() {
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -312,7 +311,6 @@ async fn test_admin_v1_plugins_catalog_by_type() {
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -534,7 +532,6 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -560,7 +557,7 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
         .expect("actual provider definition"),
     )]);
     document["providers"] = json::json!({"prov":{"api_key":{"file":upstream_key}}});
-    document["models"] = json::json!({"m":{"provider":"prov"}});
+    document["pools"]["models"] = json::json!({"m":{"provider":"prov"}});
     document["pools"]["p"] = json::json!({"members":[{"model":"m"}]});
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &document,

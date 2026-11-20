@@ -28,7 +28,6 @@ async fn test_admin_v1_auth_read_keys_chain_reports_closed() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -124,7 +123,6 @@ async fn test_admin_v1_get_single_key() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -256,7 +254,6 @@ async fn minting_a_recoverable_credential_without_a_signing_key_is_refused_and_s
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

@@ -36,7 +36,6 @@ async fn admin_api(
     let operator = busbar_kernel::config::operator_provider();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -189,7 +188,6 @@ async fn install_rejects_bad_filenames() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -294,7 +292,6 @@ async fn inspect_verdicts_refuse_malformed_archives_without_publication() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},

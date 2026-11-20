@@ -39,7 +39,6 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

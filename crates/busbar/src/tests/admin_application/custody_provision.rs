@@ -85,7 +85,6 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
             "groups": { "team": {} },
@@ -272,7 +271,6 @@ async fn auto_provision_stops_at_the_group_ceiling() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://admin-group-ceiling") }
         },
