@@ -87,7 +87,30 @@ test_libs() { # test_libs [name...]: the named libraries, or every row of the ta
   if [ "$want" = "  " ] || [ "${want#* recording-plane }" != "$want" ]; then
     test_recording_plane || { echo "test-libs: recording-plane (BUSBAR_TEST_PLANE_RECORDING_CDYLIB) NOT provisioned"; failed=1; }
   fi
+  # The issuer-squat plane is built from this tree: with every row, or when named.
+  if [ "$want" = "  " ] || [ "${want#* issuer-squat-plane }" != "$want" ]; then
+    test_issuer_squat_plane || { echo "test-libs: issuer-squat-plane (BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB) NOT provisioned"; failed=1; }
+  fi
   return "$failed"
+}
+
+# The SDK test kit's issuer-squat plane image (crates/busbar-plugin-test/tests/fixtures/issuer_squat_plane.rs;
+# ISSUER-PATH-RESERVE, OAUTH-CORE S12): its one route claims the issuer's `POST /token`, so dist/default's
+# issuer_path_reserved test shows boot refusing a plane on an issuer path. Built from this tree in the debug profile,
+# in the recording plane's target directory (one SDK test kit build); the test stages it signed under the fixture
+# publisher. Never a row of dist/default and never a release artifact. Writes BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB
+# and its ci-reports/house/issuer-squat-plane.sha256.
+test_issuer_squat_plane() {
+  local root out image
+  root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
+  out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test --example issuer_squat_plane --target-dir "$out" || return 1
+  image=$out/debug/examples/libissuer_squat_plane.so
+  test -f "$image" || { echo "test-libs: busbar-plugin-test built no $image"; return 1; }
+  export BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB=$image
+  mkdir -p "$root/ci-reports/house"
+  sha256sum "$image" > "$root/ci-reports/house/issuer-squat-plane.sha256"
+  echo "test-libs: BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB=$image (built from this tree; not shipping evidence)"
 }
 
 # The SDK test kit's recording plane image (crates/busbar-plugin-test/tests/fixtures/recording_plane.rs; OWED-095

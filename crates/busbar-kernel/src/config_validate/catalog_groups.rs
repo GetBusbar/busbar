@@ -80,7 +80,7 @@ pub(super) fn any_passthrough(cfg: &RootCfg) -> bool {
 }
 
 /// The fallback group `name` names, when it names one by `on_exhausted: { fallback_pool }`.
-fn fallback_target<'a>(pool: &'a PoolCfg) -> Option<&'a str> {
+fn fallback_target(pool: &PoolCfg) -> Option<&str> {
     match pool.on_exhausted.as_ref()? {
         crate::config::OnExhaustedCfg::FallbackPool(target) => Some(target),
         _ => None,

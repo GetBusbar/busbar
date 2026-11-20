@@ -171,9 +171,8 @@ async fn send(
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the answer's body is readable");
-    let body = busbar_contract::json::parse_value(&bytes).unwrap_or_else(|_| {
-        busbar_contract::json::Value::from(String::from_utf8_lossy(&bytes).into_owned())
-    });
+    let body = busbar_contract::json::parse_value(&bytes)
+        .unwrap_or_else(|_| busbar_contract::json::Value::from(String::from_utf8_lossy(&bytes)));
     (status, body)
 }
 

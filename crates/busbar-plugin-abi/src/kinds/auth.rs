@@ -170,6 +170,14 @@ crate::kind! {
             /// 1.6 growth, describe: nested TEXT style word (one of D_OUTBOUND_STYLE), TEXT JSON Schema of that
             /// style's binding settings. At most one per style.
             D_STYLE_SCHEMA = 0x018B;
+            /// 1.6 growth, describe: TEXT style word (one of D_OUTBOUND_STYLE), at most one per style: this image's
+            /// `check` judges that style's credential when core hands it resolved. For a binding of that style,
+            /// `busbar --validate` runs one more DRY_RUN `check` in which every D_SECRET_PATH node is bound as a
+            /// D_REF_PATH node (the resolved value as a JSON string, registered in the instance's scrub set);
+            /// the check makes no Need and no host call. A REFUSED answer is shown as the provider's
+            /// credential refusal with the image's text. Core never reads the credential itself; an image
+            /// that states no such item is never called this way.
+            D_JUDGE_CREDENTIAL = 0x018C;
             /// 1.6 growth, verify input in record form: V_METHOD (TEXT), V_URL (TEXT, the absolute URL as the
             /// client addressed it), V_FIELD* (pair shape: each presented carrier this instance declared, proof
             /// fields included, and nothing else).

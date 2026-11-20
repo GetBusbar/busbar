@@ -48,6 +48,8 @@ pub(super) struct State {
     pub proxy: Option<Arc<ProxyChoice>>,
     pub resolution: ProxyResolution,
     pub observations: Arc<Observations>,
+    /// The admitted client transports a FETCH rides once the root hands them over (CC-44), set once.
+    pub carried: std::sync::OnceLock<super::net::Carried>,
     maintenance: tokio::task::JoinHandle<()>,
 }
 
@@ -68,6 +70,7 @@ impl State {
             proxy: inputs.proxy,
             resolution: inputs.resolution,
             observations: inputs.observations,
+            carried: std::sync::OnceLock::new(),
             maintenance,
         })
     }
