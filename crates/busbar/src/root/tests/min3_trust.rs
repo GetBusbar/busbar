@@ -76,7 +76,9 @@ fn plane() -> Caller<'static> {
 }
 
 /// A real book over a memory-backed durable record, `a2a` admitted with `entries`.
-async fn admitted(entries: Vec<(String, busbar_kernel::trust::section::TrustEntry)>) -> CoreTrustBook {
+async fn admitted(
+    entries: Vec<(String, busbar_kernel::trust::section::TrustEntry)>,
+) -> CoreTrustBook {
     let record = DemotionRecord::default();
     record
         .set_store(crate::root::real_store::core().await)
@@ -96,7 +98,11 @@ fn audited<T>(body: impl FnOnce() -> T) -> (T, Vec<String>) {
     #[derive(Clone, Default)]
     struct Actions(Arc<Mutex<Vec<String>>>);
     impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Actions {
-        fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
             if event.metadata().target() != "busbar::audit" {
                 return;
             }
@@ -134,13 +140,25 @@ async fn a_configured_root_verifies_its_own_signature_and_no_other() {
     let book = admitted(entries).await;
     let mut named = String::new();
     assert_eq!(
-        book.verify(&plane(), "billing", PAYLOAD, signed(&issuer, PAYLOAD).as_bytes(), &mut named),
+        book.verify(
+            &plane(),
+            "billing",
+            PAYLOAD,
+            signed(&issuer, PAYLOAD).as_bytes(),
+            &mut named
+        ),
         SIGNED_VERIFIED,
         "a payload signed by the pinned key verifies"
     );
     let mut named = String::new();
     assert_eq!(
-        book.verify(&plane(), "billing", PAYLOAD, signed(&key(8), PAYLOAD).as_bytes(), &mut named),
+        book.verify(
+            &plane(),
+            "billing",
+            PAYLOAD,
+            signed(&key(8), PAYLOAD).as_bytes(),
+            &mut named
+        ),
         SIGNED_NOT_BY_ROOT,
         "a payload signed by any other key does not"
     );
@@ -152,11 +170,19 @@ async fn with_no_approval_the_root_is_missing_and_audited() {
     let book = admitted(entries).await;
     let (verdict, actions) = audited(|| {
         let mut named = String::new();
-        book.verify(&plane(), "billing", PAYLOAD, signed(&key(7), PAYLOAD).as_bytes(), &mut named)
+        book.verify(
+            &plane(),
+            "billing",
+            PAYLOAD,
+            signed(&key(7), PAYLOAD).as_bytes(),
+            &mut named,
+        )
     });
     assert_eq!(verdict, SIGNED_MALFORMED_ROOT);
     assert!(
-        actions.iter().any(|action| action == AUDIT_TRUST_ROOT_MISSING),
+        actions
+            .iter()
+            .any(|action| action == AUDIT_TRUST_ROOT_MISSING),
         "audited {AUDIT_TRUST_ROOT_MISSING}: {actions:?}"
     );
 }
@@ -183,7 +209,10 @@ fn every_configured_upstream_is_a_counterparty_and_only_the_approved_one_is_pinn
     let billing = pin("billing").expect("billing is pinned");
     assert!(billing.root);
     assert_eq!(billing.key.as_deref(), Some(key_info(&key(7)).as_str()));
-    assert!(pin("ledger").is_none(), "an unapproved upstream pins nothing");
+    assert!(
+        pin("ledger").is_none(),
+        "an unapproved upstream pins nothing"
+    );
 }
 
 #[test]
