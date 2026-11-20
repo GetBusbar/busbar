@@ -714,26 +714,86 @@ pub fn run_with(
         }
         let mut c = Candidate::default();
         let mut next = summary.clone();
+        // Legacy rows this page already consumed with an earlier row of their read key.
+        let mut taken: BTreeSet<Vec<u8>> = BTreeSet::new();
+        let mut consume = |c: &mut Candidate, next: &mut Summary, key: &[u8], value: SecureVec| {
+            next.tags[usize::from(ROW)][2] += 1;
+            next.tags[usize::from(ROW)][3] += 1;
+            report.legacy_rows += 1;
+            c.exact.push((IMPORT_NS, key.to_vec(), value));
+            c.delete.push((IMPORT_NS, key.to_vec()));
+        };
         for (key, value) in &page {
-            let row = convert_row(
-                key,
-                value,
-                &found.heads,
-                legacy,
-                inputs.seal,
-                inputs.self_id,
-            )?;
-            let tag = usize::from(cells::tag_of(key).unwrap_or(0));
-            next.tags[tag][2] += row.fold;
-            next.tags[tag][3] += 1;
-            match report.rows.get_mut(tag) {
-                Some(count) if tag != usize::from(ROW) => *count += 1,
-                _ => report.legacy_rows += 1,
+            if cells::tag_of(key) != Some(ROW) {
+                let row = convert::row(key, value, inputs.seal, inputs.self_id)?;
+                let tag = usize::from(cells::tag_of(key).unwrap_or(0));
+                next.tags[tag][2] += row.fold;
+                next.tags[tag][3] += 1;
+                if let Some(count) = report.rows.get_mut(tag) {
+                    *count += 1;
+                }
+                report.self_keys_unverified += u64::from(row.self_unverified);
+                c.exact.push((IMPORT_NS, key.clone(), value.clone()));
+                c.delete.push((IMPORT_NS, key.clone()));
+                c.records.push(row.native);
+                continue;
             }
-            report.self_keys_unverified += u64::from(row.self_unverified);
-            c.exact.push((IMPORT_NS, key.clone(), value.clone()));
-            c.delete.push((IMPORT_NS, key.clone()));
-            c.records.push(row.native);
+            if taken.contains(key) {
+                continue;
+            }
+            match legacy_rows::read(key, value, &found.heads, legacy, inputs.self_id)? {
+                Read::Record {
+                    native,
+                    self_unverified,
+                } => {
+                    report.self_keys_unverified += u64::from(self_unverified);
+                    written.add_native(&native)?;
+                    consume(&mut c, &mut next, key, value.clone());
+                    c.records.push(native);
+                }
+                Read::Usage(part) => {
+                    // Every row of the read key, wherever it sorts (this page, a later one, another
+                    // table's rows): one commit consumes them all and writes the key's one record.
+                    let at = part.read_key();
+                    let rows = found.read_keys.get(&at).filter(|rows| rows.contains(key));
+                    let Some(rows) = rows else {
+                        return Err(Refusal::Verify(
+                            "IMPORT changed since the pre-check: a legacy usage row it did not \
+                             see; nothing of this page was written"
+                                .to_owned(),
+                        ));
+                    };
+                    let mut fold = Fold::new(&at);
+                    for other in rows {
+                        let held = if other == key {
+                            value.clone()
+                        } else {
+                            store.read(IMPORT_NS, other)?.ok_or_else(|| {
+                                Refusal::Verify(
+                                    "IMPORT changed since the pre-check: a legacy usage row is \
+                                     gone; nothing of this page was written"
+                                        .to_owned(),
+                                )
+                            })?
+                        };
+                        match legacy_rows::read(other, &held, &found.heads, legacy, None)? {
+                            Read::Usage(row) if row.read_key() == at => fold.add(row)?,
+                            _ => {
+                                return Err(Refusal::Verify(
+                                    "IMPORT changed since the pre-check: a legacy usage row \
+                                     moved; nothing of this page was written"
+                                        .to_owned(),
+                                ))
+                            }
+                        }
+                        consume(&mut c, &mut next, other, held);
+                        taken.insert(other.clone());
+                    }
+                    let native = Native::Usage(fold.cell());
+                    written.add_native(&native)?;
+                    c.records.push(native);
+                }
+            }
         }
         c.exact
             .push((IMPORT_NS, SUMMARY_KEY.to_vec(), held.clone()));

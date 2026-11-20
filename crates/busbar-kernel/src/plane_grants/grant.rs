@@ -150,10 +150,9 @@ pub fn well_formed(scopes: &[ScopeRef]) -> bool {
 /// union unscoped; otherwise each kind reaches what any role reaches of it (`*` from one role
 /// stands alone for its kind).
 #[must_use]
-pub fn union<'g>(roles: impl IntoIterator<Item = Option<&'g [ScopeRef]>>) -> Option<Vec<ScopeRef>> {
+pub fn union<'g>(roles: impl IntoIterator<Item = Option<&'g [ScopeRef]>>) -> Vec<ScopeRef> {
     let mut union: Vec<ScopeRef> = Vec::new();
-    for role in roles {
-        let role = role?;
+    for role in roles.into_iter().flatten() {
         let grants = Grants::stated(Some(role));
         for stated in role {
             let all = matches!(grants.kind(&stated.kind), Reach::All);
@@ -174,5 +173,5 @@ pub fn union<'g>(roles: impl IntoIterator<Item = Option<&'g [ScopeRef]>>) -> Opt
             }
         }
     }
-    Some(union)
+    union
 }
