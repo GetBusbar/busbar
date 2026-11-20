@@ -68,6 +68,11 @@ pub struct AdminVerbTable {
     /// The operation name a request line (method, path) resolves to; `None` = the table declares
     /// no such pair.
     pub verb_at: fn(&str, &str) -> Option<&'static str>,
+    /// The mutation budget class the operation NAMED this declares for itself; `None` = it
+    /// declares none, and it spends the class its path classifies to
+    /// ([`crate::ratelimit::classify_mutation`]). The admin gate's limiter applies a declared
+    /// class as data ([`crate::ratelimit::classify_admin_mutation`]), naming no operation.
+    pub class_of: fn(&str) -> Option<crate::ratelimit::MutationClass>,
 }
 
 static VERB_TABLE: OnceLock<AdminVerbTable> = OnceLock::new();
@@ -82,4 +87,9 @@ pub fn admin_verb_rung(name: &str) -> Option<busbar_contract::authz::Scope> {
 
 pub fn admin_verb_at(method: &str, path: &str) -> Option<&'static str> {
     VERB_TABLE.get().and_then(|t| (t.verb_at)(method, path))
+}
+
+/// The mutation budget class the operation named `name` declares, if it declares one.
+pub fn admin_verb_class(name: &str) -> Option<crate::ratelimit::MutationClass> {
+    VERB_TABLE.get().and_then(|t| (t.class_of)(name))
 }

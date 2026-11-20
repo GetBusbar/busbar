@@ -65,7 +65,7 @@ pub(crate) fn mint_policy_ttl_refusal(requested_ttl_secs: u64, max: u64) -> Stri
 pub(crate) fn mint_policy_all_grants_refusal(allowed: &dyn std::fmt::Display) -> String {
     format!(
         "the mint requests every item of every kind, but the caller's role ceiling \
-         (auth.policy.mint_ceilings) allows only {allowed}; name each allowed_<kind>s explicitly"
+         (auth.policy.mint_ceilings) allows only {allowed}; name each allowed_<root term> explicitly"
     )
 }
 

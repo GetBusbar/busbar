@@ -72,7 +72,7 @@ pub fn validate_with_unset(cfg: &RootCfg, unset_env_vars: &[String]) -> Result<(
 /// ruling L1: refuse, give remedy, no auto-write).
 pub const OPEN_RELAY_REMEDY: &str = "add `auth: { chain: [anonymous] }` explicitly to serve \
      callers that present no credential, naming under `auth.role_bindings.anonymous` what such a \
-     caller may reach (each role an `allowed_<kind>s` grant; `[]` for none), or configure a chain \
+     caller may reach (each role an `allowed_<root term>` grant; `[]` for none), or configure a chain \
      (`auth: { chain: [keys] }` with virtual keys minted through the admin API)";
 
 /// #358 (PRD-5: refuse rather than default open): a configuration with no `auth:` block would serve
@@ -840,7 +840,7 @@ fn judge_with_plugins(
                             coded::config_role_binding_invalid(format!(
                                 "role_bindings.{module}.{role} names no scope, which would grant \
                                  a caller with no credential everything every plane serves; name \
-                                 what it may reach (`allowed_<kind>s: [...]` for a kind an \
+                                 what it may reach (`allowed_<root term>: [...]` for a plane an \
                                  installed plane declares; `[]` for none)"
                             ))
                             .into(),
@@ -906,14 +906,18 @@ fn judge_with_plugins(
                 }
 
                 for field in binding.plane_grants.keys() {
-                    let declared = crate::governance::plane_grant_kind(field)
-                        .is_some_and(|kind| crate::governance::plane_declares_kind(&kind));
+                    let declared =
+                        crate::governance::plane_grant_kinds(field).is_some_and(|kinds| {
+                            kinds
+                                .iter()
+                                .all(|kind| crate::governance::plane_declares_kind(kind))
+                        });
                     if !declared {
                         errors.push(
                             coded::config_role_binding_invalid(format!(
-                                "role_bindings.{module}.{role}.{field} grants a scope kind no \
-                             installed plane declares; remove it, or install the plane whose \
-                             grants it names"
+                                "role_bindings.{module}.{role}.{field} names no loaded plane's grant: \
+                             a plane grant is `allowed_<root term>`, the root term exactly as \
+                             the plane declares it; remove it, or install the plane it names"
                             ))
                             .into(),
                         );

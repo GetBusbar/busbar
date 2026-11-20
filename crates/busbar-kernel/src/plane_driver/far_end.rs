@@ -2503,10 +2503,15 @@ impl EgressFarEnd<'_> {
             .filter(|(n, _)| n.eq_ignore_ascii_case(b"connection"))
             .map(|(_, v)| v)
             .collect();
+        // A failing answer's `location` names a destination the remote side chose after the guard judged
+        // this one (a redirect's target): it never reaches the plane, whatever the walk does with the
+        // answer (docs/security.md, "Redirects are refused, never followed").
+        let failing = !matches!(piece.status, Some(WireStatusClass::Success) | None);
         let head: Vec<(Vec<u8>, Vec<u8>)> = lines(block)
             .filter_map(|(n, v)| {
                 let name = String::from_utf8_lossy(n).to_ascii_lowercase();
-                keep.keeps(&name, nominated.iter().copied())
+                let names_elsewhere = failing && name == "location";
+                (!names_elsewhere && keep.keeps(&name, nominated.iter().copied()))
                     .then(|| (name.into_bytes(), v.to_vec()))
             })
             .collect();

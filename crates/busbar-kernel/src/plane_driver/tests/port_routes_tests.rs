@@ -504,3 +504,68 @@ async fn hydrate_is_an_admin_op_and_its_answer_goes_to_core_as_it_is() {
     };
     assert!(admin_hydrate(&failing, b"stored").await.is_err());
 }
+
+/// APPROVE-RATE: a plane declares the mutation budget class of an admin route it adds, as data in
+/// its D_ADMIN_OPENAPI fragment (`x-busbar-rate-class: config` on the operation); the mount table
+/// carries it and the admin gate's classifier applies it to that route's method alone, naming no
+/// plane. A declaration core cannot apply (a class other than config, on a read, or on an
+/// operation none of the plane's admin routes serves) refuses the plane rather than leave a trust
+/// verb on the looser CRUD budget without a word.
+#[test]
+fn a_plane_declares_the_config_budget_for_its_own_admin_route() {
+    use crate::ratelimit::MutationClass;
+    use busbar_contract::route::method_bit;
+    let admin = |id: u32, methods: u32, pattern: &str| RouteInfo {
+        methods,
+        ..route(id, ROUTE_ADMIN, AUTH_OPERATOR, pattern)
+    };
+    let (get, post) = (method_bit("GET"), method_bit("POST"));
+    let routes = [
+        admin(8, get, "/health"),
+        admin(9, post, "/registrations/{name}/connect"),
+    ];
+    let declared = r#"{"/registrations/{name}/connect":{"post":{"x-busbar-rate-class":"config"}},
+        "/health":{"get":{"summary":"reads"}},"components":{"schemas":{}}}"#;
+    let table = plan(&routes, Some(declared), &none).unwrap();
+    assert_eq!(
+        table.admin_rates,
+        vec![super::AdminRate {
+            route: 9,
+            methods: post,
+            class: MutationClass::Config,
+        }]
+    );
+    assert!(
+        plan(&routes, Some("{}"), &none)
+            .unwrap()
+            .admin_rates
+            .is_empty(),
+        "a fragment that declares nothing declares no class"
+    );
+
+    let refused = |fragment: &str, pattern: &str| {
+        assert_eq!(
+            plan(&routes, Some(fragment), &none).unwrap_err(),
+            RouteRefused::AdminRate {
+                pattern: pattern.into()
+            },
+            "{fragment}"
+        );
+    };
+    refused(
+        r#"{"/registrations/{name}/connect":{"post":{"x-busbar-rate-class":"crud"}}}"#,
+        "/registrations/{name}/connect",
+    );
+    refused(
+        r#"{"/health":{"get":{"x-busbar-rate-class":"config"}}}"#,
+        "/health",
+    );
+    refused(
+        r#"{"/registrations/{name}/approve":{"post":{"x-busbar-rate-class":"config"}}}"#,
+        "/registrations/{name}/approve",
+    );
+    refused(
+        r#"{"/registrations/{name}/connect":{"delete":{"x-busbar-rate-class":"config"}}}"#,
+        "/registrations/{name}/connect",
+    );
+}

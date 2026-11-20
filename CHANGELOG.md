@@ -8,7 +8,7 @@ All notable changes to Busbar are documented here. The format is based on
 ## [1.6.0], unreleased
 
 - **Key access is deny by default (security).**
-  1.6.0 Changed: a key or role binding reaches only the kinds it is granted: per kind `allowed_<kind>s` is a list (those items), `["*"]` (every item of that kind) or `[]`/absent (none), so a key with no `allowed_*` reaches nothing and a newly installed plane is reachable by no existing key until granted. The upgrade keeps 1.5.5 reach: every key and binding keeps `allowed_pools` as it had it, and one with none gets `allowed_pools: ["*"]`.
+  1.6.0 Changed: a key or role binding reaches only the kinds it is granted: per plane `allowed_<root term>` (`allowed_pools`, `allowed_tools`, `allowed_agents`, `allowed_decisions`, `allowed_streams`; never pluralised, any other spelling refused) is a list (those items), `["*"]` (every item of that kind) or `[]`/absent (none), so a key with no `allowed_*` reaches nothing and a newly installed plane is reachable by no existing key until granted. The upgrade keeps 1.5.5 reach: every key and binding keeps `allowed_pools` as it had it, and one with none gets `allowed_pools: ["*"]`.
 
 
 - **busbar-crypto-backend API 3: VALIDATION (Option, None until a certificate reference), the checked operations; contract frozen by ci/crypto-api.pin.**

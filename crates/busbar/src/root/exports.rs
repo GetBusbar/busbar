@@ -27,14 +27,70 @@ fn native<'r>(
     Some((images, identity))
 }
 
+/// The generation's admitted export image `module` names, linked or dropped in alike (one lookup,
+/// the owner's ruling): its identity and describe. `None` when no admitted image answers to the word
+/// or the image is of another kind.
+fn export_image(
+    module: &str,
+    read: Option<&(dyn std::any::Any + Send + Sync)>,
+) -> Option<busbar_plugin_loader::instance::Described> {
+    let (images, identity) = native(module, read)?;
+    images
+        .described(&identity)
+        .filter(|described| described.kind == busbar_plugin_abi::types::KindCode::Export)
+}
+
+/// What an export image's describe states, as the kernel's config admission asks it (§8.5): its
+/// D_STREAMS ids (the stream bytes of [`Probed`]; absent = none) and its D_RECORDER needs. Settings are
+/// the instance's own and are judged by its open, as for every other kind.
+fn probed(instance: &str, described: &busbar_plugin_loader::instance::Described) -> Probed {
+    use busbar_plugin_abi::kinds::export::export::{tag, RecorderRec};
+    let mut problems = Vec::new();
+    let streams = described
+        .items
+        .iter()
+        .find(|(t, _)| *t == tag::D_STREAMS)
+        .map(|(_, body)| body.clone())
+        .unwrap_or_default();
+    let recorder = described
+        .items
+        .iter()
+        .find(|(t, _)| *t == tag::D_RECORDER)
+        .and_then(|(t, body)| {
+            let rec = busbar_plugin_abi::records::Rec { tag: *t, body };
+            let needs = match rec.pod::<RecorderRec>() {
+                Ok(needs) => needs,
+                Err(e) => {
+                    problems.push(format!("export.{instance}: the exporter's recorder declaration: {e:?}"));
+                    return None;
+                }
+            };
+            match usize::try_from(needs.key_gauge_limit) {
+                Ok(key_gauge_limit) => Some(busbar_contract::export_calls::RecorderRequirements {
+                    retention_seconds: needs.retention_s,
+                    key_gauge_limit,
+                }),
+                Err(_) => {
+                    problems.push(format!(
+                        "export.{instance}: the exporter's recorder key_gauge_limit {} does not fit this host",
+                        needs.key_gauge_limit
+                    ));
+                    None
+                }
+            }
+        });
+    (Some(streams), problems, recorder)
+}
+
 impl ExportAxis for RootExports {
     fn probe(
         &self,
-        _module: &str,
-        _instance: &str,
+        module: &str,
+        instance: &str,
         _settings: &busbar_contract::plugin_settings::ResolvedSettings,
+        read: Option<&(dyn std::any::Any + Send + Sync)>,
     ) -> Option<Probed> {
-        None
+        export_image(module, read).map(|described| probed(instance, &described))
     }
 
     fn check(
@@ -58,8 +114,23 @@ impl ExportAxis for RootExports {
         false
     }
 
-    fn linked_modules(&self) -> Vec<String> {
-        Vec::new()
+    fn linked_modules(&self, read: Option<&(dyn std::any::Any + Send + Sync)>) -> Vec<String> {
+        let Some(images) = read
+            .and_then(|read| read.downcast_ref::<crate::root::boot::images::FileImages>())
+            .map(|files| &files.images)
+        else {
+            return Vec::new();
+        };
+        images
+            .identities()
+            .filter(|identity| {
+                images.described(identity).is_some_and(|described| {
+                    described.kind == busbar_plugin_abi::types::KindCode::Export
+                })
+            })
+            .flat_map(|identity| images.names(identity))
+            .map(str::to_owned)
+            .collect()
     }
 
     fn routes(&self, _module: &str) -> Vec<busbar_contract::route::Route> {

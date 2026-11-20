@@ -161,6 +161,27 @@ fn core_reads_an_answer_status_by_the_table_the_old_transport_stated() {
     assert_eq!(fault_of(599), Some(WireFault::Transient));
 }
 
+/// C31 (docs/security.md:288-290): a far end's redirect is a failure of that far end, so the walk never
+/// relays it to the caller as the answer and never dials its target. Read as the caller's (no fault
+/// stated), the answer and its `location` went to the plane as they came.
+#[test]
+fn a_redirect_is_the_far_ends_failure_never_the_callers() {
+    for status in [300, 301, 302, 303, 304, 307, 308, 399] {
+        assert_eq!(
+            fault_of(status),
+            Some(WireFault::Transient),
+            "{status} is the far end's failure"
+        );
+        assert_eq!(
+            class_of(status),
+            WireStatusClass::Other,
+            "{status} is no success, so it is never billed as one"
+        );
+    }
+    assert_eq!(fault_of(200), None, "the bands around it are unchanged");
+    assert_eq!(fault_of(400), Some(WireFault::Caller));
+}
+
 /// One stream's reader: every waiting piece taken into a buffer of `room` bytes, each with the kind the
 /// stream states for it once it is taken.
 fn taken(one: &mut Stream, room: usize) -> Vec<(Vec<u8>, bool, Option<bool>)> {
