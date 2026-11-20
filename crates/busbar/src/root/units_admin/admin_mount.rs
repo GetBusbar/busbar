@@ -311,9 +311,9 @@ impl AdminNode {
                     );
                 }
             }
-            // Neither an execution nor a refusal this unit expected (a verifier that gave no
-            // verdict ends `Refused(Authenticate, Internal)`; a refusal after the claim; a pending
-            // owner or carrier already gone): the answer below has no output authority.
+            // Neither an execution nor a refusal this unit expected (a failure of the claim
+            // itself; a refusal after the claim; a pending owner or carrier already gone): the
+            // answer below has no output authority.
             tracing::warn!(
                 unit = key.get(),
                 status = answer.status,

@@ -2182,11 +2182,10 @@ pub(crate) async fn decide(
     .and_then(|principal| verify(walk, &principal).map_err(at(StepName::Verify)))
     .and_then(|()| approve(walk).map_err(at(StepName::Approve)))
     .and_then(|()| admit(walk).map_err(at(StepName::Admit)));
-    walk.expected_refusal = ran
-        .as_ref()
-        .err()
-        .copied()
-        .filter(|ended| !matches!(ended, Outcome::Refused(_, ReasonCode::Internal)));
+    // Every end before the claim is a refusal of this request, a verifier that gave no verdict
+    // (`Refused(Authenticate, Internal)`, answered 503) included: it is recorded as this unit's
+    // own and answered, never a connection closed with nothing written (P095-26 ruling 2).
+    walk.expected_refusal = ran.as_ref().err().copied();
     let ran = match ran {
         Ok(()) => claim(walk).await.map_err(|reason| {
             if walk.claim_failure.is_some() && walk.expected_refusal.is_none() {
