@@ -1,0 +1,12 @@
+# busbar 1.4, the default install: a pool member still names its model `target:`.
+listen: "0.0.0.0:8080"
+admin_listen: 127.0.0.1:8081
+
+models:
+  claude:
+    provider: anthropic # from providers.yaml
+
+pools:
+  fast:
+    members:
+      - target: claude # the one member

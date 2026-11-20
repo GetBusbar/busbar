@@ -6,7 +6,8 @@
 //! job 71382) as its own target so the regression it proves lands without that file's other rows,
 //! which wait on their own fix cards. The export images are dropped in from the variables a runner
 //! names them by (`scripts/test-libs.sh`: `export-otlp`, `export-webhook`). An unset variable is a
-//! failure naming it: never a skip.
+//! failure naming it: never a skip. The same holds for a 1.5.5 HOOK whose settings read the
+//! environment (UPG-HOOK-WRITEBACK; the `webrequest` image, `scripts/test-libs.sh` row `webrequest`).
 
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
@@ -94,15 +95,12 @@ fn stage(dir: &Path, kind: &str, variable: &str) {
         .expect("stage the signed archive");
 }
 
-/// An unstamped 1.5.5 `config.yaml` (and its catalog) with `extra` appended: the shape a 1.5.5
-/// operator's file has, which boot and `--validate` migrate in memory. `plugins:` admits the staged
-/// images (1.6.0 ships the former built-in exporters as installed plugins).
-fn write_1_5_5(dir: &Path, data: u16, extra: &str) {
-    std::fs::write(
-        dir.join("providers.yaml"),
-        include_str!("fixtures/mock_provider.yaml"),
-    )
-    .expect("write providers.yaml");
+/// An unstamped 1.5.5 `config.yaml` (and its catalog `providers`, naming `mock`) with `extra`
+/// appended: the shape a 1.5.5 operator's file has, which boot and `--validate` migrate in memory.
+/// `plugins:` admits the staged images (1.6.0 ships the former built-in exporters and hooks as
+/// installed plugins).
+fn write_1_5_5(dir: &Path, data: u16, providers: &str, extra: &str) {
+    std::fs::write(dir.join("providers.yaml"), providers).expect("write providers.yaml");
     std::fs::write(
         dir.join("config.yaml"),
         format!(
@@ -134,6 +132,25 @@ fn said(out: &std::process::Output) -> String {
     )
 }
 
+/// Spawn `command` logging to `log_path` and wait until the node answers `/healthz` on `data` (the
+/// converting first boot upgrades the file and re-executes before it serves).
+fn serving(mut command: Command, log_path: &Path, data: u16) -> Reap {
+    let log = std::fs::File::create(log_path).expect("the node's log");
+    command
+        .stdout(log.try_clone().expect("the node's log, twice"))
+        .stderr(log);
+    let mut child = Reap(command.spawn().expect("spawn busbar"), log_path.to_owned());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !common::boot::healthz_answers(data) {
+        if let Some(status) = child.0.try_wait().expect("try_wait") {
+            panic!("busbar exited ({status}) before serving a 1.5.5 config");
+        }
+        assert!(Instant::now() < deadline, "busbar never served");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    child
+}
+
 const OTLP_URL: &str = "BUSBAR_T_OTLP_URL";
 const HOOK_URL: &str = "BUSBAR_T_HOOK_URL";
 const HOOK_TOKEN: &str = "BUSBAR_T_HOOK_TOKEN";
@@ -160,6 +177,7 @@ fn a_1_5_5_config_reading_export_secrets_from_the_environment_boots_and_serves()
     write_1_5_5(
         &dir,
         data,
+        include_str!("fixtures/mock_provider.yaml"),
         &format!(
             "export:\n  trace:\n    module: otlp\n    settings:\n      url: {{ env: {OTLP_URL} }}\n    \
              insecure_transport: {{ accept: plaintext, reason: \"loopback test collector\" }}\n  \
@@ -198,21 +216,8 @@ fn a_1_5_5_config_reading_export_secrets_from_the_environment_boots_and_serves()
     );
 
     let log_path = dir.join("node.log");
-    let log = std::fs::File::create(&log_path).expect("the node's log");
-    let mut command = with_env(busbar(&dir));
-    command
-        .stdout(log.try_clone().expect("the node's log, twice"))
-        .stderr(log);
-    let mut child = Reap(command.spawn().expect("spawn busbar"), log_path.clone());
+    let mut child = serving(with_env(busbar(&dir)), &log_path, data);
     let read_log = || std::fs::read_to_string(&log_path).unwrap_or_default();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !common::boot::healthz_answers(data) {
-        if let Some(status) = child.0.try_wait().expect("try_wait") {
-            panic!("busbar exited ({status}) before serving a 1.5.5 config");
-        }
-        assert!(Instant::now() < deadline, "busbar never served");
-        std::thread::sleep(Duration::from_millis(50));
-    }
     let body =
         br#"{"model":"test-model","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}"#;
     for _ in 0..3 {
@@ -248,6 +253,93 @@ fn a_1_5_5_config_reading_export_secrets_from_the_environment_boots_and_serves()
     assert!(
         !log.contains("upgrade-token"),
         "the webhook's secret never reaches the log"
+    );
+    drop(child);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const GATE_URL: &str = "BUSBAR_T_GATE_URL";
+
+/// UPG-HOOK-WRITEBACK. A 1.5.5 config whose gate hook (`webrequest`) reads its `url` from the
+/// environment (`{ env: … }` as 1.5.5 wrote it), attached to every pool by the `pools:` section's
+/// `hooks:` list, validates, upgrades on its first boot and serves a request through the gate. The
+/// upgraded `config.yaml` keeps the reference as the operator wrote it and never the value it
+/// resolved to. The 1.6.0 additions an operator makes are those of the export case above.
+#[test]
+fn a_1_5_5_config_reading_a_hook_setting_from_the_environment_upgrades_and_serves_through_it() {
+    use busbar_contract::yaml::prelude::{Value, ValueExt as _};
+    use e2e_support::{abstain, chat_answer, Scripted, CHAT, WEBREQUEST_HOOK_IMAGE};
+
+    let dir = scratch("hook-env");
+    stage(&dir, "hook", WEBREQUEST_HOOK_IMAGE);
+    let data = common::boot::free_port();
+    let upstream = Scripted::start(200, &chat_answer(3, 2));
+    let gate = Scripted::start(200, &abstain());
+    let gate_url = gate.url("/decide");
+    write_1_5_5(
+        &dir,
+        data,
+        &format!(
+            "mock:\n  protocol: openai\n  base_url: \"{}\"\n",
+            upstream.url("")
+        ),
+        &format!(
+            "pools:\n  hooks: [gate]\n  e2e:\n    members:\n      - {{ model: test-model }}\n\
+             hooks:\n  gate:\n    module: webrequest\n    kind: gate\n    prompt: ro\n    \
+             timeout_ms: 2000\n    on_error: reject\n    settings:\n      url: {{ env: {GATE_URL} }}\n    \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback test gate\" }}\n"
+        ),
+    );
+    let out = busbar(&dir)
+        .env(GATE_URL, &gate_url)
+        .arg("--validate")
+        .output()
+        .expect("run busbar --validate");
+    let text = said(&out);
+    assert!(
+        out.status.success(),
+        "--validate refuses the 1.5.5 config with an `{{env: …}}` hook setting ({}):\n{text}",
+        out.status
+    );
+
+    let log_path = dir.join("node.log");
+    let mut command = busbar(&dir);
+    command.env(GATE_URL, &gate_url);
+    let child = serving(command, &log_path, data);
+    let served = send(
+        data,
+        "POST",
+        "/v1/chat/completions",
+        &[("Content-Type", "application/json")],
+        CHAT,
+    );
+    assert_eq!(
+        served.status,
+        200,
+        "the upgraded node serves the pool through its gate: {}",
+        served.text()
+    );
+    assert!(
+        gate.posts("/decide") >= 1,
+        "the request was served without asking the gate the environment named"
+    );
+    assert_eq!(
+        upstream.posts("chat/completions"),
+        1,
+        "the request served through the gate reached the provider once"
+    );
+
+    let upgraded = std::fs::read_to_string(dir.join("config.yaml")).expect("config.yaml");
+    let doc: Value = busbar_contract::yaml::from_str(&upgraded).expect("the upgraded YAML");
+    let url = doc.at("hooks").at("gate").at("settings").at("url");
+    assert!(
+        doc.get("config_version").is_some() && url.is_mapping() && upgraded.contains(GATE_URL),
+        "the upgraded file is stamped and keeps the hook's `url` as the reference the operator \
+         wrote:\n{upgraded}"
+    );
+    assert!(
+        !upgraded.contains(&gate_url),
+        "the upgraded file never holds the value the hook's reference resolved to:\n{upgraded}"
     );
     drop(child);
     let _ = std::fs::remove_dir_all(&dir);

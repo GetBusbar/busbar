@@ -191,8 +191,8 @@ impl SelectedHandoff {
                     ));
                     return false;
                 }
-                Err(SelectedCommitRejected::Rate(rejected)) => *rejected,
-                Err(SelectedCommitRejected::Money(NativeCommitError::Rate(rejected))) => *rejected,
+                Err(SelectedCommitRejected::Rate(rejected)) => rejected,
+                Err(SelectedCommitRejected::Money(NativeCommitError::Rate(rejected))) => rejected,
                 Err(SelectedCommitRejected::Money(NativeCommitError::Before {
                     reservation,
                     ..
@@ -211,7 +211,7 @@ impl SelectedHandoff {
         }
     }
 
-    fn retry_expired(&mut self, money: &NativeRequestMoney, rejected: RateRejected) -> bool {
+    fn retry_expired(&mut self, money: &NativeRequestMoney, rejected: Box<RateRejected>) -> bool {
         if rejected.reason.kind != RateRefusalKind::ExpiredReservation || !money.request().is_live()
         {
             self.failure = Some(retire_prepared(
