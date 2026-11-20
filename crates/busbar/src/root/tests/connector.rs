@@ -63,7 +63,9 @@ const IMDS: &str = "169.254.169.254";
 fn deployment(providers: &[(&str, &str, &[&str])], security: &str) -> RootCfg {
     crate::root::linked::register_stores();
     let mut defs = std::collections::HashMap::new();
-    let mut yaml = String::from("store: {module: memory}\nmodels: {}\nproviders:");
+    let mut yaml = String::from(
+        "store: {module: memory}\nmodels: {}\nauth: {chain: [anonymous]}\nproviders:",
+    );
     yaml.push_str(if providers.is_empty() { " {}\n" } else { "\n" });
     for (name, url, carve) in providers {
         let def: busbar_kernel::config::ProviderDef =
@@ -183,7 +185,7 @@ async fn metadata_stays_refused_across_reload() {
     );
     let store = crate::root::real_store::core().await;
     let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        deployment(&[], ""),
+        crate::root::test_plugins::plaintext_listeners(deployment(&[], "")),
         Default::default(),
         None,
         Default::default(),
