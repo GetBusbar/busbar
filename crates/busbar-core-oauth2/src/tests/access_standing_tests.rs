@@ -59,7 +59,11 @@ async fn a_live_token_carries_its_own_facts() {
 async fn a_token_names_only_the_resource_it_was_granted_for() {
     let issuer = issuer().await;
     let access = code_token(&issuer, Some(RESOURCE), None).await;
-    for url in [RESOURCE, OTHER_RESOURCE, "https://gw.example.com/resource/a/"] {
+    for url in [
+        RESOURCE,
+        OTHER_RESOURCE,
+        "https://gw.example.com/resource/a/",
+    ] {
         let IssuerVerdict::Live(issued) = bearer_at(&issuer, &access, url).await else {
             panic!("a held, unexpired token is live");
         };

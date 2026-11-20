@@ -1342,7 +1342,8 @@ impl Shared {
         let Some(body) = self.get_body("key", "signing").await.map_err(|e| e.0)? else {
             return Ok(None);
         };
-        let text = std::str::from_utf8(&body).map_err(|_| super::cold::signing_key_undecodable())?;
+        let text =
+            std::str::from_utf8(&body).map_err(|_| super::cold::signing_key_undecodable())?;
         if let Some(opened) = custody.open(text) {
             return b64
                 .decode(opened.as_str())

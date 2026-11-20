@@ -280,7 +280,8 @@ async fn a_metadata_document_client_naming_no_scope_is_shown_the_default_it_is_g
 #[tokio::test]
 async fn a_failed_default_scope_lookup_refuses_consent_and_recovers() {
     let fault = Arc::new(crate::testkit::MemoryBackend::default());
-    let issuer = owner_issuer_with_store(crate::testkit::memory_store_on(fault.clone()).await).await;
+    let issuer =
+        owner_issuer_with_store(crate::testkit::memory_store_on(fault.clone()).await).await;
     register_defaulting_to(&issuer, CLIENT_ID, &[SCOPE]).await;
     fault.fail_client_read.store(true, Ordering::SeqCst);
     assert!(

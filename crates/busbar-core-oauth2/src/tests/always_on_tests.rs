@@ -167,7 +167,10 @@ async fn no_block_serves_metadata_under_public_url() {
         metadata["authorization_endpoint"],
         format!("{PUBLIC_URL}{AUTHORIZE_PATH}")
     );
-    assert_eq!(metadata["token_endpoint"], format!("{PUBLIC_URL}{TOKEN_PATH}"));
+    assert_eq!(
+        metadata["token_endpoint"],
+        format!("{PUBLIC_URL}{TOKEN_PATH}")
+    );
     assert_eq!(metadata["jwks_uri"], format!("{PUBLIC_URL}{JWKS_PATH}"));
     assert!(
         !body.contains("attacker.example"),

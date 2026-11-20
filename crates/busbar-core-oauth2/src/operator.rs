@@ -167,7 +167,11 @@ pub(crate) async fn device_decide(
             .approve_device(code, ADMIN_SUBJECT)
             .await
             .map(|()| PAGE_APPROVED),
-        Some("deny") => issuer.server().deny_device(code).await.map(|()| PAGE_DENIED),
+        Some("deny") => issuer
+            .server()
+            .deny_device(code)
+            .await
+            .map(|()| PAGE_DENIED),
         _ => return device_confirm(issuer, admin_origin, code).await,
     };
     match decided {
