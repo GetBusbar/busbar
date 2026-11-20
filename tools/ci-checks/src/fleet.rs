@@ -221,6 +221,46 @@ pub(crate) fn plugin_words(plugins_yaml: &str, extra: &str) -> BTreeSet<String> 
     words
 }
 
+/// The registry's `vocabulary:` lists (ARCH-PLAN §4, DESIGN-REFINE R15): every plane entry declares one, and no
+/// word is claimed by two entries, names one of core's kinds or is a core word. Words compare normalized
+/// (`token_input` is `token-input`).
+pub(crate) fn vocabulary_findings(plugins_yaml: &str) -> Vec<String> {
+    use super::boundary::{normalize, CORE_WORDS};
+    let mut findings = Vec::new();
+    let mut owner: std::collections::BTreeMap<String, &str> = std::collections::BTreeMap::new();
+    let registry = parse_registry(plugins_yaml);
+    for entry in &registry.entries {
+        if entry.kind.as_deref() == Some("plane") && entry.vocabulary.is_empty() {
+            findings.push(format!(
+                "plugins.yaml: {} is a plane and declares no `vocabulary:`",
+                entry.repo
+            ));
+        }
+        for word in &entry.vocabulary {
+            let key = normalize(word);
+            if super::plugin_rules::KINDS.iter().any(|kind| normalize(kind) == key)
+                || CORE_WORDS.iter().any(|core| normalize(core) == key)
+            {
+                findings.push(format!(
+                    "plugins.yaml: {} claims `{word}`, which is core's (a kind or a core word)",
+                    entry.repo
+                ));
+            }
+            match owner.get(&key) {
+                Some(first) if *first != entry.repo => findings.push(format!(
+                    "plugins.yaml: `{word}` is claimed by {first} and {}",
+                    entry.repo
+                )),
+                Some(_) => {}
+                None => {
+                    owner.insert(key, &entry.repo);
+                }
+            }
+        }
+    }
+    findings
+}
+
 /// C-ALIAS, X1's manifest job (IF §12.10 item 2, round 12). `headers` holds one `repo: word, word`
 /// line per shipped image (its header `former_names`); a repo with no line has no shipped image and is
 /// skipped (listed as a note by the caller, never a finding).
@@ -271,10 +311,10 @@ pub(crate) fn fleet_manifest(root: &Path) -> Outcome {
     let read = |name: &str| {
         std::fs::read_to_string(root.join(name)).map_err(|error| format!("{name}: {error}"))
     };
-    Ok(fleet_findings(
-        &read("fleet/deps.toml")?,
-        &read("plugins.yaml")?,
-    ))
+    let yaml = read("plugins.yaml")?;
+    let mut findings = fleet_findings(&read("fleet/deps.toml")?, &yaml);
+    findings.extend(vocabulary_findings(&yaml));
+    Ok(findings)
 }
 
 /// `c-alias <headers-file>`: plugins.yaml against the shipped headers' former_names.

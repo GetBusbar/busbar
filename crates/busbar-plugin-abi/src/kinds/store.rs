@@ -222,9 +222,10 @@ crate::kind! {
             R0_METERING: u8 = 6;
             R0_AUDIT: u8 = 7;
             R0_HEADLESS: u32 = 1;
-        /// 1.6 growth: a generic legacy row. First CELL = TEXT table id (the store's own legacy table name),
-        /// then the row's cells in source column order; core's migrate gives it meaning through the declared
-        /// legacy map, never through a column order of its own.
+        /// 1.6 growth: a generic legacy row. Key = [8] ‖ TEXT table id ‖ PK cells. Value: first CELL = TEXT table
+        /// id (the store's own legacy table name), then the row's cells in source column order, named by the
+        /// table's R0_HEAD; core's migrate reads them by name and gives them meaning through the declared legacy
+        /// map, never through a column order or a table name of its own.
             R0_ROW: u8 = 8;
         /// 1.6 growth: the head of one legacy table, before its R0_ROWs. Key = [9] ‖ TEXT table id. Value cells, in
         /// order: TEXT table id; INT role (the R0 tag the table's records held in 1.5.5: 1, 5 or 6); INT pk_cells (how

@@ -270,13 +270,10 @@ impl Rig {
             .request()
             .try_reserve(0)
             .expect("the empty body is charged");
-        let Ok(request) = request
-            .finish_input(SecureVec::new(), credit)
-            .map(|input| input.begin_completion())
-        else {
+        let Ok(input) = request.finish_input(SecureVec::new(), credit) else {
             panic!("{path}: the body is retained")
         };
-        let Ok(request) = request else {
+        let Ok(request) = input.begin_completion() else {
             panic!("{path}: the request completes its input")
         };
         (request, owner)
