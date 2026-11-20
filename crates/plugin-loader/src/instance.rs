@@ -1138,7 +1138,8 @@ impl Registry {
                 protocols,
                 listener_slots,
             )
-            .map_err(crate::answer::open_error)?;
+            .map_err(crate::answer::open_error)?
+            .with_declares(declares);
             self.remember(&spec, KindCode::Transport, &needs, &refs, None);
             let port: Arc<dyn TransportPort> = Arc::new(adapter);
             Ok(port)

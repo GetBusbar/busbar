@@ -1709,6 +1709,8 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
             let gaps = judge_plane_card(&d.declaration, card, flat_card, &lanes, errors);
             raise_unpriced(&d.declaration, gaps, advisories);
         }
+        // The admitted native plane images: what each DECLARED at describe, judged fail closed.
+        declared_units::judge_declared_units(cfg, card, &lanes, errors);
     }
     // After completeness, as 1.5.5 ordered it: the stub for unnamed models prints first.
     if let Some(card) = cfg.rate_card.as_ref() {
@@ -2106,10 +2108,12 @@ pub fn metadata_enforced_entries() -> Vec<String> {
 }
 
 pub mod deal;
+mod declared_units;
 mod destinations;
 pub mod instance_ids;
 mod plane_blocks;
 pub mod schemes;
+pub use declared_units::{install_declared_units, DeclaredUnits, PlaneUnits};
 pub use destinations::{validate_provider_destinations, ProviderDestination};
 pub use instance_ids::{instance_id_collisions, CORE_INSTANCES};
 pub use plane_blocks::{install_plane_block_check, PlaneBlockCheck};
