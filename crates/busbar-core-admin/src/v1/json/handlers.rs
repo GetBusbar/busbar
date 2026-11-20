@@ -1298,6 +1298,7 @@ pub(crate) async fn delete_group(
     let expected = ok_or_respond!(if_match_version(&headers));
     let resource = format!("group:{name}");
     let txn_name = name.clone();
+    let origin = format!("group.delete by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         if !current.groups_registry.contains_key(&txn_name) {
@@ -1312,7 +1313,6 @@ pub(crate) async fn delete_group(
         }
 
         let snapshot = current.clone();
-        let origin = format!("group.delete by {actor}");
         Ok(txn.store_write_async(async move {
             let bound = crate::v1::service::count_keys_bound_to(&snapshot, &txn_name).await?;
             let groups = build_without_group(&snapshot, &txn_name, bound)?.groups_registry;
