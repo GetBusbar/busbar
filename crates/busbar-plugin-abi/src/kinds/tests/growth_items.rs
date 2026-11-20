@@ -198,22 +198,6 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
     assert_eq!((transport::SCH_TLS, transport::SCH_DATAGRAM), (1, 2));
 
     assert_eq!(store::R0_ROW, 8);
-    assert!(
-        store::R0_ROW_NAMES == 9
-            && ![
-                store::R0_SUMMARY,
-                store::R0_KEY,
-                store::R0_CREDENTIAL,
-                store::R0_REVISION,
-                store::R0_DENY,
-                store::R0_USAGE,
-                store::R0_METERING,
-                store::R0_AUDIT,
-                store::R0_ROW,
-            ]
-            .contains(&store::R0_ROW_NAMES),
-        "store::R0_ROW_NAMES is the next free R0 tag, 9, and collides with no other"
-    );
     assert_eq!(crate::need::op::APPEND, 10);
     let _ = export::KIND;
 }

@@ -205,7 +205,7 @@ crate::kind! {
             SLOT_NS: [u8; 16] = *b"busbar.slot.v1\0\0";
         /// Generation records (G2: never a mutation; a condition's key is a 16-byte namespace N and locks N).
             GENERATION_NS: [u8; 16] = *b"busbar.scan.v1\0\0";
-        /// R0 table tags. SUMMARY (one row): physical from-version; per tag 1-7 `source_rows`, `emitted`,
+        /// R0 table tags. SUMMARY (one row): physical from-version; per tag 1..=LAST (LAST = R0_ROW) `source_rows`, `emitted`,
         /// `consumed` (0; core-maintained); `headless_cells`; source digest. KEY / CREDENTIAL / METERING: the
         /// sqlite v1.0.6 column order of `keys` / `credentials` / `usage_metering`. REVISION: store revision
         /// (i64). DENY: sub, reason, created_at. USAGE: one cell per 1.5.5 bucket key: flags (bit 0 =
