@@ -263,9 +263,12 @@ pub(crate) fn route_challenge(
     audience: Option<&str>,
     plane: Option<Box<str>>,
 ) -> Option<Box<str>> {
-    let _ = (keys, audience);
     instance
         .and_then(|text| super::native_data::instance_challenge(text, public_url, seat_url))
+        .or_else(|| {
+            keys.then(|| crate::issuer::seam::challenge(public_url, audience))
+                .flatten()
+        })
         .or(plane)
 }
 
