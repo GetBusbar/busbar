@@ -1436,6 +1436,7 @@ async fn route_policy_selections_and_rejections_counters_move() {
         on_empty: crate::config::PolicyOnError::Reject,
         fallbacks: Vec::new(),
         strategy: Some(Arc::from("cheapest")),
+        child_dispatch: None,
     });
     let base = fixture.selected.clone();
     let context = fixture.context.clone();

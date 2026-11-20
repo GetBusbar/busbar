@@ -371,11 +371,6 @@ impl MemIo {
         }
     }
 
-    /// The serializer shut its side of the pipe: nothing more will be written.
-    pub fn is_shut(&self) -> bool {
-        lock(&self.shared.pipes).shut
-    }
-
     /// Bytes this conn holds for the pipe in either direction (the idle and drop figures of the cost table).
     pub fn held(&self) -> usize {
         let p = lock(&self.shared.pipes);

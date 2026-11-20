@@ -1338,10 +1338,10 @@ providers:
 #[test]
 fn an_inline_literal_refusal_names_its_config_position() {
     for (literal, line) in [
-        ("sk-live-0123456789abcdef", 5),
-        ("\"sk-live-0123456789abcdef\"", 5),
-        ("483920175534", 5),
-        ("true", 5),
+        ("sk-live-0123456789abcdef", 4),
+        ("\"sk-live-0123456789abcdef\"", 4),
+        ("483920175534", 4),
+        ("true", 4),
     ] {
         let yaml =
             format!("store: {{module: memory}}\nproviders:\n  myprov:\n    api_key: {literal}\n");
@@ -1661,12 +1661,6 @@ pools:
         l.max_honored_retry_after_secs,
         DEFAULT_MAX_HONORED_RETRY_AFTER_SECS
     );
-    assert_eq!(l.default_max_tokens, DEFAULT_DEFAULT_MAX_TOKENS);
-    assert_eq!(
-        l.default_max_tokens,
-        crate::config::limits::DEFAULT_MAX_TOKENS
-    );
-
     assert_eq!(l.key_gauge_limit, DEFAULT_KEY_GAUGE_LIMIT);
     assert_eq!(l.usage_flush_interval_ms, DEFAULT_USAGE_FLUSH_INTERVAL_MS);
     assert_eq!(l.default_probe_interval_secs, DEFAULT_PROBE_INTERVAL_SECS);
@@ -2279,7 +2273,15 @@ fn test_resolve_builds_registry_from_named_defs() {
     assert_eq!(pool("a").gates, ["pii-eng"]);
     assert_eq!(pool("a").policy, PoolPolicy::Cheapest);
     assert_eq!(pool("b").gates, ["pii-all"]);
-    assert_eq!(cfg.global_hooks, ["audit"]);
+    // The block's `hooks:` is the llm plane's section hooks, kept exactly as written; core's
+    // every-walk attach is the admin overlay's alone (ARCH-E07 ruling).
+    assert_eq!(
+        busbar_contract::yaml::ValueExt::get(&cfg.instance_sections()[crate::tests::LLM], "hooks")
+            .cloned()
+            .map(|listed| busbar_contract::yaml::from_value::<Vec<String>>(listed).unwrap()),
+        Some(vec!["audit".to_string()])
+    );
+    assert!(cfg.global_hooks.is_empty());
 }
 
 #[test]
@@ -2815,8 +2817,8 @@ fn auth_refusals_describe_the_current_schema_and_source_location() {
         .expect_err("refused")
     };
     for (auth, line) in [
-        ("auth:\n  bogus_key: 1\n", 4),
-        ("auth:\n  policy: {}\n  bogus_key: 1\n", 5),
+        ("auth:\n  bogus_key: 1\n", 3),
+        ("auth:\n  policy: {}\n  bogus_key: 1\n", 4),
     ] {
         let error = refusal(auth);
         let message = error.to_string();
@@ -2836,7 +2838,7 @@ fn auth_refusals_describe_the_current_schema_and_source_location() {
     assert!(typo
         .to_string()
         .contains("auth.policy.slef_mint: unknown field `slef_mint`"));
-    assert_eq!(typo.location().unwrap().line(), 5);
+    assert_eq!(typo.location().unwrap().line(), 4);
     assert!(refusal("auth: 5\n")
         .to_string()
         .contains("expected mapping start"));
@@ -2867,14 +2869,14 @@ fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
         error.to_string(),
         "bogus_key: unknown field `bogus_key`, expected one of `config_version`, `listen`, \
          `public_url`, `tls`, `listen_insecure_transport`, \
-         `admin_listen`, `config`, `providers_file`, `oauth_as`, `admin_tls`, \
+         `admin_listen`, `config`, `providers_file`, `log`, `oauth_as`, `admin_tls`, \
          `admin_listen_insecure_transport`, \
          `admin_require_mtls`, `auth`, `identity-providers`, `providers`, \
          `hooks`, `groups`, `store`, \
          `secrets`, `advanced`, `shutdown`, `client_address`, `outbound`, `export`, `plugins`, \
          `security`, `limits`, `health`, `routing`, \
-         `telemetry`, `records`, `audit`. `bogus_key` is not a core section and no admitted \
-         plane answers to it; plane sections are: (none) at line 3 column 1"
+         `telemetry`, `records`, `audit`, `trust`. `bogus_key` is not a core section and no \
+         admitted plane answers to it; plane sections are: (none) at line 2 column 1"
     );
     {
         let field = "oauth_as";

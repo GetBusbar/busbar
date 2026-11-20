@@ -483,9 +483,7 @@ pub fn resolve(
         }
         owned.insert(instance, own);
     }
-    if !errors.is_empty() {
-        return Err(errors);
-    }
+    // The projections are judged beside the members' refusals, so one read reports both.
 
     let empty_sugars = busbar_contract::secret_ref::Sugars::default();
     let sugars = deploy.grammar.get().map_or(&empty_sugars, |g| &g.sugars);
@@ -498,7 +496,12 @@ pub fn resolve(
                     .get(s.plane.instance.as_str())
                     .into_iter()
                     .flat_map(|own| own.models.values())
-                    .any(|model| model.provider == *name)
+                    // A plane reaches a provider through a member it serves (its dialect).
+                    .any(|model| {
+                        model.provider == *name
+                            && dialect(model, providers)
+                                .is_some_and(|d| s.plane.dialects.contains(d))
+                    })
             })
             .collect();
         let unknown = |key: &str| !CORE_PROVIDER_KEYS.contains(&key);

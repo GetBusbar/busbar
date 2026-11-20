@@ -13,7 +13,7 @@ use super::super::port_auth::Subject;
 use super::super::RoutedScope;
 use super::{Call, Candidates, Projection, Selected};
 
-/// One stage event's facts (a tap's): at most five today, held without a list of their own.
+/// One stage event's facts (a tap's): at most six today, held without a list of their own.
 pub(super) type StageFacts = smallvec::SmallVec<[(u32, FactVal); 6]>;
 
 /// What one hook call is shown. Everything that can outlive the caller (a timed-out hook keeps
@@ -401,7 +401,16 @@ async fn invoke(
     };
     let answer = match call.port.on(cx, point, &view) {
         HookCall::Done(result) => result,
-        HookCall::Io(future) => future.await,
+        // A hook holding a `child_dispatch` grant asks for its child while its call is out: the
+        // call is bound to the unit it was made for (DESIGN-REFINE section 23), and to nothing
+        // when it holds no grant or the request opens no unit.
+        HookCall::Io(future) => {
+            let parent = call
+                .child_dispatch
+                .as_ref()
+                .and_then(|grant| input.context.hook_child_parent(&call.name, grant));
+            crate::hook_child::serving(parent, future).await
+        }
     }
     .map(Reply)
     .map_err(|_| Failed::Port);

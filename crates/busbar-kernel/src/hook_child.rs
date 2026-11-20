@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use busbar_plugin_abi::host_side::needs::NeedErr;
 
-use crate::host_services::{Nest, NestDone, NestReply, NEST_FULL};
+use crate::host_services::{NestReply, NEST_FULL};
 
 /// A single immutable operation binding. Payload bytes cannot change any of these fields.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -134,12 +134,6 @@ pub struct Constraints {
     pub grant: Arc<Grant>,
     pub deadline: Instant,
     pub cancellation: Arc<Cancellation>,
-}
-
-/// Where a hook's child is run: the parent unit's own nested dispatch (its nesting cap, its money
-/// admission). `done` is called exactly once with the child's reply.
-pub trait ChildRoute: Send + Sync {
-    fn nest(&self, nest: Nest, done: NestDone);
 }
 
 /// A child's answer: the child route's status and its whole body.
@@ -292,8 +286,9 @@ pub struct ChildParent {
     pub cancellation: Arc<Cancellation>,
     /// The parent unit's children.
     pub children: Arc<UnitChildren>,
-    /// The parent unit's nested dispatch.
-    pub route: Arc<dyn ChildRoute>,
+    /// The parent unit itself: its child is run as the unit's own nested unit (its nesting cap,
+    /// its money admission), [`crate::host_services::InvocationContext::nest_child`].
+    pub route: crate::host_services::InvocationContext,
 }
 
 tokio::task_local! { static PARENT: Option<Arc<ChildParent>>; }

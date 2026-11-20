@@ -1322,17 +1322,17 @@ pub(crate) mod doc {
         super::CORE_STATE_TRUST,
         "CoreView_trust_subjects",
         "CoreView_trust_items",
-        "CoreView_trust_decisions",
+        "CoreView_trust_rulings",
     ];
 
     /// Register [`TRUST_COMPONENTS`] in `gen`'s definitions: each type's own definition, renamed.
     pub(crate) fn trust_components(gen: &mut schemars::SchemaGenerator) {
-        use super::super::trust_inventory::{DecisionRow, ItemRow, SubjectRow, TrustState};
+        use super::super::trust_inventory::{ItemRow, RulingViewRow, SubjectRow, TrustState};
         let generated = [
             ("TrustState", gen.subschema_for::<TrustState>()),
             ("SubjectRow", gen.subschema_for::<SubjectRow>()),
             ("ItemRow", gen.subschema_for::<ItemRow>()),
-            ("DecisionRow", gen.subschema_for::<DecisionRow>()),
+            ("RulingViewRow", gen.subschema_for::<RulingViewRow>()),
         ];
         for ((type_name, _), component) in generated.into_iter().zip(TRUST_COMPONENTS) {
             let definitions = gen.definitions_mut();

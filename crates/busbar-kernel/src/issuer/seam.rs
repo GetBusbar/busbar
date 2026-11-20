@@ -111,6 +111,11 @@ pub struct IssuerSeam {
 
     /// The one question core asks: whose is this credential, and is it live ([`IssuerVerdict`]).
     pub judge: IssuerJudgeFn,
+
+    /// The `WWW-Authenticate` text of a 401 on a route bound to `audience` (the route's resource)
+    /// whose chain admits core-issued credentials: it tells a client where it learns how to obtain
+    /// a credential for that resource. `None`: the owner names nothing for it.
+    pub challenge: fn(&str) -> Option<String>,
 }
 
 static SEAM: OnceLock<IssuerSeam> = OnceLock::new();
@@ -154,6 +159,22 @@ pub async fn judge(handle: &IssuerHandle, presentation: Presentation<'_>) -> Iss
         Some(seam) => (seam.judge)(handle, presentation).await,
         None => IssuerVerdict::NotMine,
     }
+}
+
+/// The challenge of a 401 on a route bound to `audience` whose chain admits core-issued
+/// credentials, as the owner renders it ([`IssuerSeam::challenge`]). `None` where nothing is
+/// issued for the route: this build links no owner, the deployment has no `public_url` (no
+/// identity), or the route is bound to no audience (every credential core issues names one). A
+/// text that is not a header value is never written: the route keeps its other challenge.
+pub fn challenge(public_url: Option<&str>, audience: Option<&str>) -> Option<Box<str>> {
+    let owner = SEAM.get()?;
+    public_url?;
+    let text = (owner.challenge)(audience?)?;
+    (!text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic()))
+    .then(|| text.into_boxed_str())
 }
 
 /// What a verdict means to admission: `Ok(Some(..))` a live credential this deployment issued;

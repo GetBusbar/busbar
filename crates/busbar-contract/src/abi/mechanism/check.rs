@@ -361,7 +361,7 @@ pub fn check_marks(marks: u64, words: &[MarkWord]) -> Result<(), Fault> {
 
 abi_op! {
     /// One word mark: a known class, and named.
-    fn check_mark_word(w: &MarkWord) as "mark_word", MARK_WORD_RULES for w: MarkWord {
+    fn check_mark_word(w: &MarkWord) as "mark_word" for w {
         code(class, MARK_WORD_HOOK, MARK_WORD_ISSUED_SECRET_ALPHABET);
         named(word);
     }
@@ -383,7 +383,7 @@ pub fn check_statement_sections(sections: &[Section]) -> Result<(), Fault> {
 
 abi_op! {
     /// One section: named, with known flags, never both declaring and selecting.
-    fn check_section(s: &Section) as "section", SECTION_RULES for s: Section {
+    fn check_section(s: &Section) as "section" for s {
         named(name);
         bits(flags, SECTION_DECLARING | SECTION_REQUIRED | SECTION_CONSUMED | SECTION_SELECTS);
         // The declaring section selects its plane already: the selecting bit beside it is
@@ -394,7 +394,7 @@ abi_op! {
 
 abi_op! {
     /// One need, as `check_needs` states.
-    fn check_need(n: &Need) as "need", NEED_RULES for n: Need {
+    fn check_need(n: &Need) as "need" for n {
         code(direction, DIRECTION_INBOUND, DIRECTION_OUTBOUND);
         code(egress_class, EGRESS_DEFAULT, EGRESS_LOOPBACK_ALLOWED);
         named(transport);

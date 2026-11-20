@@ -556,6 +556,14 @@ fn exchange_zero(exchanges: Vec<UpExchange>) -> Result<UpExchange, SessionError>
         .ok_or(SessionError::Violation(Violation::MissingExchange))
 }
 
+/// Tells the session's client side the walk's route step ([`ClientSink::routed`](super::port_session::ClientSink::routed)),
+/// when it has one: a collected reply has no client side to tell.
+fn routed(effects: &dyn Effects, member: Option<&str>) {
+    if let Some(sink) = effects.client() {
+        sink.routed(member);
+    }
+}
+
 /// Whether a session's attempt walk may run. `data` is `None` for a session with no native DATA
 /// unit, else whether that unit carries a resource selection. The borrowed sender cannot own a
 /// selected-attempt partition or its transport reservation, so a DATA unit with a selection runs
@@ -591,6 +599,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     }
     let mut attempts = 0_u32;
     let mut local_quota = false;
+    routed(effects, None);
     loop {
         let Some(member) = members.next(wants).await else {
             return Ok(Attempted::Exhausted {
@@ -641,6 +650,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             match opened.opened {
                 Ok(reply) => {
                     task.answered_attempt()?;
+                    routed(effects, Some(&*member.upstream));
                     feed(task, reply, effects).await?
                 }
                 Err(_) => {
@@ -667,9 +677,11 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 continue;
             };
             task.answered_attempt()?;
+            routed(effects, Some(&*member.upstream));
             feed(task, reply, effects).await?
         };
         if fed.broken {
+            routed(effects, None);
             task.finish_attempt()?;
             members.failed(&member, &unsent);
             continue;
@@ -679,6 +691,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             .as_ref()
             .filter(|a| matches!(a.verdict, ATT_RETRY | ATT_HARD))
         {
+            routed(effects, None);
             task.finish_attempt()?;
             members.failed(
                 &member,

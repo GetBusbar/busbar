@@ -93,11 +93,6 @@ impl LoadablePlugin {
         &self.manifest.name
     }
 
-    /// The version this plugin states in its manifest's Statement.
-    pub fn plugin_version(&self) -> Result<String, String> {
-        stated_version(&self.manifest)
-    }
-
     pub fn candidate(&self) -> Result<Option<crate::boot::Candidate>, String> {
         let named = |e: String| format!("plugin '{}': {e}", self.manifest.name);
         let Some(stated) = self.manifest.stated_rendering().map_err(named)? else {
@@ -333,19 +328,6 @@ impl PluginRegistry {
     #[must_use]
     pub fn secret_refusal(&self, name_or_alias: &str) -> String {
         self.kind_refusal(kind::SECRET, "resolve config secrets", name_or_alias)
-    }
-}
-
-pub fn unversioned(name: &str) -> String {
-    format!(
-        "plugin '{name}' states no version in its Statement: the one-version rule cannot compare it"
-    )
-}
-
-pub fn stated_version(manifest: &Manifest) -> Result<String, String> {
-    match manifest.stated() {
-        Ok(Some(read)) if !read.version.is_empty() => Ok(read.version),
-        _ => Err(unversioned(&manifest.name)),
     }
 }
 

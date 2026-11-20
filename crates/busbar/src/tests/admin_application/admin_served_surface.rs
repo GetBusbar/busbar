@@ -1149,7 +1149,6 @@ static PROBE: PlaneDecl = PlaneDecl {
     viewer: None,
     retain_verify_gates: None,
     default_section: None,
-    resolve_provider: None,
     door: None,
 };
 

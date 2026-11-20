@@ -66,21 +66,13 @@ fn numeric_projection_config() -> busbar_kernel::config::RootCfg {
 #[test]
 fn kernel_sections_preserve_numeric_scalars_in_every_projected_section() {
     let mut cfg = numeric_projection_config();
-    cfg.limits.default_max_tokens = u32::MAX;
     cfg.limits.request_body_max_bytes = usize::MAX;
-    cfg.limits.reasoning_effort_budgets = busbar_kernel::config::limits::ReasoningEffortBudgets {
-        minimal: 1,
-        low: 1024,
-        medium: 8192,
-        high: u32::MAX,
-    };
     cfg.providers.get_mut("p").unwrap().table.insert("numbers".into(),
         serde_json::from_str(r#"{"unsigned":18446744073709551615,"signed":-9007199254740993,"nested":[0.1,null,1.2500,1e2]}"#).expect("exact JSON"));
     let sections = super::kernel_sections(&cfg).expect("projectable configuration");
-    let expected: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(&format!(
-        "default_max_tokens: {}\nrequest_body_max_bytes: {}\nreasoning_effort_budgets: {{minimal: 1, low: 1024, medium: 8192, high: {}}}",
-        u32::MAX, usize::MAX, u32::MAX,
-    )).expect("exact limits");
+    let expected: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str(&format!("request_body_max_bytes: {}", usize::MAX,))
+            .expect("exact limits");
     assert_eq!(sections["limits"], expected);
     let numbers = sections[busbar_contract::plugin::Kind::Transport.root()]
         .at("p")

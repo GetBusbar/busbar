@@ -645,7 +645,6 @@ fn test_validate_limits_boundary_fields_reject_zero_accept_one() {
         upstream_error_body_max_bytes,
         "upstream_error_body_max_bytes"
     );
-    check_floor_one!(default_max_tokens, "default_max_tokens");
     check_floor_one!(default_probe_interval_secs, "default_probe_interval_secs");
     check_floor_one!(default_probe_timeout_secs, "default_probe_timeout_secs");
 
@@ -1304,6 +1303,53 @@ fn test_auth_policy_role_modes_outside_the_block_modes_fail() {
     );
 }
 
+/// A mint ceiling's plane grant is judged as a role binding's is: a field naming no loaded plane's
+/// root term is refused (fail closed: a typo'd grant field must never sit inert), and its list
+/// may not mix `*` with names.
+#[test]
+fn test_auth_policy_ceiling_plane_grant_rules() {
+    let ceiling = |yaml: &str| -> config::MintCeilingCfg {
+        busbar_contract::yaml::from_str(yaml).expect("a mint ceiling takes `allowed_<root term>`")
+    };
+    let errs_of = |c: config::MintCeilingCfg| {
+        let mut ceilings = std::collections::BTreeMap::new();
+        ceilings.insert("app-admin".to_string(), c);
+        policy_errors(&root_with_auth_policy(config::AuthPolicyCfg {
+            mint_ceilings: ceilings,
+            ..Default::default()
+        }))
+    };
+
+    let errs = errs_of(ceiling("allowed_e05nowhere: [x]\n"));
+    assert!(
+        errs.iter().any(
+            |e| e.contains("auth.policy.mint_ceilings.app-admin.allowed_e05nowhere")
+                && e.contains("names no loaded plane's grant")
+        ),
+        "a ceiling grant naming no loaded plane must fail validation: {errs:?}"
+    );
+
+    // A loaded plane image's describe checks one kind: its root term now names a grant.
+    let checked: [Box<str>; 1] = ["e05_checked".into()];
+    crate::plane_driver::port_routes::declare_described_kinds(
+        Some("e05checked"),
+        &[],
+        &[],
+        &checked,
+    );
+    let errs = errs_of(ceiling("allowed_e05checked: ['*', a]\n"));
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("auth.policy.mint_ceilings.app-admin.allowed_e05checked")),
+        "a ceiling grant mixing `*` with names must fail validation: {errs:?}"
+    );
+    let errs = errs_of(ceiling("allowed_e05checked: [a]\n"));
+    assert!(
+        errs.is_empty(),
+        "a well-formed plane grant passes: {errs:?}"
+    );
+}
+
 #[test]
 fn test_auth_policy_valid_block_passes() {
     let mut ceilings = std::collections::BTreeMap::new();
@@ -1313,6 +1359,7 @@ fn test_auth_policy_valid_block_passes() {
             max_ttl: Some("7d".to_string()),
             allowed_pools: Some(vec!["growth".to_string()]),
             binding_modes: Some(vec![config::BindingMode::TimeBound]),
+            plane_grants: std::collections::BTreeMap::new(),
         },
     );
     let policy = config::AuthPolicyCfg {

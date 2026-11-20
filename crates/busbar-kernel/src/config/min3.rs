@@ -47,7 +47,7 @@ pub struct Min3Config {
     pub route_auth_instances: RouteAuthInstances,
     /// `<plane instance>.routes.<id>.audience` (D6, DESIGN-REFINE §17): the RFC 8707 resource a route is
     /// bound to, by (plane instance, route id); the only place core reads a plane's audience from. A
-    /// plane's migrate states an older audience word here (plane-mcp: the 1.5.5 `mcp.canonical_uri`).
+    /// plane's migrate states an older audience word here (a legacy root it adopts).
     pub route_audiences: RouteAudiences,
     /// The top-level `trust:` approvals (IF §12.10 TRUST_APPROVAL, §12.14), each read by the one reader of an
     /// approval ([`crate::trust::plane_book::approval_entry`]): by plane section key, then configured upstream.

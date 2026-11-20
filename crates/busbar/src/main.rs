@@ -1045,6 +1045,7 @@ async fn run(
     let audit_seal_every = deploy.audit.seal_every;
 
     busbar_kernel::router::configure_server_timing(response_headers_cfg.server_timing);
+    root::port_mount::configure_route_headers(response_headers_cfg.route_policy);
 
     let resolved_export = config::resolve_export_in(
         &deploy.export,

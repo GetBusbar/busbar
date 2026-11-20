@@ -450,6 +450,104 @@ pub(crate) fn stamp_request_id(headers: &mut HeaderMap, unit: Option<busbar_kern
     }
 }
 
+/// `telemetry.response_headers.route_policy` (UD-34), set once at boot (restart-to-apply, as
+/// `server_timing`): unset or `false` = no request keeps a route step and none is stamped.
+static ROUTE_HEADERS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Set once at boot from `telemetry.response_headers.route_policy` (the 1.5.5
+/// `advanced.response_headers.route_policy`, moved there at load). Default off: the two headers
+/// fingerprint the deployment, as in 1.5.5.
+pub fn configure_route_headers(enabled: bool) {
+    let _ = ROUTE_HEADERS.set(enabled);
+}
+
+/// What one request keeps of its walk's route step for the route headers, made only when they are
+/// configured on: `None` while the request has not reached Route, so a refusal before it (or an
+/// answer its plane gave alone) names nothing.
+pub(crate) fn route_seen() -> Option<Arc<RouteSeen>> {
+    ROUTE_HEADERS
+        .get()
+        .copied()
+        .unwrap_or(false)
+        .then(|| Arc::new(RouteSeen::default()))
+}
+
+/// The route step one request's walk took (`ClientSink::routed`): `None` = Route was not reached;
+/// `Some(None)` = the walk ran and no member is answering (none yet, the last one failed, or none
+/// was left); `Some(Some(member))` = the member whose answer the plane is being fed, by its
+/// operator name.
+#[derive(Default)]
+pub(crate) struct RouteSeen(Mutex<Option<Option<Box<str>>>>);
+
+impl RouteSeen {
+    pub(crate) fn routed(&self, member: Option<&str>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(member.map(Box::from));
+    }
+}
+
+/// A request's client side that also keeps its walk's route step in `seen`; every item and the
+/// caller's messages are the inner side's.
+struct Seeing {
+    inner: Arc<dyn ClientSink>,
+    seen: Arc<RouteSeen>,
+}
+
+impl ClientSink for Seeing {
+    fn poll_items(
+        &self,
+        cx: &mut std::task::Context<'_>,
+        items: &mut Vec<ToClient>,
+    ) -> std::task::Poll<bool> {
+        self.inner.poll_items(cx, items)
+    }
+
+    fn messages(&self) -> Option<&dyn busbar_kernel::plane_driver::port_duplex::ClientMessages> {
+        self.inner.messages()
+    }
+
+    fn routed(&self, member: Option<&str>) {
+        self.seen.routed(member);
+    }
+}
+
+/// `client`, keeping the walk's route step in `seen` when the route headers are on (`Some`);
+/// unchanged when they are off.
+pub(crate) fn seeing(
+    client: Arc<dyn ClientSink>,
+    seen: Option<&Arc<RouteSeen>>,
+) -> Arc<dyn ClientSink> {
+    match seen {
+        Some(seen) => Arc::new(Seeing {
+            inner: client,
+            seen: Arc::clone(seen),
+        }),
+        None => client,
+    }
+}
+
+/// THE ROUTE HEADERS (UD-34, opt-in): an answer whose request reached core's Route step carries
+/// `x-busbar-route-policy` = the id of the mounted route that served it (decimal), and, when a member
+/// answered, `x-busbar-route-target` = that member's name as the operator wrote it. Never a URL,
+/// host, address, credential or key id. Core's values replace any the plane or its upstream wrote
+/// under those names. No `seen` (the headers are off) or a request that never reached Route: the
+/// answer is left as it is.
+pub(crate) fn stamp_route(headers: &mut HeaderMap, route: u32, seen: Option<&RouteSeen>) {
+    let Some(seen) = seen else {
+        return;
+    };
+    let step = seen.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let Some(member) = step else {
+        return;
+    };
+    let policy = HeaderName::from_static("x-busbar-route-policy");
+    let target = HeaderName::from_static("x-busbar-route-target");
+    headers.remove(&target);
+    headers.insert(policy, HeaderValue::from(route));
+    if let Some(value) = member.and_then(|member| HeaderValue::from_str(&member).ok()) {
+        headers.insert(target, value);
+    }
+}
+
 /// Stamp `Retry-After: <seconds>` on `response` when a wait is stated: the one place a plane answer's
 /// retry wait becomes a header, for the mounted and the native listener alike.
 pub(crate) fn retry_header(response: &mut PlaneResponse, retry_after: Option<u64>) {
@@ -688,6 +786,7 @@ async fn answer(
     let (head_tx, mut head_rx) = oneshot::channel();
     let (body_tx, body_rx) = mpsc::unbounded_channel();
     let status = Arc::new(AtomicU16::new(0));
+    let route_step = route_seen();
     let pipe = Counted {
         inner: Mutex::new(Some(Pipe {
             head: Mutex::new(Some(head_tx)),
@@ -695,6 +794,8 @@ async fn answer(
         })),
         status: Arc::clone(&status),
     };
+    let client = seeing(Arc::new(pipe), route_step.as_ref());
+    let served_route = route.route;
     let (seat, route) = (seat.clone(), route.clone());
     // The session outlives this call when its reply streams, so it owns everything it borrows.
     let mut session = tokio::spawn(async move {
@@ -719,7 +820,7 @@ async fn answer(
             now_s,
             unit: None,
             upstream: seat.upstream.clone(),
-            client: Some(Arc::new(pipe)),
+            client: Some(client),
             carrier: seat.carrier.clone(),
             intents: Arc::clone(&seat.intents),
             models,
@@ -763,6 +864,7 @@ async fn answer(
     let wait = *retry_after.lock().unwrap_or_else(PoisonError::into_inner);
     retry_header(&mut response, wait);
     stamp_request_id(response.headers_mut(), unit_id);
+    stamp_route(response.headers_mut(), served_route, route_step.as_deref());
     response
 }
 
