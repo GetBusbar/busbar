@@ -23,6 +23,30 @@ pub(super) fn trust_document(config: &PluginsCfg) -> serde_json::Value {
     })
 }
 
+/// The fixture publisher's signing key: `trusted_config` configures `FIXTURE_PUBLISHER` with it.
+fn fixture_publisher_key() -> busbar_plugin_loader::sign::SigningKey {
+    plugins::key(0x5a)
+}
+
+/// The actual distinct MySQL Store an upload test publishes, admitted for the fixture publisher
+/// as an operator would list it (an upload carries no `plugins.fetch` pin, so the trust policy
+/// judges it by its publisher alone).
+fn trust_the_mysql_upload(config: &mut PluginsCfg) {
+    let path = std::path::PathBuf::from(
+        std::env::var_os("BUSBAR_TEST_MYSQL_CDYLIB")
+            .expect("BUSBAR_TEST_MYSQL_CDYLIB names the actual distinct MySQL Store cdylib"),
+    );
+    let name = plugins::native_image(&path).name;
+    config
+        .trust
+        .publishers
+        .iter_mut()
+        .find(|publisher| publisher.name == plugins::FIXTURE_PUBLISHER)
+        .expect("trusted_config configures the fixture publisher")
+        .plugins
+        .push(name);
+}
+
 fn fixture_config_document(directory: &Path) -> serde_json::Value {
     let config = crate::root::test_plugins::trusted_config(directory);
     let fetch: Vec<_> = config
@@ -504,6 +528,7 @@ async fn catalog_repeat_gets_reuse_the_cached_scan() {
     }));
     let observed: &'static InventoryReads = observed;
     app.plugin_admission = Some(observed);
+    trust_the_mysql_upload(&mut app.plugins_cfg);
     let served = prepared.serve(app).await;
     let (addr, server, _book) = served.into_parts();
     let client = reqwest::Client::builder()
@@ -548,7 +573,7 @@ async fn catalog_repeat_gets_reuse_the_cached_scan() {
     );
     let library = std::fs::read(upload_path).expect("the actual upload Store library reads");
     let second = upload;
-    let tarball = plugins::signed(&crate::dist_root_install::release_key(), second, &library);
+    let tarball = plugins::signed(&fixture_publisher_key(), second, &library);
     let installed = client.post(format!("http://{addr}/api/v1/admin/plugins")).header("authorization", "Bearer admintok").json(&json::json!({"file":"cache2.tar.gz", "tarball_b64":base64::engine::general_purpose::STANDARD.encode(&tarball)})).send().await.unwrap();
     assert_eq!(installed.status().as_u16(), 201);
     let response = client
@@ -1866,6 +1891,7 @@ async fn install_filesystem_failures_are_internal_errors() {
     std::fs::create_dir(&publish_dir).unwrap();
     std::fs::create_dir(publish_dir.join("plugin.tar.gz")).unwrap();
     app.plugins_dir = publish_dir.clone();
+    trust_the_mysql_upload(&mut app.plugins_cfg);
     let served = prepared.serve(app).await;
     // Each later variant is the served generation itself with one field changed, published on
     // the same native listener (its admin authority and listener slots are that generation's).
@@ -1893,7 +1919,7 @@ async fn install_filesystem_failures_are_internal_errors() {
     );
     let library = std::fs::read(upload_path).expect("the actual upload Store library reads");
     manifest = upload;
-    let tarball = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+    let tarball = plugins::signed(&fixture_publisher_key(), manifest, &library);
     let malformed = client.post(format!("http://{addr}/api/v1/admin/plugins")).header("authorization", "Bearer admintok").json(&json::json!({"file":"plugin.tar.gz", "tarball_b64":base64::engine::general_purpose::STANDARD.encode(b"not a tarball")})).send().await.unwrap();
     assert_eq!(malformed.status().as_u16(), 400);
     let error = json::parse_value(&malformed.bytes().await.unwrap()).unwrap();
