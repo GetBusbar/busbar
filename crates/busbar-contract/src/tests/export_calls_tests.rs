@@ -100,3 +100,43 @@ fn a_marked_public_setting_states_the_recorder_field() {
     }}))
     .is_err());
 }
+
+/// FIX-PROM-RETENTION: the instance's settings reach the recorder as the kernel's own tree
+/// (`serde_json` with `arbitrary_precision`, a number held as its lexeme) carried into the JSON
+/// facade through `to_value`. An integer the operator wrote, `buffer_seconds: 60`, is an unsigned
+/// integer there as it is anywhere else: it must not be refused as one that is not.
+#[test]
+fn a_kernel_tree_integer_states_the_recorder_field() {
+    use crate::export_calls::RecorderRequirements;
+    use crate::json::JsonContainerTrait as _;
+    let marks = vec![
+        ("buffer_seconds".to_owned(), "retention_seconds".to_owned()),
+        ("key_gauge_limit".to_owned(), "key_gauge_limit".to_owned()),
+    ];
+    let declared = RecorderRequirements {
+        retention_seconds: 0,
+        key_gauge_limit: 2000,
+    };
+    let kernel: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(r#"{"buffer_seconds":60,"key_gauge_limit":7}"#).expect("settings");
+    let stated = crate::json::to_value(&kernel)
+        .expect("carried into the facade")
+        .as_object()
+        .cloned()
+        .expect("object");
+    assert_eq!(
+        declared.with_settings(&marks, &stated),
+        Ok(RecorderRequirements {
+            retention_seconds: 60,
+            key_gauge_limit: 7,
+        })
+    );
+    let fraction: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(r#"{"buffer_seconds":60.5}"#).expect("settings");
+    let stated = crate::json::to_value(&fraction)
+        .expect("carried into the facade")
+        .as_object()
+        .cloned()
+        .expect("object");
+    assert!(declared.with_settings(&marks, &stated).is_err());
+}
