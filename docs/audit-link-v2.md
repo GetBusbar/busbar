@@ -122,7 +122,8 @@ legacy scalar is set only when every priced term uses the same entry.
 V2/V4/V5/V6/V7/V8 framing and journal bytes remain unchanged. Their optional
 records tail remains optional. Old item JSON omits `billing` entirely.
 
-Selected activation also requires the explicit backend v2 registration,
-standalone verifier grammar, complete immutable producer mapping, durable fee
-completion, and shared authenticated coverage producer. These are integration
-dependencies; this schema does not grant checkpoint-retirement authority.
+A node seals a V9 line when the unit carries complete selected billing evidence
+(its checkpoint's selected partitions), and a V8 line otherwise. The offline
+verifier `busbar-audit-verify` does not check V9 lines: it refuses
+`busbar.audit.link.v2` as an unsupported recipe. This schema does not grant
+checkpoint-retirement authority.
