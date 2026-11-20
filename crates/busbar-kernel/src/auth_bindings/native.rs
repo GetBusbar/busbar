@@ -112,8 +112,10 @@ fn millis(d: Duration) -> String {
     d.as_millis().to_string()
 }
 
-impl CredObserver for NativeReport {
-    fn observe(&self, outcome: CredOutcome, now: Instant, gate: &Throttle) {
+impl NativeReport {
+    /// One outcome of the binding's keys, as the cache settled it. `now` is the settling clock
+    /// reading; `gate` is the cache's per-source report throttle.
+    pub(crate) fn observe(&self, outcome: CredOutcome, now: Instant, gate: &Throttle) {
         use busbar_plugin_abi::fail::refused::R_NOT_FOUND;
         use tracing::Level;
         match outcome {
@@ -255,21 +257,12 @@ impl NativeBinding {
         {
             return Err(refused());
         }
-        let observer = Arc::new(NativeReport {
-            plane: spec.key.plane.clone(),
-            pool: spec.key.pool.clone(),
-            member: spec.key.member.clone(),
-            upstream: spec.upstream.clone(),
-            auth_instance: spec.auth_instance,
-            style: if spec.style_flags & STYLE_SCOPE != 0 {
-                "scoped"
-            } else {
-                "shared"
-            },
-            report,
-        });
-        let weak: Weak<dyn CredObserver> = Arc::downgrade(&observer) as Weak<dyn CredObserver>;
-        cache.observe(spec.auth_instance, spec.credential_namespace, weak);
+        let observer = Arc::new(NativeReport::of(&spec, report));
+        cache.observe(
+            spec.auth_instance,
+            spec.credential_namespace,
+            Arc::downgrade(&observer),
+        );
         Ok(Self {
             spec,
             port,
