@@ -428,7 +428,17 @@ pub(crate) struct UpstreamHttp {
     table: ConnTable,
     needs: BTreeMap<Box<str>, NeedId>,
     accept: Accept,
+    /// Each registration's shared auth binding (the one its walked route carries), by its name: the
+    /// destination it is selected under and the binding. A registration whose `auth:` binds a
+    /// credential and has none here is never sent bare.
+    bound: BTreeMap<Box<str>, HeldAuth>,
 }
+
+/// One registration's auth binding on a held request: its destination and the binding itself.
+type HeldAuth = (
+    busbar_kernel_egress::ports::DestinationId,
+    busbar_kernel::plane_driver::AuthBinding,
+);
 
 /// `path` joined onto `base` (one `/` between them).
 fn joined(base: &str, path: &str) -> String {
@@ -1549,6 +1559,15 @@ pub(crate) fn compose(
         }
     }
     let registration = Arc::new(registration);
+    // Held HTTP channels present the same binding the walked route carries.
+    let held_auth: BTreeMap<Box<str>, HeldAuth> = registration
+        .members
+        .iter()
+        .filter_map(|member| {
+            let auth = registration.routes.get(&member.destination)?.auth.clone()?;
+            Some((member.upstream.clone(), (member.destination, auth)))
+        })
+        .collect();
     let catalog = shared.catalogs.get(instance);
     let mut pool = SeatPool {
         pool: registration.pool.clone(),
@@ -1656,6 +1675,7 @@ pub(crate) fn compose(
                 table: table.clone(),
                 needs: registration_needs,
                 accept,
+                bound: held_auth,
             });
             let walk: Arc<dyn PortUpstream> = Arc::new(walk);
             (Some(walk), Some(held), probes)
