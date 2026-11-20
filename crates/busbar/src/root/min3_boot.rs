@@ -786,9 +786,7 @@ pub(crate) fn declared_planes(
         let described = registry
             .described(&instance.identity)
             .ok_or_else(|| format!("{}: the plane image has not been admitted", instance.name))?;
-        let pointers: Vec<_> = described
-            .registration_paths()
-            .collect();
+        let pointers: Vec<_> = described.registration_paths().collect();
         let authored = busbar_contract::json::parse_value(&instance.config)
             .map_err(|e| format!("{}: its authored config is invalid: {e}", instance.name))?;
         let declared = busbar_kernel::upstreams::declared(
@@ -2442,10 +2440,7 @@ pub(super) async fn finish_with_store(
             if instance.kind == KindCode::Plane {
                 plane_checks.push((
                     instance.name.clone(),
-                    described
-                        .registration_paths()
-                        .map(str::to_owned)
-                        .collect(),
+                    described.registration_paths().map(str::to_owned).collect(),
                 ));
             }
             let settlement_registry = if matches!(instance.kind, KindCode::Secret | KindCode::Store)
@@ -2558,10 +2553,7 @@ pub(super) async fn finish_with_store(
         if instance.kind == KindCode::Plane {
             plane_checks.push((
                 instance.name.clone(),
-                described
-                    .registration_paths()
-                    .map(str::to_owned)
-                    .collect(),
+                described.registration_paths().map(str::to_owned).collect(),
             ));
         }
         let settlement_registry = if matches!(instance.kind, KindCode::Secret | KindCode::Store) {
