@@ -534,8 +534,8 @@ where
 }
 
 /// The rate card a test states, parsed as the document reads it.
-fn stated(lanes: &str) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
-    busbar_contract::yaml::from_str(lanes).expect("the stated rate card is a card")
+fn stated(lanes: &serde_json::Value) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
+    serde_json::from_value(lanes.clone()).expect("the stated rate card is a card")
 }
 
 /// The fixture serves: its public liveness route answers over a real socket, the resolved rate
