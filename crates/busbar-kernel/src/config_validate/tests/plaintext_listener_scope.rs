@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 
 use super::validate;
+use crate::config::listener_acceptance::{binds_loopback_only, loopback_lines, refusals};
 use crate::config::{Grammar, RootCfg};
 
 /// The configuration `yaml` resolves to, or the refusals of its resolution.
@@ -48,7 +49,63 @@ fn a_loopback_listener_without_tls_validates_with_no_acceptance() {
                 refused.is_empty(),
                 "a loopback listener needs no acceptance: {yaml:?} {refused:?}"
             );
+            // One warning line per listener at start, naming its key and that it serves this host only.
+            let cfg = resolved(&yaml).expect("resolves");
+            let lines = loopback_lines(&cfg);
+            assert_eq!(lines.len(), 2, "{yaml:?}: {lines:?}");
+            for (line, key) in lines.iter().zip(["`listen`", "`admin_listen`"]) {
+                assert!(line.starts_with(key), "{line}");
+                assert!(
+                    line.contains("serves in the clear to this host only"),
+                    "{line}"
+                );
+            }
+            assert!(lines[0].contains(address), "{lines:?}");
         }
+    }
+}
+
+/// An acceptance on a loopback listener is the operator's own: it is honoured (its banner, its audit row),
+/// and the listener gets no second, loopback warning.
+#[test]
+fn a_loopback_listener_with_its_acceptance_gets_no_loopback_warning() {
+    let cfg = resolved(
+        "listen: 127.0.0.1:8080\n\
+         listen_insecure_transport: { accept: [plaintext], reason: \"local sidecar\" }\n",
+    )
+    .expect("resolves");
+    assert!(refusals(&cfg).is_empty());
+    let lines = loopback_lines(&cfg);
+    assert_eq!(lines.len(), 1, "only the admin listener: {lines:?}");
+    assert!(lines[0].starts_with("`admin_listen`"), "{lines:?}");
+}
+
+/// The judgement on the bind address alone, by the narrow reading.
+#[test]
+fn binds_loopback_only_reads_the_literal_address_narrowly() {
+    for loopback in [
+        "127.0.0.1:1",
+        "127.255.255.254:8080",
+        "[::1]:8080",
+        "[::ffff:127.0.0.1]:8080",
+    ] {
+        assert!(binds_loopback_only(loopback), "{loopback}");
+    }
+    for not in [
+        "0.0.0.0:8080",
+        "[::]:8080",
+        "10.0.0.1:8080",
+        "169.254.0.1:8080",
+        "[fe80::1]:8080",
+        "[::127.0.0.1]:8080",
+        "[::ffff:10.0.0.1]:8080",
+        "localhost:8080",
+        "LOCALHOST:8080",
+        "127.0.0.1",
+        "127.0.0.1.nip.io:8080",
+        "",
+    ] {
+        assert!(!binds_loopback_only(not), "{not}");
     }
 }
 
@@ -78,7 +135,9 @@ fn a_listener_not_provably_loopback_is_refused_without_an_acceptance() {
             "{refused:?}"
         );
         assert!(
-            refused[0].contains("a listener bound only to a loopback address needs no acceptance"),
+            refused[0].contains(
+                "A listener bound only to a loopback address (127.0.0.0/8, [::1]) needs no acceptance"
+            ),
             "the refusal says loopback needs no acceptance: {refused:?}"
         );
     }

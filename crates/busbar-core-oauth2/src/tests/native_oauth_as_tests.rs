@@ -26,28 +26,13 @@ const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const CIMD_CLIENT_ID: &str = "https://client.example/oauth-client";
 
-async fn plane() -> Arc<crate::plane::AsPlane> {
+async fn plane() -> crate::testkit::Serving {
+    assert_eq!(ISSUER, crate::testkit::PUBLIC_URL);
     let config = OauthAsCfg {
-        issuer: ISSUER.into(),
         default_grant: vec![SCOPE.into()],
         ..Default::default()
     };
-    let block = busbar_contract::yaml::to_value(
-        config.authoring(&busbar_kernel::test_hooks::tokens::seal()),
-    )
-    .expect("owner config serializes");
-    crate::plane::seam_build::<crate::NoConnections>(
-        block,
-        Vec::new(),
-        Vec::new(),
-        None,
-        crate::testkit::memory_store().await,
-        crate::testkit::ADMIN_ORIGIN.to_string(),
-    )
-    .await
-    .expect("the owner seam builds over the store")
-    .downcast::<crate::plane::AsPlane>()
-    .unwrap_or_else(|_| panic!("the owner seam returns its plane"))
+    crate::testkit::Serving::over(Some(&config), crate::testkit::memory_store().await).await
 }
 
 /// One request as the native listener holds it: captured whole under a data lease, then projected
@@ -92,7 +77,7 @@ fn native(
 
 /// What the mounted route answers the native request: the plane's own `handle`, as `forward` runs it.
 async fn served(
-    plane: &crate::plane::AsPlane,
+    plane: &crate::issuer::Issuer,
     (lease, request): (RequestLease, http::Request<axum::body::Body>),
 ) -> (u16, json::Value) {
     let response = plane.handle(request).await;
@@ -111,7 +96,7 @@ fn form(pairs: &[(&str, &str)]) -> Vec<u8> {
 }
 
 /// A code for `client_id` approved by the operator, with PKCE S256 over [`VERIFIER`].
-async fn approved_code(plane: &crate::plane::AsPlane, client_id: &str) -> String {
+async fn approved_code(plane: &crate::issuer::Issuer, client_id: &str) -> String {
     let request = oauth_as::authorization::AuthorizationRequest::from_pairs([
         ("response_type", "code"),
         ("client_id", client_id),
@@ -137,7 +122,7 @@ async fn approved_code(plane: &crate::plane::AsPlane, client_id: &str) -> String
 
 /// The token endpoint, over the native projection, for an authorization code.
 async fn exchange(
-    plane: &crate::plane::AsPlane,
+    plane: &crate::issuer::Issuer,
     client_id: &str,
     code: &str,
     redirect_uri: &str,
@@ -166,7 +151,7 @@ async fn exchange(
     .await
 }
 
-async fn register(plane: &crate::plane::AsPlane, document: &json::Value) -> (u16, json::Value) {
+async fn register(plane: &crate::issuer::Issuer, document: &json::Value) -> (u16, json::Value) {
     let body = document.to_string();
     served(
         plane,

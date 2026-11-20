@@ -782,6 +782,20 @@ fn x_admin_token_is_withheld_from_the_far_end() {
         .expect("the data port");
 
     let bearer = format!("Bearer {key}");
+    // The control: the same call without the retired header is served.
+    let (status, _, answer) = exchange_with(
+        data,
+        "POST",
+        "/v1/chat/completions",
+        &[("Authorization", bearer.as_str())],
+        br#"{"model":"e2e","messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert_eq!(
+        status,
+        200,
+        "the control call is served; body: {answer}; log:\n{}",
+        log(&dir)
+    );
     let (status, _, answer) = exchange_with(
         data,
         "POST",

@@ -46,7 +46,8 @@ fn the_one_field_is_config_version() {
 }
 
 /// (a) and (u)(1): a 1.5.5 config is rewritten once, in place: `config_version: 1` is its first key,
-/// every other byte is the operator's, and `config.yaml.1.5.5` holds the original bytes.
+/// every other byte is the operator's but the data listener's carried plaintext acceptance (UD-22: 1.5.5
+/// served `0.0.0.0:8080` without TLS), and `config.yaml.1.5.5` holds the original bytes.
 #[test]
 fn a_1_5_5_config_is_stamped_once_in_place_with_its_backup() {
     let scratch = Scratch::new();
@@ -440,7 +441,10 @@ fn each_network_plaintext_listener_is_carried_with_one_line() {
     let (_, doc, report) = planned_plaintext(
         "listen: 0.0.0.0:8080\nadmin_listen: 0.0.0.0:8081\nadmin_require_mtls: false\n",
     );
-    for key in ["listen_insecure_transport", "admin_listen_insecure_transport"] {
+    for key in [
+        "listen_insecure_transport",
+        "admin_listen_insecure_transport",
+    ] {
         assert_eq!(
             doc.get(key)
                 .and_then(|accepted| accepted.get("reason"))
@@ -451,9 +455,8 @@ fn each_network_plaintext_listener_is_carried_with_one_line() {
     }
     let lines = plaintext_lines(&report);
     assert_eq!(lines.len(), 2, "{report:?}");
-    assert!(lines[1].starts_with(
-        "BUSBAR-3172: admin_listen_insecure_transport was written by the migration"
-    ));
+    assert!(lines[1]
+        .starts_with("BUSBAR-3172: admin_listen_insecure_transport was written by the migration"));
 }
 
 /// UD-22: each carried listener line maps to one audit row, the listener's resource and never its address
@@ -481,10 +484,18 @@ fn a_carried_plaintext_listener_line_is_one_audit_row() {
         ],
         "{report:?}"
     );
-    assert_eq!(LISTENER_ACCEPTED_ACTION, "migrate.insecure_transport_accepted");
-    assert_eq!(carried_listener_audit("BUSBAR-3172: `listen` 0.0.0.0:8080 has no TLS"), None);
     assert_eq!(
-        carried_listener_audit("BUSBAR-3408: listen_insecure_transport was written by the migration"),
+        LISTENER_ACCEPTED_ACTION,
+        "migrate.insecure_transport_accepted"
+    );
+    assert_eq!(
+        carried_listener_audit("BUSBAR-3172: `listen` 0.0.0.0:8080 has no TLS"),
+        None
+    );
+    assert_eq!(
+        carried_listener_audit(
+            "BUSBAR-3408: listen_insecure_transport was written by the migration"
+        ),
         None
     );
 }
@@ -539,13 +550,13 @@ fn a_1_5_5_network_plaintext_listener_gains_its_acceptance_and_a_warning() {
             .map(|words| words.iter().filter_map(|w| w.as_str()).collect::<Vec<_>>()),
         Some(vec!["plaintext"])
     );
-    let reason = accepted
-        .get("reason")
-        .and_then(|reason| reason.as_str())
-        .unwrap_or_default();
+    assert_eq!(
+        accepted.get("reason").and_then(|reason| reason.as_str()),
+        Some(CARRIED_LISTENER_REASON)
+    );
     assert!(
-        reason.contains("1.5.5") && reason.contains("upgrade"),
-        "{reason:?}"
+        CARRIED_LISTENER_REASON.contains("1.5.5") && CARRIED_LISTENER_REASON.contains("upgrade"),
+        "the reason says the upgrade carried it from 1.5.5"
     );
     assert!(
         doc.get("admin_listen_insecure_transport").is_none(),

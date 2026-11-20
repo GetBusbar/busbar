@@ -135,6 +135,34 @@ pub(crate) async fn code_token(
         .access_token
 }
 
+/// A serving generation, held by a test as core holds it, and used as its issuer.
+pub(crate) struct Serving(busbar_kernel::issuer::seam::IssuerHandle);
+
+impl Serving {
+    /// The serving generation every precondition of which holds: `block`, [`RESOURCE`] and
+    /// `store`.
+    pub(crate) async fn over(
+        block: Option<&crate::config::OauthAsCfg>,
+        store: std::sync::Arc<busbar_kernel::persistence::facade::CoreStore>,
+    ) -> Self {
+        let handle = generation(awake(block, vec![RESOURCE.to_string()], None, store)).await;
+        serving_of(&handle);
+        Self(handle)
+    }
+
+    /// Core's handle of this generation, for the seam's own functions.
+    pub(crate) fn handle(&self) -> &busbar_kernel::issuer::seam::IssuerHandle {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for Serving {
+    type Target = crate::issuer::Issuer;
+    fn deref(&self) -> &crate::issuer::Issuer {
+        serving_of(&self.0)
+    }
+}
+
 /// The serving issuer of a handle [`generation`] built, owned for the test.
 pub(crate) fn serving_of(
     handle: &busbar_kernel::issuer::seam::IssuerHandle,

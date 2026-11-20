@@ -100,7 +100,8 @@ impl RootListener {
 }
 
 /// What every BUSBAR-3172 refusal adds about the one exemption.
-const LOOPBACK_NOTE: &str = "A listener bound only to a loopback address (127.0.0.0/8, [::1]) needs no \
+const LOOPBACK_NOTE: &str =
+    "A listener bound only to a loopback address (127.0.0.0/8, [::1]) needs no \
                              acceptance; a host name, 0.0.0.0, [::] or any other address does";
 
 /// Whether a listener at `address` binds ONLY to loopback, judged on the address it binds and by the

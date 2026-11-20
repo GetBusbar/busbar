@@ -30,6 +30,7 @@ Both files support `${VAR}` environment interpolation before YAML is parsed. A m
 - [`config.yaml`](#configyaml)
   - [`listen`](#listen)
   - [`tls`](#tls)
+  - [Listeners without TLS](#listeners-without-tls)
   - [`auth`](#auth)
   - [`groups`](#groups)
   - [`rate_card` and `per_request_fee`](#rate_card-and-per_request_fee)
@@ -368,8 +369,8 @@ The value is passed directly to `tokio::net::TcpListener::bind`. An invalid or a
 ### `tls`
 
 Optional. When present, Busbar terminates inbound TLS natively (and, with
-`client_ca`, requires mutual TLS). When **absent**, Busbar serves plain HTTP,
-the historical default, unchanged.
+`client_ca`, requires mutual TLS). When **absent**, the listener serves plain HTTP
+only as [Listeners without TLS](#listeners-without-tls) allows.
 
 ```yaml
 tls:
@@ -395,6 +396,39 @@ startup error naming the file. ALPN offers `h2, http/1.1`: a client that offers 
 HTTP/2, one that offers only http/1.1 is served HTTP/1.1. Rotate certs by replacing
 the files and restarting. Full operational guide:
 [`operations.md`](operations.md#inbound-tls--mutual-tls-mtls).
+
+### Listeners without TLS
+
+The data listener (`listen`) and the admin listener (`admin_listen`) are judged each on its own:
+
+| The listener | Without TLS |
+|---|---|
+| Bound only to a loopback address: `127.0.0.0/8`, `[::1]`, or an IPv4-mapped loopback (`[::ffff:127.0.0.1]`) | Boots. It serves this host alone, so it needs no acceptance; the boot logs one warning line for it, naming its key and that it serves in the clear to this host only. |
+| Any other address: `0.0.0.0`, `[::]`, a private or link-local address, or a host name | Refused (BUSBAR-3172) unless its acceptance is written beside it with a reason. |
+
+Loopback is judged on the address the listener binds. A host name is never loopback by its spelling, not
+even `localhost`: the listener resolves a name through the host's resolver when it binds, so write
+`127.0.0.1:8080` or `[::1]:8080` to bind loopback. To serve a network listener in the clear deliberately
+(TLS ends at a load balancer in front of it, for example), write its acceptance:
+
+```yaml
+listen_insecure_transport: { accept: [plaintext], reason: "TLS terminates at the load balancer" }
+admin_listen_insecure_transport: { accept: [plaintext], reason: "<deployment-specific justification>" }
+```
+
+The reason is required (one printable line, at most 256 characters, not the `<why>` placeholder) and
+`plaintext` is the only word a listener accepts. A listener with TLS takes no acceptance: writing both is
+refused. The acceptance is file-only; the Store overlay cannot set it, and an overlay that sets TLS makes a
+file acceptance inert (the boot warns that it can be removed). Each listener served in the clear under an
+acceptance prints an error banner at boot and writes a `config.insecure_transport_accepted` audit row with
+resource `listener:<setting>:accept=plaintext`. An acceptance on a loopback listener is honoured the same
+way.
+
+The acceptance never implies admin mTLS: a network-exposed `admin_listen` without `admin_tls.client_ca`
+still refuses to boot unless `admin_require_mtls: false` is set (BUSBAR-3130).
+
+The upgrade from 1.5.5 writes the acceptance for each listener 1.5.5 served to the network without TLS; see
+[Listeners without TLS](migration-1.6.md#listeners-without-tls) in the migration guide.
 
 ---
 

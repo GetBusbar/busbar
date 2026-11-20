@@ -253,51 +253,34 @@ fn a_malformed_rsa_static_client_is_refused_at_boot() {
     refused(mixed, "one client, one algorithm");
 }
 
-/// The kernel codes every section refusal with BUSBAR-3129 (config-section-invalid) around this crate's
-/// own text, so the expected refusal is this crate's text in that code's rendering.
-fn section_refusal(text: impl std::fmt::Display) -> String {
-    busbar_kernel::diagnostics::coded::config_section_invalid(text).into()
-}
-
-fn resolve_block(block: json::Value) -> Result<busbar_kernel::config::RootCfg, Vec<String>> {
-    crate::testkit::install_test_seam();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &json::json!({
-            "providers": {},
-            "models": {},
-            "oauth_as": block,
-        }),
-        &busbar_kernel::config::Grammar::empty(),
-    )
-    .expect("the document parses: the block is opaque to the kernel's own parse");
-    busbar_kernel::config::resolve(&deploy, &std::collections::HashMap::new())
+/// The owner's `check`, as core hands it the block: a refusal is this crate's own text.
+fn check(block: json::Value) -> Result<Vec<(String, busbar_contract::SecretRef)>, String> {
+    let bytes = json::to_vec(&block).expect("plain JSON");
+    let block: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_slice(&bytes).expect("JSON is YAML");
+    crate::config::seam_check(&block)
 }
 
 #[test]
-fn an_invalid_block_is_refused_at_resolve_with_this_crates_text() {
-    let refused = resolve_block(json::json!({ "issuer": "https://gw.example.com/" }))
-        .expect_err("a trailing slash must refuse the whole config");
+fn an_invalid_block_is_refused_by_check_with_this_crates_text() {
+    let refused = check(json::json!({ "default_grant": ["not a token"] }))
+        .expect_err("a scope that is not a token must refuse the block");
     assert_eq!(
         refused,
-        vec![section_refusal(AsCfgError::IssuerHasTrailingSlash(
-            "https://gw.example.com/".into()
-        ))]
+        AsCfgError::ScopeNotAToken("not a token".into()).to_string()
     );
-    let refused = resolve_block(json::json!({ "issuer": "" })).expect_err("empty issuer");
-    assert_eq!(refused, vec![section_refusal(AsCfgError::MissingIssuer)]);
+    let refused =
+        check(json::json!({ "access_token_ttl_secs": 0 })).expect_err("a zero lifetime");
+    assert!(refused.contains("access_token_ttl_secs"), "{refused}");
 }
 
 #[test]
-fn an_unknown_key_in_the_block_is_refused_at_resolve() {
-    let refused = resolve_block(json::json!({
-        "issuer": "https://gw.example.com",
-        "not_a_key": true,
-    }))
-    .expect_err("deny_unknown_fields must hold in the owner's parse");
-    assert_eq!(refused.len(), 1);
+fn an_unknown_key_in_the_block_is_refused_by_check() {
+    let refused = check(json::json!({ "not_a_key": true }))
+        .expect_err("deny_unknown_fields must hold in the owner's parse");
     assert!(
-        refused[0].starts_with("BUSBAR-3129: oauth_as: ") && refused[0].contains("not_a_key"),
-        "{refused:?}"
+        refused.starts_with("oauth_as: ") && refused.contains("not_a_key"),
+        "{refused}"
     );
 }
 
@@ -305,69 +288,56 @@ fn an_unknown_key_in_the_block_is_refused_at_resolve() {
 fn the_signing_key_reference_is_listed_for_the_kernel_to_resolve() {
     // db6f4149aa retired the built-in `{env: …}` / `{file: …}` sugar: a shorthand exists only when
     // an admitted source declares it, so with none admitted it refuses without echoing the value.
-    let refused = resolve_block(json::json!({
-        "issuer": "https://gw.example.com",
+    let refused = check(json::json!({
         "signing_key": { "env": "AS_SIGNING_KEY" },
     }))
     .expect_err("an undeclared shorthand is refused");
     assert_eq!(
         refused,
-        [section_refusal(
-            "oauth_as: unknown reference member: shorthand requires an admitted source declaration (value not echoed)"
-        )]
+        "oauth_as: unknown reference member: shorthand requires an admitted source declaration (value not echoed)"
     );
 
-    let resolved = resolve_block(json::json!({
-        "issuer": "https://gw.example.com",
+    let listed = check(json::json!({
         "signing_key": { "module": "fixture-source", "settings": { "slot": "AS_SIGNING_KEY" } },
     }))
     .expect("valid");
-    let checked = resolved.oauth_as.expect("accepted");
-    let paths: Vec<&str> = checked
-        .secret_refs
-        .iter()
-        .map(|(p, _)| p.as_str())
-        .collect();
+    let paths: Vec<&str> = listed.iter().map(|(p, _)| p.as_str()).collect();
     assert_eq!(paths, ["oauth_as.signing_key"]);
 
-    let resolved =
-        resolve_block(json::json!({ "issuer": "https://gw.example.com" })).expect("valid");
-    assert!(resolved.oauth_as.expect("accepted").secret_refs.is_empty());
+    assert!(check(json::json!({})).expect("valid").is_empty());
 }
 
 #[tokio::test]
 async fn a_refresh_chain_has_a_bounded_lifetime() {
-    let plain: crate::config::OauthAsCfg =
-        json::from_value(&json::json!({"issuer": "https://as.example.com"})).expect("parses");
-    let plane = crate::plane::AsPlane::build(
-        crate::config::AsIdentity::from_cfg(&plain).expect("valid"),
+    let plain: crate::config::OauthAsCfg = json::from_value(&json::json!({})).expect("parses");
+    let issuer = crate::issuer::Issuer::build(
+        crate::testkit::identity(&plain),
         None,
-        Vec::new(),
+        vec![crate::testkit::RESOURCE.to_string()],
         crate::cimd::unconnected(),
     )
     .await
     .expect("builds");
     assert_eq!(
-        plane.server().config().refresh_token_ttl,
+        issuer.server().config().refresh_token_ttl,
         Some(std::time::Duration::from_secs(30 * 24 * 60 * 60)),
         "absent, a refresh chain lives thirty days"
     );
 
     let written: crate::config::OauthAsCfg = json::from_value(&json::json!({
-        "issuer": "https://as.example.com",
         "refresh_token_ttl_secs": 3600,
     }))
     .expect("the refresh lifetime is a key of the block");
-    let plane = crate::plane::AsPlane::build(
-        crate::config::AsIdentity::from_cfg(&written).expect("valid"),
+    let issuer = crate::issuer::Issuer::build(
+        crate::testkit::identity(&written),
         None,
-        Vec::new(),
+        vec![crate::testkit::RESOURCE.to_string()],
         crate::cimd::unconnected(),
     )
     .await
     .expect("builds");
     assert_eq!(
-        plane.server().config().refresh_token_ttl,
+        issuer.server().config().refresh_token_ttl,
         Some(std::time::Duration::from_secs(3600))
     );
 }
@@ -382,10 +352,9 @@ fn a_token_lifetime_out_of_range_is_refused() {
         ("refresh_token_ttl_secs", 365 * 24 * 60 * 60 + 1),
     ] {
         let mut block = json::Map::new();
-        block.insert("issuer", "https://as.example.com");
         block.insert(key, secs);
         let cfg: Result<crate::config::OauthAsCfg, _> = json::from_value(&json::Value::from(block));
-        let refused = cfg.map(|cfg| crate::config::AsIdentity::from_cfg(&cfg).is_err());
+        let refused = cfg.map(|cfg| under(&cfg, PUBLIC_URL).is_err());
         assert!(
             matches!(refused, Ok(true)),
             "{key}: {secs} is refused at boot"
@@ -395,18 +364,6 @@ fn a_token_lifetime_out_of_range_is_refused() {
 
 #[test]
 fn an_absolute_url_split_differently_by_the_dialling_stack_is_refused_at_boot() {
-    for bad in [
-        "https://as.example\\@evil.example",
-        "https://\\@evil.example/as",
-    ] {
-        assert!(
-            matches!(
-                AsIdentity::from_cfg(&cfg(bad)),
-                Err(AsCfgError::IssuerNotAbsolute(_))
-            ),
-            "{bad}"
-        );
-    }
     for bad in [
         "https://client.example\\@evil.example/cb",
         "https://\\@evil.example/cb",
@@ -420,30 +377,14 @@ fn an_absolute_url_split_differently_by_the_dialling_stack_is_refused_at_boot() 
     }
 }
 
-fn resolve_with_admin_listen(
-    admin_listen: &str,
-) -> Result<busbar_kernel::config::RootCfg, Vec<String>> {
-    crate::testkit::install_test_seam();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
-            "providers": {},
-            "models": {},
-            "admin_listen": admin_listen,
-            "admin_require_mtls": false,
-            "oauth_as": { "issuer": "https://gw.example.com" },
-        }),
-        &busbar_kernel::config::Grammar::empty(),
-    )
-    .expect("the document parses");
-    busbar_kernel::config::resolve(&deploy, &std::collections::HashMap::new())
-}
-
-/// #140: the operator approval pages live on the admin listener and the authorization server
-/// publishes that listener's address. Busbar can only know the address a browser reaches when
-/// `admin_listen` is loopback (reached on-host, over `ssh -L` or `kubectl port-forward`, all of
-/// which keep host and port), so any other `admin_listen` refuses `oauth_as:` at boot, naming the fix.
-#[test]
-fn oauth_as_with_a_non_loopback_admin_listener_is_refused_naming_the_tunnel() {
+/// #140: the operator approval pages live on the admin listener and the issuer publishes that
+/// listener's address. Busbar can only know the address a browser reaches when `admin_listen` is
+/// loopback (reached on-host, over `ssh -L` or `kubectl port-forward`, all of which keep host and
+/// port). Any other `admin_listen` no longer refuses boot (the issuer is always present): the
+/// approval flows refuse instead, and no address is ever guessed or published.
+#[tokio::test]
+async fn a_non_loopback_admin_listener_publishes_no_approval_address() {
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     for admin_listen in [
         "0.0.0.0:8081",
         "[::]:8081",
@@ -451,21 +392,31 @@ fn oauth_as_with_a_non_loopback_admin_listener_is_refused_naming_the_tunnel() {
         "gw.example.com:8081",
         "127.0.0.1:0",
     ] {
-        let refused = resolve_with_admin_listen(admin_listen)
-            .expect_err("oauth_as with a non-loopback admin_listen must refuse the config");
+        let unknown = busbar_kernel::issuer::seam::admin_origin(admin_listen, false)
+            .expect_err("no address busbar can know");
         assert!(
-            refused.iter().any(|e| e.starts_with("BUSBAR-3129: ")
-                && e.contains("admin_listen")
-                && e.contains(admin_listen)
-                && e.contains("ssh -L")
-                && e.contains("kubectl port-forward")),
-            "{admin_listen}: the refusal is config-section-invalid and names the remedy: {refused:?}"
+            unknown.contains(admin_listen)
+                && unknown.contains("ssh -L")
+                && unknown.contains("kubectl port-forward"),
+            "{admin_listen}: the boot line names the remedy: {unknown}"
         );
+        let handle = crate::testkit::generation(busbar_kernel::issuer::seam::IssuerBuild {
+            admin_origin: Err(unknown),
+            ..crate::testkit::awake(
+                None,
+                vec![crate::testkit::RESOURCE.to_string()],
+                None,
+                crate::testkit::memory_store().await,
+            )
+        })
+        .await;
+        let issuer = crate::testkit::serving_of(&handle);
+        assert_eq!(issuer.consent_url(), None, "{admin_listen}");
     }
     for admin_listen in ["127.0.0.1:8081", "localhost:8081", "[::1]:8081"] {
         assert!(
-            resolve_with_admin_listen(admin_listen).is_ok(),
-            "{admin_listen} is loopback, so oauth_as resolves"
+            busbar_kernel::issuer::seam::admin_origin(admin_listen, false).is_ok(),
+            "{admin_listen} is loopback, so its address is published"
         );
     }
 }
