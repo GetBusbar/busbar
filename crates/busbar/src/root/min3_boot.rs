@@ -557,54 +557,57 @@ pub(crate) struct PlaneImage {
     pub(super) alias: String,
 }
 
-/// The plane instances the admitted MIN-3 plane images make (W2-SW-PLANE). The operator serves a plane by serving it
-/// (IF §12.23 rule 1: "no config word is added"), so each admitted plane image is one instance. Its name is the
-/// image's alias, so an instance keeps today's plane name (ADMIN-API A-1), else its identity. Its config is the
-/// document's top-level section of that name, the plane's 1.x bag, which its own `migrate` converts (IF §12.10 item
-/// 2), else `{}`. The config grammar has no `planes.<name>` block, so a plane runs at the kind's default limits;
-/// its `accept` is its own section's `insecure_transport` (TRANSPORT-SECURITY-POLICY §4, AGREED 2026-11-16), which
-/// the config read lifted off the section into `accepted` (keyed (instance, instance)), so the bag never carries
-/// it. Two images answering one name are refused. A section's `${VAR}` fills are bound at the document path the
-/// config read recorded them under: the section's top-level key as `grammar` records it (`pools:` for `llm`),
-/// never the instance name, so a filled credential is handed as its handle (F:154).
+/// The plane instances the admitted MIN-3 plane images make (W2-SW-PLANE), by LAW 7 (ONE-PATH.md:26-28, DESIGN-REFINE
+/// section 16): an admitted plane image whose section the document does not write (after migrate moved any legacy root
+/// it adopts) makes no instance, so it is not opened, routed, ticked or logged; it stays admitted. A present section,
+/// empty included, opens it: writing the section is serving it, and no `enabled` word exists (IF §12.23 rule 1: "no
+/// config word is added"). An instance's name is the image's alias, so it keeps today's plane name (ADMIN-API A-1),
+/// else its identity. Its config is the document's section of that instance, the plane's 1.x bag, which its own
+/// `migrate` converts (IF §12.10 item 2). The config grammar has no `planes.<name>` block, so a plane runs at the
+/// kind's default limits; its `accept` is its own section's `insecure_transport` (TRANSPORT-SECURITY-POLICY §4,
+/// AGREED 2026-11-16), which the config read lifted off the section into `accepted` (keyed (instance, instance)), so
+/// the bag never carries it. Two images answering one name are refused, whether or not the document writes it. A
+/// section's `${VAR}` fills are bound at the document path the config read recorded them under: the section's
+/// top-level key as `grammar` records it (`pools:` for `llm`), never the instance name, so a filled credential is
+/// handed as its handle (F:154).
 pub(super) fn plane_instances(
     images: &[PlaneImage],
     sections: &std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
     accepted: &busbar_kernel::config::min3::InsecureTransportMap,
     grammar: &busbar_kernel::config::Grammar,
 ) -> Result<Vec<Configured>, String> {
+    let mut named: Vec<(&str, &str)> = Vec::with_capacity(images.len());
     let mut out: Vec<Configured> = Vec::with_capacity(images.len());
     for image in images {
-        let name = instance_name(image).to_owned();
-        if let Some(first) = out.iter().find(|one| one.name == name) {
+        let name = instance_name(image);
+        if let Some((_, first)) = named.iter().find(|(one, _)| *one == name) {
             return Err(format!(
-                "the plane images `{}` and `{}` both answer to the instance name `{name}`; remove one",
-                first.identity, image.identity
+                "the plane images `{first}` and `{}` both answer to the instance name `{name}`; remove one",
+                image.identity
             ));
         }
-        let config = match sections.get(name.as_str()) {
-            Some(section) => {
-                // The section reaches the plane as written but for core's words
-                // (`plane_seats::plane_section`: the section's `hooks:` and `usage_observations:`,
-                // a pool's `breaker:` and a member's tier): the plane owns and validates the rest of its documented block,
-                // `canonical_uri` included (core also reads the audience off it, [`plane_audiences`]).
-                // A credential `${VAR}` fill is bound back to its reference (`filled::plane_bound`), so
-                // the plane is handed a handle at a position it declared and never the bytes (F:154).
-                // The fill is recorded under the section's document key, which is the instance name
-                // only when the grammar records no other key for it.
-                busbar_kernel::config::filled::plane_bound_bytes(
-                    &[grammar.section_key_of(&name)],
-                    &super::plane_seats::plane_section(section),
-                )
-                .map_err(|error| format!("{name}: {error}"))?
-            }
-            None => b"{}".to_vec(),
+        named.push((name, image.identity.as_str()));
+        let Some(section) = sections.get(name) else {
+            continue;
         };
+        // The section reaches the plane as written but for core's words
+        // (`plane_seats::plane_section`: the section's `hooks:` and `usage_observations:`,
+        // a pool's `breaker:` and a member's tier): the plane owns and validates the rest of its documented block,
+        // `canonical_uri` included (core also reads the audience off it, [`plane_audiences`]).
+        // A credential `${VAR}` fill is bound back to its reference (`filled::plane_bound`), so
+        // the plane is handed a handle at a position it declared and never the bytes (F:154).
+        // The fill is recorded under the section's document key, which is the instance name
+        // only when the grammar records no other key for it.
+        let config = busbar_kernel::config::filled::plane_bound_bytes(
+            &[grammar.section_key_of(name)],
+            &super::plane_seats::plane_section(section),
+        )
+        .map_err(|error| format!("{name}: {error}"))?;
         out.push(Configured {
             kind: KindCode::Plane,
             identity: image.identity.clone(),
-            limits: busbar_kernel::appbuild::limits_of(accepted, &name, &name),
-            name,
+            limits: busbar_kernel::appbuild::limits_of(accepted, name, name),
+            name: name.to_owned(),
             config,
         });
     }
@@ -3088,6 +3091,10 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/refusal_text.rs"]
 mod refusal_text_tests;
+
+#[cfg(test)]
+#[path = "tests/plane_instances_tests.rs"]
+mod plane_instances_tests;
 
 /// The transport arm (W2-SW-TRANSPORT): every admitted MIN-3 transport image opened through
 /// `Registry::open_transport` and published for the connector.
