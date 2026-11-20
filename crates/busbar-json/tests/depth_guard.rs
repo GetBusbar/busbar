@@ -50,7 +50,7 @@ fn string_by_bytes(bytes: &[u8], body: usize) -> Option<usize> {
     None
 }
 
-const ALPHABET: [u8; 7] = [b'"', b'\\', b'{', b'}', b'[', b']', b'a'];
+const ALPHABET: [u8; 7] = *b"\"\\{}[]a";
 
 /// Both scans agree on `bytes`: the depth guard at small limits, the string skip from every
 /// `step`-th position (and one past the end).
