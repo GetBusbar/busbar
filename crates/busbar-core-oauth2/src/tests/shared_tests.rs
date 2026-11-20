@@ -82,7 +82,7 @@ fn counted_in_then_released_by_the_gate(
     let handed = std::sync::atomic::AtomicUsize::new(0);
     move |mut task| {
         let counted_in = Arc::clone(&counted_in);
-        let arrives_last = (handed.fetch_add(1, Ordering::SeqCst) + 1) % racers == 0;
+        let arrives_last = (handed.fetch_add(1, Ordering::SeqCst) + 1).is_multiple_of(racers);
         tokio::spawn(async move {
             if arrives_last {
                 counted_in.wait().await;
