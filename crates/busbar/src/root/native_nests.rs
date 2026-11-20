@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Native children use the selected immutable route table, checked invocation owner and the
-//! parent's actual money admission. No credential or spent ticket is copied to a child.
+//! parent's actual money admission. No credential, spent ticket or verified principal is copied
+//! to a child.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,7 +14,7 @@ use busbar_kernel::guest::{Claimant, GuestList, Matched};
 use busbar_kernel::host_services::{InvocationContext, KernelServices, Nest, NestReply};
 use busbar_kernel::host_units::UnitRecord;
 use busbar_kernel::plane_driver::port::{HttpHead, HttpIn, ServeIn, Served};
-use busbar_kernel::plane_driver::port_auth::{Credentials, Principal, Subject};
+use busbar_kernel::plane_driver::port_auth::{Credentials, Principal};
 use busbar_kernel::plane_driver::port_billing::{end_of, PortBilling};
 use busbar_kernel::plane_driver::port_session::{ClientSink, ToClient};
 use busbar_kernel::plane_driver::HeadFields;

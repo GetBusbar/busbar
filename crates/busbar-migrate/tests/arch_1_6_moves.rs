@@ -841,7 +841,7 @@ fn unscoped_binding_keeps_every_pool() {
         .filter(|line| line.contains("allowed_pools: [\"*\"]"))
         .collect();
     assert_eq!(warned.len(), 1, "one warning line: {report:?}");
-    assert!(warned[0].contains("sso.ops"), "{}", warned[0]);
+    assert!(warned[0].contains("sso.\"ops\""), "{}", warned[0]);
 }
 
 /// Only pools are written: no grant for any other kind, declared now or later.
