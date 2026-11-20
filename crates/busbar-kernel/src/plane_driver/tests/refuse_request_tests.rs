@@ -137,11 +137,23 @@ fn a_refused_request_lends_its_body_after_the_refusal() {
     let plane = Kept::default();
     let body = br#"{"jsonrpc":"2.0","id":401,"method":"tools/call"}"#;
     let items = refuse_request(&plane, &req(), body, &failed(), &Quiet);
-    assert_eq!(items[1], ToClient::Body(b"rendered".to_vec()), "the plane rendered it");
+    assert_eq!(
+        items[1],
+        ToClient::Body(b"rendered".to_vec()),
+        "the plane rendered it"
+    );
     let kept = plane.0.lock().unwrap();
     let (tags, lent) = read(&kept[0]);
-    assert_eq!(tags, [tag::REFUSAL, tag::BODY], "REFUSAL first, found by its tag as before");
-    assert_eq!(lent.as_deref(), Some(&body[..]), "the body exactly as the plane was handed it");
+    assert_eq!(
+        tags,
+        [tag::REFUSAL, tag::BODY],
+        "REFUSAL first, found by its tag as before"
+    );
+    assert_eq!(
+        lent.as_deref(),
+        Some(&body[..]),
+        "the body exactly as the plane was handed it"
+    );
 }
 
 #[test]
