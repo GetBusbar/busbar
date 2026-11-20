@@ -147,14 +147,81 @@ fn served_over(
     }
 }
 
+/// Set in the child process a fixture test re-executes itself in ([`in_own_process`]).
+const CHILD: &str = "BUSBAR_NATIVE_LISTENER_FIXTURE_CHILD";
+/// What the child prints once its exercise returned: a child that ran no test never prints it.
+const WITNESS: &str = "native-listener-fixture: exercised";
+/// How long one fixture child may run, boot included.
+const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A fixture boots one whole deployment, and a process boots once: its process-wide rows (the
+/// deployment id the host vtable keeps once, the connector's carrier hand-over) belong to that
+/// one boot. So the calling test re-executes itself, alone, in a child process (`--exact` on the
+/// test thread's name, [`CHILD`] set), and here judges the child: it must exit successfully
+/// within [`CHILD_TIMEOUT`] and print [`WITNESS`]. Returns `true` in the child, which runs the
+/// fixture.
+fn in_own_process() -> bool {
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let name = std::thread::current()
+        .name()
+        .expect("the test runner names the fixture test's thread")
+        .to_owned();
+    let mut child = Child(
+        std::process::Command::new(std::env::current_exe().expect("the test binary's path"))
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("start the fixture test in its own process"),
+    );
+    let until = std::time::Instant::now() + CHILD_TIMEOUT;
+    loop {
+        if let Some(status) = child.0.try_wait().expect("poll the fixture child") {
+            use std::io::Read;
+            let mut output = String::new();
+            child
+                .0
+                .stdout
+                .take()
+                .expect("the fixture child's output")
+                .read_to_string(&mut output)
+                .expect("read the fixture child's output");
+            assert!(status.success(), "the fixture child failed: {status}: {output}");
+            assert!(
+                output.contains(WITNESS),
+                "the fixture child did not complete its exercise: {output}"
+            );
+            return false;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "the fixture child timed out"
+        );
+        std::thread::park_timeout(Duration::from_millis(5));
+    }
+}
+
 /// Stage the application Store, boot the deployment in the production order, bind its money
 /// book to the fixture node and serve the native data listener; hand them to `exercise`, then
-/// join the generation workers and remove the staged directory.
+/// join the generation workers and remove the staged directory. The calling test runs in its own
+/// process ([`in_own_process`]).
 pub(crate) async fn with_native_fixture<F, Fut>(deployment: Deployment, exercise: F)
 where
     F: FnOnce(NativeFixture) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    if !in_own_process() {
+        return;
+    }
     crate::dist_root_install::install();
     busbar_core_admin::install();
     // The operator credential's binding, installed as the production boot installs it.
@@ -433,6 +500,7 @@ where
     drop(startup);
     drop(core);
     std::fs::remove_dir_all(&directory).expect("remove the fixture's staged directory");
+    println!("{WITNESS}");
 }
 
 /// The rate card a test states, parsed as the document reads it.
