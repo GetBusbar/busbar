@@ -27,3 +27,7 @@ pub(crate) fn native_error(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/neutral_envelope_tests.rs"]
+mod neutral_envelope_tests;
