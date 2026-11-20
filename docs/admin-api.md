@@ -1020,7 +1020,7 @@ curl -s -X POST -H "Authorization: Bearer $TOK" -H "If-Match: $ETAG" -H 'content
 
 ## The freeze
 
-**v1 is frozen, additive-only, from the 1.6.0 release on.** Before 1.6.0 ships the surface is not yet locked (1.6.0 replaces the 1.5.5 plane-specific members, such as the token fields of `/usage` and `issue_aws_credential`, with kind-generic ones). From 1.6.0 on, new fields may appear in any view; no field is ever removed or repurposed; no error `code` ever changes meaning; the scope matrix and the mount prefix are pinned by tests. A breaking change would ship as `/admin/v2/` alongside v1, never in place. Build against v1 and it keeps working.
+**v1 is frozen, additive-only, from the 1.6.0 release on.** (1.6.0 replaced the 1.5.5 plane-specific members, such as the token fields of `/usage` and `issue_aws_credential`, with kind-generic ones.) From 1.6.0 on, new fields may appear in any view; no field is ever removed or repurposed; no error `code` ever changes meaning; the scope matrix and the mount prefix are pinned by tests. A breaking change would ship as `/admin/v2/` alongside v1, never in place. Build against v1 and it keeps working.
 
 ### Additional authored host and plane metadata
 
