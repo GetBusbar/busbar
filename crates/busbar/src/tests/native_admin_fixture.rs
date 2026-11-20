@@ -56,11 +56,12 @@ impl AdminServing {
     /// under the plugin policy `plugins`, with the Store's configuration overlay, as a writable
     /// deployment boots.
     pub(crate) fn new(
-        document: busbar_contract::json::Value,
+        document: impl serde::Serialize,
         plugins: busbar_kernel::config::PluginsCfg,
     ) -> Self {
         Self {
-            document,
+            document: busbar_contract::json::to_value(&document)
+                .expect("the deployment document is a JSON value"),
             plugins,
             overlay: true,
             base_hook_names: HashSet::new(),

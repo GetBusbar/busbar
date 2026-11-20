@@ -1458,6 +1458,53 @@ impl DeclaredConns for Connector {
         answer
     }
 
+    fn declare_pinned(
+        &self,
+        owner: InstanceId,
+        need: NeedId,
+        spec: &ReadNeed,
+        roots: &[Vec<u8>],
+    ) -> Result<(), ConnError> {
+        // Only an outbound need that names no target and no trust of its own: its roots are the pinned ones alone.
+        let shaped = spec.direction == DIRECTION_OUTBOUND
+            && spec.target_from.is_empty()
+            && spec.trust_from.is_empty()
+            && !spec.transport.is_empty();
+        let mut why = None;
+        let answer = match crate::off_path::tls::pinned_roots_config(roots) {
+            Ok(config) if shaped => {
+                let policy = busbar_contract::transport::trust::EgressTrust {
+                    extra_anchors: roots.to_vec(),
+                    ..Default::default()
+                };
+                self.record(
+                    owner,
+                    need,
+                    &spec.transport,
+                    spec.egress_class,
+                    None,
+                    Some((Arc::new(config), policy)),
+                )
+                .inspect_err(|_| why = Some(NeedRefusal::Policy(refusal_text::UNSERVED)))
+            }
+            Ok(_) => {
+                why = Some(NeedRefusal::Policy(refusal_text::CHECKS));
+                self.set_native_need(owner, need, None);
+                Err(ConnError::Refused)
+            }
+            Err(_) => {
+                why = Some(NeedRefusal::Policy(refusal_text::TRUST));
+                self.set_native_need(owner, need, None);
+                Err(ConnError::Refused)
+            }
+        };
+        self.declared
+            .lock()
+            .expect("declared needs")
+            .insert((owner, need), (spec.clone(), answer, why));
+        answer
+    }
+
     fn declared(&self, owner: InstanceId, need: NeedId) -> Option<Result<(), ConnError>> {
         let declared = self.declared.lock().expect("declared needs");
         declared.get(&(owner, need)).map(|(_, answer, _)| *answer)

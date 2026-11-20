@@ -154,6 +154,82 @@ fn plan_text(
     env: &dyn Fn(&str) -> Option<OsString>,
     parse: Parse<'_>,
 ) -> Result<Option<Plan>, String> {
+    plan_text_as(
+        config,
+        text,
+        (migrated, providers_flag, ignore_overlay),
+        env,
+        parse,
+        &busbar_kernel::config::interpolate_env,
+        true,
+    )
+}
+
+/// `--validate`'s step 1 (docs/configuration.md and RULES "old settings are migrated, never
+/// refused"): the same plan boot makes for an unstamped config.yaml, held for the validation's reads
+/// exactly as boot holds it, and its report lines returned for the summary. It writes nothing, binds
+/// no listener (the probe is boot's: validation binds no port) and reads `${VAR}` leniently, as
+/// `--validate` does everywhere. A stamped (or absent) config answers no line.
+///
+/// # Errors
+/// The migration's refusal text, as boot would print it.
+pub(crate) fn plan_for_validate(
+    config: &Path,
+    providers_flag: bool,
+    ignore_overlay: bool,
+) -> Result<Vec<String>, String> {
+    let _ = CONFIG_DIR.set(config_dir(config));
+    let _ = CONFIG_PATH.set(config.to_path_buf());
+    let Some(text) = read_config(config)? else {
+        return Ok(Vec::new());
+    };
+    let env = |name: &str| std::env::var_os(name);
+    let lenient = |text: &str| {
+        busbar_kernel::config::interpolate_env_with(
+            text,
+            busbar_kernel::config::EnvSubst::Lenient,
+            &mut Vec::new(),
+        )
+    };
+    let migrated = env(MIGRATED_ENV).is_some();
+    let Some(plan) = plan_text_as(
+        config,
+        &text,
+        (migrated, providers_flag, ignore_overlay),
+        &env,
+        &parse_planned,
+        &lenient,
+        false,
+    )?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut lines: Vec<String> = plan
+        .report()
+        .iter()
+        .chain(plan.warnings())
+        .cloned()
+        .collect();
+    lines.push(format!(
+        "{} predates 1.6.0: validated as boot upgrades it in memory; boot rewrites it in place and \
+         keeps the original as {} (--validate writes nothing)",
+        config.display(),
+        busbar_migrate::backup_path(config).display()
+    ));
+    let _ = PENDING.set(plan);
+    Ok(lines)
+}
+
+/// [`plan_text`] with the read's interpolation and whether boot's listener probe runs.
+fn plan_text_as(
+    config: &Path,
+    text: &str,
+    (migrated, providers_flag, ignore_overlay): (bool, bool, bool),
+    env: &dyn Fn(&str) -> Option<OsString>,
+    parse: Parse<'_>,
+    interpolate: busbar_migrate::Interpolate<'_>,
+    probe: bool,
+) -> Result<Option<Plan>, String> {
     let version = config_version(text).map_err(|text| format!("CONFIG: {text}"))?;
     match admit(version, migrated, providers_flag).map_err(text_of)? {
         Stamp::Current => Ok(None),
@@ -170,13 +246,15 @@ fn plan_text(
                 facts: &facts,
                 check: &check,
                 env,
-                interpolate: &busbar_kernel::config::interpolate_env,
+                interpolate,
                 ignore_overlay,
             })
             .map_err(text_of)?;
-            let listeners = listeners.into_inner();
-            let addresses: Vec<&str> = listeners.iter().map(String::as_str).collect();
-            busbar_migrate::probe_listeners(&addresses).map_err(text_of)?;
+            if probe {
+                let listeners = listeners.into_inner();
+                let addresses: Vec<&str> = listeners.iter().map(String::as_str).collect();
+                busbar_migrate::probe_listeners(&addresses).map_err(text_of)?;
+            }
             Ok(Some(plan))
         }
     }

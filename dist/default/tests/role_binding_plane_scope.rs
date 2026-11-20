@@ -415,9 +415,12 @@ async fn mint(node: &Node, body: &Value) -> (u16, Value) {
 async fn mint_tool_key(node: &Node) -> String {
     let (status, resp) = mint(
         node,
+        // A key reaches the MCP door only when minted for its resource (RFC 8707): the door judges a
+        // core key's audience for equality with `<public_url>/mcp`, and a key minted for none is refused.
         &json!({
             "name": "toolkind",
             "allowed_tools": [SERVER.to_owned(), format!("{SERVER}_{GRANTED}")],
+            "audience": node.canonical_uri(),
         }),
     )
     .await;

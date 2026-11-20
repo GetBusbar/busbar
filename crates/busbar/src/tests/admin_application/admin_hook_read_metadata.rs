@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use std::collections::HashSet;
-use std::sync::Arc;
-
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 
 use crate::root::test_plugins as plugins;
@@ -102,7 +99,9 @@ async fn test_admin_v1_hooks_read_surface() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "models": {},
@@ -116,56 +115,19 @@ async fn test_admin_v1_hooks_read_surface() {
     });
     document["hooks"] = json::json!({"compress": {"module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 25, "on_error": "reject", "prompt": "rw", "user": "ro", "priority": 7}});
     document["pools"]["hooks"] = json::json!(["compress"]);
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     assert!(
         app.plugin_registry.resolve("webrequest").is_some(),
         "the actual signed hook is admitted and resolves through its alias"
     );
-    let router = busbar_kernel::build_router(Arc::new(app));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
 
     let list = client
@@ -309,7 +271,9 @@ async fn test_admin_v1_plugins_catalog_by_type() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "models": {},
@@ -322,56 +286,19 @@ async fn test_admin_v1_plugins_catalog_by_type() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
     document["hooks"] = json::json!({"myhook": {"module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 5, "on_error": "weighted", "prompt": "no", "user": "no", "priority": 0}});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     assert!(
         app.plugin_registry.resolve("webrequest").is_some(),
         "the actual signed hook is admitted and resolves through its alias"
     );
-    let router = busbar_kernel::build_router(Arc::new(app));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
 
     let get = |q: &str| {
@@ -395,13 +322,19 @@ async fn test_admin_v1_plugins_catalog_by_type() {
         .expect("the built-in keys verifier is always listed");
     assert_eq!(keys["loader"], "compiled-in");
     assert_eq!(keys["type"], "auth");
-    let admin_tokens = a_items
-        .iter()
-        .find(|p| p["name"] == busbar_kernel::config::operator_provider());
+    let admin_tokens = a_items.iter().find(|p| {
+        p["name"]
+            == crate::distribution::rig::native_admin::bind_operator(
+                &crate::root::test_plugins::trusted_config(&directory),
+            )
+    });
     assert_eq!(
         admin_tokens.is_some(),
-        busbar_kernel::preflight::linked_auth_names()
-            .contains(&busbar_kernel::config::operator_provider()),
+        busbar_kernel::preflight::linked_auth_names().contains(
+            &crate::distribution::rig::native_admin::bind_operator(
+                &crate::root::test_plugins::trusted_config(&directory)
+            )
+        ),
         "the operator credential is listed iff linked"
     );
     if let Some(admin_tokens) = admin_tokens {
@@ -531,7 +464,9 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "models": {},
@@ -562,70 +497,22 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
     document["providers"] = json::json!({"prov":{"api_key":{"file":upstream_key}}});
     document["models"] = json::json!({"m":{"provider":"prov"}});
     document["pools"]["p"] = json::json!({"members":[{"model":"m"}]});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    // The provider's dialect is admitted by the plane images this fixture's plugins admit: the
+    // served boot resolves the configuration against its admitted provider planes.
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions),
     )
-    .expect("the actual admin deployment parses");
-    // The provider's dialect is admitted by the plane images this fixture's plugins admit, read as
-    // boot reads them (the configuration is resolved against its admitted provider planes).
-    let images = crate::root::boot::images::fixture(
-        crate::root::min3_boot::fixture::resources().expect("the test process's resources"),
-        &crate::root::test_plugins::trusted_config(&directory),
-    )
-    .expect("the fixture's admitted images");
-    let provider_planes = crate::root::min3_provider_plan::descriptors(&images)
-        .expect("the admitted planes describe their providers");
-    let config = busbar_kernel::config::resolve_with_provider_planes(
-        &deploy,
-        &definitions,
-        &provider_planes,
-    )
-    .expect("the actual admin deployment resolves")
-    .config;
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     assert!(
         app.plugin_registry.resolve("webrequest").is_some(),
         "the actual signed hook is admitted and resolves through its alias"
     );
-    let router = busbar_kernel::build_router(Arc::new(app));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
 
     let resp = client

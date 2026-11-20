@@ -756,108 +756,18 @@ mod audience_bound_dpop {
 /// head's one credential and is admitted; one whose proof is not proven is the one 401, and no
 /// chain runs and no replay key is spent.
 ///
-/// The authorization server here is a stand-in behind the same seam the real one fills
-/// (`oauth_as::seam::AsPlaneSeam::prove_dpop`, judged for real in `busbar-core-oauth2`): it
-/// proves a proof exactly when the proof names the URL, method and token it is asked about.
+/// The issuer here is the kernel's test owner behind the same seam the real one fills
+/// (`issuer::seam::judge`, judged for real in `busbar-core-oauth2`): it holds `DPoP good` live
+/// exactly when the proof names the URL and method it is asked about.
 mod dpop_at_every_site {
     use super::*;
-    use crate::oauth_as::seam::{
-        AccessStanding, AsPlaneSeam, DpopAtResource, DpopPresentation, DpopRefused, DpopVerdict,
-    };
-    use std::any::Any;
-    use std::future::Future;
-    use std::pin::Pin;
 
     const PUBLIC_URL: &str = "https://gw.example.com";
     const TOKEN: &str = "good";
 
-    /// The proof the stand-in server proves for `htu`.
+    /// The proof the test owner proves for `htu`.
     fn proof_for(htu: &str) -> String {
         format!("proof-for:{htu}")
-    }
-
-    fn prove<'a>(
-        _: &'a Arc<dyn Any + Send + Sync>,
-        at: DpopAtResource<'a>,
-    ) -> Pin<Box<dyn Future<Output = DpopVerdict> + Send + 'a>> {
-        let verdict = if at.method != "GET" {
-            DpopVerdict::Refused(DpopRefused::Method)
-        } else if at.token != TOKEN {
-            DpopVerdict::Refused(DpopRefused::NotHeld)
-        } else if at.proof != proof_for(at.htu) {
-            DpopVerdict::Refused(DpopRefused::Uri)
-        } else {
-            DpopVerdict::Proven
-        };
-        Box::pin(async move { verdict })
-    }
-
-    fn input_schema() -> serde_json::Value {
-        serde_json::Value::Null
-    }
-
-    fn check(
-        _: &busbar_contract::yaml::Value,
-    ) -> Result<Vec<(String, busbar_contract::SecretRef)>, String> {
-        Err("the stand-in authorization server is never configured".into())
-    }
-
-    type Plane = Arc<dyn Any + Send + Sync>;
-    type Built = Pin<Box<dyn Future<Output = Result<Plane, String>> + Send>>;
-
-    fn build(
-        _: busbar_contract::yaml::Value,
-        _: Vec<(String, String)>,
-        _: Vec<String>,
-        _: Option<Plane>,
-        _: Arc<crate::persistence::facade::CoreStore>,
-        _: String,
-    ) -> Built {
-        Box::pin(async { Err("the stand-in authorization server is never built".to_string()) })
-    }
-
-    fn mount(
-        router: crate::core_routes::CoreRouter,
-        _: Option<&Arc<dyn Any + Send + Sync>>,
-    ) -> crate::core_routes::CoreRouter {
-        router
-    }
-
-    fn mount_operator(router: crate::core_routes::CoreRouter) -> crate::core_routes::CoreRouter {
-        router
-    }
-
-    fn verify_dpop<'a>(
-        _: &'a Arc<dyn Any + Send + Sync>,
-        _: DpopPresentation<'a>,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
-        Box::pin(async { false })
-    }
-
-    fn access_standing<'a>(
-        _: &'a Arc<dyn Any + Send + Sync>,
-        _: &'a str,
-        _: &'a str,
-    ) -> Pin<Box<dyn Future<Output = AccessStanding> + Send + 'a>> {
-        Box::pin(async { AccessStanding::NotMine })
-    }
-
-    /// The seam is process-wide and set once; a deployment without `oauth_as` (every other
-    /// test's) is never asked through it.
-    fn install_seam() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            crate::oauth_as::seam::install_as_plane_seam(AsPlaneSeam {
-                input_schema,
-                check,
-                build,
-                mount,
-                mount_operator,
-                verify_dpop,
-                prove_dpop: prove,
-                access_standing,
-            })
-        });
     }
 
     /// The data chain's bearer instance on any path: it identifies `Bearer good` exactly when the
@@ -949,10 +859,10 @@ mod dpop_at_every_site {
     /// The upgrade fixture on a deployment that is its own authorization server and states its
     /// public URL, its route judging with the [`AnyPath`] chain.
     fn deployment() -> (Fixture, Arc<AnyPath>) {
-        install_seam();
+        let issuer = crate::issuer::issuer_seam_tests::owner();
         let mut f = fixture_with(true, None, |app| {
             app.public_url = Some(PUBLIC_URL.into());
-            app.oauth_as = Some(Arc::new(()));
+            app.oauth_as = Some(issuer);
         });
         let port = Arc::new(AnyPath {
             calls: AtomicUsize::new(0),

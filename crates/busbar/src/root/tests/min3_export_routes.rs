@@ -554,3 +554,115 @@ async fn an_export_route_is_mounted_only_on_the_listener_its_declaration_names()
         "a hook's operator route is not given a producer by the export kind's"
     );
 }
+
+/// Runs the named test of this module again in its own child process (`--exact`, [`CHILD`] naming
+/// it) and judges the child here: true in the child (run the case), false in the parent once the
+/// child passed. The loader keeps what each admitted image declared in a process table keyed by the
+/// image's bytes, so a case about what an image declares before any admission needs a process in
+/// which no other test admitted that image.
+async fn in_own_process(name: &str) -> bool {
+    const CHILD: &str = "BUSBAR_EXPORT_DECLARATION_CHILD";
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::{name}");
+    let witness = format!("export declaration case entered its own process: {test}");
+    if std::env::var(CHILD).ok().as_deref() == Some(test.as_str()) {
+        println!("{witness}");
+        return true;
+    }
+    let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test, "--nocapture"])
+        .env(CHILD, &test)
+        .kill_on_drop(true)
+        .output()
+        .await
+        .expect("the isolated export declaration case starts");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains(&witness),
+        "{stdout}\n{stderr}"
+    );
+    false
+}
+
+/// Stage the separately built image `variable` names (`scripts/test-libs.sh`) under `directory` as
+/// a fixture-signed `kind` archive, as an operator drops it in; its stamp names the module. Unset
+/// is a failure naming the variable, never a skip.
+fn stage_dropped_in(directory: &std::path::Path, kind: &str, variable: &str) -> String {
+    let path = std::path::PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
+        panic!("{variable} is unset: it names the image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+    }));
+    assert!(
+        path.is_absolute() && path.is_file(),
+        "{variable} must name an existing image file, got {}",
+        path.display()
+    );
+    let manifest = crate::root::test_plugins::native_manifest(
+        kind,
+        &path,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let module = manifest.name.clone();
+    let bytes = std::fs::read(&path).expect("read the separately built image");
+    let archive =
+        crate::root::test_plugins::signed(&crate::root::test_plugins::key(0x5a), manifest, &bytes);
+    std::fs::write(directory.join(format!("{module}.tar.gz")), archive)
+        .expect("stage the signed archive");
+    module
+}
+
+/// OWED-095 P095-19 E:44 (cut-root/TESTS.tsv:127), SECURITY. The two dropped-in export images a
+/// 1.5.5 deployment's otlp and request-log-webhook sinks become declare, to the registry the
+/// configuration is validated against (the root's registry build over the operator's `plugins:`,
+/// before any instance opens), exactly the reference positions their describes state: otlp `url`
+/// reference-capable and nothing secret; request-log-webhook `auth_header.value` (and its
+/// two-element spelling `auth_header.1`) secret and `url` reference-capable. So a 1.5.5 `{env: …}`
+/// at those positions is resolved as a secret or a reference, and one anywhere else stays refused.
+#[tokio::test]
+async fn the_export_sinks_declare_url_reference_capable_and_the_auth_header_value_secret() {
+    use busbar_contract::plugin_rows::PluginRows as _;
+    if !in_own_process(
+        "the_export_sinks_declare_url_reference_capable_and_the_auth_header_value_secret",
+    )
+    .await
+    {
+        return;
+    }
+    crate::dist_root_install::install();
+    let directory = crate::root::test_plugins::scratch("export-sink-declarations");
+    let otlp = stage_dropped_in(&directory, "export", "BUSBAR_TEST_EXPORT_OTLP_CDYLIB");
+    let webhook = stage_dropped_in(&directory, "export", "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB");
+    let plugins = crate::root::test_plugins::trusted_config(&directory);
+    let build = busbar_kernel::preflight::root_rows()
+        .registry_build
+        .expect("the actual root installs its registry builder");
+    let registry = build(
+        busbar_kernel::preflight::RegistryIn {
+            linked: busbar_kernel::preflight::linked_rows(),
+            plugins: Some(&plugins),
+            data_dir: None,
+            inventory_only: true,
+        },
+        &mut |_| {},
+    )
+    .expect("the dropped-in export images resolve");
+    let declared = |module: &str| {
+        (
+            registry.secret_slots(module),
+            registry.reference_slots(module),
+        )
+    };
+    assert_eq!(
+        declared(&otlp),
+        (Vec::<String>::new(), vec!["url".to_owned()]),
+        "otlp: `url` reference-capable, nothing secret"
+    );
+    assert_eq!(
+        declared(&webhook),
+        (
+            vec!["auth_header.value".to_owned(), "auth_header.1".to_owned()],
+            vec!["url".to_owned()]
+        ),
+        "request-log-webhook: `auth_header.value` secret, `url` reference-capable"
+    );
+}

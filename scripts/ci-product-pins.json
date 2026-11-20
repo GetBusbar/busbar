@@ -95,7 +95,7 @@
     {
       "repo": "busbar-plane-llm",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm",
-      "commit": "1106120e12d0b6b8d43cbb92a7743024cd638548",
+      "commit": "665e7f1d3a96cd5844f8ead159a300ffe64bed42",
       "package": "busbar-plane-llm-plugin",
       "kind": "plane",
       "alias": "llm",
@@ -305,7 +305,7 @@
     {
       "repo": "busbar-plane-streaming",
       "url": "https://github.com/GetBusbar/busbar-plane-streaming",
-      "commit": "937d3ed410f1aa3c7774fe8078b9511ac93b6d61",
+      "commit": "f6201d9ec52ddbd6750b02cbf9fcae4bed92e5b8",
       "package": "busbar-plane-streaming-plugin",
       "kind": "plane",
       "alias": "streaming",

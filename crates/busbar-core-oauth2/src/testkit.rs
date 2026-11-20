@@ -46,6 +46,7 @@ pub(crate) fn awake(
         prior,
         store: Some(store),
         admin_origin: Ok(ADMIN_ORIGIN.to_string()),
+        custody: None,
     }
 }
 

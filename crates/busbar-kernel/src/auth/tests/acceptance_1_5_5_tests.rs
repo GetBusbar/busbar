@@ -231,24 +231,24 @@ fn a_faulted_data_plane_verify_says_4006_in_1_5_5_words_and_denies() {
     use busbar_contract::auth_calls::Verified;
 
     let (verdict, said) = captured_on_paused_clock(async {
-        deny_unavailable_chain(data_verdict_of("door", Verified::Failed.into(), true).map(
-            |judged| {
+        data_verdict_of("door", Verified::Failed.into(), true)
+            .map(|judged| {
                 chain_position_verdict(&"door".into(), judged.verdict)
                     .unwrap_or(ChainVerdict::Denied)
-            },
-        ))
+            })
+            .unwrap_or(ChainVerdict::Denied)
     });
     assert_eq!(verdict, ChainVerdict::Denied);
     let text = said.text();
     assert!(text.contains("diag=BUSBAR-4006"), "{text:?}");
     assert!(text.contains(AUTH_PANICKED_TEXT), "1.5.5's text: {text:?}");
     let (verdict, said) = captured_on_paused_clock(async {
-        deny_unavailable_chain(data_verdict_of("door", Verified::Failed.into(), false).map(
-            |judged| {
+        data_verdict_of("door", Verified::Failed.into(), false)
+            .map(|judged| {
                 chain_position_verdict(&"door".into(), judged.verdict)
                     .unwrap_or(ChainVerdict::Denied)
-            },
-        ))
+            })
+            .unwrap_or(ChainVerdict::Denied)
     });
     assert_eq!(verdict, ChainVerdict::Denied);
     assert!(!said.text().contains("BUSBAR-4006"), "{:?}", said.text());

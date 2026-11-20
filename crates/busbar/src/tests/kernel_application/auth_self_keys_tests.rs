@@ -609,6 +609,7 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
             "providers": {},
             "models": {},
+            "outbound": { "block_private_addresses": false },
             "identity-providers": {
                 "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
             },
@@ -674,7 +675,14 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
         if let Some(rotate) = rotate {
             rotate.await;
         }
-        let app = Arc::new(app);
+        let (app, _native) = super::auth_admit_tests::with_native_data(
+            app,
+            &busbar_kernel::config::resolve(&deploy, &Default::default())
+                .expect("the product deployment resolves"),
+            &directory,
+            &["corp"],
+        )
+        .await;
         let gov = app
             .governance
             .as_ref()
@@ -692,12 +700,14 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
             .load(std::sync::atomic::Ordering::SeqCst);
         let token = common::credentials::token_for("subject", &["eng"], "api://auth-self-groups");
         let router = busbar_kernel::build_router(app);
-        let request = axum::http::Request::builder()
-            .method("POST")
-            .uri("/auth/token")
-            .header("authorization", format!("Bearer {token}"))
-            .body(axum::body::Body::empty())
-            .unwrap();
+        let request = super::auth_admit_tests::charged(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/auth/token")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        );
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             tower::ServiceExt::oneshot(router, request),
@@ -839,6 +849,7 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
             let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
                 "providers": {},
                 "models": {},
+            "outbound": { "block_private_addresses": false },
                 "identity-providers": {
                     "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
                 },
@@ -904,7 +915,14 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
             if let Some(rotate) = rotate {
                 rotate.await;
             }
-            let app = Arc::new(app);
+            let (app, _native) = super::auth_admit_tests::with_native_data(
+                app,
+                &busbar_kernel::config::resolve(&deploy, &Default::default())
+                    .expect("the product deployment resolves"),
+                &directory,
+                &["corp"],
+            )
+            .await;
             let gov = app
                 .governance
                 .as_ref()
@@ -928,11 +946,13 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                     std::time::Duration::from_secs(10),
                     tower::ServiceExt::oneshot(
                         router.clone(),
-                        axum::http::Request::builder()
-                            .method("POST")
-                            .uri("/auth/token")
-                            .body(axum::body::Body::empty())
-                            .unwrap(),
+                        super::auth_admit_tests::charged(
+                            axum::http::Request::builder()
+                                .method("POST")
+                                .uri("/auth/token")
+                                .body(axum::body::Body::empty())
+                                .unwrap(),
+                        ),
                     ),
                 )
                 .await
@@ -960,12 +980,14 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                     std::time::Duration::from_secs(10),
                     tower::ServiceExt::oneshot(
                         router,
-                        axum::http::Request::builder()
-                            .method("POST")
-                            .uri("/auth/token")
-                            .header("authorization", format!("Bearer {credential}"))
-                            .body(axum::body::Body::empty())
-                            .unwrap(),
+                        super::auth_admit_tests::charged(
+                            axum::http::Request::builder()
+                                .method("POST")
+                                .uri("/auth/token")
+                                .header("authorization", format!("Bearer {credential}"))
+                                .body(axum::body::Body::empty())
+                                .unwrap(),
+                        ),
                     ),
                 )
                 .await

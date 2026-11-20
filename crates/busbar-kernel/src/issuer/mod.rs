@@ -9,4 +9,4 @@ pub mod seam;
 
 #[cfg(test)]
 #[path = "tests/issuer_seam_tests.rs"]
-mod issuer_seam_tests;
+pub(crate) mod issuer_seam_tests;

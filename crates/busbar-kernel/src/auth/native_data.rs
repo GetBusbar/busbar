@@ -1863,6 +1863,7 @@ impl NativeDataAllocation {
         let prepared = authorization.prepared.clone();
         let binding = authorization.binding.clone();
         let deadline = authorization.deadline;
+        let key = authorization.key.clone();
         let custody = Arc::new(Mutex::new(DataCommitCustody {
             phase: DataCommitPhase::Awaiting,
             bundle: Some(DataCommitBundle {
@@ -1951,6 +1952,7 @@ impl NativeDataAllocation {
         NativeDataPending {
             audit,
             custody,
+            key,
             pending: Arc::new(configure(pending)),
             execution,
             context,
@@ -2017,6 +2019,8 @@ pub struct NativeDataPending {
     execution: Arc<OnceLock<DataExecutionAdmission>>,
     context: InvocationContext,
     custody: Arc<Mutex<DataCommitCustody>>,
+    /// The governed key admission admitted the principal as ([`governed_key`]): what ENTITLE judges it by.
+    key: Arc<VirtualKey>,
 }
 impl NativeDataPending {
     pub(crate) fn take_refusal(
@@ -2126,6 +2130,11 @@ impl NativeDataPending {
                 .is_none_or(|selected| selected.request().route() == route)
     }
 
+    /// The governed key this request was admitted as (`governed_key`: a registry key, a ticket's issuer key, or
+    /// the key a role binding grants the verified identity), held from admission for ENTITLE.
+    pub fn admitted_key(&self) -> &Arc<VirtualKey> {
+        &self.key
+    }
     pub(crate) fn pending(&self) -> &Arc<Pending> {
         &self.pending
     }

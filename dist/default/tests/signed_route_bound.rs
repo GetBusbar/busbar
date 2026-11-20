@@ -49,7 +49,7 @@ fn boot(tag: &str, upstream: &Scripted) -> Node {
         )
         .env(SECRET_ENV, &format!("whsec_{}", b64.encode(SECRET)))
         .section(&format!(
-            "llm:\n  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [bound-signer] }}\n"
+            "llm:\n  webhooks: {{ openai_responses: true }}\n  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [bound-signer] }}\n"
         ))
         .boot()
 }
