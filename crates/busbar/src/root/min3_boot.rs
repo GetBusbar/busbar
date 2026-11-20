@@ -25,6 +25,7 @@ use busbar_kernel::auth::native_ticket::{IssuerBound, Issuers, Redeem, TicketDes
 use busbar_kernel::channels::signals::SignalRegistry;
 use busbar_kernel::channels::SessionSignals;
 use busbar_kernel::config::{PluginsCfg, RootCfg};
+use busbar_kernel::connections::{ConnectLogins, StoreConnections};
 use busbar_kernel::directory::{KernelDirectory, LogEvents};
 use busbar_kernel::host_services::Standing;
 use busbar_kernel::host_services::{DestJudge, KernelServices};
@@ -211,20 +212,23 @@ mod entitle;
 /// SIGHT and TRUST are the serving kernel's trust book over its durable decision record
 /// ([`KernelServices::plane_trust_book`]), the one the admin trust verbs decide in; `None` (no kernel, or no Store
 /// attached to the record) answers unknown for every check. ENTITLE is not built here: the seat adds it over the
-/// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. SIGN, CONNECT and
-/// RENDEZVOUS have no production owner at boot yet (no host signing key, caller-connection store or media carrier is
-/// built here), so each answers its fail-closed value.
+/// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. CONNECT is the
+/// seat's caller connections ([`Steps::caller_connections`]), `None` without them. SIGN and RENDEZVOUS have no
+/// production owner at boot yet (no host signing key or media carrier is built here), so each answers its
+/// fail-closed value.
 fn plane_services(
     observations: &ObsCustody,
     tickets: Arc<dyn Tickets>,
     judge: Option<Arc<dyn DestJudge>>,
     trust: Option<Arc<CoreTrustBook>>,
+    connections: Option<Arc<StoreConnections<Records>>>,
 ) -> Services {
     Services {
         judge: Some(judge.map_or_else(PlaneJudge::unavailable, PlaneJudge::new)),
         tickets: Some(tickets),
         observations: Some(Arc::new(observations.clone())),
         trust,
+        connections,
         ..Services::default()
     }
 }
@@ -280,6 +284,8 @@ pub(crate) struct Booted {
     )>,
     pub(crate) auth: Arc<super::min3_auth::AuthSet>,
     pub(crate) provisioning: Vec<Arc<super::provisioning_mount::ProvisionMount>>,
+    /// Every seat's caller connections: core's `/auth/connect` and `connect_callback` routes (`connect_mount`).
+    pub(crate) connects: Arc<super::connect_mount::Seats>,
     pub(crate) config_version: u64,
     pub(crate) seats: Vec<PortSeat>,
     pub(crate) core: Arc<CoreSecrets>,
@@ -1057,6 +1063,10 @@ struct Steps<'r> {
     /// The generation's `trust:` approvals by plane section key ([`busbar_kernel::config::min3::Min3Config::trust`]):
     /// what [`Steps::admit_trust`] admits each instance's counterparties with.
     trust_approvals: busbar_kernel::config::min3::TrustEntries,
+    /// The opened auth instances a caller connection logs in through; set once they are open, before any plane.
+    logins: Option<Arc<dyn ConnectLogins>>,
+    /// Every seat's caller connections, by instance: what core's connect and callback routes answer through.
+    connects: Mutex<super::connect_mount::Seats>,
 }
 
 impl Steps<'_> {
@@ -1161,6 +1171,36 @@ impl Steps<'_> {
             .open_plane_reserved(prepared, &needs, &prefix.refs())
             .await?;
         self.compose_plane(spec, who, port, hooks, opened_hooks)
+    }
+
+    /// Plane instance `instance`'s caller connections (CONNECT, `RF_CONNECT_URL`) over its own upstream table, sealed
+    /// under keys derived from core's `auth.signing_key`, entered in [`Steps::connects`] for core's browser routes.
+    /// `None` (CONNECT answers its fail-closed value) without the auth instances, a signing key of at least 32
+    /// bytes, the instance's public URL or an upstream table.
+    fn caller_connections(
+        &self,
+        plugin: &str,
+        instance: &str,
+        public_url: Option<&str>,
+    ) -> Option<Arc<StoreConnections<Records>>> {
+        let upstreams = self.seat.upstreams.get(instance)?;
+        let connections = Arc::new(StoreConnections::new(
+            Arc::clone(&self.shared.records),
+            self.core.signing_key.as_ref()?.as_slice(),
+            Arc::clone(upstreams) as Arc<dyn busbar_kernel::upstreams::Upstreams>,
+            Arc::clone(self.logins.as_ref()?),
+            public_url?,
+        )?);
+        let mut connects = self.connects.lock().unwrap_or_else(PoisonError::into_inner);
+        connects.insert(plugin, instance, Arc::clone(&connections));
+        for name in upstreams.names() {
+            if let Some(callback) = busbar_kernel::upstreams::Upstreams::get(&**upstreams, name)
+                .and_then(|def| def.auth.as_ref()?.connect_callback.clone())
+            {
+                connects.add_callback(&callback);
+            }
+        }
+        Some(connections)
     }
 
     fn compose_plane(
@@ -1303,6 +1343,7 @@ impl Steps<'_> {
                 tickets,
                 judge,
                 self.trust.clone(),
+                self.caller_connections(&who.plugin, spec.name, spec.public_url),
             ),
             services.standing(),
         ));
@@ -2463,6 +2504,8 @@ pub(super) async fn finish_with_store(
         probes: Mutex::default(),
         audiences,
         trust_approvals: auth_policy.trust.clone(),
+        logins: None,
+        connects: Mutex::default(),
     };
     // LEGACY-KEYFILE-MARKER r2 §3: before any converting open, hand the registry the plan's side-table
     // marks; the loader checks each against the image's D_SECRET_PATH and writes `$migrated` into the
@@ -2804,6 +2847,9 @@ pub(super) async fn finish_with_store(
         )?
         .reading_keys_from(key_carriers),
     );
+    steps.logins = Some(Arc::new(super::connect_mount::AuthLogins(Arc::clone(
+        &auth,
+    ))));
     use busbar_kernel::retry::{RetryPolicy, RetrySite};
     let retry = RetryPolicyImpl::default();
     let cache = Arc::new(busbar_kernel::custody::CredCache::new(
@@ -2922,6 +2968,12 @@ pub(super) async fn finish_with_store(
         .invocations
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
+    let connects = Arc::new(
+        steps
+            .connects
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner),
+    );
     let ticking = seats.clone();
     let booted = Arc::new(Booted {
         _channel_accounts: channel_accounts,
@@ -2935,6 +2987,7 @@ pub(super) async fn finish_with_store(
         _opened: walked.opened,
         auth,
         provisioning,
+        connects,
         config_version: environment.app.config_version,
         seats,
         core,
