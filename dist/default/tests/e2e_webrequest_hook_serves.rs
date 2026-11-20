@@ -17,8 +17,8 @@
 mod common;
 mod e2e_support;
 
+use busbar_contract::json::json;
 use e2e_support::{abstain, chat_answer, llm, post_json, Scripted, CHAT};
-use serde_json::json;
 
 #[test]
 fn a_node_with_one_hook_boots_and_serves_a_request_through_it() {
