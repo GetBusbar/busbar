@@ -1026,3 +1026,101 @@ fn auth_tickets_is_refused_naming_the_one_time_tokens_keys() {
         "{message}"
     );
 }
+
+/// UPG-FIX-5 / OAUTH-LOOPBACK-KEY: `providers.<p>.insecure_transport` (config.yaml) is the acceptance of the
+/// outbound binding core opens for the provider (`<p>-outbound`), keyed (`providers`, `<p>`), never a plane
+/// option; it is admitted for a token endpoint on a loopback host only, and a catalog entry cannot carry it.
+#[test]
+fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_url_only() {
+    let resolve = |token_url: &str, catalog: &str| {
+        let deploy = deploy(&format!(
+            "providers:\n  p:\n    api_key: none\n    token_url: \"{token_url}\"\n    insecure_transport: {{ accept: plaintext, reason: \
+             \"token endpoint sidecar on loopback\" }}\n"
+        ));
+        let defs = crate::config::providers::catalog_from_str(
+            &format!("p:\n  protocol: openai\n  base_url: \"https://api.example.com\"\n{catalog}"),
+            &crate::config::Grammar::empty(),
+        )
+        .expect("the catalog parses");
+        crate::config::resolve(&deploy, &defs)
+    };
+    for url in [
+        "http://127.0.0.1:9/token",
+        "http://127.9.9.9/token",
+        "http://localhost:9/token",
+        "http://[::1]:9/token",
+        "http://[::ffff:127.0.0.1]:9/token",
+    ] {
+        let cfg = resolve(url, "").unwrap_or_else(|e| panic!("{url}: {e:?}"));
+        assert_eq!(
+            crate::appbuild::instance_limits(&cfg, PROVIDERS_SECTION, "p").accept,
+            Accept(Accept::PLAINTEXT),
+            "{url}"
+        );
+        assert!(
+            !cfg.providers["p"].table.contains_key("insecure_transport"),
+            "{url}: the acceptance is core's, never a plane option"
+        );
+        assert_eq!(
+            crate::appbuild::instance_limits(&cfg, PROVIDERS_SECTION, "q").accept,
+            Accept::default(),
+            "another provider stays verified TLS only"
+        );
+    }
+    for url in [
+        "http://10.0.0.5/token",
+        "http://192.168.1.2:8080/token",
+        "http://token.example.com/token",
+        "http://127.0.0.1.example.com/token",
+        "http://[::ffff:10.0.0.1]/token",
+        "https://login.example.com/token",
+    ] {
+        let errors = resolve(url, "")
+            .err()
+            .unwrap_or_else(|| panic!("{url} is refused"));
+        assert!(
+            errors.iter().any(|e| e.starts_with(
+                "BUSBAR-3163: providers.p.insecure_transport is set, but the provider's token_url is not \
+                 on a loopback host"
+            )),
+            "{url}: {errors:?}"
+        );
+    }
+    // The catalog's token_url counts when the entry writes none; the catalog never carries the consent.
+    let deploy_only = deploy(
+        "providers:\n  p:\n    api_key: none\n    insecure_transport: { accept: plaintext, reason: \"lab\" }\n",
+    );
+    let catalog = |extra: &str| {
+        crate::config::providers::catalog_from_str(
+            &format!("p:\n  protocol: openai\n  base_url: \"https://api.example.com\"\n{extra}"),
+            &crate::config::Grammar::empty(),
+        )
+        .expect("the catalog parses")
+    };
+    assert!(crate::config::resolve(
+        &deploy_only,
+        &catalog("  token_url: \"http://127.0.0.1:9/token\"\n")
+    )
+    .is_ok());
+    let errors = crate::config::resolve(&deploy_only, &catalog(""))
+        .err()
+        .expect("no token_url: refused");
+    assert!(
+        errors.iter().any(|e| e.starts_with(
+            "BUSBAR-3163: providers.p.insecure_transport is set, but the provider has no token_url"
+        )),
+        "{errors:?}"
+    );
+    let errors = resolve(
+        "http://127.0.0.1:9/token",
+        "  insecure_transport: { accept: plaintext, reason: \"catalog\" }\n",
+    )
+    .err()
+    .expect("a catalog acceptance is refused");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("providers.yaml") && e.contains("insecure_transport")),
+        "{errors:?}"
+    );
+}

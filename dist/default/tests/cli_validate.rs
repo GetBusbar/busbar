@@ -2243,7 +2243,11 @@ fn validate_token_url(token_url: &str, stamped: bool, acceptance: bool) -> (i32,
             "pools:\n  models:\n    test-model:\n      provider: entra\n",
         )
     } else {
-        ("", "models:\n  test-model:\n    provider: entra\n")
+        (
+            // 1.5.5 had no deny-by-default chain; an empty one is what validate_lane writes too.
+            "auth: { chain: [] }\n",
+            "models:\n  test-model:\n    provider: entra\n",
+        )
     };
     std::fs::write(
         dir.join("config.yaml"),
