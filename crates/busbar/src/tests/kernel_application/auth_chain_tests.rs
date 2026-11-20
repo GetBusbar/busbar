@@ -88,7 +88,6 @@ async fn open_with(
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "outbound": { "block_private_addresses": false },
             "identity-providers": identity_providers,
             "auth": { "chain": chain.clone() },
