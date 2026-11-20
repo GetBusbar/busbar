@@ -524,6 +524,29 @@ crate::kind! {
             pub check: u32,
             pub verdict: u32,
         }
+        /// 1.6 growth, D_ROUTE_CALLER: the D_ROUTE id and its caller class (CALLER_*).
+        pub struct RouteCallerRec {
+            pub route: u32,
+            pub class: u32,
+        }
+        /// 1.6 growth, D_FACT_KEY head: the fact key (FACT_KEY_FIRST..=FACT_KEY_LAST) and FK_* flags.
+        pub struct KeyDeclRec {
+            pub key: u32,
+            pub flags: u32,
+        }
+        /// 1.6 growth, I_ISSUE_FOR_RESOURCE head. flags = ISSUE_ONCE?; ttl_s is clamped by core.
+        pub struct IssueRec {
+            pub check: u32,
+            pub flags: u32,
+            pub ttl_s: u64,
+        }
+        /// 1.6 growth, core-built I_ISSUED head. status 0 = issued (tail = the credential text, opaque to the
+        /// plane), else a generic REFUSED code.
+        pub struct IssuedRec {
+            pub check: u32,
+            pub status: u32,
+            pub expires_at_s: u64,
+        }
         }
         tags {
             /// to client: RESPOND (head; followed by PAIR* headers), BODY* (byte stream) or MSG* (framed), END.
@@ -776,6 +799,60 @@ crate::kind! {
             RESOURCE_ECHO = 0x0171;
             RESOURCE_POOL = 0x0172;
             RESOURCE_MEMBER = 0x0173;
+            /// 1.6 growth (E01), describe: the one root config key this plane owns (TEXT,
+            /// `[a-z][a-z0-9_]{0,31}`; at most one). Core hands the whole block under that key to the plane,
+            /// opaque, and reads none of it beyond its own reserved keys.
+            D_ROOT_TERM = 0x019E;
+            /// 1.6 growth, describe: a legacy root key migrate moves into this plane's block. Nested, in order:
+            /// AR_FROM (TEXT ≤ 128: the legacy dotted path) and AR_INTO (TEXT ≤ 128: the dotted path inside the
+            /// block). At most 32.
+            D_ADOPTS_ROOT = 0x019F;
+            AR_FROM = 0x01A0;
+            AR_INTO = 0x01A1;
+            /// 1.6 growth, describe: RouteCallerRec, the caller class of one D_ROUTE id (CALLER_*), at most one
+            /// per route. Absent: core derives it from the route record's mask until that mask is retired.
+            D_ROUTE_CALLER = 0x01A2;
+            /// 1.6 growth, describe: a capacity name this plane may state in W_NEEDS (TEXT,
+            /// `[a-z][a-z0-9_.]{0,63}`; at most 32). Core compares it with the member's `capacity.<name>` tag.
+            D_WANT_KEY = 0x01A3;
+            /// 1.6 growth, describe: KeyDeclRec + TEXT name (`[a-z][a-z0-9_.]{0,63}`): a fact key in
+            /// FACT_KEY_FIRST..=FACT_KEY_LAST and its name; flags FK_*. At most 64.
+            D_FACT_KEY = 0x01A4;
+            /// 1.6 growth, describe: RouteHeaderRec (route, 0), no tail: core renders every refusal on that route,
+            /// those decided before the plane is called included, through `render(RENDER_REFUSAL)`. Absent: core's
+            /// neutral envelope. At most one per route.
+            D_REFUSAL_ENVELOPE = 0x01A5;
+            /// 1.6 growth, describe: a projection key this plane may state as PROJECT_FIELD (TEXT,
+            /// `[a-z][a-z0-9_.]{0,63}`; at most 64).
+            D_PROJECT_KEY = 0x01A6;
+            /// 1.6 growth, describe: the name of the content document this plane states as CONTENT and accepts
+            /// in `rewrite` (TEXT, `[a-z0-9][a-z0-9.+-]{0,63}`; at most one).
+            D_CONTENT_TYPE = 0x01A7;
+            /// 1.6 growth, intent: IssueRec + nested IR_RESOURCE, IR_RECORD?. Core issues, seals and stores a
+            /// credential for the verified caller, good only for the named resource (ISSUE_ONCE: single use,
+            /// consumed on every replica). Answered by I_ISSUED (P_ISSUED).
+            I_ISSUE_FOR_RESOURCE = 0x0154;
+            /// Core-built: IssuedRec + the credential text (status 0), else a generic REFUSED code.
+            I_ISSUED = 0x0155;
+            /// Nested in I_ISSUE_FOR_RESOURCE: TEXT `<kind>:<value>` (≤ 256 bytes), a resource of a kind this
+            /// plane declared.
+            IR_RESOURCE = 0x0156;
+            /// Nested in I_ISSUE_FOR_RESOURCE: bytes (≤ MAX_ISSUED_RECORD) core keeps with the credential and
+            /// hands back once with the request that presents it.
+            IR_RECORD = 0x0157;
+            /// 1.6 growth, `render(RENDER_CATALOG)` input: one granted member of the route's walk kind (TEXT).
+            CAT_MEMBER = 0x0158;
+            /// 1.6 growth: TEXT protocol word, after UP_CARRIER or nested in UP_NEW; core picks the client
+            /// transport whose D_PROTOCOL equals it (the carrier is then CARRIER_DEFAULT).
+            T_PROTOCOL = 0x0159;
+            /// 1.6 growth: TEXT absolute URL (≤ 2,048 bytes) after a REFUSAL whose code is R_CONNECT_REQUIRED:
+            /// the opaque core address where the caller consents to the upstream connection. The plane renders it.
+            RF_CONNECT_URL = 0x015A;
+            /// 1.6 growth, `request` answer under RQ_PROJECT: pair shape, a D_PROJECT_KEY name → TEXT value
+            /// (≤ 1,024 bytes).
+            PROJECT_FIELD = 0x015B;
+            /// 1.6 growth, `request` answer under RQ_PROJECT: the content document (≤ 4 MiB) of D_CONTENT_TYPE.
+            CONTENT = 0x015C;
         }
         consts {
             REQUIRED: u64 = 0b1111;

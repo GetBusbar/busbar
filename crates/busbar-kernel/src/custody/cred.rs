@@ -122,7 +122,8 @@ pub enum CredEvent {
 /// the binding's [`CredObserver`] names the member and reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CredOutcome {
-    /// An outage (`PortError::Failed`, or the mint's deadline): the held value, if any, is kept until it expires.
+    /// An outage (`PortError::Failed`, or the mint's deadline), or `R_NOT_FOUND` with no value held: the held
+    /// value, if any, is kept until it expires.
     Failed {
         streak: u32,
         code: u32,
