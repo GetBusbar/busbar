@@ -101,7 +101,7 @@ impl Message {
     }
 }
 
-/// Where a WebSocket upstream exchange is.
+/// Where an upgraded upstream exchange is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Upstream {
     /// The handshake request is out (or going); the answer's head has not arrived.
@@ -137,7 +137,7 @@ pub(crate) enum Refusal {
 }
 
 impl Upstream {
-    /// A dialled WebSocket exchange, its handshake request emitted.
+    /// A dialled upgraded exchange, its opening request emitted.
     pub(crate) const fn new() -> Self {
         Self::Handshaking
     }
@@ -214,7 +214,7 @@ impl Upstream {
         matches!(self, Self::Handshaking)
     }
 
-    /// A WebSocket connection is never kept for another exchange and never shared.
+    /// An upgraded connection is never kept for another exchange and never shared.
     pub(crate) const fn reusable(&self) -> bool {
         false
     }
@@ -225,15 +225,6 @@ impl Upstream {
             Self::Refused(status) => Some(*status),
             _ => None,
         }
-    }
-}
-
-/// The scheme a WebSocket head states (`H_SCHEME`): the destination's own, not `http`.
-pub(crate) const fn scheme(secure: bool) -> &'static str {
-    if secure {
-        "wss"
-    } else {
-        "ws"
     }
 }
 
@@ -256,17 +247,25 @@ mod tests {
     }
 
     #[test]
-    fn the_handshakes_own_lines_never_come_from_a_plane() {
+    fn the_declared_own_lines_never_come_from_a_plane() {
+        let owned: Vec<Box<str>> = ["upgrade", "connection", "x-proto-key", "x-proto-version"]
+            .into_iter()
+            .map(Box::from)
+            .collect();
         let mut fields = vec![
-            ("Upgrade".to_owned(), b"websocket".to_vec()),
+            ("Upgrade".to_owned(), b"x-proto".to_vec()),
             ("authorization".to_owned(), b"Bearer t".to_vec()),
-            ("Sec-WebSocket-Key".to_owned(), b"AAAA".to_vec()),
-            ("sec-websocket-protocol".to_owned(), b"realtime".to_vec()),
+            ("X-Proto-Key".to_owned(), b"AAAA".to_vec()),
+            ("x-proto-protocol".to_owned(), b"realtime".to_vec()),
             ("connection".to_owned(), b"Upgrade".to_vec()),
-            ("sec-websocket-version".to_owned(), b"13".to_vec()),
+            ("x-proto-version".to_owned(), b"13".to_vec()),
         ];
-        drop_handshake_lines(&mut fields);
+        drop_owned_lines(&owned, &mut fields);
         let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["authorization", "x-proto-protocol"]);
+        let mut whole = vec![("upgrade".to_owned(), b"x".to_vec())];
+        drop_owned_lines(&[], &mut whole);
+        assert_eq!(whole.len(), 1, "a transport that owns no line takes none");|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["authorization", "sec-websocket-protocol"]);
     }
 
@@ -358,8 +357,4 @@ mod tests {
         assert_eq!(Message::of_flags(MSG_TEXT | MSG_BINARY), None);
     }
 
-    #[test]
-    fn the_head_states_the_destinations_own_scheme() {
-        assert_eq!((scheme(true), scheme(false)), ("wss", "ws"));
-    }
 }
