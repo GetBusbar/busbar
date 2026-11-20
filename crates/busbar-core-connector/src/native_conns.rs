@@ -626,7 +626,7 @@ impl Exchange {
                 if let Some(NeedRefusal::ProxyPolicy(_) | NeedRefusal::ProxyUnreached(_)) = &why {
                     self.cause = Some(ConnCause {
                         stage: stage::PROXY,
-                        text: route::text::PROXY_UNREACHED.to_owned(),
+                        text: std::borrow::Cow::Borrowed(route::text::PROXY_UNREACHED),
                         outbound: false,
                     });
                     self.evidence
@@ -647,7 +647,9 @@ impl Exchange {
         let failure = NativeFailure {
             cause: ConnCause {
                 stage: stage::DEADLINE,
-                text: "the dial's bound passed before its destination was judged".to_owned(),
+                text: std::borrow::Cow::Borrowed(
+                    "the dial's bound passed before its destination was judged",
+                ),
                 outbound: false,
             },
         };
@@ -943,9 +945,7 @@ impl Idle {
         if !matches!(&exchange.state, State::Dialled(conn) if conn.multiplexes()) {
             return;
         }
-        let cores = self
-            .cores
-            .get_or_init(|| crate::off_path::conns::idle_cores(super::pool::shard_count()));
+        let cores = self.made_cores();
         if let Some(held) = cores.get(core) {
             let mut set = held.in_use.lock().expect("native connections in use");
             // Read with the set locked, so no lend moves the set past it before the connection goes in.
@@ -1022,9 +1022,7 @@ impl Idle {
         posture: PoolPosture,
     ) {
         let conn = conn.into();
-        let cores = self
-            .cores
-            .get_or_init(|| crate::off_path::conns::idle_cores(super::pool::shard_count()));
+        let cores = self.made_cores();
         let Some(held) = cores.get(core) else {
             conn.close();
             return;
@@ -1097,7 +1095,7 @@ impl super::Connector {
         (
             Option<Arc<crate::tls::client::Sealed>>,
             String,
-            Option<String>,
+            Option<Arc<str>>,
         ),
         ConnError,
     > {
@@ -1107,12 +1105,14 @@ impl super::Connector {
                     .lock()
                     .expect("anchors")
                     .get(caller, need, member)
-                    .filter(|(at, _)| *at == authority)
-                    .map(|(_, sealed)| sealed.clone())
+                    .filter(|(at, _, _)| *at == authority)
+                    .map(|(_, sealed, name)| (sealed.clone(), Arc::clone(name)))
             })
             .flatten();
 
-        let anchored_as = own.is_some().then(|| crate::off_path::conns::owned(member));
+        // The registration's name, shared from its seal: no copy per open.
+        let (own, anchored_as) =
+            own.map_or((None, None), |(sealed, name)| (Some(sealed), Some(name)));
 
         // The lowered authority keys the anchor books here and the pool below: it is made once,
         // lent to the books' key and taken back.
@@ -1580,21 +1580,6 @@ impl super::Connector {
         let refused = exchange.refused.clone();
         native.end(exchange);
         refused
-    }
-
-    /// The facts of a native entry's connection, once it exists.
-    pub(crate) fn native_facts(
-        native: &NativeHeld,
-    ) -> Result<busbar_contract::transport::ConnFacts, ConnError> {
-        let Some(exchange) = native.begin(Waker::noop()) else {
-            return Err(ConnError::Pending);
-        };
-        let facts = exchange
-            .connection()
-            .map(crate::off_path::conns::native_facts)
-            .ok_or(ConnError::Pending);
-        native.end(exchange);
-        facts
     }
 
     /// THE NATIVE CLOSE: the connection goes back to its core's idle set when its answer was read whole and it can
