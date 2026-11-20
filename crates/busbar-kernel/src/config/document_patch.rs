@@ -1145,9 +1145,7 @@ mod tests {
                 let boot =
                     super::super::deploy_from_yaml_str(&file_text, &super::super::Grammar::empty())
                         .is_ok();
-                let admin = edit
-                    .parse_deploy_yaml("providers: {}\n")
-                    .is_ok();
+                let admin = edit.parse_deploy_yaml("providers: {}\n").is_ok();
                 assert_eq!(admin, boot, "file/admin schema drift for {field}");
                 accepted += usize::from(boot);
             }
