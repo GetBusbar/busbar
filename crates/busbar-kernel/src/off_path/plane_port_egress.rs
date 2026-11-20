@@ -37,9 +37,9 @@ impl SeatPool {
     ///
     /// # Errors
     /// An upstream states a TLS check this path cannot enforce (more than one `pin_spki`), or a `client_identity`
-    /// that does not resolve or is not a certificate chain and its key: the seat does not compose (an identity is
-    /// never silently dropped). The refusal names the upstream's key, never the reference's source nor any byte of
-    /// what it holds.
+    /// that does not resolve, is not a certificate chain and its key, or holds a key that is not its leaf
+    /// certificate's: the seat does not compose (an identity is never silently dropped). The refusal names the
+    /// upstream's key, never the reference's source nor any byte of what it holds.
     pub fn presenting(
         instance: &str,
         upstreams: &crate::upstreams::ConfiguredUpstreams,
@@ -175,7 +175,8 @@ impl SeatPool {
 }
 
 /// THE ONE READER of an upstream's client identity: `reference` resolved through `custody` to one PEM text holding
-/// the certificate chain (leaf first) and its private key, read through rustls-pki-types' PEM reader. Err = core
+/// the certificate chain (leaf first) and its private key, read through rustls-pki-types' PEM reader, the key
+/// checked through the crypto facade to be the leaf's own (`crypto::tls::identity_keys_match`). Err = core
 /// text saying what is wrong, never the reference's source, custody's own text, or any byte of the material.
 fn client_identity(
     custody: &dyn busbar_contract::secret::SecretResolve,
@@ -185,6 +186,7 @@ fn client_identity(
     use rustls_pki_types::{CertificateDer, PrivateKeyDer};
     const NOT_AN_IDENTITY: &str =
         "is not one PEM text holding a certificate chain, leaf first, and its private key";
+    const NOT_ITS_KEY: &str = "holds a private key that is not the key of its leaf certificate";
     let held = custody
         .resolve(reference)
         .map_err(|_| "could not be resolved through the secret kind")?;
@@ -194,13 +196,12 @@ fn client_identity(
     for cert in CertificateDer::pem_slice_iter(pem) {
         cert_chain.push(cert.map_err(|_| NOT_AN_IDENTITY)?.as_ref().to_vec());
     }
-    if cert_chain.is_empty() {
+    let Some(leaf) = cert_chain.first() else {
         return Err(NOT_AN_IDENTITY);
-    }
+    };
     let key = PrivateKeyDer::from_pem_slice(pem).map_err(|_| NOT_AN_IDENTITY)?;
-    let leaf = CertificateDer::from(cert_chain[0].as_slice());
-    busbar_contract::crypto::tls::identity_keys_match(&leaf, &key)
-        .map_err(|_| "holds a private key that is not the key of its leaf certificate")?;
+    busbar_contract::crypto::tls::identity_keys_match(&CertificateDer::from(leaf.as_slice()), &key)
+        .map_err(|_| NOT_ITS_KEY)?;
     Ok(busbar_contract::transport::trust::ClientIdentity {
         cert_chain,
         private_key: key.secret_der().to_vec().into(),
