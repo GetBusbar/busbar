@@ -409,8 +409,8 @@ fn selected_quota_skips_do_not_damage_the_breaker_and_infrastructure_stops() {
         ) -> Result<UpOpen<Whole>, SendFailed> {
             panic!("no legacy send")
         }
-        async fn open_selected<'a>(
-            &'a mut self,
+        async fn open_selected(
+            &mut self,
             _: OwnedPreparation,
         ) -> Result<SelectedOpen<Whole>, SelectedSendError> {
             Err(SelectedSendError(if self.0 {
