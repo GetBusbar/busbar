@@ -229,7 +229,7 @@ mod decisions_hooks {
         let staged = Staged(staging.clone());
         let decisions = common::boot::free_port();
         let mut deployment = stage_webrequest(
-            Deployment::new(tag).provider("typesafe", "jev", &upstream.url()),
+            Deployment::new(tag).decisions_provider("typesafe", "jev", &upstream.url()),
             &staging.join("plugins"),
         );
         let mut section_hooks = "";
