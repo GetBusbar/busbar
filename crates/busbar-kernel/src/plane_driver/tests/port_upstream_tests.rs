@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_RATE_LIMIT, FC_SERVER, FROM_CLIENT, FROM_UPSTREAM,
-    F_PROBE_OK, P_BODY, P_END, P_HEAD, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER, W_MODEL, W_STICKY, W_STREAM,
-    W_UPSTREAM,
+    F_PROBE_OK, P_BODY, P_END, P_HEAD, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER, W_MODEL,
+    W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{tag as g, Records};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
@@ -659,7 +659,10 @@ fn the_generic_member_and_sticky_wants_win_over_the_older_names_in_either_order(
         (W_MEMBER, FactVal::U(1)),
     ]);
     assert_eq!(too_long.sticky, None, "an over-long sticky key is ignored");
-    assert_eq!(too_long.member, None, "a member stated as a number is ignored");
+    assert_eq!(
+        too_long.member, None,
+        "a member stated as a number is ignored"
+    );
 }
 
 #[test]
