@@ -668,10 +668,7 @@ async fn authenticated_route_anonymous_caller_scoped_lookup_is_refused_and_a_ver
     );
     assert_eq!(*host.asked.lock().unwrap(), [Some(subject_scope("alice"))]);
     assert_eq!(*plane.looked.lock().unwrap(), [true]);
-    assert_eq!(
-        asked(&request_alice),
-        [format!("money Named({MODEL:?})")]
-    );
+    assert_eq!(asked(&request_alice), [format!("money Named({MODEL:?})")]);
 }
 
 /// The anonymous caller's handle is its caller reference (owner directive ANON-PLANES: auth is

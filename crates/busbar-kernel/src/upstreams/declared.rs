@@ -244,6 +244,16 @@ pub fn declared_with_library(
             for key in CORE_KEYS {
                 member.remove(key);
             }
+            let mut keys = Vec::new();
+            for (key, value) in connection.plane.iter() {
+                if member.get(&key).is_none() {
+                    member.insert(&key, value.clone());
+                    keys.push(key.to_owned());
+                }
+            }
+            if !keys.is_empty() {
+                lent.insert(path.clone(), keys);
+            }
         }
         retained.insert(path, core);
     }
@@ -256,6 +266,7 @@ pub fn declared_with_library(
         origins,
         parsed,
         retained,
+        lent,
         pointers: pointers.iter().map(|p| (*p).to_owned()).collect(),
         instance: instance.to_owned(),
     })
