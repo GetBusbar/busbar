@@ -307,6 +307,9 @@ pub struct Deployment {
     chain: String,
     /// The admin chain's members as flow YAML (`[admin-tokens]` unless a test names another).
     admin_auth: String,
+    /// The `public_url` written instead of the loopback `http://` default (an `https` origin a
+    /// plane publishes callbacks under, while the listener itself stays plaintext loopback).
+    public_url_override: Option<String>,
 }
 
 impl Deployment {
@@ -334,12 +337,21 @@ impl Deployment {
             staged: false,
             chain: "[keys]".to_owned(),
             admin_auth: "[admin-tokens]".to_owned(),
+            public_url_override: None,
         }
     }
 
     /// The address callers reach the data listener at, as the deployment publishes it.
     pub fn public_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.data)
+        self.public_url_override
+            .clone()
+            .unwrap_or_else(|| format!("http://127.0.0.1:{}", self.data))
+    }
+
+    /// Publish this `public_url` (a bare origin) instead of the loopback `http://` default.
+    pub fn public_url_override(mut self, url: &str) -> Deployment {
+        self.public_url_override = Some(url.to_owned());
+        self
     }
 
     /// A provider of this protocol at this base URL, keyed by the `MOCK_KEY` secret.
