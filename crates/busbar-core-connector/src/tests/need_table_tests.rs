@@ -25,6 +25,7 @@ fn held(conn: u8) -> Held<u8> {
         pooled: 1,
         alpn: "".into(),
         inband_pending: false,
+        judged_under: 0,
     }
 }
 

@@ -30,6 +30,8 @@ pub struct Held<V> {
     pub alpn: Box<str>,
     /// The OPEN asked for TLS_INBAND and STARTTLS has not completed.
     pub inband_pending: bool,
+    /// The guard publication generation its dial was judged under (see `Pooled::judged_under`).
+    pub judged_under: u64,
 }
 
 #[derive(Debug)]

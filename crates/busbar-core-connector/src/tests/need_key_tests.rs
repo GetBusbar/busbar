@@ -60,6 +60,7 @@ fn pooled(id: u64) -> Pooled<u32> {
         id,
         conn: 0,
         alpn: "".into(),
+        judged_under: 0,
     }
 }
 
@@ -141,6 +142,7 @@ fn final_network_retirement_evicts_idle_and_refuses_late_returns() {
             id: 1,
             conn: 7_u8,
             alpn: "".into(),
+            judged_under: 0,
         },
     )
     .unwrap();
@@ -155,7 +157,8 @@ fn final_network_retirement_evicts_idle_and_refuses_late_returns() {
             Pooled {
                 id: 2,
                 conn: 8,
-                alpn: "".into()
+                alpn: "".into(),
+                judged_under: 0,
             }
         )
         .is_err());
