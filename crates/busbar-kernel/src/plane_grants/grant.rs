@@ -157,7 +157,9 @@ pub fn union<'g>(roles: impl IntoIterator<Item = Option<&'g [ScopeRef]>>) -> Opt
         let grants = Grants::stated(Some(role));
         for stated in role {
             let all = matches!(grants.kind(&stated.kind), Reach::All);
-            let held = union.iter().any(|u| u.kind == stated.kind && u.value == ALL_ITEMS);
+            let held = union
+                .iter()
+                .any(|u| u.kind == stated.kind && u.value == ALL_ITEMS);
             if held {
                 continue;
             }

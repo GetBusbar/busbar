@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Entitlements, tickets, host signing, signed ingress, replay claims and the KEYS_STALE refresh policy (IF §12.11).
+//! The one Approve judgement of a caller's grant, which the request walk and ENTITLE both answer by, is [`grant`].
 //! The frozen contract is below; W1-K10's implementations: [`RequestGrants`] (entitle.rs), [`SealedTickets`]
 //! (tickets.rs), [`CoreJwsSigner`] (signer.rs), [`KeyRefresh`] (refresh.rs). The signed-ingress verifier and the
 //! replay guard live in `crate::ingress` (`signed_ingress`, `replay`).
