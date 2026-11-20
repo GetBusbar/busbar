@@ -135,6 +135,21 @@ impl ObservedNativeHttp {
 }
 
 impl TransportPort for ObservedNativeHttp {
+    fn schemes(&self) -> &[busbar_ports::transport::DeclaredScheme] {
+        self.inner.schemes()
+    }
+    fn upgrade_words(&self) -> &[Box<str>] {
+        self.inner.upgrade_words()
+    }
+    fn messages(&self) -> bool {
+        self.inner.messages()
+    }
+    fn owned_head(&self) -> &[Box<str>] {
+        self.inner.owned_head()
+    }
+    fn idle_notice(&self) -> bool {
+        self.inner.idle_notice()
+    }
     fn listener_slots(&self) -> &[Box<str>] {
         self.inner.listener_slots()
     }
