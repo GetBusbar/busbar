@@ -227,7 +227,7 @@ pub fn declare_root_term<'a>(term: &str, kinds: impl IntoIterator<Item = &'a str
     let mut merged: Vec<&'static str> = held.map_or_else(Vec::new, |at| described[at].1.to_vec());
     let before = merged.len();
     for kind in kinds {
-        if !merged.contains(&kind) {
+        if !merged.iter().any(|held| *held == kind) {
             let leaked: &'static str = Box::leak(Box::<str>::from(kind));
             merged.push(leaked);
         }

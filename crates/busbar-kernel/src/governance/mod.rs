@@ -2222,7 +2222,7 @@ pub struct NewKeySpec {
     /// Pool grants with the intent carried intact: `None` = the mint body OMITTED
     /// `allowed_pools` = ALL pools; `Some(list)` = exactly those; `Some([])` = NO pools.
     pub allowed_pools: Option<Vec<String>>,
-    /// Plane-kind grants (`allowed_{kind}s` at mint, W9): `None` = the mint named no plane-kind
+    /// Plane-kind grants (`allowed_<root term>` at mint, W9): `None` = the mint named no plane-kind
     /// field; `Some(list)` = it named at least one (the list possibly empty). Combined with
     /// `allowed_pools` by [`grant_scopes`]: naming any grant field makes the key's grant exactly
     /// the scopes named, across every kind.
