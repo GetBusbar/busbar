@@ -3034,15 +3034,10 @@ impl Inbound {
                         selected_line: line,
                     },
                 );
-                let rendered =
-                    challenge
-                        .or(produced)
-                        .unwrap_or_else(|| crate::plane_driver::Rendered {
-                            status: u32::from(status),
-                            fields: Vec::new(),
-                            body: Vec::new(),
-                        });
-                let refusal = crate::cold::host::inbound_unit_refusal(rendered)?;
+                let refusal = crate::cold::host::inbound_unit_refusal(
+                    challenge.or(produced),
+                    u32::from(status),
+                )?;
                 self.finish_refusal(
                     unit,
                     r.owner,
