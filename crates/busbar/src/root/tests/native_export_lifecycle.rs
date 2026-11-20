@@ -67,9 +67,13 @@ impl NativeExport {
         );
         let export_module = stage_image(&directory, "export", &path);
         let plugins = crate::root::test_plugins::trusted_config(&directory);
+        // The candidate build needs the node's operator credential, as every booted node has one.
+        crate::dist_root_install::install();
+        let operator = crate::root::test_plugins::bind_operator();
         let mut document = serde_json::json!({
             "providers": {}, "models": {},
-            "auth": {"chain": []},
+            "auth": {"chain": [], "admin_auth": [operator]},
+            "identity-providers": {operator: {"module": operator, "settings": {"sha256": busbar_contract::redacted::sha256_hex(b"native-export-operator")}}},
             "store": {"module": store_module, "settings": crate::root::test_plugins::application_store_settings(&directory)},
             "advanced": {"block_private_addresses": false},
             "export": {},
