@@ -284,10 +284,6 @@ store: {{module: memory}}
 public_url: "http://127.0.0.1:{data_port}"
 limits:
   request_body_max_bytes: {BODY_CAP}
-# The data listener's `/metrics` is the Prometheus exporter's route, mounted only when one is
-# configured (operations.md, "Health & readiness"; so in v1.5.5 too).
-export:
-  metrics: {{ module: prometheus, settings: {{ buffer_seconds: 60 }} }}
 identity-providers:
   admin-tokens:
     module: admin-tokens
