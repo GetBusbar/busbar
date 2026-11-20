@@ -128,6 +128,12 @@ impl Exchange {
     /// and in `read` after each piece): the head, the body's share and the sealed values are let
     /// go of as soon as the request can no longer be sent again. `force` = the exchange is over.
     pub(super) fn let_go_of_head(&mut self, force: bool) {
+        // Already let go of: the head, the body's share and the sealed values went together, and the
+        // stream's values were wiped then (a stream is opened only for a head still held). Nothing is
+        // left to decide, so a piece read after that asks the connection nothing.
+        if self.sending.is_none() {
+            return;
+        }
         let (stream, redialled) = (self.stream, self.redialled);
         // Not sent at all yet (no connection, or no stream): the head is still to go.
         let keeps = !force

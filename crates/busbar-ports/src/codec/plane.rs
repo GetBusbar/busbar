@@ -442,10 +442,11 @@ pub fn encode_chan_attach(
     w.put_pod_tail(tag::CH_ATTACH, &attach, ready_tail)
 }
 
-/// One CAT_MODEL text per model, in the order core shows them (`render(RENDER_CATALOG)`'s arg).
-pub fn encode_catalog(w: &mut impl Writer, models: &[&str]) -> Result<(), Full> {
-    for model in models {
-        w.put_text(tag::CAT_MODEL, model)?;
+/// One CAT_MEMBER text per granted member of the route's walk kind, in the order core shows them
+/// (`render(RENDER_CATALOG)`'s arg). CAT_MEMBER (1.6 growth, E01) replaces CAT_MODEL: core names members, never models.
+pub fn encode_catalog(w: &mut impl Writer, members: &[&str]) -> Result<(), Full> {
+    for member in members {
+        w.put_text(tag::CAT_MEMBER, member)?;
     }
     Ok(())
 }
@@ -891,13 +892,17 @@ mod tests {
     }
 
     #[test]
-    fn a_catalog_is_one_cat_model_text_per_model() {
+    fn a_catalog_is_one_cat_member_text_per_member() {
         let mut w = Reply::new();
         encode_catalog(&mut w, &["gpt-5", "claude-opus", ""]).expect("fits");
         let records = recs(w.as_bytes());
         assert_eq!(
-            texts(&records, tag::CAT_MODEL),
+            texts(&records, tag::CAT_MEMBER),
             ["gpt-5", "claude-opus", ""]
+        );
+        assert!(
+            texts(&records, tag::CAT_MODEL).is_empty(),
+            "core states no model word"
         );
     }
 

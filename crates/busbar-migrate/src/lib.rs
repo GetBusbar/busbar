@@ -1004,3 +1004,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/former_builtins_tests.rs"]
 mod former_builtins_tests;
+
+#[cfg(test)]
+#[path = "tests/chain_tests.rs"]
+mod chain_tests;

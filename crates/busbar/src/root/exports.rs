@@ -158,4 +158,18 @@ impl ExportAxis for RootExports {
             .map(|registry| registry.reference_slots(module))
             .unwrap_or_default()
     }
+
+    /// Read from the admitted image's own settings schema (its D_SCHEMA), linked or dropped in alike.
+    fn recorder_settings(
+        &self,
+        module: &str,
+        read: Option<&(dyn std::any::Any + Send + Sync)>,
+    ) -> Result<Vec<(String, String)>, String> {
+        let Some(schema) = export_image(module, read).and_then(|described| described.schema) else {
+            return Ok(Vec::new());
+        };
+        let schema: serde_json::Value = serde_json::from_str(&schema)
+            .map_err(|e| format!("its settings schema is not valid JSON: {e}"))?;
+        busbar_contract::export_calls::recorder_marks(&schema)
+    }
 }

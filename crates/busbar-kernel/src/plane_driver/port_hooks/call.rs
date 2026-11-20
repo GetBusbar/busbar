@@ -224,7 +224,11 @@ async fn invoke(
         input.stage.is_none() && call.prompt.sends_prompt() && facts & abi::FB_WANTS_PROMPT != 0;
     let identity = lends_caller(call);
     let mut signals = super::view::signals(&input.projection.facts, call, content);
+    // The request's fields by name (P_FIELD), from exactly the facts this call was lent.
+    let fields = super::view::fields(&signals, &**input.dialect);
     signals.push((abi::S_POOL, FactRef::Text(&input.scope.pool)));
+    // The member group the request walks, as the generic view names it.
+    signals.push((abi::S_GROUP, FactRef::Text(&input.scope.pool)));
     signals.push((abi::S_INGRESS_PROTOCOL, FactRef::Text(&**input.dialect)));
     if let Some(strategy) = &call.strategy {
         signals.push((abi::S_ROUTING_POLICY, FactRef::Text(strategy)));
@@ -351,6 +355,7 @@ async fn invoke(
         .collect();
     let view = HookView {
         signals: &signals,
+        fields: &fields,
         candidates: &candidates,
         budgets: &budgets,
         conversation: if content {

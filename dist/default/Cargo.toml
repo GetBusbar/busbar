@@ -598,7 +598,7 @@ busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-
 busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "dcc867e2a15a6c550e31aae1d990e9d586a563e3" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
-busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "8ca02fb1a540e8f38de5bf696d59e1ca07af44df" }
+busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "7486dea13120dc211e817acd985467cfabf08907" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "7f764b70e374f18a0cae1e7255076f6459175c6e" }
 busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "7f764b70e374f18a0cae1e7255076f6459175c6e" }
@@ -673,13 +673,13 @@ busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-pla
 # Published MIN-3 A2A implementation, linked through its PLUGIN header.
 busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "f622012b23f811ab886d17f7911c2062e49ec7d1" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact.
-busbar-plane-streaming = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "b50259b3923bbf92298b1320e560e06efccf0491" }
+busbar-plane-streaming = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "937d3ed410f1aa3c7774fe8078b9511ac93b6d61" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
 # (`cargo build -p busbar-plane-streaming-plugin`), so the dropped door is compiled against the host's
 # busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
 # lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
 # leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
-busbar-plane-streaming-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "b50259b3923bbf92298b1320e560e06efccf0491" }
+busbar-plane-streaming-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "937d3ed410f1aa3c7774fe8078b9511ac93b6d61" }
 arc-swap = "1"
 foldhash = "0.2"
 async-trait = "0.1"

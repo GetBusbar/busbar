@@ -262,7 +262,7 @@ fn serve_one(
 /// `digest` (shown as `description`), re-verified on every call (`verify_ttl: 0s`).
 fn mcp_section(upstream: &Upstream, digest: &str, description: &str) -> String {
     format!(
-        r#"mcp:
+        r#"tools:
   format: 2
   canonical_uri: "http://127.0.0.1:{{data_port}}/mcp"
   resource:

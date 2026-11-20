@@ -158,6 +158,56 @@ pub trait PortUpstream: Send + Sync {
         facts: SessionFacts,
         run: SessionRun<'a>,
     ) -> BoxFut<'a, Result<Ran, SessionError>>;
+    /// THE OPERATOR'S EGRESS (DECISIONS-LOG OPERATOR-EGRESS): the FORWARD of an admin route the
+    /// operator chain admitted, walked for `operator` to the one member the plane names (its
+    /// W_UPSTREAM) and to nothing else. No unit is opened and nothing is billed: the session's
+    /// books are its audit rows. A walk that offers no operator egress refuses it, so the session
+    /// is not driven (fail closed); nothing is dialled.
+    fn operator_walk<'a>(
+        &'a self,
+        _operator: &'a OperatorEgress,
+        _facts: SessionFacts,
+        _run: SessionRun<'a>,
+    ) -> BoxFut<'a, Result<Ran, SessionError>> {
+        Box::pin(async { Err(SessionError::NotDriven) })
+    }
+}
+
+/// Who an operator egress runs for: the plane instance whose admin route stated the FORWARD and
+/// the principal the admin gate admitted. Both are named by the egress's audit record.
+#[derive(Clone, Debug)]
+pub struct OperatorEgress {
+    pub instance: String,
+    pub principal: String,
+}
+
+/// The walk an admin route is handed ([`super::port_admin::answer`]): the seat's own walk, entered
+/// only through [`PortUpstream::operator_walk`]. A session that carries a customer admission is
+/// never walked here (an operator egress bills no one), and the customer walk is never reached
+/// through it.
+pub struct OperatorUpstream {
+    inner: Arc<dyn PortUpstream>,
+    operator: OperatorEgress,
+}
+
+impl OperatorUpstream {
+    #[must_use]
+    pub fn new(inner: Arc<dyn PortUpstream>, operator: OperatorEgress) -> Self {
+        Self { inner, operator }
+    }
+}
+
+impl PortUpstream for OperatorUpstream {
+    fn walk<'a>(
+        &'a self,
+        facts: SessionFacts,
+        run: SessionRun<'a>,
+    ) -> BoxFut<'a, Result<Ran, SessionError>> {
+        if facts.pending.is_some() {
+            return Box::pin(async { Err(SessionError::NotDriven) });
+        }
+        self.inner.operator_walk(&self.operator, facts, run)
+    }
 }
 
 /// The member in hand: its candidate, its preparation number, its provider and its target definition.
@@ -1271,6 +1321,49 @@ impl PortEgress {
             targets: Arc::clone(&self.targets),
         }
     }
+
+    /// Whether `named` (an operator name) is a member of this instance's pool an operator may
+    /// reach: one that does not relay a caller's own credential. An operator egress has no caller,
+    /// and busbar never substitutes its own credential for one.
+    fn operator_reachable(&self, named: &str) -> bool {
+        self.egress.pools.get(self.pool.as_str()).is_some_and(|pool| {
+            pool.members.iter().any(|member| {
+                operator_name(member.name.as_bytes()) == named.as_bytes()
+                    && !member.passthrough
+                    && !matches!(
+                        self.egress
+                            .routes
+                            .get(&member.destination)
+                            .and_then(|route| route.auth.as_ref()),
+                        Some(super::far_end::AuthBinding::Configured(binding)) if binding.passthrough
+                    )
+            })
+        })
+    }
+
+    /// The far end of an operator egress: this instance's pool narrowed to the one member `named`
+    /// when an operator may reach it ([`Self::operator_reachable`]), else to no member. It routes
+    /// under no unit, with no caller credential and no delegated authorization; the member's own
+    /// configured credential is presented and the dial is judged exactly as any other dial is.
+    fn operator_far_end(&self, named: &str, wants: &Wants) -> super::far_end::EgressFarEnd<'_> {
+        let reachable = !named.is_empty() && self.operator_reachable(named);
+        let mut route = route_of(
+            self.egress.pool_name(&self.pool),
+            busbar_contract::UnitKey::new(0),
+            self.accept,
+            wants,
+        );
+        route.affinity = None;
+        route.allowed_member = Some(named.to_owned());
+        // A present map denies every pool absent from it, on fallback and retry too: the walk
+        // reaches the named member of this instance's own pool, or nothing.
+        route.member_grants = Some(if reachable {
+            std::collections::BTreeMap::from([(self.pool.clone(), vec![named.to_owned()])])
+        } else {
+            std::collections::BTreeMap::new()
+        });
+        self.egress.unit(route)
+    }
 }
 
 impl PortUpstream for PortEgress {
@@ -1310,6 +1403,47 @@ impl PortUpstream for PortEgress {
             }
             let (mut members, mut sender) = (walk.members(), walk.sender());
             run.run(&mut members, &mut sender).await
+        })
+    }
+
+    fn operator_walk<'a>(
+        &'a self,
+        operator: &'a OperatorEgress,
+        facts: SessionFacts,
+        run: SessionRun<'a>,
+    ) -> BoxFut<'a, Result<Ran, SessionError>> {
+        Box::pin(async move {
+            // An operator egress carries no customer admission: it opens no unit and bills no one.
+            if facts.pending.is_some() {
+                return Err(SessionError::NotDriven);
+            }
+            let token = self.token();
+            // The member the plane named (its W_UPSTREAM; empty = none), read once, at the first pick.
+            let asked: OnceLock<Box<str>> = OnceLock::new();
+            let make = |wants: &Wants, _receipt: Option<&RequestPoolReceipt>| {
+                let named =
+                    asked.get_or_init(|| wants.upstream.as_deref().unwrap_or_default().into());
+                self.operator_far_end(named, wants)
+            };
+            let walk = EgressWalk::new(&make, &token, self.targets()).deadline(facts.deadline);
+            let (mut members, mut sender) = (walk.members(), walk.sender());
+            let ran = run.run(&mut members, &mut sender).await;
+            // Every operator egress the plane asked for is recorded, whoever it reached: applied
+            // when the named member answered, rejected when nothing was reached.
+            if let Some(named) = asked.get() {
+                let reached = ran.as_ref().is_ok_and(|ran| ran.member.is_some());
+                crate::audit_ring::AUDIT.record_by(
+                    "admin.egress",
+                    &format!("{}:{named}", operator.instance),
+                    if reached {
+                        crate::audit_ring::OUTCOME_APPLIED
+                    } else {
+                        crate::audit_ring::OUTCOME_REJECTED
+                    },
+                    &operator.principal,
+                );
+            }
+            ran
         })
     }
 }

@@ -30,6 +30,14 @@ name = "ref_plane"
 path = "tests/fixtures/ref_plane.rs"
 crate-type = ["cdylib"]
 
+# The recording plane image (OWED-095 F:154) as a dropped-in cdylib: it writes down the settings core hands each
+# open. `scripts/test-libs.sh` builds it for dist/default's tests (BUSBAR_TEST_PLANE_RECORDING_CDYLIB). Never a row
+# of dist/default; never in a release build.
+[[example]]
+name = "recording_plane"
+path = "tests/fixtures/recording_plane.rs"
+crate-type = ["cdylib"]
+
 [[test]]
 name = "canary_scan"
 path = "tests/canary_scan.rs"

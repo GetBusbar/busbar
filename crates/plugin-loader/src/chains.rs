@@ -312,6 +312,9 @@ pub(crate) fn decode_described(
         ));
     }
     crate::upstream_paths::validate(kind, &items)?;
+    if kind == KindCode::Auth {
+        style_schemas(&items)?;
+    }
     if kind == KindCode::Transport {
         busbar_ports::codec::transport::decode_listener_slots(
             facts.unwrap_or(0),
@@ -333,6 +336,42 @@ pub(crate) fn decode_described(
         schema,
         metrics,
     })
+}
+
+/// One D_STYLE_SCHEMA item (1.6 growth, E01): nested TEXT style word, then TEXT JSON Schema of that style's binding
+/// settings. `None` when the body is not exactly those two texts.
+pub(crate) fn style_schema_of(body: &[u8]) -> Option<(&str, &str)> {
+    let mut nested = Records::new(body);
+    let mut text = || match nested.next() {
+        Some(Ok(rec)) if rec.tag == tag::TEXT => rec.text().ok(),
+        _ => None,
+    };
+    let (style, schema) = (text()?, text()?);
+    nested.next().is_none().then_some((style, schema))
+}
+
+/// The auth image's D_STYLE_SCHEMA items: each names one of the image's own D_OUTBOUND_STYLE words, at most one per
+/// style, and its schema is held to core's settings-schema rules (as D_SCHEMA is). Anything else is DescribeInvalid.
+fn style_schemas(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
+    use busbar_plugin_abi::auth::tag as at;
+    let styles: Vec<&[u8]> = items
+        .iter()
+        .filter(|(t, _)| *t == at::D_OUTBOUND_STYLE)
+        .map(|(_, b)| b.as_slice())
+        .collect();
+    let mut seen: Vec<&str> = Vec::new();
+    for (_, body) in items.iter().filter(|(t, _)| *t == at::D_STYLE_SCHEMA) {
+        let want = "a D_OUTBOUND_STYLE word of this image and a JSON Schema, at most one per style";
+        let (style, schema) = style_schema_of(body)
+            .ok_or_else(|| invalid("describe.style_schema", "a malformed item", want))?;
+        if !styles.contains(&style.as_bytes()) || seen.contains(&style) {
+            return Err(invalid("describe.style_schema", style, want));
+        }
+        crate::settings_schema::authoritative_schema(schema.as_bytes(), "D_STYLE_SCHEMA")
+            .map_err(|why| invalid("describe.style_schema", why, want))?;
+        seen.push(style);
+    }
+    Ok(())
 }
 
 /// A describe frame rebuilt from `items` (answer order), for the kind decoders that read a `Records`.
@@ -1371,6 +1410,50 @@ mod tests {
                 .count(),
             3
         );
+    }
+
+    fn auth_styles(styles: &[&str], schemas: &[(&str, &str)]) -> Reply {
+        use busbar_plugin_abi::auth::tag as at;
+        let mut out = Reply::new();
+        mask(&mut out, tag::D_METHODS, busbar_plugin_abi::auth::REQUIRED);
+        for style in styles {
+            out.put_text(at::D_OUTBOUND_STYLE, style).unwrap();
+        }
+        for (style, schema) in schemas {
+            let mut inner = Reply::new();
+            inner.put_text(tag::TEXT, style).unwrap();
+            inner.put_text(tag::TEXT, schema).unwrap();
+            out.put(at::D_STYLE_SCHEMA, inner.as_bytes()).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn a_style_schema_names_a_declared_style_once_and_is_a_schema() {
+        // NEEDS ARCH-E06 375 (E01 slice): D_STYLE_SCHEMA is checked at add and read back per style.
+        const S: &str = r#"{"type":"object","properties":{"token_url":{"type":"string"}}}"#;
+        let ok = auth_styles(&["bearer", "token-exchange"], &[("token-exchange", S)]);
+        let d = decode_described(KindCode::Auth, Records::new(ok.as_bytes())).expect("admits");
+        let found: Vec<_> = d
+            .items
+            .iter()
+            .filter(|(t, _)| *t == busbar_plugin_abi::auth::tag::D_STYLE_SCHEMA)
+            .filter_map(|(_, b)| style_schema_of(b))
+            .collect();
+        assert_eq!(found, [("token-exchange", S)]);
+        for bad in [
+            auth_styles(&["bearer"], &[("sigv4", S)]),
+            auth_styles(&["bearer"], &[("bearer", S), ("bearer", S)]),
+            auth_styles(&["bearer"], &[("bearer", "not json")]),
+        ] {
+            let e = decode_described(KindCode::Auth, Records::new(bad.as_bytes()))
+                .err()
+                .expect("refused");
+            assert_eq!(
+                (e.code, e.field),
+                (RefusalCode::DescribeInvalid, "describe.style_schema")
+            );
+        }
     }
 
     #[test]

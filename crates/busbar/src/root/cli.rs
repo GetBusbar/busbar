@@ -680,9 +680,11 @@ fn list_plugins_config(
         );
         return Ok((config::PluginsCfg::default(), None));
     }
-    // Report mode: the inventory never refuses for the grammar. A read whose phase 1 refuses (an
-    // invalid archive, a conflict) is typed under the empty grammar, and the refusal is printed as
-    // an inventory line ([`list_plugins_command`] prints the start refusal).
+    // Report mode: the inventory never refuses for the grammar and runs no phase 1 of its own (it is
+    // manifest-only, docs/plugins.md "Inspecting and validating"). The config is typed under the grammar
+    // process start judged for this same file; when start refused (an invalid archive, a conflict) it is
+    // typed under the linked images' words alone, and the refusal is printed as an inventory line
+    // ([`list_plugins_command`] prints the start refusal).
     let loaded = busbar_kernel::appbuild::read_config_documents(
         config_path,
         providers,
@@ -696,10 +698,13 @@ fn list_plugins_config(
         },
     )
     .and_then(|raw| {
-        let grammar = raw.own_grammar().unwrap_or_else(|refusal| {
-            println!("grammar: {refusal}");
-            config::Grammar::empty()
-        });
+        let grammar = match crate::root::boot::start_grammar() {
+            Ok(grammar) => grammar.clone(),
+            Err(refusal) => {
+                println!("grammar: {refusal}");
+                crate::root::boot::linked_grammar()
+            }
+        };
         raw.typed(&grammar)
     });
     match loaded {

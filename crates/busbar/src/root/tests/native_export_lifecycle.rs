@@ -74,8 +74,13 @@ impl NativeExport {
             "advanced": {"block_private_addresses": false},
             "export": {},
         });
-        document["export"][&name] =
-            serde_json::json!({"module": export_module, "settings": settings});
+        // The receiver is a loopback mock without TLS: the plaintext is accepted explicitly, on
+        // this one exporter, exactly as the BUSBAR-3160 refusal directs. No check is loosened.
+        document["export"][&name] = serde_json::json!({
+            "module": export_module,
+            "settings": settings,
+            "insecure_transport": {"accept": "plaintext", "reason": "test receiver is a loopback mock without TLS"},
+        });
         let cfg = Self::config(&document, &plugins);
         let policy: Arc<dyn RootRules> = Arc::new(crate::root::door_steps::Rules::default());
         let fixture = super::open(&cfg, &plugins, policy)

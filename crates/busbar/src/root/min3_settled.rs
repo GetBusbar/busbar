@@ -53,8 +53,9 @@ pub(super) fn answer(
         })
         .unwrap_or_default();
     let (path, placement) = match instance.kind {
+        // A plane's block is written under its section key (its root term), never its instance name.
         KindCode::Plane => (
-            vec![instance.name.clone()],
+            vec![super::section_key(described, &instance.name)],
             busbar_migrate::BagPlacement::Block,
         ),
         KindCode::Store => (
@@ -188,7 +189,8 @@ fn expand(
     Ok(())
 }
 
-/// Pure post-LIFT validation; no secret resolution, backend read or plugin entry.
+/// Pure post-LIFT validation; no secret resolution, backend read or plugin entry. `planes` holds each
+/// plane's section key (where its settled block sits) and its registration pointers.
 pub(super) fn candidate(text: &str, planes: &[(String, Vec<String>)]) -> Result<(), String> {
     use busbar_contract::yaml::ValueExt;
     let resolved = SecureString::from(busbar_kernel::config::interpolate_env(text)?);

@@ -829,10 +829,22 @@ async fn actual_inbound_keys_preserve_resolution_revocation_rotation_and_carrier
         .revoke_async(&key.id, "actual inbound revoke")
         .await
         .expect("the application Store revokes");
+    // A rejected credential is told what any rejected credential is (RFC 6750 §3.1
+    // `invalid_token`), never which check rejected it.
+    let rejected = rejected_401();
+    assert_eq!(
+        (
+            nobody.status,
+            &nobody.body,
+            nobody.header("www-authenticate")
+        ),
+        (rejected.status, &rejected.body, Some(&b"Bearer"[..])),
+        "a caller with no credential is told the one 401 and no error"
+    );
     assert_eq!(
         rig.unverified(5, KEYED, bearer(&token)).await,
-        nobody,
-        "a revoked key is told what a caller with no credential is told"
+        rejected,
+        "a revoked key is told what any rejected credential is told"
     );
 
     let (key, old) = rig.mint("inbound-rotate").await;
@@ -847,7 +859,7 @@ async fn actual_inbound_keys_preserve_resolution_revocation_rotation_and_carrier
     let new = new.token.expose(&busbar_kernel::seal::lend()).clone();
     assert_eq!(
         rig.unverified(9, KEYED, bearer(&old)).await,
-        nobody,
+        rejected,
         "rotation retires the old token"
     );
     assert_eq!(
@@ -869,10 +881,10 @@ async fn actual_inbound_keys_preserve_resolution_revocation_rotation_and_carrier
         .await
         .expect("the application Store mints the expired key");
     let expired = expired.expose(&busbar_kernel::seal::lend()).clone();
-    assert_eq!(rig.unverified(13, KEYED, bearer(&expired)).await, nobody);
+    assert_eq!(rig.unverified(13, KEYED, bearer(&expired)).await, rejected);
     assert_eq!(
         rig.unverified(15, KEYED, bearer("bbk_not-a-key")).await,
-        nobody
+        rejected
     );
     assert_eq!(
         rig.unverified(
@@ -962,13 +974,25 @@ async fn actual_ticket_preflight_preserves_unspent_custody_and_invalid_prefix_re
     assert!(request.complete(authorization).is_ok());
 
     // Refused before its desk: beside another credential, and on a route that takes no ticket.
+    // Each is a presented credential that is rejected: RFC 6750 §3.1 `invalid_token`, the status
+    // and body a caller with no credential is told.
+    let rejected = rejected_401();
+    assert_eq!(
+        (
+            nobody.status,
+            &nobody.body,
+            nobody.header("www-authenticate")
+        ),
+        (rejected.status, &rejected.body, Some(&b"Bearer"[..]))
+    );
     let mut beside = bearer(&ticket);
     beside.extend(bearer(&token));
-    assert_eq!(rig.unverified(5, TICKETED, beside).await, nobody);
+    assert_eq!(rig.unverified(5, TICKETED, beside).await, rejected);
     let keyed_nobody = rig.unverified(7, KEYED, Vec::new()).await;
+    assert_eq!(keyed_nobody, nobody);
     assert_eq!(
         rig.unverified(9, KEYED, bearer(&ticket)).await,
-        keyed_nobody,
+        rejected,
         "a ticket is no credential on a route that takes none"
     );
 
@@ -985,7 +1009,7 @@ async fn actual_ticket_preflight_preserves_unspent_custody_and_invalid_prefix_re
     );
     assert_eq!(
         rig.unverified(13, TICKETED, bearer(&ticket)).await,
-        nobody,
+        rejected,
         "the admission spent it"
     );
 
@@ -999,7 +1023,7 @@ async fn actual_ticket_preflight_preserves_unspent_custody_and_invalid_prefix_re
     ] {
         assert_eq!(
             rig.unverified(15, TICKETED, bearer(&invalid)).await,
-            nobody,
+            rejected,
             "{invalid:?} admits nothing"
         );
     }
@@ -1352,6 +1376,23 @@ fn core_body(code: &str, message: &str) -> Vec<u8> {
 
 fn field(name: &str, value: &[u8]) -> (String, Vec<u8>) {
     (name.to_owned(), value.to_vec())
+}
+
+/// The one 401 to a presented credential that was rejected, on a route that declares no
+/// challenge: core's generic Bearer challenge with RFC 6750 §3.1's `error="invalid_token"`, and
+/// the status and body a caller that presented nothing is told.
+fn rejected_401() -> Answer {
+    Answer {
+        status: 401,
+        headers: vec![
+            field("content-type", b"application/json"),
+            field("www-authenticate", b"Bearer error=\"invalid_token\""),
+        ],
+        body: core_body(
+            "authentication_required",
+            busbar_kernel::auth::admission_table::TEXT_UNVERIFIED,
+        ),
+    }
 }
 
 impl Rig {
@@ -1786,6 +1827,11 @@ const NODE_OPERATOR: u32 = 1 << 21;
 const NODE_DATA: usize = (NODE_BYTES - NODE_OPERATOR) as usize;
 
 /// The node a served generation posts native units to and the generation's billing.
+///
+/// Each case authorizes its units before it builds this: once `boot::book` has bound the money
+/// book over the rig's App, the rig's keyed route refuses a core-signed key (`Policy`), the rig
+/// never activating the deployment the boot activates after the book (DECISIONS-LOG, P095-48).
+/// What `install_native` judges does not depend on that order.
 struct Installer {
     node: Arc<crate::root::plane_node::Node>,
     post: Arc<crate::root::plane_node::NodeEndPost>,
@@ -1982,6 +2028,16 @@ async fn reservation_uses_the_request_class_and_unwinds_before_effects() {
         &rig,
     )
     .await;
+    let mut refused = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        3,
+        &token,
+        &rig,
+    )
+    .await;
+    // Every unit is authorized before the money book is bound (see `Installer`).
     let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
     assert_eq!(
         installer.held(),
@@ -2013,15 +2069,6 @@ async fn reservation_uses_the_request_class_and_unwinds_before_effects() {
         .connection_storage(AdmissionClass::Data)
         .try_reserve(NODE_DATA - data)
         .expect("the rest of the node's Data account is held");
-    let mut refused = authorized(
-        &rig.connection,
-        &rig.budget,
-        AdmissionClass::Data,
-        3,
-        &token,
-        &rig,
-    )
-    .await;
     let before = installer.held();
     let request_before = rig.budget.used();
     match refused.install(&installer) {
@@ -2061,15 +2108,6 @@ async fn unbound_terminal_storage_refuses_before_effects() {
         return;
     }
     let rig = Rig::new().await;
-    let installer = Installer::new(
-        &rig,
-        crate::root::plane_node::Node::without_terminal_storage(),
-    )
-    .await;
-    assert!(
-        installer.node.dial_storage().is_none(),
-        "the node has no terminal book"
-    );
     let (_, token) = rig.mint("terminal-unbound").await;
     let mut unit = authorized(
         &rig.connection,
@@ -2080,6 +2118,25 @@ async fn unbound_terminal_storage_refuses_before_effects() {
         &rig,
     )
     .await;
+    let mut next = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        3,
+        &token,
+        &rig,
+    )
+    .await;
+    // Every unit is authorized before the money book is bound (see `Installer`).
+    let installer = Installer::new(
+        &rig,
+        crate::root::plane_node::Node::without_terminal_storage(),
+    )
+    .await;
+    assert!(
+        installer.node.dial_storage().is_none(),
+        "the node has no terminal book"
+    );
     let request_before = rig.budget.used();
     match unit.install(&installer) {
         Ok(_) => panic!("a node with no terminal book admits a native unit"),
@@ -2103,15 +2160,6 @@ async fn unbound_terminal_storage_refuses_before_effects() {
     );
 
     installer.node.rebind_terminal_storage(&installer.storage);
-    let mut next = authorized(
-        &rig.connection,
-        &rig.budget,
-        AdmissionClass::Data,
-        3,
-        &token,
-        &rig,
-    )
-    .await;
     assert!(
         next.install(&installer).is_ok(),
         "with its terminal storage bound the same node admits the next unit"
@@ -2129,15 +2177,7 @@ async fn saturated_data_terminal_storage_keeps_operator_reservations() {
         return;
     }
     let rig = Rig::new().await;
-    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
     let (_, token) = rig.mint("terminal-saturated").await;
-    let _full = installer
-        .storage
-        .connection_storage(AdmissionClass::Data)
-        .try_reserve(NODE_DATA)
-        .expect("the node's whole Data account is held");
-    let saturated = installer.held();
-
     let mut data = authorized(
         &rig.connection,
         &rig.budget,
@@ -2147,6 +2187,25 @@ async fn saturated_data_terminal_storage_keeps_operator_reservations() {
         &rig,
     )
     .await;
+    let (_listener, connection, budget) = operator_door(&rig);
+    let mut operator = authorized(
+        &connection,
+        &budget,
+        AdmissionClass::Operator,
+        1,
+        &token,
+        &rig,
+    )
+    .await;
+    // Every unit is authorized before the money book is bound (see `Installer`).
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let _full = installer
+        .storage
+        .connection_storage(AdmissionClass::Data)
+        .try_reserve(NODE_DATA)
+        .expect("the node's whole Data account is held");
+    let saturated = installer.held();
+
     match data.install(&installer) {
         Ok(_) => panic!("a Data unit enters a saturated Data partition"),
         Err((error, handle)) => {
@@ -2163,16 +2222,6 @@ async fn saturated_data_terminal_storage_keeps_operator_reservations() {
         "the refused Data unit leaves nothing"
     );
 
-    let (_listener, connection, budget) = operator_door(&rig);
-    let mut operator = authorized(
-        &connection,
-        &budget,
-        AdmissionClass::Operator,
-        1,
-        &token,
-        &rig,
-    )
-    .await;
     if let Err((error, _)) = operator.install(&installer) {
         panic!("an Operator unit keeps its reserve while Data is saturated: {error:?}");
     }

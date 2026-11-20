@@ -510,6 +510,8 @@ impl Wire {
     /// Returns the sealed values, rewound, when the request is to be sent again (`resend`), and
     /// the credit to give the transport for what the stream still owed.
     pub(crate) fn over(&mut self, stream: u64, resend: bool) -> (Option<Slots>, Option<u64>) {
+        // Nobody reads the stream's delivery verdict after this: its entry goes once it is final.
+        self.ledger.leave(stream);
         let Some(at) = self.at(stream) else {
             return (None, None);
         };

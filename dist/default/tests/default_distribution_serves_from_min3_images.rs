@@ -75,7 +75,7 @@ impl Node {
         let settings = format!("{{ sha256: \"{digest}\" }}");
         let sections = if planes {
             format!(
-                "public_url: \"http://127.0.0.1:{data}\"\nmcp:\n  canonical_uri: \"{}\"\n  \
+                "public_url: \"http://127.0.0.1:{data}\"\ntools:\n  canonical_uri: \"{}\"\n  \
                  authorization_servers: [\"http://127.0.0.1:{admin}\"]\n",
                 mcp_audience(data)
             )
@@ -612,7 +612,7 @@ fn an_mcp_block_with_a_canonical_uri_and_no_issuer_boots() {
     let digest = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
     let settings = format!("{{ sha256: \"{digest}\" }}");
     let sections = format!(
-        "public_url: \"http://127.0.0.1:{data}\"\nmcp:\n  canonical_uri: \"{}\"\n",
+        "public_url: \"http://127.0.0.1:{data}\"\ntools:\n  canonical_uri: \"{}\"\n",
         mcp_audience(data)
     );
     write_configs(

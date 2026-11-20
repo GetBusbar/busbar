@@ -248,7 +248,7 @@ fn agents_lease_lapse() {
     let path = secret.to_str().expect("a UTF-8 path").to_owned();
     let node = Deployment::new("secret-scan-agents")
         .section(&format!(
-            "a2a:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
+            "agents:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
              agents:\n    {AGENT}:\n      url: \"http://127.0.0.1:{port}/a2a\"\n      \
              allow_private: true\n      pin: {{ mechanism: jws_issuer_key, key: \"{pin}\" }}\n      \
              upstream_credential:\n        secret: {{ file: \"{path}\" }}\n        \
@@ -368,7 +368,7 @@ fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, Strin
         "streams" => (
             openai.to_owned(),
             format!(
-                "{keyed}streaming:\n  session:\n    model: test-model\n  context_window_tokens: 16384\n"
+                "{keyed}streams:\n  session:\n    model: test-model\n  context_window_tokens: 16384\n"
             ),
         ),
         "decisions" => (
@@ -386,7 +386,7 @@ fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, Strin
         "tools" => (
             "{}\n".to_owned(),
             format!(
-                "providers: {{}}\nmodels: {{}}\nmcp:\n  format: 2\n  \
+                "providers: {{}}\nmodels: {{}}\ntools:\n  format: 2\n  \
                  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  \
                  resource: {{ authorization_servers: [\"http://127.0.0.1:{admin}\"] }}\n  \
                  servers:\n    s1:\n      transport: stdio\n      pin: {{ mechanism: local_program, key: /bin/cat }}\n      \

@@ -197,12 +197,12 @@ fn register_root() {
 
     // WP3 step 2: the native image prepare (verify, manifest read, describe; no instance opens) runs before
     // the start scan, so --validate, --list-plugins and the start grammar read the native secret words.
-    if let Err(refusal) = root::boot::images::publish_start() {
-        eprintln!("busbar: {refusal}");
-        root::exit::exit(2);
-    }
+    // Its refusal (an invalid trust policy or archive in plugins.dir) is the start refusal, as the scan's is:
+    // boot refuses with it, --validate reports it and exits 1, --list-plugins still inventories the
+    // manifests (docs/operations.md "Validating configuration"; docs/plugins.md "Inspecting and validating").
+    let published = root::boot::images::publish_start();
     let scan = root::boot::start_scan();
-    let dropped = root::boot::install_start(scan);
+    let dropped = root::boot::install_start(scan, published.err());
     busbar_kernel::preflight::install_operator(root::auth_bindings::operator_binding());
     root::linked::register_dropped(dropped);
 

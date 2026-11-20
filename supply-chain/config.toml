@@ -348,9 +348,9 @@ criteria = "safe-to-deploy"
 notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/granit-parser fork revision under serde-saphyr (the settled YAML stack, DEP-3), carrying the opt-in serde_yaml-compatibility patches offered upstream. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.h2]]
-version = "0.4.20@git:e5609a5e5dff1cccf43ff0e11c7cd758884dbe83"
+version = "0.4.20@git:345627cc8d7616135be7662cb02dbe020053a0cb"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for this exact adopted fork revision: HTTP/2 serializer attribution and release barriers retain the adopted native delivery contract. Trusted imported audits do not cover these local deltas. Source selection and approval are recorded in house-recovery-execution/w07/SOURCE.md; remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for this exact adopted fork revision (the line lock pin, 19 Nov), one commit (345627cc, Wipe a peer's bytes before their block is freed) ahead of the vetted e5609a5e serialization-labels cohort revision (wire-stream labels on both roles, sealed header values and path places, the release hold and response binding removed, the client preface labelled): 9 files, +402 -54, adds src/wipe.rs and the zeroize 1.5 dependency (default-features off; zeroize is exempted in this store), wiping received frame, HPACK and Huffman buffers before release; no unsafe added, no build script. Trusted imported audits do not cover these local deltas. Source selection is the transport cohort's (house-recovery-execution/w07/SOURCE.md); remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
 
 [[exemptions.half]]
 version = "2.7.1"
@@ -387,14 +387,14 @@ version = "0.4.15"
 criteria = "safe-to-deploy"
 
 [[exemptions.hyper]]
-version = "1.12.0@git:ba66651802c4aa70a709cfde732600e4f9bd488e"
+version = "1.12.0@git:9847bcc20dd22134cbc288d783ed4844b57a2078"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the adopted fork at ba666518 on hyper v1.12.0 (moved from the earlier 96fc1174 to the revision the lock pins), the same three commits as the earlier c140435f: 5b1c5189 plus one compile-only commit in src/proto/h1/encode.rs (chunked serialization spans read through the bytes Chain accessors); hyper manifest unchanged. Same source record as 5b1c5189 (house-recovery-execution/w07/SOURCE.md); remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for this exact adopted fork revision (the line lock pin, 19 Nov), one commit (9847bcc2, h1: wipe a peer's bytes before their block is freed) ahead of the vetted ba666518 serialization-labels cohort revision (labels on both roles, sealed client marks, Incoming wire stream number and manual receive-window release; needs want 0.3.2): 5 files, +205 -12, adds src/proto/h1/wipe.rs and an optional zeroize 1.5 dependency enabled by http1 (zeroize is exempted in this store), wiping read buffers and unfolded headers before release; no unsafe added, no build script. Trusted imported audits do not cover these local deltas. Source selection is the transport cohort's (house-recovery-execution/w07/SOURCE.md); remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
 
 [[exemptions.hyper-util]]
 version = "0.1.21@git:6008c6a4a06490b18a8c057d3944739d4a51424e"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for this exact adopted fork revision: Carries the same adopted serializer provenance through the connection builder. Trusted imported audits do not cover these local deltas. Source selection and approval are recorded in house-recovery-execution/w07/SOURCE.md; remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for this exact adopted fork revision (engine 2afdaf4b82, 19 Nov: the serialization-labels cohort repin of h2, hyper and hyper-util), replacing the exemption for 2abd71ba it is 1 commit ahead of (src/server/conn/auto/mod.rs, +6 -5): auto::Builder::serialization_observer renamed labels and forwards the label sink to both protocols. Trusted imported audits do not cover these local deltas. Source selection is the transport cohort's (house-recovery-execution/w07/SOURCE.md); remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
 
 [[exemptions.idna]]
 version = "1.1.0"
@@ -948,9 +948,9 @@ version = "0.29.0"
 criteria = "safe-to-run"
 
 [[exemptions.tungstenite]]
-version = "0.29.0@git:893a21f1f98011a2665840231330c473836c9a0a"
+version = "0.29.0@git:357a1896b7bb87f4c446262d0cb48272de8c0c46"
 criteria = "safe-to-run"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/tungstenite-rs fork revision (1014 fix plus streaming diagnostic formatting), required safe-to-run via busbar-plugin-loader. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for this exact adopted MattJackson/tungstenite-rs fork revision (engine cohort e08d5467e2; upstream PR #580), three commits past the earlier 893a21f1 (1014 fix plus streaming diagnostic formatting): MaskSource, client frame masks from a caller-supplied source, fallible so a failed draw fails the send, and rand made an optional default feature (with none installed a client send fails closed); 9 files, +194 -15, no unsafe added, no build script, no new dependency. Required safe-to-run via busbar-plugin-loader. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.typenum]]
 version = "1.20.1"
@@ -995,6 +995,11 @@ criteria = "safe-to-deploy"
 [[exemptions.vsimd]]
 version = "0.8.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.want]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+notes = "DEP-5 exemption, not a local audit (DEP-5 allows only the grandfathered aws-lc-rs and fastrand audit records): want 0.3.2 from crates.io, archive SHA256 ec4cdd0dd910afe868b7ef477227d8d538b46b3075031afee8a9f2acb0a2ed0b as the Cargo.lock pins, one delta past the imported chain (bytecode-alliance 0.3.0, zcash 0.3.0 -> 0.3.1). The delta adds the safe Taker::unwant (a SeqCst compare_exchange from Want to Idle) and its unit test, plus cargo packaging normalisation; no unsafe, no build script, no new dependency. Needed by the adopted hyper fork. No self-audit is claimed."
 
 [[exemptions.wasi]]
 version = "0.11.1+wasi-snapshot-preview1"

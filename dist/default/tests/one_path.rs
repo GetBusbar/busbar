@@ -212,7 +212,7 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
     let tools = if tools.is_empty() {
         String::new()
     } else {
-        format!("mcp:\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\ntools:\n{tools}")
+        format!("tools:\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n{tools}")
     };
     let mut agents = String::new();
     for d in shape.agents {
@@ -221,7 +221,7 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
     let agents = if agents.is_empty() {
         String::new()
     } else {
-        format!("a2a:\n  agents:\n{agents}")
+        format!("agents:\n  agents:\n{agents}")
     };
 
     let path = dir.join("config.yaml");

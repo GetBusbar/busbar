@@ -37,7 +37,7 @@
 mod common;
 mod e2e_support;
 
-use busbar_contract::json::{json, Value};
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use busbar_plugin_loader::sign::{seal_test_artifact, Manifest, FIRST_PARTY_PUBLISHER};
 use common::plugins;
 use e2e_support::{
@@ -386,22 +386,16 @@ fn config_mutations(
         .expect("the booted config.yaml parses");
     vec![
         (
-            "config apply",
-            "POST",
-            "/api/v1/admin/config/apply",
-            json!({ "config": booted, "providers": {} }),
+            "admin auth",
+            "PUT",
+            "/api/v1/admin/admin-auth",
+            json!({ "admin_auth": ["admin-tokens", "keys"] }),
         ),
         (
             "settings",
             "PUT",
             "/api/v1/admin/config/settings",
             json!({ "security": { "blocked_metadata_hosts": [PROBE_HOST] } }),
-        ),
-        (
-            "admin auth",
-            "PUT",
-            "/api/v1/admin/admin-auth",
-            json!({ "admin_auth": ["admin-tokens", "keys"] }),
         ),
         (
             "hooks",
@@ -425,6 +419,12 @@ fn config_mutations(
             "POST",
             "/api/v1/admin/groups",
             json!({ "name": GROUP, "config": {} }),
+        ),
+        (
+            "config apply",
+            "POST",
+            "/api/v1/admin/config/apply",
+            json!({ "config": booted, "providers": {} }),
         ),
     ]
 }
@@ -505,30 +505,27 @@ fn e2e_boot_refusals_promised_c94_locked_refuses_admin_config_mutations_changes_
             reply.status,
             reply.text()
         );
-    }
-    for (what, path) in [
-        ("hook", format!("/api/v1/admin/hooks/{HOOK}")),
-        ("group", format!("/api/v1/admin/groups/{GROUP}")),
-    ] {
-        let reply = open.operator("GET", &path, None);
-        assert_eq!(
-            reply.status,
-            200,
-            "C94 control: the {what} the unlocked deployment took reads back: {}",
-            reply.text()
+        // Each mutation reads back at once, before a later one (the apply) could replace it.
+        let taken = reads(&open, "control");
+        let held = match verb {
+            "admin auth" => taken.modules.contains("\"keys\""),
+            "settings" => taken.settings.contains(PROBE_HOST),
+            "hooks" => {
+                let path = format!("/api/v1/admin/hooks/{HOOK}");
+                open.operator("GET", &path, None).status == 200
+            }
+            "groups" => {
+                let path = format!("/api/v1/admin/groups/{GROUP}");
+                open.operator("GET", &path, None).status == 200
+            }
+            _ => reply.json()["applied"].as_bool() == Some(true),
+        };
+        assert!(
+            held,
+            "C94 control: the {verb} mutation the unlocked deployment took reads back: {} {}",
+            taken.modules, taken.settings
         );
     }
-    let taken = reads(&open, "control");
-    assert!(
-        taken.settings.contains(PROBE_HOST),
-        "C94 control: the setting the unlocked deployment took reads back: {}",
-        taken.settings
-    );
-    assert!(
-        taken.modules.contains("\"keys\""),
-        "C94 control: the admin chain the unlocked deployment took reads back: {}",
-        taken.modules
-    );
     drop(open);
 
     let locked = c94_node("c94-locked", true);
@@ -622,6 +619,26 @@ fn plugins_block(dir: &Path, floors: &[(&str, &str)]) -> String {
     format!("plugins: {}\n", plugins::config_document(&cfg))
 }
 
+/// `dir/inventory.yaml`: the same `plugins:` block in a deployment that holds no secret reference
+/// (no `keys` chain), so the inventory below reads the archives whatever it makes of secret
+/// shorthands (that read is held by its own test,
+/// `e2e_boot_refusals_promised_c24_list_plugins_reads_the_deployment_it_boots`).
+fn inventory_config(dir: &Path, block: &str) -> PathBuf {
+    std::fs::write(dir.join("providers.yaml"), "{}\n").expect("write providers.yaml");
+    let path = dir.join("inventory.yaml");
+    std::fs::write(
+        &path,
+        format!(
+            "config_version: 1\nstore: {MEMORY}\nidentity-providers:\n  admin-tokens:\n    \
+             module: admin-tokens\n    settings: {{ sha256: \"{operator}\" }}\nauth:\n  \
+             chain: []\n  admin_auth: [admin-tokens]\nproviders: {{}}\n{block}",
+            operator = plugins::sha256(OPERATOR.as_bytes()),
+        ),
+    )
+    .expect("write inventory.yaml");
+    path
+}
+
 /// `busbar --list-plugins` on `config`: its whole output.
 fn list_plugins(dir: &Path, config: &Path) -> String {
     let out = Command::new(common::boot::exe())
@@ -669,18 +686,8 @@ fn e2e_boot_refusals_promised_c24_one_changed_byte_lists_tampered_and_is_not_loa
     let manifest = first_party_manifest(TAMPER, "1.0.0", LIB);
 
     let dir = scratch("c24-intact");
-    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
-    let signing = common::chat_spend::signing_key(&dir);
     drop_in(&dir, TAMPER, &plugins::package(&manifest, LIB));
-    let intact = config(
-        &dir,
-        data,
-        &format!("127.0.0.1:{admin}"),
-        Some(&signing),
-        "",
-        MEMORY,
-        &plugins_block(&dir, &[]),
-    );
+    let intact = inventory_config(&dir, &plugins_block(&dir, &[]));
     let listing = list_plugins(&dir, &intact);
     let line = row(&listing, &file);
     assert!(
@@ -705,7 +712,7 @@ fn e2e_boot_refusals_promised_c24_one_changed_byte_lists_tampered_and_is_not_loa
         MEMORY,
         &plugins_block(&dir, &[]),
     );
-    let listing = list_plugins(&dir, &tampered);
+    let listing = list_plugins(&dir, &inventory_config(&dir, &plugins_block(&dir, &[])));
     let line = row(&listing, &file);
     assert!(
         line.split_whitespace().any(|word| word == "tampered") && !line.contains("ready"),
@@ -717,6 +724,49 @@ fn e2e_boot_refusals_promised_c24_one_changed_byte_lists_tampered_and_is_not_loa
     );
     let not_admitted = format!("\"{file}\" (kind auth) was not admitted: tampered");
     contains_all("C24 tampered", &log, &[not_admitted.as_str()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// docs/deploy/binary.md: "Put the tarball in your `plugins.dir`, then list it without loading any
+/// plugin code: `busbar --list-plugins`"; plugins/install: "Run `busbar --list-plugins` to
+/// inspect manifests without loading plugin code. Run `busbar --validate` with the deployment's
+/// actual configuration". The deployment the site documents holds secret references (`{ env: VAR }`
+/// / `{ file: /path }`, the `auth.signing_key` a `keys` chain requires). Control: a deployment
+/// with no secret reference lists the archive. Case: the deployment this binary boots (its
+/// `auth.signing_key` a `{ file: }` reference) lists the same archive.
+#[test]
+fn e2e_boot_refusals_promised_c24_list_plugins_reads_the_deployment_it_boots() {
+    let file = format!("{TAMPER}.tar.gz");
+    let dir = scratch("c24-list-deployment");
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let signing = common::chat_spend::signing_key(&dir);
+    drop_in(
+        &dir,
+        TAMPER,
+        &plugins::package(&first_party_manifest(TAMPER, "1.0.0", LIB), LIB),
+    );
+    let block = plugins_block(&dir, &[]);
+    let control = list_plugins(&dir, &inventory_config(&dir, &block));
+    row(&control, &file);
+    let deployment = config(
+        &dir,
+        data,
+        &format!("127.0.0.1:{admin}"),
+        Some(&signing),
+        "",
+        MEMORY,
+        &block,
+    );
+    served(
+        "the deployment --list-plugins is asked about",
+        start(&dir, &deployment, "node"),
+    );
+    let listing = list_plugins(&dir, &deployment);
+    let line = row(&listing, &file);
+    assert!(
+        line.split_whitespace().any(|word| word == "first-party") && line.contains("ready"),
+        "C24: --list-plugins on the booted deployment lists its archive: {line}\n{listing}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -737,15 +787,7 @@ fn e2e_boot_refusals_promised_c24_an_image_below_plugins_min_versions_is_refused
         FLOOR,
         &plugins::package(&first_party_manifest(FLOOR, "1.0.0", LIB), LIB),
     );
-    let at_floor = config(
-        &dir,
-        data,
-        &format!("127.0.0.1:{admin}"),
-        Some(&signing),
-        "",
-        MEMORY,
-        &plugins_block(&dir, &[(FLOOR, "1.0.0")]),
-    );
+    let at_floor = inventory_config(&dir, &plugins_block(&dir, &[(FLOOR, "1.0.0")]));
     let listing = list_plugins(&dir, &at_floor);
     let line = row(&listing, &file);
     assert!(
@@ -762,7 +804,10 @@ fn e2e_boot_refusals_promised_c24_an_image_below_plugins_min_versions_is_refused
         MEMORY,
         &plugins_block(&dir, &[(FLOOR, "1.0.1")]),
     );
-    let listing = list_plugins(&dir, &below);
+    let listing = list_plugins(
+        &dir,
+        &inventory_config(&dir, &plugins_block(&dir, &[(FLOOR, "1.0.1")])),
+    );
     let line = row(&listing, &file);
     assert!(
         line.contains("trusted (below floor)") && line.contains("REJECTED"),

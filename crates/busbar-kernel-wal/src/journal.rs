@@ -523,16 +523,6 @@ impl Bridge {
     }
 }
 
-/// Where a node's own chain has reached in a run of records: the head to link onto and the sequence
-#[must_use]
-pub fn tail_of(records: &[JournalRecord], node: u64) -> Option<([u8; 32], u64)> {
-    records
-        .iter()
-        .filter(|r| r.node == node)
-        .max_by_key(|r| r.node_seq)
-        .map(|last| (last.hash, last.node_seq.saturating_add(1)))
-}
-
 /// A body a unit builds field by field, with every field length-prefixed.
 ///
 /// Length prefixes rather than a separator, for the same reason the audit record's own digest uses

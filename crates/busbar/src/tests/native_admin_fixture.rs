@@ -46,6 +46,7 @@ pub(crate) struct AdminServing {
     base_hook_names: HashSet<String>,
     base_group_names: HashSet<String>,
     config_paths: (Option<PathBuf>, Option<PathBuf>),
+    providers: Option<std::collections::HashMap<String, busbar_kernel::config::ProviderDef>>,
     edits: Vec<Edit>,
 }
 
@@ -64,6 +65,7 @@ impl AdminServing {
             base_hook_names: HashSet::new(),
             base_group_names: HashSet::new(),
             config_paths: (None, None),
+            providers: None,
             edits: Vec::new(),
         }
     }
@@ -97,6 +99,16 @@ impl AdminServing {
         providers: Option<PathBuf>,
     ) -> Self {
         self.config_paths = (config, providers);
+        self
+    }
+
+    /// The provider catalog (`providers.yaml`) the deployment resolves against (default: none).
+    #[must_use]
+    pub(crate) fn providers(
+        mut self,
+        definitions: std::collections::HashMap<String, busbar_kernel::config::ProviderDef>,
+    ) -> Self {
+        self.providers = Some(definitions);
         self
     }
 
@@ -235,6 +247,7 @@ pub(crate) struct Prepared {
     core: Arc<busbar_kernel::persistence::facade::CoreStore>,
     rules: Arc<crate::root::door_steps::Rules>,
     book: crate::root::durability::NodeBook,
+    wrap_admin: Option<Box<dyn FnOnce(axum::Router) -> axum::Router>>,
 }
 
 /// Boot `serving` in the production order and serve it on its native listeners.
@@ -253,6 +266,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         base_hook_names,
         base_group_names,
         config_paths,
+        providers,
         edits,
     } = serving;
     // The document states the very plugin policy its Store is admitted under, so the grammar
@@ -274,8 +288,11 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         .expect("the deployment's admitted images supply its grammar");
     let deploy = busbar_kernel::config::deploy_from_deserializer(&document, &images.grammar)
         .expect("the served admin deployment parses");
-    let defs = busbar_kernel::config::providers::catalog_from_str("{}\n", &images.grammar)
-        .expect("the empty provider catalog parses");
+    let defs = match providers {
+        Some(defs) => defs,
+        None => busbar_kernel::config::providers::catalog_from_str("{}\n", &images.grammar)
+            .expect("the empty provider catalog parses"),
+    };
     let provider_planes = crate::root::min3_provider_plan::descriptors(&images)
         .expect("the admitted planes describe their providers");
     // RootCfg is not Clone (3e5b860ca5): each owner takes its own resolution of the one document.
@@ -368,11 +385,22 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             core,
             rules,
             book,
+            wrap_admin: None,
         },
     )
 }
 
 impl Prepared {
+    /// Serve the admin router wrapped by `wrap` (a layer a test observes its requests through).
+    #[must_use]
+    pub(crate) fn wrap_admin(
+        mut self,
+        wrap: impl FnOnce(axum::Router) -> axum::Router + 'static,
+    ) -> Self {
+        self.wrap_admin = Some(Box::new(wrap));
+        self
+    }
+
     /// Complete the boot of `app` (this deployment's built boot App, as [`prepare`] handed it
     /// back, edited or not) in the production order and serve it on its native listeners.
     pub(crate) async fn serve(self, app: busbar_kernel::state::App) -> ServedAdmin {
@@ -386,6 +414,7 @@ impl Prepared {
             core,
             rules,
             book,
+            wrap_admin,
         } = self;
         // Startup restoration on the exact App that serves, as the boot completes it.
         let app = Arc::new(app);
@@ -540,6 +569,10 @@ impl Prepared {
             crate::root::adapters::BreakerPolicy::new(),
         )
         .expect("admit the admin node routes over the Store");
+        let admin_router = match wrap_admin {
+            Some(wrap) => wrap(admin_router),
+            None => admin_router,
+        };
 
         // After `Ready`, as at boot: the planes start and the audit notary signs the money book.
         busbar_kernel::boot::start_planes(&handle).expect("start the deployment's planes");
