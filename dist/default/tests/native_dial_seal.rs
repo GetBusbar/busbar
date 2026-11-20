@@ -441,6 +441,8 @@ fn fixture() -> Fixture {
         .carry_natively(
             vec![NativeCarrier {
                 instance: Arc::from("busbar-transport-http"),
+                messages: observed.messages(),
+                owned_head: Arc::from(observed.owned_head()),
                 port: Arc::clone(&observed) as Arc<dyn TransportPort>,
                 carrier: CARRIER_HTTP,
                 stall_ms: None,

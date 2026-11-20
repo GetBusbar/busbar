@@ -304,8 +304,9 @@ a per-call-site literal. The request path's spans, with their names and fields:
 The entry is chosen by head fields first (`authorization` with SigV4, then
 `anthropic-version`, `anthropic-beta`, `x-goog-api-key`, `x-api-key`), then the path. A request read
 as Anthropic opens no entry span. The kernel names no dialect: each entry span's name and the
-request shape that opens it are data the plane states as entry-fact claims (`CLAIM_ENTRY`, with
-`PlaneSnapshot::arrival_spans`). The kernel builds one callsite per name when it binds the routes
+request shape that opens it are data the plane states as `D_ROUTE_SPAN`: one name per route, the
+route's pattern the shape, its `{placeholder}` names the span's fields, filled from the matched
+path. The kernel builds one callsite per name when it binds the routes
 and opens the span around the arrival. `forward` and `forward_once` are the kernel's own. A field
 keeps the type tracing-opentelemetry 0.33 gave it: an `i64`, `bool` or `f64` field is typed, and a
 `u64` field (`lane`, `request_id`) is its text.

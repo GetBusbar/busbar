@@ -193,6 +193,8 @@ fn fixture(ca_der: Vec<u8>) -> Fixture {
         .carry_natively(
             vec![NativeCarrier {
                 instance: Arc::from("busbar-transport-http"),
+                messages: port.messages(),
+                owned_head: Arc::from(port.owned_head()),
                 port,
                 carrier: CARRIER_HTTP,
                 stall_ms: None,

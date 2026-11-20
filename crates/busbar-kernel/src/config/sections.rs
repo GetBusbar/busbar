@@ -560,44 +560,61 @@ pub fn resolve_data_workers(
     }
 }
 
+/// What a refused `advanced.worker_threads` is said to need: the key, by name.
+const WORKER_THREADS_EXPECTED: &str = "advanced.worker_threads as a positive integer (at least 1)";
+
 /// `advanced.worker_threads`: a positive integer, else refused naming the key. `null` is absent.
 fn deserialize_worker_threads<'de, D>(d: D) -> Result<Option<std::num::NonZeroUsize>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    struct Count;
-    const EXPECTED: &str = "advanced.worker_threads as a positive integer (at least 1)";
-    impl<'de> serde::de::Visitor<'de> for Count {
-        type Value = Option<std::num::NonZeroUsize>;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str(EXPECTED)
-        }
-        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_some<D2: serde::Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
-            d.deserialize_any(self)
-        }
-        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
-            usize::try_from(v)
-                .ok()
-                .and_then(std::num::NonZeroUsize::new)
-                .map(Some)
-                .ok_or_else(|| {
-                    E::invalid_value(serde::de::Unexpected::Unsigned(v), &EXPECTED)
-                })
-        }
-        fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
-            match u64::try_from(v) {
-                Ok(v) => self.visit_u64(v),
-                Err(_) => Err(E::invalid_value(serde::de::Unexpected::Signed(v), &EXPECTED)),
-            }
+    d.deserialize_option(WorkerThreadsCount)
+}
+
+/// The visitor behind [`deserialize_worker_threads`].
+struct WorkerThreadsCount;
+
+impl<'de> serde::de::Visitor<'de> for WorkerThreadsCount {
+    type Value = Option<std::num::NonZeroUsize>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(WORKER_THREADS_EXPECTED)
+    }
+
+    fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(self)
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        usize::try_from(v)
+            .ok()
+            .and_then(std::num::NonZeroUsize::new)
+            .map(Some)
+            .ok_or_else(|| {
+                E::invalid_value(
+                    serde::de::Unexpected::Unsigned(v),
+                    &WORKER_THREADS_EXPECTED,
+                )
+            })
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+        match u64::try_from(v) {
+            Ok(v) => self.visit_u64(v),
+            Err(_) => Err(E::invalid_value(
+                serde::de::Unexpected::Signed(v),
+                &WORKER_THREADS_EXPECTED,
+            )),
         }
     }
-    d.deserialize_option(Count)
 }
 
 /// The `advanced` keys that are no longer settings, each with what the engine does instead: the

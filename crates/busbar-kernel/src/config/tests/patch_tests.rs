@@ -56,7 +56,8 @@ fn every_patch_mirrors_every_field_of_its_section() {
         wait_for_commit,
         response_headers,
 
-        worker_threads,
+        // Boot-time: read once at start, never patched.
+        worker_threads: _,
         upstream_http1_only: _,
         upstream_h2_prior_knowledge: _,
 
@@ -70,7 +71,6 @@ fn every_patch_mirrors_every_field_of_its_section() {
     let _ = AdvancedPatch {
         // Removed keys: carried as accepted, never a value.
         rate_sweep_interval,
-        worker_threads,
         usage_flush_interval_ms: Some(usage_flush_interval_ms),
         wait_for_commit: Some(wait_for_commit),
         // A moved key: kept as written, carried to `telemetry.response_headers` on read.

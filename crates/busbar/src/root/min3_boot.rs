@@ -2505,13 +2505,30 @@ pub(super) async fn finish_with_store(
             continue;
         }
         if !initial {
-            // Compared with what core handed the instance: the authored bag plus the core values
-            // the open wrote into it, kind-neutrally (the describe names the positions).
-            let mut authored = busbar_contract::json::parse_value(&instance.config)
-                .map_err(|_| "CONFIG: invalid candidate authoring settings")?;
+            // A runtime candidate (apply, reload, rollback, settings) builds its generation as a
+            // stamped boot does (docs/migration-1.6.md, "Conversion and canonical settings"): an
+            // instance that settles a supported older shape of its bag serves the canonical
+            // settings it settled, which boot would also serve when its write-back fails. A
+            // runtime candidate writes no file (an apply is live until the next reload or
+            // restart), so what it cannot carry is refused: core config the instance hands back
+            // for core to file (a conversion, which only a conversion boot files), and another
+            // value at a position core writes before every open.
+            let refused = || {
+                format!(
+                    "CONFIG: instance `{}` requires a new normalized configuration read",
+                    instance.name
+                )
+            };
+            if !answer.core_cfg.is_empty() {
+                return Err(refused());
+            }
             let (_, spec) = specs
                 .get(index)
                 .ok_or("CONFIG: normalized instance has no open specification")?;
+            // Core's values are core's on both sides, kind-neutrally (the describe names the
+            // positions): a plane may echo them in its settled bag or leave them out.
+            let mut authored = busbar_contract::json::parse_value(&instance.config)
+                .map_err(|_| "CONFIG: invalid candidate authoring settings")?;
             described
                 .write_core_values(
                     &mut authored,
@@ -2520,23 +2537,23 @@ pub(super) async fn finish_with_store(
                     spec.name,
                 )
                 .map_err(|error| format!("CONFIG: {error:?}"))?;
-            // Core's values are core's on both sides: a plane may echo them in its settled bag or
-            // leave them out (they are written before every open, never the plane's to keep), so
-            // the settled bag is held to the same core values. A plane that settles another value
-            // at a core position is the same refusal.
             let mut settled = busbar_contract::json::parse_value(answer.config_json.as_slice())
                 .map_err(|_| "CONFIG: invalid candidate normalized settings")?;
-            let echoed = described.write_core_values(
-                &mut settled,
-                spec.public_url,
-                spec.caller_upstreams,
-                spec.name,
-            );
-            if echoed.is_err() || authored != settled {
-                return Err(format!(
-                    "CONFIG: instance `{}` requires a new normalized configuration read",
-                    instance.name
-                ));
+            described
+                .write_core_values(
+                    &mut settled,
+                    spec.public_url,
+                    spec.caller_upstreams,
+                    spec.name,
+                )
+                .map_err(|_| refused())?;
+            if authored != settled {
+                tracing::warn!(
+                    instance = %instance.name,
+                    "the candidate's settings for this instance are an older shape: it serves the \
+                     canonical settings it settled; config.yaml is not rewritten at runtime \
+                     (a restart writes them back)"
+                );
             }
         }
         if let Some(retained) = declared.get(&instance.name) {

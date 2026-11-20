@@ -1293,6 +1293,8 @@ pub struct ProbeSender {
     accept: Accept,
     selected: ProbeTarget,
     timeout: Duration,
+    /// The far end's own reading of the answer last read ([`UpSend::reading`]).
+    read: Option<Outcome>,
 }
 
 impl ProbeSender {
@@ -1301,6 +1303,7 @@ impl ProbeSender {
         member: &Candidate,
         exchange: UpExchange,
     ) -> Result<UpReply, SendFailed> {
+        self.read = None;
         if member.pool.as_ref() != self.selected.pool
             || member.qualified_member.as_ref() != self.selected.qualified_member
         {
@@ -1322,11 +1325,14 @@ impl ProbeSender {
         };
         let request = request_of(&name, &pool, 1, exchange).ok_or(SendFailed)?;
         let mut open = open_on(&far, &token, request, None).await?;
-        Ok(UpReply {
+        let reply = UpReply {
             status: open.status,
             body: whole_body(&mut open.rest).await?,
             headers: open.headers,
-        })
+        };
+        // The far end's own reading of this answer: the round's finding where the plane states none.
+        self.read = far.probe_read();
+        Ok(reply)
     }
 }
 
@@ -1339,6 +1345,10 @@ impl UpSend for ProbeSender {
         exchange: UpExchange,
     ) -> Result<UpOpen<Whole>, SendFailed> {
         self.reply(member, exchange).await.map(UpReply::opened)
+    }
+
+    fn reading(&self) -> Option<Outcome> {
+        self.read
     }
 }
 
@@ -1385,6 +1395,7 @@ impl ProbeFar for EgressProbes {
             accept: self.accept,
             selected: selected.clone(),
             timeout,
+            read: None,
         })
     }
 

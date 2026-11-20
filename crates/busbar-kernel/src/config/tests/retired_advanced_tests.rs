@@ -12,7 +12,8 @@ use super::tests::base_deploy;
 use super::*;
 
 /// Every removed `advanced` key, with a value an old configuration carried.
-const REMOVED: [(&str, &str); 2] = [("rate_sweep_interval", "64"), ("worker_threads", "3")];
+/// (`worker_threads` is a setting again, UD-33: `worker_threads_tests`.)
+const REMOVED: [(&str, &str); 1] = [("rate_sweep_interval", "64")];
 
 /// The `advanced` block as a 1.5.5 configuration wrote it (1.5.5's own keys beside the removed one).
 fn v1_5_5(key: &str, value: &str) -> String {
