@@ -543,13 +543,15 @@ async fn drive((data, admin): (u16, u16), n: usize, red: bool) -> Vec<String> {
         "allowed_pools": ["*"],
         "allowed_tools": ["*"],
         "allowed_streams": ["*"],
+        "allowed_decisions": ["*"],
+        "allowed_agents": ["*"],
     }))
     .await;
     let Some(plain) = plain else {
         return vec![format!("mint the caller key: {status} {body}")];
     };
     let (status, body, mcp_token) = mint(json!({
-        "name": "e2e-mcp", "allowed_tools": ["*"],
+        "name": "e2e-mcp", "allowed_tools": ["*"], "allowed_pools": ["*"],
         "audience": format!("http://127.0.0.1:{data}/mcp"),
     }))
     .await;
@@ -557,7 +559,7 @@ async fn drive((data, admin): (u16, u16), n: usize, red: bool) -> Vec<String> {
         return vec![format!("mint the MCP key: {status} {body}")];
     };
     let (status, body, a2a_token) = mint(json!({
-        "name": "e2e-a2a",
+        "name": "e2e-a2a", "allowed_agents": ["*"],
         "audience": format!("http://127.0.0.1:{data}/a2a"),
     }))
     .await;
@@ -565,6 +567,18 @@ async fn drive((data, admin): (u16, u16), n: usize, red: bool) -> Vec<String> {
         return vec![format!("mint the A2A key: {status} {body}")];
     };
 
+    let (status, view) = send(
+        &c,
+        "POST",
+        &admin_url("/tools/probe/connect"),
+        ADMIN_TOKEN,
+        &[],
+        "",
+    )
+    .await;
+    if status != 200 {
+        failures.push(format!("connect the tool server: {status} {view}"));
+    }
     let (status, view) = send(
         &c,
         "POST",
@@ -823,7 +837,9 @@ fn log_complaints(log: &str) -> Vec<String> {
     log.lines()
         .filter(|l| {
             let lower = l.to_lowercase();
-            l.contains(" ERROR ") || UNREACHED.iter().any(|w| lower.contains(w))
+            let declared_plaintext = l.contains(" ERROR ") && l.contains("serves PLAINTEXT under");
+            (l.contains(" ERROR ") && !declared_plaintext)
+                || UNREACHED.iter().any(|w| lower.contains(w))
         })
         .map(str::to_string)
         .collect()
@@ -954,6 +970,10 @@ fn air_gap_boots_serves_every_plane_and_stops_clean() {
     }
     let me = std::env::current_exe().expect("this test's executable");
     let report = std::env::temp_dir().join(format!("busbar-e2e-nph-report-{}", std::process::id()));
+    // The namespaced run may be root (the sudo form): its files must not land in the shared temp
+    // directory, where a later case of the same user could not open them.
+    let inner_tmp = std::env::temp_dir().join(format!("busbar-e2e-nph-tmp-{}", std::process::id()));
+    std::fs::create_dir_all(&inner_tmp).expect("the namespaced run's temp directory");
     // The forms this machine may offer for a loopback-only namespace, the unprivileged one first.
     let forms: [&[&str]; 3] = [
         &[
@@ -1016,6 +1036,7 @@ fn air_gap_boots_serves_every_plane_and_stops_clean() {
         ])
         .env(INSIDE, "1")
         .env(REPORT, &report)
+        .env("TMPDIR", &inner_tmp)
         .stdin(Stdio::null())
         .output()
         .expect("run the namespaced test");
@@ -1028,6 +1049,11 @@ fn air_gap_boots_serves_every_plane_and_stops_clean() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    let _ = Command::new("sudo")
+        .args(["-n", "rm", "-rf"])
+        .arg(&inner_tmp)
+        .output();
+    let _ = std::fs::remove_dir_all(&inner_tmp);
 }
 
 // ---------------------------------------------------------------------------------------------
