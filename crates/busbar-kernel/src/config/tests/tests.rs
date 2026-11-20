@@ -135,6 +135,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         plane_fees: Default::default(),
         plane_insecure_transport: Default::default(),
         plane_routes: Default::default(),
+        plane_registration_hooks: Default::default(),
         instance_sections: Default::default(),
         store: None,
         secrets: Default::default(),
