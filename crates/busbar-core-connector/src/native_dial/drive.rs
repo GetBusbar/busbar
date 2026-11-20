@@ -592,6 +592,11 @@ impl NativeConnection {
         self.wire.in_use().shares()
     }
 
+    /// The upstream frames messages, so its opening is an upgrade and its connection is never kept.
+    pub(crate) fn frames_messages(&self) -> bool {
+        self.located.carrier == busbar_plugin_abi::plane::CARRIER_WEBSOCKET
+    }
+
     /// REPLACES `reusable()`: live, no stream open, nothing queued, and the session has said
     /// neither `CLOSE` nor `NO_NEW_STREAMS`. A WebSocket connection is never kept.
     pub(super) fn session_reusable(&self) -> bool {
