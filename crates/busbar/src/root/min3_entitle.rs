@@ -9,7 +9,10 @@
 //! serving generation's standing re-check ([`Standing`]: the governed key registry, as it stands
 //! now), once per ENTITLE, so a key disabled, deleted, expired or re-scoped since the request was
 //! admitted is judged as it is now and never as it was. The answer is the key's own grant of the
-//! scope under the one rule admission walks by ([`VirtualKey::scope_allowed`]).
+//! scope under the one rule admission walks by (`plane_grants::grant::entitles`, the same
+//! `Grants::permits` the walk's `approves` asks): key access is deny by default, so a key that states
+//! no grant list reaches nothing, `["*"]` alone reaches every item of its kind, and `*` beside names
+//! reaches nothing of that kind.
 //!
 //! Every other answer is no: a grant that is not `<kind>:<name>`, a kind no loaded plane
 //! declares, identity records that state no subject, the anonymous
@@ -76,8 +79,10 @@ impl Entitlements for CoreGrants {
         if subject == busbar_kernel::auth::native_chain::ANONYMOUS {
             return false;
         }
+        // The one Approve judgement request admission walks by: deny by default, `["*"]` alone is
+        // every item of its kind, and an admin credential holds no data-plane grant.
         self.standing_key(subject)
-            .is_some_and(|key| key.admin.is_none() && key.scope_allowed(kind, name))
+            .is_some_and(|key| busbar_kernel::plane_grants::grant::entitles(&key, grant, declared))
     }
 }
 
