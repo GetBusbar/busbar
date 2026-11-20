@@ -192,6 +192,27 @@ pub fn declared_groups(
     group_paths: &[&str],
     upstream_paths: &[&str],
 ) -> Result<BTreeMap<String, DeclaredGroup>, String> {
+    let mut groups = BTreeMap::new();
+    for (name, at, entry) in group_entries(block, group_paths, upstream_paths)? {
+        let group = declared_group(entry).map_err(|why| format!("{at}: {why}"))?;
+        groups.insert(name, group);
+    }
+    Ok(groups)
+}
+
+/// THE ONE LOCATOR of a plane's member groups: every group entry at the plane's D_GROUP_PATH
+/// pointers (the block's reserved `pools:` when it states none), as `(name, where, entry)`, in
+/// written order. [`declared_groups`] reads each with the section walk's reader; a plane whose
+/// members the provider catalog resolves has each read with core's group grammar (ROOT-TERM-CUT
+/// G4). Which entries are groups is decided here once for both.
+///
+/// # Errors
+/// A pointer that is not `*`-final, or a name two group paths both hold.
+pub fn group_entries<'b>(
+    block: &'b busbar_contract::yaml::Value,
+    group_paths: &[&str],
+    upstream_paths: &[&str],
+) -> Result<Vec<(String, String, &'b busbar_contract::yaml::Value)>, String> {
     use busbar_contract::section::{PLANE_RESERVED_WORDS, POOL_MEMBERS_KEY, RESERVED_POOLS_KEY};
     use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
     let parents = if group_paths.is_empty() {
