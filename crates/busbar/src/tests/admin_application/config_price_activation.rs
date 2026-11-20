@@ -226,6 +226,13 @@ async fn reload_refuses_a_root_yaml_zero_cache_write() {
         .unwrap()
         .core_store_handle()
         .expect("actual Store calls");
+    crate::root::kernel::ROOT_CARD
+        .keep_in_store(calls.clone(), 103)
+        .expect("actual rate history binds once");
+    crate::root::kernel::ROOT_CARD
+        .boot_in_store(None)
+        .await
+        .expect("actual rate history boots");
     limits
         .keep()
         .await
