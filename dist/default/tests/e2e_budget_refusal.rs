@@ -398,7 +398,11 @@ fn e2e_budget_refusal_a_concurrency_cap_refuses_before_dispatch_naming_its_bucke
             "after the in-flight request ended: {}",
             next.text()
         );
-        assert_eq!(upstream.posts(), 1, "a refused request reached the provider");
+        assert_eq!(
+            upstream.posts(),
+            1,
+            "a refused request reached the provider"
+        );
         assert!(
             Instant::now() < deadline,
             "the in-flight gauge was never released: {}",
