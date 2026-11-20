@@ -104,7 +104,9 @@ pub struct BreakerAdapter {
 }
 
 impl BreakerAdapter {
-    /// An adapter over `unit`, whose destinations are the adapter's own.
+    /// An adapter over `unit`, whose destinations are the adapter's own (tests only: production
+    /// composes every adapter over the instance's retained unit).
+    #[cfg(test)]
     #[must_use]
     pub fn new(unit: impl Into<Arc<BreakerUnit>>, policy: BreakerPolicy) -> Self {
         BreakerAdapter {
