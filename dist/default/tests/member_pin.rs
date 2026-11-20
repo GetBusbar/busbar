@@ -60,6 +60,7 @@ struct Issued {
     der: Vec<u8>,
     pem: String,
     key_der: Vec<u8>,
+    key_pem: String,
     /// `tls.pin_spki`'s spelling of its key: 64 hex digits of the SHA-256 of its SubjectPublicKeyInfo.
     pin_hex: String,
 }
