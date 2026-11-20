@@ -19,8 +19,6 @@
 )]
 pub mod adapters;
 pub mod admission;
-/// `POST /api/v1/admin/agents/{name}/approve`: an A2A agent's card approved by name.
-pub(crate) mod agents_approve;
 // busbar:request-path
 #[cfg_attr(
     not(test),
@@ -133,6 +131,9 @@ pub(crate) mod core_watch;
 pub mod listener;
 pub(crate) mod listener_native;
 pub(crate) mod loader;
+/// `POST /api/v1/admin/{term}/{name}/approve`: the item a plane sighted at a member, approved by
+/// the plane's root term and the member's name.
+pub(crate) mod member_approve;
 /// The migrate-on-boot seam: step 1 (the stamp) and step 5 (the write and re-exec).
 pub(crate) mod migrate;
 /// Migrate-on-boot steps 4 and 5S/5C: core's records step over the opened store.

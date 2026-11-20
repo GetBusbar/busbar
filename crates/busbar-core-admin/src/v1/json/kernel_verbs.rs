@@ -745,25 +745,25 @@ pub(crate) struct TrustKeyReq {
     _expected_digest: Option<String>,
 }
 
-/// `POST /agents/{name}/approve`: the card fingerprint the operator reviewed.
+/// `POST /{term}/{name}/approve`: the item fingerprint the operator reviewed.
 #[cfg(feature = "openapi-schema")]
 #[derive(Deserialize, JsonSchema)]
-pub(crate) struct AgentApproveReq {
-    /// The fingerprint `POST /agents/{name}/connect` reported: 64 lowercase hex digits.
+pub(crate) struct MemberApproveReq {
+    /// The fingerprint the member's sighting reported: 64 lowercase hex digits.
     #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
     #[serde(rename = "fingerprint")]
     _fingerprint: String,
 }
 
-/// `POST /agents/{name}/approve`'s answer: the agent's card, approved.
+/// `POST /{term}/{name}/approve`'s answer: the member's item, approved.
 #[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
-pub(crate) struct AgentApproveView {
-    /// The agent, as its registration names it.
-    agent: String,
-    /// The card's trust key, `<instance>/<agent>/card`, as `GET /trust` lists it.
+pub(crate) struct MemberApproveView {
+    /// The member, as its registration names it.
+    member: String,
+    /// The item's trust key, `<instance>/<member>/<item>`, as `GET /trust` lists it.
     key: String,
-    /// The fingerprint the card is approved at.
+    /// The fingerprint the item is approved at.
     fingerprint: String,
     /// `approved`.
     #[schemars(extend("enum" = ["approved"]))]
@@ -1181,31 +1181,39 @@ fn doc_for(
                 ],
             }
         }
-        KernelVerb::AgentApprove => VerbDoc {
-            summary: "Approve a registered A2A agent's card at the fingerprint `connect` reported",
-            description: "The operator's second act on an agent: `POST /agents/{name}/connect` \
-                          fetches the card, records the sighting and reports its fingerprint, and \
-                          approves nothing; this approves the agent's card trust key \
-                          `<instance>/<agent>/card` at that fingerprint, the same decision \
-                          `POST /trust/approve` makes. The fingerprint must equal the card's \
-                          current sighting: a card that changed since `connect` is 409 \
-                          `reviewed_digest_stale`, and nothing changes. A card never sighted is 404 \
-                          `unknown_resource`; an agent name two plane instances register is 409 \
-                          `state_conflict` (approve its key through `POST /trust/approve`). The \
-                          decision is kept durably before the answer; every attempt is audited \
-                          once, as `trust_approve` naming the key when the trust book decided, \
-                          else as `agent_approve`. `Idempotency-Key` makes the request replayable \
+        KernelVerb::MemberApprove => VerbDoc {
+            summary: "Approve the item a plane sighted at one of its members, at the reviewed \
+                      fingerprint",
+            description: "Addressed by the root config term a running plane declares (`{term}`) \
+                          and the member's name. The plane's own sighting of the member records \
+                          the item it offers and reports its fingerprint, and approves nothing; \
+                          this approves that item's trust key `<instance>/<name>/<item>` at that \
+                          fingerprint, the same decision `POST /trust/approve` makes. The \
+                          fingerprint must equal the item's current sighting: an item that \
+                          changed since it was reviewed is 409 `reviewed_digest_stale`, and \
+                          nothing changes. A member with no sighted item under the term is 404 \
+                          `unknown_resource`; a name that names more than one sighted item key \
+                          (two instances of the plane, or two items) is 409 `state_conflict` \
+                          (approve the key through `POST /trust/approve`). The decision is kept \
+                          durably before the answer; every attempt is audited once, as \
+                          `trust_approve` naming the key when the trust book decided, else as \
+                          `member_approve`. `Idempotency-Key` makes the request replayable \
                           exactly as on `POST /trust/approve`, and `x-busbar-trust-effect` \
                           classifies every answer: `applied`, `not_applied` or `unknown`."
                 .to_string(),
             success: Success::Json(
-                schema_of(gen.subschema_for::<AgentApproveView>()),
-                "The agent's card, approved",
+                schema_of(gen.subschema_for::<MemberApproveView>()),
+                "The member's item, approved",
             ),
-            request: Some(schema_of(req_gen.subschema_for::<AgentApproveReq>())),
-            query: vec![json!({"name": "name", "in": "path", "required": true,
-                               "description": "The agent, as its registration names it",
-                               "schema": {"type": "string"}})],
+            request: Some(schema_of(req_gen.subschema_for::<MemberApproveReq>())),
+            query: vec![
+                json!({"name": "term", "in": "path", "required": true,
+                       "description": "The root config term of a running plane, as it declares it",
+                       "schema": {"type": "string"}}),
+                json!({"name": "name", "in": "path", "required": true,
+                       "description": "The member, as its registration names it",
+                       "schema": {"type": "string"}}),
+            ],
             errors: vec![
                 (
                     "400",
@@ -1218,16 +1226,16 @@ fn doc_for(
                 gated_403(),
                 (
                     "404",
-                    "`not_found`: `unknown_resource` — no card of that agent has been sighted: \
-                     run `connect` first"
+                    "`not_found`: `unknown_resource` — no item of that member has been sighted \
+                     under that term"
                         .to_string(),
                 ),
                 (
                     "409",
-                    "`conflict`: `reviewed_digest_stale` (the card changed since `connect`), \
-                     `decision_in_progress`, `action_in_flight`, `state_conflict` (two plane \
-                     instances register the name, the card has no authenticity root, or its last \
-                     sighting failed verification), `outcome_not_applied`, \
+                    "`conflict`: `reviewed_digest_stale` (the item changed since it was \
+                     reviewed), `decision_in_progress`, `action_in_flight`, `state_conflict` (the \
+                     name names more than one sighted item key, the item has no authenticity \
+                     root, or its last sighting failed verification), `outcome_not_applied`, \
                      `idempotency_mismatch` or `idempotency_in_flight`"
                         .to_string(),
                 ),
@@ -1806,7 +1814,7 @@ pub(crate) fn operations(
         }
         if matches!(
             verb,
-            KernelVerb::TrustApprove | KernelVerb::TrustRevoke | KernelVerb::AgentApprove
+            KernelVerb::TrustApprove | KernelVerb::TrustRevoke | KernelVerb::MemberApprove
         ) {
             // The decision handler reads `Idempotency-Key` (the root's `replayable`, checked by
             // `valid_idempotency_key`), so a generated client must be able to send it.
