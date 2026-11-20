@@ -475,3 +475,7 @@ pub fn default_policy_timeout_ms() -> u64 {
 #[cfg(test)]
 #[path = "tests/hooks.rs"]
 mod default_on_error_tests;
+
+#[cfg(test)]
+#[path = "tests/child_dispatch.rs"]
+mod child_dispatch;

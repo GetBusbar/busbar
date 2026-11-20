@@ -599,10 +599,7 @@ impl<'de> serde::de::Visitor<'de> for WorkerThreadsCount {
             .and_then(std::num::NonZeroUsize::new)
             .map(Some)
             .ok_or_else(|| {
-                E::invalid_value(
-                    serde::de::Unexpected::Unsigned(v),
-                    &WORKER_THREADS_EXPECTED,
-                )
+                E::invalid_value(serde::de::Unexpected::Unsigned(v), &WORKER_THREADS_EXPECTED)
             })
     }
 

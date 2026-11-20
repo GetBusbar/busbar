@@ -657,7 +657,7 @@ fn x_admin_token_is_refused_naming_bearer() {
             admin,
             "GET",
             ADMIN_READ,
-            &[("Authorization", &bearer), (RETIRED_HEADER, retired)],
+            &[("Authorization", bearer.as_str()), (RETIRED_HEADER, retired)],
             b"",
         );
         assert_eq!(
@@ -766,7 +766,7 @@ fn x_admin_token_is_withheld_from_the_far_end() {
         data,
         "POST",
         "/v1/chat/completions",
-        &[("Authorization", &bearer), (RETIRED_HEADER, REAL_TOKEN)],
+        &[("Authorization", bearer.as_str()), (RETIRED_HEADER, REAL_TOKEN)],
         br#"{"model":"e2e","messages":[{"role":"user","content":"hi"}]}"#,
     );
     assert_eq!(
