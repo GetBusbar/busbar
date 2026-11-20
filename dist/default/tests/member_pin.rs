@@ -283,17 +283,14 @@ struct Seat {
     _harness: Harness,
 }
 
-/// The registrations `members` (name -> registration) of one plane instance, owned by `owner`; each member named in
-/// `identities` has that client identity sealed with its other anchors.
-fn seat(owner: u64, members: Value, identities: &[(&str, ClientIdentity)]) -> Seat {
-    let split = busbar_kernel::upstreams::declared(
-        INSTANCE,
-        &json!({ "members": members }),
-        MEMBERS,
-        &busbar_kernel::plugin_config::upstream_anchor,
-    )
-    .expect("the registrations are admitted");
-    let pool = SeatPool::of(INSTANCE, &split.definitions).expect("the seat composes");
+/// The registrations `members` (name -> registration) of one plane instance, owned by `owner`, composed with their
+/// identities resolved through `custody`; each member's anchors are sealed exactly as the seat composed them.
+fn seat(
+    owner: u64,
+    members: Value,
+    custody: &dyn busbar_contract::secret::SecretResolve,
+) -> Seat {
+    let pool = compose(members, custody).expect("the seat composes");
     let harness = Harness::admit_linked(&busbar_transport_http::PLUGIN, FakeNeeds::new())
         .expect("the linked http image admits");
     let port = harness
@@ -324,18 +321,13 @@ fn seat(owner: u64, members: Value, identities: &[(&str, ClientIdentity)]) -> Se
         let route = &pool.routes[&member.destination];
         DeclaredConns::declare(&connector, owner, route.need, &need(), None, None)
             .expect("https is declared natively");
-        let mut anchors = route.anchors.clone();
-        anchors.client_identity = identities
-            .iter()
-            .find(|(name, _)| *name == &*member.upstream)
-            .map(|(_, identity)| identity.clone());
         PollConns::anchor(
             &connector,
             owner,
             route.need,
             &route.provider,
             &route.base_url,
-            &anchors,
+            &route.anchors,
         )
         .expect("the registration's anchors seal");
     }
@@ -430,13 +422,15 @@ fn an_mtls_member_pinned_registration_presents_its_client_identity_and_one_with_
     let client = clients.leaf("busbar.client", "busbar client");
     let (addr, rx) = mutual_far_end(&leaf, &clients);
     let tls = json!({"trust": servers.ca.pem.as_str(), "pin_spki": [leaf.pin_hex.as_str()]});
+    let mut mutual_tls = tls.clone();
+    mutual_tls["client_identity"] = identity_ref();
     let seat = seat(
         61,
         json!({
-            "mutual": {"url": url(addr), "tls": tls.clone()},
+            "mutual": {"url": url(addr), "tls": mutual_tls},
             "certless": {"url": url(addr), "tls": tls},
         }),
-        &[("mutual", identity(&client))],
+        &custody(Some(&client)),
     );
 
     match seat.exchange("certless") {
@@ -487,8 +481,9 @@ fn a_member_pin_naming_another_key_refuses_the_far_end_even_with_a_client_identi
         json!({"mispinned": {"url": url(addr), "tls": {
             "trust": servers.ca.pem.as_str(),
             "pin_spki": [never_served.pin_hex.as_str()],
+            "client_identity": identity_ref(),
         }}}),
-        &[("mispinned", identity(&client))],
+        &custody(Some(&client)),
     );
 
     match seat.exchange("mispinned") {
