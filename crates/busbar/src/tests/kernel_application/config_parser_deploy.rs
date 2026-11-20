@@ -18,6 +18,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
 
         oauth_as: None,
         public_url: None,
+        log: None,
         tls: None,
         admin_listen: DEFAULT_ADMIN_LISTEN_ADDR.into(),
         admin_tls: None,
