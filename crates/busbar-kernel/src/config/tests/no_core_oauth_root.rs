@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! E03 (KA-F2, KR-I9, KR-I22; ARCH D7): core has no authorization-server root of its own. An
-//! authorization server is an ordinary auth instance (`identity-providers.<name>: {module, settings}`)
-//! whose settings are opaque to core; a 1.5.5 top-level `oauth_as:` reaches a running config only
-//! through migrate, which moves it into such an instance. A hosted-login method's client credentials
-//! are that instance's own settings, never core keys.
+//! E03 (KR-I9, KR-B9): a hosted-login method's client credentials are its auth instance's own
+//! settings, never core keys (RED until BrowserLoginCfg loses client_id/client_secret); the `keys`
+//! reader's carriers are the `keys` entry's own settings.
 
 use crate::config::{augment_config_error, BrowserLoginCfg};
 
