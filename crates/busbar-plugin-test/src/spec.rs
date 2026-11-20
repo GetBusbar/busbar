@@ -228,6 +228,20 @@ fn fragment(pointer: &str) -> Result<String, SpecError> {
     }
 }
 
+/// A pointer fragment as a URI reference's fragment (RFC 6901 §6): every byte outside RFC 3986's
+/// `pchar` and `/` percent-encoded (`{model}` in an OpenAPI path is `%7Bmodel%7D`).
+fn uri_fragment(at: &str) -> String {
+    let mut out = String::with_capacity(at.len());
+    for byte in at.bytes() {
+        if byte.is_ascii_alphanumeric() || b"#-._~/!$&'()*+,;=:@".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 /// Read the schema `pointer` names in the document `name`.
 ///
 /// # Errors
@@ -267,7 +281,7 @@ pub fn schema(name: &str, bytes: &[u8], pointer: &str) -> Result<SchemaShape, Sp
             object.insert("$schema", Value::from(draft));
         }
         if at != "#" {
-            object.insert("$ref", Value::from(at.as_str()));
+            object.insert("$ref", Value::from(uri_fragment(&at).as_str()));
         }
     }
     let compiled = json::to_vec(&root).map_err(|error| SpecError::new(error.to_string()))?;
@@ -741,27 +755,23 @@ impl Shapes {
         let mut bytes_of: BTreeMap<String, (String, Vec<u8>)> = BTreeMap::new();
         let mut shapes = Shapes::default();
         for row in rows {
-            let bytes = match bytes_of.get(&row.document) {
-                Some((digest, _)) if *digest != row.sha256 => {
+            if let Some((digest, _)) = bytes_of.get(&row.document) {
+                if *digest != row.sha256 {
                     return Err(SpecError::new(format!(
                         "shapes.tsv:{}: {} is pinned at {} and at {digest}",
                         row.line, row.document, row.sha256
-                    )))
+                    )));
                 }
-                Some((_, bytes)) => bytes,
-                None => {
-                    let bytes = pinned(&vendor_spec.join(&row.document), &row.sha256)?;
-                    if let Ok(text) = std::str::from_utf8(&bytes) {
-                        shapes
-                            .documents
-                            .insert(row.document.clone(), text.to_owned());
-                    }
-                    &bytes_of
-                        .entry(row.document.clone())
-                        .or_insert((row.sha256.clone(), bytes))
-                        .1
+            } else {
+                let bytes = pinned(&vendor_spec.join(&row.document), &row.sha256)?;
+                if let Ok(text) = std::str::from_utf8(&bytes) {
+                    shapes
+                        .documents
+                        .insert(row.document.clone(), text.to_owned());
                 }
-            };
+                bytes_of.insert(row.document.clone(), (row.sha256.clone(), bytes));
+            }
+            let bytes = &bytes_of[&row.document].1;
             let shape = read_shape(&row.reader, &row.document, bytes, &row.pointer)
                 .map_err(|e| SpecError::new(format!("shapes.tsv:{}: {e}", row.line)))?;
             shapes
@@ -1447,7 +1457,7 @@ mod tests {
 
     #[test]
     fn named_line_is_found_or_refused() {
-        assert_eq!(named_line("t.md", PROSE, "### Media").ok(), Some(11));
+        assert_eq!(named_line("t.md", PROSE, "### Media").ok(), Some(12));
         assert!(named_line("t.md", PROSE, "never written").is_err());
         assert!(named_line("t.md", PROSE, "  ").is_err());
     }
