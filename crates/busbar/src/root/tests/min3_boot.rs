@@ -203,6 +203,7 @@ fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section
         ],
         &sections,
         &Default::default(),
+        &busbar_kernel::config::Grammar::empty(),
     )
     .unwrap();
     assert_eq!(planes.len(), 2);
@@ -310,6 +311,7 @@ fn two_plane_images_answering_one_instance_name_are_refused() {
         ],
         &std::collections::BTreeMap::new(),
         &Default::default(),
+        &busbar_kernel::config::Grammar::empty(),
     )
     .err()
     .expect("one instance name, two images");
@@ -345,6 +347,7 @@ fn a_plane_instance_s_accept_is_its_own_section_s_insecure_transport() {
         ],
         &sections,
         &accepted,
+        &busbar_kernel::config::Grammar::empty(),
     )
     .unwrap();
     assert_eq!(planes[0].limits.accept, Accept(Accept::PLAINTEXT));
@@ -1145,7 +1148,13 @@ fn a_first_section_of_an_unloaded_plane_is_refused_whole_and_served_after_a_rest
         MODULE,
         busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>("entry: {}\n").unwrap(),
     );
-    let planes = plane_instances(&[plane(MODULE, "")], &sections, &Default::default()).unwrap();
+    let planes = plane_instances(
+        &[plane(MODULE, "")],
+        &sections,
+        &Default::default(),
+        &busbar_kernel::config::Grammar::empty(),
+    )
+    .unwrap();
     assert_eq!(planes.len(), 1);
     assert_eq!(
         (planes[0].name.as_str(), planes[0].config.as_slice()),
@@ -1251,6 +1260,10 @@ fn a_credential_filled_in_a_keyed_section_reaches_its_plane_as_a_handle_never_it
         ],
         &sections,
         &Default::default(),
+        &busbar_kernel::config::Grammar::empty().with_section_keys([
+            ("pools".to_owned(), "llm".to_owned()),
+            ("tools".to_owned(), "mcp".to_owned()),
+        ]),
     )
     .expect("the plane instances");
     let handed = |name: &str| -> serde_json::Value {

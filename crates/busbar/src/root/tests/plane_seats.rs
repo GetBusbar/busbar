@@ -1761,6 +1761,7 @@ fn handed_to_plane(alias: &'static str, section: &str) -> serde_json::Value {
         }],
         &BTreeMap::from([(alias, value)]),
         &Default::default(),
+        &busbar_kernel::config::Grammar::empty(),
     )
     .expect("the plane instance");
     serde_json::from_slice(&configured[0].config).expect("the plane's section is JSON")
