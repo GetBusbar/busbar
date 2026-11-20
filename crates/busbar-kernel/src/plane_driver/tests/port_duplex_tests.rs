@@ -38,6 +38,8 @@ enum It {
     Respond(u16),
     Header(&'static str, &'static [u8]),
     Msg(u32, &'static [u8]),
+    /// A body piece of a reply that is not a message session.
+    Body(&'static [u8]),
     End,
     Finish,
     Forward,
