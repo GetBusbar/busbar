@@ -66,6 +66,10 @@ pub struct NativeChain {
     /// The chain names the built-in member `keys`: core's own verifier of the tokens core signs
     /// (`auth::native_keys`). Only a data chain can; the operator chain never has it.
     keys: bool,
+    /// The request fields `keys` takes a core-issued key from: the `keys` chain entry's `carriers`
+    /// setting (operator config, KR-B9), `authorization` alone when it names none. Core keeps no
+    /// list of vendor key fields of its own.
+    key_carriers: crate::issued::KeyCarriers,
 }
 
 /// The built-in members a data chain names beside its opened instances.
@@ -132,6 +136,7 @@ impl NativeChain {
             anonymous: false,
             // SECURITY: the admin listener's chain never judges a core-minted token.
             keys: false,
+            key_carriers: crate::issued::KeyCarriers::default(),
         }
     }
 
@@ -232,7 +237,28 @@ impl NativeChain {
             data: true,
             anonymous,
             keys,
+            key_carriers: crate::issued::KeyCarriers::default(),
         })
+    }
+
+    /// This data chain's `keys` member reads a core-issued key from `carriers` (the `keys` chain
+    /// entry's `carriers` setting, [`crate::config::AuthCfg::key_carriers`]) instead of
+    /// `authorization` alone. A chain that does not name `keys` reads no key whatever is given.
+    #[must_use]
+    pub fn reading_keys_from(mut self, carriers: crate::issued::KeyCarriers) -> Self {
+        self.key_carriers = carriers;
+        self
+    }
+
+    /// Whether `name` (any case) is a field the chain's `keys` member reads a key from. Always
+    /// false for a chain that does not name `keys`.
+    pub fn reads_key_carrier(&self, name: &str) -> bool {
+        self.keys && self.key_carriers.reads(name)
+    }
+
+    /// The fields the chain's `keys` member reads a key from (none for a chain without `keys`).
+    pub fn key_carriers(&self) -> impl Iterator<Item = &str> {
+        self.key_carriers.names().filter(|_| self.keys)
     }
 
     /// The identity of a caller whose core-signed token the built-in member `keys` verified
