@@ -117,7 +117,7 @@ fn canonical(value: &Value) -> String {
     }
 }
 
-/// The approval digest of a tool (`tools.<server>.tools_allow.<tool>.schema_hash`), pinned by
+/// The approval digest of a tool (`trust.tools.<server>.items.<tool>`), pinned by
 /// qa_mcp_integrity's cross-language fixture.
 fn tool_digest(name: &str, description: &str, schema: &Value) -> String {
     let mut h = busbar_contract::crypto::Sha256::new();
@@ -261,17 +261,20 @@ fn mcp_sections(data: u16, upstream: &Upstream) -> String {
       ca_cert_pem: {ca}
     tools_allow:
       {TOOL}:
-        schema_hash: "{digest}"
         description: "{TOOL_DESCRIPTION}"
 "#,
             port = upstream.port,
             pin = upstream.pin,
         )
     };
+    let approval =
+        |name: &str| format!("    {name}:\n      items:\n        {TOOL}: \"{digest}\"\n");
     format!(
-        "tools:\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n{}{}",
+        "tools:\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n{}{}trust:\n  tools:\n{}{}",
         registration("probe"),
-        registration("other")
+        registration("other"),
+        approval("probe"),
+        approval("other")
     )
 }
 

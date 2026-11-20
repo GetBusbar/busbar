@@ -204,17 +204,16 @@ mod decisions_hooks {
             )
     }
 
-    /// A booted node and the port of its decisions ingress listener.
+    /// A booted node; decisions are served on its data listener.
     struct Served {
         node: Node,
-        decisions: u16,
         token: String,
         _staged: Staged,
     }
 
     impl Served {
         fn decide(&self) -> Reply {
-            post_json(self.decisions, "/v1/systemone", &self.token, CALLER)
+            post_json(self.node.data, "/v1/systemone", &self.token, CALLER)
         }
     }
 
@@ -229,7 +228,6 @@ mod decisions_hooks {
                 .map_or(0, |since| since.as_nanos())
         ));
         let staged = Staged(staging.clone());
-        let decisions = common::boot::free_port();
         let mut deployment = stage_webrequest(
             Deployment::new(tag).decisions_provider("typesafe", "jev", &upstream.url()),
             &staging.join("plugins"),
@@ -273,7 +271,7 @@ mod decisions_hooks {
         }
         // This date is the release of this synthetic hook fixture, not a provider model.
         deployment = deployment.section(&format!(
-            "decisions:\n  ingress: {{ listen: \"127.0.0.1:{decisions}\" }}\n  \
+            "decisions:\n  \
              insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n  \
              catalog:\n    jev-1:\n      \
              description: \"Busbar Decisions hook test fixture (not a provider model)\"\n      \
@@ -300,7 +298,6 @@ mod decisions_hooks {
         let key = node.mint(&json!({ "name": format!("decisions-hooks-{tag}") }));
         Served {
             node,
-            decisions,
             token: key.token,
             _staged: staged,
         }
