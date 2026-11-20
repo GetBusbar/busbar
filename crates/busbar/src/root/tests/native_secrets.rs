@@ -55,7 +55,7 @@ fn axis(runtime: &tokio::runtime::Runtime) -> (NativeSecrets, Arc<Port>) {
             ref_schema: SCHEMA.to_owned(),
         },
     )]));
-    axis.publish_images(&grammar, ["secret-vault"].into_iter());
+    axis.publish_images(&grammar, ["secret-vault"].into_iter(), ["secret-vault"].into_iter());
     let port = Arc::new(Port {
         seen: Mutex::new(Vec::new()),
     });
