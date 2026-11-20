@@ -174,6 +174,9 @@ struct AdoptedSide {
     to_plane: mpsc::Sender<busbar_kernel::plane_driver::port_duplex::ClientEvent>,
     /// The one event read from the adopted session and not yet taken by the plane session.
     held: Option<busbar_kernel::plane_driver::port_duplex::ClientEvent>,
+    /// The upgraded session's limit, its plane's stated ceiling (D_SESSION_CEILING_S), handed to
+    /// this supervisor with the connection. `None`: the plane states none.
+    until: Option<tokio::time::Instant>,
 }
 
 struct Waiting {
@@ -228,6 +231,18 @@ fn stop_connection(
     if let Some(close) = close.take() {
         let _ = close.send(reason);
     }
+}
+
+/// AN UPGRADED SESSION AT ITS LIMIT (its plane's stated ceiling): the engine ends it as timed out
+/// (CR_TIMEOUT: transport-ws 1013, RFC 6455 §7.4.1), not as a failure (E_REFUSE: 1011). Its
+/// request is cancelled as for any end core decides (as at a revocation), so its unit settles
+/// once, as a cut answer billed what its plane stated.
+fn session_limit_reached(
+    ingress: &super::NativeIngress,
+    waiting: &mut VecDeque<Waiting>,
+    close: &mut Option<oneshot::Sender<u32>>,
+) {
+    stop_connection(ingress, waiting, close, CR_TIMEOUT);
 }
 
 async fn supervise(
@@ -335,6 +350,7 @@ async fn supervise(
             .iter()
             .filter_map(super::InputSlot::next_deadline)
             .min();
+        let session_limit = adopted.as_ref().and_then(|side| side.until);
         tokio::select! {
             biased;
             // A credential or grant this connection's live request was admitted on was revoked:
@@ -351,6 +367,22 @@ async fn supervise(
                 );
                 input_open = false;
                 stop_connection(&ingress, &mut waiting, &mut close, CR_REVOKED);
+            },
+            // The adopted session reached its plane's stated ceiling: the engine ends it, as timed
+            // out (CR_TIMEOUT), and its unit settles once as a cut answer.
+            () = async {
+                match session_limit {
+                    Some(until) => tokio::time::sleep_until(until).await,
+                    None => std::future::pending().await,
+                }
+            }, if close.is_some() && session_limit.is_some() => {
+                tracing::info!(
+                    listener = %native.slot,
+                    admin = native.admin.is_some(),
+                    "an upgraded session reached its plane's stated ceiling (CR_TIMEOUT)"
+                );
+                input_open = false;
+                session_limit_reached(&ingress, &mut waiting, &mut close);
             },
             () = async {
                 match request_deadline {
@@ -393,7 +425,11 @@ async fn supervise(
                                     feeds: next.feeds,
                                     inputs: next.inputs,
                                 });
-                                adopted = Some(AdoptedSide { to_plane: next.to_plane, held: None });
+                                adopted = Some(AdoptedSide {
+                                    to_plane: next.to_plane,
+                                    held: None,
+                                    until: next.until,
+                                });
                                 // No further request arrives on an adopted connection.
                                 waiting.clear();
                                 continue;
@@ -621,6 +657,31 @@ mod tests {
             InputError::Arrival(ArrivalRefusal::Cancelled),
         ] {
             assert_eq!(closed_for(&other), CR_NORMAL, "{other}");
+        }
+    }
+
+    /// AN UPGRADED SESSION AT ITS PLANE'S STATED CEILING is ended by the engine as timed out:
+    /// CR_TIMEOUT (transport-ws 1013, RFC 6455 §7.4.1), never a failure's close (E_REFUSE, 1011).
+    /// Its request is cancelled as at a revocation, so its unit settles once as a cut answer
+    /// billed what its plane stated.
+    #[tokio::test]
+    async fn an_upgraded_session_at_its_planes_ceiling_is_closed_cr_timeout() {
+        let (mut ingress, source) = super::super::tests::ingress_fixture().await;
+        let ready = ingress
+            .accept(super::super::tests::public_head(&source, 1, true), None)
+            .unwrap()
+            .unwrap();
+        let (close, mut closed) = oneshot::channel();
+        let mut close = Some(close);
+        let mut waiting = VecDeque::new();
+        session_limit_reached(&ingress, &mut waiting, &mut close);
+        assert_eq!(closed.try_recv(), Ok(CR_TIMEOUT));
+        assert!(close.is_none(), "the session is closed once");
+        let binding = ready.request.binding().clone();
+        tokio::select! {
+            biased;
+            () = binding.cancelled() => {},
+            () = std::future::ready(()) => panic!("the session's request was not cancelled"),
         }
     }
 
