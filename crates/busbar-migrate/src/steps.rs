@@ -38,8 +38,9 @@ pub(crate) const STEPS: [Step; 1] = [v0];
 /// document; 1b and 1c fold the 1.5.5 overlay 1b read into the operator's text (itself a patch
 /// edit, checked by proof one), so core's passes read the folded document as template and
 /// interpolation alike; 1d runs core's own passes, the boundary moves the installed plugins declare
-/// ([`crate::moves`]), writes the store 1.5.5 implied and reports a missing `auth:` block without
-/// writing one (#358); 1k plans the providers catalog. The result is
+/// ([`crate::moves`]), writes the store 1.5.5 implied, reports a missing `auth:` block without
+/// writing one (#358) and writes the acceptance of each listener 1.5.5 served to the network in
+/// plaintext ([`crate::carry_plaintext_listeners`], UD-22); 1k plans the providers catalog. The result is
 /// the patch writer's, over the operator's text, checked by proof one (in the writer) and proof two
 /// (interpolation parity); the boot's strict parse (proof three) judges it after the stamp. A
 /// document that is not a mapping passes as written, and the stamp and the strict parse refuse it
