@@ -60,15 +60,18 @@ fn rate_entry(model: &str) -> String {
     )
 }
 
-/// A keys-chain node over one keyed OpenAI provider at `upstream`, two pools each routing its own
-/// model, an open key and a key granted only the other pool. `headers` is the
-/// `telemetry.response_headers` block as flow YAML, or `None` to state nothing (the default).
+/// A keys-chain node over two OpenAI providers at `upstream`, two pools each routing its own
+/// model, an open key and a key granted only the other pool. The routed model's provider is
+/// keyless (a credential is never presented over the loopback's plaintext); the other pool's
+/// provider holds the planted credential (`MOCK_KEY`), so the deployment carries it. `headers` is
+/// the `telemetry.response_headers` block as flow YAML, or `None` to state nothing (the default).
 fn node(tag: &str, upstream: &Scripted, headers: Option<&str>) -> (Node, Key, Key) {
     let mut deployment = Deployment::new(tag)
-        .provider("mock", "openai", &upstream.url(""))
+        .keyless_provider("mock", "openai", &upstream.url(""))
+        .provider("keyed", "openai", &upstream.url(""))
         .env("MOCK_KEY", PROVIDER_KEY)
         .section(&format!(
-            "models:\n  {MODEL}:\n    provider: mock\n  {OTHER_MODEL}:\n    provider: mock\n"
+            "models:\n  {MODEL}:\n    provider: mock\n  {OTHER_MODEL}:\n    provider: keyed\n"
         ))
         .section(&format!(
             "pools:\n  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
