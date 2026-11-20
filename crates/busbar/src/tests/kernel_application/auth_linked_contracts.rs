@@ -77,7 +77,7 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
     let operator = busbar_kernel::config::operator_provider();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "identity-providers": {(operator): {"module": operator, "token": {"file": token_path}}},
             "auth": {"chain": [], "admin_auth": [operator], "signing_key": {"file": signing_path}},
             "store": {"module": store, "settings": settings},
