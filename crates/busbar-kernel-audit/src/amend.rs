@@ -522,10 +522,10 @@ pub trait AmendSink: Send + Sync {
     /// for all of them. A sink that can commit them together (one durable run) overrides this; the
     /// default stages each one and confirms them in order.
     fn sealed_many(&self, amendments: &[Amendment]) -> Result<AmendCommit, AmendPersistError> {
-        let mut confirmations = Vec::with_capacity(amendments.len());
-        for amendment in amendments {
-            confirmations.push(self.sealed(amendment)?);
-        }
+        let confirmations = amendments
+            .iter()
+            .map(|amendment| self.sealed(amendment))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Box::pin(async move {
             for confirmation in confirmations {
                 confirmation.await?;
@@ -670,27 +670,28 @@ impl NodeAmendments {
             let mut held = self.held();
             let mut seq = held.journal.chain.next_seq;
             let mut tail = held.journal.chain.tail_hash.clone();
-            let mut amendments = Vec::with_capacity(count);
-            for fact in facts {
-                let next = seq.checked_add(1).ok_or(AmendPersistError)?;
-                let mut amendment = Amendment {
-                    seq,
-                    body: content_access(
-                        fact.reader,
-                        fact.name,
-                        subject_of(fact.principal),
-                        OpClassId::new(fact.op_class),
-                        crate::cold::owned_fields(fact.fields),
-                        fact.wall,
-                    ),
-                    prev_hash: std::mem::take(&mut tail),
-                    hash: String::new(),
-                };
-                amendment.hash = AmendChain::digest_of(&amendment);
-                tail.clone_from(&amendment.hash);
-                seq = next;
-                amendments.push(amendment);
-            }
+            let amendments = facts
+                .map(|fact| -> Result<Amendment, AmendPersistError> {
+                    let next = seq.checked_add(1).ok_or(AmendPersistError)?;
+                    let mut amendment = Amendment {
+                        seq,
+                        body: content_access(
+                            fact.reader,
+                            fact.name,
+                            subject_of(fact.principal),
+                            OpClassId::new(fact.op_class),
+                            crate::cold::owned_fields(fact.fields),
+                            fact.wall,
+                        ),
+                        prev_hash: std::mem::take(&mut tail),
+                        hash: String::new(),
+                    };
+                    amendment.hash = AmendChain::digest_of(&amendment);
+                    tail.clone_from(&amendment.hash);
+                    seq = next;
+                    Ok(amendment)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             let sink = held.sink.as_ref().ok_or(AmendPersistError)?;
             let confirmation = sink.sealed_many(&amendments)?;
             // Commit only after exact original custody is retained; refused

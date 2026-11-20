@@ -62,14 +62,14 @@ mod native_egress_guard;
 
 /// The carriers the root assigned at boot and the account every native dial's framer session is charged to.
 pub(crate) struct Natives {
-    pub(crate) carriers: Vec<NativeCarrier>,
+    pub(crate) carriers: std::collections::BTreeMap<u32, NativeCarrier>,
     pub(crate) storage: StorageSource,
 }
 
 impl Natives {
     /// The instance that carries `carrier`, if the build assigned one.
     pub(crate) fn carrier(&self, carrier: u32) -> Option<&NativeCarrier> {
-        self.carriers.iter().find(|one| one.carrier == carrier)
+        self.carriers.get(&carrier)
     }
 }
 

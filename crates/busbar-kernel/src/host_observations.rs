@@ -75,11 +75,10 @@ struct ScopeAnswer {
 fn json_result<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, &'static str> {
     let key = wire::RESULT.as_bytes();
     let key_len = u16::try_from(key.len()).map_err(|_| REFUSED)?;
-    let mut out = Vec::with_capacity(2 + key.len() + 4 + 128);
-    out.extend_from_slice(&key_len.to_le_bytes());
-    out.extend_from_slice(key);
-    let at = out.len();
-    out.extend_from_slice(&[0; 4]);
+    let key_len_bytes = key_len.to_le_bytes();
+    let mut out = [&key_len_bytes[..], key, &[0; 4]].concat();
+    out.reserve(128);
+    let at = out.len() - 4;
     serde_json::to_writer(&mut out, value).map_err(|_| REFUSED)?;
     let Ok(len) = u32::try_from(out.len() - at - 4) else {
         // `extensions::encode` drops an entry whose value overflows its u32 length.

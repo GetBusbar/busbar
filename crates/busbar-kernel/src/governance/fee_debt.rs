@@ -282,6 +282,9 @@ struct Target {
     last: u64,
     covered: u64,
     captures: [Option<Arc<FeeCapture>>; CAPTURES_PER_TARGET],
+    /// How many leading `captures` slots are filled: slots fill in order and are never emptied, so
+    /// the next free slot is this index.
+    filled: usize,
     unresolved: bool,
 }
 
@@ -317,9 +320,10 @@ impl Target {
         if self.last <= self.covered || self.covered >= capture.cut {
             return;
         }
-        match self.captures.iter_mut().find(|slot| slot.is_none()) {
+        match self.captures.get_mut(self.filled) {
             Some(slot) => {
                 *slot = Some(capture.clone());
+                self.filled += 1;
                 self.covered = capture.cut.min(self.last);
             }
             None => self.unresolved = true,
@@ -465,6 +469,7 @@ impl FeeDebtObserver {
                 last: 0,
                 covered: 0,
                 captures: Default::default(),
+                filled: 0,
                 unresolved: false,
             });
         }

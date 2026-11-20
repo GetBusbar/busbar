@@ -120,12 +120,20 @@ impl IdentityPolicy for BindingsPolicy {
 /// an instance outside this chain can never borrow another provider's bindings.
 pub struct ChainPolicy {
     epoch: u64,
-    policies: Vec<BindingsPolicy>,
+    /// The chain's policies of its own epoch by reserved instance; the first of an instance wins.
+    policies: foldhash::HashMap<u64, BindingsPolicy>,
 }
 
 impl ChainPolicy {
     pub fn new(epoch: u64, policies: Vec<BindingsPolicy>) -> Self {
-        Self { epoch, policies }
+        let mut by_instance = foldhash::HashMap::default();
+        for policy in policies.into_iter().filter(|policy| policy.epoch == epoch) {
+            by_instance.entry(policy.instance).or_insert(policy);
+        }
+        Self {
+            epoch,
+            policies: by_instance,
+        }
     }
 }
 
@@ -136,8 +144,7 @@ impl IdentityPolicy for ChainPolicy {
 
     fn authorize(&self, instance: u64, identity: &Identity, req: &AuthIn<'_>) -> Result<(), u32> {
         self.policies
-            .iter()
-            .find(|policy| policy.instance == instance && policy.epoch == self.epoch)
+            .get(&instance)
             .ok_or(R_POLICY)?
             .authorize(instance, identity, req)
     }

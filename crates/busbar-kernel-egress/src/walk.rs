@@ -490,12 +490,16 @@ impl Walk {
         let Some(pool) = ports.pools.get(&wait.pool) else {
             return Err(pool_shed(ports, &wait.pool, &[], now, token));
         };
-        let mut waiting: Vec<DestinationId> = Vec::new();
-        for (destination, reason) in self.ctx.excluded_reasons() {
-            if matches!(reason, Unavailable::AtCapacity { .. }) && !waiting.contains(destination) {
-                waiting.push(*destination);
-            }
-        }
+        let mut seen: std::collections::BTreeSet<DestinationId> = std::collections::BTreeSet::new();
+        let waiting: Vec<DestinationId> = self
+            .ctx
+            .excluded_reasons()
+            .iter()
+            .filter(|(destination, reason)| {
+                matches!(reason, Unavailable::AtCapacity { .. }) && seen.insert(*destination)
+            })
+            .map(|(destination, _)| *destination)
+            .collect();
         if waiting.is_empty() {
             let shed = pool_shed(ports, &wait.pool, &wait.members, now, token);
             self.phase = Phase::Shed(shed.clone());

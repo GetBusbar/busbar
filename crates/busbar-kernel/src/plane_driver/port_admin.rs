@@ -123,18 +123,25 @@ pub fn serves(seats: &[PortSeat], method: &str, path: &str) -> bool {
 #[must_use]
 pub fn joined(items: Vec<ToClient>) -> (u16, HeadFields, Vec<u8>) {
     let mut head = None;
-    let mut body = Vec::new();
+    let mut body: Option<Vec<u8>> = None;
     for item in items {
         match item {
             ToClient::Head { status, fields } => {
                 head.get_or_insert((status, fields));
             }
-            ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => body.extend_from_slice(&bytes),
+            ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => {
+                // The first chunk is the body as it came; later chunks join onto it.
+                if let Some(held) = body.as_mut() {
+                    held.extend_from_slice(&bytes);
+                } else {
+                    body = Some(bytes);
+                }
+            }
             ToClient::Trailers(_) | ToClient::End => {}
         }
     }
     match head {
-        Some((status, fields)) => (status, fields, body),
+        Some((status, fields)) => (status, fields, body.unwrap_or_default()),
         None => (502, Vec::new(), Vec::new()),
     }
 }

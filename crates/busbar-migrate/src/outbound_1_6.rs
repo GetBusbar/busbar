@@ -576,7 +576,7 @@ mod tests {
         facts
     }
 
-    fn no_proxy(_: &str) -> Option<String> {
+    fn empty_env(_: &str) -> Option<String> {
         None
     }
 
@@ -617,11 +617,11 @@ mod tests {
     }
 
     #[test]
-    fn an_install_with_no_proxy_and_no_plaintext_provider_reads_nothing() {
+    fn an_install_with_an_empty_env_and_no_plaintext_provider_reads_nothing() {
         let mut report = Vec::new();
         run(
             &doc("providers:\n  cloud:\n    base_url: https://api.example.com\n"),
-            &facts(no_proxy),
+            &facts(empty_env),
             &mut report,
         );
         assert!(report.is_empty(), "{report:?}");

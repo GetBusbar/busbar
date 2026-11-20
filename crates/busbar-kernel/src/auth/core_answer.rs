@@ -96,8 +96,8 @@ fn escape_into(out: &mut Vec<u8>, text: &str) {
 /// `{"error":{"code":"<word>","message":"<text>"}}`: the envelope the admin API already answers
 /// in, so core has one error shape.
 pub fn body(word: &str, text: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(40 + word.len() + text.len());
-    out.extend_from_slice(b"{\"error\":{\"code\":\"");
+    let mut out = b"{\"error\":{\"code\":\"".to_vec();
+    out.reserve(24 + word.len() + text.len());
     escape_into(&mut out, word);
     out.extend_from_slice(b"\",\"message\":\"");
     escape_into(&mut out, text);
@@ -107,21 +107,24 @@ pub fn body(word: &str, text: &str) -> Vec<u8> {
 
 /// The `Allow` value of a methods mask: the methods it holds, in the vocabulary's order.
 pub fn allow_value(methods: u32) -> Vec<u8> {
-    let mut out = Vec::new();
-    for (bit, name) in [
+    let mut names = [
         (METHOD_GET, "GET"),
         (METHOD_HEAD, "HEAD"),
         (METHOD_POST, "POST"),
         (METHOD_PUT, "PUT"),
         (METHOD_PATCH, "PATCH"),
         (METHOD_DELETE, "DELETE"),
-    ] {
-        if methods & bit != 0 {
-            if !out.is_empty() {
-                out.extend_from_slice(b", ");
-            }
-            out.extend_from_slice(name.as_bytes());
-        }
+    ]
+    .into_iter()
+    .filter(|(bit, _)| methods & bit != 0)
+    .map(|(_, name)| name);
+    let Some(first) = names.next() else {
+        return Vec::new();
+    };
+    let mut out = first.as_bytes().to_vec();
+    for name in names {
+        out.extend_from_slice(b", ");
+        out.extend_from_slice(name.as_bytes());
     }
     out
 }
@@ -152,8 +155,8 @@ fn challenge_value(declared: &str, rejected: bool) -> Vec<u8> {
         return declared.as_bytes().to_vec();
     }
     let params = params.trim_start_matches(' ');
-    let mut out = Vec::with_capacity(declared.len() + INVALID_TOKEN.len() + 3);
-    out.extend_from_slice(scheme.as_bytes());
+    let mut out = scheme.as_bytes().to_vec();
+    out.reserve(INVALID_TOKEN.len() + params.len() + 3);
     out.push(b' ');
     out.extend_from_slice(INVALID_TOKEN);
     if !params.is_empty() {
@@ -167,8 +170,7 @@ fn challenge_value(declared: &str, rejected: bool) -> Vec<u8> {
 /// where the row was decided (the group and window of a limit). `challenge`: the route's declared
 /// challenge; used only by a row that sends one.
 pub fn answer(refusal: Refusal, row: &Row, text: &str, challenge: Option<&str>) -> CoreAnswer {
-    let mut fields: HeadFields = Vec::with_capacity(3);
-    fields.push((CONTENT_TYPE.to_vec(), JSON.to_vec()));
+    let mut fields: HeadFields = vec![(CONTENT_TYPE.to_vec(), JSON.to_vec())];
     if row.challenge {
         fields.push((
             WWW_AUTHENTICATE.to_vec(),
@@ -222,17 +224,21 @@ pub fn in_dialect(core: CoreAnswer, rendered: Vec<ToClient>) -> CoreAnswer {
     if status != core.status {
         return core;
     }
-    let mut body = Vec::new();
+    // The first body piece is the buffer the rest are appended to.
+    let mut body: Option<Vec<u8>> = None;
     for item in items {
         match item {
-            ToClient::Body(piece) => body.extend_from_slice(&piece),
+            ToClient::Body(piece) => match body.as_mut() {
+                Some(joined) => joined.extend_from_slice(&piece),
+                None => body = Some(piece),
+            },
             ToClient::End => {}
             ToClient::Head { .. } | ToClient::Msg { .. } | ToClient::Trailers(_) => return core,
         }
     }
-    if body.is_empty() {
+    let Some(body) = body.filter(|joined| !joined.is_empty()) else {
         return core;
-    }
+    };
     let content_type = fields
         .into_iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(CONTENT_TYPE))

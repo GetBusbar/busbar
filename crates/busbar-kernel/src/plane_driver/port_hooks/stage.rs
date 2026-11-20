@@ -366,8 +366,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         .find_map(|answer| answer.forward.as_ref())
         .map(|forward| Wants::from_facts(&forward.wants));
     let mut scope = super::super::RoutedScope::default();
-    let mut candidates = Vec::new();
-    if let Some(wants) = &wants {
+    let candidates = if let Some(wants) = &wants {
         let members = drive
             .members
             .as_deref_mut()
@@ -378,13 +377,19 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         let found = members
             .hook_candidates(wants)
             .ok_or(SessionError::HookPrerequisite)?;
-        for facts in found.members {
-            let lane = members
-                .hook_lane(wants, facts.idx)
-                .ok_or(SessionError::HookPrerequisite)?;
-            candidates.push(CandidateView { facts, lane });
-        }
-    }
+        found
+            .members
+            .into_iter()
+            .map(|facts| {
+                let lane = members
+                    .hook_lane(wants, facts.idx)
+                    .ok_or(SessionError::HookPrerequisite)?;
+                Ok(CandidateView { facts, lane })
+            })
+            .collect::<Result<Vec<_>, SessionError>>()?
+    } else {
+        Vec::new()
+    };
     let selection = Selection {
         route: req.route,
         pool: &scope.pool,
@@ -425,7 +430,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         held: invocation.records.clone(),
         no_unit,
     };
-    let mut ran: Vec<busbar_kernel_audit::record::HookApplied> = Vec::new();
+    let mut ran = smallvec::SmallVec::<[busbar_kernel_audit::record::HookApplied; 2]>::new();
     let result = async {
         // The stage is rewritten inside the loop, so each rewrite call is held by its own Arc.
         for at in 0..stage.selected.rewrites.len() {

@@ -250,28 +250,33 @@ impl PlaneMoney {
                 return Err(ObservationRuntimeError::Unpriced);
             }
         }
-        let mut subjects = Vec::new();
-        for lane in std::iter::once(&policy.serving_subject).chain(policy.rated_subjects.iter()) {
-            if subjects.iter().any(|s: &RatedSubject| &s.name == lane) {
-                return Err(ObservationRuntimeError::Unpriced);
-            }
-            let pricing = money.cost.card().lane_pricing(lane);
-            // An absent card cannot silently make an expensive leaf free.
-            if !pricing.card.pricing_enabled() {
-                return Err(ObservationRuntimeError::Unpriced);
-            }
-            let mut rates_nanos = BTreeMap::new();
-            for (&class, name) in &classes {
-                let ClassPrice::Nanos(rate) = pricing.class_price(name) else {
-                    return Err(ObservationRuntimeError::Unpriced);
-                };
-                rates_nanos.insert(class, rate);
-            }
-            subjects.push(RatedSubject {
-                name: lane.clone(),
-                rates_nanos,
-            });
-        }
+        let lanes = || std::iter::once(&policy.serving_subject).chain(policy.rated_subjects.iter());
+        let subjects = lanes()
+            .enumerate()
+            .map(
+                |(at, lane)| -> Result<RatedSubject, ObservationRuntimeError> {
+                    if lanes().take(at).any(|earlier| earlier == lane) {
+                        return Err(ObservationRuntimeError::Unpriced);
+                    }
+                    let pricing = money.cost.card().lane_pricing(lane);
+                    // An absent card cannot silently make an expensive leaf free.
+                    if !pricing.card.pricing_enabled() {
+                        return Err(ObservationRuntimeError::Unpriced);
+                    }
+                    let mut rates_nanos = BTreeMap::new();
+                    for (&class, name) in &classes {
+                        let ClassPrice::Nanos(rate) = pricing.class_price(name) else {
+                            return Err(ObservationRuntimeError::Unpriced);
+                        };
+                        rates_nanos.insert(class, rate);
+                    }
+                    Ok(RatedSubject {
+                        name: lane.clone(),
+                        rates_nanos,
+                    })
+                },
+            )
+            .collect::<Result<Vec<_>, _>>()?;
         let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&money.pool);
         let chain = money
             .cost
@@ -280,32 +285,35 @@ impl PlaneMoney {
         let ordinary = self
             .gov
             .budget_state(&money.cost, &money.key, money.arrived);
-        let mut budgets = Vec::new();
-        for bucket in chain.iter().filter(|b| b.applies_to_pool(pool)) {
-            let window = crate::governance::budget_window(bucket.window, money.arrived);
-            let spent = ordinary
-                .iter()
-                .find(|b| b.bucket_id == bucket.bucket_id)
-                .ok_or(ObservationRuntimeError::Unpriced)?
-                .spend_micros_at_current_rate;
-            let limit = match bucket.budget_cap {
-                Some(cap) => u128::try_from(cap)
-                    .map_err(|_| ObservationRuntimeError::Unpriced)?
-                    .checked_mul(NANOS_PER_CENT)
+        let budgets = chain
+            .iter()
+            .filter(|b| b.applies_to_pool(pool))
+            .map(|bucket| -> Result<BudgetBinding, ObservationRuntimeError> {
+                let window = crate::governance::budget_window(bucket.window, money.arrived);
+                let spent = ordinary
+                    .iter()
+                    .find(|b| b.bucket_id == bucket.bucket_id)
                     .ok_or(ObservationRuntimeError::Unpriced)?
-                    .saturating_sub(
-                        u128::try_from(spent)
-                            .map_err(|_| ObservationRuntimeError::Unpriced)?
-                            .saturating_mul(NANOS_PER_MICRO),
-                    ),
-                None => u128::MAX,
-            };
-            budgets.push(BudgetBinding {
-                id: budget_id(bucket.bucket_id, window),
-                limit_nanos: limit,
-                reserve_nanos: policy.reserve_nanos,
-            });
-        }
+                    .spend_micros_at_current_rate;
+                let limit = match bucket.budget_cap {
+                    Some(cap) => u128::try_from(cap)
+                        .map_err(|_| ObservationRuntimeError::Unpriced)?
+                        .checked_mul(NANOS_PER_CENT)
+                        .ok_or(ObservationRuntimeError::Unpriced)?
+                        .saturating_sub(
+                            u128::try_from(spent)
+                                .map_err(|_| ObservationRuntimeError::Unpriced)?
+                                .saturating_mul(NANOS_PER_MICRO),
+                        ),
+                    None => u128::MAX,
+                };
+                Ok(BudgetBinding {
+                    id: budget_id(bucket.bucket_id, window),
+                    limit_nanos: limit,
+                    reserve_nanos: policy.reserve_nanos,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let binding = Binding {
             principal: principal.principal.clone(),
             group: money.key.group.clone().unwrap_or_default(),

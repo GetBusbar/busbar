@@ -437,13 +437,7 @@ impl UnitFacts {
 /// Join `group`, `pool` and `provider` into the one sealed attribution text.
 #[must_use]
 pub fn attribution(group: &str, pool: &str, provider: &str) -> String {
-    let mut out = String::with_capacity(group.len() + pool.len() + provider.len() + 2);
-    out.push_str(group);
-    out.push(ATTRIBUTION_SEP);
-    out.push_str(pool);
-    out.push(ATTRIBUTION_SEP);
-    out.push_str(provider);
-    out
+    format!("{group}{ATTRIBUTION_SEP}{pool}{ATTRIBUTION_SEP}{provider}")
 }
 
 /// THE NODE-QUALIFIED UNIT ID (ADMIN-API-1.6 §3.4, C5): `node_<16 hex>.<32 hex>.<unit key>`.

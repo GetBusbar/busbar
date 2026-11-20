@@ -449,11 +449,11 @@ pub(crate) fn without_query_text_where(
     if !query.split('&').any(|p| named(&p)) {
         return None;
     }
-    let mut kept = String::with_capacity(query.len());
-    for (at, pair) in query.split('&').filter(|p| !named(p)).enumerate() {
-        if at > 0 {
-            kept.push('&');
-        }
+    let mut pairs = query.split('&').filter(|p| !named(p));
+    let mut kept = pairs.next().map_or_else(String::new, str::to_owned);
+    kept.reserve(query.len().saturating_sub(kept.len()));
+    for pair in pairs {
+        kept.push('&');
         kept.push_str(pair);
     }
     Some(kept)

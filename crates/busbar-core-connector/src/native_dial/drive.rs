@@ -663,9 +663,7 @@ impl NativeConnection {
 
     /// The answer's head of `stream` was handed up.
     pub(crate) fn answered(&self, stream: u64) -> bool {
-        self.streams
-            .iter()
-            .any(|one| one.id == stream && one.answered)
+        self.streams.get(&stream).is_some_and(|one| one.answered)
     }
 
     /// The engine can no longer send `stream`'s head again: its sealed values are wiped now.
@@ -717,12 +715,12 @@ impl NativeConnection {
         if let Err(failure) = self.progress(cx) {
             return Poll::Ready(Err(failure));
         }
-        let Some(at) = self.streams.iter().position(|one| one.id == stream) else {
+        let Some(open) = self.streams.get(&stream) else {
             return Poll::Ready(Err(NativeFailure::outbound(
                 "a message for a stream that is not open",
             )));
         };
-        if self.streams[at].full || self.body_room(stream) < bytes.len() {
+        if open.full || self.body_room(stream) < bytes.len() {
             return Poll::Pending;
         }
         self.wire.emitting_body(stream, bytes.len() as u64);

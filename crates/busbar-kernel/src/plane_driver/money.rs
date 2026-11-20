@@ -545,10 +545,11 @@ impl UsageFold {
 
 const SHARDS: usize = 16;
 
-#[derive(Default)]
 struct Shard {
     units: foldhash::HashMap<UnitKey, Open>,
     measurement_requests: foldhash::HashMap<UnitKey, Arc<()>>,
+    /// The count of open units over all shards, kept current by this shard's insert and remove.
+    open: Arc<std::sync::atomic::AtomicUsize>,
 }
 impl std::ops::Deref for Shard {
     type Target = foldhash::HashMap<UnitKey, Open>;
@@ -562,9 +563,29 @@ impl std::ops::DerefMut for Shard {
     }
 }
 impl Shard {
+    fn new(open: Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        Shard {
+            units: foldhash::HashMap::default(),
+            measurement_requests: foldhash::HashMap::default(),
+            open,
+        }
+    }
+
+    fn insert(&mut self, key: UnitKey, open: Open) -> Option<Open> {
+        let replaced = self.units.insert(key, open);
+        if replaced.is_none() {
+            self.open.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        replaced
+    }
+
     fn remove(&mut self, key: &UnitKey) -> Option<Open> {
         self.measurement_requests.remove(key);
-        self.units.remove(key)
+        let removed = self.units.remove(key);
+        if removed.is_some() {
+            self.open.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        removed
     }
 }
 
@@ -600,16 +621,20 @@ pub struct PlaneMoney {
     post: Arc<dyn EndPost>,
 
     units: [Mutex<Shard>; SHARDS],
+    /// The open units over all shards, the shards' own running count.
+    open: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl PlaneMoney {
     #[must_use]
     pub fn new(gov: Arc<GovState>, post: Arc<dyn EndPost>) -> Self {
+        let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         PlaneMoney {
             book: Arc::new(()),
             gov,
             post,
-            units: std::array::from_fn(|_| Mutex::new(Shard::default())),
+            units: std::array::from_fn(|_| Mutex::new(Shard::new(open.clone()))),
+            open,
         }
     }
 
@@ -1257,7 +1282,7 @@ impl PlaneMoney {
 
     #[must_use]
     pub fn open_units(&self) -> usize {
-        self.units.iter().map(|shard| locked(shard).len()).sum()
+        self.open.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn checkpoint_decoded(&self, key: UnitKey, class: busbar_contract::caps::OpClassId) {
@@ -1494,13 +1519,11 @@ impl MoneySeam for PlaneMoney {
         for shard in &self.units {
             let all = locked(shard);
             for (key, open) in all.iter() {
-                let mut reported = Vec::with_capacity(open.last.len());
-                reported.extend_from_slice(&open.last);
                 out.push(super::OpenUnitEvidence {
                     unit: *key,
                     checkpoint: open.checkpoint_id,
                     money: Arc::clone(&open.money),
-                    reported,
+                    reported: open.last.to_vec(),
                     ledgered: open.ledgered,
                     finished: open.finished,
                     grant: open.grant.clone(),

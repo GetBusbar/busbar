@@ -51,11 +51,13 @@ pub(crate) struct GrantSeat<'a> {
 struct ServedPlanes<'a> {
     nests: &'a NativeNests,
     seats: &'a [GrantSeat<'a>],
+    /// The root term each seat's plane is written under, so a term is looked up, not scanned for.
+    terms: std::collections::BTreeSet<&'a str>,
 }
 
 impl busbar_kernel::hook_child::ServingPlanes for ServedPlanes<'_> {
     fn declares_term(&self, term: &str) -> bool {
-        self.seats.iter().any(|seat| seat.term == term)
+        self.terms.contains(term)
     }
 
     fn routes_serving(&self, term: &str, operation: &str, target: &str, member: &str) -> Vec<bool> {
@@ -96,7 +98,11 @@ impl NativeNests {
     ) -> Result<(), String> {
         let mut grants: Vec<_> = grants.into_iter().collect();
         grants.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        let planes = ServedPlanes { nests: self, seats };
+        let planes = ServedPlanes {
+            nests: self,
+            seats,
+            terms: seats.iter().map(|seat| seat.term).collect(),
+        };
         for (hook, grant) in grants {
             busbar_kernel::hook_child::check_grant(hook, grant, &planes)?;
         }

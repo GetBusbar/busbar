@@ -337,10 +337,10 @@ impl SpendCustody {
 
 /// One item, its detail written once into its own buffer (a cold exit path).
 fn item(kind: &'static str, detail: std::fmt::Arguments<'_>) -> CustodyItem {
-    use std::fmt::Write as _;
-    let mut text = String::new();
-    let _ = text.write_fmt(detail);
-    CustodyItem { kind, detail: text }
+    CustodyItem {
+        kind,
+        detail: std::fmt::format(detail),
+    }
 }
 
 /// A persisted revision, or `none`.

@@ -2022,11 +2022,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             .and_then(|pending| pending.admitted())
             .is_some_and(|unit| unit.selected.is_some())
             && usage.last().iter().any(|report| {
-                !self
-                    .declaration
-                    .classes
-                    .iter()
-                    .any(|class| class.class == report.class)
+                !usage.declares(&report.class)
                     || super::usage::scaled(report.amount, report.scale).is_none()
             })
         {

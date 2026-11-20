@@ -263,7 +263,7 @@ impl FrozenGuard {
 /// listener and media listener) and the addresses those listeners are bound to.
 #[derive(Debug, Default)]
 pub(crate) struct OwnNode {
-    pub(crate) ports: Vec<u16>,
+    pub(crate) ports: foldhash::HashSet<u16>,
     pub(crate) ips: foldhash::HashSet<IpAddr>,
 }
 

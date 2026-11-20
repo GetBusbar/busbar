@@ -266,9 +266,12 @@ impl Candidates {
             self.live = front;
             return;
         }
-        let mut own = Vec::with_capacity(live);
-        own.extend(self.iter().filter(|candidate| keeps(candidate)).cloned());
-        *self = Self::new(own);
+        *self = Self::new(
+            self.iter()
+                .filter(|candidate| keeps(candidate))
+                .cloned()
+                .collect(),
+        );
     }
 }
 

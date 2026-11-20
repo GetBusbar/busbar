@@ -729,10 +729,10 @@ enum Handle {
 #[must_use]
 pub fn handle_scope(handle: &[u8]) -> [u8; 32] {
     const DOMAIN: &[u8] = b"\xffbusbar.anonymous-handle\x00";
-    let mut framed = Vec::with_capacity(DOMAIN.len() + handle.len());
-    framed.extend_from_slice(DOMAIN);
-    framed.extend_from_slice(handle);
-    Sha256::digest(&framed)
+    let mut hasher = Sha256::new();
+    hasher.update(DOMAIN);
+    hasher.update(handle);
+    hasher.finalize()
 }
 
 /// The verified principal an intent runs as: its ID_SUBJECT text and the ID_* identity records it was admitted with.

@@ -32,10 +32,8 @@ const LINE_OUTPUT_QUEUE_CAPACITY: usize = 16;
 /// `bytes`, already judged [`one_line`], as one newline-terminated output line: allocated here at its final
 /// size, moved to the writer, and freed by the writer once it is written.
 fn output_line(bytes: &[u8]) -> Vec<u8> {
-    let mut line = Vec::with_capacity(bytes.len() + 1);
-    line.extend_from_slice(bytes);
-    terminate(&mut line);
-    line
+    let terminator: &[u8] = if bytes.ends_with(b"\n") { b"" } else { b"\n" };
+    [bytes, terminator].concat()
 }
 
 #[derive(Default)]

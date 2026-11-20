@@ -185,12 +185,7 @@ pub(crate) fn received_at(public: &str, path: &str) -> Option<String> {
     if !path.starts_with('/') || path.contains(['?', '#']) {
         return None;
     }
-    let mut url = String::with_capacity(scheme.len() + 3 + authority.len() + path.len());
-    url.push_str(scheme);
-    url.push_str("://");
-    url.push_str(authority);
-    url.push_str(path);
-    Some(url)
+    Some([scheme, "://", authority, path].concat())
 }
 
 /// What the issuer's verdict on a DPoP presentation means to admission: only a live grant whose
@@ -243,21 +238,21 @@ pub(crate) fn as_bearer(
     bearer.push_str(BEARER);
     bearer.push(' ');
     bearer.push_str(token);
-    let mut fields: Vec<(&str, &[u8])> = Vec::new();
-    fields
-        .try_reserve_exact(original.headers().len())
-        .map_err(|_| DataRefused::Capacity)?;
-    for (name, value) in original.headers() {
-        if name.eq_ignore_ascii_case(DPOP) {
-            continue;
-        }
-        if name.eq_ignore_ascii_case(AUTHORIZATION) {
-            fields.push((name, bearer.as_str().as_bytes()));
-        } else {
-            fields.push((name, value));
-        }
-    }
-    ChargedRequestSnapshot::restate_headers(original, fields.iter().copied())
+    let kept = original
+        .headers()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case(DPOP))
+        .count();
+    let restated = original
+        .headers()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case(DPOP))
+        .map(|(name, value)| {
+            if name.eq_ignore_ascii_case(AUTHORIZATION) {
+                (name, bearer.as_str().as_bytes())
+            } else {
+                (name, value)
+            }
+        });
+    ChargedRequestSnapshot::restate_headers(original, restated, kept)
         .map_err(|_| DataRefused::Capacity)
 }
 

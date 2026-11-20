@@ -205,31 +205,34 @@ impl PhysicalPlan {
         }
         // Match complete sealed lines, including predicates, auth and upgrades. Every
         // sealed line has exactly one binding; no partial candidate is published.
-        let mut ordered = Vec::with_capacity(routes.len());
         let mut remaining: Vec<_> = routes.into_iter().map(Some).collect();
-        for line in guests.lines() {
-            let mut matches = remaining.iter().enumerate().filter_map(|(at, route)| {
-                route
-                    .as_ref()
-                    .filter(|route| &route.line == line)
-                    .map(|_| at)
-            });
-            let at = matches.next().ok_or(BindError::Routes)?;
-            if matches.next().is_some() {
-                return Err(BindError::Routes);
-            }
-            ordered.push(Arc::new(
-                remaining
-                    .get_mut(at)
-                    .and_then(Option::take)
-                    .ok_or(BindError::Routes)?,
-            ));
-        }
+        let ordered = guests
+            .lines()
+            .iter()
+            .map(|line| {
+                let mut matches = remaining.iter().enumerate().filter_map(|(at, route)| {
+                    route
+                        .as_ref()
+                        .filter(|route| &route.line == line)
+                        .map(|_| at)
+                });
+                let at = matches.next().ok_or(BindError::Routes)?;
+                if matches.next().is_some() {
+                    return Err(BindError::Routes);
+                }
+                Ok(Arc::new(
+                    remaining
+                        .get_mut(at)
+                        .and_then(Option::take)
+                        .ok_or(BindError::Routes)?,
+                ))
+            })
+            .collect::<Result<Box<[Arc<RouteBinding>]>, BindError>>()?;
         Ok(Self {
             slot,
             transport,
             guests,
-            routes: ordered.into_boxed_slice(),
+            routes: ordered,
             unrouted: None,
         })
     }

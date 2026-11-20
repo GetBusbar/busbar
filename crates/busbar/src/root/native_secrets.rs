@@ -187,9 +187,15 @@ impl SecretAxis for NativeSecrets {
         let opened = self.opened.load_full().ok_or_else(|| {
             format!("secret module '{module}' is admitted but no secret instance is open yet")
         })?;
+        let mut words = BTreeMap::new();
+        for sugar in self.sugars().iter().filter(|sugar| sugar.answers(module)) {
+            words
+                .entry(sugar.setting.clone())
+                .or_insert_with(|| sugar.word.clone());
+        }
         Ok(Arc::new(Calls {
             module: module.to_owned(),
-            sugars: self.sugars(),
+            words,
             opened,
         }))
     }
@@ -215,8 +221,9 @@ impl SecretAxis for NativeSecrets {
 /// One module's resolution through custody.
 struct Calls {
     module: String,
-    /// The admitted shorthand, to name a refused reference as the operator wrote it (`env:VAR`).
-    sugars: Sugars,
+    /// The admitted shorthand words this module answers to, keyed by the setting each lands under, to name a
+    /// refused reference as the operator wrote it (`env:VAR`).
+    words: BTreeMap<String, String>,
     opened: Arc<Opened>,
 }
 
@@ -256,10 +263,9 @@ impl Calls {
             .filter(|only| only.len() == 1)
             .and_then(|only| only.into_iter().next())
             .and_then(|(key, value)| {
-                self.sugars
-                    .iter()
-                    .find(|sugar| sugar.answers(&self.module) && sugar.setting == key)
-                    .map(|sugar| format!("secret {}:{value}", sugar.word))
+                self.words
+                    .get(&key)
+                    .map(|word| format!("secret {word}:{value}"))
             })
             .unwrap_or_else(|| format!("secret module '{}'", self.module))
     }

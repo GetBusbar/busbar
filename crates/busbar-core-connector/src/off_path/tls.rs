@@ -27,7 +27,8 @@ use rustls::{RootCertStore, ServerConfig};
 
 use crate::tls::client::{BadAnchors, BadClientIdentity, PinnedKeyVerifier};
 use crate::tls::store::{
-    Anchor, Base, CacheKey, ConfigCache, Entry, EnvFn, Matcher, TrustRefusal, TrustStore,
+    Anchor, Base, CacheKey, ConfigCache, Entry, EnvFn, IdentityIndex, Matcher, TrustRefusal,
+    TrustStore,
 };
 use crate::tls::{FailClosed, Identity, Tls, ALPN_OFFER};
 
@@ -584,6 +585,7 @@ impl TrustStore {
                 Matcher::Under(_) => {}
             }
         }
+        let identity = IdentityIndex::of(&entries);
         Ok(Self {
             default: cfg.is_default(),
             base,
@@ -591,6 +593,7 @@ impl TrustStore {
             entries,
             plain_names,
             plain_ips,
+            identity,
             withdrawn: RwLock::default(),
             generation: std::sync::atomic::AtomicU64::new(0),
             cache: Mutex::default(),

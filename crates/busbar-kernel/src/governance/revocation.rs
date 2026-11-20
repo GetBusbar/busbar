@@ -92,7 +92,17 @@ pub struct RevocationCut {
     /// The admitted expiries of the live watches that carry one: (watch id, deadline, subject).
     /// Empty (no allocation) until a request admitted on an expiring key is watched; an entry
     /// goes with its watch.
-    expiries: Mutex<Vec<(u64, Instant, Arc<str>)>>,
+    expiries: Mutex<Expiries>,
+}
+
+/// The admitted expiries of one connection's live watches, ordered by deadline with a lookup by
+/// watch id, so the earliest is read, and one removed, without a scan.
+#[derive(Default)]
+struct Expiries {
+    /// (deadline, watch id) to subject: the first entry is the earliest deadline.
+    by_deadline: std::collections::BTreeMap<(Instant, u64), Arc<str>>,
+    /// Watch id to its deadline.
+    by_id: std::collections::BTreeMap<u64, Instant>,
 }
 
 impl RevocationCut {
@@ -124,8 +134,12 @@ impl RevocationCut {
         };
         let earlier = {
             let mut expiries = self.expiries.lock().unwrap_or_else(|e| e.into_inner());
-            let earlier = expiries.iter().all(|(_, held, _)| at < *held);
-            expiries.push((id, at, subject.into()));
+            let earlier = match expiries.by_deadline.first_key_value() {
+                Some(((held, _), _)) => at < *held,
+                None => true,
+            };
+            expiries.by_deadline.insert((at, id), subject.into());
+            expiries.by_id.insert(id, at);
             earlier
         };
         if earlier {
@@ -136,12 +150,8 @@ impl RevocationCut {
 
     fn forget_expiry(&self, id: u64) {
         let mut expiries = self.expiries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(at) = expiries.iter().position(|(watch, _, _)| *watch == id) {
-            expiries.swap_remove(at);
-        }
-        if expiries.is_empty() {
-            // Release the block with the last expiring request (allocate, use, release).
-            *expiries = Vec::new();
+        if let Some(at) = expiries.by_id.remove(&id) {
+            expiries.by_deadline.remove(&(at, id));
         }
     }
 
@@ -162,9 +172,9 @@ impl RevocationCut {
                 .expiries
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .min_by_key(|(_, at, _)| *at)
-                .map(|(_, at, subject)| (*at, Arc::clone(subject)));
+                .by_deadline
+                .first_key_value()
+                .map(|((at, _), subject)| (*at, Arc::clone(subject)));
             match next {
                 None => self.fired.notified().await,
                 Some((at, subject)) => {
