@@ -288,7 +288,11 @@ fn log_filter_key_in_the_config_yields_that_filter() {
     assert_eq!(view.configured_log(), Some("debug"));
     let (control, warnings) = LogControl::start(None, false);
     assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(hint(&control.current()), LevelFilter::INFO, "before the config");
+    assert_eq!(
+        hint(&control.current()),
+        LevelFilter::INFO,
+        "before the config"
+    );
     assert_eq!(control.apply_configured(view.configured_log()), None);
     assert_eq!(hint(&control.current()), LevelFilter::DEBUG);
     let shown = control.view(view.configured_log());
@@ -311,7 +315,11 @@ fn log_filter_flag_overrides_the_key_and_a_reload_does_not_replace_it() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(hint(&control.current()), LevelFilter::WARN);
     for configured in ["debug", "trace", "debgu"] {
-        assert_eq!(control.apply_configured(Some(configured)), None, "{configured}");
+        assert_eq!(
+            control.apply_configured(Some(configured)),
+            None,
+            "{configured}"
+        );
         assert_eq!(hint(&control.current()), LevelFilter::WARN, "{configured}");
     }
     let shown = control.view(Some("trace"));
@@ -352,7 +360,11 @@ fn log_filter_ignores_rust_log_and_says_so_once_without_its_value() {
 #[test]
 fn log_filter_misspelt_key_is_info_and_one_warning_and_the_boot_proceeds() {
     let view = generation_view(&format!("{DOC}log: debgu\n"));
-    assert_eq!(view.configured_log(), Some("debgu"), "the document is not refused");
+    assert_eq!(
+        view.configured_log(),
+        Some("debgu"),
+        "the document is not refused"
+    );
     let (control, _) = LogControl::start(None, false);
     let warning = control
         .apply_configured(view.configured_log())
@@ -389,11 +401,7 @@ fn log_filter_swap_reaches_the_live_console_layer() {
     #[derive(Clone, Default)]
     struct Count(std::sync::Arc<AtomicUsize>);
     impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Count {
-        fn on_event(
-            &self,
-            _: &tracing::Event<'_>,
-            _: tracing_subscriber::layer::Context<'_, S>,
-        ) {
+        fn on_event(&self, _: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -408,7 +416,11 @@ fn log_filter_swap_reaches_the_live_console_layer() {
     assert_eq!(seen.0.load(Ordering::Relaxed), 0, "info skips debug");
     assert_eq!(control.apply_configured(Some("debug")), None);
     probe();
-    assert_eq!(seen.0.load(Ordering::Relaxed), 1, "debug is written after the swap");
+    assert_eq!(
+        seen.0.load(Ordering::Relaxed),
+        1,
+        "debug is written after the swap"
+    );
     assert_eq!(control.apply_configured(Some("warn")), None);
     probe();
     assert_eq!(seen.0.load(Ordering::Relaxed), 1, "warn skips it again");
