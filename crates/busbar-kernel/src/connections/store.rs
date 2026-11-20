@@ -453,7 +453,7 @@ impl<R: PluginRecords> StoreConnections<R> {
     /// Round 22: core mints `code_verifier` (32 random bytes, base64url), its S256 `code_challenge`, the state key
     /// and the nonce with [`super::pkce`] (on `busbar_crypto::fill`/`digest`), passes L_CODE_CHALLENGE and
     /// L_NONCE on BEGIN, keeps the verifier and nonce in its own login state beside the plugin's STATE (core
-    /// custody, encrypted, TTL as hosted_login's cookie), and passes L_CODE_VERIFIER and L_NONCE on COMPLETE.
+    /// custody, encrypted, TTL as the hosted login cookie's), and passes L_CODE_VERIFIER and L_NONCE on COMPLETE.
     pub fn begin<'a>(
         &'a self,
         who: &'a Caller<'_>,
