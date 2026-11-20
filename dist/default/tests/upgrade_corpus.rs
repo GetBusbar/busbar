@@ -195,11 +195,11 @@ mod corpus {
         Ok(())
     }
 
-    /// The codes a refusal names: each listed error (`- BUSBAR-NNNN: ...`), else the one error line's
-    /// own code (`[error] BUSBAR-NNNN: ...`).
+    /// The codes a refusal names: the first code of each listed error (`- BUSBAR-NNNN: ...`, or
+    /// `- <text> (BUSBAR-NNNN): ...`), else the one error line's own code (`[error] BUSBAR-NNNN: ...`).
     fn refusal_codes(stderr: &str) -> Vec<String> {
         let code = |text: &str| -> Option<String> {
-            let rest = text.strip_prefix("BUSBAR-")?;
+            let rest = &text[text.find("BUSBAR-")? + "BUSBAR-".len()..];
             let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
             (!digits.is_empty()).then(|| format!("BUSBAR-{digits}"))
         };
