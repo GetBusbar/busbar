@@ -331,3 +331,7 @@ pub enum FaultReason {
     /// USAGE it may not keep; §8.6): charged by the host, not found by the adapter's decode.
     OnceRule,
 }
+
+#[cfg(test)]
+#[path = "settings_words_tests.rs"]
+mod settings_words_tests;
