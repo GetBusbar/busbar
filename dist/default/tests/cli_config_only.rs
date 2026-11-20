@@ -50,14 +50,21 @@ store: {{ module: memory }}
 identity-providers:
   admin-tokens: {{ module: admin-tokens, settings: {{ sha256: "{digest}" }} }}
 auth:
-  chain: []
+  chain: [anonymous]
   admin_auth: [admin-tokens]
+  role_bindings:
+    anonymous:
+      "*": {{ allowed_pools: [test-model] }}
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
 models:
-  test-model:
+  test-model-backend:
     provider: mock
+pools:
+  test-model:
+    members:
+      - {{ model: test-model-backend }}
 llm:
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 "#
