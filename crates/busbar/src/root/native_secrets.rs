@@ -173,6 +173,7 @@ impl SecretAxis for NativeSecrets {
         })?;
         Ok(Arc::new(Calls {
             module: module.to_owned(),
+            sugars: self.sugars(),
             opened,
         }))
     }
@@ -198,6 +199,8 @@ impl SecretAxis for NativeSecrets {
 /// One module's resolution through custody.
 struct Calls {
     module: String,
+    /// The admitted shorthand, to name a refused reference as the operator wrote it (`env:VAR`).
+    sugars: Sugars,
     opened: Arc<Opened>,
 }
 
