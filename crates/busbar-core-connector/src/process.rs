@@ -398,13 +398,20 @@ impl OneJudge {
         let pin = |v: &Admitted| v.as_ref().map(|(at, _)| *at).map_err(|r| r.verdict);
         let pended: Box<dyn FnOnce(Admitted) + Send> = Box::new(move |v| {
             let own = Arc::clone(&later.read().expect("own ports"));
-            let also = match &v {
-                Ok((at, addrs)) => crate::off_path::process::also_reachable(*at, addrs, |a| {
-                    not_the_node(class, &own, Ok(a)).is_ok()
-                }),
+            let pinned = not_the_node(class, &own, pin(&v));
+            // The other addresses (not the pin, none the node itself), kept in the resolver's
+            // own list, in its order: nothing is copied.
+            let also = match v {
+                Ok((at, mut addrs)) => {
+                    addrs.retain(|ip| {
+                        let other = SocketAddr::new(*ip, at.port());
+                        other != at && not_the_node(class, &own, Ok(other)).is_ok()
+                    });
+                    addrs
+                }
                 Err(_) => Vec::new(),
             };
-            done(not_the_node(class, &own, pin(&v)), also);
+            done(pinned, also);
         });
         judging(pended).map(|v| {
             let own = Arc::clone(&self.own.read().expect("own ports"));
