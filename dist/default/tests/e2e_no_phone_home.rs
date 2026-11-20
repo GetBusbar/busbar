@@ -46,7 +46,7 @@ const INSIDE: &str = "BUSBAR_E2E_NO_PHONE_HOME_INSIDE";
 const REPORT: &str = "BUSBAR_E2E_NO_PHONE_HOME_REPORT";
 
 /// The red proof of case 2: when true the config adds one provider pointed at the catch-all.
-const RED_PROOF: bool = true;
+const RED_PROOF: bool = false;
 
 const ADMIN_TOKEN: &str = "e2e-no-phone-home-admin";
 
