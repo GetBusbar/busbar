@@ -12,7 +12,7 @@
 use crate::test_common as common;
 
 use busbar_kernel::auth::native_chain::{NativeChain, NativePreparedAnswer};
-use busbar_kernel::auth::{AuthMiddleware, ChainVerdict};
+use busbar_kernel::auth::AuthMiddleware;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -66,6 +66,10 @@ async fn open(
             serde_json::json!({ "module": module, "settings": settings }),
         );
         chain.push(name.to_owned());
+    }
+    if chain.is_empty() {
+        // No provider: the deployment is the named open relay (an empty chain is refused).
+        chain.push(busbar_kernel::auth::native_chain::ANONYMOUS.to_owned());
     }
     // The battery's identity provider is a loopback JWKS: the one allowance 1.6.0 has for a
     // private identity provider is the private-address refusal off (docs/configuration.md
