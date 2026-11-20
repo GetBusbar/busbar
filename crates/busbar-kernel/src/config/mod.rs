@@ -356,6 +356,17 @@ fn mapping_key_repr(key: &busbar_contract::yaml::Value) -> String {
 /// The resolved providers by name (`RootCfg::providers`).
 pub type ResolvedProviders = foldhash::HashMap<String, ResolvedProvider>;
 
+/// The issuer settings block its owner ACCEPTED ([`crate::issuer::seam::IssuerSeam::check`]), carried
+/// by `RootCfg`: the opaque block itself, the secret references the owner listed in it, and the
+/// admin listener's origin (or why busbar cannot know it, which the owner judges: it is not a
+/// configuration error). `resolve` makes one only from a block that passed.
+#[derive(Debug)]
+pub struct CheckedIssuance {
+    pub block: busbar_contract::yaml::Value,
+    pub secret_refs: Vec<(String, SecretRef)>,
+    pub admin_origin: Result<String, String>,
+}
+
 /// The fully-resolved runtime config. NOT deserialized from YAML: the on-disk shape is `DeployCfg`
 /// (+ provider definitions), and `RootCfg` is constructed exclusively by [`resolve`]. It therefore
 /// carries no `Deserialize` derive and no field-level serde defaults — those would be inert, and
@@ -387,10 +398,10 @@ pub struct RootCfg {
     pub endpoint_resources:
         std::collections::HashMap<&'static str, std::sync::Arc<dyn std::any::Any + Send + Sync>>,
     /// The `oauth_as:` block, OPAQUE to the kernel, or `None` when this deployment is not an
-    /// authorization server. It was handed to its owner (`oauth_as::seam::AsPlaneSeam::check`) and
+    /// authorization server. It was handed to its owner (`issuer::seam::IssuerSeam::check`) and
     /// accepted by `resolve`, so a value here is a block the owner has already validated, with the
     /// secret references the owner listed in it.
-    pub oauth_as: Option<crate::oauth_as::seam::CheckedAsBlock>,
+    pub oauth_as: Option<CheckedIssuance>,
     /// EVERY REGISTERED PLANE'S DECLARED SECTION this document writes, by config section, carried
     /// through `resolve` VERBATIM.
     ///
@@ -878,7 +889,7 @@ pub struct DeployCfg {
     pub log: Option<String>,
     /// `oauth_as:` — busbar AS an OAuth 2.1 authorization server, for the deployment that has no
     /// identity provider (or has one that will not do dynamic registration). ABSENT BY DEFAULT, and
-    /// absent means nothing is built: see `crate::oauth_as`.
+    /// absent means nothing is built: see `crate::issuer`.
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub oauth_as: Option<busbar_contract::yaml::Value>,
     /// TLS/mTLS for the management-surface listener (only meaningful with `admin_listen`). Its own
@@ -1794,16 +1805,12 @@ pub fn resolve_with_provider_planes(
     for line in &deploy.carried {
         tracing::warn!("{line}");
     }
-    for name in deploy
-        .plane_rate_cards
-        .keys()
-        .chain(
-            deploy
-                .plane_rate_cards
-                .values()
-                .flat_map(|card| card.keys()),
-        )
-    {
+    for name in deploy.plane_rate_cards.keys().chain(
+        deploy
+            .plane_rate_cards
+            .values()
+            .flat_map(|card| card.keys()),
+    ) {
         if name.chars().any(char::is_control) {
             errors
                 .push("rate_card lane and plane names must not contain control characters".into());
@@ -2054,31 +2061,30 @@ pub fn resolve_with_provider_planes(
         .clone()
         .filter(|block| !block.is_null())
         .and_then(|block| {
-            let Some(seam) = crate::oauth_as::seam::seam() else {
-                errors.push(coded::config_section_invalid("oauth_as: configured, but the authorization-server plane (busbar-core-oauth2) \
-                     is not linked into this binary"
-                        ).into());
+            let Some(seam) = crate::issuer::seam::seam() else {
+                errors.push(
+                    coded::config_section_invalid(
+                        "oauth_as: configured, but this binary links no issuer of core \
+                         credentials (busbar-core-oauth2)",
+                    )
+                    .into(),
+                );
                 return None;
             };
-            let checked = (seam.check)(&block);
-            // #140: the operator approval pages live on the admin listener, and the authorization
-            // server publishes that listener's address, which busbar knows only when it is loopback.
-            let admin_origin = crate::oauth_as::seam::admin_origin(
-                &deploy.admin_listen,
-                deploy.admin_tls.is_some(),
-            );
-            match (checked, admin_origin) {
-                (Ok(secret_refs), Ok(admin_origin)) => {
-                    Some(crate::oauth_as::seam::CheckedAsBlock {
-                        block,
-                        secret_refs,
-                        admin_origin,
-                    })
-                }
-                (checked, admin_origin) => {
-                    for e in [checked.err(), admin_origin.err()].into_iter().flatten() {
-                        errors.push(coded::config_section_invalid(e).into());
-                    }
+            match (seam.check)(&block) {
+                Ok(secret_refs) => Some(CheckedIssuance {
+                    block,
+                    secret_refs,
+                    // #140: the operator approval pages live on the admin listener, whose address
+                    // busbar knows only when it is loopback. An unknown one is the owner's to
+                    // judge (it refuses the flows that need the pages), never a boot refusal.
+                    admin_origin: crate::issuer::seam::admin_origin(
+                        &deploy.admin_listen,
+                        deploy.admin_tls.is_some(),
+                    ),
+                }),
+                Err(refused) => {
+                    errors.push(coded::config_section_invalid(refused).into());
                     None
                 }
             }
@@ -2118,17 +2124,14 @@ pub fn resolve_with_provider_planes(
             errors.push(coded::config_provider_protocol_unknown(refusal).into());
         }
     }
-    let catalogs = match crate::plane_driver::provider_catalog::resolve(
-        deploy,
-        &resolved_providers,
-        planes,
-    ) {
-        Ok(catalogs) => catalogs,
-        Err(refused) => {
-            errors.extend(refused);
-            Default::default()
-        }
-    };
+    let catalogs =
+        match crate::plane_driver::provider_catalog::resolve(deploy, &resolved_providers, planes) {
+            Ok(catalogs) => catalogs,
+            Err(refused) => {
+                errors.extend(refused);
+                Default::default()
+            }
+        };
 
     if errors.is_empty() {
         let security = deploy.security.clone().unwrap_or_default();
