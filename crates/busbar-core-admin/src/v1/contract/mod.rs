@@ -1026,13 +1026,14 @@ pub struct UsageView {
     )]
     pub rate_card_version: Option<String>,
     pub total: UsageBreakdown,
-    /// Per-(model, provider) aggregation: cost attribution by model (the FinOps unit).
-    pub by_model: Vec<ModelUsageView>,
-    /// Per-key aggregation (same raw-split shape). CAPPED at the top 1000 rows by spend (the
+    /// Per-(member, provider) aggregation: cost attribution by the member of the plane's walk
+    /// kind that served (the FinOps unit).
+    pub by_member: Vec<MemberUsageView>,
+    /// Per-key aggregation (same class shape). CAPPED at the top 1000 rows by spend (the
     /// FinOps-relevant ordering); `by_key_truncated` says the cap fired, never a silent cut.
     pub by_key: Vec<KeyUsageView>,
     /// True when `by_key` was truncated to the cap (a deployment with more active keys than the
-    /// cap). `by_model` is never capped (bounded by the configured model fleet).
+    /// cap). `by_member` is never capped (bounded by the configured members).
     pub by_key_truncated: bool,
     /// The summed remainder BEYOND the `by_key` cap, present exactly when `by_key_truncated`, so
     /// every unit of consumption is attributable at least to "others" (FinOps completeness:
@@ -1095,52 +1096,49 @@ pub struct ClassUsage {
 }
 
 /// The raw consumption counts + the derived spend estimate: the one shape shared by `total`,
-/// `by_model` rows, and `by_key` rows, so a consumer writes ONE aggregation reader.
+/// `by_member` rows, and `by_key` rows, so a consumer writes ONE aggregation reader.
+///
+/// The four `tokens_*` members are read-path accounting only (the legacy ledger columns the
+/// pricing reads, and their derived totals); they are never served. Every counted class,
+/// those four included under their unit words, is served in `classes` (D3, D4b).
 #[derive(Debug, Clone, Default, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct UsageBreakdown {
-    /// Uncached input tokens (normalized additive-cache convention).
-    #[cfg_attr(
-        feature = "openapi-schema",
-        schemars(with = "f64", extend("x-busbar-count-scale" = 6))
-    )]
+    #[serde(skip)]
+    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
     pub tokens_input: busbar_contract::count::Count,
-    #[cfg_attr(
-        feature = "openapi-schema",
-        schemars(with = "f64", extend("x-busbar-count-scale" = 6))
-    )]
+    #[serde(skip)]
+    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
     pub tokens_output: busbar_contract::count::Count,
-    #[cfg_attr(
-        feature = "openapi-schema",
-        schemars(with = "f64", extend("x-busbar-count-scale" = 6))
-    )]
+    #[serde(skip)]
+    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
     pub tokens_cache_read: busbar_contract::count::Count,
-    #[cfg_attr(
-        feature = "openapi-schema",
-        schemars(with = "f64", extend("x-busbar-count-scale" = 6))
-    )]
+    #[serde(skip)]
+    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
     pub tokens_cache_creation: busbar_contract::count::Count,
     pub requests: u64,
     /// Busbar's derived cost estimate in MICRO-units of the ABSTRACT cost unit (1e-6 unit -
     /// integer math, sub-cent precise, no float drift), recomputed at read time from the counts x
     /// the dated rate-card history (each row priced at the card in force at its own instant, plus
     /// the flat per-request fee). A JSON integer, truncated toward zero from the exact sum of the
-    /// rows this object covers (so the figures of `total`, `by_model[]` and `by_key[]` are each
+    /// rows this object covers (so the figures of `total`, `by_member[]` and `by_key[]` are each
     /// truncated apart). Busbar attaches no currency - the rate card's numbers are whatever unit
     /// the operator priced in; display/denomination is entirely the consumer's concern. A consumer
-    /// with its own per-model catalog recomputes from the raw token split instead.
+    /// with its own price catalog recomputes from the raw class counts instead.
     pub spend_micros: i64,
-    /// Every ledgered class outside the reserved token split, keyed by class name ([`ClassUsage`]).
-    /// Includes open classes from every provider and plane. Absent when the row carries none.
+    /// Every ledgered raw class, keyed by the class name the plane declared ([`ClassUsage`]), with
+    /// its count and its cost. Classes are disjoint; a plane's declared parent totals are not
+    /// repeated here. Absent when the row carries none.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub classes: std::collections::BTreeMap<String, ClassUsage>,
 }
 
-/// One (model, provider) row of the per-model aggregation.
+/// One (member, provider) row of the per-member aggregation.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct ModelUsageView {
-    pub model: String,
+pub struct MemberUsageView {
+    /// The member of the plane's walk kind the row was ledgered under.
+    pub member: String,
 
     #[serde(rename = "provider")]
     pub upstream: String,
@@ -1189,7 +1187,7 @@ pub struct UsageSeriesRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    pub member: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// The engine kind id of the row's instance.
@@ -1209,14 +1207,6 @@ pub struct UsageSeriesRow {
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct SeriesUsage {
-    #[cfg_attr(feature = "openapi-schema", schemars(with = "f64", extend("x-busbar-count-scale" = 6)))]
-    pub tokens_input: busbar_contract::count::Count,
-    #[cfg_attr(feature = "openapi-schema", schemars(with = "f64", extend("x-busbar-count-scale" = 6)))]
-    pub tokens_output: busbar_contract::count::Count,
-    #[cfg_attr(feature = "openapi-schema", schemars(with = "f64", extend("x-busbar-count-scale" = 6)))]
-    pub tokens_cache_read: busbar_contract::count::Count,
-    #[cfg_attr(feature = "openapi-schema", schemars(with = "f64", extend("x-busbar-count-scale" = 6)))]
-    pub tokens_cache_creation: busbar_contract::count::Count,
     pub requests: u64,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub classes: std::collections::BTreeMap<String, ClassUsage>,
@@ -1227,10 +1217,6 @@ pub struct SeriesUsage {
 impl SeriesUsage {
     pub fn of(b: UsageBreakdown, priced: bool) -> Self {
         Self {
-            tokens_input: b.tokens_input,
-            tokens_output: b.tokens_output,
-            tokens_cache_read: b.tokens_cache_read,
-            tokens_cache_creation: b.tokens_cache_creation,
             requests: b.requests,
             classes: b.classes,
             spend_micros: priced.then_some(b.spend_micros),

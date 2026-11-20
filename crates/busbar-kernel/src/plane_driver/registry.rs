@@ -98,10 +98,132 @@ impl BootCtx {
     }
 }
 
-static BUILTIN_PLANE_DECLS: &[&PlaneDecl] = &[];
+/// WHAT ONE ADMITTED PLANE IMAGE STATED AT DESCRIBE, as the composition root read it (R19): its
+/// row in [`plane_decls`] is built from these facts alone, whatever the image's arrival (linked or
+/// dropped in). Core names no plane here: every word is the image's own or its instance name.
+#[derive(Clone, Copy, Debug)]
+pub struct DescribedPlane<'a> {
+    /// The instance name the image is admitted as: the plane's registry key.
+    pub instance: &'a str,
+    /// The config key its block is read under (`config::recognizer::section_key`).
+    pub section: &'a str,
+    /// The scope kinds its routes state (each route's walk kind) and those it checks
+    /// (`D_CHECKED_KIND`), distinct, in declared order. The first names one registration.
+    pub kinds: &'a [&'a str],
+    /// Its declared usage classes (`D_USAGE_CLASS`), in declared order.
+    pub classes: &'a [&'a str],
+    /// Whether it declared legacy names (`D_LEGACY_CLASS`): the plane an unqualified 1.5.5 lane
+    /// belongs to, so the fallback plane.
+    pub legacy: bool,
+}
 
-pub fn builtin_plane_decls() -> &'static [&'static PlaneDecl] {
-    BUILTIN_PLANE_DECLS
+fn leaked(text: &str) -> &'static str {
+    Box::leak(Box::from(text))
+}
+
+/// [`DescribedPlane`]'s registry row, made once per admitted plane image at start. The row's hooks
+/// are inert: a described plane is served through its port seat, never through a registry hook.
+/// The noun one registration is called by (in a not-found answer, an audit action and resource)
+/// is the plane's first declared scope kind, else its section. Of its usage classes, the fee
+/// units core counts (`per_request`, `per_session`) are its fee units; the money it bills is
+/// judged from its describe by `config_validate::declared_units`, so the row states no billable
+/// class of its own (one judgement per card, never two).
+#[must_use]
+pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
+    let noun = leaked(plane.kinds.first().copied().unwrap_or(plane.section));
+    let fee_units: &'static [&'static str] = [PER_REQUEST, PER_SESSION]
+        .into_iter()
+        .filter(|unit| plane.classes.contains(unit))
+        .collect::<Vec<_>>()
+        .leak();
+    let scope_kinds: &'static [&'static str] = plane
+        .kinds
+        .iter()
+        .map(|kind| leaked(kind))
+        .collect::<Vec<_>>()
+        .leak();
+    let declaration = PlaneDeclaration {
+        key: leaked(plane.instance),
+        fallback: plane.legacy,
+        config_section: leaked(plane.section),
+        scope_kinds,
+        subject_noun: noun,
+        admin_noun: noun,
+        audit_kind: noun,
+        signing_domain: None,
+        signing_kid_prefix: None,
+        owned_config_sections: &[],
+        billable_classes: &[],
+        class_parents: &[],
+        fee_units,
+        metric_families: &[],
+        record_kinds: &[],
+        required_config_sections: &[],
+        trust_keys: &[],
+        caller_credential_refusal: None,
+        served_op_classes: &[],
+    };
+    let hooks = PlaneHooks {
+        wire_format_names: |_| &[],
+        provider_dialects: |_| &[],
+        claims: |_| Vec::new(),
+        admission: |_| None,
+        build: |_, _| None,
+        routes: None,
+        openapi: None,
+        hydrate: None,
+        start: None,
+        config_validate: None,
+        named_def_list: None,
+        named_def_get: None,
+        registry_contains: None,
+        openapi_schemas: None,
+        on_swap: None,
+        parse_section: None,
+        parse_endpoint: None,
+        lower_endpoint: None,
+        build_runtime: None,
+        viewer: None,
+        retain_verify_gates: None,
+        default_section: None,
+        resolve_provider: None,
+    };
+    Box::leak(Box::new(PlaneDecl::assemble(declaration, hooks)))
+}
+
+/// The admitted plane images' rows ([`described_plane`]), installed once by the start stage.
+static DESCRIBED: std::sync::OnceLock<&'static [&'static PlaneDecl]> = std::sync::OnceLock::new();
+
+fn described_plane_decls() -> &'static [&'static PlaneDecl] {
+    DESCRIBED.get().copied().unwrap_or(&[])
+}
+
+/// Install the admitted plane images' rows: the start stage calls this once, with every image it
+/// admitted (linked and dropped in alike), and the process plane list is folded again over them.
+/// The first installation stands; a later one (a second start-stage publication in one process)
+/// changes nothing. Two planes declaring themselves the fallback are refused, never picked: the
+/// unqualified 1.5.5 lanes belong to exactly one plane.
+pub fn install_described_planes(decls: Vec<&'static PlaneDecl>) -> Result<(), String> {
+    let fallbacks: Vec<&str> = decls.iter().filter(|d| d.fallback).map(|d| d.key).collect();
+    if let [first, second, ..] = fallbacks.as_slice() {
+        return Err(format!(
+            "CONFIG: two admitted planes declare the 1.5.5 count columns (`{first}` and \
+             `{second}`); the unqualified 1.5.5 lanes can belong to only one"
+        ));
+    }
+    if DESCRIBED.set(decls.leak()).is_err() {
+        return Ok(());
+    }
+    let folded: &'static [&'static PlaneDecl] = merged_boot_plane_decls(
+        INSTALLED.get().copied().unwrap_or(&[]),
+        &[],
+        described_plane_decls(),
+    )
+    .leak();
+    *PLANES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(folded);
+    Ok(())
 }
 
 /// The process plane list, once folded: `None` until its first read (or a test binary's first
@@ -148,7 +270,7 @@ pub fn plane_decls() -> &'static [&'static PlaneDecl] {
     }
     let installed = INSTALLED.get().copied().unwrap_or(&[]);
     let folded: &'static [&'static PlaneDecl] =
-        merged_boot_plane_decls(installed, &[], builtin_plane_decls()).leak();
+        merged_boot_plane_decls(installed, &[], described_plane_decls()).leak();
     // A list another reader folded and published first wins; this fold stays leaked unread.
     PLANES
         .write()
@@ -157,7 +279,7 @@ pub fn plane_decls() -> &'static [&'static PlaneDecl] {
 }
 
 /// Set the process plane list to the fold of the installed declarations plus `registered` (ahead of
-/// the built-ins), replacing any list set before. The composition root never calls this: it installs
+/// the described planes), replacing any list set before. The composition root never calls this: it installs
 /// once through [`install_planes`]. A test binary that registers planes as it goes publishes each
 /// registration set through it.
 #[doc(hidden)]
@@ -165,7 +287,7 @@ pub fn publish_planes(registered: &[&'static PlaneDecl]) {
     let folded: &'static [&'static PlaneDecl] = merged_boot_plane_decls(
         INSTALLED.get().copied().unwrap_or(&[]),
         registered,
-        builtin_plane_decls(),
+        described_plane_decls(),
     )
     .leak();
     *PLANES
@@ -604,3 +726,7 @@ mod registry_memo_tests;
 #[cfg(test)]
 #[path = "tests/published_trust_key_tests.rs"]
 mod published_trust_key_tests;
+
+#[cfg(test)]
+#[path = "tests/described_plane_tests.rs"]
+mod described_plane_tests;

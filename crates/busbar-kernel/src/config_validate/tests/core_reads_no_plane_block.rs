@@ -104,3 +104,25 @@ fn a_plane_block_reaches_the_plane_check_whole_and_its_refusal_is_the_planes() {
         "the plane is handed its whole block, unchanged: {seen:?}"
     );
 }
+
+/// KA-F34 (core knows only kinds): core validation reads no auth credential's contents. The format of
+/// a credential (and any endpoint inside it) belongs to the auth image that declares the style; that
+/// image states the endpoint it dials in `check`, and core judges the stated endpoint at open
+/// (BUSBAR-3160) and at every FETCH (TLS and the metadata guard). So core's validation names no field
+/// of any one credential format and no vendor's token endpoint.
+#[test]
+fn core_validation_parses_no_auth_credential_format() {
+    const CORE: &str = include_str!("../mod.rs");
+    for word in [
+        "client_email",
+        "private_key",
+        "token_uri",
+        "oauth2.googleapis.com",
+    ] {
+        assert!(
+            !CORE.contains(word),
+            "config_validate names `{word}`, a field of one auth credential format; that format is the \
+             declaring auth image's to read"
+        );
+    }
+}

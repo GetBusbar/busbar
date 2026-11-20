@@ -36,16 +36,20 @@ enum Shape {
     Fields(&'static [&'static str]),
     /// A map whose every value is a map (`pools`: name → pool; `rate_card`: lane → entry).
     MapOfMaps,
+    /// `usage_observations`: member → policy, as `busbar_contract::section::usage_observation_policies`
+    /// reads it.
+    Observations,
 }
 
 fn shape(key: &str) -> Option<Shape> {
     use busbar_contract::section::{
         ENTRY_TIMEOUT_KEY, RESERVED_POOLS_KEY, RESERVED_SECTION_KEYS, RESERVED_WORK_KEY,
-        UPSTREAM_CREDENTIALS_KEY, WORK_MAX_LIVE_KEY, WORK_RETAIN_S_KEY,
+        UPSTREAM_CREDENTIALS_KEY, USAGE_OBSERVATIONS_KEY, WORK_MAX_LIVE_KEY, WORK_RETAIN_S_KEY,
     };
     let [card, fees] = crate::config::prepass::PLANE_CARD_KEYS;
     Some(match key {
         UPSTREAM_CREDENTIALS_KEY | "tier" | ENTRY_TIMEOUT_KEY => Shape::Scalar,
+        USAGE_OBSERVATIONS_KEY => Shape::Observations,
 
         k if RESERVED_SECTION_KEYS.contains(&k) => Shape::List,
         "gates" | "repeatable" => Shape::List,
@@ -72,6 +76,9 @@ pub fn names_an_entry(key: &str, value: &yaml::Value) -> bool {
             .keys()
             .any(|k| k.as_str().is_none_or(|k| !keys.contains(&k))),
         Some(Shape::MapOfMaps) => map.values().any(|v| !matches!(v, Y::Map(_) | Y::Null)),
+        Some(Shape::Observations) => {
+            busbar_contract::section::usage_observation_policies(value.clone()).is_err()
+        }
     }
 }
 

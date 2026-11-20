@@ -351,7 +351,7 @@ fn catalog_cache_future_inserted_at_is_treated_as_stale() {
 }
 
 #[test]
-fn admin_usage_breakdown_json_is_byte_identical_flat_token_aliases() {
+fn admin_usage_breakdown_json_serves_no_token_fields() {
     use crate::v1::contract::UsageBreakdown;
     let b = UsageBreakdown {
         tokens_input: 100.into(),
@@ -364,9 +364,8 @@ fn admin_usage_breakdown_json_is_byte_identical_flat_token_aliases() {
     };
     let json = serde_json::to_string(&b).unwrap();
     assert_eq!(
-        json,
-        r#"{"tokens_input":100,"tokens_output":40,"tokens_cache_read":7,"tokens_cache_creation":3,"requests":5,"spend_micros":12345}"#,
-        "the admin usage JSON must keep the flat token aliases, byte-identical to pre-M1b"
+        json, r#"{"requests":5,"spend_micros":12345}"#,
+        "core serves no token field: counted classes ride in `classes` (D3, D4b)"
     );
 }
 
@@ -1077,7 +1076,7 @@ mod dated_rate_card_history {
             "and the quantities still roll up whole: splitting the price never splits the counts"
         );
         assert_eq!(
-            view.by_model.len(),
+            view.by_member.len(),
             1,
             "the split is a PRICING fact, not an attribution one: one model, one provider, one row \
              in the report"
@@ -1410,7 +1409,7 @@ fn fractional_metering_row_matches_canonical_tally_and_keeps_numeric_json() {
     assert_eq!(view.total.tokens_input, quantity);
     assert_eq!(view.total.spend_micros, expected);
     assert_eq!(view.by_key[0].usage.tokens_input, quantity);
-    assert_eq!(view.by_model[0].usage.spend_micros, expected);
+    assert_eq!(view.by_member[0].usage.spend_micros, expected);
     assert_eq!(
         serde_json::to_string(&view.total.tokens_input).unwrap(),
         "27.5"
@@ -1482,7 +1481,7 @@ fn submicro_metering_rows_project_once_per_final_usage_view() {
             )
             .unwrap();
             assert_eq!(view.total.spend_micros, expected);
-            assert_eq!(view.by_model[0].usage.spend_micros, expected);
+            assert_eq!(view.by_member[0].usage.spend_micros, expected);
             assert_eq!(view.by_key[0].usage.spend_micros, expected);
         }
         let mut rows: Vec<_> = (0..1000)
@@ -1503,7 +1502,7 @@ fn submicro_metering_rows_project_once_per_final_usage_view() {
         .unwrap();
         assert!(view.by_key_truncated);
         assert_eq!(view.total.spend_micros, 16_001);
-        assert_eq!(view.by_model[0].usage.spend_micros, 16_001);
+        assert_eq!(view.by_member[0].usage.spend_micros, 16_001);
         assert_eq!(view.others.unwrap().spend_micros, 1);
     }
 }
@@ -1644,17 +1643,27 @@ fn full_range_free_usage_projects_all_classes_and_exact_inverse() {
             .unwrap()
         };
         let view = project(vec![adjustment(quantity)]);
-        for usage in [&view.total, &view.by_model[0].usage, &view.by_key[0].usage] {
+        for usage in [&view.total, &view.by_member[0].usage, &view.by_key[0].usage] {
             assert_eq!(usage.tokens_input, quantity);
             assert_eq!(
                 usage.classes.len(),
-                1,
-                "reserved token classes stay in their fields"
+                2,
+                "the legacy input column is served as the class `input` beside `seconds`"
             );
+            assert_eq!(usage.classes["input"].count, quantity);
+            assert_eq!(usage.classes["input"].cost, 0);
             assert_eq!(usage.classes["seconds"].count, quantity);
             assert_eq!(usage.classes["seconds"].cost, 0);
             assert_eq!(usage.spend_micros, 0);
-            assert_eq!(serde_json::to_string(&usage.tokens_input).unwrap(), decimal);
+            let wire = serde_json::to_value(usage).unwrap();
+            assert!(
+                wire.get("tokens_input").is_none(),
+                "no token field on the wire: {wire}"
+            );
+            assert_eq!(
+                serde_json::to_string(&usage.classes["input"].count).unwrap(),
+                decimal
+            );
             assert_eq!(
                 serde_json::to_string(&usage.classes["seconds"].count).unwrap(),
                 decimal
@@ -1666,7 +1675,7 @@ fn full_range_free_usage_projects_all_classes_and_exact_inverse() {
         ]);
         for usage in [
             &restored.total,
-            &restored.by_model[0].usage,
+            &restored.by_member[0].usage,
             &restored.by_key[0].usage,
         ] {
             assert_eq!(usage.tokens_input, Count::ZERO);
@@ -1840,7 +1849,10 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
         view.total.spend_micros, 26,
         "parent's high price never charges derived children"
     );
-    assert_eq!(view.by_model[0].usage.tokens_input, view.total.tokens_input);
+    assert_eq!(
+        view.by_member[0].usage.tokens_input,
+        view.total.tokens_input
+    );
     assert_eq!(view.by_key[0].usage.spend_micros, 26);
     // Original and later raw rows keep their own dated rates while parent counts add once.
     use busbar_kernel::cost::{Author, History, PriceEntryDraft};

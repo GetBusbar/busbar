@@ -30,6 +30,8 @@ mod admin_token;
 pub use admin_token::Operator;
 mod attempt;
 mod catalog;
+mod change;
+pub use change::{Action, Change, Owner};
 #[cfg(any(test, feature = "counted"))]
 pub mod counted;
 mod files;
@@ -42,6 +44,7 @@ mod lock;
 mod migrate_1_6;
 mod moves;
 pub use moves::{Adopted, GroupPaths, KeysCarriers, LegacyPlane, Moves};
+mod ops;
 mod outbound_1_6;
 pub use outbound_1_6::{carried_provider_audit, CARRIED_PROVIDER_REASON};
 mod overlay;
@@ -72,7 +75,8 @@ macro_rules! entered {
 
 pub use busbar_contract::upgrade::{CONFIG_FORMAT, MIGRATED_ENV, STAMP_KEY, UPGRADE_FIRST};
 
-/// The backup beside config.yaml: the 1.5.5 bytes, byte-identical, for a rollback.
+/// The backup beside config.yaml of an unstamped (1.5.5) start: its bytes, byte-identical, for a
+/// rollback. A stamped start is kept as `.v<N>` ([`Plan::backup_path`]).
 pub const BACKUP_SUFFIX: &str = ".1.5.5";
 /// The most config.yaml bytes the migration reads.
 pub const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
@@ -174,11 +178,17 @@ pub fn read_config(path: &Path) -> Result<String, Refusal> {
     files::read_bounded(path)
 }
 
-/// The backup path beside `config`: `config.yaml.1.5.5`.
+/// The backup path beside `config` for an unstamped start: `config.yaml.1.5.5`.
 #[must_use]
 pub fn backup_path(config: &Path) -> PathBuf {
     entered!(other);
     files::sibling(config, BACKUP_SUFFIX)
+}
+
+/// The copy of `config` an upgrade from format `start` keeps, named for its start
+/// (`busbar_contract::upgrade::backup_suffix`): `.1.5.5` unstamped, `.v<N>` stamped.
+fn backup_of(config: &Path, start: u64) -> PathBuf {
+    files::sibling(config, &busbar_contract::upgrade::backup_suffix(start))
 }
 
 /// The digest [`write_back`] compares: SHA-256 of config.yaml's bytes as step 1 read them.
@@ -333,9 +343,24 @@ pub struct Plan {
     styles: Vec<(String, Vec<String>)>,
     /// The 1.5.5 credential slots core marks at the migrating bind (LEGACY-KEYFILE-MARKER r2 §3).
     marks: Vec<Mark>,
+    /// Every change the chain made, typed (M2.8).
+    changes: Vec<Change>,
 }
 
 impl Plan {
+    /// Every change the chain made, typed, in the order the steps made them (never a value).
+    #[must_use]
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+
+    /// The copy of config.yaml [`write`] keeps beside it, named for the start: `config.yaml.1.5.5`
+    /// for an unstamped start, `config.yaml.v<N>` for a stamped one.
+    #[must_use]
+    pub fn backup_path(&self) -> PathBuf {
+        backup_of(&self.path, self.from)
+    }
+
     /// The 1.5.5 credential slots core marks at the migrating bind: `(instance path, pointer)`,
     /// never a value (LEGACY-KEYFILE-MARKER r2 §3). The written text never carries the marker.
     #[must_use]
@@ -457,8 +482,12 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
     entered!(plan);
     let source = files::read_bounded(inputs.path)?;
     let from = read_version(&source)?;
-    if from > CONFIG_FORMAT {
-        return Err(Refusal::Newer { found: from });
+    match busbar_contract::upgrade::window(from) {
+        busbar_contract::upgrade::Window::Newer => return Err(Refusal::Newer { found: from }),
+        busbar_contract::upgrade::Window::Unsupported(text) => {
+            return Err(Refusal::Unsupported(text))
+        }
+        busbar_contract::upgrade::Window::Current | busbar_contract::upgrade::Window::Upgrade => {}
     }
     if from == CONFIG_FORMAT {
         return Err(Refusal::Config(format!(
@@ -481,10 +510,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
     };
     // Refuse existing conflicts before boot opens or converts the store. Step 5 repeats
     // these checks under its lock because another writer can change the files meanwhile.
-    files::backup_absent_or_equal(
-        &files::sibling(inputs.path, BACKUP_SUFFIX),
-        source.as_bytes(),
-    )?;
+    files::backup_absent_or_equal(&backup_of(inputs.path, from), source.as_bytes())?;
     if let Some(read) = &read {
         overlay::backup_absent_or_equal(read)?;
     }
@@ -501,7 +527,8 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
     if from == 0 {
         report.push(LOG_SURFACE_LINE.to_owned());
     }
-    let chained = chain(
+    let mut chained = chain(
+        steps::SHIPPED,
         inputs.path,
         &source,
         from,
@@ -509,7 +536,22 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
         read.as_ref(),
         &mut report,
     )?;
-    judge(&chained, inputs.facts, inputs.check)?;
+    // A 1.5.5 root nothing reads any more is kept and named with its remedy, here and in the strict
+    // parse's refusal of it (a refusal discards the report).
+    let unadopted = if from == 0 {
+        unadopted_roots(&chained.text, inputs.facts)
+    } else {
+        Vec::new()
+    };
+    let named: Vec<String> = unadopted.iter().map(Change::line).collect();
+    judge(&chained, inputs.facts, inputs.check).map_err(|refusal| match refusal {
+        Refusal::Config(text) if !named.is_empty() => {
+            Refusal::Config(format!("{text}\n{}", named.join("\n")))
+        }
+        other => other,
+    })?;
+    warnings.extend(named);
+    chained.changes.extend(unadopted);
     // The outbound conversion (one logic for every install): what the 1.6.0 standard asks of this
     // deployment that a settings file cannot give, read from the planned document. Only an
     // upgrade from 1.5.5 is told: a 1.6.0 file was written to the standard.
@@ -532,7 +574,51 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
         ignore_overlay: inputs.ignore_overlay,
         styles: Vec::new(),
         marks: chained.marks,
+        changes: chained.changes,
     })
+}
+
+/// The roots of a document upgraded from 1.5.5 that this busbar's core does not read and that no
+/// installed plugin takes (none declares it as its root term; one that adopts it has moved it):
+/// a 1.5.5 section whose owner is now a plugin that is not installed. Each is kept as written,
+/// never dropped, and named with its remedy. Core holds no table of which plugin that is. Nothing
+/// is named when the boot cannot list its plugins ([`Moves::modules`] is `None`), as
+/// `former_builtins` does.
+fn unadopted_roots(planned: &str, facts: &Facts) -> Vec<Change> {
+    use busbar_contract::yaml::{Value, ValueExt as _};
+    if facts.moves.modules.is_none() {
+        return Vec::new();
+    }
+    let Ok(document) = busbar_contract::yaml::from_str::<Value>(planned) else {
+        return Vec::new();
+    };
+    let Some(roots) = document.as_mapping() else {
+        return Vec::new();
+    };
+    let core = busbar_kernel::config::document_keys();
+    roots
+        .iter()
+        .filter_map(|(key, _)| key.as_str())
+        .filter(|key| {
+            !core.contains(key) && !facts.moves.terms.iter().any(|term| term.as_str() == *key)
+        })
+        .map(|key| {
+            let shown = migrate_1_6::escape_control(key);
+            Change {
+                step: 0,
+                path: vec![key.to_owned()],
+                action: Action::Report,
+                to: None,
+                owner: Owner::Core,
+                note: format!(
+                    "a 1.5.5 section this busbar's core does not read, and no installed plugin \
+                     takes it (none declares it as its root term or adopts it). It is kept as \
+                     written, never dropped: install the plugin that adopts `{shown}`, then boot \
+                     again; until then the boot refuses the section as unknown"
+                ),
+            }
+        })
+        .collect()
 }
 
 /// [`Plan::digest`]: the source's length and bytes, then the folded overlay's bytes or none.
@@ -635,6 +721,7 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
         )));
     }
     let mut again = chain(
+        steps::SHIPPED,
         &plan.path,
         &now,
         plan.from,
@@ -713,7 +800,7 @@ pub(crate) fn write_attempted(
         Rerun::StampedByPeer => return Ok(Written::StampedByPeer),
         Rerun::Ready(ready) => *ready,
     };
-    let backup = files::sibling(&plan.path, BACKUP_SUFFIX);
+    let backup = plan.backup_path();
     files::backup_absent_or_equal(&backup, now.as_bytes())?;
     if let Some(read) = &read {
         overlay::backup_absent_or_equal(read)?;
@@ -804,10 +891,17 @@ struct Chained {
     text: String,
     catalog: Option<catalog::Planned>,
     marks: Vec<Mark>,
+    changes: Vec<Change>,
 }
 
-/// `STEPS[from..CONFIG_FORMAT]` over the source text, then the stamp.
+/// The steps of `ladder` from `from` up to its target, one per format, over the source text in
+/// memory, then one stamp of the target (replacing a stamped start's). The shipped ladder is
+/// [`steps::SHIPPED`]; a test runs a longer one.
+///
+/// # Errors
+/// A step's refusal; VERIFY when the ladder holds no step from a format on the way.
 fn chain(
+    ladder: steps::Ladder<'_>,
     path: &Path,
     source: &str,
     from: u64,
@@ -815,7 +909,6 @@ fn chain(
     overlay: Option<&overlay::Read>,
     report: &mut Vec<String>,
 ) -> Result<Chained, Refusal> {
-    let first = usize::try_from(from).unwrap_or(usize::MAX);
     let mut work = steps::Work {
         path,
         facts,
@@ -823,15 +916,26 @@ fn chain(
         report,
         catalog: None,
         marks: Vec::new(),
+        step: from,
+        changes: Vec::new(),
+        typed: Vec::new(),
     };
     let mut text = source.to_owned();
-    for step in steps::STEPS.iter().skip(first) {
-        text = step(&text, &mut work)?;
+    let steps::Ladder { steps, target } = ladder;
+    for at in from..target {
+        let step = steps.iter().find(|step| step.from == at).ok_or_else(|| {
+            Refusal::Authored(format!(
+                "this busbar holds no upgrade step from format {at} to {}; nothing was written",
+                at + 1
+            ))
+        })?;
+        text = step.apply(&text, &mut work)?;
     }
     Ok(Chained {
-        text: patch::stamp(&text, CONFIG_FORMAT)?,
+        text: patch::stamp(&text, target)?,
         catalog: work.catalog,
         marks: work.marks,
+        changes: work.changes,
     })
 }
 

@@ -1829,6 +1829,10 @@ mod thread_tests;
 mod session_ceiling_tests;
 
 #[cfg(test)]
+#[path = "tests/serve_deadline_tests.rs"]
+mod serve_deadline_tests;
+
+#[cfg(test)]
 #[path = "tests/unkeyed_unit_and_nest_cap.rs"]
 mod unkeyed_unit_and_nest_cap;
 

@@ -184,31 +184,39 @@ fn version_names_the_crypto_backend_and_its_module() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// docs/migration-1.6.md:174: "`--safe-mode` and the 1.6 interim `--ignore-overlay` are removed; each
+/// returns a usage error naming `--config-only`." First on the line, it is refused before any
+/// configuration is read.
 #[test]
-fn ignore_overlay_as_the_first_flag_proceeds_to_the_requested_configuration() {
+fn ignore_overlay_as_the_first_flag_is_a_usage_error_naming_config_only() {
     let dir = fixture_dir("ignore-first-missing");
     let (code, _, error) = run_busbar(&dir, &["--ignore-overlay"]);
-    assert_eq!(
-        code, 1,
-        "must reach missing configuration, not usage refusal: {error}"
+    assert_eq!(code, 2, "a removed flag is a usage error: {error}");
+    assert!(
+        error.contains("'--ignore-overlay' is removed") && error.contains("--config-only"),
+        "{error}"
     );
-    assert!(!error.contains("unrecognized argument"), "{error}");
-    assert!(error.contains("config.yaml"), "{error}");
+    assert!(
+        !error.contains("config.yaml"),
+        "refused before any configuration is read: {error}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// docs/migration-1.6.md:174 (and migration-overlay-1.6.md:69): a usage error naming `--config-only`,
+/// wherever the flag stands.
 #[test]
 fn safe_mode_is_refused_as_usage_in_any_position() {
     let dir = fixture_dir("safe-mode-removed");
     for args in [
         vec!["--safe-mode"],
         vec!["--validate", "--safe-mode"],
-        vec!["--ignore-overlay", "--safe-mode"],
+        vec!["--config-only", "--safe-mode"],
     ] {
         let (code, _, error) = run_busbar(&dir, &args);
         assert_eq!(code, 2, "{args:?}: {error}");
         assert!(
-            error.contains("unrecognized argument '--safe-mode'"),
+            error.contains("'--safe-mode' is removed") && error.contains("--config-only"),
             "{args:?}: {error}"
         );
     }
@@ -223,7 +231,7 @@ fn a_missing_config_or_provider_flag_value_is_a_usage_error_before_boot() {
         vec!["-c"],
         vec!["--providers"],
         vec!["--validate", "--config"],
-        vec!["--ignore-overlay", "--providers"],
+        vec!["--config-only", "--providers"],
     ] {
         let (code, _, error) = run_busbar(&dir, &args);
         assert_eq!(code, 2, "{args:?}: {error}");
@@ -256,13 +264,15 @@ fn commands_after_boot_options_exit_without_starting_the_gateway() {
     )
     .unwrap();
     std::fs::write(&providers, "").unwrap();
+    // `--validate` honors `--config-only` exactly as boot does (docs/operations.md:165); the interim
+    // `--ignore-overlay` is a usage error (docs/migration-1.6.md:174).
     for options in [
         vec!["-c".to_owned(), config.display().to_string()],
-        vec!["--ignore-overlay".to_owned()],
+        vec!["--config-only".to_owned()],
         vec![
             "--providers".to_owned(),
             providers.display().to_string(),
-            "--ignore-overlay".to_owned(),
+            "--config-only".to_owned(),
         ],
         vec![
             format!("--config={}", config.display()),
@@ -369,14 +379,16 @@ fn print_metadata_blocklist_prints_builtin_plus_blocked() {
 }
 
 /// WP3 hook step: a pool's ranking strategy is a declared word (D_WORD) of an admitted native hook image; config
-/// validation reads it from the native images, never from a hook door.
+/// validation reads it from the native images, never from a hook door. A pool names its strategy in its
+/// `hooks:` list (docs/configuration.md:940 and :1584 `hooks: [cheapest]`; `policy:` was never a pool key,
+/// 1.5.5 included).
 #[cfg(linked_section_pools)]
 #[test]
 fn validate_accepts_a_pool_ranked_by_a_native_hook_images_declared_word() {
     let dir = fixture_dir("pools-native-ranking");
     write_configs(
         &dir,
-        "pools:\n  ranked:\n    policy: cheapest\n    members: [{model: test-model}]\n",
+        "pools:\n  ranked:\n    hooks: [cheapest]\n    members: [{model: test-model}]\n",
     );
     let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
@@ -993,7 +1005,7 @@ fn validate_refuses_retired_overlay_selectors_without_file_effects() {
         r#"{"version":1,"root":{"limits":{"reasoning_effort_budgets":{"minimal":16384,"low":8192,"medium":4096,"high":1024}}}}"#,
     ).unwrap();
     write_legacy_overlay_selector(&dir, &overlay);
-    for args in [vec!["--validate"], vec!["--validate", "--ignore-overlay"]] {
+    for args in [vec!["--validate"], vec!["--validate", "--config-only"]] {
         let before = overlay_validation_tree(&dir);
         let (code, _, stderr) = run_busbar_with_overlay(&dir, &overlay, &args);
         assert_eq!(
@@ -1016,7 +1028,7 @@ fn validate_refuses_retired_overlay_selectors_without_file_effects() {
         &dir,
         "limits:\n  reasoning_effort_budgets: {minimal: 16384, low: 8192, medium: 4096, high: 1024}\n",
     );
-    for args in [vec!["--validate"], vec!["--validate", "--ignore-overlay"]] {
+    for args in [vec!["--validate"], vec!["--validate", "--config-only"]] {
         let before = overlay_validation_tree(&dir);
         let (code, _, stderr) = run_busbar(&dir, &args);
         assert_eq!(
@@ -1238,11 +1250,31 @@ fn the_operator_visible_protocol_order_is_exactly_the_shipped_one() {
     let (code, out, err) = run_busbar(&d, &["--validate"]);
     let all = format!("{out}{err}");
     assert_ne!(code, 0, "an unknown protocol must fail validation: {all}");
-    assert!(
-        all.contains("must be one of: anthropic, openai, gemini, bedrock, responses, cohere"),
-        "the operator-visible protocol order changed. It is a metric-family index as well as a \
-         config-error string, so this is not cosmetic — see this test's doc. Got: {all}"
+    // 1.6 keeps no protocol list of core's own: the line names the words the loaded planes declare, in
+    // the one stable order docs/errors/1.6/BUSBAR-3126.md shows ("must be one of: anthropic, bedrock,
+    // cohere, gemini, openai, responses"), whatever order the planes were admitted in.
+    let listed = all
+        .split("provider 'mock' has unknown protocol 'definitely-not-a-protocol': must be one of: ")
+        .nth(1)
+        .and_then(|rest| rest.split(". ").next())
+        .unwrap_or_else(|| panic!("BUSBAR-3126's line names the supported words: {all}"));
+    let words: Vec<&str> = listed.split(',').map(str::trim).collect();
+    let mut sorted = words.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        words, sorted,
+        "the operator-visible order is the documented one: {all}"
     );
+    for word in [
+        "anthropic",
+        "bedrock",
+        "cohere",
+        "gemini",
+        "openai",
+        "responses",
+    ] {
+        assert!(words.contains(&word), "`{word}` is named: {all}");
+    }
 }
 
 #[cfg(linked_section_pools)]
@@ -1357,43 +1389,67 @@ fn providers_flag_overrides_providers_file_and_default() {
 
 #[cfg(linked_section_pools)]
 #[test]
-fn retired_busbar_providers_env_refuses_before_selecting_a_catalog() {
+/// docs/migration-1.6.md:192-199 and docs/configuration.md:89-91: a 1.5.5 launcher still starts;
+/// `BUSBAR_PROVIDERS` is said once (BUSBAR-3029, never echoing its value) and "read as the catalog
+/// path, as 1.5.5 did, unless `--providers` names one".
+#[cfg(linked_section_pools)]
+#[test]
+fn retired_busbar_providers_env_is_read_as_the_catalog_path_as_1_5_5_read_it() {
     let dir = fixture_dir("provenvdep");
     write_configs(&dir, "");
     let config = dir.join("config.yaml");
+    let said_once = |stderr: &str| {
+        stderr
+            .lines()
+            .filter(|line| {
+                line.contains(&retired_notice("BUSBAR_PROVIDERS"))
+                    && line.contains("providers_file")
+            })
+            .count()
+            == 1
+    };
+
+    // The variable selects the catalog: a path that does not exist is the catalog that fails to read.
     let bogus = dir.join("bogus-providers.yaml");
     let (code, stdout, stderr) = run_cli(
         Some(&config),
         &["--validate"],
         &[("BUSBAR_PROVIDERS", bogus.to_str().unwrap())],
     );
-    assert_eq!(code, 1, "the retired selector must refuse: {stderr}");
+    assert_eq!(code, 1, "the selected catalog does not exist: {stderr}");
     assert!(!stdout.contains("ok: config valid"), "{stdout}");
-    assert!(!stdout.contains(bogus.to_str().unwrap()), "{stdout}");
-    assert_eq!(
+    assert!(
+        stderr.contains(bogus.to_str().unwrap()),
+        "the read names the catalog the variable selected: {stderr}"
+    );
+    assert!(said_once(&stderr), "one BUSBAR-3029 line: {stderr}");
+    assert!(
         stderr
             .lines()
-            .filter(|line| line.contains(&refusal_notice("BUSBAR_PROVIDERS"))
-                && line.contains("providers_file"))
-            .count(),
-        1,
-        "retired runtime input refuses with replacement guidance: {stderr}"
-    );
-    assert!(
-        !stderr.contains(bogus.to_str().unwrap()),
+            .filter(|line| line.contains(&retired_notice("BUSBAR_PROVIDERS")))
+            .all(|line| !line.contains(bogus.to_str().unwrap())),
         "the notice never echoes the value: {stderr}"
     );
-    assert!(!stderr.contains("DEPRECATED"), "{stderr}");
-    assert!(!stderr.contains("honored"), "{stderr}");
+
+    // A real catalog through the variable validates, and the notice is still said.
+    let catalog = dir.join("providers.yaml");
+    let (code, stdout, stderr) = run_cli(
+        Some(&config),
+        &["--validate"],
+        &[("BUSBAR_PROVIDERS", catalog.to_str().unwrap())],
+    );
+    assert_eq!(code, 0, "the launcher still starts: {stdout}{stderr}");
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
+    assert!(said_once(&stderr), "one BUSBAR-3029 line: {stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The leading text of the BUSBAR-3029 notice for one retired launch variable. The code comes
-/// from the catalog, never a literal.
+/// The leading text of the BUSBAR-3029 line for one retired launch variable. The code comes from the
+/// catalog, never a literal.
 #[cfg(linked_section_pools)]
-fn refusal_notice(name: &str) -> String {
+fn retired_notice(name: &str) -> String {
     format!(
-        "{}: startup refused because {name} is set",
+        "{}: {name} is set; busbar 1.6 ",
         busbar_kernel::diagnostics::RETIRED_ENV_VAR_IGNORED.banner()
     )
 }
@@ -1416,9 +1472,12 @@ fn line_has_in_order(line: &str, needles: &[&str]) -> bool {
     })
 }
 
+/// docs/migration-1.6.md:192-200: boot says one BUSBAR-3029 line for a set retired variable "before
+/// configuration migration or validation"; `BUSBAR_WORKER_THREADS` is "ignored: one data worker per CPU
+/// core the process may use". The bad key still refuses the boot, and nothing is migrated first.
 #[cfg(linked_section_pools)]
 #[test]
-fn boot_refuses_a_set_retired_worker_threads_variable_before_config_migration() {
+fn boot_says_a_set_retired_worker_threads_variable_before_config_migration() {
     let dir = fixture_dir("retired-workers-boot");
     write_configs(&dir, "goovernance: {}\n");
     let out = command(&dir)
@@ -1431,18 +1490,18 @@ fn boot_refuses_a_set_retired_worker_threads_variable_before_config_migration() 
         Some(1),
         "boot refuses the bad key: {stderr}"
     );
+    let lines: Vec<&str> = stderr.lines().collect();
+    let said = lines.iter().position(|line| {
+        line.contains(&retired_notice("BUSBAR_WORKER_THREADS")) && line.contains("ignored")
+    });
+    let refused = lines.iter().position(|line| line.contains("goovernance"));
     assert!(
-        stderr.lines().any(|line| {
-            line.contains(&refusal_notice("BUSBAR_WORKER_THREADS"))
-                && line.contains("advanced.worker_threads")
-        }),
-        "the retired setting must explain the refusal: {stderr}"
+        matches!((said, refused), (Some(said), Some(refused)) if said < refused),
+        "the retired variable is said once, before the configuration is judged: {stderr}"
     );
-    assert!(
-        std::fs::read_to_string(dir.join("config.yaml"))
-            .unwrap()
-            .contains("goovernance")
-    );
+    assert!(std::fs::read_to_string(dir.join("config.yaml"))
+        .unwrap()
+        .contains("goovernance"));
     assert!(
         !dir.join("config.yaml.1.5.5").exists(),
         "no migration backup before refusal"
@@ -1452,30 +1511,27 @@ fn boot_refuses_a_set_retired_worker_threads_variable_before_config_migration() 
 
 #[cfg(linked_section_pools)]
 #[test]
-fn validate_refuses_each_retired_launch_variable_with_replacement_guidance() {
-    const RETIRED: [(&str, &str, &str); 4] = [
-        (
-            "BUSBAR_PROVIDERS",
-            "/nonexistent/old.yaml",
-            "providers_file",
-        ),
-        ("BUSBAR_WORKER_THREADS", "4", "advanced.worker_threads"),
-        (
-            "BUSBAR_UPSTREAM_HTTP1_ONLY",
-            "",
-            "advanced.upstream_http1_only",
-        ),
+/// docs/migration-1.6.md:192-202 (and docs/configuration.md:89-95): `--validate` says one BUSBAR-3029
+/// line for each retired variable that is set, in the table's order, never echoing its value, naming
+/// what 1.6 does with it and its current configuration, and goes on.
+fn validate_says_each_retired_launch_variable_once_and_goes_on() {
+    let dir = fixture_dir("retired-env-validate");
+    write_configs(&dir, "");
+    let catalog = dir.join("providers.yaml");
+    let catalog = catalog.to_str().unwrap();
+    let retired: [(&str, &str, &str); 4] = [
+        ("BUSBAR_PROVIDERS", catalog, "providers_file"),
+        ("BUSBAR_WORKER_THREADS", "4", "ignored"),
+        ("BUSBAR_UPSTREAM_HTTP1_ONLY", "", "outbound.http1_only"),
         (
             "BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE",
             "1",
-            "advanced.upstream_h2_prior_knowledge",
+            "outbound.h2_prior_knowledge",
         ),
     ];
-    let dir = fixture_dir("retired-env-validate");
-    write_configs(&dir, "");
     let run = |set: &[(&str, &str)]| {
         let mut c = command(&dir);
-        for (name, _, _) in RETIRED {
+        for (name, _, _) in retired {
             c.env_remove(name);
         }
         for (name, value) in set {
@@ -1488,22 +1544,26 @@ fn validate_refuses_each_retired_launch_variable_with_replacement_guidance() {
         )
     };
 
-    let all: Vec<(&str, &str)> = RETIRED.iter().map(|(n, v, _)| (*n, *v)).collect();
+    let all: Vec<(&str, &str)> = retired.iter().map(|(n, v, _)| (*n, *v)).collect();
     let (code, stderr) = run(&all);
-    assert_eq!(code, 1, "retired variables must refuse: {stderr}");
+    assert_eq!(code, 0, "a 1.5.5 launcher still starts: {stderr}");
     let banner = busbar_kernel::diagnostics::RETIRED_ENV_VAR_IGNORED
         .banner()
         .to_string();
     let notices: Vec<&str> = stderr.lines().filter(|l| l.contains(&banner)).collect();
     assert_eq!(
         notices.len(),
-        RETIRED.len(),
+        retired.len(),
         "one notice per variable: {stderr}"
     );
-    for (line, (name, _, key)) in notices.iter().zip(RETIRED) {
+    for (line, (name, value, key)) in notices.iter().zip(retired) {
         assert!(
-            line.contains(&refusal_notice(name)) && line.contains(key),
-            "table order, each naming its config key; expected {name} -> {key}, got: {line}"
+            line.contains(&retired_notice(name)) && line.contains(key),
+            "table order, each naming what 1.6 does; expected {name} -> {key}, got: {line}"
+        );
+        assert!(
+            value.len() < 2 || !line.contains(value),
+            "the notice never echoes the value: {line}"
         );
     }
     assert!(
@@ -1637,10 +1697,11 @@ fn write_decisions_configs(dir: &Path, protocol: &str, decisions_yaml: &str) {
     std::fs::write(
         dir.join("providers.yaml"),
         format!(
+            // No `error_map`: a decisions entry writes none (docs/providers.md:214, the LLM plane owns
+            // that key), and an unreached LLM entry needs none (it is optional, docs/providers.md:13).
             r#"mock:
   protocol: {protocol}
   base_url: "http://127.0.0.1:9"
-  error_map: {{}}
 "#
         ),
     )
@@ -1676,14 +1737,21 @@ fn door_dialect() -> String {
         code, 1,
         "a foreign dialect on the plane is refused: {stderr}"
     );
+    // BUSBAR-3128 lists the valid choices (docs/errors/1.6/BUSBAR-3128.md); the decisions plane declares
+    // `jev`, `nanojev`, `gemini-decisions` and `openai-decisions` (docs/providers.md:11).
     let spoken = stderr
         .split("this plane speaks only: ")
         .nth(1)
-        .and_then(|rest| rest.split('.').next())
+        .and_then(|rest| rest.split(". ").next())
         .unwrap_or_else(|| panic!("the refusal names the dialects the plane speaks: {stderr}"));
-    let dialects: Vec<&str> = spoken.split(',').map(str::trim).collect();
-    assert_eq!(dialects.len(), 2, "the plane speaks two dialects: {stderr}");
-    dialects[0].to_string()
+    let mut dialects: Vec<&str> = spoken.split(',').map(str::trim).collect();
+    dialects.sort_unstable();
+    assert_eq!(
+        dialects,
+        ["gemini-decisions", "jev", "nanojev", "openai-decisions"],
+        "the plane's four dialects: {stderr}"
+    );
+    "jev".to_owned()
 }
 
 #[cfg(linked_section_decisions)]
@@ -1834,43 +1902,69 @@ fn validate_refuses_a_decisions_block_its_door_does_not_accept() {
     }
 }
 
+/// The words the loaded planes declare (docs/providers.md:11): the LLM plane's and the decisions
+/// plane's, each of which a refusal must name.
 #[cfg(all(linked_section_decisions, linked_section_pools))]
-const PROTOCOLS_1_5_5: &str =
-    "must be one of: anthropic, openai, gemini, bedrock, responses, cohere\n";
+const DECLARED_WORDS: [&str; 11] = [
+    "anthropic",
+    "openai",
+    "gemini",
+    "bedrock",
+    "responses",
+    "cohere",
+    "bedrock-invoke",
+    "jev",
+    "nanojev",
+    "gemini-decisions",
+    "openai-decisions",
+];
 
+/// docs/providers.md:11: "A word no loaded plane declares is refused when a model reaches the entry,
+/// and the refusal names the supported words"; the line is BUSBAR-3126's
+/// (docs/errors/1.6/BUSBAR-3126.md: "has unknown protocol '<p>': must be one of: <words>").
 #[cfg(all(linked_section_decisions, linked_section_pools))]
 #[test]
-fn validate_unknown_protocol_lists_only_the_configured_planes_dialects() {
+fn validate_unknown_protocol_names_the_words_the_loaded_planes_declare() {
     let dir = fixture_dir("bogus-protocol-no-decisions");
     write_decisions_configs(&dir, "bogus", "");
+    let config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+    std::fs::write(
+        dir.join("config.yaml"),
+        config.replace(
+            "models: {}\n",
+            "models:\n  test-model:\n    provider: mock\n",
+        ),
+    )
+    .unwrap();
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(code, 1, "an unknown protocol fails validate: {stderr}");
-    assert!(
-        stderr.contains(&format!(
-            "provider 'mock' has unknown protocol 'bogus': {PROTOCOLS_1_5_5}"
-        )),
-        "with no decisions: section the list is 1.5.5's, with no plane dialect appended: {stderr}"
-    );
+    let listed = stderr
+        .split("provider 'mock' has unknown protocol 'bogus': must be one of: ")
+        .nth(1)
+        .and_then(|rest| rest.split(". ").next())
+        .unwrap_or_else(|| panic!("BUSBAR-3126's line names the supported words: {stderr}"));
+    let words: Vec<&str> = listed.split(',').map(str::trim).collect();
+    for word in DECLARED_WORDS {
+        assert!(words.contains(&word), "`{word}` is named: {stderr}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// docs/providers.md:211-212: "the plane that declares the word judges the entry", and even an entry whose
+/// word no loaded plane declares "does nothing until a decisions model names it". An entry in the decisions
+/// plane's own word, reached by no model and with no decisions section, validates.
 #[cfg(all(linked_section_decisions, linked_section_pools))]
 #[test]
-fn validate_refuses_the_planes_protocol_when_its_section_is_not_configured() {
+fn validate_accepts_an_unreached_entry_in_a_loaded_planes_word() {
     let dir = fixture_dir("plane-protocol-no-section");
     let dialect = door_dialect();
     write_decisions_configs(&dir, &dialect, "");
-    let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(
-        code, 1,
-        "the plane's protocol with the plane's section unconfigured fails validate: {stderr}"
+        code, 0,
+        "an unreached entry in a declared word validates: {stdout}{stderr}"
     );
-    assert!(
-        stderr.contains(&format!(
-            "provider 'mock' has unknown protocol '{dialect}': {PROTOCOLS_1_5_5}"
-        )),
-        "the refusal is 1.5.5's unknown-protocol line: {stderr}"
-    );
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2216,7 +2310,7 @@ fn validate_lane(tag: &str, api_key: &str, style: &str, extra: &str) -> (i32, St
 #[cfg(linked_section_pools)]
 fn lane_fixture(tag: &str, api_key: &str, style: &str, extra: &str, stamp: &str) -> PathBuf {
     let dir = fixture_dir(tag);
-    // `error_map` is required on a written catalog entry (the llm plane's D_PROVIDER_SCHEMA).
+    // `error_map` is optional (docs/providers.md:13); the LLM plane reaches this entry, so it may carry one.
     std::fs::write(
         dir.join("providers.yaml"),
         "mock:\n  protocol: openai\n  base_url: \"https://127.0.0.1:9\"\n  error_map: {}\n",

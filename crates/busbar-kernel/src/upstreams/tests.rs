@@ -320,10 +320,9 @@ fn url_and_command_are_exclusive_one_is_required_and_a_url_never_echoes_userinfo
     );
     assert!(why.contains("two different servers"), "{why}");
     let why = refusals("x", json!({"url": "ftp://a.example/x"}));
-    assert!(
-        why.contains("must be an `http://`, `https://`, `ws://` or `wss://` endpoint"),
-        "{why}"
-    );
+    assert!(why.contains("scheme `ftp` is not one core dials"), "{why}");
+    let why = refusals("x", json!({"url": "a.example/x"}));
+    assert!(why.contains("the destination has no scheme"), "{why}");
     let why = refusals("x", json!({"url": "wss://svc:hunter2@a.example/x"}));
     assert!(
         why.contains("userinfo") && !why.contains("hunter2") && !why.contains("svc:"),
@@ -350,8 +349,17 @@ fn tls_needs_https_and_well_formed_pins_and_trust() {
     );
     assert!(
         why.contains("`tls.pin_spki` needs a TLS handshake")
-            && why.contains("`tls.client_identity` needs a TLS handshake"),
+            && why.contains("`tls.client_identity` needs a TLS handshake")
+            && why.contains("names the `http` scheme"),
         "{why}"
+    );
+    let why = refusals(
+        "x",
+        json!({"url": "ws://a.example", "tls": {"pin_spki": [PIN_HEX]}}),
+    );
+    assert!(
+        why.contains("`tls.pin_spki` needs a TLS handshake") && why.contains("`ws` scheme"),
+        "an unsecured scheme of the table has no handshake: {why}"
     );
     let why = refusals(
         "x",

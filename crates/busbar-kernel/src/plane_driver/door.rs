@@ -131,9 +131,16 @@ fn listed_matching<'a>(
                     .listed
                     .iter()
                     .map(String::as_str)
-                    .filter(move |name| match (key, kind) {
-                        (Some(key), Some(kind)) => key.scope_allowed(kind, name),
-                        _ => true,
+                    // Listed exactly when admission approves the key's call of it, judged in the
+                    // door's declared walk kind (deny by default; a door that declares no kind
+                    // approves no key). No key: what the caller's governance lists unfiltered.
+                    .filter(move |name| match key {
+                        Some(key) => crate::plane_grants::grant::approves(
+                            key,
+                            kind.map(|kind| &**kind),
+                            name,
+                        ),
+                        None => true,
                     }),
             )
         })

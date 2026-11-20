@@ -6,7 +6,8 @@
 //! (its `allowed_streams` grant) before it asks for the ticket; core answers from the caller's own
 //! grants, as request admission judges them:
 //!
-//! 1. a key granted the session's model is answered 200 and a client secret;
+//! 1. a key granted the session's model, or every stream (`["*"]`), is answered 200 and a client
+//!    secret;
 //! 2. a key granted only another model is answered 403 `not_granted`, and no secret;
 //! 3. a request with no credential is answered the one unverified 401;
 //! 4. a minted secret admits one call: presented again it is refused, as a secret nobody minted is.
@@ -109,6 +110,24 @@ fn a_key_granted_the_sessions_model_is_minted_a_client_secret() {
         "the caller's key is never echoed in the mint"
     );
     assert_ne!(secret, key, "the client secret is not the caller's key");
+}
+
+/// `allowed_streams: ["*"]` grants every stream (the one spelling of "every item of a kind"):
+/// request admission admits it to `test-model`, so the mint's ENTITLE answers it the same.
+#[test]
+fn a_key_granted_every_stream_is_minted_a_client_secret() {
+    let provider = Scripted::start(201, &json!({}));
+    let node = boot("secret-every", &provider);
+    let key = key_for(&node, "every", "*");
+
+    let minted = post_json(node.data, MINT, &key, BODY);
+
+    assert_eq!(minted.status, 200, "the mint: {}", minted.text());
+    assert!(
+        secret_of(&minted).is_some(),
+        "a mint states its client secret: {}",
+        minted.text()
+    );
 }
 
 #[test]

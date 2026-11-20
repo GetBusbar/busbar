@@ -687,7 +687,16 @@ fn error_page(status: StatusCode, heading: &str, message: &str) -> Response {
         heading = esc(heading),
         message = esc(message),
     ));
-    (status, [(header::CACHE_CONTROL, "no-store")], Page(body)).into_response()
+    let mut resp = (status, [(header::CACHE_CONTROL, "no-store")], Page(body)).into_response();
+    // RFC 9110 section 15.5.2: a 401 carries `WWW-Authenticate`; a declined sign-in page keeps
+    // its HTML and states core's generic challenge.
+    if status == StatusCode::UNAUTHORIZED {
+        resp.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            header::HeaderValue::from_static(busbar_kernel::auth::core_answer::GENERIC_CHALLENGE),
+        );
+    }
+    resp
 }
 
 fn signed_out() -> Response {

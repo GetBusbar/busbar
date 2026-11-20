@@ -276,12 +276,28 @@ impl PreparedListener {
 /// resolves route ownership only; it does not perform or assert authentication.
 pub type SelectListener = Arc<dyn Fn(&App, &str) -> Option<Arc<PreparedListener>> + Send + Sync>;
 
+/// One prepared generation's router bound to its listener's handle: the stateful router every
+/// core request of that generation on that listener executes against. Built by the first such
+/// request; the identities say whose it is (the `Weak`s keep the allocations, so an address is
+/// never reused while this is held). It lives with the listener, never inside the generation: the
+/// bound router holds the handle, and the handle holds the current generation.
+struct BoundRouter {
+    prepared: Weak<PreparedListener>,
+    handle: Weak<AppHandle>,
+    router: axum::Router,
+}
+
+/// The listener's bound router of the generation its requests last executed against; every
+/// connection of the listener shares it.
+type BoundSlot = arc_swap::ArcSwapOption<BoundRouter>;
+
 pub struct PhysicalListener {
     handle: Arc<AppHandle>,
     slot: Box<str>,
     transport: Arc<dyn TransportPort>,
     class: AdmissionClass,
     select: SelectListener,
+    bound: Arc<BoundSlot>,
 }
 impl PhysicalListener {
     pub fn new(
@@ -297,6 +313,7 @@ impl PhysicalListener {
             transport,
             class,
             select,
+            bound: Arc::default(),
         };
         listener.selected()?;
         Ok(listener)
@@ -325,6 +342,7 @@ impl PhysicalListener {
                 transport: self.transport.clone(),
                 class: self.class,
                 select: self.select.clone(),
+                bound: self.bound.clone(),
             },
             facts: Arc::new(facts),
             streams: Arc::new(Mutex::new(HashMap::default())),
@@ -562,6 +580,7 @@ impl PhysicalConnection {
             stream,
             body: OnceLock::new(),
             snapshot: Mutex::new(None),
+            bound: self.listener.bound.clone(),
         });
         Ok((
             PhysicalRequest {
@@ -702,6 +721,8 @@ pub struct RequestBinding {
     stream: u64,
     body: OnceLock<PhysicalBody>,
     snapshot: Mutex<Option<Arc<ChargedRequestSnapshot>>>,
+    /// The listener's bound router slot ([`RequestBinding::prepared_router`] reads it).
+    bound: Arc<BoundSlot>,
 }
 
 struct PhysicalBody {
@@ -733,6 +754,29 @@ impl RequestBinding {
             return;
         }
         *held = Some(governance.watch_revocation(subject, &self.revocation));
+    }
+
+    /// This request's own retained prepared generation, bound to its own handle: the one router a
+    /// core execution of it runs. The listener's bound router is taken only when it was built from
+    /// exactly this prepared generation and this handle; otherwise the router is bound here from
+    /// them, and becomes the listener's. Nothing a caller supplies chooses it.
+    pub(crate) fn prepared_router(&self) -> axum::Router {
+        let held = self.bound.load();
+        if let Some(bound) = held.as_deref().filter(|bound| {
+            std::ptr::eq(bound.prepared.as_ptr(), Arc::as_ptr(&self.prepared))
+                && std::ptr::eq(bound.handle.as_ptr(), Arc::as_ptr(&self.handle))
+        }) {
+            return bound.router.clone();
+        }
+        drop(held);
+        let router = (self.prepared.dispatch_layer)(self.prepared.router.clone())
+            .with_state(self.handle.clone());
+        self.bound.store(Some(Arc::new(BoundRouter {
+            prepared: Arc::downgrade(&self.prepared),
+            handle: Arc::downgrade(&self.handle),
+            router: router.clone(),
+        })));
+        router
     }
 
     /// Compare the exact retained physical owner, including after cancellation or retirement.
@@ -1330,10 +1374,9 @@ impl PhysicalPublicExecution {
             .map_err(|_| ArrivalRefusal::Capacity)?
             .into_request(axum::body::Body::from(snapshot.body_bytes()));
         request.extensions_mut().insert(self.binding.app.clone());
-        let prepared = &self.binding.prepared;
-        let router = (prepared.dispatch_layer)(prepared.router.clone())
-            .with_state(self.binding.handle.clone());
-        Ok(router
+        Ok(self
+            .binding
+            .prepared_router()
             .oneshot(request)
             .await
             .unwrap_or_else(|never| match never {}))

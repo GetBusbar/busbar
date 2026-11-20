@@ -378,10 +378,15 @@ secrets:
     );
 }
 
-/// A deployment read under a grammar that admits one plane instance per name, so each name is that
-/// plane's top-level section (WP1-GAP-plane-sections r3).
+/// A deployment read under a grammar that admits one plane instance per name, each section written
+/// under its root term (`mcp` -> `tools:`, `a2a` -> `agents:`; DESIGN-REFINE G2).
 fn plane_deploy(yaml: &str, instances: &[&str]) -> crate::config::DeployCfg {
     use crate::config::grammar::{Item, ItemKind, Standing};
+    let term = |name: &str| match name {
+        "mcp" => "tools",
+        "a2a" => "agents",
+        other => other,
+    };
     let grammar = crate::config::Grammar::new(Default::default(), Default::default(), Vec::new())
         .with_items(
             instances
@@ -394,6 +399,11 @@ fn plane_deploy(yaml: &str, instances: &[&str]) -> crate::config::DeployCfg {
                     standing: Standing::Counts,
                 })
                 .collect(),
+        )
+        .with_section_keys(
+            instances
+                .iter()
+                .map(|name| (term(name).to_owned(), (*name).to_owned())),
         );
     crate::config::deploy_from_yaml_str(yaml, &grammar)
         .unwrap_or_else(|e| panic!("the config parses: {e}"))
@@ -408,10 +418,10 @@ fn a_plane_sections_insecure_transport_is_the_instance_s_accept_and_never_its_ba
         r#"
 providers: {}
 models: {}
-mcp:
+tools:
   docs: { url: "http://127.0.0.1:9000/mcp" }
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
-a2a:
+agents:
   peer: { url: "https://agent.example/a2a" }
 "#,
         &["mcp", "a2a"],
@@ -455,9 +465,9 @@ fn a_plane_sections_insecure_transport_refusals_are_busbar_3163_naming_the_secti
         r#"
 providers: {}
 models: {}
-mcp:
+tools:
   insecure_transport: { accept: yes, reason: "loopback test upstream" }
-a2a:
+agents:
   insecure_transport: { accept: plaintext }
 "#,
         &["mcp", "a2a"],
@@ -465,8 +475,8 @@ a2a:
     .err()
     .expect("refused");
     for want in [
-        "BUSBAR-3163: mcp.insecure_transport.accept",
-        "BUSBAR-3163: a2a.insecure_transport.reason",
+        "BUSBAR-3163: tools.insecure_transport.accept",
+        "BUSBAR-3163: agents.insecure_transport.reason",
     ] {
         assert!(
             refused.iter().any(|r| r.starts_with(want)),

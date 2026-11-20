@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use crate::change::Change;
+use crate::ops::Op;
 use crate::templates::Template;
 use crate::{
     absent_store, catalog, legacy_credentials, legacy_markers, migrate_1_6, overlay, patch, Facts,
@@ -26,13 +28,128 @@ pub(crate) struct Work<'a> {
     pub(crate) catalog: Option<catalog::Planned>,
     /// The side table of 1.5.5 credential slots core marks at the migrating bind (LEGACY-KEYFILE-MARKER r2).
     pub(crate) marks: Vec<legacy_credentials::Mark>,
+    /// The format the running step reads.
+    pub(crate) step: u64,
+    /// Every change of the chain so far, typed (M2.8).
+    pub(crate) changes: Vec<Change>,
+    /// The report lines [`Work::record`] wrote, by index (the rest are pass lines).
+    pub(crate) typed: Vec<usize>,
 }
 
-/// One step: the format-`v` text in, the format-`v + 1` text out (patch-writer edits only).
-pub(crate) type Step = fn(&str, &mut Work<'_>) -> Result<String, Refusal>;
+impl Work<'_> {
+    /// Record one typed change of the running step, and its report line.
+    pub(crate) fn record(&mut self, change: Change) {
+        self.typed.push(self.report.len());
+        self.report.push(change.line());
+        self.changes.push(change);
+    }
 
-/// Indexed by the format a step reads; `STEPS.len()` is `CONFIG_FORMAT`.
-pub(crate) const STEPS: [Step; 1] = [v0];
+    /// The patch writer under proof four, for a step's own passes: `after` (the edited
+    /// `template` tree) is written over `text`, and every edit's path must be claimed by a change
+    /// the running step recorded; then interpolation parity.
+    ///
+    /// # Errors
+    /// VERIFY for an edit no change claims or a text the writer cannot keep; nothing is written.
+    pub(crate) fn rewrite(
+        &self,
+        text: &str,
+        template: &Template,
+        after: &busbar_contract::yaml::Value,
+    ) -> Result<String, Refusal> {
+        let step = self.step;
+        let claimed = |path: &[String]| {
+            self.changes
+                .iter()
+                .any(|change| change.step == step && change.claims(path))
+        };
+        let patched =
+            patch::rewrite_claimed(text, template.tree(), after, "config.yaml", &claimed)?;
+        if patched != text {
+            template.parity(&patched, after, self.facts.env, "config.yaml")?;
+        }
+        Ok(patched)
+    }
+}
+
+/// A step's typed passes: the format-`v` text in, the format-`v + 1` text out (patch-writer edits
+/// only).
+pub(crate) type Run = fn(&str, &mut Work<'_>) -> Result<String, Refusal>;
+
+/// One step (MIGRATION FRAMEWORK M2.2): it reads format `from` and writes `from + 1`. In order: its
+/// op table ([`crate::ops`]), then its typed passes (`run`, which refuses first what format `from`
+/// never wrote). Once a release ships a step its conversion never changes.
+#[derive(Clone, Copy)]
+pub(crate) struct Step {
+    /// The format the step reads.
+    pub(crate) from: u64,
+    /// Its pure moves, removals, refusals and reports.
+    pub(crate) ops: &'static [Op],
+    /// Its typed passes.
+    pub(crate) run: Run,
+}
+
+impl Step {
+    /// Run the step over `text`: the op table, written under proof four, then the typed passes.
+    /// Every report line the passes push without a typed change becomes a [`Change::pass`].
+    pub(crate) fn apply(&self, text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
+        work.step = self.from;
+        let text = if self.ops.is_empty() {
+            text.to_owned()
+        } else {
+            self.apply_ops(text, work)?
+        };
+        let lines = work.report.len();
+        let typed = work.typed.len();
+        let text = (self.run)(&text, work)?;
+        let passes: Vec<Change> = (lines..work.report.len())
+            .filter(|at| !work.typed[typed..].contains(at))
+            .map(|at| Change::pass(self.from, work.report[at].clone()))
+            .collect();
+        work.changes.extend(passes);
+        Ok(text)
+    }
+
+    /// The op table over the template tree, written by the patch writer under proof four.
+    fn apply_ops(&self, text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
+        let template = Template::read(text, work.facts.env, "config.yaml")?;
+        let mut after = template.tree().clone();
+        let busbar_contract::yaml::Value::Map(root) = &mut after else {
+            // Not a mapping: nothing to move; the strict parse refuses it in its own words.
+            return Ok(text.to_owned());
+        };
+        let mut changes = Vec::new();
+        crate::ops::apply(root, self.ops, self.from, &mut |change| {
+            changes.push(change)
+        })?;
+        for change in changes {
+            work.record(change);
+        }
+        work.rewrite(text, &template, &after)
+    }
+}
+
+/// The steps a chain runs and the format it ends at (M2.5: a test runs a longer one).
+#[derive(Clone, Copy)]
+pub(crate) struct Ladder<'s> {
+    /// One step per format, from each format on the way.
+    pub(crate) steps: &'s [Step],
+    /// The format the chain writes.
+    pub(crate) target: u64,
+}
+
+/// This busbar's ladder: [`STEPS`] to `CONFIG_FORMAT`.
+pub(crate) const SHIPPED: Ladder<'static> = Ladder {
+    steps: &STEPS,
+    target: crate::CONFIG_FORMAT,
+};
+
+/// Indexed by the format a step reads; `STEPS.len()` is `CONFIG_FORMAT`. Step 0 is 1.5.5 -> 1: its
+/// typed passes are the whole conversion, and its op table is empty.
+pub(crate) const STEPS: [Step; 1] = [Step {
+    from: 0,
+    ops: &[],
+    run: v0,
+}];
 
 /// 1.5.5 -> 1, in §A3's order: 1t reads the template and its interpolation; 1a refuses a pre-1.5.5
 /// document; 1b and 1c fold the 1.5.5 overlay 1b read into the operator's text (itself a patch

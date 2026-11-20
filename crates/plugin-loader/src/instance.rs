@@ -1970,6 +1970,20 @@ fn judge_endpoints(
     };
     let (mut plain, mut waived) = (false, false);
     for ep in declared {
+        // KA-F34 (security): a declared endpoint on a cloud metadata host is refused at open, for every plugin
+        // alike, as the connector's endpoint check refuses it at dial; no setting admits one.
+        if let Some(host) = busbar_contract::net::target_host(&ep.dest) {
+            if busbar_contract::net::host_is_cloud_metadata(&host)
+                || busbar_contract::net::host_is_link_local_v6(&host)
+            {
+                return Err(config(format!(
+                    "BUSBAR-3132: {name} (module {module}) declares the endpoint `{}`, which targets a blocked \
+                     cloud-metadata host '{host}' (cloud-metadata/IMDS endpoints are denied and no configuration \
+                     admits them)",
+                    ep.dest
+                )));
+            }
+        }
         match transport_verdict(accept, ep.flags & need_flag::TLS_MASK, &ep.dest) {
             Verdict::Refuse => return Err(config(plaintext_refusal(name, module, &ep.dest))),
             Verdict::Plain => plain = true,

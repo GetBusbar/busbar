@@ -157,6 +157,15 @@ pub(crate) fn run(
     report: &mut Vec<String>,
 ) -> Result<(), Refusal> {
     for adopted in &moves.adopted {
+        // Money: while a plane declares the legacy names, the 1.5.5 root card and fee are its
+        // price table, converted exactly by `move_card` (every lane field to `units.<class>`, an
+        // unmapped one refused); a raw adoption of either would carry the 1.5.5 field names
+        // unpriced, so only the typed pass moves them.
+        if moves.legacy.is_some()
+            && matches!(adopted.from.as_slice(), [root_key] if root_key == CARD || root_key == LEGACY_FEE)
+        {
+            continue;
+        }
         adopt(root, adopted, report)?;
     }
     if let Some(legacy) = &moves.legacy {
@@ -193,7 +202,7 @@ fn occupied(to: &str, from: &str) -> Refusal {
 
 /// Remove the value at `path` from `root`, and every parent mapping it leaves empty (never the
 /// root). `None` when nothing is there.
-fn take(root: &mut Pairs, path: &[String]) -> Option<Value> {
+pub(crate) fn take(root: &mut Pairs, path: &[String]) -> Option<Value> {
     let (last, parents) = path.split_last()?;
     if parents.is_empty() {
         return remove_kept(root, last);
@@ -265,13 +274,27 @@ fn put(root: &mut Pairs, path: &[String], value: Value, from: &str) -> Result<()
 }
 
 /// The value at `path` from `root`, if any.
-fn lookup<'a>(root: &'a Pairs, path: &[&str]) -> Option<&'a Value> {
+pub(crate) fn lookup<'a>(root: &'a Pairs, path: &[&str]) -> Option<&'a Value> {
     let (first, rest) = path.split_first()?;
     let mut at = root.get_key(*first)?;
     for segment in rest {
         at = at.get(*segment)?;
     }
     Some(at)
+}
+
+/// THE MOVE EXECUTOR, shared by every step's op table ([`crate::ops`]) and the adopted roots: the
+/// value at `from` moves, as written, to `to` (the mappings on the way made, every mapping `from`
+/// leaves empty removed). The caller has checked that `from` holds a value; a destination that
+/// holds one refuses CONFIG naming it (`from_text` names the source), never overwritten or merged.
+pub(crate) fn relocate(
+    root: &mut Pairs,
+    from: &[String],
+    to: &[String],
+    from_text: &str,
+) -> Result<(), Refusal> {
+    let value = take(root, from).unwrap_or(Value::Null);
+    put(root, to, value, from_text)
 }
 
 /// One adopted root: the value at `from` moves to `<term>.<into>`, one report line. An occupied
@@ -288,8 +311,7 @@ fn adopt(root: &mut Pairs, adopted: &Adopted, report: &mut Vec<String>) -> Resul
     if lookup(root, &to).is_some_and(|value| !value.is_null()) {
         return Err(occupied(&shown(&to), &from_text));
     }
-    let value = take(root, &adopted.from).unwrap_or(Value::Null);
-    put(root, &path, value, &from_text)?;
+    relocate(root, &adopted.from, &path, &from_text)?;
     report.push(format!(
         "`{from_text}` moved to `{}`: the plane whose root term is `{}` declares it adopts this \
          1.5.5 root, and 1.6.0 core reads no such section of its own",

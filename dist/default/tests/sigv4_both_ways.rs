@@ -26,9 +26,11 @@
 //!
 //! And a second node whose `auth.chain` does NOT name `keys` (`chain: [anonymous]`, the 1.6 open
 //! relay; an empty chain is refused at load), admin on its token:
-//! `POST /keys {"issue_aws_credential": true}` still answers 1.5.5's 201 with the AccessKeyId and
-//! the secret access key beside the token. 1.5.5 minted the credential whatever
-//! the chain (v1.5.5 `crates/busbar/src/admin/mod.rs:919`, `:997-1000`, `:1103-1108`, `:1118`).
+//! `POST /keys {"issue": ["sigv4"]}` (1.6's kind-generic mint, docs/admin-api.md `POST /keys`; it
+//! replaces 1.5.5's `issue_aws_credential`) still answers 201 with the AccessKeyId and the secret
+//! access key beside the token, as `issued: [{kind: "sigv4", public_id, secret}]`. 1.5.5 minted the
+//! credential whatever the chain (v1.5.5 `crates/busbar/src/admin/mod.rs:919`, `:997-1000`,
+//! `:1103-1108`, `:1118`).
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
 
@@ -88,14 +90,7 @@ fn sigv4_is_verified_inbound_and_signed_outbound() {
     node.wait_listening(data_port, admin_port);
 
     let minted = node.mint_aws_key(admin_port);
-    let vk_akid = minted["aws_access_key_id"]
-        .as_str()
-        .unwrap_or_else(|| node.fail(&format!("the mint carried no AccessKeyId: {minted}")))
-        .to_string();
-    let vk_secret = minted["aws_secret_access_key"]
-        .as_str()
-        .unwrap_or_else(|| node.fail(&format!("the mint carried no AWS secret: {minted}")))
-        .to_string();
+    let (vk_akid, vk_secret) = node.issued_sigv4(&minted);
 
     if !(vk_akid.len() == 20
         && vk_akid.starts_with("AKIA")
@@ -301,7 +296,7 @@ fn the_aws_credential_mints_when_the_chain_does_not_name_keys() {
 
     let minted = node.mint(
         admin_port,
-        br#"{"name":"no-keys-in-chain","issue_aws_credential":true}"#,
+        br#"{"name":"no-keys-in-chain","issue":["sigv4"]}"#,
     );
     if minted.status != 201 {
         node.fail(&format!(
@@ -315,7 +310,8 @@ fn the_aws_credential_mints_when_the_chain_does_not_name_keys() {
             minted.text
         ))
     });
-    let akid = body["aws_access_key_id"].as_str().unwrap_or_default();
+    let (akid, secret) = node.issued_sigv4(&body);
+    let (akid, secret) = (akid.as_str(), secret.as_str());
     if !(akid.len() == 20
         && akid.starts_with("AKIA")
         && akid[4..]
@@ -324,7 +320,6 @@ fn the_aws_credential_mints_when_the_chain_does_not_name_keys() {
     {
         node.fail(&format!("the AccessKeyId is not 1.5.5's shape: {body}"));
     }
-    let secret = body["aws_secret_access_key"].as_str().unwrap_or_default();
     if !(secret.len() == 40
         && secret
             .bytes()
@@ -368,9 +363,12 @@ fn the_aws_credential_mints_when_the_chain_does_not_name_keys() {
             "the bearer-only mint did not return a created key: {plain}"
         ));
     }
-    if !(plain["aws_access_key_id"].is_null() && plain["aws_secret_access_key"].is_null()) {
+    if !(plain["issued"].is_null()
+        && plain["aws_access_key_id"].is_null()
+        && plain["aws_secret_access_key"].is_null())
+    {
         node.fail(&format!(
-            "a bearer-only key must not carry AWS fields: {plain}"
+            "a bearer-only key must not carry an issued credential: {plain}"
         ));
     }
 
@@ -694,7 +692,7 @@ impl Node {
     fn mint_aws_key(&self, admin_port: u16) -> json::Value {
         let r = self.mint(
             admin_port,
-            br#"{"name":"sigv4-both-ways","issue_aws_credential":true}"#,
+            br#"{"name":"sigv4-both-ways","issue":["sigv4"]}"#,
         );
         if r.status != 201 {
             self.fail(&format!(
@@ -704,6 +702,26 @@ impl Node {
         }
         json::parse_value(&r.body)
             .unwrap_or_else(|e| self.fail(&format!("the mint answered non-JSON ({e}): {}", r.text)))
+    }
+
+    /// The one `sigv4` credential a mint naming `issue: ["sigv4"]` answers, shown once: its
+    /// AccessKeyId (`public_id`) and secret access key.
+    fn issued_sigv4(&self, minted: &json::Value) -> (String, String) {
+        let issued = &minted["issued"];
+        if !(issued.is_array() && issued[1].is_null() && issued[0]["kind"] == "sigv4") {
+            self.fail(&format!(
+                "the mint must issue exactly the one sigv4 credential: {minted}"
+            ));
+        }
+        let text = |field: &str| {
+            issued[0][field]
+                .as_str()
+                .unwrap_or_else(|| {
+                    self.fail(&format!("the issued credential has no {field}: {minted}"))
+                })
+                .to_string()
+        };
+        (text("public_id"), text("secret"))
     }
 }
 

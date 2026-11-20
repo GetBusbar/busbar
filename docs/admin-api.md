@@ -584,7 +584,7 @@ places. "Truncated" means toward zero, once, from the exact sum (see the arithme
 
 | Endpoint | Field | Unit | On the wire | Exact or rounded |
 | --- | --- | --- | --- | --- |
-| `GET /usage` | `total`, `by_model[]`, `by_key[]`, `others`: `spend_micros` | micro-units | JSON integer | truncated, from the exact sum of the rows that figure covers (so `total` can exceed the sum of `by_key[]` + `others` by whole micro-units) |
+| `GET /usage` | `total`, `by_member[]`, `by_key[]`, `others`: `spend_micros` | micro-units | JSON integer | truncated, from the exact sum of the rows that figure covers (so `total` can exceed the sum of `by_key[]` + `others` by whole micro-units) |
 | `GET /usage` | the same objects' `classes{}.cost` | micro-units | JSON integer | truncated from that class's own exact sum, apart from `spend_micros`: the class costs need not add up to `spend_micros` |
 | `GET /usage` | `observations[].spend_micros` | micro-units, up to three decimals (whole nano-units) | decimal string | exact: the committed settlement, never repriced |
 | `GET /usage` range mode (`from`, `to`) | `items[].usage.spend_micros`, `items[].usage.classes{}.cost` | micro-units | JSON integer; `spend_micros` is `null` when `priced` is `false` | truncated, as the single-day read |
@@ -746,29 +746,33 @@ The overlay document format remains version 2. A reader that does not understand
 
 ### Metering: `GET /usage`
 
-Usage totals, model rows, key rows, and the optional `others` rollup itemize every ledgered open
-class in `classes`, including classes such as pools `search_units`. Reserved token quantities
-remain in their existing token fields. Empty `classes` maps are omitted. Counts are exact JSON
+Usage totals, member rows, key rows, and the optional `others` rollup itemize every ledgered raw
+class in `classes`, keyed by the class word the plane declared (an LLM plane's token words `input`,
+`output`, `cache_read`, `cache_write` included, and classes such as `search_units`), each with its
+`count` and `cost`. Core serves no token field of its own and no model dimension: a row names the
+`member` of the plane's walk kind it was ledgered under, and its `provider`. Classes are disjoint (a
+plane's declared parent totals are not repeated). Empty `classes` maps are omitted. Counts are exact JSON
 decimal numbers with up to six fractional digits, including quantities beyond 64-bit mantissas.
 
-The fleet FinOps read. Design principle: Busbar exposes the **raw inputs of cost**, not just its own number: every row carries the full token split (input / output / cache-read / cache-creation, each of which prices differently), so a consumer with its own negotiated price catalog reconstructs cost independently.
+The fleet FinOps read. Design principle: Busbar exposes the **raw inputs of cost**, not just its own number: every row carries the count of every class it ledgered (each of which prices differently), so a consumer with its own negotiated price catalog reconstructs cost independently.
 
 ```json
 {
   "window": { "start": 1782950400, "end": 1783036800 },
   "as_of": 1782998113,
   "currency": "USD",
-  "total": { "tokens_input": 91240, "tokens_output": 30112, "tokens_cache_read": 402000,
-             "tokens_cache_creation": 12050, "requests": 512, "spend_micros": 1834200 },
-  "by_model": [ { "model": "smart", "provider": "anthropic", "tokens_input": 91240, "...": "..." } ],
-  "by_key":   [ { "id": "vk_ab12cd34ef56ab78", "name": "ci", "tokens_input": 91240, "...": "..." } ],
+  "total": { "requests": 512, "spend_micros": 1834200,
+             "classes": { "input": { "count": 91240, "cost": 273720 }, "output": { "count": 30112, "cost": 451680 },
+                          "cache_read": { "count": 402000, "cost": 120600 }, "cache_write": { "count": 12050, "cost": 45187 } } },
+  "by_member": [ { "member": "smart", "provider": "anthropic", "classes": { "input": { "count": 91240, "...": "..." } }, "...": "..." } ],
+  "by_key":    [ { "id": "vk_ab12cd34ef56ab78", "name": "ci", "classes": { "input": { "count": 91240, "...": "..." } }, "...": "..." } ],
   "by_key_truncated": false
 }
 ```
 
 - **One bucket, always.** A response is exactly one fixed UTC-day metering bucket (`window` is `[start, end)` epoch seconds). `?window=<bucket-start-epoch>` selects a past bucket (default: the current one); a value that isn't a bucket start, or is in the future, is `400`. Billing periods aggregate client-side from day buckets: raw counts are stored, so the math is exact.
-- **The ledger rule:** `spend_micros` (MICRO-units of the cost unit the operator priced the top-level `rate_card` in, so the math is integer and sub-cent precise; the response's top-level **`currency`** field names its denomination, currently `"USD"`; a JSON integer, **truncated toward zero** from the exact sum of every row the figure covers, so it drops any part of a micro-unit; `classes{}.cost` is the same unit and truncation, taken from that class's own sum; `observations[].spend_micros` is a decimal string with up to three decimals, exact) is derived at read time per model from the dated rate-card history (each request priced at the card in force when it was served) plus the flat per-request fee; a later card does not reprice earlier traffic, and only an attributed backdated amendment changes its declared window. Never store it as a ledger charge; **bill from the raw token split**. With no `rate_card` configured, the token component derives to 0 and only the flat fee contributes. `currency` is emitted ONLY on this endpoint. The per-key/per-group usage views stay currency-agnostic raw-split ledgers.
-- `by_key` is capped at the top 1000 rows by spend; `by_key_truncated` says the cap fired, and `others` (present exactly then) carries the summed remainder, so the counts satisfy `total == sum(by_key) + others` exactly. `spend_micros` is truncated separately for each object, from that object's own exact sum, so the `spend_micros` figures can differ by whole micro-units (the total is never lower than the sum of the parts). `by_model` is never capped. A deleted key's history keeps its `id` (`name` goes `null`).
+- **The ledger rule:** `spend_micros` (MICRO-units of the cost unit the operator priced the top-level `rate_card` in, so the math is integer and sub-cent precise; the response's top-level **`currency`** field names its denomination, currently `"USD"`; a JSON integer, **truncated toward zero** from the exact sum of every row the figure covers, so it drops any part of a micro-unit; `classes{}.cost` is the same unit and truncation, taken from that class's own sum; `observations[].spend_micros` is a decimal string with up to three decimals, exact) is derived at read time per member from the dated rate-card history (each request priced at the card in force when it was served) plus the flat per-request fee; a later card does not reprice earlier traffic, and only an attributed backdated amendment changes its declared window. Never store it as a ledger charge; **bill from the raw class counts**. With no `rate_card` configured, the class component derives to 0 and only the flat fee contributes. `currency` is emitted ONLY on this endpoint. The per-key/per-group usage views stay currency-agnostic raw-count ledgers.
+- `by_key` is capped at the top 1000 rows by spend; `by_key_truncated` says the cap fired, and `others` (present exactly then) carries the summed remainder, so the counts satisfy `total == sum(by_key) + others` exactly. `spend_micros` is truncated separately for each object, from that object's own exact sum, so the `spend_micros` figures can differ by whole micro-units (the total is never lower than the sum of the parts). `by_member` is never capped. A deleted key's history keeps its `id` (`name` goes `null`).
 - `as_of` marks read freshness (counters accumulate live). With no keys minted the aggregations are truthfully empty. Key ids/names only, never a token.
 
 Per-key budget *enforcement* state lives on `GET /keys/{id}/usage`, not here.

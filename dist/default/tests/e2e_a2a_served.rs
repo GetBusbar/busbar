@@ -233,3 +233,75 @@ fn e2e_a2a_served_register_connect_approve_call() {
     );
     assert_eq!(agent.calls(), 1, "the call reached the agent once");
 }
+
+/// The A2A plane's audience (`docs/a2a.md` "The audience"): the RFC 8707 resource indicator is
+/// `<public_url>/a2a`, derived and not configured. The RFC 9728 metadata document names it,
+/// unauthenticated; a key bound to exactly it is admitted; a plain key (no audience), a key bound to
+/// another resource and no credential at all are each the one 401, and none reaches the agent.
+#[test]
+fn e2e_a2a_served_audience_is_public_url_a2a() {
+    let agent = Agent::start(card());
+    let node = boot("a2a-audience", &agent);
+    let resource = format!("http://127.0.0.1:{}/a2a", node.data);
+
+    let metadata = send(
+        node.data,
+        "GET",
+        "/.well-known/oauth-protected-resource/a2a",
+        &[],
+        b"",
+    );
+    assert_eq!(
+        metadata.status,
+        200,
+        "RFC 9728 metadata is served to a caller with no credential: {}",
+        metadata.text()
+    );
+    assert_eq!(
+        metadata.json()["resource"].as_str(),
+        Some(resource.as_str()),
+        "the metadata names the plane's resource: {}",
+        metadata.text()
+    );
+
+    // Every key is granted every agent (keys are deny by default), so a refusal below can turn
+    // only on the key's audience.
+    let mint = |name: &str, audience: Option<&str>| {
+        let mut spec = json!({ "name": name, "allowed_agents": ["*"] });
+        if let Some(audience) = audience {
+            spec["audience"] = json!(audience);
+        }
+        node.mint(&spec).token
+    };
+    let bound = mint("e2e-a2a-bound", Some(resource.as_str()));
+    let plain = mint("e2e-a2a-plain", None);
+    let staging = format!("http://127.0.0.1:{}/a2a-staging", node.data);
+    let foreign = mint("e2e-a2a-foreign", Some(staging.as_str()));
+
+    let (status, body) = call(&node, &bound);
+    assert_ne!(
+        status, 401,
+        "a key bound to <public_url>/a2a is admitted: {status} {body}"
+    );
+    for (what, token) in [
+        ("a plain key, bound to no audience", &plain),
+        ("a key bound to another resource", &foreign),
+    ] {
+        let (status, body) = call(&node, token);
+        assert_eq!(status, 401, "{what} is refused: {status} {body}");
+    }
+    let anonymous = send(
+        node.data,
+        "POST",
+        &format!("/a2a/agents/{AGENT}"),
+        &[("Content-Type", "application/json")],
+        br#"{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{}}"#,
+    );
+    assert_eq!(
+        anonymous.status,
+        401,
+        "no credential is refused: {}",
+        anonymous.text()
+    );
+    assert_eq!(agent.calls(), 0, "a refused caller reached the agent");
+}

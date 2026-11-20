@@ -784,6 +784,14 @@ fn judge_with_plugins(
             .as_deref()
             .and_then(|t| parse_policy_ttl("auth.policy.max_ttl", t, &mut errors));
         for (role, ceiling) in &policy.mint_ceilings {
+            if let Some(refusal) = ceiling.allowed_pools.as_deref().and_then(|list| {
+                grant_list_refusal(
+                    &format!("auth.policy.mint_ceilings.{role}.allowed_pools"),
+                    list,
+                )
+            }) {
+                errors.push(coded::config_auth_policy_invalid(refusal).into());
+            }
             if let (Some(block), Some(modes)) = (&policy.binding_modes, &ceiling.binding_modes) {
                 for mode in modes.iter().filter(|m| !block.contains(m)) {
                     errors.push(
@@ -921,6 +929,24 @@ fn judge_with_plugins(
                             ))
                             .into(),
                         );
+                    }
+                }
+                let lists = binding
+                    .allowed_pools
+                    .as_deref()
+                    .map(|list| ("allowed_pools", list))
+                    .into_iter()
+                    .chain(
+                        binding
+                            .plane_grants
+                            .iter()
+                            .map(|(field, list)| (field.as_str(), list.as_slice())),
+                    );
+                for (field, list) in lists {
+                    if let Some(refusal) =
+                        grant_list_refusal(&format!("role_bindings.{module}.{role}.{field}"), list)
+                    {
+                        errors.push(coded::config_role_binding_invalid(refusal).into());
                     }
                 }
                 if let Some(group) = binding.group.as_deref() {
@@ -2304,54 +2330,26 @@ fn validate_providers_with(
             }
         }
 
-        if style_flags & busbar_contract::abi::auth::STYLE_ENDPOINT_FROM_CREDENTIAL != 0 {
-            if provider_cfg.api_key.is_none() {
-                errors.push(
-                    coded::config_provider_credential_invalid(format!(
-                        "provider '{provider_name}' uses auth: {style} but declares \
-                     `api_key: none`; that grant signs its assertion WITH the credential (the \
-                     resolved service-account JSON), so there is nothing to declare keyless"
-                    ))
-                    .into(),
-                );
-            }
-            let config_time = busbar_contract::config_time::ConfigScope::config_time();
-            let cred = crate::config::secret::resolve_linked_string_at_config(
-                &provider_cfg.api_key,
-                &config_time,
-            )
-            .unwrap_or_default();
-
-            let seal = crate::seal::lend();
-            let cred = cred.expose(&seal).as_str();
-            if !cred.trim().is_empty() {
-                let vetted = service_account_token_uri(cred).map_or(Ok(()), |uri| {
-                    vet_token_uri(
-                        &uri,
-                        &MetadataPosture {
-                            blocked_hosts: cfg.blocked_metadata_hosts.clone(),
-                        },
-                    )
-                });
-                if let Err(e) = vetted {
-                    errors.push(
-                        coded::config_provider_credential_invalid(format!(
-                        "provider '{provider_name}' {style} credential (from {}) is invalid: {e}",
-                        describe_reference(cfg, &provider_cfg.api_key)
-                    ))
-                        .into(),
-                    );
-                }
-            }
+        // KA-F34: core never reads the credential's contents. Its format (and any endpoint inside it)
+        // is the declaring auth image's: the image states the endpoint it dials in `check`, which core
+        // judges at open (BUSBAR-3160) and again at every FETCH (TLS and the metadata guard).
+        if style_flags & busbar_contract::abi::auth::STYLE_ENDPOINT_FROM_CREDENTIAL != 0
+            && provider_cfg.api_key.is_none()
+        {
+            errors.push(
+                coded::config_provider_credential_invalid(format!(
+                    "provider '{provider_name}' uses auth: {style} but declares `api_key: none`; that \
+                     style signs its request WITH the credential, so there is nothing to declare keyless"
+                ))
+                .into(),
+            );
         }
     }
 }
 
 /// ONE PROVIDER'S METADATA POSTURE, owned: the operator's extra `security.blocked_metadata_hosts`
 /// beside the built-in denylist. Nothing lifts a refusal: the 1.5.5 carve-outs
-/// (`allow_metadata_hosts`, `allow_all_metadata`) are retired (BUSBAR-3136). The composition root
-/// carries it to the seal, where a resolved credential's own token endpoint is judged under it
-/// ([`vet_token_uri`]), as 1.5.5's boot judged it (`main.rs`, v1.5.5).
+/// (`allow_metadata_hosts`, `allow_all_metadata`) are retired (BUSBAR-3136).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MetadataPosture {
     /// `security.blocked_metadata_hosts`.
@@ -2377,20 +2375,18 @@ fn metadata_blocked(url: &str, blocked: &[String]) -> Option<String> {
     ssrf_blocked_host(url, &[], false, blocked)
 }
 
-pub fn service_account_token_uri(credential: &str) -> Result<String, String> {
-    #[derive(serde::Deserialize)]
-    struct TokenUri {
-        #[serde(rename = "client_email")]
-        _client_email: serde::de::IgnoredAny,
-        #[serde(rename = "private_key")]
-        _private_key: serde::de::IgnoredAny,
-        token_uri: Option<String>,
-    }
-    let parsed: TokenUri =
-        busbar_contract::json::parse_str(credential).map_err(|e| e.to_string())?;
-    Ok(parsed
-        .token_uri
-        .unwrap_or_else(|| "https://oauth2.googleapis.com/token".to_string()))
+/// GRANT-SCOPE (ARCH-DECISIONS 7, deny by default): an `allowed_<kind>s` list is absent or `[]` (none of the
+/// kind), `["*"]` (all of it: `governance::mint_policy::GRANT_ALL` as the SOLE member) or names. A `*`
+/// beside names, or inside a name, is neither: refused, so no list widens by a stray wildcard.
+fn grant_list_refusal(at: &str, list: &[String]) -> Option<String> {
+    use crate::governance::mint_policy::GRANT_ALL;
+    let all = matches!(list, [only] if only == GRANT_ALL);
+    (!all && list.iter().any(|name| name.contains(GRANT_ALL))).then(|| {
+        format!(
+            "{at}: \"{GRANT_ALL}\" grants every member of the kind and must be the list's only entry \
+             (`[\"{GRANT_ALL}\"]`); it is not part of a name and does not combine with names"
+        )
+    })
 }
 
 /// THE HOST'S TRANSPORT RULE FOR A TOKEN ENDPOINT: the client secret is POSTed there, so plaintext
@@ -2404,35 +2400,6 @@ fn token_url_plaintext_refusal(token_url: &str) -> Option<String> {
             "token_url must use https (got '{token_url}'); it carries the client secret, and no private or loopback host is exempt"
         )
     })
-}
-
-/// A credential reference as the operator wrote it: the admitted shorthand (`env:VAR`,
-/// `file:/path`, 1.5.5's spelling) when the reference is exactly one declared sugar, else the
-/// source metadata alone.
-fn describe_reference(cfg: &RootCfg, reference: &busbar_contract::secret_ref::SecretRef) -> String {
-    match cfg.grammar() {
-        Ok(grammar) => grammar.sugars.describe(reference),
-        Err(_) => busbar_contract::secret_ref::Sugars::default().describe(reference),
-    }
-}
-
-/// A service-account `token_uri`: never a cloud-metadata host, and https only. SEC-2 (#297 model
-/// A): no private or loopback host is exempt from TLS.
-pub fn vet_token_uri(token_uri: &str, posture: &MetadataPosture) -> Result<(), String> {
-    use busbar_contract::net::scheme_is;
-    if let Some(host) = metadata_blocked(token_uri, &posture.blocked_hosts) {
-        let token_uri = busbar_kernel_egress::trust::net::redact_userinfo(token_uri);
-        return Err(format!(
-            "service-account token_uri '{token_uri}' targets a blocked cloud-metadata host '{host}' (the signed assertion would be POSTed there; cloud-metadata/IMDS endpoints are denied and no configuration admits them)"
-        ));
-    }
-    if !scheme_is(token_uri, "https") {
-        let token_uri = busbar_kernel_egress::trust::net::redact_userinfo(token_uri);
-        return Err(format!(
-            "service-account token_uri must use https (got '{token_uri}'); it receives the signed JWT assertion, and no private or loopback host is exempt"
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

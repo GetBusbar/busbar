@@ -98,3 +98,7 @@ fn subject_of(identity: &[u8]) -> Option<&str> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "tests/min3_entitle.rs"]
+mod tests;

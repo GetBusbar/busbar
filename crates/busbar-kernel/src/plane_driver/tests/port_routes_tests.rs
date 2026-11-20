@@ -309,6 +309,51 @@ fn flags_that_do_not_combine_refuse_the_plane() {
     }
 }
 
+/// A route set the core router cannot mount (it would panic at mount: matchit refuses a parameter
+/// beside a catch-all, two parameter names at one position, or one path and method twice) is
+/// refused when the describe is admitted, naming both patterns. Routes that only differ by a
+/// static segment, or share a path on disjoint methods, mount and are admitted.
+#[test]
+fn a_conflicting_route_set_refuses_the_plane_naming_both_patterns() {
+    let conflicting: [(&str, &str); 5] = [
+        ("/model/{model}/converse", "/model/{*rest}"),
+        ("/foo/{name}", "/foo/{names}"),
+        ("/src/{file}", "/src/{*filepath}"),
+        ("/src/{*a}", "/src/{*b}"),
+        ("/same/path", "/same/path"),
+    ];
+    for (first, second) in conflicting {
+        let routes = [
+            route(1, 0, AUTH_PRINCIPAL, first),
+            route(2, 0, AUTH_PRINCIPAL, second),
+        ];
+        let error = plan(&routes, None, &none)
+            .expect_err(&format!("{first} beside {second} must be refused"))
+            .to_string();
+        assert!(
+            error.contains(first) && error.contains(second),
+            "the refusal names both patterns: {error}"
+        );
+    }
+
+    let mut post = route(2, 0, AUTH_PRINCIPAL, "/same/path");
+    post.methods = 2;
+    for routes in [
+        vec![
+            route(1, 0, AUTH_PRINCIPAL, "/model/{model}/converse"),
+            route(2, 0, AUTH_PRINCIPAL, "/model/list"),
+            route(3, 0, AUTH_PRINCIPAL, "/model/{model}/invoke"),
+        ],
+        vec![route(1, 0, AUTH_PRINCIPAL, "/same/path"), post],
+        vec![
+            route(1, 0, AUTH_PRINCIPAL, "/src/{*filepath}"),
+            route(2, 0, AUTH_PRINCIPAL, "/src/static"),
+        ],
+    ] {
+        plan(&routes, None, &none).expect("a mountable route set is admitted");
+    }
+}
+
 #[test]
 fn more_than_one_line_route_refuses_the_plane() {
     let routes = [

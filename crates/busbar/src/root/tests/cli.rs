@@ -157,10 +157,11 @@ fn secret_ref_validate_resolves_documented_env_and_file_references_as_boot_does(
     std::env::set_var(variable, "5a".repeat(32));
     let providers = directory.join("providers.yaml");
     std::fs::write(&providers, "{}\n").expect("write providers.yaml");
-    let plain = serde_json::json!({ "accept": ["plaintext"], "reason": "validate fixture" });
-    let validate = |signing_key: serde_json::Value| -> Result<(), String> {
+    let plain =
+        busbar_contract::json::json!({ "accept": ["plaintext"], "reason": "validate fixture" });
+    let validate = |signing_key: busbar_contract::json::Value| -> Result<(), String> {
         let config = directory.join("config.yaml");
-        let document = serde_json::json!({
+        let document = busbar_contract::json::json!({
             "providers": {},
             "models": {},
             "listen_insecure_transport": plain,
@@ -171,7 +172,7 @@ fn secret_ref_validate_resolves_documented_env_and_file_references_as_boot_does(
         });
         std::fs::write(
             &config,
-            serde_json::to_string(&document).expect("the document encodes"),
+            busbar_contract::json::to_string(&document).expect("the document encodes"),
         )
         .expect("write config.yaml");
         // As `main`'s `--validate` runs it: one worker drives the opens and `check`'s secret reads.
@@ -185,31 +186,31 @@ fn secret_ref_validate_resolves_documented_env_and_file_references_as_boot_does(
             .map_err(|refused| refused.render())
     };
 
-    let file = validate(serde_json::json!({ "file": key }));
+    let file = validate(busbar_contract::json::json!({ "file": key }));
     assert!(
         file.is_ok(),
         "a documented `{{file: ..}}` signing key that resolves validates: {file:?}"
     );
-    let env = validate(serde_json::json!({ "env": variable }));
+    let env = validate(busbar_contract::json::json!({ "env": variable }));
     assert!(
         env.is_ok(),
         "a documented `{{env: ..}}` signing key that resolves validates: {env:?}"
     );
-    let absent = validate(serde_json::json!({ "file": directory.join("absent.key") }));
+    let absent = validate(busbar_contract::json::json!({ "file": directory.join("absent.key") }));
     assert!(
         absent
             .as_ref()
             .is_err_and(|refused| refused.contains("auth.signing_key")),
         "a `{{file: ..}}` that does not resolve is refused by its position: {absent:?}"
     );
-    let unset = validate(serde_json::json!({ "env": "BUSBAR_SECREF_BOOT_NEVER_SET" }));
+    let unset = validate(busbar_contract::json::json!({ "env": "BUSBAR_SECREF_BOOT_NEVER_SET" }));
     assert!(
         unset
             .as_ref()
             .is_err_and(|refused| refused.contains("auth.signing_key")),
         "an `{{env: ..}}` naming an unset variable is refused by its position: {unset:?}"
     );
-    let unadmitted = validate(serde_json::json!({
+    let unadmitted = validate(busbar_contract::json::json!({
         "module": "secret-not-admitted", "settings": { "path": key },
     }));
     assert!(

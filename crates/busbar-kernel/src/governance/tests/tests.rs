@@ -5221,7 +5221,11 @@ async fn flush_metering_failure_warns_once_per_tick_not_per_key() {
     }
 
     let cap = MeteringWarnings::default();
-    let subscriber = tracing_subscriber::registry().with(cap.clone());
+    // A callsite another test in this process hit first, with no subscriber listening, caches
+    // "never": the scoped capture is registered first and every callsite's interest rebuilt
+    // over it, so the warn is seen whatever ran before (NEEDS 814).
+    let subscriber = tracing::Dispatch::new(tracing_subscriber::registry().with(cap.clone()));
+    tracing::callsite::rebuild_interest_cache();
     let flushed = {
         use tracing::instrument::WithSubscriber;
         gov.flush_metering().with_subscriber(subscriber).await

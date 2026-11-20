@@ -39,6 +39,7 @@ use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _, 
 
 use super::{ProgramPin, StdioCommand, UpstreamAuth, UpstreamDef, UpstreamTls};
 use crate::config::min3::{UpstreamAuthCfg, UpstreamAuthForm, UpstreamCfg};
+use crate::config_validate::schemes::dial_scheme_of_url;
 use crate::plugin_config::TrustAnchor;
 
 /// A stdio child's idle time before core closes it, when `command.idle_s` is absent (IF §12.4 channels).
@@ -149,7 +150,12 @@ impl UpstreamDef {
                 ));
             }
         } else if let Some(url) = url.as_deref() {
-            if is_plain_http(url) {
+            // KR-B16: whether the scheme has a TLS handshake is the declaring transport's (D_SCHEME SCH_TLS),
+            // read from core's scheme table, never a literal list.
+            let plain = dial_scheme_of_url(url)
+                .ok()
+                .filter(|scheme| !scheme.secured);
+            if let Some(scheme) = plain {
                 for (key, set) in [
                     ("pin_spki", !tls.pin_spki.is_empty()),
                     ("client_identity", tls.client_identity.is_some()),
@@ -157,8 +163,9 @@ impl UpstreamDef {
                 ] {
                     if set {
                         refused.push(format!(
-                            "{at}: `tls.{key}` needs a TLS handshake, and `url:` is `http://`, which has none; \
-                             name an `https://` endpoint or drop `tls.{key}`"
+                            "{at}: `tls.{key}` needs a TLS handshake, and `url:` names the `{}` scheme, which has \
+                             none; name a secured endpoint or drop `tls.{key}`",
+                            scheme.word()
                         ));
                     }
                 }
@@ -251,19 +258,8 @@ fn url_path(url: &str) -> Box<str> {
     }
 }
 
-/// Whether `url` names an endpoint reached without TLS: `http://`, or `ws://` (a WebSocket far end, the upgrade
-/// of an `http://` connection).
-fn is_plain_http(url: &str) -> bool {
-    url.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws")
-    })
-}
-
-/// The schemes an upstream's `url:` may name: HTTP, and the WebSocket far end of an upgraded session (a
-/// streaming session), each plain or over TLS. Which transport carries each is core's scheme table
-/// (`native_dial::locate`), and a scheme whose carrier the deployment does not supply is refused there.
-const URL_SCHEMES: [&str; 4] = ["https", "http", "wss", "ws"];
-
+/// An upstream's `url:` names a scheme of core's scheme table: the schemes the admitted transports declare
+/// (D_SCHEME), with whether each is secured. No scheme word is core's own (KR-B16).
 fn url(at: &str, value: &Value, refused: &mut Vec<String>) -> Option<Box<str>> {
     let Some(url) = value.as_str() else {
         refused.push(format!(
@@ -284,21 +280,13 @@ fn url(at: &str, value: &Value, refused: &mut Vec<String>) -> Option<Box<str>> {
         ));
         return None;
     }
-    let Some((scheme, rest)) = url.split_once("://") else {
-        refused.push(format!(
-            "{at}: `url: {shown}` must be an `http://`, `https://`, `ws://` or `wss://` endpoint"
-        ));
-        return None;
+    let rest = match dial_scheme_of_url(url) {
+        Ok(_) => url.split_once("://").map_or("", |(_, rest)| rest),
+        Err(why) => {
+            refused.push(format!("{at}: `url: {shown}`: {why}"));
+            return None;
+        }
     };
-    if !URL_SCHEMES
-        .iter()
-        .any(|known| scheme.eq_ignore_ascii_case(known))
-    {
-        refused.push(format!(
-            "{at}: `url: {shown}` must be an `http://`, `https://`, `ws://` or `wss://` endpoint"
-        ));
-        return None;
-    }
     let authority = &rest[..rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len())];
     if authority.contains('@') {
         refused.push(format!(

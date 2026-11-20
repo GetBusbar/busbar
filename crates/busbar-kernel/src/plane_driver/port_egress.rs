@@ -1446,11 +1446,15 @@ impl PortUpstream for PortEgress {
 
     fn reaches_member(&self, member: &str) -> bool {
         !member.is_empty()
-            && self.egress.pools.get(self.pool.as_str()).is_some_and(|pool| {
-                pool.members
-                    .iter()
-                    .any(|m| operator_name(m.name.as_bytes()) == member.as_bytes())
-            })
+            && self
+                .egress
+                .pools
+                .get(self.pool.as_str())
+                .is_some_and(|pool| {
+                    pool.members
+                        .iter()
+                        .any(|m| operator_name(m.name.as_bytes()) == member.as_bytes())
+                })
     }
 
     fn bound_walk<'a>(

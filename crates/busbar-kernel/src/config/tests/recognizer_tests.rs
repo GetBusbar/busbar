@@ -120,8 +120,11 @@ fn a_section_hook_reference_is_judged_against_the_top_level_hooks() {
 #[test]
 fn trust_approvals_are_keyed_by_the_section_key() {
     let keyed = grammar(&["mcp"]).with_section_keys([("tools".to_owned(), "mcp".to_owned())]);
-    let deploy = deploy_from_yaml_str(&format!("tools: {{}}\ntrust:\n  tools: {{}}\n{BASE}"), &keyed)
-        .expect("trust under the section key parses");
+    let deploy = deploy_from_yaml_str(
+        &format!("tools: {{}}\ntrust:\n  tools: {{}}\n{BASE}"),
+        &keyed,
+    )
+    .expect("trust under the section key parses");
     assert!(deploy.trust.contains_key("tools"), "{:?}", deploy.trust);
     let error = deploy_from_yaml_str(&format!("tools: {{}}\ntrust:\n  mcp: {{}}\n{BASE}"), &keyed)
         .expect_err("the instance name is not a trust key")

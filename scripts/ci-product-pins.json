@@ -73,7 +73,7 @@
     {
       "repo": "busbar-export-prometheus",
       "url": "https://github.com/GetBusbar/busbar-export-prometheus",
-      "commit": "3b08e48bdcffdce8a1c5b94bd59568de4702effa",
+      "commit": "ec2d8c7081bd5b68c0ab31738735630e7129c5ed",
       "package": "busbar-export-prometheus-plugin",
       "kind": "export",
       "alias": "prometheus",

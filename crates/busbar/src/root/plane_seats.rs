@@ -594,7 +594,7 @@ pub(crate) fn section_pools(
             let read = busbar_kernel::plane_driver::request_admission::declared_groups(
                 section, &groups, &upstreams,
             )
-            .map_err(|why| plane_pool_invalid(format!("{instance}: {why}")))?;
+            .map_err(|why| plane_pool_invalid(format!("{}: {why}", section_key(instance))))?;
             let pools = read
                 .into_iter()
                 .map(|(name, group)| {
@@ -630,6 +630,13 @@ fn plane_pool_invalid(detail: String) -> String {
     busbar_kernel::diagnostics::coded::config_plane_pool_invalid(detail).to_string()
 }
 
+/// The top-level key plane instance `instance`'s section is written under (its root term,
+/// DESIGN-REFINE G2), as the start grammar records it: what a refusal's path names.
+fn section_key(instance: &str) -> &str {
+    crate::root::boot::images::start_images_grammar()
+        .map_or(instance, |grammar| grammar.section_key_of(instance))
+}
+
 /// Each pool under `section`'s reserved `pools:` word held to the section pools' rules (the 1.5.5
 /// boot refusals, restored): `pools:` is a map of named pools, each a map that writes `members:`
 /// and only the fields a section pool honours, with at least two members, an `on_exhausted` that
@@ -647,7 +654,8 @@ fn reserved_pools_judged(
     use super::door_steps::{FALLBACK_POOL_KEY, ON_EXHAUSTED_KEY};
     use busbar_contract::section::{POOL_MEMBERS_KEY, POOL_MEMBER_GRANTED_KEY, RESERVED_POOLS_KEY};
     use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
-    let at = format!("{instance}: /{RESERVED_POOLS_KEY}");
+    let key = section_key(instance);
+    let at = format!("{key}: /{RESERVED_POOLS_KEY}");
     let declared = match section
         .as_mapping()
         .and_then(|map| map.get_key(RESERVED_POOLS_KEY))
@@ -680,7 +688,7 @@ fn reserved_pools_judged(
                 .is_none_or(|field| !SECTION_POOL_FIELDS.contains(&field))
         }) {
             return Err(plane_pool_invalid(format!(
-                "{here}: unknown field `{}`; a `{instance}:` pool honours only {}",
+                "{here}: unknown field `{}`; a `{key}:` pool honours only {}",
                 field.as_str().unwrap_or("<a key that is no string>"),
                 SECTION_POOL_FIELDS
                     .map(|known| format!("`{known}`"))
@@ -902,11 +910,12 @@ fn judge_section_pools(
             .get(plane)
             .is_some_and(|table| table.names().any(|registered| registered == name))
     };
+    let key = section_key(instance);
     for (name, configured) in sections {
-        let here = format!("{instance}: pool `{name}`");
+        let here = format!("{key}: pool `{name}`");
         if defines(instance, name) {
             return Err(plane_pool_invalid(format!(
-                "{here}: `{name}` is also the name of a `{instance}:` registration; give the pool \
+                "{here}: `{name}` is also the name of a `{key}:` registration; give the pool \
                  its own name"
             )));
         }
@@ -919,11 +928,12 @@ fn judge_section_pools(
                 .find(|plane| plane.as_str() != instance && defines(plane, member));
             return Err(plane_pool_invalid(match other {
                 Some(other) => format!(
-                    "{here}: member `{member}` is a registration of the `{other}:` section; a \
-                     pool may not straddle two planes"
+                    "{here}: member `{member}` is a registration of the `{}:` section; a \
+                     pool may not straddle two planes",
+                    section_key(other)
                 ),
                 None => format!(
-                    "{here}: member `{member}` names no registration of the `{instance}:` section"
+                    "{here}: member `{member}` names no registration of the `{key}:` section"
                 ),
             }));
         }

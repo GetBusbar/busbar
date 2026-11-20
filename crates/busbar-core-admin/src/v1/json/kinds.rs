@@ -756,6 +756,8 @@ pub(crate) fn plane_facts(decl: &busbar_kernel::plane_driver::registry::PlaneDec
     facts.insert("plane", Value::from(decl.key));
     facts.insert("fallback", Value::from(decl.fallback));
     facts.insert("config_section", Value::from(decl.config_section));
+    // The plane's one root config term (D_ROOT_TERM): the section it declares is that term.
+    facts.insert("root_term", Value::from(decl.config_section));
     facts.insert("owned_config_sections", words(decl.owned_config_sections));
     facts.insert("scope_kinds", words(decl.scope_kinds));
     facts.insert("subject_noun", Value::from(decl.subject_noun));
@@ -1115,6 +1117,14 @@ fn kind_row(kind: &str, category: &'static str, instances: &[Instance]) -> Value
     let mut row = Map::new();
     row.insert("kind", Value::from(kind));
     row.insert("category", Value::from(category));
+    // A plane kind names the one root config term its image declared (D4): read from the
+    // registered declaration, never from a list core keeps.
+    if let Some(decl) = busbar_kernel::plane_driver::registry::plane_decls()
+        .iter()
+        .find(|decl| plane_kind(decl.key) == kind)
+    {
+        row.insert("root_term", Value::from(decl.config_section));
+    }
     row.insert("display", Value::from(display));
     row.insert("instance_count", Value::from(mine.len()));
     row.insert(
