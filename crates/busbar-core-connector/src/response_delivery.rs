@@ -607,8 +607,10 @@ impl DeliveryLedger {
         if self.retired || self.lost || self.written != self.queued {
             return Err(Fault::Queue);
         }
+        self.turn = None;
+        let checked = self.place(items, tail)?;
         self.turn = Some(self.written);
-        self.place(items, tail)
+        Ok(checked)
     }
 
     /// ONE TURN, ONE WRITE: the next answer of the turn [`Self::answer`] began, checked whole on its
