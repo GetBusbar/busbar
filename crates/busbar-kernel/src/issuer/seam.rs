@@ -39,8 +39,7 @@ pub struct IssuerBuild {
 
 type IssuerBuildFn = fn(IssuerBuild) -> Pin<Box<dyn Future<Output = IssuerHandle> + Send>>;
 
-type IssuerCheckFn =
-    fn(&busbar_contract::yaml::Value) -> Result<Vec<(String, SecretRef)>, String>;
+type IssuerCheckFn = fn(&busbar_contract::yaml::Value) -> Result<Vec<(String, SecretRef)>, String>;
 
 /// One credential presentation, lent for the length of its judgement: the request's method, the
 /// URL it was received at (public origin and path as received, no query, no fragment) and the
