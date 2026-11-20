@@ -23,6 +23,9 @@ const OPTION_CONFIG: &str = "--config";
 const OPTION_CONFIG_SHORT: &str = "-c";
 const OPTION_PROVIDERS: &str = "--providers";
 const OPTION_STDIO: &str = "--stdio";
+/// `--log <filter>`: the console log filter for this run, over config.yaml's `log:`.
+const OPTION_LOG: &str = "--log";
+const LOG_VALUE: &str = "--log requires a filter value, e.g. --log debug";
 /// `--store-kit` (DES-STOREKIT r2): the harness build's store-kit runner; absent from a shipped build.
 #[cfg(feature = "test-harness")]
 const OPTION_STORE_KIT: &str = "--store-kit";

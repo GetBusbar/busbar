@@ -1817,6 +1817,7 @@ fn hook_cfg_from_def(def: &HookDefCfg) -> Result<HookCfg, String> {
         default: false,
         groups: def.groups.clone(),
         phase: def.phase.clone(),
+        child_dispatch: def.child_dispatch.clone(),
     })
 }
 
