@@ -1144,6 +1144,11 @@ async fn create_key_owned(
         }
         req.allowed_pools = Some(Vec::new());
     }
+    // Deny by default (ARCH-DECISIONS §7): a mint that states no `allowed_*` grant holds none, so
+    // the key reaches nothing until it is granted. It is stored scoped and empty, never unscoped.
+    if req.allowed_pools.is_none() && plane_scopes.is_none() {
+        req.allowed_pools = Some(Vec::new());
+    }
 
     if req.name.len() > MAX_KEY_NAME_LEN {
         return key_err(

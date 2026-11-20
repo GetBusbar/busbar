@@ -434,7 +434,7 @@ auth:
   role_bindings:
     ad:
       growth-eng: { allowed_pools: [fast], group: growth }
-      platform:   { group: acme, admin_scope: full }      # allowed_pools omitted = ALL pools
+      platform:   { group: acme, admin_scope: full }      # allowed_pools omitted = NO pools (write ["*"] for all)
 ```
 
 | Field | Type | Required | Default | Notes |
@@ -505,16 +505,16 @@ still hold independent grants.
 | *the role `"*"`* | 1.6.0. Binds the principals 1.5.5 admitted with no grant: a principal that asserts no roles, and, when the provider's table binds no other role, every principal the provider identifies. It grants what its fields state, like any role. A principal whose roles a named binding grants is judged by those alone; one asserting only roles the table does not name is still refused. 1.6.0 refuses a signed-in principal no binding grants (401), so the 1.6.0 upgrade writes `"*": {}` (every pool, no budget) for each data-plane provider whose users 1.5.5 admitted that way, with a warning: it keeps 1.5.5's access and is yours to tighten or remove. For each binding that states `allowed_pools`, and each stored key whose `allowed_pools` is a list, the upgrade also writes `["*"]` for every other kind 1.5.5 served to it (one warning per binding, the count and kinds in the migration report), so no migrated key or binding loses reach; a key or binding with no `allowed_*` stays unscoped. |
 | `verbs` | 1.6.0. The PER-VERB admin allow-list this role grants: `"*"` (every verb, exactly `admin_scope: full`) or a list of admin operation names from the closed verb table, e.g. `[get_keys, post_keys, get_ledger_totals]` (the snake-case operation names of the [admin API](admin-api.md), the 1.6.0 verbs by their own names). A named verb is admitted whatever scope it needs; any verb the list does not name is `403 forbidden`, the same answer a missing scope gets. `admin_scope` stays the 1.5.5 shorthand beside it (`read-only` = every read, `full` = every verb), and a principal holds the UNION of both across its bound roles. The provider's `max_admin_scope` caps a named verb as it caps `admin_scope`. Absent = only what `admin_scope` grants, as in 1.5.5. Any other shape, or a name the table does not declare, fails `--validate`/boot. |
 
-**The grant rule (one judgement for every plane and every kind, applied to keys and role bindings alike).**
+**The grant rule (deny by default: one judgement for every plane and every kind, applied to keys and role bindings alike).**
 
-1. A grant that states no `allowed_<kind>s` member at all is **unscoped**: it reaches every item of every kind. This is the unrestricted key (`allowed_pools: null` on the admin API).
-2. A grant that states at least one `allowed_<kind>s` member (an empty list counts) is **scoped**. For a scoped grant, per kind: a list names those items, `["*"]` is every item of that kind, `[]` is none, and **a kind not stated is none**. Restricting a key to one pool therefore denies it every agent and tool it does not name.
+1. A key or role binding reaches only what it is granted. Each plane kind has its own `allowed_<kind>s` (the names come from the plane's declared kind; `allowed_pools` is the same key for kind `pool`): a list names those items, `["*"]` is every item of that kind, and `[]` or an absent key is none.
+2. A key or binding that states no `allowed_*` reaches nothing. Restricting or granting one kind never opens another.
 3. `"*"` is legal only as the sole member of a list, and no item of any kind may be named `*` (the configuration is refused).
-4. Roles union per kind. An unscoped role widens the principal to everything; a scoped role adds nothing for a kind it does not state.
-5. A kind first provided later (a plane installed after the key was minted) is reachable by unscoped grants only; a scoped key never gains access because a plugin was installed.
-6. When a plane needs two kinds for one action (a tool call needs both the server and the tool), a scoped grant must state both.
+4. Roles union per kind: a role adds only the kinds it states.
+5. A plane installed later is reachable by no existing key until a grant names it.
+6. When a plane needs two kinds for one action (a tool call needs both the server and the tool), the grant must state both.
 
-To keep a scoped key reaching a whole kind, write it: `allowed_pools: [fast]` with `allowed_agents: ["*"]`.
+To give a key a whole kind, write it: `allowed_pools: [fast]` with `allowed_agents: ["*"]`.
 
 Admin access is therefore EITHER a role's `admin_scope` (through an identity provider named in `admin_auth`)
 OR the `admin-tokens` operator token. The admin chain is live-mutable over the API
@@ -1215,7 +1215,7 @@ unlimited (access only).
 ```
 
 - `group` must name a configured `groups:` entry (`400` otherwise). Omitted = unlimited key. **Auto-provision**: when `group` names a leaf that does NOT yet exist and `parent` names an existing group, the leaf is created automatically (limits stamped from the nearest-ancestor `child_default`; inherit-only when none), bound to the key, and live in the enforcement chain immediately. If the group already exists, `parent` must match its actual parent (`409` otherwise: a mint never re-homes). Requires `full` scope.
-- `allowed_pools` omitted = ALL pools; an explicit `[]` = NO pools (C6: an empty list is the
+- `allowed_pools` absent or `[]` = NO pools, `["*"]` = ALL pools (an empty list is the
   empty set). The intent is stored exactly as given.
 - `expires_in` / `expires_at` are mutually exclusive; the default lifetime is 90 days.
 - `"issue_aws_credential": true` additionally returns `aws_access_key_id` +

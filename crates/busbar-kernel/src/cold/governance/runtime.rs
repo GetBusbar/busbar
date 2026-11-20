@@ -59,13 +59,13 @@ pub(crate) fn mint_policy_ttl_refusal(requested_ttl_secs: u64, max: u64) -> Stri
     )
 }
 
-/// `mint_policy`: a mint naming no `allowed_<kind>s` (every grant) under a grant-capped role
+/// `mint_policy`: an unbounded mint grant (every item of every kind) under a grant-capped role
 /// ceiling, refused. `allowed` lists each capped kind with its values.
 #[cold]
 pub(crate) fn mint_policy_all_grants_refusal(allowed: &dyn std::fmt::Display) -> String {
     format!(
-        "the mint names no allowed_<kind>s, so it requests every grant, but the caller's role \
-         ceiling (auth.policy.mint_ceilings) allows only {allowed}; name an explicit subset"
+        "the mint requests every item of every kind, but the caller's role ceiling \
+         (auth.policy.mint_ceilings) allows only {allowed}; name each allowed_<kind>s explicitly"
     )
 }
 
