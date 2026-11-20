@@ -1361,6 +1361,15 @@ impl Ran {
         self.walked_total = self.walked_total.saturating_add(1);
     }
 
+    /// The walk reports it made `dials` that no journal tap saw (a seat whose dispatch journal
+    /// writes nothing): they are kept as dials to no named target. Dials the tap already saw are
+    /// never counted twice.
+    fn walked_unseen(&mut self, dials: u32) {
+        while self.walked_total < dials {
+            self.dial(None);
+        }
+    }
+
     /// The latest dial never produced an answer.
     fn cancel_latest(&mut self) {
         let latest = (self.walked_total as usize).checked_sub(1);
