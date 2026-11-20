@@ -1483,9 +1483,14 @@ impl Task {
             Ok(answered) => answered,
             Err(fault) => return Flow::Rejected(fault),
         };
-        let deadline = tokio::time::Instant::from_std(wake_clock(clock).0) + write_timeout;
-        self.carry(std::slice::from_ref(&answered), acts, io, deadline)
-            .await
+        self.carry(
+            std::slice::from_ref(&answered),
+            acts,
+            io,
+            write_timeout,
+            clock,
+        )
+        .await
     }
 
     /// ONE FEED TURN, ONE WRITE: `piece` of `stream` is emitted, and so is every further piece of
@@ -1566,8 +1571,8 @@ impl Task {
                 Err(_) => break,
             }
         }
-        let deadline = tokio::time::Instant::from_std(wake_clock(clock).0) + write_timeout;
-        self.carry(&answered, conn.actions(), io, deadline).await
+        self.carry(&answered, conn.actions(), io, write_timeout, clock)
+            .await
     }
 
     /// The turn's answers, checked and placed: their runs go to the connection in one write and are
@@ -1577,8 +1582,10 @@ impl Task {
         answered: &[delivery::Answered],
         acts: &mut Actions,
         io: &mut DeliveryIo<S>,
-        deadline: tokio::time::Instant,
+        write_timeout: Duration,
+        clock: &mut Option<(Instant, u64)>,
     ) -> Flow {
+        let deadline = tokio::time::Instant::from_std(wake_clock(clock).0) + write_timeout;
         if answered.iter().any(delivery::Answered::wrote) {
             // The one copy of the answers' bytes is the session's own, charged: the connection is
             // given them from it. A write that fails returns here, and the caller wipes them.
