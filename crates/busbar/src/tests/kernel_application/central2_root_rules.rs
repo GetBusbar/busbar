@@ -34,30 +34,29 @@ async fn boot_builds_a_pool_of_nine_unbounded_lanes_without_overflowing_its_bann
         "acme": {"protocol": dialect, "base_url": "https://api.example.com"}
     }))
     .expect("the actual provider catalog entry parses");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
+    // Nine models with no `max_concurrent` (the ordinary omitted concurrency limit) and one pool
+    // over all of them, written in the llm plane's `pools:` block.
+    let members: Vec<_> = (0..9).map(|index| format!("unbounded-{index}")).collect();
+    let mut models = serde_json::Map::new();
+    for name in &members {
+        let model = serde_json::json!({"provider":"acme"});
+        let read: busbar_kernel::config::ModelCfg = serde_json::from_value(model.clone()).unwrap();
+        assert_eq!(
+            read.max_concurrent, None,
+            "the ordinary omitted concurrency limit"
+        );
+        models.insert(name.clone(), model);
+    }
+    let deploy = crate::distribution::config_validation_application::boot_read(serde_json::json!({
         "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
-        "models": {},
+        "pools": {"models": models, "wide": {"members": members}},
         "auth": { "chain": [] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-    }), &crate::root::boot::axis_test_grammar())
+    }))
     .expect("the product deployment parses");
-    let mut cfg = busbar_kernel::config::resolve(&deploy, &provider_defs)
+    let cfg = busbar_kernel::config::resolve(&deploy, &provider_defs)
         .expect("the product deployment resolves");
-    let members: Vec<_> = (0..9).map(|index| format!("unbounded-{index}")).collect();
-    for name in &members {
-        let model: busbar_kernel::config::ModelCfg =
-            serde_json::from_value(serde_json::json!({"provider":"acme"})).unwrap();
-        assert_eq!(
-            model.max_concurrent, None,
-            "the ordinary omitted concurrency limit"
-        );
-        cfg.models.insert(name.clone(), model);
-    }
-    cfg.pools.insert(
-        "wide".into(),
-        serde_json::from_value(serde_json::json!({"members":members})).unwrap(),
-    );
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
