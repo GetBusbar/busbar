@@ -2804,3 +2804,212 @@ pub(crate) mod fixture;
 #[cfg(feature = "test-harness")]
 #[path = "min3_store_kit.rs"]
 pub(crate) mod store_kit;
+
+/// `--validate`'s offline opener (LEDGER S-R38, P077). The configured secret instances whose images are LINKED
+/// (env, file: no network) open as boot's step 2a opens them, and the kernel's secret axis resolves through them
+/// while this lives; each provider's outbound binding whose credential they resolve then opens on that prefix,
+/// so the owning auth image's `open` judges the credential as it does at boot. Nothing serves: every instance
+/// closes, and the axis forgets the prefix, when this drops.
+pub(crate) struct ValidateOpened {
+    built: Built,
+    prefix: Arc<BootSecrets>,
+    _secrets: Vec<Arc<dyn busbar_ports::secret::SecretPort>>,
+}
+
+impl ValidateOpened {
+    /// Open the linked secret instances `cfg` configures (its shorthand instances included), in the grammar's
+    /// order, over `images`, and publish their prefix as the kernel's secret axis. Runs on the runtime every
+    /// later resolution is dispatched onto.
+    ///
+    /// # Errors
+    /// The first instance its image refuses, by name.
+    pub(crate) async fn open(
+        process: &busbar_plugin_loader::process::ProcessResources,
+        images: busbar_plugin_loader::instance::Images,
+        cfg: &RootCfg,
+        guard: Guard,
+    ) -> Result<Self, String> {
+        let built = build(process, guard, cfg, images)?;
+        let linked = busbar_kernel::preflight::root_rows().linked_images;
+        let mut prefix = Arc::clone(&built.secrets);
+        let mut secrets = Vec::new();
+        for one in configured_secrets(cfg)? {
+            if !linked.iter().any(|image| image.identity == one.identity) {
+                continue;
+            }
+            let spec = InstanceSpec {
+                store_migration: None,
+                purpose: busbar_plugin_loader::instance::OpenPurpose::Canonical,
+                identity: &one.identity,
+                name: &one.name,
+                config_json: &one.config,
+                limits: one.limits,
+                public_url: None,
+                caller_upstreams: &[],
+            };
+            let refused = |error: OpenError| {
+                format!(
+                    "secrets.{}: {}",
+                    one.name,
+                    super::boot::walk::OpenText(&error)
+                )
+            };
+            let needs = built.bootstrap_needs_for(Arc::clone(&prefix));
+            let prepared = built.registry.reserve(&spec).map_err(refused)?;
+            let id = prepared.id();
+            let port = built
+                .registry
+                .open_secret_reserved(prepared, &needs, &prefix.refs())
+                .await
+                .map_err(refused)?;
+            prefix = prefix
+                .with_opened(
+                    &one.name,
+                    busbar_kernel::custody::SecretSource {
+                        instance: id,
+                        port: Arc::clone(&port),
+                    },
+                )
+                .map_err(|_| format!("secrets.{}: the secret prefix refused it", one.name))?;
+            secrets.push(port);
+        }
+        // Publishes the prefix as the kernel's secret axis (`native_secrets::NATIVE`).
+        drop(prefix.resolver(tokio::runtime::Handle::current(), built.sugars.clone()));
+        Ok(Self {
+            built,
+            prefix,
+            _secrets: secrets,
+        })
+    }
+
+    /// Each provider whose `auth:` names an outbound style an admitted auth image declares, and whose credential
+    /// a linked secret instance resolves, opened as boot opens it (its implicit `<provider>-outbound` binding,
+    /// `auth_bindings::bind_providers`) and closed at once: the refusal of each one its image refuses, worded
+    /// "provider '<p>' <style> credential (from <reference>) is invalid: <why>". A credential served by a
+    /// dropped-in secret plugin is not opened here (that plugin may reach the network): boot judges it.
+    pub(crate) async fn outbound_refusals(&self, cfg: &RootCfg) -> Vec<String> {
+        use busbar_contract::json::JsonValueTrait as _;
+        use busbar_contract::secret::SecretAxis as _;
+        use busbar_kernel::auth_bindings::{
+            self, CredentialFrom, MemberView, ProviderAuth, ProviderPlan, ProviderView,
+        };
+        let styles = self.built.registry.outbound_styles();
+        let declared = |word: &str| styles.iter().any(|(_, words)| words.contains(&word));
+        let checked: Vec<(&str, &str)> = cfg
+            .providers
+            .iter()
+            .filter_map(|(name, provider)| {
+                let word = provider.auth.as_ref()?.as_str();
+                let module = provider.api_key.source_module()?;
+                (declared(word)
+                    && !cfg.identity_providers.contains_key(word)
+                    && super::native_secrets::NATIVE.linked(module))
+                .then_some((name.as_str(), word))
+            })
+            .collect();
+        let views: Vec<ProviderView<'_>> = checked
+            .iter()
+            .filter_map(|(name, word)| {
+                let provider = cfg.providers.get(*name)?;
+                Some(ProviderView {
+                    name,
+                    protocol: provider.table.get("protocol").and_then(|p| p.as_str())?,
+                    base_url: Some(&provider.base_url),
+                    auth: ProviderAuth::Style(word),
+                    has_api_key: true,
+                    token_url: provider.token_url.as_deref(),
+                    scope: provider.scope.as_deref(),
+                    subject: provider.subject.as_deref(),
+                })
+            })
+            .collect();
+        let members: Vec<MemberView<'_>> = views
+            .iter()
+            .map(|view| MemberView {
+                member: view.name,
+                plane: "validate",
+                image: "",
+                provider: view.name,
+                dialect: None,
+            })
+            .collect();
+        let bindings = match auth_bindings::bind_providers(&ProviderPlan {
+            members: &members,
+            providers: &views,
+            rows: &[],
+            styles: &styles,
+            operator: &[],
+        }) {
+            Ok(bindings) => bindings,
+            Err(refusals) => return refusals,
+        };
+        let seal = busbar_kernel::seal::acquire();
+        let mut refusals = Vec::new();
+        for implicit in &bindings.implicit {
+            let CredentialFrom::ProviderApiKey(name) = &implicit.credential else {
+                continue;
+            };
+            let Some(provider) = cfg.providers.get(name.as_ref()) else {
+                continue;
+            };
+            let Ok(reference) = serde_json::to_string(&provider.api_key.authoring(&seal)) else {
+                refusals.push(format!(
+                    "provider '{name}': its credential reference cannot be encoded"
+                ));
+                continue;
+            };
+            let config = implicit.config_json(Some(&reference)).into_bytes();
+            let spec = InstanceSpec {
+                store_migration: None,
+                purpose: busbar_plugin_loader::instance::OpenPurpose::Canonical,
+                identity: &implicit.module,
+                name: &implicit.name,
+                config_json: &config,
+                limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+                public_url: None,
+                caller_upstreams: &[],
+            };
+            let needs = self.built.bootstrap_needs_for(Arc::clone(&self.prefix));
+            let opened = match self.built.registry.reserve(&spec) {
+                Ok(prepared) => {
+                    self.built
+                        .registry
+                        .open_auth_reserved(prepared, &needs, &self.prefix.refs())
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            let Err(error) = opened else {
+                continue;
+            };
+            let described = cfg.grammar().map_or_else(
+                |_| Sugars::default().describe(&provider.api_key),
+                |grammar| grammar.sugars.describe(&provider.api_key),
+            );
+            refusals.push(match &error {
+                OpenError::Config { text, .. } | OpenError::Failed { text, .. }
+                    if text.starts_with("credential: ") =>
+                {
+                    format!(
+                        "provider '{name}' {} credential (from {described}) is invalid: {}",
+                        implicit.style,
+                        &text["credential: ".len()..]
+                    )
+                }
+                _ => format!(
+                    "provider '{name}' {} binding `auth.{}` was refused: {}",
+                    implicit.style,
+                    implicit.name,
+                    super::boot::walk::OpenText(&error)
+                ),
+            });
+        }
+        refusals
+    }
+}
+
+impl Drop for ValidateOpened {
+    fn drop(&mut self) {
+        super::native_secrets::NATIVE.withdraw_opened(&self.prefix);
+    }
+}
