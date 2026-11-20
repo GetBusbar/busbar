@@ -371,6 +371,91 @@ pub fn decode_describe(
             // D_UPSTREAM_PATH is judged with every kind's describe (`upstream_paths::validate`, from
             // `chains::decode_described`, before this decoder runs): `*`-final, at most four, disjoint.
             t::D_UPSTREAM_PATH | t::D_PROVIDER_SCHEMA | t::D_DIALECT_AUTH => {}
+            // 1.6 growth (E01): the items below are decoded and held; their consumers read them from here.
+            t::D_ROOT_TERM => {
+                let bad = DescribeInvalid("describe.root_term");
+                let term = rec.text().map_err(|_| bad)?;
+                if !name_ok(term, 32, b"_") || d.root_term.replace(term.into()).is_some() {
+                    return Err(bad);
+                }
+            }
+            t::D_ADOPTS_ROOT => {
+                let bad = DescribeInvalid("describe.adopts_root");
+                let mut parts = Records::new(rec.body);
+                let mut text = |tag: u16| -> Result<&str, DescribeInvalid> {
+                    let r = parts.next().ok_or(bad)?.map_err(|_| bad)?;
+                    if r.tag != tag {
+                        return Err(bad);
+                    }
+                    r.text().map_err(|_| bad)
+                };
+                let (from, into) = (text(t::AR_FROM)?, text(t::AR_INTO)?);
+                if parts.next().is_some()
+                    || !dotted_ok(from)
+                    || !dotted_ok(into)
+                    || d.adopts_roots.len() == 32
+                    || d.adopts_roots.iter().any(|(f, _)| f.as_ref() == from)
+                {
+                    return Err(bad);
+                }
+                d.adopts_roots.push((from.into(), into.into()));
+            }
+            t::D_ROUTE_CALLER => {
+                let bad = DescribeInvalid("describe.route_caller");
+                let c: p::RouteCallerRec = rec.pod().map_err(|_| bad)?;
+                if !(p::CALLER_HOLDER..=p::CALLER_SIGNED).contains(&c.class)
+                    || d.route_callers.iter().any(|(r, _)| *r == c.route)
+                {
+                    return Err(bad);
+                }
+                d.route_callers.push((c.route, c.class));
+            }
+            t::D_WANT_KEY | t::D_PROJECT_KEY => {
+                let (bad, list, cap) = if rec.tag == t::D_WANT_KEY {
+                    (DescribeInvalid("describe.want_key"), &mut d.want_keys, 32)
+                } else {
+                    (DescribeInvalid("describe.project_key"), &mut d.project_keys, 64)
+                };
+                let name = rec.text().map_err(|_| bad)?;
+                if !name_ok(name, 64, b"_.") || list.len() == cap || list.iter().any(|k| k.as_ref() == name) {
+                    return Err(bad);
+                }
+                list.push(name.into());
+            }
+            t::D_FACT_KEY => {
+                let bad = DescribeInvalid("describe.fact_key");
+                let (k, tail) = rec.pod_tail::<p::KeyDeclRec>().map_err(|_| bad)?;
+                let name = core::str::from_utf8(tail).map_err(|_| bad)?;
+                if !(p::FACT_KEY_FIRST..=p::FACT_KEY_LAST).contains(&k.key)
+                    || k.flags & !(p::FK_TEXT | p::FK_LABEL) != 0
+                    || !name_ok(name, 64, b"_.")
+                    || d.fact_keys.len() == 64
+                    || d.fact_keys.iter().any(|(key, _, n)| *key == k.key || n.as_ref() == name)
+                {
+                    return Err(bad);
+                }
+                d.fact_keys.push((k.key, k.flags, name.into()));
+            }
+            t::D_REFUSAL_ENVELOPE => {
+                let bad = DescribeInvalid("describe.refusal_envelope");
+                let h: p::RouteHeaderRec = rec.pod().map_err(|_| bad)?;
+                if h._r != 0 || d.refusal_envelope_routes.contains(&h.route) {
+                    return Err(bad);
+                }
+                d.refusal_envelope_routes.push(h.route);
+            }
+            t::D_CONTENT_TYPE => {
+                let bad = DescribeInvalid("describe.content_type");
+                let name = rec.text().map_err(|_| bad)?;
+                let b = name.as_bytes();
+                let ok = (1..=64).contains(&b.len())
+                    && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+                    && b.iter()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b".+-".contains(c));
+                if !ok || d.content_type.replace(name.into()).is_some() {
+                    return Err(bad);
+                }
+            }
             tag if tag < 0x0100 => {}
             _ => return Err(DescribeInvalid("describe")),
         }
