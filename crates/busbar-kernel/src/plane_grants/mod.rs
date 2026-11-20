@@ -50,9 +50,9 @@ pub trait Entitlements: Send + Sync + 'static {
 /// MINT and AUTH_TICKET routes. A ticket is sealed with a core key (AEAD_SEAL through busbar-crypto, key in
 /// custody, shared by every replica), binds (plane plugin, plane instance **name**, ticket id, subject, scope,
 /// audience, expiry, once), and is accepted only on an AUTH_TICKET route of an instance with the same plugin and
-/// name and a matching audience, on any replica and after a restart or reconfigure. Replaces streaming's
-/// CLAIM_TICKET / `ticket.mint` / `ticket.take` (contract abi/host/service.rs `TicketMintIn`, `TicketTakeIn`) and
-/// a2a's push capability tokens. **Round 15: the record and single use are core's again**, as today: a ticket
+/// name and a matching audience, on any replica and after a restart or reconfigure. It is the one single-use
+/// credential service for every plane: a plane names only the resource the ticket admits, core issues, seals and
+/// spends it. **Round 15: the record and single use are core's again**, as today: a ticket
 /// that is MINT_ONCE or carries a record has one row in CoreStore namespace (who.plugin, who.name, "ticket"),
 /// keyed by the ticket id, TTL = the ticket's life, holding the record bytes (possibly empty).
 /// The client-facing text is `<MT_PREFIX><core marker "bbt1."><base64url sealed body>`.
