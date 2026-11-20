@@ -2904,7 +2904,6 @@ impl ValidateOpened {
     /// "provider '<p>' <style> credential (from <reference>) is invalid: <why>". A credential served by a
     /// dropped-in secret plugin is not opened here (that plugin may reach the network): boot judges it.
     pub(crate) async fn outbound_refusals(&self, cfg: &RootCfg) -> Vec<String> {
-        use busbar_contract::json::JsonValueTrait as _;
         use busbar_contract::secret::SecretAxis as _;
         use busbar_kernel::auth_bindings::{
             self, CredentialFrom, MemberView, ProviderAuth, ProviderPlan, ProviderView,
