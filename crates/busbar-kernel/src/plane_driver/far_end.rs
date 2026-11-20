@@ -2675,7 +2675,7 @@ impl EgressFarEnd<'_> {
             (live.record.attempt, live.member.destination)
         };
         let now = at.secs;
-        if let Some(destination) = self.probe_of {
+        if self.probe_of.is_some() {
             if success {
                 let _retirement = self.retiring();
                 let live = {
@@ -2699,23 +2699,13 @@ impl EgressFarEnd<'_> {
                     retirement.live.probe = None;
                     retirement.finish();
                 }
-            } else {
-                let classified = self.breaker().classify(destination, status.clone());
-                let mut w = self.lock();
-                if let Some(live) = w
-                    .live
-                    .as_mut()
-                    .filter(|l| (l.record.attempt, l.member.destination) == target)
-                {
-                    live.ended = true;
-                    live.unjudged = Some(Unjudged {
-                        classified,
-                        class: status.class,
-                        code: status.code,
-                        retry_after: status.retry_after,
-                        after_success: false,
-                    });
-                }
+            } else if let Some(live) = self
+                .lock()
+                .live
+                .as_mut()
+                .filter(|l| (l.record.attempt, l.member.destination) == target)
+            {
+                live.ended = true;
             }
             return FarPiece {
                 bytes,
