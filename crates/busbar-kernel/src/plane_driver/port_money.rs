@@ -28,6 +28,7 @@ use busbar_plugin_abi::plane::{
 use super::cancel::{CancelBill, Checkpoint, MoneySeam};
 use super::usage::{bill, scaled, Bill, Ending, Reported, SessionUsage, UsageInvalid};
 use super::AuditSink;
+use crate::auth::route_record::Charges;
 use crate::diagnostics::{PLANE_USAGE_ROUNDED, PLANE_USAGE_UNDECLARED, PLANE_USAGE_UNREAD};
 use crate::teller::UnitCtx;
 
@@ -170,6 +171,9 @@ pub struct PortMoney {
     seam: Arc<dyn MoneySeam>,
     classes: Arc<[String]>,
     audit: Arc<dyn AuditSink>,
+    /// The classes the unit's route may charge (DESIGN-REFINE MONEY-DECLARED-UNITS): a reported
+    /// class outside them is dropped and audited as one the plane never declared.
+    charges: Charges,
 }
 
 impl PortMoney {
@@ -183,7 +187,39 @@ impl PortMoney {
             seam,
             classes,
             audit,
+            charges: Charges::Every,
         }
+    }
+
+    /// This unit's money bound to the classes its route may charge (its record's
+    /// [`Charges`]): a counted unit's route charges none, so every count it reports is dropped and
+    /// it settles at nothing. Unbound, a unit charges every class its plane declares.
+    pub fn bind_charges(&mut self, charges: Charges) {
+        self.charges = charges;
+    }
+
+    /// The kept values as counts, a class outside the route's charges dropped as undeclared.
+    fn charged<'r>(&self, values: impl Iterator<Item = &'r Reported>) -> Counted {
+        let Charges::Only(names) = &self.charges else {
+            return counts_of(values, &self.classes);
+        };
+        let mut outside: Vec<Box<str>> = Vec::new();
+        let mut counted = counts_of(
+            values.filter(|r| {
+                let charged = names.iter().any(|name| *name == r.class);
+                if !charged && !outside.contains(&r.class) {
+                    outside.push(r.class.clone());
+                }
+                charged
+            }),
+            &self.classes,
+        );
+        for class in outside {
+            if !counted.dropped.contains(&class) {
+                counted.dropped.push(class);
+            }
+        }
+        counted
     }
 
     fn counted<'r>(
@@ -192,7 +228,7 @@ impl PortMoney {
         ctx: &UnitCtx,
         principal: Option<&str>,
     ) -> Counted {
-        let counted = counts_of(values, &self.classes);
+        let counted = self.charged(values);
         for (action, classes) in [
             (ACTION_UNDECLARED, &counted.dropped),
             (ACTION_ROUNDED, &counted.rounded),
@@ -248,7 +284,7 @@ impl PortMoney {
     /// a dropped or rounded class is audited once, at the session's end.
     pub fn running(&self, ctx: &UnitCtx, usage: &SessionUsage) -> Checkpoint {
         self.seam
-            .checkpoint(ctx, &counts_of(usage.last().iter(), &self.classes).counts)
+            .checkpoint(ctx, &self.charged(usage.last().iter()).counts)
     }
 
     /// The unit's far end is being dialled: the unit has run.

@@ -375,6 +375,14 @@ pub trait PlanePort: Send + Sync + 'static {
         let _ = route;
         None
     }
+    /// The money units `route` may charge (D_ROUTE_CHARGES), if it states them: a subset of the
+    /// plane's declared usage classes, empty for a counted unit (grant, limits and audit, no money).
+    /// `None` is "not stated": the route charges every declared class (fails closed), so no route
+    /// written before the item moves less money than it did.
+    fn route_charges(&self, route: u32) -> Option<&[Box<str>]> {
+        let _ = route;
+        None
+    }
     /// The `WWW-Authenticate` text `route` states for its refusal (D_ROUTE_CHALLENGE), if any.
     fn route_challenge(&self, route: u32) -> Option<&str> {
         let _ = route;
