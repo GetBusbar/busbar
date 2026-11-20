@@ -1316,7 +1316,7 @@ impl ProbeSender {
             return Err(SendFailed);
         };
         let request = request_of(&name, &pool, 1, exchange).ok_or(SendFailed)?;
-        let mut open = open_on(&far, &token, request).await?;
+        let mut open = open_on(&far, &token, request, None).await?;
         Ok(UpReply {
             status: open.status,
             body: whole_body(&mut open.rest).await?,
