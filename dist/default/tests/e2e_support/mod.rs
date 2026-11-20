@@ -523,7 +523,7 @@ listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" 
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_require_mtls: false
 store: {{module: memory}}
-public_url: "http://127.0.0.1:{data}"
+public_url: "{public_url}"
 limits:
   request_body_max_bytes: {BODY_CAP}
 {plugins}identity-providers:
