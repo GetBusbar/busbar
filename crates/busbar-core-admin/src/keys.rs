@@ -1273,9 +1273,6 @@ async fn create_key_owned(
     };
 
     let audience = req.audience;
-    let issued = req
-        .issue_aws_credential
-        .then(|| app.auth.issued_credential());
     let want_group = req.group.clone();
     let want_parent = req.parent.clone();
     let gov = gov.clone();

@@ -30,6 +30,13 @@ pub(crate) struct Entry {
     pub alias: Option<String>,
     pub manifest_name: Option<String>,
     pub former_names: Vec<String>,
+    /// The entry's kind (`store`, `plane`, ...).
+    pub kind: Option<String>,
+    /// The `module:` spellings it no longer answers to.
+    pub retired: Vec<String>,
+    /// The concept words the plugin declares as its own (its root term, resource kinds, units, protocol
+    /// words): the core boundary scan refuses them in core (`boundary.rs`, rule S2).
+    pub vocabulary: Vec<String>,
 }
 
 /// The entries and the excluded repo list of a `plugins.yaml`.
@@ -101,6 +108,12 @@ pub(crate) fn parse_registry(text: &str) -> Registry {
             entry.manifest_name = Some(unquote(strip_comment(rest)));
         } else if let Some(rest) = trimmed.strip_prefix("former_names:") {
             entry.former_names = inline_list(strip_comment(rest));
+        } else if let Some(rest) = trimmed.strip_prefix("kind:") {
+            entry.kind = Some(unquote(strip_comment(rest)));
+        } else if let Some(rest) = trimmed.strip_prefix("retired:") {
+            entry.retired = inline_list(strip_comment(rest));
+        } else if let Some(rest) = trimmed.strip_prefix("vocabulary:") {
+            entry.vocabulary = inline_list(strip_comment(rest));
         }
     }
     registry
