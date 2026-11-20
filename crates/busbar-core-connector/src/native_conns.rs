@@ -96,6 +96,87 @@ pub(crate) struct PendingDial {
     /// `advanced.tls.destinations` entry).
     pub(crate) plain: bool,
     pub(crate) within: Within,
+    /// A credential rides this dial and the dial is not secured: the owner whose instance's own
+    /// `insecure_transport` acceptance let it ([`loopback_clear`]). Such a dial is made only directly (never
+    /// through the operator's proxy) and only when every address it would go to is loopback.
+    pub(crate) credential_in_clear: Option<super::InstanceId>,
+}
+
+/// THE PLAINTEXT RULE FOR A CREDENTIAL (`docs/configuration.md` "The plaintext rule": "Credentials are never
+/// sent in clear to a host that is not loopback, whatever an entry says (BUSBAR-3146)"; the outbound-guard
+/// design, M12: "require_secure is never lifted toward a non-loopback host"). A credential crosses a connection
+/// that is not secured only when its instance accepted plaintext AND the dial is judged, on the LOCATED
+/// addresses and never on the name, to go to loopback alone: `addr` and every other address the dial may fall
+/// back to. Loopback is 127.0.0.0/8, `::1` and an IPv4-mapped loopback; nothing else is (not link-local, not a
+/// private address, not an IPv4-compatible `::127.x.y.z`).
+pub(crate) fn loopback_clear(addr: std::net::SocketAddr, also: &[std::net::SocketAddr]) -> bool {
+    std::iter::once(&addr)
+        .chain(also)
+        .all(|at| is_loopback(at.ip()))
+}
+
+/// Whether `ip` is a loopback address, by the credential rule's narrow reading ([`loopback_clear`]).
+fn is_loopback(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback(),
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
+/// The audit action of a dial on which a credential was admitted in clear to loopback.
+pub(crate) const CREDENTIAL_IN_CLEAR_ACTION: &str = "egress.credential_in_clear_admitted";
+
+/// A CREDENTIAL ADMITTED IN CLEAR TO LOOPBACK: one audit record per dial, naming the instance and the
+/// address dialled (never the credential). Its outcome is `degraded`: the dial runs below verified TLS, by the
+/// instance's own acceptance.
+#[cold]
+fn credential_in_clear_audited(
+    owner: super::InstanceId,
+    authority: &str,
+    addr: std::net::SocketAddr,
+) {
+    let resource = format!(
+        "dest:{} addr:{addr} instance:{}",
+        crate::conns::egress_audit::shown(authority),
+        owner.0
+    );
+    #[cfg(test)]
+    audited::record(&resource);
+    busbar_kernel::audit_ring::AUDIT.record_by(
+        CREDENTIAL_IN_CLEAR_ACTION,
+        &resource,
+        busbar_kernel::audit_ring::OUTCOME_DEGRADED,
+        "system",
+    );
+}
+
+/// What [`credential_in_clear_audited`] wrote, as the tests read it back (the admin audit lands only in the
+/// store-backed log, which a connector test has none of).
+#[cfg(test)]
+pub(crate) mod audited {
+    use std::sync::Mutex;
+
+    static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub(crate) fn record(resource: &str) {
+        RECORDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(resource.to_owned());
+    }
+
+    /// The records written so far whose resource names `addr`.
+    pub(crate) fn naming(addr: &str) -> Vec<String> {
+        RECORDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|resource| resource.contains(addr))
+            .cloned()
+            .collect()
+    }
 }
 
 /// THE DIAL'S ONE BOUND (`PendingDial::open_timeout`, from the open's one clock reading): the judgement's wait, the
