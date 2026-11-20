@@ -524,6 +524,32 @@ async fn key_view_of(
         .map_err(|e| Box::new(internal_error("key_view", &e)))
 }
 
+/// The one spelling of "every item of this kind" in a grant is `["*"]` (GRANT-SCOPE rule 3): `*`
+/// is legal only as the sole member of one kind's list, and no item of any kind is named `*`.
+/// `primary` is the `allowed_pools` member, `plane` every other `allowed_<kind>s` member.
+fn wildcard_refusal(
+    primary: Option<&[String]>,
+    plane: Option<&[busbar_contract::records::ScopeRef]>,
+) -> Option<String> {
+    let mut by_kind: std::collections::BTreeMap<&str, Vec<&str>> =
+        std::collections::BTreeMap::new();
+    for scope in plane.into_iter().flatten() {
+        by_kind
+            .entry(scope.kind.as_str())
+            .or_default()
+            .push(scope.value.as_str());
+    }
+    let primary = primary.map(|list| list.iter().map(String::as_str).collect::<Vec<_>>());
+    primary
+        .iter()
+        .chain(by_kind.values())
+        .any(|list| list.len() > 1 && list.contains(&"*"))
+        .then(|| {
+            "`*` stands alone: `[\"*\"]` grants every item of one kind, and no item is named `*`"
+                .to_string()
+        })
+}
+
 fn lift_plane_grants(
     body: Value,
 ) -> Option<(Value, Option<Vec<busbar_contract::records::ScopeRef>>)> {

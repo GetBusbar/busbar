@@ -380,39 +380,50 @@ pub fn already_migrated_text(n: u64) -> String {
     )
 }
 
-/// The R0 SUMMARY row, decoded.
+/// The R0 SUMMARY row, decoded. A store writes its per-tag counts for tags 1..=`last`: 1..=7 (the
+/// 1.5.5 fixed layout) or 1..=8 (with legacy rows, [`ROW`]); the row is written back in its own
+/// layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Summary {
     pub(crate) physical_from: i64,
     pub(crate) physical_to: i64,
-    /// Per tag 1-7 (index 0 unused): `(source_rows, emitted, consumed folds, consumed rows)`.
-    pub(crate) tags: [[u64; 4]; 8],
+    /// The last tag the row counts.
+    pub(crate) last: u8,
+    /// Per tag 1..=last (index 0 unused): `(source_rows, emitted, consumed folds, consumed rows)`.
+    pub(crate) tags: [[u64; 4]; 9],
     pub(crate) headless_cells: u64,
     pub(crate) ignored: u64,
     pub(crate) digest: Vec<u8>,
+}
+
+/// The cells of a SUMMARY row counting tags 1..=`last`: without and with the consumed-rows tail.
+fn summary_cells(last: usize) -> [usize; 2] {
+    let base = 2 + 3 * last + 3;
+    [base, base + last]
 }
 
 impl Summary {
     pub(crate) fn decode(value: &[u8]) -> Result<Self, Refusal> {
         let bad = || Refusal::Unknown("the IMPORT SUMMARY row is malformed".to_owned());
         let cells = cells::decode(value).map_err(|_| bad())?;
-        let last = usize::from(table::LAST);
-        if cells.len() != cells::SUMMARY_CELLS && cells.len() != cells::SUMMARY_CELLS + last {
-            return Err(bad());
-        }
+        let last = [usize::from(ROW), usize::from(table::LAST)]
+            .into_iter()
+            .find(|last| summary_cells(*last).contains(&cells.len()))
+            .ok_or_else(bad)?;
+        let base_cells = summary_cells(last)[0];
         let count = |i: usize| match cells.get(i) {
             None => Ok(0),
             Some(Cell::Int(v)) => u64::try_from(*v).map_err(|_| bad()),
             Some(_) => Err(bad()),
         };
-        let mut tags = [[0u64; 4]; 8];
+        let mut tags = [[0u64; 4]; 9];
         for (tag, slot) in tags.iter_mut().enumerate().take(last + 1).skip(1) {
             let at = 2 + 3 * (tag - 1);
             *slot = [
                 count(at)?,
                 count(at + 1)?,
                 count(at + 2)?,
-                count(cells::SUMMARY_CELLS + tag - 1)?,
+                count(base_cells + tag - 1)?,
             ];
         }
         let base = 2 + 3 * last;
@@ -427,6 +438,7 @@ impl Summary {
         Ok(Self {
             physical_from: version(0)?,
             physical_to: version(1)?,
+            last: u8::try_from(last).map_err(|_| bad())?,
             tags,
             headless_cells: count(base)?,
             ignored: count(base + 1)?,
@@ -436,7 +448,7 @@ impl Summary {
 
     pub(crate) fn encode(&self) -> SecureVec {
         let int = |v: u64| Cell::Int(i64::try_from(v).unwrap_or(i64::MAX));
-        let last = usize::from(table::LAST);
+        let last = usize::from(self.last);
         let mut out = vec![Cell::Int(self.physical_from), Cell::Int(self.physical_to)];
         for tag in 1..=last {
             out.extend([
@@ -460,17 +472,25 @@ impl Summary {
 /// What the read-only pass over IMPORT found.
 struct Survey {
     summary: Option<(Summary, SecureVec)>,
-    /// Per tag: folds and rows still under IMPORT.
-    remaining: [[u64; 2]; 8],
+    /// Every legacy table's head, by table id, and its stored bytes (consumed at the end).
+    heads: BTreeMap<String, convert::Head>,
+    head_rows: Vec<(Vec<u8>, SecureVec)>,
+    /// Per tag (index 0..=8): folds and rows still under IMPORT.
+    remaining: [[u64; 2]; 9],
     plain: u64,
     /// AUDIT rows whose `prev_hash` is not the hash of the row before them (seq - 1).
     audit_breaks: u64,
 }
 
-/// The IMPORT rows of one table tag 1-7; SUMMARY and attempts are not.
+/// The IMPORT rows of one table tag 1-7 or a legacy row; SUMMARY, heads and attempts are not.
 fn is_row(key: &[u8]) -> bool {
-    matches!(cells::tag_of(key), Some(t) if (1..=table::LAST).contains(&t))
+    matches!(cells::tag_of(key), Some(t) if (1..=table::LAST).contains(&t) || t == ROW)
         && !key.starts_with(ATTEMPT_PREFIX)
+}
+
+/// A legacy table's head row.
+fn is_head(key: &[u8]) -> bool {
+    cells::tag_of(key) == Some(HEAD) && !key.starts_with(ATTEMPT_PREFIX)
 }
 
 /// Where the scan after `page` starts: `None` at the namespace's explicit end. A continuation must
@@ -490,39 +510,83 @@ pub(crate) fn continuation(page: &Page) -> Result<Option<Vec<u8>>, Refusal> {
     }
 }
 
-/// The closure pre-check (§A6): one read-only pass over IMPORT, before any core write, on the
-/// first run and on every resume. Every row is converted (without sealing) so a value 1.5.5 could
-/// not have returned, or a counter 1.6.0 cannot store, refuses here and not mid-way.
-fn pass(store: &dyn RecordStore) -> Result<Survey, Refusal> {
-    let mut found = Survey {
-        summary: None,
-        remaining: [[0; 2]; 8],
-        plain: 0,
-        audit_breaks: 0,
-    };
-    let mut chain: std::collections::BTreeMap<i64, (String, String)> = Default::default();
+/// Every row of IMPORT, page by page, through `each`.
+fn scan_all(
+    store: &dyn RecordStore,
+    mut each: impl FnMut(&[u8], &SecureVec) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
     let mut after: Option<Vec<u8>> = None;
     loop {
         let page = store.scan(IMPORT_NS, after.as_deref(), PAGE)?;
         for (key, value) in &page.rows {
-            if key.as_slice() == SUMMARY_KEY {
-                found.summary = Some((Summary::decode(value)?, value.clone()));
-            } else if is_row(key) {
-                let row = convert::row(key, value, None, None)?;
-                let tag = usize::from(cells::tag_of(key).unwrap_or(0));
-                found.remaining[tag][0] += row.fold;
-                found.remaining[tag][1] += 1;
-                found.plain += u64::from(row.plain);
-                if let Native::Audit(audit) = row.native {
-                    chain.insert(audit.seq, (audit.prev_hash, audit.hash));
-                }
-            }
+            each(key, value)?;
         }
         after = match continuation(&page)? {
             Some(next) => Some(next),
-            None => break,
+            None => return Ok(()),
         };
     }
+}
+
+/// One IMPORT row converted: a fixed-layout R0 row by its tag, a legacy row through its head.
+fn convert_row(
+    key: &[u8],
+    value: &[u8],
+    heads: &BTreeMap<String, convert::Head>,
+    legacy: Option<&LegacyColumns<'_>>,
+    seal: Option<Seal<'_>>,
+    self_id: Option<SelfId<'_>>,
+) -> Result<convert::Row, Refusal> {
+    if cells::tag_of(key) == Some(ROW) {
+        convert::legacy_row(key, value, heads, legacy, self_id)
+    } else {
+        convert::row(key, value, seal, self_id)
+    }
+}
+
+/// The closure pre-check (§A6): read-only passes over IMPORT, before any core write, on the first
+/// run and on every resume. The heads are read first (they sort after the rows they name); then
+/// every row is converted (without sealing) so a value 1.5.5 could not have returned, a counter
+/// 1.6.0 cannot store, or a legacy column nothing names refuses here and not mid-way.
+fn pass(store: &dyn RecordStore, legacy: Option<&LegacyColumns<'_>>) -> Result<Survey, Refusal> {
+    let mut found = Survey {
+        summary: None,
+        heads: BTreeMap::new(),
+        head_rows: Vec::new(),
+        remaining: [[0; 2]; 9],
+        plain: 0,
+        audit_breaks: 0,
+    };
+    scan_all(store, |key, value| {
+        if is_head(key) {
+            let (id, head) = convert::head(key, value)?;
+            if found.heads.insert(id.clone(), head).is_some() {
+                return Err(Refusal::Bounds(format!(
+                    "legacy table `{id}` has two heads; nothing imported"
+                )));
+            }
+            found.head_rows.push((key.to_vec(), value.clone()));
+        }
+        Ok(())
+    })?;
+    let mut chain: BTreeMap<i64, (String, String)> = BTreeMap::new();
+    let heads = std::mem::take(&mut found.heads);
+    scan_all(store, |key, value| {
+        if key == SUMMARY_KEY {
+            found.summary = Some((Summary::decode(value)?, value.clone()));
+        } else if is_row(key) {
+            let row = convert_row(key, value, &heads, legacy, None, None)?;
+            let tag = usize::from(cells::tag_of(key).unwrap_or(0));
+            found.remaining[tag][0] += row.fold;
+            found.remaining[tag][1] += 1;
+            found.plain += u64::from(row.plain);
+            if let Native::Audit(audit) = row.native {
+                chain.insert(audit.seq, (audit.prev_hash, audit.hash));
+            }
+        }
+        Ok(())
+    })?;
+    found.heads = heads;
     found.audit_breaks = chain
         .iter()
         .filter(|(seq, (prev, _))| {
@@ -534,28 +598,54 @@ fn pass(store: &dyn RecordStore) -> Result<Survey, Refusal> {
     Ok(found)
 }
 
-/// THE RECORDS STEP (§3 4a, §6). `Ok(None)` when IMPORT holds nothing to convert. Otherwise every
-/// R0 row becomes its native record, page by page, and the final commit consumes SUMMARY and
-/// writes RECORDS_MIGRATED (unstamped) or MIGRATION_COMPLETED (stamped).
+/// THE RECORDS STEP (§3 4a, §6) for a store whose records are all in the 1.5.5 fixed layout:
+/// [`run_with`] with no plane map.
 ///
 /// # Errors
-/// VERIFY when the counts do not close (before any core write) or a page loses its predicates;
-/// BOUNDS for a counter 1.6.0 cannot store; UNKNOWN for a row 1.5.5 could not have returned; CONFIG
-/// when plain credentials reach the step and no at-rest key is configured; STORE for a store fault.
+/// As [`run_with`].
 #[cold]
 #[inline(never)]
 pub fn run(store: &dyn RecordStore, inputs: &Inputs<'_>) -> Result<Option<Report>, Refusal> {
-    let found = pass(store)?;
+    run_with(store, inputs, None)
+}
+
+/// THE RECORDS STEP (§3 4a, §6). `Ok(None)` when IMPORT holds nothing to convert. Otherwise every
+/// R0 row becomes its native record, page by page (a legacy row through its table's head, by name
+/// and role, its plane counts by `legacy`, the plane's `D_LEGACY_CLASS` map), and the final commit
+/// consumes SUMMARY and the heads and writes RECORDS_MIGRATED (unstamped) or MIGRATION_COMPLETED
+/// (stamped).
+///
+/// # Errors
+/// VERIFY when the counts do not close (before any core write) or a page loses its predicates;
+/// BOUNDS for a counter 1.6.0 cannot store or a legacy row its head does not describe; UNKNOWN for
+/// a row 1.5.5 could not have returned or a legacy column nothing names; CONFIG when plain
+/// credentials reach the step and no at-rest key is configured, or legacy usage rows arrive and
+/// `legacy` is `None`; STORE for a store fault.
+#[cold]
+#[inline(never)]
+pub fn run_with(
+    store: &dyn RecordStore,
+    inputs: &Inputs<'_>,
+    legacy: Option<&LegacyColumns<'_>>,
+) -> Result<Option<Report>, Refusal> {
+    let found = pass(store, legacy)?;
     let rows: u64 = found.remaining.iter().map(|r| r[1]).sum();
     let Some((mut summary, mut held)) = found.summary else {
-        if rows == 0 {
+        if rows == 0 && found.head_rows.is_empty() {
             return Ok(None);
         }
         return Err(Refusal::Verify(format!(
             "IMPORT holds {rows} 1.5.5 rows and no SUMMARY row; nothing was written"
         )));
     };
-    for tag in 1..=usize::from(table::LAST) {
+    if found.remaining[usize::from(ROW)][1] > 0 && summary.last < ROW {
+        return Err(Refusal::Verify(
+            "IMPORT holds legacy rows and its SUMMARY row does not count them; nothing was \
+             written"
+                .to_owned(),
+        ));
+    }
+    for tag in 1..=usize::from(summary.last) {
         let [source, emitted, folds, consumed] = summary.tags[tag];
         let [left_folds, left_rows] = found.remaining[tag];
         if folds + left_folds != source || consumed + left_rows != emitted {
@@ -592,11 +682,21 @@ pub fn run(store: &dyn RecordStore, inputs: &Inputs<'_>) -> Result<Option<Report
         let mut c = Candidate::default();
         let mut next = summary.clone();
         for (key, value) in &page {
-            let row = convert::row(key, value, inputs.seal, inputs.self_id)?;
+            let row = convert_row(
+                key,
+                value,
+                &found.heads,
+                legacy,
+                inputs.seal,
+                inputs.self_id,
+            )?;
             let tag = usize::from(cells::tag_of(key).unwrap_or(0));
             next.tags[tag][2] += row.fold;
             next.tags[tag][3] += 1;
-            report.rows[tag] += 1;
+            match report.rows.get_mut(tag) {
+                Some(count) if tag != usize::from(ROW) => *count += 1,
+                _ => report.legacy_rows += 1,
+            }
             report.self_keys_unverified += u64::from(row.self_unverified);
             c.exact.push((IMPORT_NS, key.clone(), value.clone()));
             c.delete.push((IMPORT_NS, key.clone()));
@@ -611,7 +711,7 @@ pub fn run(store: &dyn RecordStore, inputs: &Inputs<'_>) -> Result<Option<Report
         summary = next;
         held = encoded;
     }
-    for tag in 1..=usize::from(table::LAST) {
+    for tag in 1..=usize::from(summary.last) {
         let [source, emitted, folds, consumed] = summary.tags[tag];
         if folds != source || consumed != emitted {
             return Err(Refusal::Verify(format!(
@@ -622,6 +722,10 @@ pub fn run(store: &dyn RecordStore, inputs: &Inputs<'_>) -> Result<Option<Report
     let mut c = Candidate::default();
     c.exact.push((IMPORT_NS, SUMMARY_KEY.to_vec(), held));
     c.delete.push((IMPORT_NS, SUMMARY_KEY.to_vec()));
+    for (key, value) in found.head_rows {
+        c.exact.push((IMPORT_NS, key.clone(), value));
+        c.delete.push((IMPORT_NS, key));
+    }
     c.audit.push(if inputs.stamped {
         Audit::MigrationCompleted(report.clone())
     } else {
