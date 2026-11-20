@@ -41,6 +41,22 @@ fn accept_backoff_spins_only_on_per_connection_transients() {
     assert_eq!(b.next_delay(&emfile), Some(super::AcceptBackoff::FIRST));
 }
 
+/// The socket accept path (non-unix, and tests) hands each admitted socket up with TCP_NODELAY set, as
+/// 1.5.5 set it on every accepted connection.
+#[tokio::test]
+async fn an_admitted_stream_has_nodelay_set() {
+    use busbar_core_connector::listen::Admits as _;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut admits = super::SocketAdmits::new(listener);
+    let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let a = admits.admit().await;
+    assert!(
+        a.stream.nodelay().expect("TCP_NODELAY reads"),
+        "the admitted socket is handed up with TCP_NODELAY set"
+    );
+}
+
 async fn socket_pair(
     listener: &tokio::net::TcpListener,
 ) -> (
