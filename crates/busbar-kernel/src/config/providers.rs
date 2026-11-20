@@ -1512,7 +1512,7 @@ pub fn resolve_connection(
     if !plane.is_empty() {
         match schema {
             Some(schema) => {
-                if let Err(e) = super::provider_grammar::judge_plane_keys(&schema.entry, &plane) {
+                if let Err(e) = judge_plane_keys(&schema.entry, &plane) {
                     refused.push(format!("`{entry_at}` (referenced by `{at}`): {e}"));
                 }
             }
