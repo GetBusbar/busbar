@@ -624,6 +624,31 @@ mod tests {
         }
     }
 
+    /// AN UPGRADED SESSION AT ITS PLANE'S STATED CEILING is ended by the engine as timed out:
+    /// CR_TIMEOUT (transport-ws 1013, RFC 6455 §7.4.1), never a failure's close (E_REFUSE, 1011).
+    /// Its request is cancelled as at a revocation, so its unit settles once as a cut answer
+    /// billed what its plane stated.
+    #[tokio::test]
+    async fn an_upgraded_session_at_its_planes_ceiling_is_closed_cr_timeout() {
+        let (mut ingress, source) = super::super::tests::ingress_fixture().await;
+        let ready = ingress
+            .accept(super::super::tests::public_head(&source, 1, true), None)
+            .unwrap()
+            .unwrap();
+        let (close, mut closed) = oneshot::channel();
+        let mut close = Some(close);
+        let mut waiting = VecDeque::new();
+        session_limit_reached(&ingress, &mut waiting, &mut close);
+        assert_eq!(closed.try_recv(), Ok(CR_TIMEOUT));
+        assert!(close.is_none(), "the session is closed once");
+        let binding = ready.request.binding().clone();
+        tokio::select! {
+            biased;
+            () = binding.cancelled() => {},
+            () = std::future::ready(()) => panic!("the session's request was not cancelled"),
+        }
+    }
+
     #[tokio::test]
     async fn later_input_eof_cannot_overtake_original_head_registration() {
         let (mut ingress, source) = super::super::tests::ingress_fixture().await;
