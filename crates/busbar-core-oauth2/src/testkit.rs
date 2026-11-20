@@ -55,9 +55,11 @@ pub(crate) async fn built_in(
     build: busbar_kernel::issuer::seam::IssuerBuild,
     custody: Option<std::sync::Arc<crate::issuer::KeyCustody>>,
 ) -> Result<busbar_kernel::issuer::seam::IssuerHandle, String> {
-    Ok(std::sync::Arc::new(
-        crate::issuer::generation::<crate::NoConnections>(build, custody).await,
-    ))
+    crate::issuer::generation::<crate::NoConnections>(build, custody)
+        .await
+        .map(|generation| {
+            std::sync::Arc::new(generation) as busbar_kernel::issuer::seam::IssuerHandle
+        })
 }
 
 /// One generation built from `build` with [`custody`], as core's handle, or the owner's refusal.
