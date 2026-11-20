@@ -1647,27 +1647,30 @@ impl Described {
     }
 
     /// Where this image's registration-walk members sit in its block: its D_UPSTREAM_PATH pointers,
-    /// unless it states dialects (D_DIALECT). A plane that states dialects walks provider-backed
-    /// members, and the members at its D_UPSTREAM_PATH are resolved by the provider catalog
-    /// ([`Self::member_paths`]), never split as registrations (ROOT-TERM-CUT G4).
+    /// unless it walks provider-backed members ([`Self::member_paths`]). A plane that states
+    /// dialects (D_DIALECT) without a provider schema still walks registrations: its words name the
+    /// `providers:` entries it owns, which its registrations reference (`provider: <name>`).
     pub fn registration_paths(&self) -> impl Iterator<Item = &str> {
-        let walks_registrations = self
-            .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
-            .next()
-            .is_none();
+        let walks_registrations = !self.walks_members();
         self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
             .filter(move |_| walks_registrations)
     }
 
-    /// Where a plane that states dialects keeps its provider-backed members (its D_UPSTREAM_PATH
-    /// pointers), for the provider catalog; none for any other image (ROOT-TERM-CUT G4).
+    /// Where a plane that walks provider-backed members keeps them (its D_UPSTREAM_PATH pointers),
+    /// for the provider catalog; none for any other image (ROOT-TERM-CUT G4).
     pub fn member_paths(&self) -> impl Iterator<Item = &str> {
-        let walks_members = self
-            .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
-            .next()
-            .is_some();
+        let walks_members = self.walks_members();
         self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
             .filter(move |_| walks_members)
+    }
+
+    /// Whether the members at this plane's D_UPSTREAM_PATH are provider-backed members the
+    /// provider catalog resolves: it states dialects (D_DIALECT) and the provider schema
+    /// (D_PROVIDER_SCHEMA) the catalog judges its members' providers by. A plane stating no schema
+    /// is never a provider-catalog plane, so its members are its registrations, never dropped.
+    fn walks_members(&self) -> bool {
+        use busbar_plugin_abi::plane::tag::{D_DIALECT, D_PROVIDER_SCHEMA};
+        self.paths(D_DIALECT).next().is_some() && self.paths(D_PROVIDER_SCHEMA).next().is_some()
     }
 
     /// The values core hands an instance in its bag (§12.7 core values): `public_url` at each
