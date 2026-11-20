@@ -136,7 +136,7 @@ enabled), `BUSBAR_RECORD_BOOTSTRAP_RECEIPT` (see
 [cold record bootstrap](operations/cold-record-bootstrap.md)), `BUSBAR_INCREMENTAL_SCAN` (opts the
 admission gate into its incremental-scan tenant), and `BUSBAR_TIMING` (only in a binary built with
 the timing feature). Launch variables 1.5.5 read are converted at start, each named in one
-`BUSBAR-3029` line; see [the upgrade guide](migration-1.6.md#retired-environment-variables).
+`BUSBAR-3029` line; see [the upgrade guide](migration-1.6.md#environment-inputs).
 
 **Worker threads.** The request path is CPU-bound (parse, translate, serialize), so throughput
 scales with data-plane workers. On unix each worker is a **pinned single-threaded runtime with its
