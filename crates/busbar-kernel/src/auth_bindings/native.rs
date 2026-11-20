@@ -19,7 +19,7 @@ use busbar_ports::{CallCx, PortError};
 use super::OwnedUpstreamIn;
 use crate::audit_ring::{OUTCOME_APPLIED, OUTCOME_DEGRADED, OUTCOME_REJECTED};
 use crate::custody::{
-    CredCache, CredGet, CredKey, CredObserver, CredOutcome, CredentialCache, CONFIRM_AFTER,
+    CredCache, CredGet, CredKey, CredOutcome, CredentialCache, CONFIRM_AFTER,
 };
 use crate::diagnostics::{UPSTREAM_CREDENTIAL_LAPSED, UPSTREAM_CREDENTIAL_REFRESH_FAILED};
 use crate::refresh::{Report, Throttle, HOST_REPORT};
@@ -57,7 +57,8 @@ pub const REFRESH_ACTION: &str = "upstream_credential.refresh";
 
 /// Names a binding's member in its credential reports. Its source is the auth instance that mints the value: the
 /// members it serves share one BUSBAR-8026 rate. Never carries the credential or a digest of it.
-struct NativeReport {
+/// The credential cache hands it the outcomes of the binding's keys ([`CredCache::observe`]).
+pub(crate) struct NativeReport {
     plane: Box<str>,
     pool: Box<str>,
     member: Box<str>,
@@ -68,6 +69,23 @@ struct NativeReport {
 }
 
 impl NativeReport {
+    /// The report of `spec`'s member, to `report`.
+    pub(crate) fn of(spec: &NativeBindingSpec, report: &'static dyn Report) -> Self {
+        Self {
+            plane: spec.key.plane.clone(),
+            pool: spec.key.pool.clone(),
+            member: spec.key.member.clone(),
+            upstream: spec.upstream.clone(),
+            auth_instance: spec.auth_instance,
+            style: if spec.style_flags & STYLE_SCOPE != 0 {
+                "scoped"
+            } else {
+                "shared"
+            },
+            report,
+        }
+    }
+
     fn source(&self) -> String {
         format!("auth:{}", self.auth_instance)
     }

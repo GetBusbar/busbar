@@ -72,7 +72,7 @@ pub enum CredGet<'a> {
 ///    [`CONFIRM_AFTER`] later; the same answer then drops it at once (BUSBAR-8027 revoked-at-source). A held
 ///    value that expires after failed or definitive reads with no success since lapses (BUSBAR-8027
 ///    lease-expired, from a timer, with or without a request); each failed read is BUSBAR-8026
-///    ([`CredOutcome`], reported by the binding's [`CredObserver`]).
+///    ([`CredOutcome`], reported by the binding's [`NativeReport`]).
 /// 5. **Per-request credentials** (round 24: a declared style property, never inferred from one answer): for a
 ///    binding with `UpstreamAuth.per_request` (its style declared STYLE_PER_REQUEST, §8.3) every call is
 ///    `Direct(mint())` (round 26: the port's future itself, never re-boxed or `Arc`-wrapped), unshared, with no cell, no entry and no window, and the answer's `cache_s` is ignored (a
@@ -122,7 +122,7 @@ pub enum CredEvent {
 }
 
 /// What one settled mint, or a lapse, did to a key's held value (BUSBAR-8026/8027, P093F-3). The cache decides it;
-/// the binding's [`CredObserver`] names the member and reports it.
+/// the binding's [`NativeReport`] names the member and reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CredOutcome {
     /// An outage (`PortError::Failed`, or the mint's deadline), or the first `R_NOT_FOUND`/`R_DENIED` of a key no
