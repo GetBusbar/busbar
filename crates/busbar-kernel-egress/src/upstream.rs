@@ -35,7 +35,7 @@ pub const ERR_NET_TIMEOUT: &str = "timeout";
 /// `sec-websocket-key`, `sec-websocket-version`, a closed list), which the framer writes after auth
 /// `outbound`, so no auth style sees or signs them and the wire never carries two of one.
 ///
-/// busbar asks a provider for no content coding (as 1.5.5): a client's `accept-encoding` is
+/// busbar asks an upstream for no content coding (as 1.5.5): a client's `accept-encoding` is
 /// dropped here and none is sent, so busbar never spends CPU or latency decoding what it reads
 /// to meter.
 pub(crate) const RE_DERIVED: &[&str] = &[
