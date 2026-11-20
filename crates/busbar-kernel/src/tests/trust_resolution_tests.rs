@@ -8,7 +8,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use busbar_contract::services::{Caller, HostServices, Later, Ran};
+use busbar_contract::services::{Caller, Later, Ran};
 
 use super::{InstanceFacts, KernelServices, Resolution, TrustRefused};
 use crate::persistence::test_backend::{attach, Backend};

@@ -4303,7 +4303,7 @@ fn delegated_service(
     unit: u64,
     ask: busbar_contract::services::OutboundAuthorization<'_>,
 ) -> busbar_contract::services::Stored {
-    use busbar_contract::services::{HostServices, Ran};
+    use busbar_contract::services::Ran;
     match services.outbound_authorize(
         caller,
         Some(unit),

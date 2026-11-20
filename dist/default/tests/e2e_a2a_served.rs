@@ -20,32 +20,14 @@ use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use base64::Engine as _;
-use busbar_contract::crypto::ed25519::SigningKey;
 use e2e_support::{post_json, send, Deployment, Node};
 use serde_json::{json, Value};
 
 /// The registered agent.
-const AGENT: &str = "ledger";
-/// The DER head of an Ed25519 SubjectPublicKeyInfo (RFC 8410): the pin key is the SPKI, base64.
-const SPKI_HEAD: [u8; 12] = [
-    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
-];
 
-fn root_key() -> SigningKey {
-    SigningKey::from_seed(&[7; 32]).expect("an Ed25519 seed")
-}
-
-/// The operator's out-of-band root for `k`: its SubjectPublicKeyInfo, base64.
-fn root_of(k: &SigningKey) -> String {
-    STANDARD.encode([&SPKI_HEAD[..], &k.verifying_key().to_bytes()[..]].concat())
-}
-
-/// The agent's card signed by `signer` (A2A v1.0 AgentCardSignature: a detached JWS, `EdDSA`, over
-/// the card's canonical JSON without its `signatures` member).
-fn signed_card(signer: &SigningKey) -> Value {
-    let mut card = json!({
+/// The agent's card (A2A v1.0 AgentCard), served unsigned: the registration is `pin: unpinned`.
+fn card() -> Value {
+    json!({
         "name": "ledger agent",
         "description": "posts ledger entries",
         "version": "1",
@@ -57,18 +39,10 @@ fn signed_card(signer: &SigningKey) -> Value {
         "supportedInterfaces": [
             { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
         ],
-    });
-    // serde_json's map is ordered by key: the compact text is the card's canonical (RFC 8785) form,
-    // every member here being ASCII text, an array or an object.
-    let payload = card.to_string();
-    let protected =
-        URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "ledger-1" }).to_string());
-    let input = format!("{protected}.{}", URL_SAFE_NO_PAD.encode(payload.as_bytes()));
-    let signature = URL_SAFE_NO_PAD.encode(signer.sign(input.as_bytes()));
-    card["signatures"] = json!([{ "protected": protected, "signature": signature }]);
-    card
+    })
 }
 
+const AGENT: &str = "ledger";
 /// The fronted agent: its card at the well-known path and a JSON-RPC answer to every POST.
 struct Agent {
     port: u16,
@@ -121,12 +95,11 @@ impl Agent {
     }
 }
 
-/// A node registering [`AGENT`] at `agent`, pinned to `root`, over plaintext loopback.
-fn boot(tag: &str, agent: &Agent, root: &str) -> Node {
+/// A node registering [`AGENT`] at `agent`, unpinned, at a loopback address.
+fn boot(tag: &str, agent: &Agent) -> Node {
     Deployment::new(tag)
         .section(&format!(
-            "a2a:\n  format: 2\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
-             agents:\n    {AGENT}:\n      url: \"http://127.0.0.1:{port}/a2a\"\n      \
+            "a2a:\n  format: 2\n  agents:\n    {AGENT}:\n      \
              allow_private: true\n      \
              pin: {{ mechanism: jws_issuer_key, key: \"{root}\" }}\n",
             port = agent.port,
@@ -183,9 +156,9 @@ fn call(node: &Node, token: &str) -> (u16, String) {
 
 #[test]
 fn e2e_a2a_served_register_connect_approve_call() {
-    let root = root_key();
-    let agent = Agent::start(signed_card(&root));
-    let node = boot("a2a-served", &agent, &root_of(&root));
+    
+    let agent = Agent::start(card());
+    let node = boot("a2a-served", &agent);
     let token = node
         .mint(&json!({
             "name": "e2e-a2a-served",
