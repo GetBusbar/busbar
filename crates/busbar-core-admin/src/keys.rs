@@ -126,7 +126,7 @@ impl CreateKeyReq {
         let mixed = self.group.is_some()
             || self.parent.is_some()
             || self.audience.is_some()
-            || self.issue_aws_credential
+            || !self.issue.is_empty()
             || has_plane_grants
             || self
                 .allowed_pools

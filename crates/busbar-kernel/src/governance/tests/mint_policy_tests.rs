@@ -56,7 +56,10 @@ fn mint_ceiling_of_named_pools_refuses_a_grant_of_another_kind() {
         .check_mint(&req(&roles, Some(&with_other), DAY, true))
         .expect_err("another kind under a pool ceiling must be refused");
     assert!(err.contains("auth.policy.mint_ceilings"), "got: {err}");
-    assert!(err.contains("'mcp_server'"), "the refused kind is named: {err}");
+    assert!(
+        err.contains("'mcp_server'"),
+        "the refused kind is named: {err}"
+    );
     assert!(policy
         .check_mint(&req(&roles, Some(&pools), DAY, true))
         .is_ok());
@@ -88,7 +91,10 @@ fn mint_ceiling_judges_every_scope_by_its_kind() {
         .check_mint(&MintRequest::new(&roles, Some(&agent), DAY, true, None))
         .expect_err("a kind the ceiling does not name is refused, whatever its value");
     assert!(err.contains("'agent'"), "got: {err}");
-    assert!(err.contains("pool [fast]"), "the ceiling's caps are listed by kind: {err}");
+    assert!(
+        err.contains("pool [fast]"),
+        "the ceiling's caps are listed by kind: {err}"
+    );
 
     let err = policy
         .check_mint(&MintRequest::new(&roles, None, DAY, true, None))
@@ -99,7 +105,10 @@ fn mint_ceiling_judges_every_scope_by_its_kind() {
     let err = policy
         .check_mint(&MintRequest::new(&roles, Some(&bad), DAY, true, None))
         .expect_err("a value outside the kind's cap is refused");
-    assert!(err.contains("pool 'slow'"), "the kind and value are named: {err}");
+    assert!(
+        err.contains("pool 'slow'"),
+        "the kind and value are named: {err}"
+    );
 }
 
 #[test]
