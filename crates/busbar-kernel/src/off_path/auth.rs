@@ -7,5 +7,7 @@
 pub(crate) mod chain;
 pub(crate) mod keys;
 pub(crate) mod login;
+pub(crate) mod native_data;
 pub(crate) mod route_chain;
+pub(crate) mod route_record;
 pub(crate) mod verdicts;
