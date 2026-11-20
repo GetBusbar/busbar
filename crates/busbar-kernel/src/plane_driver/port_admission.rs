@@ -26,12 +26,29 @@ pub(crate) fn scope_refusal() -> ClientRefusal {
     }
 }
 
-/// A walk the key may not take is answered (403, before money); any other failure to resolve the
-/// walk is not the caller's to see.
+/// The refusal of a forwarded name no route of the seat serves (no catalog walk, section pool,
+/// member or registration holds it, or no name and no configured default): v1.5.5's 404 for an
+/// unknown model, reason `no_destination` (class NotFound). Decided before any money and before
+/// any upstream is dialled, so nothing is charged. `R_NOT_FOUND` lets the plane answer in its own
+/// dialect's not-found words; core's text names nothing.
+pub(crate) fn no_destination_refusal() -> ClientRefusal {
+    ClientRefusal {
+        status: 404,
+        code: busbar_plugin_abi::fail::refused::R_NOT_FOUND,
+        text: crate::auth::admission_table::TEXT_NO_ROUTE.into(),
+    }
+}
+
+/// A walk the key may not take is answered (403, before money); a name no route serves is
+/// answered not found (404 `no_destination`, before money); any other failure to resolve the walk
+/// (a stale or out-of-phase request) is not the caller's to see.
 pub(crate) fn forward_refused(error: super::request_admission::AdmissionError) -> SessionError {
     match error {
         super::request_admission::AdmissionError::Scope => {
             SessionError::AdmissionRefused(scope_refusal())
+        }
+        super::request_admission::AdmissionError::Route => {
+            SessionError::AdmissionRefused(no_destination_refusal())
         }
         _ => SessionError::NotDriven,
     }

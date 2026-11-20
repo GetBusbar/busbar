@@ -142,6 +142,7 @@ pub(super) async fn actual_root(
     directory: &std::path::Path,
     module: &str,
 ) -> Served {
+    use busbar_contract::json::JsonValueTrait as _;
     assert_eq!(
         document["store"]["module"].as_str(),
         Some(module),
