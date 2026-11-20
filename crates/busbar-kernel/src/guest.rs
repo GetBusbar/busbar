@@ -32,7 +32,7 @@ pub enum Claimant {
     Plane(String),
     /// A plugin's inbound need: the instance and the need's index.
     Need(String, u32),
-    /// A cleanliness crate's route, by its capability key (admin, oauth2, the core's own).
+    /// A cleanliness crate's route, by its capability key (the core's own, e.g. `admin`).
     Clean(String),
 }
 
