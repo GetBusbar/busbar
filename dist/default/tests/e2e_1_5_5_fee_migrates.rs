@@ -114,6 +114,9 @@ fn a_1_5_5_fee_boots_migrated_and_one_request_is_charged_its_tokens_plus_the_fee
     .expect("write providers.yaml");
     let mut gateway =
         common::chat_spend::Gateway::spawn(&dir, &config, &providers, data, admin, &[]);
+    // Any failure past the boot shows the node's log (the first boot upgrades and re-executes).
+    let log = gateway.log.clone();
+    let _dump = common::boot::DumpOnPanic(&log);
     gateway
         .ready()
         .unwrap_or_else(|log| panic!("the 1.5.5 document boots migrated; log:\n{log}"));
