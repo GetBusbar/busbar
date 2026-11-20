@@ -2926,6 +2926,16 @@ pub(super) async fn finish_with_store(
             framers
         }
     };
+    // CC-44: from here a plugin's FETCH through this generation's Needs rides the admitted client transport its
+    // URL's scheme resolves to (the same carriers, charged to the same account), never a client of core's own.
+    let fetch_storage = super::plane_node::node()
+        .dial_storage()
+        .ok_or("the FETCH transports have no process account: the boot admission is not bound")?;
+    steps
+        .built
+        .network
+        .io()
+        .carry(framers.native_carriers(), fetch_storage);
     let transport_sources = TransportSources {
         framers: framers.clone(),
         configured: instances
