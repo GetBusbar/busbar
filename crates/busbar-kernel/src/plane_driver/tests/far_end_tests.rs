@@ -794,6 +794,161 @@ impl ProbeEgress {
     }
 }
 
+/// A probe plane that asks `GET /health` and states F_PROBE_OK at `end`: 1 when `well`, else 0.
+struct OneProbePlane {
+    well: bool,
+}
+
+struct OneProbeSession;
+
+fn one_probe_unasked() -> busbar_ports::PortError {
+    busbar_ports::PortError::Refused {
+        code: 1,
+        text: "not a probe call".into(),
+        error: None,
+    }
+}
+
+impl crate::plane_driver::port_session::Calls for OneProbePlane {
+    type Session = OneProbeSession;
+
+    fn request(
+        &self,
+        _: &busbar_ports::plane::PlaneIn<'_>,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<OneProbeSession, busbar_ports::PortError> {
+        Err(one_probe_unasked())
+    }
+
+    fn piece(
+        &self,
+        _: &mut OneProbeSession,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        Ok(())
+    }
+
+    fn rewrite(
+        &self,
+        _: &mut OneProbeSession,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        Ok(())
+    }
+
+    fn end(
+        &self,
+        _: OneProbeSession,
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        sink(busbar_ports::plane::PlaneOut::Fact(
+            busbar_plugin_abi::plane::F_PROBE_OK,
+            busbar_ports::FactRef::U(u64::from(self.well)),
+        ));
+        Ok(())
+    }
+
+    fn probe(
+        &self,
+        _: &busbar_ports::plane::TargetIn<'_>,
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<OneProbeSession, busbar_ports::PortError> {
+        sink(busbar_ports::plane::PlaneOut::UpMethod("GET"));
+        sink(busbar_ports::plane::PlaneOut::UpPath("/health"));
+        sink(busbar_ports::plane::PlaneOut::UpEnd);
+        Ok(OneProbeSession)
+    }
+
+    fn render(
+        &self,
+        _: &busbar_ports::plane::PlaneIn<'_>,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        Err(one_probe_unasked())
+    }
+
+    fn upstream(
+        &self,
+        _: &mut OneProbeSession,
+        _: &busbar_ports::plane::TargetIn<'_>,
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        Err(one_probe_unasked())
+    }
+}
+
+struct OneProbeEffects;
+
+impl crate::plane_driver::port_session::Effects for OneProbeEffects {
+    fn emit(&self, _: u64, _: &[u8]) {}
+}
+
+/// PROBE-ONCE (NEEDS 214; v1.5.5 `a_probe_recovers_a_tripped_member`: `probed == [(TRIPPED, Success)]`): one
+/// probe round over the production walk ([`EgressProbes`](crate::plane_driver::port_egress::EgressProbes) driven
+/// by [`PortProbes`](crate::plane_driver::port_probes::PortProbes)) tells the breaker exactly ONE finding, the
+/// plane's, whether the member served the probe, served it and the plane read it unwell, or refused the dial. The
+/// far end's own transport reading is not a second finding, so a member recovers or trips in exactly the number
+/// of probes its setting states.
+#[tokio::test]
+async fn one_probe_round_reports_one_finding() {
+    use crate::probe::ProbeTarget as _;
+    let transient = Outcome::Transient { retry_after: None };
+    for (case, served, well, finding) in [
+        ("served", true, true, Outcome::Success),
+        ("refused by the plane", true, false, transient),
+        ("refused dial", false, true, transient),
+    ] {
+        let rig = ProbeEgress::new(served);
+        let targets: crate::plane_driver::port_egress::Targets = Arc::new(|_: &str, _: &str| {
+            Some(crate::plane_driver::port_egress::MemberTarget {
+                base_path: "/v1".into(),
+                ..crate::plane_driver::port_egress::MemberTarget::bare()
+            })
+        });
+        let walk = crate::plane_driver::port_egress::PortEgress::new(
+            Arc::clone(&rig.egress),
+            Arc::new(crate::teller::Kernel::new()),
+            POOL.into(),
+            busbar_plugin_abi::host_side::caller::Accept::default(),
+            targets,
+        );
+        let far = walk.probes(vec![crate::plane_driver::port_egress::ProbeTarget {
+            destination: DestinationId::new(1),
+            pool: POOL.into(),
+            qualified_member: "m0".into(),
+        }]);
+        let probes = crate::plane_driver::port_probes::PortProbes::new(
+            Arc::new(OneProbePlane { well }),
+            Arc::new(far),
+            "openai".into(),
+            "probe-model".into(),
+            Arc::new(OneProbeEffects),
+        );
+
+        probes.probe(0, Duration::from_secs(1)).await;
+
+        assert_eq!(rig.opened(), 1, "{case}: the probe was dialled once");
+        let (observed, probed) = rig.outcomes();
+        assert!(
+            observed.is_empty(),
+            "{case}: a probe is no organic traffic: {observed:?}"
+        );
+        assert_eq!(
+            probed,
+            vec![(DestinationId::new(1), finding)],
+            "{case}: one probe round, one finding"
+        );
+    }
+}
+
 fn token() -> Pass<Route> {
     let kernel = crate::teller::Kernel::new();
     Pass::mint(kernel.seal())
