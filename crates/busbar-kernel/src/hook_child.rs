@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use busbar_plugin_abi::host_side::needs::NeedErr;
 
-use crate::host_services::{Nest, NestDone, NestReply, NEST_FULL};
+use crate::host_services::{NestReply, NEST_FULL};
 
 /// A single immutable operation binding. Payload bytes cannot change any of these fields.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -64,9 +64,9 @@ impl Grant {
 pub trait ServingPlanes {
     /// Whether a serving plane declared `term` as its root term.
     fn declares_term(&self, term: &str) -> bool;
-    /// One entry per route the plane of `term` declares that serves `operation` at `target`: the
-    /// members that route's walk can reach.
-    fn routes_serving(&self, term: &str, operation: &str, target: &str) -> Vec<Vec<String>>;
+    /// One entry per route the plane of `term` declares that serves `operation` at `target`:
+    /// whether that route's walk can reach the member `member`.
+    fn routes_serving(&self, term: &str, operation: &str, target: &str, member: &str) -> Vec<bool>;
 }
 
 /// THE GRANT CHECK (DESIGN-REFINE section 23): `plane` is the root term of a serving plane,
@@ -82,8 +82,13 @@ pub fn check_grant(hook: &str, grant: &Grant, planes: &dyn ServingPlanes) -> Res
             grant.plane
         ));
     }
-    let routes = planes.routes_serving(&grant.plane, &grant.operation, &grant.target);
-    let [members] = routes.as_slice() else {
+    let routes = planes.routes_serving(
+        &grant.plane,
+        &grant.operation,
+        &grant.target,
+        &grant.target_binding,
+    );
+    let [reaches] = routes.as_slice() else {
         return Err(format!(
             "{at}: `{} {}` selects {} routes of plane `{}`; exactly one is required",
             grant.operation,
@@ -92,7 +97,7 @@ pub fn check_grant(hook: &str, grant: &Grant, planes: &dyn ServingPlanes) -> Res
             grant.plane
         ));
     };
-    if !members.iter().any(|m| *m == grant.target_binding) {
+    if !reaches {
         return Err(format!(
             "{at}.target_binding `{}` is no member the route `{} {}` can reach",
             grant.target_binding, grant.operation, grant.target
@@ -134,12 +139,6 @@ pub struct Constraints {
     pub grant: Arc<Grant>,
     pub deadline: Instant,
     pub cancellation: Arc<Cancellation>,
-}
-
-/// Where a hook's child is run: the parent unit's own nested dispatch (its nesting cap, its money
-/// admission). `done` is called exactly once with the child's reply.
-pub trait ChildRoute: Send + Sync {
-    fn nest(&self, nest: Nest, done: NestDone);
 }
 
 /// A child's answer: the child route's status and its whole body.
@@ -292,8 +291,9 @@ pub struct ChildParent {
     pub cancellation: Arc<Cancellation>,
     /// The parent unit's children.
     pub children: Arc<UnitChildren>,
-    /// The parent unit's nested dispatch.
-    pub route: Arc<dyn ChildRoute>,
+    /// The parent unit itself: its child is run as the unit's own nested unit (its nesting cap,
+    /// its money admission), [`crate::host_services::InvocationContext::nest_child`].
+    pub route: crate::host_services::InvocationContext,
 }
 
 tokio::task_local! { static PARENT: Option<Arc<ChildParent>>; }
