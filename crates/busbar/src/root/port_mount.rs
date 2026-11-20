@@ -774,6 +774,8 @@ async fn answer(
             carrier: seat.carrier.clone(),
             intents: Arc::clone(&seat.intents),
             models,
+            // A mounted route's request states no deadline of its own here.
+            deadline: None,
         };
         let served = seat.driver.serve(input).await;
         drop(invocation);
