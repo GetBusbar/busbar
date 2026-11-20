@@ -218,7 +218,12 @@ fn admin_token_an_unresolvable_reference_refuses_and_writes_nothing() {
     );
     assert!(text.contains("settings: {sha256:"), "{text}");
     assert!(!text.contains(TOKEN), "{text}");
-    assert_eq!(scratch.names(), ["config.yaml", "providers.yaml"]);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        FIXTURE.replace(VARIABLE, "UNSET_ADMIN_TOKEN"),
+        "config.yaml is unchanged"
+    );
+    assert!(!backup_path(&path).exists(), "nothing was written");
 }
 
 /// A definition carrying both a `token:` and a `settings` digest is ambiguous: refused, not chosen.
