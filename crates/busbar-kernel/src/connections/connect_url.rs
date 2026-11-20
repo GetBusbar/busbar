@@ -55,6 +55,20 @@ pub enum VisitAnswer {
     Failed,
 }
 
+impl VisitAnswer {
+    /// The browser response: 303 to the upstream's login, or core's security-check (400) or failed (502) page,
+    /// the callback's own pages ([`CallbackAnswer::into_response`]). Never cached.
+    #[must_use]
+    pub fn into_response(self) -> axum::response::Response {
+        match self {
+            Self::Redirect { location } => CallbackAnswer::Connected { location },
+            Self::SecurityCheck => CallbackAnswer::SecurityCheck,
+            Self::Failed => CallbackAnswer::Failed,
+        }
+        .into_response()
+    }
+}
+
 fn url_binding(id: &str) -> Option<Vec<u8>> {
     framed(&[URL_NAME.as_bytes(), id.as_bytes()])
 }
