@@ -34,12 +34,39 @@ fn fixture_dir(tag: &str) -> PathBuf {
     d
 }
 
+/// A live loopback upstream answering every request 200, so the decisions lane is usable and `/healthz` judges
+/// the boot, not an unreachable far end (a dead upstream is correctly "no usable lanes").
+fn far_end() -> u16 {
+    const ANSWER: &str = "{\"request_id\":\"req_envref\",\"usage\":{\"units\":1},\"answers\":{}}";
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the far end");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut conn) = conn else { continue };
+            std::thread::spawn(move || {
+                if common::upstream::read_request(&mut conn).is_some() {
+                    use std::io::Write as _;
+                    let _ = write!(
+                        conn,
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{ANSWER}",
+                        ANSWER.len()
+                    );
+                }
+            });
+        }
+    });
+    port
+}
+
 /// The 1.5.5 shape: the entry in `providers.yaml`, its credential in `config.yaml` as `api_key: <api_key>`, and
 /// the decisions plane's model naming the entry. No `secrets:` block.
 fn write_configs(dir: &Path, api_key: &str, data: u16, admin: u16, decisions: u16) {
     std::fs::write(
         dir.join("providers.yaml"),
-        "typesafe:\n  protocol: jev\n  base_url: \"http://127.0.0.1:9\"\n",
+        format!(
+            "typesafe:\n  protocol: jev\n  base_url: \"http://127.0.0.1:{}\"\n",
+            far_end()
+        ),
     )
     .unwrap();
     let signing_key = Command::new(common::boot::exe())

@@ -1917,7 +1917,21 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("a deployment");
-    let cfg = busbar_kernel::config::resolve(&deploy, &defs).expect("resolves");
+    // The provider's protocol is one an admitted plane declares (step E7's gate).
+    let cfg = busbar_kernel::config::resolve_with_provider_planes(
+        &deploy,
+        &defs,
+        &[
+            busbar_kernel::plane_driver::provider_catalog::ProviderPlane {
+                instance: "llm".into(),
+                image: "busbar-plane-llm".into(),
+                dialects: ["dialect-a".to_owned()].into(),
+                schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+            },
+        ],
+    )
+    .expect("resolves")
+    .config;
     let sections = crate::root::door_steps::kernel_sections(&cfg).expect("projectable sections");
     let pools = &sections[busbar_contract::section::RESERVED_POOLS_KEY];
     let only_m: busbar_contract::yaml::Value =
