@@ -680,10 +680,7 @@ impl NodeAmendments {
                         fact.name,
                         subject_of(fact.principal),
                         OpClassId::new(fact.op_class),
-                        fact.fields
-                            .into_iter()
-                            .map(|field| field.as_ref().to_owned())
-                            .collect(),
+                        crate::cold::owned_fields(fact.fields),
                         fact.wall,
                     ),
                     prev_hash: std::mem::take(&mut tail),
