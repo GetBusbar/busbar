@@ -46,8 +46,8 @@ pub struct OauthAsCfg {
     #[serde(default)]
     pub default_grant: Vec<String>,
 
-    /// Access token lifetime in seconds. Short on purpose (RFC 9700 section 4.10.1 and RFC 9728
-    /// section 7 both ask for it); a client that wants continuity refreshes.
+    /// Access token lifetime in seconds. Short on purpose (RFC 9728 section 7 asks for it); a
+    /// client that wants continuity refreshes.
     #[serde(default)]
     pub access_token_ttl_secs: Option<u64>,
 
