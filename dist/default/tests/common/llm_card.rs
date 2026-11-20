@@ -61,7 +61,8 @@ const TTL_WRITES: [&str; 2] = ["cache_write_30m", "cache_write_12h"];
 /// partitions) at the input rate (1.5.5's write rate when the lane named none), every other declared
 /// class at 0. Flow YAML (`{ input: .., .. }`), the figures exactly as given.
 pub fn units(input: impl Display, output: impl Display) -> String {
-    let mut out = format!("{{ input: {input}, output: {output}, cache_read: 0, cache_write: {input}");
+    let mut out =
+        format!("{{ input: {input}, output: {output}, cache_read: 0, cache_write: {input}");
     for class in OPEN_CLASSES {
         if TTL_WRITES.contains(&class) {
             out.push_str(&format!(", {class}: {input}"));
