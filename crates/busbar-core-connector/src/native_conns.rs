@@ -137,16 +137,17 @@ fn credential_in_clear_audited(
     authority: &str,
     addr: std::net::SocketAddr,
 ) {
-    let resource = format!(
+    // The host as a record may name it (at most 256 characters), the address and the instance number.
+    let resource = super::StackText::<{ 256 + super::SOCKET_TEXT + 64 }>::of(&format_args!(
         "dest:{} addr:{addr} instance:{}",
         crate::conns::egress_audit::shown(authority),
         owner.0
-    );
+    ));
     #[cfg(test)]
-    audited::record(&resource);
+    audited::record(resource.as_str());
     busbar_kernel::audit_ring::AUDIT.record_by(
         CREDENTIAL_IN_CLEAR_ACTION,
-        &resource,
+        resource.as_str(),
         busbar_kernel::audit_ring::OUTCOME_DEGRADED,
         "system",
     );
