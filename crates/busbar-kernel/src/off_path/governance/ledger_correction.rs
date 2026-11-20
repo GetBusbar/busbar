@@ -1,15 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use super::*;
+//! `governance::ledger_adjust` off-path code (see `crate::off_path::governance`): the conditional
+//! usage correction and its custody. Off the request path: its callers are the operator usage
+//! adjustment (`correct_usage`, `resume_usage_correction` from `ledger_adjust`), the recovery
+//! admin and persistence import (`resolve_correction_recovery`, `stage_foreign_correction_verdict`,
+//! `resume_adopted_correction`), boot and the budget flusher (`resume_correction_verdicts`,
+//! `retry_usage_corrections`, `stage_correction_handoff`, `take_correction_positives`), key
+//! deletion (`settle_correction_for_delete_async`) and the shutdown drain
+//! (`PendingCorrection::has_unsettled_persistence`).
+
 use crate::cold::governance::ledger as ledger_cold;
+use crate::governance::exact_debt::ExactUsageDelta;
 use crate::governance::recovery::{
     RecoveryChild, RecoveryError, RecoveryEvent, RecoveryKind, RecoveryOrigin, RecoveryResolution,
     RecoveryState, RecoveryVerdict,
 };
+use crate::governance::state::durable_cell;
+use crate::governance::state::ledger_adjust::{
+    adjustment_slot, check_epoch, metered_count, moved, nonzero, on_lane, segment_at,
+    AdjustRefused, Adjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
+};
+use crate::governance::{
+    budget_window, era_bucket, era_model, era_tag, BudgetCell, CorrectionBranch, GovState,
+    MeteringRow, ModelCell, RecordStoreError, RecordStoreResult, ERA_FEE_UNIT,
+};
 use crate::off_path::governance::ledger as ledger_off_path;
+use busbar_contract::count::{Count, COUNT_SCALE};
 use busbar_contract::records::correction::{self, Decision, Request, UsageAddress};
 use busbar_contract::records::{ModelTokens, UsageLedger};
+use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 #[path = "ledger_correction_recovery.rs"]
 mod recovery;
@@ -42,7 +65,7 @@ impl Intent {
 
 /// Exact immutable candidate retained until its durable outcome is definitive.
 #[derive(Clone)]
-pub(in crate::governance) struct PendingCorrection {
+pub(crate) struct PendingCorrection {
     request: Request,
     intent: Intent,
     targets: Vec<(String, u64)>,
@@ -57,7 +80,7 @@ pub(in crate::governance) struct PendingCorrection {
     verdict_pending: Arc<std::sync::atomic::AtomicBool>,
 }
 
-pub(in crate::governance) struct CorrectionRecoveryRun(Arc<std::sync::atomic::AtomicBool>);
+pub(crate) struct CorrectionRecoveryRun(Arc<std::sync::atomic::AtomicBool>);
 impl Drop for CorrectionRecoveryRun {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
@@ -65,7 +88,7 @@ impl Drop for CorrectionRecoveryRun {
 }
 
 impl PendingCorrection {
-    pub(in crate::governance) fn has_unsettled_persistence(&self) -> bool {
+    pub(crate) fn has_unsettled_persistence(&self) -> bool {
         if self.running.load(Ordering::Acquire) || self.verdict_pending.load(Ordering::Acquire) {
             return true;
         }
@@ -84,7 +107,7 @@ impl PendingCorrection {
             .is_some_and(|event| event.state != RecoveryState::Settled)
     }
 
-    pub(super) fn unresolved_day(&self) -> Option<u64> {
+    pub(crate) fn unresolved_day(&self) -> Option<u64> {
         if self.quarantined {
             return None;
         }
@@ -124,7 +147,7 @@ impl GovState {
         )
     }
 
-    pub(in crate::governance) fn validate_foreign_correction_verdict(
+    pub(crate) fn validate_foreign_correction_verdict(
         &self,
         resolution: &RecoveryResolution,
     ) -> Result<(), RecoveryError> {
@@ -156,7 +179,7 @@ impl GovState {
         Ok(())
     }
 
-    pub(in crate::governance) fn hold_foreign_correction_recovery(
+    pub(crate) fn hold_foreign_correction_recovery(
         &self,
         operation_id: [u8; 16],
     ) -> Result<Option<CorrectionRecoveryRun>, RecoveryError> {
@@ -293,7 +316,7 @@ impl GovState {
     }
 
     /// Remaining unknown positive exposure from selected correction owners only. No pending
-    pub(in crate::governance) fn quarantined_correction_negative_capacity(
+    pub(crate) fn quarantined_correction_negative_capacity(
         &self,
         bucket: &str,
         window: u64,
@@ -313,7 +336,7 @@ impl GovState {
         Ok(capacity.positive().deltas())
     }
 
-    pub(in crate::governance) fn stage_quarantined_correction_negatives(
+    pub(crate) fn stage_quarantined_correction_negatives(
         &self,
         bucket: &str,
         window: u64,
@@ -386,7 +409,7 @@ impl GovState {
         Ok(custody.receipt_digest())
     }
 
-    pub(in crate::governance) fn restore_correction_recovery(
+    pub(crate) fn restore_correction_recovery(
         &self,
         event: &RecoveryEvent,
     ) -> RecordStoreResult<()> {
@@ -452,7 +475,7 @@ impl GovState {
         first_error.map_or(Ok(()), Err)
     }
 
-    pub(in crate::governance) async fn resume_adopted_correction(
+    pub(crate) async fn resume_adopted_correction(
         &self,
         cost: &crate::cost::CostModel,
         operation_id: [u8; 16],
@@ -600,7 +623,7 @@ impl GovState {
         self.resume_recovery_children(&selected).await
     }
 
-    pub(in crate::governance) async fn resolve_correction_recovery(
+    pub(crate) async fn resolve_correction_recovery(
         &self,
         cost: &crate::cost::CostModel,
         resolution: &RecoveryResolution,
@@ -928,7 +951,7 @@ impl GovState {
     }
 
     /// Stage an exact parent-owned handoff while the caller still owns the target shard.
-    pub(in crate::governance) fn stage_correction_handoff(
+    pub(crate) fn stage_correction_handoff(
         &self,
         bucket: &str,
         cell: &BudgetCell,
@@ -977,14 +1000,14 @@ impl GovState {
     }
 
     /// Transfer only common positive mutations out of the two conditional branches.
-    pub(in crate::governance) fn take_correction_positives(
+    pub(crate) fn take_correction_positives(
         cell: &mut BudgetCell,
         window: u64,
     ) -> RecordStoreResult<Option<(ExactUsageDelta, ExactUsageDelta)>> {
         recovery::take_positives(cell, window)
     }
 
-    pub(in crate::governance::state) async fn settle_correction_for_delete_async(
+    pub(crate) async fn settle_correction_for_delete_async(
         &self,
         key: &str,
     ) -> RecordStoreResult<()> {
@@ -1015,7 +1038,7 @@ impl GovState {
         Ok(())
     }
 
-    pub(super) async fn resume_usage_correction(
+    pub(crate) async fn resume_usage_correction(
         &self,
         adj: &Adjustment<'_, Count>,
         action_id: Option<&str>,
@@ -1334,21 +1357,23 @@ impl GovState {
         decision: Decision,
         terminal: Option<&RecoveryEvent>,
     ) -> RecordStoreResult<()> {
-        let cuts = ledger_off_path::ledger_correction_cuts_by_target(
-            terminal
-                .map(|event| recovery::Custody::decode(&event.payload)?.selected_cuts())
-                .transpose()?
-                .unwrap_or_default(),
-        );
+        let cuts: BTreeMap<(String, u64), BudgetCell> = terminal
+            .map(|event| recovery::Custody::decode(&event.payload)?.selected_cuts())
+            .transpose()?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(bucket, window, cell)| ((bucket, window), cell))
+            .collect();
         let order = ledger_off_path::ledger_correction_shard_order(
             pending
                 .targets
                 .iter()
                 .map(|(bucket, _)| self.budget.shard_index(bucket)),
         );
-        let mut guards = ledger_off_path::ledger_correction_hold_shards(&order, |shard| {
-            self.budget.shard_at(shard).write()
-        });
+        let mut guards: Vec<(usize, _)> = order
+            .iter()
+            .map(|shard| (*shard, self.budget.shard_at(*shard).write()))
+            .collect();
 
         for (bucket, window) in &pending.targets {
             let index = order
@@ -1445,10 +1470,14 @@ impl GovState {
         }
     }
 
-    pub(in crate::governance::state) async fn retry_usage_corrections(&self) -> Vec<String> {
-        let pending = ledger_off_path::ledger_corrections_snapshot(
-            &*self.corrections.lock().unwrap_or_else(|p| p.into_inner()),
-        );
+    pub(crate) async fn retry_usage_corrections(&self) -> Vec<String> {
+        let pending: Vec<PendingCorrection> = self
+            .corrections
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .cloned()
+            .collect();
         let mut errors = ledger_off_path::ledger_correction_staging(pending.len());
         for pending in pending {
             if pending.quarantined {
@@ -1491,7 +1520,7 @@ impl GovState {
         errors
     }
 
-    pub(super) async fn correct_usage(
+    pub(crate) async fn correct_usage(
         &self,
         cost: &crate::cost::CostModel,
         adj: &Adjustment<'_, Count>,
@@ -1572,7 +1601,7 @@ impl GovState {
                 Err(_) => ledger_off_path::ledger_correction_targets(
                     std::iter::once((
                         adj.key_id,
-                        budget_window(super::super::super::WINDOW_TOTAL, epoch),
+                        budget_window(crate::governance::WINDOW_TOTAL, epoch),
                         None,
                     )),
                     &mut owners,
@@ -1592,10 +1621,11 @@ impl GovState {
                 prepare!(correction::canonical_ledger(&mut row));
                 snapshots.insert(address(bucket, day), row);
             }
-            let mut metering = ledger_off_path::ledger_correction_key_metering(
-                prepare!(self.core_store()?.ledger().list_metering(day).await),
-                adj.key_id,
-            );
+            let rows = prepare!(self.core_store()?.ledger().list_metering(day).await);
+            let mut metering: Vec<MeteringRow> = rows
+                .into_iter()
+                .filter(|row| row.key_id == adj.key_id)
+                .collect();
             correction::canonical_metering(&mut metering);
             let metered_era = prepare!(unique_metered_era(adj, &metering));
             if let Some(history) = crate::rate_apply::dated_history() {
@@ -1626,9 +1656,10 @@ impl GovState {
                     .map(|(bucket, _)| self.budget.shard_index(bucket)),
             );
             let pending = {
-                let mut guards = ledger_off_path::ledger_correction_hold_shards(&order, |shard| {
-                    self.budget.shard_at(shard).write()
-                });
+                let mut guards: Vec<(usize, _)> = order
+                    .iter()
+                    .map(|shard| (*shard, self.budget.shard_at(*shard).write()))
+                    .collect();
                 let mut replacements = ledger_off_path::ledger_correction_replacements(&snapshots);
                 let mut branches = ledger_off_path::ledger_correction_staging(targets.len());
                 for (bucket, window) in &targets {
@@ -2141,8 +2172,19 @@ fn move_unit(
     // Normalize the entire touched model once; every unit in a row shares its scale.
     if let Some(position) = position {
         let model = &mut row.models[position];
-        let normalized =
-            ledger_off_path::ledger_correction_normalized_units(&model.usage_units, model.scale)?;
+        let scale = model.scale;
+        let normalized = model
+            .usage_units
+            .iter()
+            .map(|(k, n)| {
+                let count =
+                    Count::from_stored(*n, scale).map_err(|_| "invalid stored count scale")?;
+                if count.is_negative() {
+                    return Err("negative stored usage count");
+                }
+                Ok((k.clone(), count.micros()))
+            })
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
         model.usage_units = normalized;
         model.scale = COUNT_SCALE;
     }
@@ -2187,5 +2229,5 @@ fn apply_delta(row: &mut UsageLedger, delta: &ExactUsageDelta) -> Result<(), &'s
 }
 
 #[cfg(test)]
-#[path = "tests/ledger_correction_tests.rs"]
+#[path = "../../governance/tests/ledger_correction_tests.rs"]
 mod async_correction_boundaries;
