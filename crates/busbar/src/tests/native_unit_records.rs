@@ -182,6 +182,9 @@ enum Upstream {
     Hold,
     /// An OpenAI-shaped 500.
     Fail,
+    /// An SSE head and one event, then the rest of the stream (its usage and END) once `gate`
+    /// is notified: a unit admitted while the journal still stages, ended after it stopped.
+    Gate,
 }
 
 /// A loopback OpenAI-shaped upstream answering per the shared mode. `released` counts the held
@@ -189,6 +192,7 @@ enum Upstream {
 async fn upstream(
     mode: Arc<std::sync::Mutex<Upstream>>,
     released: Arc<std::sync::atomic::AtomicUsize>,
+    gate: Arc<tokio::sync::Notify>,
 ) -> (String, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -202,6 +206,7 @@ async fn upstream(
             };
             let mode = *mode.lock().unwrap();
             let released = Arc::clone(&released);
+            let gate = Arc::clone(&gate);
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 let mut byte = [0u8; 1];
@@ -260,6 +265,30 @@ async fn upstream(
                         let mut rest = [0u8; 64];
                         while conn.read(&mut rest).await.unwrap_or(0) != 0 {}
                         released.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    }
+                    Upstream::Gate => {
+                        let first = "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\
+                                     \"choices\":[{\"index\":0,\"delta\":{\"content\":\"po\"}}]}\n\n";
+                        let _ = conn
+                            .write_all(
+                                format!(
+                                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                                     transfer-encoding: chunked\r\n\r\n{:x}\r\n{first}\r\n",
+                                    first.len()
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                        gate.notified().await;
+                        let last = "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\
+                                    \"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\
+                                    \"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n\
+                                    data: [DONE]\n\n";
+                        let _ = conn
+                            .write_all(
+                                format!("{:x}\r\n{last}\r\n0\r\n\r\n", last.len()).as_bytes(),
+                            )
+                            .await;
                     }
                     Upstream::Fail => {
                         // An OpenAI-shaped transient server error: one is below the breaker's
@@ -477,31 +506,46 @@ async fn pulses_after_retirement(fixture: &NativeFixture, findings: &Findings) {
     });
 }
 
-/// The journal refuses every stage: a completed unit stays installed with its custody, seals no
-/// record and is never retired, however often it is pulsed.
+/// The journal refuses every stage after the unit was admitted (money refuses a unit that would
+/// open on a closed journal, so the stage is stopped while the unit streams): the unit completes,
+/// stays installed with its custody, seals no record and is never retired, however often it is
+/// pulsed.
 async fn refused_terminal_stage(
     fixture: &NativeFixture,
     findings: &Findings,
     addr: std::net::SocketAddr,
     key: &str,
+    gate: &tokio::sync::Notify,
 ) {
     let before = chain(fixture).len();
     let installed = fixture.node.native_pending();
+    let mut response = chat(addr, key, true)
+        .send()
+        .await
+        .expect("the stream opens");
+    let status = response.status();
+    let first = response.chunk().await;
+    findings.check(matches!(first, Ok(Some(_))), || {
+        format!("refused stage: the stream carries its first event: {first:?}")
+    });
     fixture
         .book
         .runtime_journal
         .stop_staging()
         .expect("the journal stops accepting stages");
-    let response = chat(addr, key, false)
-        .send()
-        .await
-        .expect("the unit is answered");
-    let status = response.status();
-    let body = response.bytes().await.unwrap_or_default();
+    gate.notify_one();
+    let mut body = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        body.extend_from_slice(&chunk);
+    }
+    let body = String::from_utf8_lossy(&body).into_owned();
+    findings.check(body.contains("[DONE]"), || {
+        format!("refused stage: the unit streams to its end after its stage is refused: {body}")
+    });
     findings.check(status == 200, || {
         format!(
             "refused stage: the unit is served to completion before its stage is refused: {status}: {}",
-            String::from_utf8_lossy(&body)
+            body
         )
     });
     let mut cursor = None;
@@ -535,7 +579,9 @@ async fn seals_exactly_one_record() {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let mode = Arc::new(std::sync::Mutex::new(Upstream::Answer));
     let released = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (url, upstream_task) = upstream(Arc::clone(&mode), Arc::clone(&released)).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let (url, upstream_task) =
+        upstream(Arc::clone(&mode), Arc::clone(&released), Arc::clone(&gate)).await;
     let card = RateCard {
         // A present card prices every class the plane declares: the rest explicitly free.
         lanes: busbar_contract::json::json!({ MODEL: { "units": the_rest_free(busbar_contract::json::json!({
@@ -557,14 +603,19 @@ async fn seals_exactly_one_record() {
         *mode.lock().unwrap() = Upstream::Fail;
         failed_upstream(&fixture, &findings, addr, &key).await;
         pulses_after_retirement(&fixture, &findings).await;
-        *mode.lock().unwrap() = Upstream::Answer;
-        refused_terminal_stage(&fixture, &findings, addr, &key).await;
+        *mode.lock().unwrap() = Upstream::Gate;
+        refused_terminal_stage(&fixture, &findings, addr, &key, &gate).await;
+        // Named now: a teardown that fails after this still shows what the cases found.
+        for finding in findings.all() {
+            eprintln!("finding: {finding}");
+        }
 
         shutdown_tx.send(()).expect("signal the listener to stop");
-        tokio::time::timeout(std::time::Duration::from_secs(2), serving)
-            .await
-            .expect("the listener stops once shutdown fires")
-            .expect("the listener task joins");
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(10), serving).await;
+        let (joined, timed_out) = (matches!(stopped, Ok(Ok(_))), stopped.is_err());
+        findings.check(joined, || {
+            format!("the listener stops once shutdown fires (timed out: {timed_out})")
+        });
     })
     .await;
     upstream_task.abort();
