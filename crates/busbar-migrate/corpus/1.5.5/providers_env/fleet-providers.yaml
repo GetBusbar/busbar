@@ -1,0 +1,4 @@
+# the fleet's catalog
+anthropic:
+  protocol: anthropic
+  base_url: https://api.anthropic.com
