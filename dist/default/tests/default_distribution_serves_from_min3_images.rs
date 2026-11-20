@@ -243,7 +243,7 @@ fn write_configs(
                 .ca_pem
                 .as_ref()
                 .expect("the provider upstream is a TLS responder");
-            let ca = serde_json::to_string(ca).expect("a YAML-compatible PEM string");
+            let ca = busbar_contract::json::to_string(ca).expect("a YAML-compatible PEM string");
             (
                 format!(
                     "mock:\n  protocol: openai\n  base_url: \"{}\"\n  error_map: {{}}\n",
@@ -285,7 +285,7 @@ store: {{ module: memory }}
 /// An OpenAI-shaped upstream on a loopback TLS socket (its own private CA, a leaf for `127.0.0.1`) that answers
 /// every chat call. A chat body carries no JSON-RPC `method`, so every call is counted under `""`.
 fn spawn_upstream() -> upstream::Responder {
-    let body = serde_json::json!({
+    let body = busbar_contract::json::json!({
         "id": "chatcmpl-min3",
         "object": "chat.completion",
         "created": 0,
@@ -297,6 +297,10 @@ fn spawn_upstream() -> upstream::Responder {
         }],
         "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 },
     });
+    let body = busbar_contract::json::parse_foreign(
+        &busbar_contract::json::to_vec(&body).expect("the answer is JSON"),
+    )
+    .expect("the answer reads as the responder's body");
     upstream::Responder::start_tls(BTreeMap::from([(
         String::new(),
         upstream::Answer::Http { status: 200, body },
@@ -546,8 +550,8 @@ fn a_provider_call_dials_out_through_the_linked_http_image_and_the_memory_store_
     let usage = loop {
         let (status, usage) = node.admin_get("/usage");
         assert_eq!(status, 200, "the operator reads usage: {usage}");
-        let read: serde_json::Value =
-            serde_json::from_str(&usage).unwrap_or_else(|e| panic!("usage JSON ({e}): {usage}"));
+        let read = busbar_contract::json::parse_value(usage.as_bytes())
+            .unwrap_or_else(|e| panic!("usage JSON ({e}): {usage}"));
         if read["total"]["requests"] == 1 {
             break usage;
         }

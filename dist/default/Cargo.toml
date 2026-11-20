@@ -665,7 +665,7 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "ec8f403c00b4887da45d0f6dd32b398be5a1ff7f" }
 # Published MIN-3 MCP implementation, linked through its PLUGIN header.
-busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "2103b7361439f290e9899893842f396076caa63c" }
+busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "73cb315d6c114701b88a01ed36d3bf2b8d3052de" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "0d08509fc641cef2db51ece80f8db6420e3d2eed" }
@@ -942,6 +942,16 @@ is = { git = "https://github.com/MattJackson/str0m", rev = "36833da71bb86b5dfc9a
 # panics and backtraces; debug assertions, overflow checks and every test are unchanged. Release
 # and the certified build use their own profiles.
 debug = "line-tables-only"
+
+# Test builds run the code this binary links as the shipped build compiles it: optimised, as the
+# root workspace's own tests do (its `[profile.dev.package."*"]`; cargo reads only this manifest's
+# profiles for this workspace, so that one never reached here). Every package but this one is
+# outside this workspace, so the core crates beside it are optimised in tests too: the end-to-end
+# tests run the real binary, and their speed cases (e2e_keepalive_latency) time a build optimised
+# as the release is, not one at opt-level 0. Debug assertions and overflow checks stay on; this
+# package keeps opt-level 0. `test` only: `cargo build` (build-check's binary) keeps `dev` as it is.
+[profile.test.package."*"]
+opt-level = 3
 
 [profile.release]
 # Tuned for the shipped "deploy-and-done" binary: max optimization and smallest size,
