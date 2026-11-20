@@ -356,19 +356,29 @@ pub fn refuse<K: Calls + ?Sized>(
     refusal: &ClientRefusal,
     effects: &dyn Effects,
 ) -> Vec<ToClient> {
+    rendered_refusal(calls, req, refusal, effects).unwrap_or_else(|| plain_refusal(refusal))
+}
+
+/// The plane's own rendering of a refusal (`render(RENDER_REFUSAL)`, arg = one REFUSAL record); `None` when it
+/// cannot render it (it failed, broke the answer's shape, answered nothing, or the record would not encode), so the
+/// caller chooses core's own answer.
+pub fn rendered_refusal<K: Calls + ?Sized>(
+    calls: &K,
+    req: &PlaneIn<'_>,
+    refusal: &ClientRefusal,
+    effects: &dyn Effects,
+) -> Option<Vec<ToClient>> {
     let mut arg = Reply::new();
-    if encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text).is_err() {
-        return plain_refusal(refusal);
-    }
+    encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text).ok()?;
     match render(calls, req, RENDER_REFUSAL, arg.as_bytes(), effects) {
-        Ok(items) if !items.is_empty() => items,
-        Ok(_) => plain_refusal(refusal),
+        Ok(items) if !items.is_empty() => Some(items),
+        Ok(_) => None,
         Err(error) => {
             tracing::warn!(
                 ?error,
-                "a plane could not render a refusal; core's text is used"
+                "a plane could not render a refusal; core's answer is used"
             );
-            plain_refusal(refusal)
+            None
         }
     }
 }
