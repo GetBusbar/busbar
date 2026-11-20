@@ -1848,7 +1848,13 @@ Opt-in busbar-injected response headers, all off by default.
 telemetry:
   response_headers:
     server_timing: true   # `Server-Timing: busbar;dur=<ms>`
+    route_policy: true    # `x-busbar-route-policy` / `x-busbar-route-target`
 ```
+
+`route_policy` adds `x-busbar-route-policy: <route id>` and `x-busbar-route-target: <member>` to a
+data-plane answer core routed (the 1.5.5 transparency headers, kept by the owner's UD-34 ruling).
+The member is the name you wrote, never a URL, host, credential or key id. Off by default for the
+same fingerprinting reason as `server_timing`, and restart-to-apply like it.
 
 `server_timing` adds `Server-Timing: busbar;dur=<ms>` to every response: the engine's own added
 latency in milliseconds (request time minus the upstream round trip). When to change it: to measure
