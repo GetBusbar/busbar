@@ -310,3 +310,34 @@ fn the_deleted_router_chain_offload_codes_are_retired() {
         assert!(d.title.ends_with("— RETIRED"), "{code} title: {}", d.title);
     }
 }
+
+/// 1.6.0 removed `--ignore-overlay` (it is a usage error naming `--config-only`), so no catalogue
+/// entry may tell an operator to use it, and 3005 must describe what boot really does.
+#[test]
+fn no_diagnostic_names_the_removed_ignore_overlay_flag() {
+    for diagnostic in REGISTRY {
+        for (field, text) in [
+            ("title", diagnostic.title),
+            ("summary", diagnostic.summary),
+            ("action", diagnostic.action),
+        ] {
+            assert!(
+                !text.contains("ignore-overlay"),
+                "{} {field} names the removed --ignore-overlay flag: {text}",
+                diagnostic.banner()
+            );
+        }
+    }
+    let corrupt = &CONFIG_OVERLAY_CORRUPT_BASE_ONLY;
+    assert!(
+        corrupt.action.contains("--config-only") && !corrupt.summary.contains("fails soft"),
+        "3005 must match the boot refusal and name --config-only: {} / {}",
+        corrupt.summary,
+        corrupt.action
+    );
+    let ignored = &OVERLAY_IGNORED;
+    assert!(
+        ignored.summary.contains("--config-only") && ignored.action.contains("--config-only"),
+        "8012 names the flag that causes it"
+    );
+}
