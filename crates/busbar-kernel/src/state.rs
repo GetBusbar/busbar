@@ -957,6 +957,10 @@ pub struct AppHandle {
     /// The read-only trust handle over the serving kernel (TRUST-ADMIN-PRODUCER-DESIGN r3 §2.1):
     /// what the `core/trust` reads borrow. Set once, by value, before the handle is shared.
     trust: Option<busbar_kernel::trust::TrustReadout>,
+    /// The process's readiness inputs (stopping, durability admission). Every listener's
+    /// `/readyz` reads them here, whichever generation's router answers it. Set once by the root
+    /// before serving.
+    probes: std::sync::OnceLock<Arc<crate::endpoints::ProbeState>>,
 }
 
 pub type ApplyFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
@@ -980,7 +984,24 @@ impl AppHandle {
             appliers: std::sync::Mutex::new(Vec::new()),
             door_refuser: std::sync::OnceLock::new(),
             trust: None,
+            probes: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Bind the process's readiness inputs; the first binding stands (a later one is refused
+    /// with the probes it carried).
+    pub fn set_probes(
+        &self,
+        probes: Arc<crate::endpoints::ProbeState>,
+    ) -> Result<(), Arc<crate::endpoints::ProbeState>> {
+        self.probes.set(probes)
+    }
+
+    /// The process's readiness inputs; `None` until the root binds them (readiness then
+    /// reports not ready).
+    #[must_use]
+    pub fn probes(&self) -> Option<&Arc<crate::endpoints::ProbeState>> {
+        self.probes.get()
     }
 
     /// This handle with the serving kernel's read-only trust handle (r3 §2.2).

@@ -234,8 +234,9 @@ async fn audience_bound_plane_answers_every_unverified_caller_the_one_401() {
         prepared(&f, 3, &[("x-api-key", "sk-plain".to_owned())]).await,
         Err(DataRefused::Credential)
     );
-    // All three are the one 401: the same bytes whether or not a credential was presented,
-    // carrying the route's declared `resource_metadata` challenge.
+    // All three are the one 401: the same status and body whether or not a credential was
+    // presented, carrying the route's declared `resource_metadata` challenge; a presented
+    // credential that was rejected is also told `error="invalid_token"` (RFC 6750 §3.1).
     for presented in [false, true] {
         assert_eq!(
             DataRefused::Credential.refusal(presented),
@@ -246,11 +247,16 @@ async fn audience_bound_plane_answers_every_unverified_caller_the_one_401() {
     let absent = crate::auth::core_answer::unverified(false, f.route.challenge());
     let refused = crate::auth::core_answer::unverified(true, f.route.challenge());
     assert_eq!(
-        absent, refused,
+        (absent.status, &absent.body),
+        (refused.status, &refused.body),
         "no oracle: which check failed changes no byte"
     );
     assert_eq!(absent.status, 401);
     assert!(absent
         .fields
         .contains(&(b"www-authenticate".to_vec(), CHALLENGE.as_bytes().to_vec())));
+    assert!(refused.fields.contains(&(
+        b"www-authenticate".to_vec(),
+        b"Bearer error=\"invalid_token\", resource_metadata=\"https://gw.example.com/.well-known/oauth-protected-resource/mcp\"".to_vec()
+    )));
 }

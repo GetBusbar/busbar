@@ -298,6 +298,8 @@ pub struct Deployment {
     staged: bool,
     /// The data chain's members as flow YAML (`[keys]` unless a test names another).
     chain: String,
+    /// The admin chain's members as flow YAML (`[admin-tokens]` unless a test names another).
+    admin_auth: String,
 }
 
 impl Deployment {
@@ -323,6 +325,7 @@ impl Deployment {
             env: Vec::new(),
             staged: false,
             chain: "[keys]".to_owned(),
+            admin_auth: "[admin-tokens]".to_owned(),
         }
     }
 
@@ -359,6 +362,12 @@ impl Deployment {
         self
     }
 
+    /// The admin chain's members, as flow YAML (`[admin-tokens, keys]`, ...).
+    pub fn admin_auth(mut self, members: &str) -> Deployment {
+        self.admin_auth = members.to_owned();
+        self
+    }
+
     /// Top-level YAML appended as written (`{data_port}` and `{admin_port}` are filled in).
     pub fn section(mut self, yaml: &str) -> Deployment {
         self.sections.push_str(
@@ -380,7 +389,22 @@ impl Deployment {
     /// The image `variable` names, dropped in as a signed archive under the fixture publisher.
     /// With the variable unset the distribution is taken to link the image: a node that neither
     /// links it nor is given it refuses to boot, and the test fails there.
-    pub fn staged_image(mut self, kind: &str, variable: &str) -> Deployment {
+    pub fn staged_image(self, kind: &str, variable: &str) -> Deployment {
+        self.staged_under(kind, variable, common::plugins::FIXTURE_PUBLISHER)
+    }
+
+    /// The image `variable` names, dropped in as the release's own: published by Busbar and
+    /// signed by the key this harness node takes as its first-party release key. What only a
+    /// first-party image is granted (the host recorder of `/metrics`) is then granted to it.
+    pub fn staged_release_image(self, kind: &str, variable: &str) -> Deployment {
+        self.staged_under(
+            kind,
+            variable,
+            busbar_plugin_loader::sign::FIRST_PARTY_PUBLISHER,
+        )
+    }
+
+    fn staged_under(mut self, kind: &str, variable: &str, publisher: &str) -> Deployment {
         let Some(path) = std::env::var_os(variable) else {
             return self;
         };
@@ -392,8 +416,7 @@ impl Deployment {
         );
         let plugins = self.dir.join("plugins");
         std::fs::create_dir_all(&plugins).expect("the plugins directory");
-        let manifest =
-            common::plugins::native_manifest(kind, &library, common::plugins::FIXTURE_PUBLISHER);
+        let manifest = common::plugins::native_manifest(kind, &library, publisher);
         let name = manifest.name.clone();
         let image = std::fs::read(&library).expect("the image reads");
         let archive = common::plugins::signed(
@@ -462,7 +485,7 @@ limits:
 {identities}auth:
   chain: {chain}
   signing_key: {{ file: "{signing}" }}
-  admin_auth: [admin-tokens]
+  admin_auth: {admin_auth}
 {providers}{sections}"#,
                 data = self.data,
                 admin = self.admin,
@@ -470,6 +493,7 @@ limits:
                 signing = signing.display(),
                 sections = self.sections,
                 chain = self.chain,
+                admin_auth = self.admin_auth,
             ),
         )
         .expect("write config.yaml");

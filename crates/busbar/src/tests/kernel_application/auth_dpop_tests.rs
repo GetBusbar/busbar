@@ -43,7 +43,7 @@ async fn no_authorization_server(tag: &str) -> Arc<busbar_kernel::state::App> {
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "corp", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");

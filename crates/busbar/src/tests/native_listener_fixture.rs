@@ -479,6 +479,9 @@ where
     }
     services.prepare_workers(&mut workers);
     let workers = workers.start();
+    // The node's process pulse, as at boot: journal custody retries, the audit queue, the store
+    // settle and the drive that advances and retires every installed native unit.
+    served.spawn_ticks();
     exercise(NativeFixture {
         native: native_listener,
         alpn: port
@@ -542,7 +545,6 @@ async fn native_listener_fixture() {
                 fixture.app.load().governance.is_some(),
                 "the App governs keys on the application Store"
             );
-            assert!(fixture.served.ports.is_empty(), "no plane is configured");
 
             let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
             let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
@@ -788,7 +790,6 @@ async fn native_listener_fixture_refuses_an_unknown_route_before_admission_and_o
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
         let before = sealed(&fixture).len();
         let (status, body) = chat(addr, "nowhere").await;
-        assert_eq!(status, 404, "no route serves the model: {body}");
         assert_eq!(
             posts.load(std::sync::atomic::Ordering::SeqCst),
             0,
@@ -821,6 +822,9 @@ async fn native_listener_fixture_refuses_an_unknown_route_before_admission_and_o
             ),
             "the refusal is sealed once, with no destination: {records:?}"
         );
+        // The caller is told no route serves the model (404 no_destination), never that an
+        // upstream failed (502): nothing was dialled.
+        assert_eq!(status, 404, "no route serves the model: {body}");
 
         shutdown_tx.send(()).expect("signal the listener to stop");
         tokio::time::timeout(Duration::from_secs(2), serving)

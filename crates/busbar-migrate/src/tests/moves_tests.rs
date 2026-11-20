@@ -260,7 +260,7 @@ fn a_malformed_group_is_dropped_with_a_warning_and_never_refused() {
     for (written, why) in [
         ("members: not-a-list", "is no list"),
         ("members: [{weight: 3}, m2]", "member 0 names no entry"),
-        ("members: [{name: m1, tier: big}, m2]", "tier"),
+        ("members: [{name: m1, tier: -1}, m2]", "tier"),
     ] {
         let source = format!(
             "xyz:\n  models:\n    m1: {{provider: p}}\n    m2: {{provider: p}}\n  bad:\n    {written}\n  \
@@ -320,5 +320,27 @@ fn a_plane_with_no_group_path_has_its_reserved_pools_rewritten() {
         at(&after, &["tools", "other"]),
         at(&doc(source), &["tools", "other"]),
         "outside the group path nothing is touched"
+    );
+}
+
+/// ROOT-TERM-CUT G5: a 1.5.5 member's word `tier:` is its hook label (docs/configuration.md), so its
+/// group is kept as written: the upgrade never removes a pool 1.5.5 served for its tier.
+#[test]
+fn a_word_tier_keeps_its_group() {
+    let moves = Moves {
+        groups: vec![group_paths()],
+        ..Moves::default()
+    };
+    let source = "xyz:\n  models:\n    m1: {provider: p}\n    m2: {provider: p}\n  smart:\n    \
+                  members: [{model: m1, tier: large}, {model: m2, tier: small}]\n";
+    let (after, report) = moved(source, &moves).unwrap();
+    assert_eq!(
+        at(&after, &["xyz", "smart", "members"]),
+        Some(&doc("[{name: m1, tier: large}, {name: m2, tier: small}]")),
+        "the group is kept, its tiers as written"
+    );
+    assert!(
+        !report.iter().any(|line| line.starts_with("WARNING")),
+        "{report:?}"
     );
 }
