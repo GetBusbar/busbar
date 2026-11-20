@@ -87,7 +87,8 @@ impl OauthAsCfg {
     ) -> impl Serialize + 'a {
         #[derive(Serialize)]
         struct View<'a, F0: Serialize> {
-            issuer: &'a String,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            issuer: &'a Option<String>,
             signing_key: F0,
             key_id: &'a Option<String>,
             default_grant: &'a Vec<String>,
