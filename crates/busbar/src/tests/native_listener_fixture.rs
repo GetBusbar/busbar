@@ -35,9 +35,9 @@ use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission}
 
 /// The prices a test states, written verbatim into the fixture's deployment.
 pub(crate) struct RateCard {
-    /// The `rate_card:` map as YAML (flow or block): model -> entry (`input_utok`, `output_utok`,
-    /// `cache_read_utok`, `cache_write_utok`, `units`).
-    pub(crate) lanes: String,
+    /// The `rate_card:` map, as the document writes it: model -> entry (`input_utok`,
+    /// `output_utok`, `cache_read_utok`, `cache_write_utok`, `units`).
+    pub(crate) lanes: serde_json::Value,
     /// The `per_request_fee:` (flat cents per request).
     pub(crate) per_request_fee: i64,
 }
@@ -110,6 +110,30 @@ impl NativeFixture {
             true,
         ));
         (addr, serving)
+    }
+
+    /// A bearer for a fresh virtual data key named `name` (no grant field named: every pool),
+    /// minted by the App's governance as the admin API mints one, valid for the mint policy's
+    /// default key lifetime. The data chain's `keys` arm verifies it.
+    pub(crate) async fn mint(&self, name: &str) -> String {
+        let app = self.app.load();
+        let governance = app
+            .governance
+            .as_ref()
+            .expect("the App governs keys on the application Store");
+        let now = busbar_kernel::store::now();
+        let (_, secret) = governance
+            .mint_signed_async(
+                busbar_kernel::governance::NewKeySpec {
+                    name: name.to_owned(),
+                    ..Default::default()
+                },
+                now + busbar_kernel::governance::mint_policy::DEFAULT_KEY_TTL_SECS,
+                now,
+            )
+            .await
+            .expect("mint a data key");
+        secret.expose(&busbar_kernel::seal::lend()).to_string()
     }
 }
 

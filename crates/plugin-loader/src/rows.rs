@@ -2,13 +2,13 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use std::any::Any;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use busbar_contract::plugin_rows::{PluginRows, Row, Skipped};
-use busbar_plugin_abi::records::tag;
 
-use crate::cold::rows::{archive_sha256, loadable_rows, row, skipped, skipped_rows};
+use crate::cold::rows::{
+    archive_sha256, loadable_rows, reference_slots, row, secret_slots, skipped, skipped_rows,
+};
 use crate::PluginRegistry;
 
 impl PluginRows for PluginRegistry {

@@ -2004,6 +2004,9 @@ pub(crate) async fn rollback_config(
 pub(crate) async fn put_auth(
     State(handle): State<Arc<AppHandle>>,
     axum::Extension(principal): axum::Extension<busbar_kernel::auth::AuthPrincipal>,
+    execution: Option<
+        axum::Extension<Arc<busbar_kernel::auth::native_admin::ExecutionAdmission>>,
+    >,
     headers: busbar_kernel::inbound::http_projection::AdminHeaders,
     body: axum::body::Bytes,
 ) -> Response {
@@ -2018,9 +2021,29 @@ pub(crate) async fn put_auth(
         }
     };
     let chain = req.admin_auth.clone();
+    // THE LOCK-OUT GUARD, judged before the transaction (a native caller's own verifiers are
+    // asked, which a configuration transaction does not wait on): the candidate is the selected
+    // configuration with the new chain, and the transaction below commits only on that same
+    // version, so the guard's verdict is about the configuration it changes.
+    let judged = handle.load();
+    let survives = req.admin_auth.is_empty() || {
+        let mut candidate = App::clone(&judged);
+        candidate.admin_chain = req.admin_auth.clone();
+        busbar_kernel::auth::dry_run_admin_scope_for(
+            &candidate,
+            &headers,
+            execution.as_ref().map(|e| e.0.as_ref()),
+        )
+        .await
+        .contains(crate::v1::contract::Scope::Full)
+    };
+    let judged = judged.config_version;
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         if let Some(e) = stale_if_match(expected, current.config_version) {
+            return Err(e);
+        }
+        if let Some(e) = stale_if_match(Some(judged), current.config_version) {
             return Err(e);
         }
 
@@ -2051,17 +2074,10 @@ pub(crate) async fn put_auth(
         }
         // An empty chain is refused by the kernel's one admission policy (409 conflict) at commit:
         // 1.6.0 has no open admin posture (ADMIN-API-1.6-ONE-MODEL §8.1).
-        let empty = req.admin_auth.is_empty();
-
         let mut next = (**current).clone();
         next.config_version = current.config_version.wrapping_add(1);
         next.admin_chain = req.admin_auth;
 
-
-
-        let survives = empty
-            || busbar_kernel::auth::dry_run_admin_scope(&next, &headers)
-                .contains(crate::v1::contract::Scope::Full);
         if !survives {
             return Err(AdminError::Conflict(
                 "the new admin_auth chain would not grant THIS caller full scope — refusing to lock \
