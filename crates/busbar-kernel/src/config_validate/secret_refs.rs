@@ -189,6 +189,7 @@ fn walk_secret_refs_with_boot_token<'a>(
         listen: _,
         listen_explicit: _,
         public_url: _,
+        log: _,
         admin_listen: _,
         admin_auth: _,
         global_hooks: _,

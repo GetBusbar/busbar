@@ -370,7 +370,7 @@ fn no_browser() -> oauth_as::http::Response {
         .header(http::header::CONTENT_TYPE, "text/html; charset=utf-8")
         .body(oauth_as::http::Body::from(
             "<!doctype html><meta charset=utf-8><title>busbar</title>\
-             <p>There is no authorization request waiting. Start the login from your agent.</p>",
+             <p>There is no authorization request waiting. Start the login from your client.</p>",
         ))
         .expect("a response built entirely from `'static` bytes must be representable")
 }

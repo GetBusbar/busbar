@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The store's sweep: what the plane's clock task runs to retire lapsed records. It runs off the
-//! request path (the plane's sweeper calls it once per tick), a sibling of the marked `shared`.
+//! The store's sweep: what the issuer's clock task runs to retire lapsed records. It runs off the
+//! request path (the issuer's sweeper calls it once per tick), a sibling of the marked `shared`.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
