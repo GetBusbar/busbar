@@ -162,28 +162,36 @@ fn boot(dir: &Path, data: u16) -> Result<String, (Option<i32>, String)> {
         if let Some(status) = child.try_wait().expect("try_wait") {
             return Err((status.code(), read()));
         }
-        if common::boot::healthz_answers(data) {
+        let livez = said(data, "/livez");
+        if livez
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            == Some("200")
+        {
             return Ok(read());
         }
         assert!(
             Instant::now() < deadline,
-            "busbar neither answered /healthz nor exited in 30s; /healthz said {:?}; log:\n{}",
-            healthz_said(data),
+            "busbar neither answered /livez nor exited in 30s; /livez said {livez:?}; log:\n{}",
             read()
         );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-/// The data listener's whole `/healthz` answer (status line and body), for the timeout message.
-fn healthz_said(port: u16) -> String {
+/// The data listener's whole answer to `GET <path>` (status line, headers and body).
+fn said(port: u16, path: &str) -> String {
     use std::io::{Read, Write};
     let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
         return "no connection".to_owned();
     };
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-    if s.write_all(b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-        .is_err()
+    if write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    )
+    .is_err()
     {
         return "write failed".to_owned();
     }
@@ -226,7 +234,10 @@ fn a_plane_providers_env_credential_validates_and_boots_with_no_secrets_block() 
     let booted = boot(&dir, data);
     let _ = std::fs::remove_dir_all(&dir);
     match booted {
-        Ok(_) => {}
+        Ok(log) => assert!(
+            !log.contains(NOT_OPEN),
+            "boot opens the built-in env secret instance before a plane-block reference resolves:\n{log}"
+        ),
         Err((code, log)) => panic!(
             "the config --validate accepted boots and serves; it exited ({code:?}) instead:\n{log}"
         ),
