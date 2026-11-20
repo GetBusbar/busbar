@@ -272,11 +272,8 @@ models:
         let plugins = self.dir.join("plugins");
         std::fs::create_dir_all(&plugins).expect("the plugins directory");
         std::fs::create_dir_all(self.captured()).expect("the capture directory");
-        let manifest = common::plugins::native_manifest(
-            "plane",
-            &library,
-            common::plugins::FIXTURE_PUBLISHER,
-        );
+        let manifest =
+            common::plugins::native_manifest("plane", &library, common::plugins::FIXTURE_PUBLISHER);
         assert_eq!(
             manifest.alias, RECORDING,
             "the recording plane's instance name is its root term"
@@ -582,7 +579,12 @@ fn assert_no_record_holds_a_secret(fixture: &Fixture, when: &str) {
 
 /// A reload whose plane block carries the credential at a position the plane did not declare: the
 /// plane is never opened with that document, no record holds the credential, the node serves on.
-fn assert_never_handed(fixture: &Fixture, node: &mut common::boot::Reap, phase: &str, extra: Extra) {
+fn assert_never_handed(
+    fixture: &Fixture,
+    node: &mut common::boot::Reap,
+    phase: &str,
+    extra: Extra,
+) {
     let plugins = format!(
         "plugins: {}\n",
         common::plugins::trusted_config_document(&fixture.dir.join("plugins"))
