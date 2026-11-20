@@ -39,8 +39,8 @@ pub struct SecurityCfg {
 
 /// The top-level `store:` block: the durable store as `{ module, settings }` - the same
 /// module/settings shape as every other plugin instance. `settings` is the store module's OWN
-/// config, passed through verbatim (the built-in sqlite plugin reads `db_path` /
-/// `busy_timeout_ms`; postgres/valkey read `url`). Required: exactly one store resolves
+/// config, passed through verbatim (each store module declares and judges its own keys).
+/// Required: exactly one store resolves
 /// from config — a config with no `store:` block is refused
 /// with [`store_required`], and no linked row stands in as a default.
 ///
@@ -835,8 +835,8 @@ impl TryFrom<RecordsDoc> for RecordsCfg {
 /// boundary: [`RateEntryCfg::raw_tier_rates`] converts them ONCE, exactly, to integer nano-units per
 /// token, and nothing past it carries a float.
 ///
-/// `units:` prices the OPEN meter classes a plane declares on this lane — a rerank's
-/// `search_units`, an a2a `hops` — keyed by the class string, each rate in micro-units per unit like
+/// `units:` prices the OPEN meter classes a plane declares on this lane (for example
+/// `search_units`, `hops`), keyed by the class string, each rate in micro-units per unit like
 /// the four above but parsed EXACTLY, with no float, straight into the card's integer nano-unit
 /// representation ([`UnitRate`]). Absent ⇒ no open class is priced
 /// here, and a hit on one refuses (#42). A reserved class named under `units:` is refused at boot
