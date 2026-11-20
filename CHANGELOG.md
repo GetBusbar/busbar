@@ -24,6 +24,13 @@ All notable changes to Busbar are documented here. The format is based on
 - **`GET /stats` lanes drop the `limit` alias.**
   1.6.0 Removed: `limit` is gone from each lane record (owner CLEAN-1.6, no aliases); read `max_concurrent`, which carries the same value.
 
+- **A hook rewrite the plane cannot apply fails closed (security).**
+  1.6.0 Fixed: when a plane answers a `prompt: rw` hook's rewrite with "does not fit this request"
+  (`R_INVALID`), the rewriting hook has failed and its `on_error` applies: `reject` refuses the
+  request with the 503 instead of sending the original, unredacted content upstream. A `prompt: rw`
+  hook that names no `on_error` now defaults to `reject` (config and admin API alike; other grants
+  keep `nothing`), and a rewrite is audited `modify` only once the plane has applied it.
+
 - **Hook API change:** configuration and admin writes require `module` and `phase`; use
   `phase: [response]` for a single stage. Hook responses omit `at`; clients read `fires_at`.
   One-shot configuration and overlay migration convert old `plugin`/`at` fields.

@@ -417,12 +417,13 @@ async fn invoke(
     answer
 }
 
+/// The record of one call's answer. A REWRITE is only a request until the plane applies it, so it
+/// is recorded `pass` here; `stage::enforce` marks it `modify` once the plane has applied it, and
+/// failed when the plane could not (DES-a2a-rq C2).
 pub(super) fn record(call: &Call, answer: Option<&HookAnswer>) -> HookApplied {
     let head = match answer.map(|answer| answer.verb) {
         Some(abi::VERB_REJECT) => HookHead::Veto,
-        Some(abi::VERB_REWRITE | abi::VERB_PREFER | abi::VERB_PRIORITIZE | abi::VERB_RESTRICT) => {
-            HookHead::Modify
-        }
+        Some(abi::VERB_PREFER | abi::VERB_PRIORITIZE | abi::VERB_RESTRICT) => HookHead::Modify,
         _ => HookHead::Pass,
     };
     // The row shares the call's own configured key: a refcount, never a copy.

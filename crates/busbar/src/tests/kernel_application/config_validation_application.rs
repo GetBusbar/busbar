@@ -2372,7 +2372,7 @@ fn gate_hook(plugin: &str, timeout_ms: u64) -> config::HookCfg {
         kind: config::HookKind::Gate,
         plugin: plugin.to_string(),
         timeout_ms,
-        on_error: "weighted".to_string(),
+        on_error: Some("weighted".to_string()),
         prompt: config::PromptAccess::No,
         user: config::UserAccess::No,
         priority: 0,
@@ -2412,7 +2412,7 @@ fn test_pool_and_all_pools_undefined_hook_ref_rejected() {
 fn test_hook_on_error_unknown_name_rejected() {
     let mut cfg = hooks_test_cfg();
     let mut h = gate_hook("test-hook", 150);
-    h.on_error = "nonexistent".to_string();
+    h.on_error = Some("nonexistent".to_string());
     cfg.hooks.insert("a".to_string(), h);
     let errs = validate(&cfg).expect_err("an unknown on_error name must be rejected");
     assert!(
@@ -2426,7 +2426,7 @@ fn test_hook_on_error_unknown_name_rejected() {
 fn test_hook_on_error_tap_fallback_rejected() {
     let mut cfg = hooks_test_cfg();
     let mut gate = gate_hook("test-hook", 150);
-    gate.on_error = "watcher".to_string();
+    gate.on_error = Some("watcher".to_string());
     let mut tap = gate_hook("test-hook", 150);
     tap.kind = config::HookKind::Tap;
     cfg.hooks.insert("a".to_string(), gate);
@@ -2443,9 +2443,9 @@ fn test_hook_on_error_tap_fallback_rejected() {
 fn test_hook_on_error_cycle_rejected() {
     let mut cfg = hooks_test_cfg();
     let mut a = gate_hook("test-hook", 150);
-    a.on_error = "b".to_string();
+    a.on_error = Some("b".to_string());
     let mut b = gate_hook("test-hook", 150);
-    b.on_error = "a".to_string();
+    b.on_error = Some("a".to_string());
     cfg.hooks.insert("a".to_string(), a);
     cfg.hooks.insert("b".to_string(), b);
     let errs = validate(&cfg).expect_err("an on_error cycle must be rejected");
@@ -2456,7 +2456,7 @@ fn test_hook_on_error_cycle_rejected() {
 
     let mut cfg = hooks_test_cfg();
     let mut selfy = gate_hook("test-hook", 150);
-    selfy.on_error = "s".to_string();
+    selfy.on_error = Some("s".to_string());
     cfg.hooks.insert("s".to_string(), selfy);
     let errs = validate(&cfg).expect_err("a self-referencing on_error must be rejected");
     assert!(
@@ -2469,7 +2469,7 @@ fn test_hook_on_error_cycle_rejected() {
 fn test_hook_on_error_terminating_chain_ok() {
     let mut cfg = hooks_test_cfg();
     let mut a = gate_hook("test-hook", 150);
-    a.on_error = "b".to_string();
+    a.on_error = Some("b".to_string());
     let b = gate_hook("test-hook", 150);
     cfg.hooks.insert("a".to_string(), a);
     cfg.hooks.insert("b".to_string(), b);
@@ -2482,7 +2482,7 @@ fn test_hook_on_error_terminating_chain_ok() {
 
     let mut cfg = hooks_test_cfg();
     let mut c = gate_hook("test-hook", 150);
-    c.on_error = "cheapest".to_string();
+    c.on_error = Some("cheapest".to_string());
     cfg.hooks.insert("c".to_string(), c);
     if let Err(errs) = validate(&cfg) {
         assert!(
