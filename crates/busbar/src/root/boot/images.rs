@@ -501,6 +501,39 @@ pub(crate) fn start_images_grammar() -> Option<&'static Grammar> {
     START_IMAGES_GRAMMAR.get()
 }
 
+/// The start stage's prepare of a read that scans no directory, and that read's `plugins:` block
+/// (SPEED-BOOT). Such a read admits the linked images alone, which cannot change within the process
+/// (a linked image has no archive to replace), so the boot's read of the same block would verify,
+/// describe and judge the same bytes a second time: [`prepare_boot`] hands it this result instead.
+static START_PREPARED: std::sync::OnceLock<(busbar_kernel::config::PluginsCfg, FileImages)> =
+    std::sync::OnceLock::new();
+
+/// Whether `input` reads no plugin directory: `plugins.enabled: false`, its own directory, no pins
+/// and no fetch. Its admitted images are then exactly the linked ones.
+fn scans_no_directory(input: &PhaseOneIn<'_>) -> bool {
+    !input.plugins.enabled
+        && input.pins.is_empty()
+        && matches!(input.fetch, busbar_kernel::config::grammar::Fetch::None)
+        && input.dir == std::path::Path::new(&input.plugins.dir)
+}
+
+/// The boot's prepare of its configuration read: the start stage's result when both reads have the
+/// same `plugins:` block and scan no directory (the same linked images, already verified and
+/// described in this process), else [`prepare`] itself.
+pub(crate) fn prepare_boot(
+    process: &ProcessResources,
+    input: &PhaseOneIn<'_>,
+) -> Result<FileImages, GrammarRefusal> {
+    if scans_no_directory(input) {
+        if let Some((plugins, prepared)) = START_PREPARED.get() {
+            if plugins == input.plugins {
+                return Ok(prepared.clone());
+            }
+        }
+    }
+    prepare(process, input)
+}
+
 pub(crate) fn publish_start() -> Result<(), String> {
     let process = process()?;
     let plugins = super::configured_block().unwrap_or_else(|| busbar_kernel::config::PluginsCfg {
@@ -508,6 +541,9 @@ pub(crate) fn publish_start() -> Result<(), String> {
         ..Default::default()
     });
     let prepared = prepare(&process, &PhaseOneIn::of(&plugins)).map_err(|refusal| refusal.0)?;
+    if scans_no_directory(&PhaseOneIn::of(&plugins)) {
+        let _ = START_PREPARED.set((plugins.clone(), prepared.clone()));
+    }
     prepared.publish_secrets();
     prepared.publish_hooks();
     prepared.publish_scope_kinds();

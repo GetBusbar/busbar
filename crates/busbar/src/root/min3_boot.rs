@@ -1225,7 +1225,12 @@ impl Steps<'_> {
             // The operator's `routes.<id>.auth` choice arrives with the K7 config (slice 9 leaves it unset).
             &|_| None,
         )
-        .map_err(|error| OpenError::Unknown(format!("plane route declaration refused: {error}")))?;
+        .map_err(|error| {
+            OpenError::Unknown(format!(
+                "plane `{}` route declaration refused: {error}",
+                spec.name
+            ))
+        })?;
         let driver = hooks
             .bind(self.registry, spec.name, driver, opened_hooks)
             .map_err(OpenError::Unknown)?;
