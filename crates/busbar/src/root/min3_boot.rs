@@ -1959,7 +1959,9 @@ fn prepare_serving_owned(
             .ok_or("catalog Need IDs exhausted")?;
         Ok::<_, &str>(need)
     };
-    for (name, catalog) in catalogs {
+    // A converting boot declares no plane and serves nothing: its catalogs only select the providers
+    // whose auth bindings open and settle (`provider_plan` above), so no catalog is staged.
+    for (name, catalog) in catalogs.iter().filter(|_| !converting) {
         let registration = registrations
             .get(name)
             .ok_or_else(|| format!("plane {name}: catalog has no admitted registration owner"))?;

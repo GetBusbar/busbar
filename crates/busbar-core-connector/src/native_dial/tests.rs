@@ -1286,4 +1286,71 @@ mod driven {
         drop(conn);
         far.join().expect("the far end");
     }
+
+    /// The head of a 204 with no field left: H_STATUS only.
+    fn no_content_head() -> &'static [u8] {
+        static HEAD: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        HEAD.get_or_init(|| {
+            records(|w| {
+                w.put_pod(tag::H_STATUS, &U32Rec { value: 204, _r: 0 })
+                    .expect("the status record");
+            })
+        })
+    }
+
+    /// [`answer_by_close`], except that the far end's first bytes are a whole answer that also ends the
+    /// session, as the http image answers a `204` that says `connection: close`: STREAM_HEAD under
+    /// SH_END_STREAM, NO_NEW_STREAMS, then CLOSE, in one answer. Nothing may be called on the session after it.
+    fn closing_after_its_answer(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        match call {
+            Call::Ingest(bytes) if !bytes.is_empty() => {
+                sink(TransportOut::StreamHead {
+                    stream: 1,
+                    end_stream: true,
+                    head: Records::new(no_content_head()),
+                });
+                sink(TransportOut::NoNewStreams);
+                sink(TransportOut::Close { abort: false });
+            }
+            other => answer_by_close(other, sink),
+        }
+    }
+
+    /// P095-32 (A:95, the product fault under it): a session that ends with its answer (CLOSE) is called no
+    /// more, so the far end's end of the connection, read after it, is not handed to it: the answer the CLOSE
+    /// came with is read whole (its one empty Fields piece with the status, then its completion), never failed
+    /// as a call on a session that is over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_whose_session_closes_with_it_is_read_whole_past_the_far_ends_close() {
+        let (addr, far) = plain_far_end(|mut tcp| {
+            tcp.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("the answer");
+            tcp.flush().expect("flushed");
+            // The far end closes at once: its end follows the answer on the carrier.
+        });
+        let mut conn = dial(&format!("http://{addr}/"), addr, None, HANG, None);
+        until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the connect lands");
+        framed(&mut conn, closing_after_its_answer);
+        let stream = sent(&mut conn).await;
+        // The answer and the far end's end are both on the carrier before the first read.
+        far.join().expect("the far end");
+        let mut buf = [0_u8; 64];
+        let head = piece(&mut conn, stream, &mut buf)
+            .await
+            .expect("the head the session closed with is read");
+        assert_eq!(
+            (head.kind, head.status_code, head.len),
+            (PieceKind::Fields, Some(204), 0),
+            "one empty Fields piece with its status"
+        );
+        let end = piece(&mut conn, stream, &mut buf)
+            .await
+            .expect("the answer completes");
+        assert_eq!(end.kind, PieceKind::Completion);
+        assert_eq!(conn.cause(), None, "nothing failed");
+        assert!(!conn.live(), "a closed session carries no other exchange");
+        assert!(!conn.reusable(), "and is never lent");
+    }
 }

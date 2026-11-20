@@ -693,7 +693,23 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
     }
 
     fn retry_after(&self) -> Option<u32> {
-        self.0.exhausted_wait.get()
+        let s = self.0;
+        // A walk that ended on a member whose credential could not be presented is no overload: a retry
+        // meets the same refusal, so the exhausted answer states no wait (P094 ruling, NEEDS 163).
+        if s.far.get().is_some_and(|far| far.credential_refused(s.token)) {
+            return None;
+        }
+        s.exhausted_wait.get()
+    }
+
+    fn unsent(&self) -> Option<u32> {
+        let s = self.0;
+        // Only a pre-byte class is named: a local fault (Internal) is the host's own and no reason of the walk's.
+        s.far
+            .get()?
+            .unsent(s.token)
+            .filter(|code| code.unsent())
+            .map(|code| code.code())
     }
 }
 

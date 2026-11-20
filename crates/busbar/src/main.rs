@@ -633,9 +633,25 @@ async fn run(
         ).await.unwrap_or_else(|error| die(store_boot_refusal(principal_transition.is_some(), error)))
             .unwrap_or_else(|| die("the configured Store has no admitted MIN-3 instance"));
         if bootstrap_ready.converting() {
+            // The converting boot opens the deployment's own instances under its full resolved
+            // configuration and provider catalogs, so every authored and implicit (provider) auth
+            // binding opens and settles its converting CONFIG (a 1.5.5 key file among them). No
+            // listener opens: converting mode leaves transports and plane declarations closed.
+            // The restarted boot that serves says this resolution's warnings; they are not said
+            // here as well.
+            let provider_planes = root::min3_provider_plan::descriptors(&conversion_images)
+                .unwrap_or_else(|error| die(error));
+            let converting = tracing::subscriber::with_default(
+                tracing::subscriber::NoSubscriber::default(),
+                || config::resolve_with_provider_planes(&deploy, &defs, &provider_planes),
+            )
+            .unwrap_or_else(|errs| die_list("config errors", errs));
+            boot_instances
+                .check(&converting.config)
+                .unwrap_or_else(|error| die(error));
             let conversion = root::min3_boot::prepare_serving(
-                bootstrap_ready, &plugin_process, conversion_images, &base_cfg,
-                &Default::default(), boot_guard,
+                bootstrap_ready, &plugin_process, conversion_images, &converting.config,
+                &converting.catalogs, boot_guard,
             ).await.unwrap_or_else(|error| die(error));
             let observation_reservation = export_observers.reserve(conversion.export_names())
                 .unwrap_or_else(|error| die(error));
