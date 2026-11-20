@@ -9,10 +9,90 @@
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
+/// W1-H1, over the probe's `crypto` open (min3_second.rs `crypto_polls`) on a registry whose `max_out` is 16 MiB:
+/// the open's resumed step answers INSTANCE beside a canonical CONFIG of almost 16 MiB, so the step's out buffer
+/// grows to 16 MiB inline under the guard and core keeps the whole CONFIG; the open ran on this thread. Each of its
+/// steps made `random`/`crypto` calls whose first output sat at the start of this thread's arena: the step before
+/// had returned and its exit had started the arena over. When the open has returned, the next entry on this thread
+/// starts at that same place too, and its own output reads zero once it returns.
 #[test]
-#[ignore = "owner: W1-H1 (blocked: entry::guard, GetBusbar/busbar#272)"]
 fn grow_to_16_mib_and_the_arena_is_zero_when_the_open_step_returns() {
-    todo!("owner: W1-H1 (C-ENTRY-GUARD)")
+    use std::sync::Arc;
+
+    use busbar_contract::json::{self as facade, JsonValueTrait};
+    use busbar_plugin_abi::host_side::host_vt::HOST;
+    use busbar_plugin_loader::instance::Ceilings;
+    use busbar_plugin_test::suites::harness::no_refs;
+
+    use crate::arena_rig::{self as rig, JEFE_DATA, JEFE_KEY};
+    use crate::c_crypto_await::recorded;
+    use crate::min3_second::{self as fx, ParkNeeds, PROBE};
+
+    const TAG: &str = "guard-grow";
+    const MAX_OUT: usize = 16 << 20;
+    /// The CONFIG's `pad`: past the 1 MiB class, leaving 64 KiB of the 16 MiB for INSTANCE and the record frames.
+    const PAD: usize = MAX_OUT - (64 << 10);
+    let me = std::thread::current().id();
+    let needs = Arc::new(ParkNeeds::default());
+    let registry = fx::registry_with(
+        Arc::clone(&needs),
+        Ceilings {
+            max_out: MAX_OUT,
+            ..Ceilings::DEFAULT
+        },
+        &[fx::probe::PLUGIN.plugin()],
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a current-thread runtime");
+    let config = format!(r#"{{"tag":"{TAG}","crypto":true,"settle_pad":{PAD}}}"#);
+    let spec = fx::spec(PROBE, TAG, config.as_bytes());
+    let port = rt
+        .block_on(registry.open_secret(&spec, &needs, &no_refs()))
+        .unwrap_or_else(|e| panic!("the open answering 16 MiB: {e:?}"));
+
+    let settled = registry
+        .take_settled(TAG)
+        .expect("core kept the canonical CONFIG");
+    let bag = facade::parse_typed(&settled.config_json).expect("JSON");
+    assert_eq!(
+        bag.get("pad").and_then(|p| p.as_str()).map(str::len),
+        Some(PAD),
+        "the whole CONFIG came through"
+    );
+    assert_eq!(fx::threads(TAG, "open"), vec![me], "open inline");
+
+    let failed: Vec<String> = recorded(TAG, "crypto.failed")
+        .iter()
+        .map(|line| String::from_utf8_lossy(line).into_owned())
+        .collect();
+    assert!(failed.is_empty(), "every call answered: {failed:?}");
+    let bases: Vec<Vec<u8>> = recorded(TAG, "crypto.base.open")
+        .into_iter()
+        .chain(recorded(TAG, "crypto.base.resume"))
+        .collect();
+    assert!(bases.len() >= 2, "both steps made crypto calls: {bases:?}");
+    let base = u64::from_le_bytes(bases[0].as_slice().try_into().expect("8 bytes"));
+    assert!(
+        bases.iter().all(|at| at == &bases[0]),
+        "each step's first output sat at the arena's start: {bases:?}"
+    );
+
+    HOST.scoped(|ctx| {
+        let next = rig::guarded(0x00E6_0001, 1, || rig::hmac(ctx, JEFE_KEY, JEFE_DATA))
+            .expect("the next entry");
+        assert_eq!(
+            rig::at(next) as u64,
+            base,
+            "after the open, the next entry starts at the arena's start"
+        );
+        assert!(
+            rig::zero(next.out.get()),
+            "and its output reads zero after it"
+        );
+    });
+    drop(port);
 }
 
 /// W1-L2, over the loud probe (min3_second.rs `loud`): its describe answers a D_SCHEMA of 64 KiB and logs a line;

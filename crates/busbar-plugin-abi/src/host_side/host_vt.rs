@@ -53,7 +53,7 @@ const PBKDF2_ITERATIONS: core::ops::RangeInclusive<u32> = 1..=10_000_000;
 /// `HOST_FAULTS[HOST_PANIC]` and nothing else: no log call, no allocation here (the payload is dropped).
 fn contain<R>(fallback: R, body: impl FnOnce() -> R) -> R {
     let run = AssertUnwindSafe(|| {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "conformance"))]
         injection::fire();
         body()
     });
@@ -61,17 +61,17 @@ fn contain<R>(fallback: R, body: impl FnOnce() -> R) -> R {
         Ok(answer) => answer,
         Err(_) => {
             HOST_FAULTS[HOST_PANIC].fetch_add(1, Relaxed);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "conformance"))]
             injection::count();
             fallback
         }
     }
 }
 
-/// The unit tests' injection point at the top of `contain` (C-PANIC-HOST). The dev-only `conformance` feature
-/// that exposes it to the conformance crate, with its `uncontained` negative control, lands with its first
-/// caller (the HOST entries, UNSAFE-MIN).
-#[cfg(test)]
+/// The injection point at the top of `contain` (C-PANIC-HOST): the unit tests' and, through the dev-only
+/// `conformance` feature ([`conformance`]), the conformance crate's. Its `uncontained` negative control lands
+/// with the C-PANIC-HOST arm that needs it.
+#[cfg(any(test, feature = "conformance"))]
 mod injection {
     use core::cell::Cell;
 
@@ -100,6 +100,21 @@ mod injection {
         if ARMED.with(|armed| armed.replace(false)) {
             std::panic::resume_unwind(Box::new("C-PANIC-HOST injection"));
         }
+    }
+}
+
+/// The conformance crate's handle on the injection point (feature `conformance`, dev-only): an arm runs it
+/// inside a real entry of `entry::guard` and reads back what `contain` caught on that thread.
+#[cfg(feature = "conformance")]
+pub mod conformance {
+    /// The next `contain` on this thread panics once, inside its guarded body.
+    pub fn arm_panic() {
+        super::injection::arm_panic();
+    }
+
+    /// The `HOST_PANIC`s `contain` caught on this thread so far (`HOST_FAULTS` is process-wide).
+    pub fn caught() -> u64 {
+        super::injection::caught()
     }
 }
 

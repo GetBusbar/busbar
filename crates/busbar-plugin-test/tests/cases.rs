@@ -19,6 +19,9 @@ fn process_resources() -> &'static busbar_plugin_loader::process::ProcessResourc
     busbar_plugin_loader::test_host::shared_process().expect("test process resources")
 }
 
+// W1-H1: the raw-HOST, real-guard rig of the entry-guard and arena arms.
+#[path = "arena_rig.rs"]
+mod arena_rig;
 #[path = "bridge_fixture.rs"]
 mod bridge_fixture;
 #[path = "c_a2a_card_redirect.rs"]

@@ -50,11 +50,9 @@ fn every_freed_growth_block_is_zero() {
     }
 }
 
-#[test]
-#[ignore = "owner: W1-H1 (blocked: entry::guard, GetBusbar/busbar#272)"]
-fn the_arena_never_reallocates_and_frees_zero_on_thread_exit() {
-    todo!("owner: W1-H1 (C-ZEROIZE-GROW)")
-}
+// The crypto arena arm (`the_arena_never_reallocates_and_frees_zero_on_thread_exit`) reads the arena's block as
+// it is freed, through the allocation watch as its global allocator, so it is its own binary:
+// tests/c_zeroize_grow_arena.rs.
 
 #[test]
 #[ignore = "owner: W1-H1 (blocked: a plugin that states out.len past its capacity, W1-A13 C fixture)"]
