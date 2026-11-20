@@ -125,35 +125,6 @@ impl Node {
             held.push(Arc::downgrade(money));
         }
     }
-
-    /// The bound seams that are still alive, read outside every money lock.
-    fn native_money_live(&self) -> Vec<Arc<busbar_kernel::plane_driver::PlaneMoney>> {
-        self.native_money
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter_map(Weak::upgrade)
-            .collect()
-    }
-
-    /// SHUTDOWN-HANG F4 on the native path: every unit still open in a native serving
-    /// generation's money seam, read once at exit, off the request path. Each seam is walked
-    /// once; the evidence shares the unit's money facts and holds a clone of its grant.
-    pub(crate) fn native_open_units(&self) -> Vec<busbar_kernel::plane_driver::OpenUnitEvidence> {
-        let mut out = Vec::new();
-        for money in self.native_money_live() {
-            busbar_kernel::plane_driver::MoneySeam::open_units(money.as_ref(), &mut out);
-        }
-        out
-    }
-
-    /// How many native units are open, for the drain's progress line: a count, no evidence.
-    pub(crate) fn native_open_unit_count(&self) -> usize {
-        self.native_money_live()
-            .iter()
-            .map(|money| money.open_units())
-            .sum()
-    }
 }
 
 impl Node {
