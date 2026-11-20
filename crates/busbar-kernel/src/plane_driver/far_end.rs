@@ -902,7 +902,9 @@ impl EgressFarEnd<'_> {
     #[must_use]
     pub fn needing(self, needs: &[Need]) -> Self {
         if !needs.is_empty() {
-            *self.held_needs() = needs.to_vec();
+            let mut held = self.held_needs();
+            held.clear();
+            held.extend_from_slice(needs);
         }
         self
     }
@@ -1196,7 +1198,8 @@ impl<'a> Scratch<'a> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         if buf.len() != READ_BYTES {
-            buf = vec![0u8; READ_BYTES];
+            buf.clear();
+            buf.resize(READ_BYTES, 0);
         }
         Scratch { buf, home }
     }
@@ -1244,18 +1247,8 @@ fn fail_over() -> FarPiece {
 /// once per (provider, cause) change, never per request (a refusal repeats on every request until
 /// the configuration changes). The upstream is named by its scheme and host only.
 fn warn_credential_refused(provider: &str, base_url: &str, err: ConnError) {
-    static LAST: std::sync::OnceLock<Mutex<foldhash::HashMap<String, ConnError>>> =
-        std::sync::OnceLock::new();
-    {
-        let mut last = LAST
-            .get_or_init(Mutex::default)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match last.get_mut(provider) {
-            Some(seen) if *seen == err => return,
-            Some(seen) => *seen = err,
-            None => crate::cold::far_end_first_refusal(&mut last, provider, err),
-        }
+    if !crate::cold::far_end_refusal_changed(provider, err) {
+        return;
     }
     if err == ConnError::AuthRefused {
         let (scheme, rest) = base_url.split_once("://").unwrap_or(("", base_url));
@@ -2544,10 +2537,12 @@ impl EgressFarEnd<'_> {
         let keep = ride
             .and_then(|(destination, need)| self.egress.routes.get(&destination)?.ride(need))
             .map_or(&no_keep, |ride| ride.keep);
-        let nominated: Vec<&[u8]> = lines(block)
-            .filter(|(n, _)| n.eq_ignore_ascii_case(b"connection"))
-            .map(|(_, v)| v)
-            .collect();
+        // Read off the block each time it is asked: the head is not copied to name them.
+        let nominated = || {
+            lines(block)
+                .filter(|(n, _)| n.eq_ignore_ascii_case(b"connection"))
+                .map(|(_, v)| v)
+        };
         // A failing answer's `location` names a destination the remote side chose after the guard judged
         // this one (a redirect's target): it never reaches the plane, whatever the walk does with the
         // answer (docs/security.md, "Redirects are refused, never followed").
@@ -2556,7 +2551,7 @@ impl EgressFarEnd<'_> {
             .filter_map(|(n, v)| {
                 let name = String::from_utf8_lossy(n).to_ascii_lowercase();
                 let names_elsewhere = failing && name == "location";
-                (!names_elsewhere && keep.keeps(&name, nominated.iter().copied()))
+                (!names_elsewhere && keep.keeps(&name, nominated()))
                     .then(|| (name.into_bytes(), v.to_vec()))
             })
             .collect();
@@ -3308,7 +3303,8 @@ impl FarEnd for EgressFarEnd<'_> {
     fn need(&self, _token: &Pass<Route>, needs: &[Need]) {
         let mut held = self.held_needs();
         if held.as_slice() != needs {
-            *held = needs.to_vec();
+            held.clear();
+            held.extend_from_slice(needs);
         }
     }
 
