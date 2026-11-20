@@ -78,8 +78,8 @@ auth:
   signing_key: { file: /run/secrets/busbar-signing.key }     # REQUIRED with keys; no auto-gen
   #                                                          # (`busbar --generate-signing-key`)
   # require_if_match: false     # true = guarded config mutations without If-Match are refused 428
-  # tickets: { max_outstanding_per_key: 256, max_outstanding_per_node: 4096 }  # unredeemed-ticket bounds
-  #                             # (always on; per_key <= per_node; defaults from ed9b07727e)
+  # one_time_tokens: { max_unused_per_key: 256, max_unused_per_node: 4096 }  # unused one-time-token bounds
+  #                             # (always on; per_key <= per_node)
   role_bindings:                # role → policy, NESTED BY PROVIDER NAME
     sso:
       platform: { group: acme, admin_scope: full }   # admin_scope: read-only|full

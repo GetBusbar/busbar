@@ -1554,7 +1554,7 @@ fn test_debug_of_full_config_never_shows_resolved_secrets() {
         login_limits: Default::default(),
         verdict_cache: Default::default(),
         outbound: Default::default(),
-        tickets: Default::default(),
+        one_time_tokens: Default::default(),
         unknown_key_refresh_s: 30,
     };
     let mut deploy = base_deploy();
@@ -2809,7 +2809,7 @@ fn auth_refusals_describe_the_current_schema_and_source_location() {
             message,
             format!(
                 "auth.bogus_key: unknown field `bogus_key`, expected one of `unknown_key_refresh_s`, `require_if_match`, `signing_key`, `chain`, \
-                 `admin_auth`, `role_bindings`, `key_ttl`, `policy`, `login_limits`, `verdict_cache`, `outbound`, `tickets` at line {line} \
+                 `admin_auth`, `role_bindings`, `key_ttl`, `policy`, `login_limits`, `verdict_cache`, `outbound`, `one_time_tokens` at line {line} \
                  column 3"
             )
         );

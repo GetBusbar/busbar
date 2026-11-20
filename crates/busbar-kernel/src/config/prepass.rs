@@ -347,10 +347,17 @@ pub(crate) struct ReservedKey {
     pub(crate) reason: &'static str,
 }
 
-pub(crate) const RESERVED_KEYS: &[ReservedKey] = &[ReservedKey {
-    path: &["plugins", "trust", "operator"],
-    reason: "reserved; 1.6.0 operator plugins must be first-party signed (Q13)",
-}];
+pub(crate) const RESERVED_KEYS: &[ReservedKey] = &[
+    ReservedKey {
+        path: &["plugins", "trust", "operator"],
+        reason: "reserved; 1.6.0 operator plugins must be first-party signed (Q13)",
+    },
+    ReservedKey {
+        path: &["auth", "tickets"],
+        reason: "not a setting; the bounds on unused one-time tokens are \
+                 auth.one_time_tokens.max_unused_per_key and auth.one_time_tokens.max_unused_per_node",
+    },
+];
 
 /// The coded refusal for the first reserved key `document` writes, if any.
 pub(crate) fn reserved_key_refusal(document: &busbar_contract::yaml::Value) -> Option<String> {
