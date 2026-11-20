@@ -386,9 +386,14 @@ pub(crate) fn data_mounts(
             let own = route_chains
                 .get(instance)
                 .and_then(|own| own.get(&line.route.rung))
-                .and_then(Option::as_deref);
+                .and_then(Option::as_ref);
             let names = match own {
-                Some(own) => own.iter().map(|(name, _)| name.clone()).collect(),
+                Some(own) => own
+                    .entries
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .chain(own.built_in.iter().cloned())
+                    .collect(),
                 None => data_chain
                     .iter()
                     .map(|(name, _)| name.clone())
