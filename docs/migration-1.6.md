@@ -298,6 +298,20 @@ insecure_transport: { accept: plaintext, reason: "<deployment-specific justifica
 
 For encrypted transport with deliberately unverified certificates, the acceptance value is
 `unverified_tls`. Follow the implementation's refusal and schema for where to place the setting.
+
+One case is carried, because 1.5.5 did it with no setting: a deployed provider whose effective
+`base_url` (your `providers.<name>.base_url`, else the catalog entry 1.5.5 read) is `http://`, such
+as a local Ollama or vLLM. The upgrade writes
+`insecure_transport: { accept: plaintext, reason: "1.5.5 sent to its http:// providers in plaintext, carried by the 1.6.0 upgrade" }`
+on the block of each plane that dials it, prints one BUSBAR-3162 warning per provider, and the boot
+that completes the write records one `migrate.insecure_transport_accepted` audit row per provider
+with resource `plane:<plane>:provider:<name>:accept=plaintext`. The acceptance covers every
+plaintext dial of that plane: serve the provider over `https://` and remove it when you can. Nothing
+is written for an `https://` provider, into a providers catalog, or where you already wrote the
+plane's `insecure_transport`. A provider sent a credential (an `api_key` other than `none`) at a
+host that is not loopback is not carried: 1.6.0 never sends a credential in clear off loopback
+(BUSBAR-3146), so the upgrade reports it (BUSBAR-3160) with the two fixes, `https://` or
+`api_key: none`.
 Add it after stopping 1.5.5, which does not understand the new field. Store DSN details and
 implementation-specific error codes belong to the selected kind's own documentation; do not
 assume a code emitted by one implementation applies to another.
