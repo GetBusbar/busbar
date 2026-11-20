@@ -395,15 +395,15 @@ pub trait AuthCalls: Send + Sync {
     }
 
     /// Submit `begin_login`: the IdP authorize URL ([`LoginOutcome::Authorize`]) or the credential
-    fn begin_login(&self, request: BeginLogin) -> Box<dyn LoginCall> {
+    fn begin_login(&self, request: BeginLogin) -> LoginSettled {
         let _ = request;
-        Box::new(LoginSettled(Some(LoginOutcome::Reject)))
+        LoginSettled(Some(LoginOutcome::Reject))
     }
 
     /// Submit `complete_login`: the plugin runs the token exchange over its own need, holding its
-    fn complete_login(&self, request: LoginCallback) -> Box<dyn LoginCall> {
+    fn complete_login(&self, request: LoginCallback) -> LoginSettled {
         let _ = request;
-        Box::new(LoginSettled(Some(LoginOutcome::Reject)))
+        LoginSettled(Some(LoginOutcome::Reject))
     }
 }
 
