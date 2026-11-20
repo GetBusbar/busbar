@@ -10,12 +10,6 @@ database schema and data migration during initialization; core does not convert 
 physical schema. Keep the original files and a complete Store backup until you have verified
 the upgrade.
 
-> This guide is being checked against development builds. The release-candidate check must
-> finish before it is used as the final 1.6.0 upgrade procedure. Approved changes still awaiting
-> integration are listed under [release-candidate checks](#release-candidate-checks). No Store
-> backend is yet qualified for this upgrade by complete, direct CI migration evidence. A
-> successful build or ordinary Store test run does not establish upgrade or rollback safety.
-
 ## Before you start
 
 - Get 1.6.0 builds of every external kind implementation you use: stores, authentication,
@@ -90,8 +84,9 @@ investigate the conflict; do not overwrite it to force the upgrade through.
 ### Shared datasets with a changing core record format
 
 The maintenance procedure for a core record-format change requires a full stop, including
-readers. The reviewed protocol is still being integrated and qualified; these preconditions
-do not assert that a development binary can already perform that conversion. A configuration
+readers. A node meeting such a change enters a restricted pre-serving admission: it serves
+nothing until the conversion and its recovery complete, never a warning and ordinary startup.
+A configuration
 stamp and a plugin's physical database migration are separate from core record-format admission.
 
 - Inventory all dataset users and credentials, including read-only nodes, export, replay,
@@ -114,8 +109,7 @@ stamp and a plugin's physical database migration are separate from core record-f
   as described below.
 
 These are operator preconditions. A quiet writer list, socket probe or successful build cannot
-prove them. The final executable, converter and backend cohort still requires direct migration,
-interruption, recovery and rollback evidence before this procedure is qualified.
+prove them.
 
 ## Rolling back
 
@@ -278,12 +272,10 @@ old overlay or invent historical core settings. Supported settings normalization
 before guarded write-back; if that write fails, the authored file is retained and a warning is
 logged. A stamp does not bypass Store format admission or plugin initialization.
 
-The production boot now passes settled settings to the writer, including its literal-secret
-externalization path (`0600` `.secret` files and references in place of literals). This source
-integration is not complete release evidence: verify the selected artifacts' actual converted
-settings, protected files and references, restart readback and reload behavior. Do not assume
-that every literal in every configuration source has been externalized merely because boot
-succeeded. Preserve the original secret sources until the converted deployment is verified.
+The boot passes settled settings to the writer, including its literal-secret externalization
+path (`0600` `.secret` files and references in place of literals), on the first boot, on
+stamped boots and on reloads. Preserve the original secret sources until you have verified the
+converted deployment.
 
 ### Transport security
 
@@ -484,48 +476,15 @@ units; do not add a currency field. See [the admin API](admin-api.md).
 Card history follows the Store's durability. An ephemeral Store loses it on restart. Do not
 rely on the retired host journal for rate-card recovery.
 
-## Release-candidate checks
+## Store data upgrade
 
-- Exercise the HTTP spend-cap matrix above through the actual listener and live policy.
-  Confirm declared routes and configured prefixes, unknown/unconfigured paths returning 404,
-  and refusal audit/no-upstream-call behavior. Renderer-only tests do not establish these
-  end-to-end guarantees.
+Each Store upgrades a 1.5.5 dataset into the current format on the first 1.6.0 boot and
+preserves its core records. An interrupted upgrade resumes when you start 1.6.0 again. A Store
+refuses a live 1.5.5 writer and data newer than the running binary. Restoring the pre-upgrade
+backup returns the deployment to 1.5.5 (see [rolling back](#rolling-back)).
 
-This section records required checks while 1.6.0 is in development. These are **not instructions
-to add pre-release keys**. Replace this section with verified final behavior before release:
-
-- Confirm the removal of core `upstreams` and `advanced.allow_destinations`, and the restored
-  per-registration `allow_private` shape, including automatic migration and private-host policy.
-- `auth.require_if_match` is the 1.6.0 spelling; `auth.policy.require_if_match` is refused as an
-  unknown field (the kernel parser and the admin config form both place it at the auth level). List
-  the removed `auth.policy` keys and fixed engine constants against the final strict schema.
-- Confirm the removals of pool-level legacy fields, browser-login tuning, plugin log settings,
-  credential-at-rest configuration and the remaining retired settings; distinguish automatic
-  rewrites from required operator edits.
-- Recheck optional rate-card units and the final unpriced-unit behavior; an old requirement to
-  populate every `units` map must not be carried into the release procedure.
-- Reconcile first-boot providers-catalog selection with the removal of serving environment
-  overrides. Verify preservation or an explained refusal for each retired launch variable;
-  a warning followed by different worker-count or upstream-protocol behavior is not sufficient.
-- Recheck the final administrative resource model; a proposed replacement for `/config/settings`,
-  `/config/apply`, RPC roots and instance `ops` must not be documented as implemented before it lands.
-
-- Require direct CI migration evidence for each selected Store artifact: a real 1.5.5 dataset,
-  initialization into the current format, preserved core records, interruption and retry,
-  refusal of live old writers and newer data, and restoration of the pre-upgrade backup.
-  Keep backend qualification open until those checks pass; fixture setup failures and partial
-  migration tests do not qualify a backend.
-- Qualify the restricted pre-serving admission and recovery protocol for shared core
-  record-format changes; a warning followed by ordinary startup is not sufficient.
-- Verify that plugin initialization results reach configuration write-back on the first boot,
-  stamped boots and reloads, including literal-secret externalization and restart readback.
-  The production MIN-3 boot now collects settled results and invokes the writer; this still
-  requires direct through-boot evidence with the selected artifacts. A generic SDK fixture
-  proves its own declared case, not a backend migration or real application readiness.
-- Check kind operations, authentication-token migration, exports, plane behavior, telemetry
-  attribute changes and Store rollback requirements against the final core and artifact cohort.
-- Run the final docs-versus-code check at the release-candidate SHA, including every link,
-  command, diagnostic, migration warning and supported upgrade/rollback path.
+A retired launch variable is either carried into the configuration with the same behavior or
+refused with an explanation; worker count and upstream protocol never change silently.
 
 ## Telemetry queries
 
