@@ -46,8 +46,10 @@ pub struct ImplicitInstance {
     pub credential: CredentialFrom,
     pub settings: Settings,
     /// The provider whose `providers.<p>.insecure_transport` is this instance's acceptance: the catalog-styled
-    /// `<p>-outbound` binding, which dials the entry's own `token_url`. `None` for every other implicit
-    /// instance (a dialect or upstream binding states no endpoint of a provider entry).
+    /// `<p>-outbound` binding when it is handed the entry's own `token_url` (judged loopback at config load for
+    /// that acceptance). `None` for a catalog-styled binding with no `token_url` (its style dials an endpoint no
+    /// config states) and for every other implicit instance (a dialect or upstream binding states no endpoint of
+    /// a provider entry).
     pub provider_acceptance: Option<Box<str>>,
 }
 
@@ -368,7 +370,10 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
                     scope: view.scope.map(Box::from),
                     subject: view.subject.map(Box::from),
                 },
-                provider_acceptance: Some(p.into()),
+                // Only toward the entry's own token_url, which config load judged loopback for this
+                // acceptance. With none, the style dials an endpoint no config states (jwt-bearer: the
+                // service-account JSON's token_uri), so the binding opens with verified TLS only.
+                provider_acceptance: view.token_url.map(|_| p.into()),
             }),
             Err(why) => refused.push(why.text(&format!("auth.{name}"), word)),
         }
