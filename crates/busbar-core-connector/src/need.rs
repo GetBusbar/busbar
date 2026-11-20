@@ -1208,7 +1208,8 @@ pub(crate) async fn child_answer(
             parent.route.nest_child(
                 nest,
                 Box::new(move |reply| {
-                    settled.settle(hook_child::outcome(reply, max_output));
+                    // The first outcome stands; the owner reads it through `slot.outcome()`.
+                    let _ = settled.settle(hook_child::outcome(reply, max_output));
                 }),
             );
             deadline
