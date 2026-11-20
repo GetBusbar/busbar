@@ -1085,7 +1085,8 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         let mut exchange = exchange;
         let queued = std::mem::take(&mut exchange.msgs);
         let request = s.request(exchange).ok_or(SendFailed)?;
-        let mut opened = open_on(far, s.token, request).await?;
+        s.open_attempt(far);
+        let mut opened = open_on(far, s.token, request, Some(&s.attempt)).await?;
         opened.rest.queued = queued;
         Ok(opened)
     }

@@ -492,25 +492,13 @@ pub struct AuthPolicyCfg {
 
 /// Per-provider browser-login parameters (`identity-providers.<name>.browser_login:`). PRESENCE of
 /// this block is what makes a provider show a button on the hosted login page; a provider WITHOUT it
-/// is headless-only (still usable via `POST /auth/token`). Names the confidential-client secret the
-/// plugin is lent at `open` for its own code→token exchange (the host keeps none of it; see
-/// `client_secret`). `deny_unknown_fields`: a typo here (e.g. `client_secrets:`) must fail boot, not
-/// silently disable the button.
+/// is headless-only (still usable via `POST /auth/token`). It holds only core's generic attempt
+/// limits: a login method's client credentials are its auth instance's own `settings`, declared and
+/// read by the plugin (KR-I9). `deny_unknown_fields`: a typo here must fail boot, not silently
+/// disable the button, and a 1.5.5 `client_id`/`client_secret` here is moved by migrate.
 #[derive(Debug, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserLoginCfg {
-    /// The OAuth/OIDC confidential-client secret, a SECRET REFERENCE. OPTIONAL: only the REDIRECT
-    /// (OAuth-family) flow is a confidential client that needs one — a CREDENTIAL method (LDAP/AD-bind)
-    /// has none. Enforced per the method's `login_kind` at build (`login_kind == Redirect` ⇒ REQUIRED;
-    /// `== Credential` ⇒ must be ABSENT). Resolved and LENT to the plugin at `open` (the Statement's
-    /// `client_secret` secret reference), which makes its own token exchange with it; the host keeps
-    /// none of it.
-    #[serde(default)]
-    pub client_secret: Option<SecretRef>,
-    /// The OAuth client id advertised on the authorize URL. Optional here (an IdP-specific plugin may
-    /// carry its own); shown on the login button when present.
-    #[serde(default)]
-    pub client_id: Option<String>,
     /// This provider's per-account failure ceiling for credential sign-in (1..=100), overriding
     /// `auth.login_limits.per_account.max_failures`. Set it below the directory's lockout
     /// threshold: `max_failures × ceil(directory reset window / failure_window) < threshold`.
