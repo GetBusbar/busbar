@@ -2151,7 +2151,7 @@ fn price_selected_metering_row(
 mod selected_meter_pricing_tests {
     use super::*;
     use busbar_contract::records::{MeteringPricingV1 as Pricing, MeteringRow};
-    use busbar_kernel::cost::{Author, CardEntryDraft, History, RateCard};
+    use busbar_kernel::cost::{Author, PriceEntryDraft, History, RateCard};
 
     fn row(pricing: Pricing, version: String) -> MeteringRow {
         MeteringRow {
@@ -2206,7 +2206,7 @@ mod selected_meter_pricing_tests {
     #[test]
     fn selected_fee_prices_flat_origin_not_display_target() {
         let mut history = History::new();
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: 0,
             effective_until: None,
             card: RateCard::absent(7),

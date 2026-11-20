@@ -570,7 +570,7 @@ fn build_with_registry_rejects_a_dangling_global_hook_reference() {
 #[cfg(test)]
 mod dated_rate_card_history {
     use super::*;
-    use busbar_kernel::cost::{Author, CardEntryDraft, History, RateCard};
+    use busbar_kernel::cost::{Author, PriceEntryDraft, History, RateCard};
 
     const LANE: &str = "m-priced-chat";
     const PROVIDER: &str = "priced-chat";
@@ -718,14 +718,14 @@ mod dated_rate_card_history {
 
     fn payg_then_monthly_then_prepaid(monthly: u64, prepaid: u64) -> History {
         let mut history = History::opening(card(10.0), 0);
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: monthly * 1_000,
             effective_until: None,
             card: card(5.0),
             appended_at: monthly * 1_000,
             author: Author::Config { policy_epoch: 1 },
         });
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: prepaid * 1_000,
             effective_until: None,
             card: card(1.0),
@@ -767,7 +767,7 @@ mod dated_rate_card_history {
     async fn old_served_counts_keep_their_config_era_across_a_later_bucket_and_activation() {
         let (old, activated, later) = windows();
         let mut history = History::opening(card(20.0), 0);
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: old * 1_000,
             effective_until: None,
             card: card(10.0),
@@ -775,7 +775,7 @@ mod dated_rate_card_history {
             author: Author::Config { policy_epoch: 1 },
         });
         let old_seq = history.head_key().expect("the appended entry has a key");
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: activated * 1_000,
             effective_until: None,
             card: card(1.0),
@@ -808,7 +808,7 @@ mod dated_rate_card_history {
     async fn amendments_reach_old_served_eras_without_enabling_later_config_repricing() {
         let (old, activated, corrected_day) = windows();
         let mut history = History::opening(card(20.0), 0);
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: old * 1_000,
             effective_until: None,
             card: card(10.0),
@@ -816,7 +816,7 @@ mod dated_rate_card_history {
             author: Author::Config { policy_epoch: 1 },
         });
         let old_seq = history.head_key().expect("the appended entry has a key");
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: activated * 1_000,
             effective_until: None,
             card: card(1.0),
@@ -824,7 +824,7 @@ mod dated_rate_card_history {
             author: Author::Config { policy_epoch: 2 },
         });
         let activated_seq = history.head_key().expect("the appended entry has a key");
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: corrected_day * 1_000,
             effective_until: Some((corrected_day + DAY) * 1_000),
             card: card(5.0),
@@ -856,7 +856,7 @@ mod dated_rate_card_history {
         let (_old, activated, later) = windows();
         let mut history = History::opening(card(10.0), 0);
         let opening_version = history.entries()[0].id().metering_version();
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: activated * 1_000,
             effective_until: None,
             card: card(1.0),
@@ -945,7 +945,7 @@ mod dated_rate_card_history {
     async fn a_hole_in_the_dated_history_refuses_rather_than_pricing_at_the_current_card() {
         let (payg, monthly, _prepaid) = windows();
         let mut history = History::new();
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: monthly * 1_000,
             effective_until: None,
             card: card(5.0),
@@ -978,7 +978,7 @@ mod dated_rate_card_history {
 
         let mut published = History::opening(card(10.0), 0);
         let now_ms = busbar_kernel::store::now().saturating_mul(1_000);
-        published.append(CardEntryDraft {
+        published.append(PriceEntryDraft {
             effective_from: now_ms,
             effective_until: None,
             card: card(1.0),
@@ -1020,7 +1020,7 @@ mod dated_rate_card_history {
         }
 
         let mut corrected = History::opening(card(10.0), 0);
-        corrected.append(CardEntryDraft {
+        corrected.append(PriceEntryDraft {
             effective_from: monthly * 1_000,
             effective_until: Some(prepaid * 1_000),
             card: card(5.0),
@@ -1053,7 +1053,7 @@ mod dated_rate_card_history {
         let (_, _, today) = windows();
         let noon = (today + DAY / 2) * 1_000;
         let mut history = History::opening(card(10.0), 0);
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: noon,
             effective_until: None,
             card: card(1.0),
@@ -1090,7 +1090,7 @@ mod usage_as_of {
         card, metering_rows, priced_metering_rows, read_as_of, source, windows,
     };
     use super::validated_snapshot;
-    use busbar_kernel::cost::{Author, CardEntryDraft, History};
+    use busbar_kernel::cost::{Author, PriceEntryDraft, History};
 
     #[tokio::test]
     async fn an_older_snapshot_is_re_derivable_and_the_publish_moves_neither() {
@@ -1098,7 +1098,7 @@ mod usage_as_of {
         let gov = metering_rows(&[(payg, 0)]);
         let mut history = History::opening(card(10.0), 0);
         let now_ms = busbar_kernel::store::now().saturating_mul(1_000);
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: now_ms,
             effective_until: None,
             card: card(1.0),
@@ -1132,7 +1132,7 @@ mod usage_as_of {
         let (payg, _, _) = windows();
         let gov = metering_rows(&[(payg, 0)]);
         let mut history = History::opening(card(10.0), 0);
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: payg.saturating_mul(1_000),
             effective_until: Some(payg.saturating_add(86_400).saturating_mul(1_000)),
             card: card(5.0),
@@ -1179,7 +1179,7 @@ mod usage_as_of {
         for at in [100, 300] {
             history.insert(
                 EntryKey::new(at, [1; 8], 0),
-                CardEntryDraft {
+                PriceEntryDraft {
                     effective_from: at,
                     effective_until: None,
                     card: card(10.0),
@@ -1221,7 +1221,7 @@ mod usage_as_of {
         use busbar_kernel::cost::EntryKey;
         let (payg, _, _) = windows();
         let wall = payg * 1_000;
-        let draft = |at, rate| CardEntryDraft {
+        let draft = |at, rate| PriceEntryDraft {
             effective_from: at,
             effective_until: None,
             card: card(rate),
@@ -1842,7 +1842,7 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
     assert_eq!(view.by_model[0].usage.tokens_input, view.total.tokens_input);
     assert_eq!(view.by_key[0].usage.spend_micros, 26);
     // Original and later raw rows keep their own dated rates while parent counts add once.
-    use busbar_kernel::cost::{Author, CardEntryDraft, History};
+    use busbar_kernel::cost::{Author, PriceEntryDraft, History};
     let mut history = History::opening(cost.card().clone(), 0);
     let mut first = row.clone();
     first.pricing_version = history.entries()[0].id().metering_version();
@@ -1867,7 +1867,7 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
         0,
         &BTreeMap::new(),
     );
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 1000,
         effective_until: None,
         card: newer.card().clone(),
