@@ -1138,14 +1138,14 @@ pub(crate) async fn register_group(
             return Err(e);
         }
         let existed = current.groups_registry.contains_key(&txn_name);
-        let _ = &origin;
-        let installed = Arc::new(build_with_group(current, &txn_name, cfg)?);
-
-        let p = installed.clone();
-        Ok(txn.commit_async(
-            installed.clone(),
-            async move { persist_group(&p, &txn_name).await },
-            (installed, existed),
+        let groups = build_with_group(current, &txn_name, cfg)?.groups_registry;
+        Ok(group_generation(
+            current.clone(),
+            groups,
+            "group.create",
+            origin,
+            move |p| async move { persist_group(&p, &txn_name).await },
+            move |installed| (installed, existed),
         ))
     })
     .await;
