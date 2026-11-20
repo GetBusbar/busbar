@@ -117,6 +117,91 @@ fn a_bad_usage_is_refused_and_not_kept() {
         .unwrap();
 }
 
+fn plane_declares(classes: &[&str]) -> std::sync::Arc<[busbar_ports::plane::UsageClass]> {
+    classes
+        .iter()
+        .map(|class| busbar_ports::plane::UsageClass {
+            class: (*class).into(),
+            unit: busbar_plugin_abi::plane::UNIT_TOKENS,
+            expected_units: None,
+        })
+        .collect()
+}
+
+/// NEEDS 142 (USAGE-BOUND): with N classes declared, the N+1st distinct class is refused at its
+/// first report, nothing of it is kept, and the kept set never outgrows what was sized at open.
+#[test]
+fn usage_class_undeclared_is_refused_and_the_kept_set_never_grows() {
+    let declared = ["tokens", "request"];
+    let mut usage = SessionUsage::declared(plane_declares(&declared));
+    let sized = usage.last.capacity();
+    assert!(sized >= declared.len() * SOURCES.len());
+    for source in SOURCES {
+        for class in declared {
+            usage.answer(class, rec(1, 0, source)).unwrap();
+        }
+    }
+    let revision = usage.revision();
+    assert_eq!(usage.last().len(), declared.len() * SOURCES.len());
+
+    assert!(!usage.declares("images"));
+    assert_eq!(
+        usage.answer("images", rec(2, 0, SRC_REPORTED)),
+        Err(UsageInvalid::Class)
+    );
+    for at in 0..1_000 {
+        let class = format!("flood_{at}");
+        assert_eq!(
+            usage.answer(&class, rec(1, 0, SRC_REPORTED)),
+            Err(UsageInvalid::Class)
+        );
+    }
+    assert_eq!(usage.last().len(), declared.len() * SOURCES.len());
+    assert_eq!(usage.last.capacity(), sized);
+    assert_eq!(usage.revision(), revision);
+    assert!(usage.last().iter().all(|kept| usage.declares(&kept.class)));
+}
+
+/// Declared classes keep exact money: the accepted values are billed once, exactly as reported,
+/// and a refused undeclared report prices nothing (P087B).
+#[test]
+fn usage_class_declared_still_totals_exactly() {
+    let mut usage = SessionUsage::declared(plane_declares(&["tokens", "request"]));
+    usage.answer("tokens", rec(40, 0, SRC_REPORTED)).unwrap();
+    usage.answer("request", rec(1, 0, SRC_FLOOR)).unwrap();
+    assert_eq!(
+        usage.answer("images", rec(2, 0, SRC_REPORTED)),
+        Err(UsageInvalid::Class)
+    );
+    usage.answer("tokens", rec(41, 0, SRC_REPORTED)).unwrap();
+    let Bill::Usage(kept) = bill(Ending::End, &usage) else {
+        panic!("end bills the kept values");
+    };
+    let mapped = declared().map(kept);
+    assert!(mapped.dropped.is_empty());
+    assert_eq!(
+        mapped.lines,
+        vec![
+            UsageLine {
+                class: TOKENS,
+                quantity: Count::from_micros(41_000_000),
+                source: QuantitySource::Count,
+                estimated: false,
+            },
+            UsageLine {
+                class: REQUEST,
+                quantity: Count::from_micros(1_000_000),
+                source: QuantitySource::Count,
+                estimated: true,
+            },
+        ]
+    );
+    assert_eq!(
+        amounts(&bill(Ending::Failed, &usage)),
+        vec![("tokens".into(), 41), ("request".into(), 1)]
+    );
+}
+
 #[test]
 fn scale_maps_to_micro_units_and_rounds_half_even() {
     assert_eq!(scaled(5, 0), Some((Count::from_micros(5_000_000), false)));
