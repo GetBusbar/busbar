@@ -369,7 +369,11 @@ pub fn piece_fixed<'o>(
 }
 
 /// Ends the session. The handle is spent whatever the answer.
-pub fn end<'o>(s: SessionHandle, buf: &'o mut PooledOut, at: Mono) -> Result<Answer<'o>, CallError> {
+pub fn end<'o>(
+    s: SessionHandle,
+    buf: &'o mut PooledOut,
+    at: Mono,
+) -> Result<Answer<'o>, CallError> {
     call::ends(s, END, at, &Frame::new((), [], []), buf)
 }
 

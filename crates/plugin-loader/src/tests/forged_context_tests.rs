@@ -224,15 +224,14 @@ fn a_forged_context_in_a_session_call_answers_fault_and_quarantines() {
 
     // The control: the same non-lifecycle call without the forged context is OK and the instance stays live.
     let mut buf = Pool::global().acquire(MAX_OUT);
-    let honest = session
-XXUP
+    let honest = session_calls::upstream(&mut session, &mut buf, Mono::NONE, &target(0))
         .expect("an honest upstream answers");
     assert!(honest.is_ok());
     drop(buf);
     assert!(inst.is_live(), "an honest call is not a fault");
 
     let mut buf = Pool::global().acquire(MAX_OUT);
-    let forged = session.upstream(&mut buf, Mono::NONE, &target(FORGE)).err();
+    let forged = session_calls::upstream(&mut session, &mut buf, Mono::NONE, &target(FORGE)).err();
     assert!(
         leads_with_forged(buf.bytes()),
         "the image crossed the forged session TOKEN first"
@@ -247,7 +246,7 @@ XXUP
 
     let mut buf = Pool::global().acquire(MAX_OUT);
     assert_eq!(
-        session.upstream(&mut buf, Mono::NONE, &target(0)).err(),
+        session_calls::upstream(&mut session, &mut buf, Mono::NONE, &target(0)).err(),
         Some(CallError::Quarantined),
         "a quarantined instance was called again"
     );
