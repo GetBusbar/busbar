@@ -109,7 +109,7 @@ pub fn provider_dialects() -> Vec<&'static str> {
 pub fn llm_dialects() -> Vec<&'static str> {
     plane_dialects()
         .iter()
-        .find(|words| words.iter().any(|w| w == "anthropic"))
+        .find(|words| words.iter().any(|w| w.as_str() == "anthropic"))
         .map(|words| words.iter().map(String::as_str).collect())
         .expect("the distribution links the llm plane image")
 }
