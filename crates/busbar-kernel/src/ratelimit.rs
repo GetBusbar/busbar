@@ -90,6 +90,26 @@ pub fn classify_mutation(rel: &str) -> MutationClass {
     }
 }
 
+/// The budget class one admin mutation spends at the admin gate: the class its owner DECLARED,
+/// else its path's ([`classify_mutation`]). Two owners declare one: the admin service, for an
+/// operation of its closed verb table ([`crate::admin::seam::admin_verb_class`]), and a running
+/// plane, for an admin route it adds ([`crate::plane_driver::port_admin::declared_class`]: the
+/// class its D_ADMIN_OPENAPI fragment states on that route's operation). The limiter reads a
+/// declared class as data: it names no operation and no plane. `path` is the absolute admin path.
+pub fn classify_admin_mutation(
+    seats: &[crate::plane_driver::port::PortSeat],
+    method: &str,
+    path: &str,
+) -> MutationClass {
+    let rel = path
+        .strip_prefix(crate::admin::gate::ADMIN_PREFIX)
+        .unwrap_or(path);
+    crate::admin::seam::admin_verb_at(method, path)
+        .and_then(crate::admin::seam::admin_verb_class)
+        .or_else(|| crate::plane_driver::port_admin::declared_class(seats, method, rel))
+        .unwrap_or_else(|| classify_mutation(rel))
+}
+
 /// One (principal, class) budget in the current window: (admitted, denied).
 type Budget = (u32, u32);
 
