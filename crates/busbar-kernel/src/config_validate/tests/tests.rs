@@ -1161,7 +1161,10 @@ fn role_binding_plane_scope_a_checked_kind_is_grantable_before_mount() {
     declare_described_kinds(Some("toolkind"), &[route(1)], &[walks], &checked);
     assert_eq!(
         crate::governance::plane_grant_kinds("allowed_toolkind"),
-        Some(vec!["toolkind_server".to_owned(), "toolkind_tool".to_owned()]),
+        Some(vec![
+            "toolkind_server".to_owned(),
+            "toolkind_tool".to_owned()
+        ]),
         "the root term grants every kind its plane declares, and never `pool`"
     );
     assert!(

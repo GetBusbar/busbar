@@ -43,8 +43,7 @@ const DESCRIPTION: &str = "Returns the label it was given.";
 const ADMIN_TOKEN: &str = "e2e-mcp-grant-admin-token";
 /// The keys' role binding: the server and both of its tools, in the tool plane's one grant
 /// `allowed_tools`. Each key narrows it at mint.
-const BINDING: &str =
-    "{ allowed_tools: [probe, probe_ping, probe_pong] }";
+const BINDING: &str = "{ allowed_tools: [probe, probe_ping, probe_pong] }";
 
 fn published(tool: &str) -> String {
     format!("{SERVER}_{tool}")

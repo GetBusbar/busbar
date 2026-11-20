@@ -906,11 +906,12 @@ fn judge_with_plugins(
                 }
 
                 for field in binding.plane_grants.keys() {
-                    let declared = crate::governance::plane_grant_kinds(field).is_some_and(|kinds| {
-                        kinds
-                            .iter()
-                            .all(|kind| crate::governance::plane_declares_kind(kind))
-                    });
+                    let declared =
+                        crate::governance::plane_grant_kinds(field).is_some_and(|kinds| {
+                            kinds
+                                .iter()
+                                .all(|kind| crate::governance::plane_declares_kind(kind))
+                        });
                     if !declared {
                         errors.push(
                             coded::config_role_binding_invalid(format!(
