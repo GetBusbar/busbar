@@ -26,8 +26,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use e2e_support::{chat_answer, post_json, Deployment, Key, Node, Reply, Scripted, WAIT};
-use serde_json::{json, Value};
 
 /// The model every call names, the one lane the rate card prices.
 const MODEL: &str = "budget-model";

@@ -2295,7 +2295,7 @@
           },
           "signals": {
             "default": [],
-            "description": "Signals the hook asks for. `candidate_error_rate` and `response_tokens_out` are retired (hook 3.0 sends them to no hook): they are not listed here, and a config that still names one loads with a warning and the name is dropped.",
+            "description": "Signals the hook asks for. Retired (hook 3.0 sends them to no hook): `response_tokens_out`; a config that still names one loads with a warning and the name is dropped.",
             "items": {
               "enum": [
                 "requested_model",
@@ -2304,8 +2304,10 @@
                 "request_tool_count",
                 "request_system_chars",
                 "candidate_breaker_state",
+                "candidate_error_rate",
                 "candidate_latency_p95_ms",
                 "routing_policy",
+                "response_tokens_out",
                 "candidate_route_cost",
                 "request_text_complete"
               ]
