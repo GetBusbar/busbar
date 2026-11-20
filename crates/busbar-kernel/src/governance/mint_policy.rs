@@ -46,10 +46,13 @@ impl RoleCeiling {
     /// Each scope kind this ceiling caps, with the values it allows under that kind. Empty = the
     /// ceiling caps no grant.
     fn caps(&self) -> impl Iterator<Item = (String, &[String])> {
-        self.allowed_pools.as_deref().into_iter().filter_map(|list| {
-            busbar_contract::records::scope_kinds::kind_for_wire_field(NAMED_GRANT_FIELD)
-                .map(|kind| (kind, list))
-        })
+        self.allowed_pools
+            .as_deref()
+            .into_iter()
+            .filter_map(|list| {
+                busbar_contract::records::scope_kinds::kind_for_wire_field(NAMED_GRANT_FIELD)
+                    .map(|kind| (kind, list))
+            })
     }
 
     /// The values this ceiling allows under `kind`, or `None` when it does not name the kind.
@@ -315,8 +318,7 @@ impl MintPolicy {
                     ));
                 }
             }
-            let modes_capped =
-                any_held && self.held(req.roles).all(|c| c.binding_modes.is_some());
+            let modes_capped = any_held && self.held(req.roles).all(|c| c.binding_modes.is_some());
             let held_allows = self.held(req.roles).any(|c| {
                 c.binding_modes
                     .as_ref()

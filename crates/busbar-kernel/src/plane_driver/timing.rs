@@ -226,7 +226,9 @@ impl AttemptTiming {
         if let Some((log, mut note)) = self.note.take() {
             note.outcome = outcome;
             note.elapsed_us = at.unwrap_or(0);
-            log.lock().unwrap_or_else(PoisonError::into_inner).push(note);
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(note);
         }
     }
 }
