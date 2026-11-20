@@ -122,10 +122,11 @@ impl NativeFixture {
         (addr, serving)
     }
 
-    /// A bearer for a fresh virtual data key named `name` (no grant field named: every pool),
-    /// minted by the App's governance as the admin API mints one, valid for the mint policy's
-    /// default key lifetime. The data chain's `keys` arm verifies it.
-    pub(crate) async fn mint(&self, name: &str) -> String {
+    /// A bearer for a fresh virtual data key named `name`, granted exactly the pools `pools`
+    /// (`allowed_pools`; a key that states no grant reaches nothing, the deny-by-default grant
+    /// rule), minted by the App's governance as the admin API mints one, valid for the mint
+    /// policy's default key lifetime. The data chain's `keys` arm verifies it.
+    pub(crate) async fn mint(&self, name: &str, pools: &[&str]) -> String {
         let app = self.app.load();
         let governance = app
             .governance
@@ -136,6 +137,7 @@ impl NativeFixture {
             .mint_signed_async(
                 busbar_kernel::governance::NewKeySpec {
                     name: name.to_owned(),
+                    allowed_pools: Some(pools.iter().map(|pool| (*pool).to_owned()).collect()),
                     ..Default::default()
                 },
                 now + busbar_kernel::governance::mint_policy::DEFAULT_KEY_TTL_SECS,

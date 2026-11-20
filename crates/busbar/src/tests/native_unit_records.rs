@@ -391,7 +391,7 @@ async fn seals_exactly_one_record() {
         per_request_fee: PER_REQUEST_FEE,
     };
     with_native_fixture_serving(card, MODEL, &url, |fixture| async move {
-        let key = fixture.mint("p084").await;
+        let key = fixture.mint("p084", &[SERVING_POOL]).await;
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
 
