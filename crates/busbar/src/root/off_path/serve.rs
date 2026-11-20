@@ -373,7 +373,8 @@ pub(crate) fn data_mounts(
     use busbar_contract::abi::transport::route::{PATH_EXACT, PATH_PATTERN};
     use busbar_kernel::guest::{Claimant, GuestList, LineAuth, Matched};
 
-    let mut lines = crate::root::port_mount::guest_lines(&served.ports, data_chain, route_chains);
+    let (mut lines, listings) =
+        crate::root::port_mount::guest_lines(&served.ports, data_chain, route_chains);
     // Every plane line is bound like a data route under the chain `guest_lines` resolves for it
     // (whether or not the guest list gates it): its own effective chain, else the data chain and
     // its built-in members.
@@ -438,6 +439,7 @@ pub(crate) fn data_mounts(
         served,
         post,
         guests,
+        listings,
         frames: Mutex::default(),
     })?;
     let mounted = crate::root::port_mount::routes(
@@ -445,7 +447,7 @@ pub(crate) fn data_mounts(
         routes.served.billing.as_ref(),
         Some(Arc::clone(&routes)),
     );
-    let refusals = crate::root::port_mount::refusal_specs(&routes.served.ports);
+    let refusals = crate::root::port_mount::refusal_specs(&routes.served.ports, &routes.listings);
 
     let refuse_by_path: busbar_kernel::plane_routes::PlaneRefuseByPathFn = {
         let routes = Arc::clone(&routes);
