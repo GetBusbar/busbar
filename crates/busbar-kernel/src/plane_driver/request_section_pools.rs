@@ -5,8 +5,6 @@
 //! K2 amendment, PM option B), read where the plane declares they sit (`declared_groups`,
 //! D_GROUP_PATH; the block's reserved `pools:` when it declares none). The 1.5.5 door read the
 //! same pools.
-use std::borrow::Cow;
-
 use super::*;
 
 /// Core's built-in scope kind (`ScopeRef::pool`), the only kind R5 applies to.

@@ -104,27 +104,12 @@ pub struct AdminRequest {
     pub now_s: u64,
 }
 
-/// The head fields a plane's admin route is handed: everything the request carried except a
-/// client credential, in the order it arrived. The floor is the data path's one strip set
-/// ([`super::port::is_client_credential`]: core's own fields and every carrier an admitted auth
-/// instance declares); [`answer`] also strips every carrier the admin gate consumed
-/// ([`AdminRequest::consumed`]) before the head is copied for the plane. The gate has judged the
-/// credential already and the plane is told only that the caller is the operator
-/// (`Credentials::operator`) and who the gate admitted ([`AdminRequest::principal`]); the secret
-/// itself never crosses to the plane.
-pub(crate) fn plane_headers(
-    headers: impl IntoIterator<Item = (String, Vec<u8>)>,
-) -> Vec<(String, Vec<u8>)> {
-    headers
-        .into_iter()
-        .filter(|(name, _)| !super::port::is_client_credential(name))
-        .collect()
-}
-
 /// A plane's answer: status, head fields, body.
 pub type AdminAnswer = (u16, HeadFields, Vec<u8>);
 
 pub use crate::off_path::plane_port_admin::answer;
+#[cfg(test)]
+use crate::off_path::plane_port_admin::plane_headers;
 
 #[cfg(test)]
 #[path = "tests/port_admin_tests.rs"]
