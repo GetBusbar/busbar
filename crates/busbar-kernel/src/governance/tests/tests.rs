@@ -954,7 +954,10 @@ async fn test_govstate_lookup_pool_allowed_refresh() {
     assert!(gov.lookup_by_sub("k2").is_none(), "not cached pre-refresh");
     gov.refresh_async().await.unwrap();
     let r2 = gov.lookup_by_sub("k2").unwrap();
-    assert!(pool_allowed(&r2, "anything"), "None allowed_pools = all");
+    assert!(
+        !pool_allowed(&r2, "anything"),
+        "no allowed_pools at all = NO pools (deny by default)"
+    );
 
     let mut k3 = sample_key("k3", "h3");
     k3.allowed_scopes = Some(vec![]);

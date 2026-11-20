@@ -18,8 +18,13 @@ fn an_explicit_empty_scope_list_sees_no_pool() {
     );
     key.allowed_scopes = None;
     assert!(
+        !crate::governance::pool_allowed(&key, "any-pool"),
+        "an omitted list is no scopes either (deny by default)"
+    );
+    key.allowed_scopes = Some(vec![busbar_contract::records::ScopeRef::pool("*")]);
+    assert!(
         crate::governance::pool_allowed(&key, "any-pool"),
-        "only an omitted list is a wildcard"
+        "only `[\"*\"]` is every pool"
     );
 }
 
