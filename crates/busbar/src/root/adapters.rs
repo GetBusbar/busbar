@@ -359,9 +359,8 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> u64 {
-        self.at(destination).map_or(0, |at| {
-            cooldown_remaining(&self.unit, pool, at, now, token)
-        })
+        self.at(destination)
+            .map_or(0, |at| cooldown_remaining(&self.unit, pool, at, now, token))
     }
 
     fn classify(&self, _destination: DestinationId, status: UpstreamStatus) -> Classified {
@@ -382,8 +381,7 @@ impl Breaker for BreakerAdapter {
         let Some(at) = self.at(destination) else {
             return false;
         };
-        self.recording()
-            .observe(pool, at, outcome, cfg, now, token)
+        self.recording().observe(pool, at, outcome, cfg, now, token)
     }
 
     fn suppressing(&self, destination: DestinationId, now: u64) -> bool {
