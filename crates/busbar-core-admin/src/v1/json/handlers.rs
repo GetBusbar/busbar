@@ -1298,6 +1298,7 @@ pub(crate) async fn delete_group(
     let expected = ok_or_respond!(if_match_version(&headers));
     let resource = format!("group:{name}");
     let txn_name = name.clone();
+    let origin = format!("group.delete by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         if !current.groups_registry.contains_key(&txn_name) {
@@ -1314,12 +1315,13 @@ pub(crate) async fn delete_group(
         let snapshot = current.clone();
         Ok(txn.store_write_async(async move {
             let bound = crate::v1::service::count_keys_bound_to(&snapshot, &txn_name).await?;
-            let installed = Arc::new(build_without_group(&snapshot, &txn_name, bound)?);
-
-            let p = installed.clone();
-            Ok(Outcome::commit_async(
-                installed.clone(),
-                async move {
+            let groups = build_without_group(&snapshot, &txn_name, bound)?.groups_registry;
+            Ok(group_generation(
+                snapshot,
+                groups,
+                "group.delete",
+                origin,
+                move |p| async move {
                     busbar_kernel::config::overlay::persist_groups_async(
                         p.overlay_path.as_deref(),
                         &p.groups_registry,
@@ -1335,7 +1337,7 @@ pub(crate) async fn delete_group(
                         )
                     })
                 },
-                installed,
+                |installed| installed,
             ))
         }))
     })
@@ -2083,6 +2085,7 @@ pub(crate) async fn put_auth(
         .contains(crate::v1::contract::Scope::Full)
     };
     let judged = judged.config_version;
+    let origin = format!("auth.admin_chain_put by {}", principal.actor_id());
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         if let Some(e) = stale_if_match(expected, current.config_version) {
@@ -2119,10 +2122,6 @@ pub(crate) async fn put_auth(
         }
         // An empty chain is refused by the kernel's one admission policy (409 conflict) at commit:
         // 1.6.0 has no open admin posture (ADMIN-API-1.6-ONE-MODEL §8.1).
-        let mut next = (**current).clone();
-        next.config_version = current.config_version.wrapping_add(1);
-        next.admin_chain = req.admin_auth;
-
         if !survives {
             return Err(AdminError::Conflict(
                 "the new admin_auth chain would not grant THIS caller full scope — refusing to lock \
@@ -2132,9 +2131,30 @@ pub(crate) async fn put_auth(
             ));
         }
 
-
-        let installed = Arc::new(next);
-        Ok(txn.live_swap(installed.clone(), installed))
+        // A fresh configuration generation, never a clone of the serving App (its native admin
+        // chains are the serving generation's). Live only: nothing is persisted, so the next
+        // reload or restart returns to disk truth.
+        let snapshot = current.clone();
+        let admin_auth = req.admin_auth;
+        Ok(Outcome::asynchronous(async move {
+            let (next, rotate, limits) = Box::pin(crate::v1::service::build_with_admin_auth(
+                &snapshot, admin_auth,
+            ))
+            .await?;
+            let installed = Arc::new(next);
+            Ok(Outcome::commit_rates_async_then(
+                installed.clone(),
+                std::future::ready(Ok(())),
+                limits,
+                origin,
+                async move {
+                    if let Some(rotate) = rotate {
+                        rotate.await;
+                    }
+                    Ok(Outcome::Value(installed))
+                },
+            ))
+        }))
     })
     .await;
     let installed = match out {

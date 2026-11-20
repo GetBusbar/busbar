@@ -12,7 +12,7 @@
 use crate::test_common as common;
 
 use busbar_kernel::auth::native_chain::{NativeChain, NativePreparedAnswer};
-use busbar_kernel::auth::{AuthMiddleware, ChainVerdict};
+use busbar_kernel::auth::AuthMiddleware;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -48,11 +48,22 @@ impl Opened {
 }
 
 /// Stage the signed OIDC image in a new scratch plugins directory, configure one OIDC provider per
-/// `(name, settings)` and open them through the fixture's admitted images.
+/// `(name, settings)` and open them through the fixture's admitted images, each holding its
+/// issuer's key set.
 async fn open(
     tag: &str,
     providers: Vec<(&str, serde_json::Map<String, serde_json::Value>)>,
 ) -> Opened {
+    open_with(tag, providers, true).await
+}
+
+/// [`open`]; `warm: false` leaves each instance holding whatever its own open fetched.
+async fn open_with(
+    tag: &str,
+    providers: Vec<(&str, serde_json::Map<String, serde_json::Value>)>,
+    warm: bool,
+) -> Opened {
+    use busbar_kernel::auth::native_chain::BuiltIn;
     crate::dist_root_install::install();
     crate::root::connector::install_io_reactor();
     let module = oidc_module();
@@ -67,6 +78,10 @@ async fn open(
         );
         chain.push(name.to_owned());
     }
+    if chain.is_empty() {
+        // No provider: the deployment is the named open relay (an empty chain is refused).
+        chain.push(busbar_kernel::auth::native_chain::ANONYMOUS.to_owned());
+    }
     // The battery's identity provider is a loopback JWKS: the one allowance 1.6.0 has for a
     // private identity provider is the private-address refusal off (docs/configuration.md
     // `outbound.block_private_addresses`).
@@ -76,7 +91,7 @@ async fn open(
             "models": {},
             "outbound": { "block_private_addresses": false },
             "identity-providers": identity_providers,
-            "auth": { "chain": chain },
+            "auth": { "chain": chain.clone() },
             "store": { "module": crate::root::test_plugins::linked_store_module() },
             "advanced": {},
         }),
@@ -101,6 +116,22 @@ async fn open(
     let epoch = app
         .config_generation
         .load(std::sync::atomic::Ordering::Acquire);
+    if warm {
+        // Precondition: each instance holds its issuer's key set, refreshed as core refreshes it
+        // (the instance's open fetches it best-effort; a failure there is only logged).
+        for name in chain.iter().filter(|name| !BuiltIn::is(name.as_str())) {
+            auth.set
+                .get(name)
+                .expect("every configured provider is an opened instance")
+                .opened
+                .port
+                .refresh(cx())
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("identity-providers.{name} fetches its key set: {error:?}")
+                });
+        }
+    }
     Opened {
         auth,
         epoch,
@@ -248,22 +279,37 @@ async fn test_nonempty_chain_fails_closed_on_all_pass() {
     }
 }
 
+/// 1.6: nothing is an open relay by omission. An empty chain is refused; the open front door is
+/// named, `chain: [anonymous]`, and admits every caller as the principal `anonymous`, whatever it
+/// presents (the open relay reads no credential).
 #[tokio::test]
 async fn test_empty_chain_is_open_front_door() {
-    crate::dist_root_install::install();
-    let registry =
-        busbar_kernel::preflight::linked().expect("the actual root registry is installed");
-    let mw = AuthMiddleware::new(
-        &busbar_kernel::config::AuthCfg::default_none(),
-        &registry,
-        &busbar_kernel::config::secret::SecretResolver::builtins_only(),
+    let opened = open(
+        "auth-ordinary-chain-test_empty_chain_is_open_front_door",
+        Vec::new(),
     )
-    .expect("the real auth chain constructs");
-    assert!(mw.is_open());
-    assert_eq!(mw.run_chain(None), ChainVerdict::Open);
-    assert_eq!(mw.run_chain(Some("anything")), ChainVerdict::Open);
-    assert!(mw.validate_token(None));
-    assert!(mw.validate_token(Some("anything")));
+    .await;
+    assert_eq!(
+        opened.chain(&[]).err().as_deref(),
+        Some(busbar_kernel::auth::native_chain::EMPTY_CHAIN_REFUSED),
+        "an empty chain is no open door: it is refused"
+    );
+    let relay = opened
+        .chain(&["anonymous"])
+        .expect("the named open relay assembles");
+    assert!(relay.is_open());
+    for presented in [None, Some("anything"), Some("Bearer anything")] {
+        match prepare(&relay, presented).await {
+            NativePreparedAnswer::Identity(identified) => {
+                assert!(identified.is_anonymous(), "{presented:?}");
+                assert_eq!(identified.identity().subject(), "anonymous");
+            }
+            other => panic!(
+                "the open relay admits {presented:?} as anonymous, got {}",
+                shown(&other)
+            ),
+        }
+    }
 }
 
 #[tokio::test]
@@ -585,7 +631,11 @@ fn a_slow_auth_door_does_not_park_the_reactor() {
                 (held, client_bytes, issuer_bytes)
             })
         };
-        let opened = boot.block_on(open("auth-real-pending-jwks", vec![("slow-idp", settings)]));
+        let opened = boot.block_on(open_with(
+            "auth-real-pending-jwks",
+            vec![("slow-idp", settings)],
+            false,
+        ));
         warmed.store(true, Ordering::Release);
         let chain = opened
             .chain(&["slow-idp"])
