@@ -15,7 +15,7 @@ plugin-instance kind is a top-level NAMED-DEFINITION map (`name -> {module, sett
 BY BARE NAME everywhere else**: `hooks:`, `identity-providers:`, `export:` (and singular `store:`);
 built-ins (`keys`, the operator-credential provider, `cheapest`) are referenced bare. Beyond that: the object that OWNS
 a concept is the only place it is defined; every secret is a reference (`{ env: VAR }` /
-`{ file: /path }` / `{ module: <secret-plugin> }`); an omitted list means "all", an explicit `[]`
+`{ file: /path }` / `{ module: <secret-plugin> }`); a grant that states no list is unscoped (all); a grant that states any list is scoped: `["*"]` = all of that kind, `[]`
 means "none"; a setting shared by every entity in a section is a RESERVED key at that section's level
 (`pools.hooks`, `pools.upstream_credentials`, and `tools.hooks`/`agents.hooks` on the MCP and A2A
 planes, whose failover pools sit under their own section as `tools.pools`/`agents.pools`), where

@@ -68,6 +68,20 @@ impl RoleCeiling {
     }
 }
 
+/// The grant wildcard: `["*"]`, as the sole member of a kind's list, is every item of that kind.
+pub const GRANT_ALL: &str = "*";
+
+/// Whether one kind's cap allows `value`. Only a list that is exactly `["*"]` is the wildcard (it
+/// allows every value, a requested `*` included); in any other list `*` is never a match, so a
+/// mixed list (refused at validation) can never widen a ceiling, and a requested `*` (every item)
+/// is allowed only by the wildcard.
+fn cap_allows(list: &[String], value: &str) -> bool {
+    match list {
+        [only] if only == GRANT_ALL => true,
+        _ => value != GRANT_ALL && list.iter().any(|a| a == value),
+    }
+}
+
 /// The old two-part form of a mint's requested scopes (the scopes, and the unread
 /// `grants_other_kinds`). Deleted once its callers build the request with [`MintRequest::new`],
 /// which takes the scopes as they are.
@@ -301,7 +315,7 @@ impl MintPolicy {
                 }
                 let allowed = self.held(req.roles).any(|c| {
                     c.cap(kind)
-                        .is_some_and(|list| list.iter().any(|a| *a == scope.value))
+                        .is_some_and(|list| cap_allows(list, &scope.value))
                 });
                 if !allowed {
                     return Err(crate::cold::governance::runtime::mint_policy_value_refusal(
