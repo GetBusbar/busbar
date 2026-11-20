@@ -644,7 +644,7 @@ fn identity_arms() {
 }
 
 #[test]
-#[ignore = "owner: W1-K8B; re-checked 2026-11-16: arm (i) needs crates/busbar-kernel/src/host_verify.rs gone, and it still exists (lib.rs:336, VerifyBook, used by crates/busbar/src/root/serve.rs); it goes with the service ABI deletion (busbar#268) and the auth switch-over (draft MR !2481, W2-SW-AUTH)"]
+#[ignore = "owner: busbar#268 (service ABI deletion); re-checked 2026-11-20 (NO-SKIP-AUTH): arm (i) needs crates/busbar-kernel/src/host_verify.rs gone, and it is still live: host_services.rs keeps a VerifyBook per host and answers the verify.lookup and verify.store host services from it (host_services.rs, the `verify.lookup`/`verify.store` entries), which plugin images may still call; it goes with the service ABI deletion"]
 fn one_verdict_cache_in_the_kernel() {
     todo!("owner: W1-K8B (C-VERDICT-CACHE (i), busbar#268)")
 }
