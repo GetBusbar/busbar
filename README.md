@@ -46,7 +46,7 @@ evidence in one enforcement point.
 > budgets, resilience, and audit evidence. MCP tool governance and A2A
 > agent trust use the same execution-boundary model.
 
-All 36 ingress-to-upstream protocol pairs are served: [protocol matrix](https://getbusbar.com/docs/protocols/).
+All 36 ingress-to-upstream protocol pairs are served: [protocol matrix](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md).
 
 Six model wire protocols, first class on both sides: OpenAI, OpenAI
 Responses, Anthropic, Gemini, Cohere, and Bedrock Converse.
@@ -158,7 +158,7 @@ client = boto3.client("bedrock-runtime", region_name="us-east-1",
 client.converse(modelId="fast", messages=[{"role": "user", "content": [{"text": "Hi"}]}])
 ```
 
-Every one of these was run against Busbar 1.6.0 while writing this file. Full route and auth reference: [Protocols](https://getbusbar.com/docs/protocols/).
+Every one of these was run against Busbar 1.6.0 while writing this file. Full route and auth reference: [Protocols](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md).
 
 </details>
 

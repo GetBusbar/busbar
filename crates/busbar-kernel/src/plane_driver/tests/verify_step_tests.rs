@@ -81,6 +81,17 @@ fn configured(names: &[&str]) -> Table {
     )
 }
 
+/// The operator approves `counterparty` of `alpha` at its first sighting, `sha256:seen`.
+fn approve(book: &TrustBook, counterparty: &str) {
+    assert_eq!(
+        book.sight("alpha", counterparty, "sha256:seen", 1),
+        Ok((Sight::New, Effect::None)),
+        "a declared counterparty is sighted before any approval"
+    );
+    book.decide("alpha", counterparty, None, Ruling::Approve, None)
+        .expect("the operator approves what was sighted");
+}
+
 fn run(
     book: &TrustBook,
     upstreams: &Table,
@@ -140,8 +151,7 @@ fn verify_step_the_book_outranks_config_for_a_subject_it_holds() {
 #[test]
 fn verify_step_a_book_held_subject_needs_no_config_entry_once_approved() {
     let held = book("alpha", vec![("cp", entry(None, &[]))]);
-    held.decide("alpha", "cp", None, Ruling::Approve, None)
-        .expect("the operator approves");
+    approve(&held, "cp");
     assert_eq!(
         run(&held, &configured(&[]), "alpha", "cp", 0).0,
         Ok(Origin::Approved)
@@ -160,16 +170,12 @@ fn verify_step_a_pending_declared_pin_is_refused_until_the_operator_approves() {
 #[test]
 fn verify_step_a_quarantined_destination_is_refused() {
     let held = book("alpha", vec![("cp", entry(None, &[]))]);
-    held.decide("alpha", "cp", None, Ruling::Approve, None)
-        .expect("the operator approves");
-    let pinned = held
-        .rows()
-        .into_iter()
-        .find(|row| row.item.is_none())
-        .and_then(|row| row.pinned)
-        .expect("the approval pins the last sighting");
-    held.sight("alpha", "cp", &format!("{pinned}-moved"), 1)
-        .expect("a declared counterparty sights");
+    approve(&held, "cp");
+    assert_eq!(
+        held.sight("alpha", "cp", "sha256:moved", 2),
+        Ok((Sight::Drifted, Effect::Demote)),
+        "the catalogue moved from its approval"
+    );
     let (verdict, audited) = run(&held, &configured(&["cp"]), "alpha", "cp", 0);
     assert_eq!(verdict, Err(Unverified::Distrusted(Distrust::Quarantined)));
     assert_eq!(audited, vec![AUDIT_DESTINATION_UNVERIFIED.to_owned()]);

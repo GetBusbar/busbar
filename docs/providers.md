@@ -64,7 +64,7 @@ The `protocol` is the provider's **native wire format**: what its own SDK speaks
 - **`responses`**: OpenAI Responses (`/v1/responses`).
 - **`cohere`**: Cohere v2 (`/v2/chat`).
 
-A client speaking *any* of these protocols can target a provider speaking *any other*, and Busbar translates between them: every modelled field arrives in the target's native shape, and what cannot cross is dropped at the seam rather than mangled. Same-protocol routes are not translated at all, they are forwarded byte-for-byte. What "lossless" does and does not mean, including the constructs that do not cross in 1.6.0, is defined in [Protocols and translation](https://getbusbar.com/docs/protocols/#what-lossless-means-here). The provider's protocol only says how Busbar talks to it upstream.
+A client speaking *any* of these protocols can target a provider speaking *any other*, and Busbar translates between them: every modelled field arrives in the target's native shape, and what cannot cross is dropped at the seam rather than mangled. Same-protocol routes are not translated at all, they are forwarded byte-for-byte. What "lossless" does and does not mean, including the constructs that do not cross in 1.6.0, is defined in [Protocols and translation](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md#what-lossless-means-here). The provider's protocol only says how Busbar talks to it upstream.
 
 ## Who speaks what: the model landscape as a lookup
 
