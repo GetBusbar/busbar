@@ -2379,7 +2379,7 @@ A plugin or hook sent text longer than its documented cap: a hook reject message
 - **Since:** 1.6.0
 - **Slug:** `plugin-call-refused-abi-rule`
 
-A plugin asked for something the ABI does not allow: `dest.judge` under the operator-infrastructure egress class (content-named hosts are judged in the default or open-web class), or a mid-stream upgrade offering a name that is not the dialled host (only a dial to an IP literal may offer another name). The call is refused; the first refusal per instance is logged and audited.
+A plugin asked for something the ABI does not allow: `dest.judge` under the operator-infrastructure egress class (content-named hosts are judged in the default or open-web class), `dest.judge` under an egress class outside the defined set (refused with no address returned), or a mid-stream upgrade offering a name that is not the dialled host (only a dial to an IP literal may offer another name). The call is refused; the first refusal per instance is logged and audited.
 
 **What to do:** Upgrade the plugin to a release built against busbar 1.6.0, or report the plugin to its author.
 
