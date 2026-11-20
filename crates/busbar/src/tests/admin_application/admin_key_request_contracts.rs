@@ -25,7 +25,6 @@ async fn test_create_list_usage_roundtrip_through_spawn_blocking() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -111,7 +110,6 @@ async fn test_create_key_rejects_removed_budget_period_field() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -184,7 +182,6 @@ async fn test_create_key_rejects_unsafe_labels() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -302,7 +299,6 @@ async fn test_create_key_name_length_boundary_is_exact() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -380,7 +376,6 @@ async fn test_create_key_rejects_removed_max_budget_cents_field() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -453,7 +448,6 @@ async fn test_patch_key_enables_disables_and_validates_at_create_parity() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -596,7 +590,6 @@ async fn test_create_key_rejects_removed_rate_limit_fields() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

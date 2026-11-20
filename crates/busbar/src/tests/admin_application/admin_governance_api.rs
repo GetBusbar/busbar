@@ -28,7 +28,6 @@ async fn test_1_5_2_admin_path_bypasses_governance_and_mints() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -151,7 +150,6 @@ async fn test_governance_admin_api() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

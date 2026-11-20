@@ -470,6 +470,9 @@ impl RootHistory {
         ) {
             return Err(AmendRefused::CutsRow(cut));
         }
+        if let Some(refused) = correction.fee_refused(current.current()) {
+            return Err(AmendRefused::Fee(refused));
+        }
         let (base, draft) = correction
             .draft_over(current.current())
             .ok_or(AmendRefused::NoSolePriceTable)?;
@@ -496,7 +499,20 @@ impl RootHistory {
                 .iter()
                 .map(|(cell, nanos)| (cell.lane.clone(), cell.class.clone(), *nanos))
                 .collect();
-            let card = cells_onto(&base_card, &cells, correction.fee);
+            let card = match &correction.fee_plane {
+                None => cells_onto(&base_card, &cells, correction.fee),
+                Some(plane) => {
+                    let mut card = cells_onto(&base_card, &cells, None);
+                    // The plane's own request fee, exactly; its session fee is kept.
+                    if let Some(fee) = correction.fee {
+                        card.plane_fees
+                            .entry(plane.clone())
+                            .or_default()
+                            .per_request = fee.max(0);
+                    }
+                    card
+                }
+            };
             let reason_hash = match &correction.author {
                 busbar_kernel_ledger::cost::Author::Amend { reason_hash } => *reason_hash,
                 _ => [0; 32],
@@ -1049,20 +1065,51 @@ pub struct Correction {
     pub author: busbar_kernel_ledger::cost::Author,
     /// Every cell it names, at its corrected integer rate (a plane-qualified lane is that plane's).
     pub cells: Vec<(busbar_kernel_ledger::cost::LaneClass, u64)>,
-    /// The flat fee it names, minor units; `None` keeps the fee in force.
+    /// The per-request fee it names, minor units; `None` keeps every fee in force.
     pub fee: Option<i64>,
+    /// The plane registry key whose own per-request fee `fee` is (ROOT-TERM-CUT: a plane's fee is
+    /// its block's `fees.per_request`); `None`: `fee` is the flat card's (1.5.5's
+    /// `per_request_fee:`).
+    pub fee_plane: Option<String>,
 }
 
 impl Correction {
+    /// The fee [`Self::fee`] corrects.
+    fn fee_target(&self) -> busbar_kernel_ledger::cost::FeeTarget<'_> {
+        match &self.fee_plane {
+            Some(plane) => busbar_kernel_ledger::cost::FeeTarget::Plane(plane),
+            None => busbar_kernel_ledger::cost::FeeTarget::Flat,
+        }
+    }
+
+    /// Why the fee this correction names is no fee the card over its window holds: a flat fee on a
+    /// card whose fees are its planes', or a plane the card holds nothing for. `None` when it names
+    /// no fee, when the window has no sole card (refused as such), or when the card holds the fee.
+    #[must_use]
+    pub(crate) fn fee_refused(
+        &self,
+        view: busbar_kernel_ledger::cost::HistoryView<'_>,
+    ) -> Option<busbar_kernel_ledger::cost::FeeRefused> {
+        let fee = self.fee?;
+        let base = view.sole_entry_over(self.effective_from, self.effective_until)?;
+        base.card().fee_corrected(self.fee_target(), fee).err()
+    }
+
     #[must_use]
     pub(crate) fn draft_over(
         &self,
         view: busbar_kernel_ledger::cost::HistoryView<'_>,
     ) -> Option<(CorrectionBase, busbar_kernel_ledger::cost::PriceEntryDraft)> {
         let base = view.sole_entry_over(self.effective_from, self.effective_until)?;
-        let card = base
-            .card()
-            .corrected(self.cells.iter().cloned(), self.fee)?;
+        let card = base.card().corrected(self.cells.iter().cloned(), None)?;
+        // A flat fee equal to the one in force changes nothing (a record seals the flat fee of every
+        // card it corrects, a current card's 0 included); any other fee lands on what it names.
+        let card = match self.fee {
+            Some(fee) if self.fee_plane.is_some() || fee.max(0) != card.fee() => {
+                card.fee_corrected(self.fee_target(), fee).ok()?
+            }
+            _ => card,
+        };
         Some((
             CorrectionBase::Key {
                 key: base.key(),
@@ -1263,6 +1310,10 @@ pub enum AmendRefused<E> {
     NoHistory,
     /// No single card prices the whole window, or a named cell has no present card to land on.
     NoSolePriceTable,
+    /// The fee it names is no fee the card over its window holds (ROOT-TERM-CUT): a flat fee on a
+    /// card whose request fees are its planes' (name the `plane`), or a plane the card holds
+    /// nothing for.
+    Fee(busbar_kernel_ledger::cost::FeeRefused),
     /// The boundary that would cut inside a metering row (#32,
     /// [`busbar_kernel_ledger::cost::HistoryView::correction_cut`]).
     CutsRow(u64),
@@ -1337,6 +1388,7 @@ fn journalled_amendment(body: &[u8]) -> Option<JournalledPriceTable> {
                 author,
                 cells: cells.collect(),
                 fee: Some(amendment.sealed_fee),
+                fee_plane: None,
             },
             sealed_over,
         ));

@@ -8,10 +8,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use busbar_contract::section::{
-    MODEL_PROVIDER_KEY, POOL_MEMBERS_KEY, POOL_MEMBER_MODEL_KEY, RESERVED_MODELS_KEY,
-    RESERVED_POOLS_KEY,
-};
 use busbar_contract::yaml::MappingExt;
 use busbar_kernel::state::App;
 
@@ -372,69 +368,6 @@ pub(crate) fn kernel_sections(
         );
         providers.insert_key(Value::from(name.clone()), Value::Map(m));
     }
-    let mut models = Pairs::new();
-    for (name, model) in &cfg.models {
-        let mut m = Pairs::new();
-        m.insert_key(
-            Value::from(MODEL_PROVIDER_KEY),
-            Value::from(model.provider.clone()),
-        );
-        opt(
-            &mut m,
-            "upstream_model",
-            model.upstream_model.clone().map(Value::from),
-        );
-        opt(
-            &mut m,
-            "default_max_tokens",
-            model.default_max_tokens.map(Value::from),
-        );
-        opt(&mut m, "reasoning", model.reasoning.map(Value::from));
-        opt(
-            &mut m,
-            "prompt_caching",
-            model.prompt_caching.map(Value::from),
-        );
-        models.insert_key(Value::from(name.clone()), Value::Map(m));
-    }
-    let mut pools = Pairs::new();
-    for (name, pool) in &cfg.pools {
-        let members = pool
-            .members
-            .iter()
-            .map(|member| {
-                let mut m = Pairs::new();
-                m.insert_key(
-                    Value::from(POOL_MEMBER_MODEL_KEY),
-                    Value::from(member.model.clone()),
-                );
-                opt(&mut m, "reasoning", member.reasoning.map(Value::from));
-                opt(
-                    &mut m,
-                    "context_max",
-                    member.context_max.map(|n| Value::from(n as u64)),
-                );
-                Value::Map(m)
-            })
-            .collect();
-        let mut p = Pairs::new();
-        p.insert_key(Value::from(POOL_MEMBERS_KEY), Value::Array(members));
-        if let Some(busbar_kernel::config::pools::OnExhaustedCfg::FallbackPool(fallback)) =
-            &pool.on_exhausted
-        {
-            p.insert_key(
-                Value::from(ON_EXHAUSTED_KEY),
-                section_map([(FALLBACK_POOL_KEY, Value::from(fallback.clone()))]),
-            );
-        }
-        if let Some(header) = pool.affinity.as_ref().and_then(|a| a.header_name.as_ref()) {
-            p.insert_key(
-                Value::from("affinity"),
-                section_map([("header_name", Value::from(header.clone()))]),
-            );
-        }
-        pools.insert_key(Value::from(name.clone()), Value::Map(p));
-    }
     let limits = section_map([
         (
             "default_max_tokens",
@@ -468,15 +401,6 @@ pub(crate) fn kernel_sections(
             busbar_contract::plugin::Kind::Transport.root(),
             Value::Map(providers),
         );
-    }
-    let required = |key: &'static str| {
-        busbar_kernel::plane_driver::registry::plane_decls()
-            .iter()
-            .any(|d| d.required_config_sections.contains(&key))
-    };
-    if !models.is_empty() || !pools.is_empty() || required(RESERVED_MODELS_KEY) {
-        out.insert(RESERVED_MODELS_KEY, Value::Map(models));
-        out.insert(RESERVED_POOLS_KEY, Value::Map(pools));
     }
     out.insert("limits", limits);
     Ok(out)
