@@ -49,6 +49,54 @@ pub struct Min3Config {
     /// bound to, by (plane instance, route id); the only place core reads a plane's audience from. A
     /// plane's migrate states an older audience word here (plane-mcp: the 1.5.5 `mcp.canonical_uri`).
     pub route_audiences: RouteAudiences,
+    /// The top-level `trust:` approvals (IF §12.10 TRUST_APPROVAL, §12.14), each read by the one reader of an
+    /// approval ([`crate::trust::plane_book::approval_entry`]): by plane section key, then configured upstream.
+    /// What the boot admits each plane instance's counterparties with. Public material, never logged.
+    pub trust: TrustEntries,
+}
+
+/// `trust.<section key>.<upstream>` approvals, judged.
+pub type TrustEntries = BTreeMap<String, BTreeMap<String, crate::trust::section::TrustEntry>>;
+
+/// `trust.<section>`'s approvals as the document carries them, each read by
+/// [`crate::trust::plane_book::approval_entry`] (its refusal verbatim).
+///
+/// # Errors
+/// The first approval the reader refuses.
+pub fn trust_entries(
+    section: &str,
+    approvals: &BTreeMap<String, YamlValue>,
+) -> Result<BTreeMap<String, crate::trust::section::TrustEntry>, String> {
+    approvals
+        .iter()
+        .map(|(upstream, written)| {
+            let at = format!("trust.{section}.{upstream}");
+            let value =
+                json::to_value(written).map_err(|_| format!("`{at}` is not a trust approval"))?;
+            Ok((
+                upstream.clone(),
+                crate::trust::plane_book::approval_entry(&at, &value)?,
+            ))
+        })
+        .collect()
+}
+
+fn parse_trust(deploy: &DeployCfg) -> Result<TrustEntries, Vec<String>> {
+    let mut out = TrustEntries::new();
+    let mut refused = Vec::new();
+    for (section, approvals) in &deploy.trust {
+        match trust_entries(section, approvals) {
+            Ok(entries) => {
+                out.insert(section.clone(), entries);
+            }
+            Err(why) => refused.push(why),
+        }
+    }
+    if refused.is_empty() {
+        Ok(out)
+    } else {
+        Err(refused)
+    }
 }
 
 /// `routes.<id>.auth_instances` by (plane instance name, route id).
@@ -154,6 +202,7 @@ impl Default for Min3Config {
             insecure_transport: BTreeMap::new(),
             route_auth_instances: BTreeMap::new(),
             route_audiences: BTreeMap::new(),
+            trust: BTreeMap::new(),
         }
     }
 }
@@ -258,6 +307,7 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
     let provisioning = kept(parse_provisioning(deploy), &mut refused);
     let issued_kinds = kept(parse_issued_kinds(deploy), &mut refused);
     let (route_auth_instances, route_audiences) = kept(parse_plane_routes(deploy), &mut refused);
+    let trust = kept(parse_trust(deploy), &mut refused);
     let outbound = kept(
         deploy
             .auth
@@ -302,6 +352,7 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
         insecure_transport,
         route_auth_instances,
         route_audiences,
+        trust,
     })
 }
 

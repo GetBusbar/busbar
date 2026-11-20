@@ -51,6 +51,7 @@ use super::port_upstream::{
 use super::request_admission::{AdmittedRequest, RequestPoolReceipt, RequestWalk};
 use super::route::{operator_name, FarEnd, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
 use super::timing::{AttemptLog, AttemptOpen, AttemptTiming};
+use super::verify_step::SeatVerify;
 use crate::teller::Kernel;
 use crate::upstreams::UpstreamDef;
 
@@ -253,6 +254,12 @@ struct Shared<'a, F: FarEnd> {
     selected: Owned<Option<InHand>>,
     token: &'a Pass<Route>,
     targets: &'a (dyn Fn(&str, &str) -> Option<MemberTarget> + Send + Sync),
+    /// ONE-PATH step 2: every member in hand is verified before it is dialled.
+    verify: &'a SeatVerify,
+    /// Members Verify refused, and members it verified, in this walk: a walk that ends with none
+    /// verified and one refused is refused as not trusted.
+    untrusted: Owned<bool>,
+    verified: Owned<bool>,
     /// Picks made so far (the walk's attempt number).
     picks: Owned<u32>,
     preparations: Owned<u32>,
@@ -467,11 +474,13 @@ pub(crate) async fn prepare_fixture<
 }
 
 impl<'a, F: FarEnd> EgressWalk<'a, F> {
-    /// `make` builds the far end from the session's wants, at the first pick.
+    /// `make` builds the far end from the session's wants, at the first pick; `verify` judges every
+    /// member it picks before it is dialled.
     pub fn new(
         make: &'a (dyn Fn(&Wants, Option<&RequestPoolReceipt>) -> F + Sync),
         token: &'a Pass<Route>,
         targets: &'a (dyn Fn(&str, &str) -> Option<MemberTarget> + Send + Sync),
+        verify: &'a SeatVerify,
     ) -> Self {
         Self {
             shared: Shared {
@@ -483,6 +492,9 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
                 selected: Owned::new(None),
                 token,
                 targets,
+                verify,
+                untrusted: Owned::new(false),
+                verified: Owned::new(false),
                 picks: Owned::new(0),
                 preparations: Owned::new(0),
                 names: Owned::new((Text::EMPTY, Text::EMPTY)),
@@ -789,6 +801,13 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
             .unsent(s.token)
             .filter(|code| code.unsent())
             .map(|code| code.code())
+    }
+
+    fn refusal(&self) -> Option<u32> {
+        let s = self.0;
+        // No verified member remained: the unit is refused as not trusted, alike on every plane.
+        (s.untrusted.get() && !s.verified.get())
+            .then_some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED)
     }
 }
 
@@ -1274,11 +1293,13 @@ pub struct PortEgress {
     pool: String,
     accept: Accept,
     targets: Targets,
+    verify: SeatVerify,
 }
 
 impl PortEgress {
     /// `pool` is the pool the plane instance walks, `accept` its core-held `insecure_transport.accept`
-    /// (`Accept::default()` = verified TLS only), `targets` how a member reads as a plane `Target`.
+    /// (`Accept::default()` = verified TLS only), `targets` how a member reads as a plane `Target`,
+    /// `verify` the instance's Verify every walk runs on each member before dialling it.
     #[must_use]
     pub fn new(
         egress: Arc<Egress>,
@@ -1286,6 +1307,7 @@ impl PortEgress {
         pool: String,
         accept: Accept,
         targets: Targets,
+        verify: SeatVerify,
     ) -> Self {
         Self {
             egress,
@@ -1293,6 +1315,7 @@ impl PortEgress {
             pool,
             accept,
             targets,
+            verify,
         }
     }
 
@@ -1431,7 +1454,7 @@ impl PortUpstream for PortEgress {
             let make = |wants: &Wants, receipt: Option<&RequestPoolReceipt>| {
                 self.far_end(&facts, wants, receipt)
             };
-            let mut walk = EgressWalk::new(&make, &token, self.targets())
+            let mut walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
                 .unit(facts.unit.get())
                 .deadline(facts.deadline);
             if let Some(pending) = &facts.pending {
@@ -1471,7 +1494,7 @@ impl PortUpstream for PortEgress {
             let make = |wants: &Wants, receipt: Option<&RequestPoolReceipt>| {
                 self.far_end_bound(&facts, Some(member), wants, receipt)
             };
-            let mut walk = EgressWalk::new(&make, &token, self.targets())
+            let mut walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
                 .unit(facts.unit.get())
                 .deadline(facts.deadline);
             if let Some(pending) = &facts.pending {
@@ -1503,7 +1526,8 @@ impl PortUpstream for PortEgress {
                     asked.get_or_init(|| wants.upstream.as_deref().unwrap_or_default().into());
                 self.operator_far_end(named, wants)
             };
-            let walk = EgressWalk::new(&make, &token, self.targets()).deadline(facts.deadline);
+            let walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
+                .deadline(facts.deadline);
             let (mut members, mut sender) = (walk.members(), walk.sender());
             let ran = run.run(&mut members, &mut sender).await;
             // Every operator egress the plane asked for is recorded, whoever it reached: applied
