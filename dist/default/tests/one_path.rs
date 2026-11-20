@@ -176,7 +176,7 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
         base.url("")
     );
     let mut keyed = "  mock:\n    api_key: { env: MOCK_KEY }\n".to_owned();
-    let mut models = "  test-model:\n    provider: mock\n".to_owned();
+    let mut models = "    test-model:\n      provider: mock\n".to_owned();
     let mut pools = "  e2e:\n    members:\n      - { model: test-model }\n  other:\n    members:\n      - { model: test-model }\n".to_owned();
     for d in shape.providers {
         catalog.push_str(&format!(
@@ -191,7 +191,7 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
             tls = tls_block("    ", d),
         ));
         models.push_str(&format!(
-            "  {name}-model:\n    provider: {name}\n",
+            "    {name}-model:\n      provider: {name}\n",
             name = d.name
         ));
         pools.push_str(&format!(
@@ -243,11 +243,10 @@ auth:
   chain: {chain}
   admin_auth: [admin-tokens]
 {bindings}providers:
-{keyed}models:
-{models}pools:
-{pools}# The base upstream is plaintext loopback: only the llm plane's own audited acceptance admits that dial.
-llm:
-  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
+{keyed}# The llm plane's block: its models, its pools, and the audited acceptance of the plaintext loopback base upstream.
+pools:
+  models:
+{models}{pools}  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 {streams}{tools}{agents}"#,
             chain = shape.chain,
             bindings = if shape.binding.is_empty() {
