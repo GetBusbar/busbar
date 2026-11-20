@@ -600,6 +600,16 @@ impl SocketTargets {
             config.ok_or(NeedErr::Tls)?,
         )
         .await?;
+        let binding = match &wire {
+            Wire::Tls(tls) => tls
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(<[_]>::first)
+                .map(|leaf| busbar_core_connector::tls::client::end_point_binding(leaf.as_ref()))
+                .ok_or(NeedErr::Tls)?,
+            Wire::Plain(_) => return Err(NeedErr::Tls),
+        };
         lease.conn = Some(Connection {
             wire,
             key: conn.key,
@@ -608,7 +618,7 @@ impl SocketTargets {
             flags,
         });
         lease.commit()?;
-        Ok((flags, alpn))
+        Ok((flags, alpn, binding))
     }
     pub(crate) fn close(&self, cx: &Caller<'_>, id: u64, reusable: bool) {
         let mut s = lock(&self.state);

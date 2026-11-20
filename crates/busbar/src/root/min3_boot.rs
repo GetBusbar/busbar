@@ -1077,20 +1077,23 @@ impl Steps<'_> {
     }
 
     /// Admit plane instance `instance` into the seats' trust book: each upstream configured for it a
-    /// counterparty with nothing approved, then every decision and quarantine the durable record keeps for it
-    /// replayed (P059's rule: a decision made while the rows are read is never undone by them). A record that
-    /// cannot be read refuses the generation, which leaves a live one as it was; with no book there is nothing to
-    /// admit and every check answers unknown.
+    /// counterparty with its `trust.<instance>.<upstream>` approval, or with nothing approved
+    /// ([`super::min3_trust::counterparties`]; an approval for an upstream it does not configure refuses the
+    /// generation), then every decision and quarantine the durable record keeps for it replayed (P059's rule: a
+    /// decision made while the rows are read is never undone by them). A record that cannot be read refuses the
+    /// generation, which leaves a live one as it was; with no book there is nothing to admit and every check
+    /// answers unknown. The generation's `trust:` approvals do not reach the seats yet (NEEDS: carried from the
+    /// configuration into `Steps`), so every counterparty is admitted unapproved: fail closed.
     async fn admit_trust(&self, instance: &str) -> Result<(), String> {
         let Some(book) = &self.trust else {
             return Ok(());
         };
-        let counterparties = self
-            .seat
-            .upstreams
-            .get(instance)
-            .map(|upstreams| busbar_kernel::trust::plane_book::unapproved(upstreams.names()))
-            .unwrap_or_default();
+        let counterparties = match self.seat.upstreams.get(instance) {
+            Some(upstreams) => {
+                super::min3_trust::counterparties(instance, upstreams.names(), None)?
+            }
+            None => Vec::new(),
+        };
         book.admit(instance, counterparties)
             .await
             .map_err(|denied| {
