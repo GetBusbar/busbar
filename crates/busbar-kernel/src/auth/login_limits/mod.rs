@@ -86,6 +86,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// `count`'s decimal text, written into `digits` (20 bytes hold any `u64`): the suppressed-records
+/// summary's resource, borrowed from the stack instead of owned.
+fn count_digits(digits: &mut [u8; 20], count: u64) -> &str {
+    let mut cursor: &mut [u8] = &mut digits[..];
+    let _ = std::io::Write::write_fmt(&mut cursor, format_args!("{count}"));
+    let written = 20 - cursor.len();
+    std::str::from_utf8(&digits[..written]).unwrap_or_default()
+}
+
 impl LoginGuard {
     /// A guard whose audit records go to `sink` (tests capture them).
     #[must_use]
@@ -157,9 +166,10 @@ impl LoginGuard {
     fn audit(&self, action: &str, resource: &str, principal: &str, window: u64, now: u64) -> bool {
         let decision = lock(&self.audit).admit(action, principal, window, now);
         if let Some(count) = decision.summary {
+            let mut digits = [0u8; 20];
             (self.sink)(
                 "auth.login_throttled.suppressed",
-                &crate::cold::auth::login::suppressed_count(count),
+                count_digits(&mut digits, count),
                 crate::audit_ring::OUTCOME_REJECTED,
                 "login-limiter",
             );
@@ -608,13 +618,10 @@ async fn judge_inner(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialV
         LoginJudged::Plugin(LoginOutcome::Outage { retry_after_secs }) => {
             let opened = {
                 let mut breakers = lock(&guard.breakers);
-                if !breakers.contains_key(method) {
-                    breakers.insert(
-                        crate::cold::auth::login::owned_name(method),
-                        node::Breaker::default(),
-                    );
+                match breakers.get_mut(method) {
+                    Some(breaker) => breaker.outage(now),
+                    None => crate::cold::auth::login::first_outage(&mut *breakers, method, now),
                 }
-                breakers.get_mut(method).is_some_and(|b| b.outage(now))
             };
             if opened {
                 diag_warn!(LOGIN_PROVIDER_BREAKER_OPEN, method = %method,
