@@ -533,17 +533,14 @@ impl AuthMethodCfg {
         seal: &'a busbar_contract::caps::KernelSeal,
     ) -> impl Serialize + 'a {
         #[derive(Serialize)]
-        struct View<'a, F0: Serialize, F1: Serialize> {
+        struct View<'a, F1: Serialize> {
             module: &'a String,
-            browser_login: F0,
+            browser_login: Option<&'a BrowserLoginCfg>,
             settings: F1,
         }
         View {
             module: &self.module,
-            browser_login: self
-                .browser_login
-                .as_ref()
-                .map(|value| value.authoring(seal)),
+            browser_login: self.browser_login.as_ref(),
             settings: self.settings.authoring(seal),
         }
     }
