@@ -63,7 +63,7 @@ impl PlanePort for InventoryPlane {
         assert_eq!(req.auth, 0);
         assert!(req.identity.is_empty() && req.headers.is_empty() && body.is_empty());
         self.seen.lock().unwrap().push((mode, req.route));
-        use busbar_plugin_abi::resource_admission::{Forward, Resource, Scope, write_resource};
+        use busbar_plugin_abi::resource_admission::{write_resource, Forward, Resource, Scope};
         let mut wire = Reply::new();
         write_resource(
             &mut wire,
@@ -288,11 +288,10 @@ async fn operator_slot_is_built_from_actual_admin_handlers_and_preserves_head_he
     let app = crate::root::min3_auth::tests::physical_app().await;
     let transport = crate::root::min3_boot::transports::tests::framer(&["http"]);
     let slot = assemble_admin_slot(&app, "admin_listen", transport.clone()).unwrap();
-    assert!(
-        slot.prepared()
-            .core_lines()
-            .any(|(_, _, auth)| auth == RouteAuth::Admin)
-    );
+    assert!(slot
+        .prepared()
+        .core_lines()
+        .any(|(_, _, auth)| auth == RouteAuth::Admin));
     assert!(crate::root::serve::native_slot(&app, "admin_listen").is_none());
     let mut candidate = (*app).clone();
     crate::root::serve::install_native_slots(
@@ -383,12 +382,10 @@ async fn operator_slot_is_built_from_actual_admin_handlers_and_preserves_head_he
         .insert(execution.binding().snapshot().unwrap());
     let response = router.oneshot(http).await.unwrap();
     assert_eq!(response.status(), expected);
-    assert!(
-        axum::body::to_bytes(response.into_body(), 1024)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap()
+        .is_empty());
     assert!(execution.check_executing().is_ok());
 }
 
