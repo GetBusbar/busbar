@@ -107,7 +107,7 @@ pub(crate) fn unissued_text(kind: &str) -> String {
 
 /// The field core's `keys` reader reads when the operator names no carrier: `authorization`, as
 /// `Bearer <key>`.
-pub const DEFAULT_KEY_CARRIER: &str = "authorization";
+const DEFAULT_KEY_CARRIER: &str = "authorization";
 
 /// The most carriers one `keys` instance reads (an auth instance's carrier bound, `D_CARRIER`).
 pub const MAX_KEY_CARRIERS: usize = 16;
