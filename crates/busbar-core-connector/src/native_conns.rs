@@ -1126,7 +1126,12 @@ impl super::Connector {
             *why = Some(NeedRefusal::Policy(super::refusal_text::UNLOCATED));
             ConnError::Refused
         })?;
-        if require_secure && !located.secure {
+        // A credential on a connection that is not secured: refused here unless the opener's own judged
+        // acceptance admits plaintext to the target (the instance's `insecure_transport`, never the owner-wide
+        // switch nor a destination entry); where it does, the dial is judged on its located addresses
+        // ([`loopback_clear`], in `dial_at`).
+        let credential_in_clear = require_secure && !located.secure;
+        if credential_in_clear && !desc.plaintext_accepted {
             return Err(ConnError::AuthRefused);
         }
         if let Some(declared) = declared_target {
@@ -1263,10 +1268,13 @@ impl super::Connector {
         // Many requests on one connection: a connection in use on this core to the same key, whose session
         // multiplexes and takes another stream now, carries this exchange as one more stream. No dial, no
         // handshake, no socket. The key separates owner, need, trust, seal and reach, so a stream is never
-        // opened on a connection another registration's trust made; the plaintext rule is the idle set's.
+        // opened on a connection another registration's trust made; the plaintext rule is the idle set's. A
+        // credential in clear is never lent a connection: it rides only one dialled for it, its addresses judged
+        // loopback ([`loopback_clear`]).
+        let lendable = secure || (plain && !credential_in_clear);
         if let Some(shared) = key
             .as_ref()
-            .filter(|_| secure || plain)
+            .filter(|_| lendable)
             .and_then(|key| self.native_idle.lend_stream(core, key, started, posture))
         {
             return Ok(held(State::Shared(shared), None, true));
@@ -1278,7 +1286,7 @@ impl super::Connector {
         // to the plaintext rule.
         if let Some(conn) = key
             .as_ref()
-            .filter(|_| secure || plain)
+            .filter(|_| lendable)
             .and_then(|key| self.native_idle.take(core, key, started, posture))
         {
             return Ok(held(State::Dialled(conn), key, true));
@@ -1298,6 +1306,9 @@ impl super::Connector {
             Some(Err(_)) => None,
             _ => self.via_for(secure, &dial.located.authority)?,
         };
+        if via.is_some() && dial.credential_in_clear.is_some() {
+            return Err(proxied_credential_refused(&dial, why));
+        }
         let state = match (judged, via) {
             (None, via) => State::Judging {
                 answer,
