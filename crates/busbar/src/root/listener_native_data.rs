@@ -961,8 +961,8 @@ pub(super) async fn prepare_for(
                         let wait = *retry_after
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if let Some(value) =
-                            wait.and_then(|seconds| HeaderValue::from_str(&seconds.to_string()).ok())
+                        if let Some(value) = wait
+                            .and_then(|seconds| HeaderValue::from_str(&seconds.to_string()).ok())
                         {
                             response
                                 .headers_mut()
