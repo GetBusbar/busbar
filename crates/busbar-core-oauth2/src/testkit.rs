@@ -178,10 +178,6 @@ impl Serving {
         .await
     }
 
-    /// Core's handle of this generation, for the seam's own functions.
-    pub(crate) fn handle(&self) -> &busbar_kernel::issuer::seam::IssuerHandle {
-        &self.0
-    }
 }
 
 impl std::ops::Deref for Serving {
