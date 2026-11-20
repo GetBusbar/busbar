@@ -257,8 +257,6 @@ busbar -c ./config.yaml --print-metadata-blocklist
 
 <a id="inbound-tls--mutual-tls-mtls"></a>
 
-<a id="inbound-tls--mutual-tls-mtls"></a>
-
 ## TLS and mTLS
 
 Inbound TLS, mutual TLS, certificate rotation and connection hardening are on their own page:
