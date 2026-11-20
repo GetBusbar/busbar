@@ -996,6 +996,34 @@ async fn transport_in_process_needs_nothing() {
     );
 }
 
+// C-TRANSPORT §8 test 8 (a), the Need half: the transport mode a Need states is authoritative at Need time.
+// An instance that declared TLS_INBAND and accepts nothing asks for TLS_NONE: DENIED before the pool, any
+// lookup or connect, and audited as the insecure-transport refusal it is (the gate answers before the
+// CHECK authority, so the attempt is never a silent mismatch).
+#[tokio::test]
+async fn transport_need_time_refusal_is_the_gates() {
+    let h = harness();
+    h.instance(1, &[(OPEN, TLS_INBAND, OPERATOR, DB)]);
+    h.answer("db.internal", "10.0.0.5");
+    let cx = caller(1, 141, 0);
+    assert_eq!(
+        h.open(&cx, DB, TlsMode::None, OPERATOR).await.err(),
+        Some(NeedErr::Denied)
+    );
+    assert_eq!(h.effects.snapshot(), [0, 0, 0]);
+    assert!(
+        !h.needs.reported.first(1, DB),
+        "the TLS_NONE OPEN was refused by the transport gate, audited and logged"
+    );
+    // The declared mode itself is admitted and dials.
+    let o = h
+        .open(&cx, DB, inband(), OPERATOR)
+        .await
+        .expect("TLS_INBAND");
+    h.needs.close(&cx, o.id, false).await;
+    assert_eq!(count(&h.effects.dials), 1);
+}
+
 /// A self-signed TLS endpoint on loopback for `localhost`: it answers each accepted conn's handshake (at
 /// once, or after the client's plaintext phase: a STARTTLS client sends its ClientHello next).
 async fn self_signed() -> u16 {

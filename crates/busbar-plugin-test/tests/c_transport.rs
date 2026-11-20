@@ -523,7 +523,7 @@ fn endpoint_record_decode() {
 }
 
 #[test]
-#[ignore = "owner: W1-C1A. Remaining: (a) a declared-TLS_INBAND fixture's TLS_NONE OPEN DENIED before DNS, audited, no connect, is the connector gate (`HostNeeds::open`; the suite harness runs FakeNeeds, no `Registry<HostNeeds>` harness or audit readback here); (b) core turning a Need refusal during `open` into its own BUSBAR-3160 CONFIG refusal (policy §3 \"At the Need\") is not on dev: plugin-loader chains.rs `open_instance` returns the plugin's answer and BUSBAR-3160 is rendered only by `judge_endpoints` at check"]
+#[ignore = "owner: W1-C1A. (a), a declared-TLS_INBAND instance's TLS_NONE OPEN DENIED before DNS, audited, no connect, runs as busbar_core_connector::need::need_host::transport_need_time_refusal_is_the_gates. Remaining: (b) core turning a Need refusal during `open` into its own BUSBAR-3160 CONFIG refusal (policy §3 \"At the Need\") is not on dev: plugin-loader chains.rs `open_instance` returns the plugin's answer and BUSBAR-3160 is rendered only by `judge_endpoints` at check"]
 fn transport_need_time_authoritative() {
     todo!("owner: W1-C1A (C-TRANSPORT)")
 }
