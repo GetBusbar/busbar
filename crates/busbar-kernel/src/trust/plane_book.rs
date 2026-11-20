@@ -273,35 +273,53 @@ impl CoreTrustBook {
         &self.book
     }
 
-    /// Admits plane instance `plane_name` with its approvals (one per configured upstream, from
-    /// [`approval_entry`] or [`unapproved`]), replaying the decisions and quarantines the durable record holds for
-    /// it. A reload admits again; a counterparty whose declaration did not change keeps its state. The live book
-    /// changes only once the read is done: a reload dropped or refused before then leaves it as it was. A
-    /// counterparty decided while the rows were being read keeps that decision, never an older row read before it.
-    /// A record with no Store attached keeps nothing, so it admits nothing (fail closed: every check stays unknown).
+    /// Admits plane instance `plane_name` with its approvals at once: [`Self::stage`], then
+    /// [`StagedAdmission::commit`]. A generation that may still be refused stages instead, so the live book
+    /// takes its approvals only when it is published.
     pub async fn admit(
         &self,
         plane_name: &str,
         entries: Vec<(String, TrustEntry)>,
     ) -> Result<(), RecordsDenied> {
+        self.stage(plane_name, entries).await?.commit();
+        Ok(())
+    }
+
+    /// Reads what plane instance `plane_name` is admitted with (its approvals, one per configured upstream, from
+    /// [`approval_entry`] or [`unapproved`], and the decisions and quarantines the durable record holds for it)
+    /// WITHOUT touching the live book: nothing changes until [`StagedAdmission::commit`], so a generation refused
+    /// at any point before its publication leaves the book exactly as it was (TRUST-RELOAD-STAGE). A reload
+    /// admits again; a counterparty whose declaration did not change keeps its state. A counterparty decided after
+    /// this read began, up to the commit, keeps that decision, never an older row read before it (a revoke made
+    /// while a reload is prepared is never undone by it). A record with no Store attached keeps nothing, so it
+    /// stages nothing (fail closed: every check stays unknown).
+    pub async fn stage(
+        &self,
+        plane_name: &str,
+        entries: Vec<(String, TrustEntry)>,
+    ) -> Result<StagedAdmission, RecordsDenied> {
         if !self.record.bound() {
             return Err(RecordsDenied::Unavailable);
         }
         let read_at = self.book.ruling_snapshot();
         let kept = self.record.snapshot().await.map_err(unkept)?;
         let prefix = demotion_key(plane_name, "");
-        let demoted = kept.demotions.iter().filter_map(|row| {
-            let party = row.upstream.strip_prefix(prefix.as_str())?;
-            Some((party, row.recorded_at.saturating_mul(1_000)))
-        });
-        self.book.admit_read_since(
-            &Arc::from(plane_name),
+        let demoted = kept
+            .demotions
+            .iter()
+            .filter_map(|row| {
+                let party = row.upstream.strip_prefix(prefix.as_str())?;
+                Some((party.to_owned(), row.recorded_at.saturating_mul(1_000)))
+            })
+            .collect();
+        Ok(StagedAdmission {
+            book: Arc::clone(&self.book),
+            instance: Arc::from(plane_name),
             entries,
             demoted,
-            &kept.rulings,
-            Some(&read_at),
-        );
-        Ok(())
+            rulings: kept.rulings,
+            read_at,
+        })
     }
 
     /// Keep one ruling, clearing the quarantine rows it supersedes in the same commit.
@@ -373,6 +391,65 @@ impl CoreTrustBook {
         match self.book.judge(plane_name, &facts) {
             Ok(()) => DISTRUST_NONE,
             Err(why) => distrust_code(why),
+        }
+    }
+}
+
+/// One plane instance's trust admission, read ([`CoreTrustBook::stage`]) but not yet in the live book.
+/// Dropped uncommitted, it changes nothing.
+pub struct StagedAdmission {
+    book: Arc<kernel_book::TrustBook>,
+    instance: Arc<str>,
+    entries: Vec<(String, TrustEntry)>,
+    /// The record's quarantines of this instance: (counterparty, UNIX milliseconds).
+    demoted: Vec<(String, u64)>,
+    rulings: Vec<RulingRow>,
+    /// The book's decision epochs taken before the record was read: a counterparty decided since replays none
+    /// of the rows read.
+    read_at: kernel_book::RulingSnapshot,
+}
+
+impl StagedAdmission {
+    /// Put the admission in the live book, judged against the book as it is now: a counterparty decided since
+    /// the read began keeps its live decision.
+    pub fn commit(self) {
+        self.book.admit_read_since(
+            &self.instance,
+            self.entries,
+            self.demoted.iter().map(|(party, at)| (party.as_str(), *at)),
+            &self.rulings,
+            Some(&self.read_at),
+        );
+    }
+}
+
+/// A generation's staged trust admissions (TRUST-RELOAD-STAGE): every plane instance's
+/// [`StagedAdmission`], committed together, once, when the generation is published. A generation refused
+/// before then drops them, and the trust book (shared by every generation, A2T-RELOAD) is left as it was.
+#[derive(Default)]
+pub struct StagedTrust {
+    staged: std::sync::Mutex<Vec<StagedAdmission>>,
+}
+
+impl StagedTrust {
+    /// Hold `admission` until [`Self::commit`].
+    pub fn stage(&self, admission: StagedAdmission) {
+        self.staged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(admission);
+    }
+
+    /// Commit every held admission, in the order staged. Each is committed once: a second call commits nothing.
+    pub fn commit(&self) {
+        let staged = std::mem::take(
+            &mut *self
+                .staged
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for admission in staged {
+            admission.commit();
         }
     }
 }
