@@ -243,6 +243,14 @@ that states no `allowed_*` reaches nothing. 1.5.5 had only the model plane, so t
 installed later is reachable by no migrated key until you grant it. See the grant rule in
 [configuration](configuration.md#authrole_bindings-provider-scoped-role-policy).
 
+A 1.5.5 pool named like a key the model plane now reads in its `pools:` block (for example
+`discovery` or `webhooks`) is renamed by the upgrade (`discovery_pool`; `discovery_pool_2` when that is
+taken), never refused. The same upgrade rewrites every stored key and role binding that granted the
+old name to grant the new one, so each reaches exactly the pool it reached in 1.5.5. A grant that
+already named the new name, which was no 1.5.5 pool and reached nothing, is removed rather than handed
+the renamed pool. Callers, hooks and `fallback_pool` entries that name the old pool must be updated by
+hand; the upgrade report names each renamed pool.
+
 Hook definitions use `module:` and `phase: [...]`. Old overlay hooks are converted from
 `plugin:` and `at:` during folding. For authored configuration or API requests, use the current
 spellings; for example, `at: response` becomes `phase: [response]`. Read `fires_at` for effective
