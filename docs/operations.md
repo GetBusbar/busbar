@@ -61,7 +61,7 @@ config:
   and security policy, framer settings, pool settings and listener self-dial protection are finalized
   before those effective plugins open. Existing anchor connections retain custody throughout.
   An unavailable, incomplete,
-  corrupt or newer Store overlay refuses recovery; `--ignore-overlay` explicitly ignores it (left
+  corrupt or newer Store overlay refuses recovery; `--config-only` explicitly ignores it (left
   untouched) and starts from base inputs without deleting Store records. It affects boot only: an
   admin reload, apply or config write afterwards re-merges the Store overlay and persists to it. `--validate` reads operator inputs only
   and never opens or probes a Store.
@@ -160,7 +160,7 @@ the middle bullets before you wire this into CI.
   Boot agrees: an unresolvable provider `api_key` reference refuses boot
   (`BUSBAR-8020`), including on admin apply. It checks *structure* and secret resolution, never upstream
   reachability.
-- Honors `-c`/`--config`, `--providers`, `BUSBAR_CONFIG`, and `--ignore-overlay` exactly as boot does.
+- Honors `-c`/`--config`, `--providers`, `BUSBAR_CONFIG`, and `--config-only` exactly as boot does.
   Because it reuses the boot path, a passing `--validate` catches configuration and plugin-preflight problems before boot. It does not guarantee boot, plugin readiness or backend reachability.
 
 ### Inspecting the SSRF denylist (`busbar --print-metadata-blocklist`)
