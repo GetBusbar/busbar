@@ -251,7 +251,8 @@ fn store_with(rows: &[(Vec<u8>, Vec<u8>)], source_extra: [u64; 8]) -> Mem {
     let mut summary = Summary {
         physical_from: 6,
         physical_to: 7,
-        tags: [[0; 4]; 8],
+        last: table::LAST,
+        tags: [[0; 4]; 9],
         headless_cells: 0,
         ignored: 2,
         digest: vec![0xab; 32],
@@ -944,6 +945,7 @@ fn the_summary_row_round_trips() {
     let summary = Summary {
         physical_from: 6,
         physical_to: 7,
+        last: table::LAST,
         tags: [
             [0, 0, 0, 0],
             [1, 2, 3, 4],
@@ -953,6 +955,7 @@ fn the_summary_row_round_trips() {
             [0; 4],
             [0; 4],
             [9, 9, 0, 0],
+            [0; 4],
         ],
         headless_cells: 3,
         ignored: 4,

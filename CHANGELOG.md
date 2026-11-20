@@ -4,7 +4,11 @@ All notable changes to Busbar are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+
 ## [1.6.0], unreleased
+- **A key restricted on any kind is denied every kind it does not name (security).**
+  1.6.0 Changed: a key or role binding that states any `allowed_<kind>s` list is scoped, and a kind it does not state is none; `["*"]` names every item of one kind, and a grant that states no list stays unscoped (everything). The 1.6.0 upgrade writes `["*"]` for the other kinds 1.5.5 served to a pool-scoped binding or key, so migrated access does not change.
+
 
 - **busbar-crypto-backend API 3: VALIDATION (Option, None until a certificate reference), the checked operations; contract frozen by ci/crypto-api.pin.**
   1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `API = 3` and `VALIDATION` (validated mode derives from it alone), and its `Error` and `rsa::Scheme` variants are frozen; any other API fails to compile with "busbar-crypto-backend API must be 3". The backend contract is hashed into `ci/crypto-api.pin` (one line per API); a contract change raises the API. The conformance suite is the facade's `conformance` feature, without `tls` or the backend's `test-support`, and reports the optional refusal sites through `conformance::refusals()` and the pin line as `conformance::CONTRACT_PIN`.
