@@ -84,7 +84,8 @@ async fn test_audience_bound_token_is_rejected_on_the_data_plane() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    let app = Arc::new(app);
+    // A data request is admitted by the deployment's native data chain (BA-F-9), as root installs it.
+    let app = super::auth_admit_tests::with_data_chain(app, &["keys"]).await;
     let gov = app
         .governance
         .as_ref()
@@ -126,7 +127,7 @@ async fn test_audience_bound_token_is_rejected_on_the_data_plane() {
     );
     let bound_header = format!("Bearer {bound}");
     let plain_header = format!("Bearer {}", secret.expose(&busbar_kernel::seal::lend()));
-    let router = busbar_kernel::build_router(app);
+    let router = busbar_kernel::build_router(Arc::clone(&app));
     let mut statuses = Vec::new();
     for (method, uri, carrier) in [
         (
@@ -138,11 +139,6 @@ async fn test_audience_bound_token_is_rejected_on_the_data_plane() {
             "GET",
             "/stats",
             Some(("authorization", bound_header.as_str())),
-        ),
-        (
-            "GET",
-            "/stats",
-            Some(("authorization", plain_header.as_str())),
         ),
     ] {
         let mut request = axum::http::Request::builder().method(method).uri(uri);
@@ -170,7 +166,35 @@ async fn test_audience_bound_token_is_rejected_on_the_data_plane() {
         statuses[1], 401,
         "audience-bound token refused on chain-only /stats"
     );
-    assert_ne!(statuses[2], 401, "plain data-plane sibling still admitted");
+    let session = |token: String| {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            busbar_kernel::auth::admit::admit_session(
+                Arc::clone(&app),
+                super::auth_admit_tests::lease(),
+                Some(busbar_contract::secure::SecureString::from(token.as_str())),
+                None,
+            ),
+        )
+    };
+    assert!(
+        session(bound)
+            .await
+            .expect("the actual session admission is bounded")
+            .is_err(),
+        "audience-bound token refused by the native data chain"
+    );
+    let plain = plain_header
+        .strip_prefix("Bearer ")
+        .expect("the plain header is a bearer")
+        .to_owned();
+    assert!(
+        session(plain)
+            .await
+            .expect("the actual session admission is bounded")
+            .is_ok(),
+        "plain data-plane sibling still admitted by the native data chain"
+    );
 }
 
 #[tokio::test]
