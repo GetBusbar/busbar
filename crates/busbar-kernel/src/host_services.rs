@@ -3304,7 +3304,8 @@ impl KernelServices {
         Ran::Now(self.unbound(caller, &list.kind))
     }
 
-    fn records_claim(
+    /// `records.claim`: put `key` of `kind` if absent, standing `ttl_ms` (never `0`).
+    pub fn records_claim(
         &self,
         caller: &Caller,
         kind: &str,
@@ -3433,7 +3434,8 @@ impl KernelServices {
         Ran::Now(Stored::unserved(NO_STORE))
     }
 
-    fn sign(&self, caller: &Caller, data: &[u8]) -> Stored {
+    /// `sign`: sign `data` under `caller`'s declared signing domain.
+    pub fn sign(&self, caller: &Caller, data: &[u8]) -> Stored {
         let Some(facts) = self.facts(caller) else {
             return Stored::refused(NOT_ADMITTED);
         };
@@ -3461,7 +3463,8 @@ impl KernelServices {
         stored
     }
 
-    fn trust_sight(&self, caller: &Caller, counterparty: &str, hash: &str, later: Later) -> Ran {
+    /// `trust.sight`: judge `hash`, the catalogue `counterparty` reports, against the trust state.
+    pub fn trust_sight(&self, caller: &Caller, counterparty: &str, hash: &str, later: Later) -> Ran {
         // The sighting's one reading of the host clock: its judgement and its audit row's.
         let at_ms = (self.wall_ms)();
         let durable = match (self.demotions.as_ref(), self.pool()) {
