@@ -323,30 +323,6 @@ fn boot(tag: &str, base: &Scripted, shape: &Shape<'_>) -> Result<Node, String> {
     Ok(node)
 }
 
-/// `--validate` on `shape`: the exit code and everything it printed.
-fn validate(tag: &str, base: &Scripted, shape: &Shape<'_>) -> (Option<i32>, String) {
-    let dir = fixture_dir(tag);
-    let config = write_config(
-        &dir,
-        common::boot::free_port(),
-        common::boot::free_port(),
-        base,
-        shape,
-    );
-    let out = busbar(&config, &["--validate"])
-        .output()
-        .expect("run busbar --validate");
-    let _ = std::fs::remove_dir_all(&dir);
-    (
-        out.status.code(),
-        format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        ),
-    )
-}
-
 // ── the planes' requests: one request per plane, at one target ───────────────────────────────
 
 fn post(port: u16, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
@@ -1047,7 +1023,10 @@ fn empty_chain_same_refusal_every_plane() {
         // `--validate` would judge first.
         let text = match boot(&format!("empty-{tag}"), &base, &shape) {
             Ok(node) => {
-                failures.push(format!("{tag}: an empty chain loads and serves:\n{}", node.log()));
+                failures.push(format!(
+                    "{tag}: an empty chain loads and serves:\n{}",
+                    node.log()
+                ));
                 String::new()
             }
             Err(log) => log,
