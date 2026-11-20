@@ -477,52 +477,25 @@ mod tests {
         );
     }
 
-    /// Guards region derivation from the host and core's unread text on the default.
+    /// Guards ARCH-PLAN E06 (CC-28, cross-area #3): core derives no signing region from a destination host. The
+    /// auth instance that signs owns its region (from the URL it is handed, or its own `region` setting); core
+    /// writes only the row's service, whatever the host says.
     #[test]
-    fn a_sign_row_derives_the_region_after_its_label_else_the_default_with_core_text() {
-        let after: Vec<Box<str>> = [
-            "bedrock-runtime",
-            "bedrock-runtime-fips",
-            "bedrock",
-            "bedrock-fips",
-        ]
-        .into_iter()
-        .map(Box::from)
-        .collect();
+    fn a_sign_row_writes_its_service_and_core_derives_no_region() {
+        let after: Vec<Box<str>> = ["runtime"].into_iter().map(Box::from).collect();
         let row = Row::Sign {
-            service: "bedrock",
+            service: "svc",
             region_after: &after,
-            region_default: "us-east-1",
+            region_default: "zone-1",
         };
-        let (style, settings) = dialect_binding(
-            &row,
-            "bedrock",
-            Some("https://bedrock-runtime.eu-west-1.amazonaws.com/model"),
-        );
-        assert_eq!(style, SIGV4);
-        assert_eq!(
-            settings.to_json(),
-            r#"{"service":"bedrock","region":"eu-west-1"}"#
-        );
-
-        let (_, settings) = dialect_binding(&row, "bedrock", Some("https://proxy.example.com"));
-        let Settings::Sign {
-            region,
-            region_unread,
-            ..
-        } = settings
-        else {
-            panic!("a sign row writes sign settings");
-        };
-        assert_eq!(&*region, "us-east-1");
-        assert_eq!(
-            region_unread.as_deref(),
-            Some(
-                "could not derive the signing region from the provider host 'proxy.example.com'; signing with \
-                 the default region 'us-east-1' (use a host whose label after one of bedrock-runtime, \
-                 bedrock-runtime-fips, bedrock, bedrock-fips is the region)"
-            )
-        );
+        for host in [
+            "https://runtime.zone-9.example.com/model",
+            "https://proxy.example.com",
+        ] {
+            let (style, settings) = dialect_binding(&row, "d", Some(host));
+            assert_eq!(style, SIGV4);
+            assert_eq!(settings.to_json(), r#"{"service":"svc"}"#, "{host}");
+        }
     }
 
     /// Guards the upstream form table (C-STYLE-VOCAB's two auth-oauth styles included).
