@@ -1755,3 +1755,7 @@ mod session_ceiling_tests;
 #[cfg(test)]
 #[path = "tests/unkeyed_unit_and_nest_cap.rs"]
 mod unkeyed_unit_and_nest_cap;
+
+#[cfg(test)]
+#[path = "tests/strip_declared_carriers.rs"]
+mod strip_declared_carriers;
