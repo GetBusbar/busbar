@@ -77,14 +77,19 @@ const OPEN_CLASSES: &[&str] = &[
 const INPUT_UTOK: u128 = 2000;
 const OUTPUT_UTOK: u128 = 8000;
 
-/// The `rate_card:`: the model priced per token, every open class explicit 0, no flat fee.
-fn rate_card() -> String {
+/// The `pools:` block: the model, plaintext to the loopback upstream accepted, and the card pricing
+/// it per token (an unwritten write tier at the input rate, as 1.5.5 billed it), every open class
+/// explicit 0, no flat fee.
+fn pools_block() -> String {
     let units: Vec<String> = OPEN_CLASSES
         .iter()
         .map(|class| format!("{class}: 0"))
         .collect();
     format!(
-        "rate_card:\n  {MODEL}: {{ input_utok: {INPUT_UTOK}, output_utok: {OUTPUT_UTOK}, units: {{ {} }} }}\nper_request_fee: 0\n",
+        "pools:\n  models:\n    {MODEL}:\n      provider: mock\n  \
+         insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+         rate_card:\n    {MODEL}: {{ units: {{ input: {INPUT_UTOK}, output: {OUTPUT_UTOK}, \
+         cache_read: 0, cache_write: {INPUT_UTOK}, {} }} }}\n  fees: {{ per_request: 0 }}\n",
         units.join(", ")
     )
 }
@@ -126,11 +131,7 @@ fn e2e_count_tokens_beside_a_plain_chat_billed_at_the_exact_price() {
     let upstream = Scripted::start(200, &chat_answer(7, 3));
     let node = Deployment::new("count-tokens-chat")
         .keyless_provider("mock", "openai", &upstream.url(""))
-        .section(&format!("models:\n  {MODEL}:\n    provider: mock\n"))
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
-        )
-        .section(&rate_card())
+        .section(&pools_block())
         .boot();
     let key = node.mint(&json!({ "name": "count-tokens-chat" }));
     let chat =
@@ -156,11 +157,7 @@ fn e2e_count_tokens_is_served_counted_and_never_billed() {
     let upstream = Scripted::start(200, &json!({ "input_tokens": INPUT_TOKENS }));
     let node = Deployment::new("count-tokens")
         .keyless_provider("mock", "anthropic", &upstream.url(""))
-        .section(&format!("models:\n  {MODEL}:\n    provider: mock\n"))
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
-        )
-        .section(&rate_card())
+        .section(&pools_block())
         .boot();
     let key = node.mint(&json!({ "name": "count-tokens" }));
 
