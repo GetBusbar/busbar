@@ -214,6 +214,7 @@ path = '{lib}'
 [features]
 api1 = []
 api2 = []
+api3 = []
 silent = []
 missing = []
 "#,

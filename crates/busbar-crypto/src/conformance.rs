@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 /// The contract this suite was written against: ci/crypto-api.pin's last line, verbatim (DES-3
 /// sign-off; tests/fips_gate.rs holds the two equal). A conformance record carries it, and a release
 /// matches it against the engine tag's pin.
-pub const CONTRACT_PIN: &str = "backend 3 0xec41a215a08bc2fb";
+pub const CONTRACT_PIN: &str = "backend 4 0x54f4c54f4184b5ca";
 
 /// The optional refusal sites (DES crypto-seam r3 §5.2), numbered 1 to 8: algorithms a FIPS
 /// boundary may exclude, where a refusal is accepted instead of the known answer.

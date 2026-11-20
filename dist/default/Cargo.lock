@@ -502,7 +502,6 @@ name = "busbar-crypto"
 version = "1.6.0"
 dependencies = [
  "busbar-crypto-backend",
- "dimpl",
  "rustls",
  "rustls-pki-types",
  "tracing",
@@ -516,7 +515,6 @@ version = "1.6.0"
 dependencies = [
  "aws-lc-rs",
  "curve25519-dalek",
- "dimpl",
  "md-5",
  "rcgen",
  "rustls",
