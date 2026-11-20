@@ -58,11 +58,6 @@ fn chat_upstream_sequence(usages: Vec<Value>) -> u16 {
     port
 }
 
-/// The `providers.yaml` naming `mock` as an OpenAI Chat provider at `upstream`.
-pub fn providers_yaml(upstream: u16) -> String {
-    format!("mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{upstream}\"\n")
-}
-
 /// Write a fresh signing key into `dir` and return its path.
 pub fn signing_key(dir: &Path) -> PathBuf {
     let out = Command::new(super::boot::exe())

@@ -98,7 +98,7 @@ pub mod piece {
 }
 
 /// The 8-byte record head.
-pub const REC_HEAD: usize = 8;
+const REC_HEAD: usize = 8;
 /// The most bytes one WIRE_PART carries (a longer run is several parts, in order).
 pub const PART_MAX: usize = 16 * 1024;
 
@@ -159,7 +159,7 @@ pub struct StreamReset {
 
 /// What a record writer must offer: one record from parts written back to back. The contract's `Writer`
 /// has exactly this method (`put_parts`); the blanket impl is in `crate::memio::abi`.
-pub trait Put {
+pub trait RecordPut {
     /// The writer has no room and cannot grow.
     type Full;
     /// One record: `tag`, then the parts as its body.
@@ -175,7 +175,7 @@ impl WirePart {
         b
     }
     /// Writes one WIRE_PART. `bytes` is not empty and at most [`PART_MAX`] (the caller cuts).
-    pub fn put<W: Put>(&self, w: &mut W, bytes: &[u8]) -> Result<(), W::Full> {
+    pub fn put<W: RecordPut>(&self, w: &mut W, bytes: &[u8]) -> Result<(), W::Full> {
         debug_assert!(!bytes.is_empty() && bytes.len() <= PART_MAX);
         w.put_parts(tag::WIRE_PART, &[&self.fixed(), bytes])
     }
@@ -210,7 +210,7 @@ impl WireSealed {
         b
     }
     /// Writes one WIRE_SEALED.
-    pub fn put<W: Put>(&self, w: &mut W) -> Result<(), W::Full> {
+    pub fn put<W: RecordPut>(&self, w: &mut W) -> Result<(), W::Full> {
         w.put_parts(tag::WIRE_SEALED, &[&self.fixed()])
     }
     /// Reads a WIRE_SEALED body. A tail is a breach: the record carries no bytes.
@@ -244,7 +244,7 @@ impl WireEnd {
         b
     }
     /// Writes one WIRE_END.
-    pub fn put<W: Put>(&self, w: &mut W) -> Result<(), W::Full> {
+    pub fn put<W: RecordPut>(&self, w: &mut W) -> Result<(), W::Full> {
         w.put_parts(tag::WIRE_END, &[&self.fixed()])
     }
     /// Reads a WIRE_END body.
@@ -276,7 +276,7 @@ impl SessionRec {
         b
     }
     /// Writes the SESSION record.
-    pub fn put<W: Put>(&self, w: &mut W) -> Result<(), W::Full> {
+    pub fn put<W: RecordPut>(&self, w: &mut W) -> Result<(), W::Full> {
         w.put_parts(tag::SESSION, &[&self.fixed()])
     }
     /// Reads a SESSION body (by prefix).
@@ -310,7 +310,7 @@ impl StreamReset {
         b
     }
     /// Writes one STREAM_RESET.
-    pub fn put<W: Put>(&self, w: &mut W) -> Result<(), W::Full> {
+    pub fn put<W: RecordPut>(&self, w: &mut W) -> Result<(), W::Full> {
         w.put_parts(tag::STREAM_RESET, &[&self.fixed()])
     }
     /// Reads a STREAM_RESET body.
@@ -329,12 +329,12 @@ impl StreamReset {
 }
 
 /// Writes STREAM_BUSY (no body).
-pub fn put_stream_busy<W: Put>(w: &mut W) -> Result<(), W::Full> {
+pub fn put_stream_busy<W: RecordPut>(w: &mut W) -> Result<(), W::Full> {
     w.put_parts(tag::STREAM_BUSY, &[])
 }
 
 /// Writes NO_NEW_STREAMS (no body).
-pub fn put_no_new_streams<W: Put>(w: &mut W) -> Result<(), W::Full> {
+pub fn put_no_new_streams<W: RecordPut>(w: &mut W) -> Result<(), W::Full> {
     w.put_parts(tag::NO_NEW_STREAMS, &[])
 }
 
@@ -476,7 +476,7 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 #[derive(Default, Debug, Clone)]
 pub struct Buf(pub Vec<u8>);
 
-impl Put for Buf {
+impl RecordPut for Buf {
     type Full = std::convert::Infallible;
     fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Self::Full> {
         let len: usize = parts.iter().map(|p| p.len()).sum();

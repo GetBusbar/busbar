@@ -105,10 +105,14 @@ fn test_keys_chain_reads_no_undeclared_carrier() {
 fn test_keys_chain_without_carried_credential_is_denied() {
     let mw = gate(&keys_chain());
     let head = headers(&[("authorization", "Bearer tok-abc")]);
-    let candidate = mw.extract_client_token(&head);
+    assert_eq!(
+        mw.extract_client_token(&head),
+        None,
+        "the kernel gate of a keys chain reads no credential"
+    );
     assert!(
-        !mw.validate_token(candidate.as_deref()),
-        "a keys chain that reads no credential denies; it never opens"
+        !mw.is_open(),
+        "a keys chain that reads no credential is configured, never open"
     );
 }
 
