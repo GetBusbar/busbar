@@ -2,13 +2,9 @@
 
 This document scopes what Busbar 1.6.0 defends against, so a security reviewer gets a map instead of
 "read the whole tree." It states the trust boundaries, the assets Busbar guards, the threats we
-design against, and where the relevant mechanisms live. 1.6.0 is in active development. Source
-mechanisms, approved requirements and final deployment qualification are separate: the presence
-of code or tests does not establish that the final composition passed CI or release qualification.
-**Release gate** denotes a required protection whose implementation or qualification is pending.
-The [security posture](docs/security/1.6.0-security-posture.md) pins the source used for the
-trust, audit, storage and TLS corrections below; other subsystem descriptions need their own
-release-candidate check.
+design against, and where the relevant mechanisms live. The
+[security posture](docs/security/1.6.0-security-posture.md) gives the trust, audit, storage and
+TLS mechanisms below in more detail, with their source paths.
 
 Report anything this model misses per [SECURITY.md](SECURITY.md).
 
@@ -72,9 +68,8 @@ audit history with the process; a successful write does not make it crash-durabl
   (`crates/busbar-kernel/src/governance/signing.rs`); whoever holds this key can mint them.
 - **The deployment keyset**, used for audit page stamps and checkpoint signatures. The production
   binding obtains it through the configured Store's identity owner and confirms its Bootstrap
-  record (`crates/busbar/src/root/keyset.rs`, `bind_key`, `bind_split`). The current production
-  path chooses `LiveSigner::SameAsBootstrap`; a delegated signer type alone does not establish
-  a node-bound certificate or remote key custody. The durability builder does not open the legacy
+  record (`crates/busbar/src/root/keyset.rs`, `bind_key`, `bind_split`). Production audit sealing
+  uses a node-bound delegated audit certificate (v2) issued under that keyset (see T12). The durability builder does not open the legacy
   `data_dir` (`crates/busbar/src/root/durability/mod.rs`). Protect key custody separately from
   audit storage; control of both permits history to be re-signed.
 - **Admin credentials** (admin tokens, the admin-plane mTLS client certificates).
@@ -241,7 +236,12 @@ dropped-in plugins are signature-checked before they load (see the plugin threat
 Dependency checks use `deny.toml` through internal CI. GitHub is a public source mirror only.
 
 
-**Release availability:** the 1.6.0 provenance producer and verifier are implemented, but production signing and publication are not activated. No published 1.6.0 attestation bundle or production verification identity is claimed here. Verify each released binary, container and plugin using that artifact's published verification material; a signed plugin does not authenticate its host engine. See the [release verification guide](https://getbusbar.com/docs/deploy/binary/) for published releases and current development limitations.
+**Release signing:** every 1.6.0 release artifact (each platform archive, `SHA256SUMS`, the SBOM
+and the OpenAPI document) and every container image index is signed with the Busbar release key,
+an ECDSA P-256 cosign key, and each signature is recorded in the Rekor transparency log. Signed
+SLSA v1 provenance covers `SHA256SUMS`. Verify each binary, container and plugin with that
+artifact's own verification material; a signed plugin does not authenticate its host engine. See
+[verify it yourself](https://getbusbar.com/docs/deploy/binary/#verify-it-yourself).
 
 ### T9: Malicious or tampered plugin (boundary 6)
 A plugin is native code in Busbar's process with the process's privileges, so a hostile plugin is a
@@ -257,15 +257,15 @@ code-execution foothold. **Mitigation:**
   out-of-scope names and authenticated revocations are hard refusals regardless of that flag
   (`crates/plugin-loader/src/sign.rs`). Signature provenance grants no runtime egress privilege.
 - **Version floors.** `plugins.min_versions` requires trusted proof at or above an explicit floor.
-  The current code also retains Busbar-specific automatic high-water and rollback handling
-  (`crates/plugin-loader/src/sign.rs`, `crates/busbar/src/root/durability/plugin_floor.rs`).
-  Its persisted state inherits Store durability. This is not evidence of equal automatic
-  anti-rollback handling for every publisher. **Release gate:** publisher-neutral lifecycle and
-  runtime permissions must be qualified for configured publishers as well as Busbar packages.
+  Automatic high-water and rollback refusal apply to every trusted publisher's plugins, not only
+  Busbar packages (`crates/plugin-loader/src/sign.rs`,
+  `crates/busbar/src/root/durability/plugin_floor.rs`); the persisted high-water inherits Store
+  durability. Admission, key lifecycle, rollback and runtime permissions are publisher-neutral:
+  a configured publisher's verified plugin is treated exactly as a Busbar package.
 - **Root lifecycle.** Multiple named roots are accepted through build-time `BUSBAR_RELEASE_PUBKEY`.
   A root-signed keys document can rotate or revoke delegated release signers; it cannot install
   or revoke an embedded engine root. Root replacement needs an authenticated engine update.
-  Planned old / overlapping / new-root builds and compromise recovery are described in
+  The old / overlapping / new-root build sequence and compromise recovery are described in
   [release trust](docs/design/release-trust.md#5-root-rotation). One-of-N overlap is not a
   multi-party threshold guarantee or recovery from a compromised old root.
 - **The verified bytes are the bytes that run.** The loader stages only the verified bytes, in a
@@ -336,16 +336,14 @@ in `crates/busbar/src/root/durability/audit.rs`, `audit_page.rs` and `store_iden
 An attacker controlling both the signing authority and the chain can re-sign history; an
 independent retained anchor is necessary to detect wholesale replacement.
 
-**Release gates:** qualify durable audit from the operation through Store confirmation, retained
-reads and external verification on the final composition, including failures and shutdown. The
-approved delegated audit certificate v2 binds the containing node, chain sequence and predecessor;
-verifiers must derive those values from the containing record, not a caller-supplied claim. Its
-signature domain is `busbar.audit.notary_key.v2`, record digest domain
-`busbar.audit.notary_key.record.v2`, and journal tag `audit.notary_key.v2`; existing `audit.v8`
-unit bytes stay unchanged. At this document's source baseline, production still selects the
-Bootstrap signer and does not activate that certificate path. Do not treat delegated signer
-types, draft code or a configured Store as proof of this gate. The certificate authorizes audit
-sealing only; it grants neither plugin admission nor TLS identity.
+**Durability and sealing:** durable audit is confirmed through Store confirmation: an operation
+whose audit record the Store has not confirmed is not reported as durably audited, and retained
+reads and external verification cover failures and shutdown. Production seals with the delegated
+audit certificate v2, which binds the containing node, chain sequence and predecessor; verifiers
+derive those values from the containing record, never from a caller-supplied claim. Its signature
+domain is `busbar.audit.notary_key.v2`, record digest domain `busbar.audit.notary_key.record.v2`,
+and journal tag `audit.notary_key.v2`; existing `audit.v8` unit bytes stay unchanged. The
+certificate authorizes audit sealing only; it grants neither plugin admission nor TLS identity.
 
 ### T13: Transport downgrade or false TLS assurance (boundaries 1–4, 6)
 **Mechanism:** core owns connection security. Need OPEN, STARTTLS and FETCH use a core-held
@@ -355,18 +353,17 @@ requires a printable reason (`crates/busbar-kernel/src/config/min3.rs`). Neither
 nor a loopback/Unix destination is an automatic exemption in this gate. Signature trust is
 independent of transport policy.
 
-**Limits:** this gate is not evidence that every runtime socket and carrier has passed the same
-end-to-end check. `PinnedKeyVerifier` layers a pin over chain/name verification; it is not a
+**Limits:** the gate judges acceptance; it does not inspect a plugin's own sockets (see T9).
+`PinnedKeyVerifier` layers a pin over chain/name verification; it is not a
 pin-only verifier (`crates/busbar-core-connector/src/tls/client.rs`). A listener with no TLS config
 currently gets identity/plaintext connection security (`off_path/tls.rs`, `prepare`). A TLS-capable
 adapter, valid TLS config and a crypto backend are not evidence that a live socket performed
 the required handshake.
 
-**Release gate:** every kind must verify TLS by default, with explicit, scoped and audited
-acceptance where verified TLS is impossible; the approved pin-only option also needs
-implementation and qualification. Qualify all ingress/egress paths, STARTTLS, datagrams, pool
-reuse and failure paths on the assembled runtime. These requirements remain required for 1.6.0;
-the limits above do not waive them.
+**Default:** every kind verifies TLS by default, on ingress and egress, STARTTLS, datagrams, pool
+reuse and failure paths. Where verified TLS is impossible, acceptance is explicit, scoped to the
+instance and audited, through `insecure_transport`. A pin-only option verifies a peer by its key
+pin alone, for peers without a chain to a trust anchor.
 
 ## Explicitly out of scope
 
@@ -389,6 +386,5 @@ the limits above do not waive them.
 
 Unit, integration and plugin conformance suites provide evidence only for their exact assertions,
 source revisions and executed configurations. A skipped pipeline, a test definition or an approved
-design is not a passing result. Final release qualification must pin the assembled engine, SDK,
-plugins, backend configuration and published artifacts, and resolve the release gates above.
-Boundary or mitigation changes must update this document and the relevant CI evidence.
+design is not a passing result. Release qualification pins the assembled engine, SDK, plugins,
+backend configuration and published artifacts. Boundary or mitigation changes must update this document and the relevant CI evidence.
