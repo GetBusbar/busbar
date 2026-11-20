@@ -119,9 +119,9 @@ version = "1.5.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.aws-lc-sys]]
-version = "0.47.0@git:3469edb189e0cc2fab40e88f551713a828a5d867"
+version = "0.47.0"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/aws-lc-sys fork revision used by aws-lc-rs; AWS-LC is the house crypto through busbar-crypto-backend (ARC-6). Imported audits do not cover this Git revision. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for the published crates.io aws-lc-sys release used by aws-lc-rs; AWS-LC is the house crypto through busbar-crypto-backend (ARC-6). Imported audits do not cover this release. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.axum]]
 version = "0.8.9"
@@ -253,11 +253,6 @@ criteria = "safe-to-deploy"
 [[exemptions.displaydoc]]
 version = "0.2.6"
 criteria = "safe-to-deploy"
-
-[[exemptions.dunce]]
-version = "1.0.5@git:bb4757b8dffd9bdc619ce1fda1a147bd53e7b29d"
-criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/dunce fork revision; build-time path handling for aws-lc-sys. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.dyn-clone]]
 version = "1.0.20"
@@ -421,9 +416,9 @@ version = "1.0.18"
 criteria = "safe-to-deploy"
 
 [[exemptions.jobserver]]
-version = "0.1.35@git:fbe3efc1acc11add04854cc093f97876e439e129"
+version = "0.1.35"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/jobserver-rs fork revision; build-time, via cc. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for the published crates.io jobserver release; build-time, via cc. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.js-sys]]
 version = "0.3.107"
