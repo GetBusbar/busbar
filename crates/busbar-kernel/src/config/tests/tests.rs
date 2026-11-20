@@ -462,19 +462,72 @@ fn test_provider_path_override_resolves() {
     );
 }
 
+/// Loopback is the literal address the admin listener binds (127.0.0.0/8 or `::1` with a port), never a
+/// host name: the binder resolves a name through the system resolver when it binds, so `localhost` binds
+/// wherever the host's resolver points it and its spelling proves nothing.
 #[test]
 fn bind_is_loopback_classification() {
     assert!(bind_is_loopback("127.0.0.1:8081"));
-    assert!(bind_is_loopback("localhost:8081"));
-    assert!(bind_is_loopback("LocalHost:8081"));
     assert!(bind_is_loopback("[::1]:8081"));
-    assert!(bind_is_loopback("127.0.0.1"));
     assert!(bind_is_loopback("127.0.0.2:80"));
+    assert!(bind_is_loopback("127.255.255.254:8081"));
 
+    assert!(!bind_is_loopback("localhost:8081"));
+    assert!(!bind_is_loopback("LocalHost:8081"));
+    assert!(!bind_is_loopback("LOCALHOST:8081"));
+    assert!(!bind_is_loopback("[localhost]:8081"));
+    assert!(!bind_is_loopback("localhost"));
+    assert!(!bind_is_loopback("127.0.0.1.nip.io:8081"));
+    assert!(!bind_is_loopback("127.0.0.1"));
+    assert!(!bind_is_loopback("::1"));
+    assert!(!bind_is_loopback(""));
     assert!(!bind_is_loopback("0.0.0.0:8081"));
     assert!(!bind_is_loopback("\x310.0.0.5:8081"));
     assert!(!bind_is_loopback("[::]:8081"));
     assert!(!bind_is_loopback("admin.internal:8081"));
+}
+
+/// An admin listener named `localhost` is not loopback: without `admin_tls.client_ca` it is refused as
+/// network-exposed (BUSBAR-3130) exactly like `0.0.0.0`, and the waiver and mTLS still lift it.
+#[test]
+fn admin_listen_on_a_loopback_name_is_exposed_without_mtls() {
+    fn build(
+        admin_listen: &str,
+        client_ca: Option<&str>,
+        require_mtls: bool,
+    ) -> Result<RootCfg, Vec<String>> {
+        let mut defs = HashMap::new();
+        defs.insert(
+            "p".to_string(),
+            provider_def("acme", "https://api.example.com/v1"),
+        );
+        let mut deploy = base_deploy();
+        deploy
+            .providers
+            .insert("p".to_string(), provider_deploy("P_KEY"));
+        deploy.admin_listen = admin_listen.to_string();
+        deploy.admin_tls = client_ca.map(|ca| TlsCfg {
+            cert: crate::config::secret::descriptor_reference("cert.pem"),
+            key: crate::config::secret::descriptor_reference("key.pem"),
+            client_ca: Some(crate::config::secret::descriptor_reference(ca)),
+        });
+        deploy.admin_require_mtls = require_mtls;
+        resolve(&deploy, &defs)
+    }
+
+    for name in ["localhost:8081", "LocalHost:8081", "[localhost]:8081"] {
+        let err = build(name, None, true)
+            .expect_err("an admin listener bound by name without mTLS must refuse to boot");
+        assert!(
+            err.iter().any(|e| e.starts_with("BUSBAR-3130")
+                && e.contains(&format!("admin_listen '{name}' is network-exposed"))),
+            "{name}: {err:?}"
+        );
+        assert!(build(name, Some("client-ca.pem"), true).is_ok(), "{name}");
+        assert!(build(name, None, false).is_ok(), "{name}");
+    }
+    assert!(build("127.0.0.1:8081", None, true).is_ok());
+    assert!(build("[::1]:8081", None, true).is_ok());
 }
 
 #[test]
@@ -511,7 +564,10 @@ fn admin_plane_boot_guard() {
 
     assert!(build("127.0.0.1:8081", None, true).is_ok());
     assert!(build("[::1]:8081", None, true).is_ok());
-    assert!(build("localhost:8081", None, true).is_ok());
+    assert!(
+        build("localhost:8081", None, true).is_err(),
+        "a host name is never loopback: localhost is judged exposed"
+    );
 
     let err = build("0.0.0.0:8081", None, true)
         .expect_err("exposed admin without mTLS must refuse to boot");
