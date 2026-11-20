@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use super::{KeysDoc, ReleaseKey, Role, Signed, Target, TargetsDoc};
+use super::{Attest, KeysDoc, ReleaseKey, Role, Signed, Target, TargetsDoc};
 use crate::verification::Verifier;
 use busbar_json::{self as json, JsonContainerTrait, JsonValueTrait, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -393,7 +393,11 @@ pub fn read_targets(bytes: &[u8]) -> Result<Signed<TargetsDoc>, String> {
             .get(&"custom")
             .and_then(Value::as_object)
             .ok_or_else(|| format!("target {path} has no custom"))?;
-        only_fields(custom, &["name", "version", "target"], "target custom")?;
+        only_fields(
+            custom,
+            &["name", "version", "target", "attest"],
+            "target custom",
+        )?;
         let (name, version, target) = (
             str_field(custom, "name")?,
             str_field(custom, "version")?,
@@ -425,6 +429,11 @@ pub fn read_targets(bytes: &[u8]) -> Result<Signed<TargetsDoc>, String> {
             target: target.to_string(),
             sha256: sha256.to_string(),
             length: u64_field(t, "length")?,
+            attest: custom
+                .get(&"attest")
+                .map(read_attest)
+                .transpose()
+                .map_err(|e| format!("target {path}: {e}"))?,
         });
     }
     Ok(Signed {
@@ -470,7 +479,7 @@ pub fn targets_signed(doc: &TargetsDoc) -> Value {
             json::json!({
                 "length": t.length,
                 "hashes": {"sha256": t.sha256},
-                "custom": {"name": t.name, "version": t.version, "target": t.target},
+                "custom": target_custom(t),
             }),
         );
     }
@@ -539,4 +548,77 @@ pub fn sealed_keys_version(signature: &str) -> Option<u64> {
     let (keys, _) = read_seal(signature)?.ok()?;
     let v = json::parse_value(&keys).ok()?;
     whole(v.get("signed")?.get("version")?)
+}
+
+fn target_custom(t: &Target) -> Value {
+    let mut custom = Map::new();
+    custom.insert("name", t.name.as_str());
+    custom.insert("version", t.version.as_str());
+    custom.insert("target", t.target.as_str());
+    if let Some(attest) = &t.attest {
+        custom.insert("attest", attest_value(attest));
+    }
+    custom.into_value()
+}
+
+/// The `attest` object of a target's `custom`, as [`read_attest`] reads it.
+pub fn attest_value(attest: &Attest) -> Value {
+    let mut gates = Map::new();
+    for (gate, commit) in &attest.gates {
+        gates.insert(gate, commit.as_str());
+    }
+    json::json!({"backend": attest.backend, "gates": gates})
+}
+
+/// A target's `attest` object: `{"backend": <name>, "gates": {<gate>: <commit>, ...}}`. The
+/// backend is `[a-z0-9-]`, 1..=8 bytes (`busbar_crypto::BACKEND` spelling); a gate name is
+/// `[a-z0-9-]`, 1..=32 bytes; a commit is exactly 40 lowercase hex digits; the gate map is not
+/// empty. Any other field is refused, as everywhere in the format.
+pub fn read_attest(v: &Value) -> Result<Attest, String> {
+    let obj = v.as_object().ok_or("`attest` is not an object")?;
+    only_fields(obj, &["backend", "gates"], "attest")?;
+    let backend = str_field(obj, "backend")?;
+    if !word(backend, 8) {
+        return Err(format!(
+            "attest backend '{backend}' is not 1-8 bytes of [a-z0-9-]"
+        ));
+    }
+    let mut gates = BTreeMap::new();
+    for (gate, commit) in obj
+        .get(&"gates")
+        .and_then(Value::as_object)
+        .ok_or("attest `gates` is not an object")?
+    {
+        if !word(gate, 32) {
+            return Err(format!(
+                "attest gate '{gate}' is not 1-32 bytes of [a-z0-9-]"
+            ));
+        }
+        let commit = commit
+            .as_str()
+            .ok_or_else(|| format!("attest gate '{gate}' commit is not a string"))?;
+        if commit.len() != 40
+            || !commit
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err(format!(
+                "attest gate '{gate}' commit is not 40 lowercase hex digits"
+            ));
+        }
+        gates.insert(gate.to_string(), commit.to_string());
+    }
+    if gates.is_empty() {
+        return Err("attest `gates` names no gate".to_string());
+    }
+    Ok(Attest {
+        backend: backend.to_string(),
+        gates,
+    })
+}
+
+fn word(s: &str, max: usize) -> bool {
+    (1..=max).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }

@@ -647,6 +647,7 @@ fn sealed_tarball_expiring(expires: u64) -> Vec<u8> {
             target: PLUGIN_TARGET.into(),
             sha256: sha256_hex(&canonical),
             length: canonical.len() as u64,
+            attest: None,
         }],
     });
     m.signature = wire::write_seal(&envelope(keys, &root), &envelope(targets, &signer)).unwrap();

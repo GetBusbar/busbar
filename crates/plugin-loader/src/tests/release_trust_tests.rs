@@ -108,6 +108,7 @@ pub(crate) fn entry(name: &str, version: &str, target: &str, sha256: &str) -> Ta
         target: target.into(),
         sha256: sha256.into(),
         length: 7,
+        attest: None,
     }
 }
 
@@ -763,7 +764,7 @@ fn times_are_utc_seconds_both_ways() {
         "2027-13-01T00:00:00Z",
         "2027-\u{e9}1-15T08:00:00Z",
     ] {
-        assert!(wire::parse_time(bad).is_err(), "{bad}");
+        assert!(wire::parse_time(bad).is_err(), "{bad:?}");
     }
 }
 
@@ -792,7 +793,7 @@ fn release_times_keep_the_fixed_twenty_byte_grammar() {
         "0000-01-01T00:00:00Z",
         "",
     ] {
-        assert!(wire::parse_time(bad).is_err(), "{bad}");
+        assert!(wire::parse_time(bad).is_err(), "{bad:?}");
     }
 }
 
@@ -988,7 +989,7 @@ fn the_root_key_list_names_its_algorithm_per_key() {
         format!("p256:{}", p.public_hex()),
         format!("r:p256:{}", "02".to_string() + &p.public_hex()[2..66]),
     ] {
-        assert!(parse_release_keys(&bad).is_err(), "{bad}");
+        assert!(parse_release_keys(&bad).is_err(), "{bad:?}");
     }
 }
 
@@ -1022,5 +1023,78 @@ fn release_trust_names_no_serde_json() {
             !text.contains("serde_json"),
             "{file} names serde_json; JSON goes through busbar_contract::json (DEP-3)"
         );
+    }
+}
+
+fn gate_claim() -> Attest {
+    Attest {
+        backend: "fips".into(),
+        gates: [
+            ("crypto-graph".to_string(), "a".repeat(40)),
+            ("fips-verify".to_string(), "b".repeat(40)),
+        ]
+        .into(),
+    }
+}
+
+/// #260: the gate claim is signed in the target entry and read back exactly; the matched entry's
+/// claim, not another target's, is the one a verification returns.
+#[test]
+fn an_attested_target_round_trips_and_the_matched_entry_carries_its_claim() {
+    let w = World::new();
+    let mut here = entry(NAME, VERSION, PLUGIN_TARGET, &artefact());
+    here.attest = Some(gate_claim());
+    let elsewhere = entry(NAME, VERSION, "other-unknown-target", &artefact());
+    let doc = targets_doc(vec![here.clone(), elsewhere.clone()]);
+    let targets = seal_targets(&doc, &[&w.signer]);
+    let read = wire::read_targets(&targets).expect("an attested release manifest reads");
+    assert!(read.doc.targets.contains(&here) && read.doc.targets.contains(&elsewhere));
+    let keys = seal_keys(&keys_doc(&[&w.signer]), &[&w.kms]);
+    let v = w
+        .verify(&keys, &targets, &artefact(), checks())
+        .expect("the chain holds");
+    assert_eq!(v.attest, Some(gate_claim()));
+    assert_eq!(fips_attested(v.attest.as_ref(), "fips"), Ok(()));
+    assert!(fips_attested(v.attest.as_ref(), "software").is_err());
+    assert!(fips_attested(None, "fips").is_err());
+
+    let (keys, unattested) = w.release(&w.kms);
+    let v = w
+        .verify(&keys, &unattested, &artefact(), checks())
+        .expect("an unattested chain still holds");
+    assert_eq!(v.attest, None);
+}
+
+/// A malformed claim is a malformed signed document on every build: unknown field, bad backend,
+/// empty gates, a gate name or commit outside its grammar.
+#[test]
+fn a_malformed_gate_claim_is_refused_as_a_malformed_release_manifest() {
+    let good = wire::attest_value(&gate_claim());
+    assert_eq!(wire::read_attest(&good), Ok(gate_claim()));
+    let commit = "c".repeat(40);
+    for bad in [
+        json::json!({"backend": "fips", "gates": {"crypto-graph": commit}, "extra": 1}),
+        json::json!({"backend": "FIPS", "gates": {"crypto-graph": commit}}),
+        json::json!({"backend": "", "gates": {"crypto-graph": commit}}),
+        json::json!({"backend": "toolongname", "gates": {"crypto-graph": commit}}),
+        json::json!({"backend": "fips", "gates": {}}),
+        json::json!({"backend": "fips", "gates": {"Crypto_Graph": commit}}),
+        json::json!({"backend": "fips", "gates": {"crypto-graph": "abc123"}}),
+        json::json!({"backend": "fips", "gates": {"crypto-graph": "C".repeat(40)}}),
+        json::json!({"backend": "fips", "gates": {"crypto-graph": 7}}),
+        json::json!({"gates": {"crypto-graph": commit}}),
+        json::json!("fips"),
+    ] {
+        assert!(wire::read_attest(&bad).is_err(), "{bad:?}");
+        let mut signed = wire::targets_signed(&targets_doc(vec![entry(
+            NAME,
+            VERSION,
+            PLUGIN_TARGET,
+            &artefact(),
+        )]));
+        let path = format!("{NAME}/{VERSION}/{PLUGIN_TARGET}");
+        signed["targets"][&path]["custom"]["attest"] = bad.clone();
+        let envelope = wire::write_envelope(&signed, &[]).unwrap();
+        assert!(wire::read_targets(&envelope).is_err(), "{bad:?}");
     }
 }

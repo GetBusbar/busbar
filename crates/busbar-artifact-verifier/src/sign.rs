@@ -917,6 +917,11 @@ pub enum RejectKind {
     /// (`busbar_crypto::EXTERNAL_PLUGINS == false`, a FIPS build). No trust opt-in or allowlisted
     /// publisher admits it (`backend_admission`).
     ExternalCrypto,
+    /// Busbar's own verified release, on a crypto backend that admits no external plugin, whose
+    /// release seal does not attest that the crypto-graph and fips-verify gates ran for it for
+    /// this backend (#260). No trust opt-in admits it; a release re-signed with the gate claim
+    /// does (`backend_admission`).
+    CryptoUnattested,
 }
 
 impl RejectKind {
@@ -934,6 +939,7 @@ impl RejectKind {
             Self::RetiredKey => "retired_key",
             Self::Revoked => "revoked",
             Self::ExternalCrypto => "external_crypto",
+            Self::CryptoUnattested => "crypto_unattested",
         }
     }
 }
@@ -1035,6 +1041,7 @@ pub fn seal_test_artifact(root: &SigningKey, mut manifest: Manifest, artifact: &
             target: PLUGIN_TARGET.into(),
             sha256: sha256_hex(&canonical),
             length: canonical.len() as u64,
+            attest: None,
         }],
     };
     let keys_payload = wire::keys_signed(&keys);
@@ -1506,6 +1513,16 @@ const fn fips_backend_linked() -> bool {
     false
 }
 
+/// The linked crypto backend's name (`busbar_crypto::BACKEND`), the one a release attests its
+/// gates for. Under the [`FipsBackend`] test seam it is the FIPS backend's name, `fips`.
+fn linked_backend() -> &'static str {
+    if fips_backend_linked() {
+        "fips"
+    } else {
+        crypto::BACKEND
+    }
+}
+
 /// FIPS ADMISSION. On a backend that admits no external plugin, only a dropped-in plugin whose
 /// manifest verified against busbar's embedded release roots (`Verdict::Trusted { first_party:
 /// true }`; never the self-declared `publisher` string) passes. Everything else that phase 2
@@ -1517,13 +1534,20 @@ const fn fips_backend_linked() -> bool {
 /// refusal (AGREED l.474). The hard rejects (revoked, retired, below a floor) keep their own code. A compiled-in plugin never
 /// reaches here: it is built in the same build, against the same backend.
 ///
-/// GAP (#260, DES-1): busbar's release seal does not yet attest that the crypto-graph and
-/// fips-verify gates ran for the artefact; until it does, the first-party signature is the whole
-/// proof.
+/// The first-party signature says who released the artefact, not what was checked (#260, DES-1).
+/// So a first-party pass also needs its release seal to attest, in the matched target entry the
+/// release signers threshold-signed, that the crypto-graph and fips-verify gates ran for it for
+/// this binary's backend (`attest`, [`crate::release_trust::fips_attested`]); without that it is
+/// refused [`RejectKind::CryptoUnattested`]. This only narrows: it turns a first-party pass into a
+/// refusal and never the reverse, and a backend that admits external plugins never reads it.
 fn backend_admission(
     manifest: &Manifest,
     judged: Result<Verdict, Rejected>,
+    attest: Option<&crate::release_trust::Attest>,
 ) -> Result<Verdict, Rejected> {
+    if backend_admits_external() {
+        return judged;
+    }
     let stands = match &judged {
         Ok(verdict) => matches!(
             verdict,
@@ -1537,7 +1561,30 @@ fn backend_admission(
             RejectKind::Unsigned | RejectKind::Tampered | RejectKind::UnknownPublisher
         ),
     };
-    if stands || backend_admits_external() {
+    if stands {
+        if let Ok(Verdict::Trusted {
+            first_party: true, ..
+        }) = &judged
+        {
+            let backend = linked_backend();
+            if let Err(missing) = crate::release_trust::fips_attested(attest, backend) {
+                return Err(Rejected::new(
+                    RejectKind::CryptoUnattested,
+                    format!(
+                        "plugin '{}' version {} is busbar's own release, but {missing}: this \
+                         binary's crypto backend '{backend}' admits no external plugin \
+                         (EXTERNAL_PLUGINS is false, as in a FIPS build), so it loads a \
+                         first-party plugin only when its release seal attests that the {} gates \
+                         ran for it for this backend. No plugins.trust setting admits it. Install \
+                         busbar's FIPS release of the plugin (its release manifest re-signed with \
+                         the gate claim).",
+                        manifest.name,
+                        manifest.version,
+                        crate::release_trust::FIPS_GATES.join(" and "),
+                    ),
+                ));
+            }
+        }
         return judged;
     }
     let (how, trusted_keys) = match judged {
@@ -1743,6 +1790,7 @@ pub(crate) fn evaluate_against_with_evidence(
         expired_seal = keys.doc.expires <= checks.now || targets.doc.expires <= checks.now;
     }
     let mut verification = Verification::default();
+    let mut attest = None;
     let trusted_or_untrusted: Result<bool, Untrusted> = if manifest.publisher
         == FIRST_PARTY_PUBLISHER
     {
@@ -1804,6 +1852,7 @@ pub(crate) fn evaluate_against_with_evidence(
             crate::release_trust::PLUGIN_TARGET,
         ) {
             Ok((root, verified)) => {
+                attest = verified.attest;
                 verification = Verification {
                     root: Some(
                         verifier
@@ -1964,7 +2013,7 @@ pub(crate) fn evaluate_against_with_evidence(
             }
         }
     };
-    backend_admission(manifest, verdict)
+    backend_admission(manifest, verdict, attest.as_ref())
         .map(|verdict| (verdict, verification))
         .map_err(VerificationError::Refused)
 }

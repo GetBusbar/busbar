@@ -172,6 +172,9 @@ impl SkippedPlugin {
             RejectKind::AntiDowngrade => "below its version floor (anti-downgrade)",
             RejectKind::UntrustedFloored => "untrusted below floor",
             RejectKind::ExternalCrypto => "not busbar's own release, on a FIPS crypto backend",
+            RejectKind::CryptoUnattested => {
+                "first-party, but its release does not attest the FIPS gates"
+            }
         };
         let escaped = self.file.escape_debug().to_string();
         let mut file: String = escaped.chars().take(SKIP_LINE_FILE_CHARS).collect();
@@ -738,6 +741,7 @@ pub fn inventory(dir: &Path, policy: &TrustPolicy) -> Vec<InventoryEntry> {
                     RejectKind::VerificationUnavailable => "verification unavailable",
                     RejectKind::Unsigned => "unsigned",
                     RejectKind::ExternalCrypto => "not first-party (FIPS backend)",
+                    RejectKind::CryptoUnattested => "first-party (crypto unattested)",
                     RejectKind::Superseded => "superseded",
                     RejectKind::RetiredKey => "retired-key",
                     RejectKind::Revoked => "revoked",
@@ -746,7 +750,8 @@ pub fn inventory(dir: &Path, policy: &TrustPolicy) -> Vec<InventoryEntry> {
                 let status = match s.kind {
                     RejectKind::AntiDowngrade
                     | RejectKind::Revoked
-                    | RejectKind::ExternalCrypto => {
+                    | RejectKind::ExternalCrypto
+                    | RejectKind::CryptoUnattested => {
                         format!("REJECTED: {}", s.reason)
                     }
                     _ => format!("SKIPPED: {}", s.reason),
