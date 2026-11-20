@@ -356,7 +356,23 @@ pub fn refuse<K: Calls + ?Sized>(
     refusal: &ClientRefusal,
     effects: &dyn Effects,
 ) -> Vec<ToClient> {
-    rendered_refusal(calls, req, refusal, effects).unwrap_or_else(|| plain_refusal(refusal))
+    refuse_request(calls, req, &[], refusal, effects)
+}
+
+/// [`refuse`] for a request whose session the plane opened: after the REFUSAL record core lends one
+/// BODY record, the request body exactly as the plane's `request` was handed it (never a head field,
+/// so never a credential carrier), so a dialect that answers in the request's own terms renders the
+/// refusal as the answer to that request (a JSON-RPC error echoes the request's id, JSON-RPC 2.0
+/// section 5). A plane that reads only the REFUSAL finds it by its tag, as before; an empty body
+/// lends nothing.
+pub fn refuse_request<K: Calls + ?Sized>(
+    calls: &K,
+    req: &PlaneIn<'_>,
+    body: &[u8],
+    refusal: &ClientRefusal,
+    effects: &dyn Effects,
+) -> Vec<ToClient> {
+    rendered(calls, req, body, refusal, effects).unwrap_or_else(|| plain_refusal(refusal))
 }
 
 /// The plane's own rendering of a refusal (`render(RENDER_REFUSAL)`, arg = one REFUSAL record); `None` when it
@@ -368,8 +384,28 @@ pub fn rendered_refusal<K: Calls + ?Sized>(
     refusal: &ClientRefusal,
     effects: &dyn Effects,
 ) -> Option<Vec<ToClient>> {
+    rendered(calls, req, &[], refusal, effects)
+}
+
+/// [`rendered_refusal`], the request's `body` lent after the REFUSAL when it is not empty
+/// ([`refuse_request`]).
+fn rendered<K: Calls + ?Sized>(
+    calls: &K,
+    req: &PlaneIn<'_>,
+    body: &[u8],
+    refusal: &ClientRefusal,
+    effects: &dyn Effects,
+) -> Option<Vec<ToClient>> {
     let mut arg = Reply::new();
     encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text).ok()?;
+    if !body.is_empty() {
+        busbar_plugin_abi::records::Writer::put(
+            &mut arg,
+            busbar_plugin_abi::plane::tag::BODY,
+            body,
+        )
+        .ok()?;
+    }
     match render(calls, req, RENDER_REFUSAL, arg.as_bytes(), effects) {
         Ok(items) if !items.is_empty() => Some(items),
         Ok(_) => None,
