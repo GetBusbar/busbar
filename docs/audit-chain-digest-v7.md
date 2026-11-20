@@ -137,6 +137,21 @@ made for the answer, HTTP framing excluded.
 | 64 | `delivery_reason` | text | delivery tail |
 | 65 | `delivery_body_bytes` | number | delivery tail |
 
+### The minted-via tail
+
+Positions 66 and 67 follow the unit's other facts, after any delivery tail, ONLY
+when the unit was admitted on a credential core's issuer minted (OAUTH-CORE
+S14). A record without it has no minted-via tail; a verifier frames it exactly
+when the published record carries `minted_via_issuer`, whatever it carries of
+another tail. `minted_via_issuer` names the issuing provider (`oauth_as` for
+core's own issuer) and `minted_via_client` the client the credential was issued
+to, as the issuer states it.
+
+| Position | Field | Kind | Present |
+| --- | --- | --- | --- |
+| 66 | `minted_via_issuer` | text | minted-via tail |
+| 67 | `minted_via_client` | text | minted-via tail |
+
 ## Key representation and validation
 
 The rate-card key is represented and validated exactly as in V5 and V6:
@@ -159,8 +174,13 @@ UTF-8), the label count (u64, at most 8) and each label's `name` and `value`
 the record seals a delivery tail, the records tail is written first (empty if
 the record keeps neither user nor label), then `delivery_state` and
 `delivery_reason` (u32-length-prefixed UTF-8, the reason empty when `whole`)
-and `delivery_body_bytes` (u64). A reader rejects an unknown outcome, more than
-four attempts, a nonce of another length, more than eight labels, an empty
-records tail not followed by a delivery tail, an unknown delivery state or
-reason, a reason that disagrees with the state, truncation, trailing bytes or a
-mismatched tag/recipe. V5 and V6 records keep their original journal bytes.
+and `delivery_body_bytes` (u64). When the record seals a minted-via tail, the
+records tail is written first (empty if the record keeps neither user nor
+label), then the delivery tail if the record seals one, then the text
+`minted_via` (u32-length-prefixed UTF-8, which no delivery state is), then
+`minted_via_issuer` and `minted_via_client` (u32-length-prefixed UTF-8). A
+reader rejects an unknown outcome, more than four attempts, a nonce of another
+length, more than eight labels, an empty records tail not followed by a delivery
+or minted-via tail, an unknown delivery state or reason, a reason that disagrees
+with the state, a text after the delivery tail other than `minted_via`,
+truncation, trailing bytes or a mismatched tag/recipe. V5 and V6 records keep their original journal bytes.
