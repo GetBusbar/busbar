@@ -946,6 +946,7 @@ pub(super) async fn prepare_for(
                         carrier: seat.carrier.clone(),
                         intents: seat.intents.clone(),
                         models: Vec::new(),
+                        deadline: Some(deadline),
                     },
                     authority,
                 )

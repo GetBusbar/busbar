@@ -268,6 +268,7 @@ async fn serve(
                     carrier: seat.carrier.clone(),
                     intents: seat.intents.clone(),
                     models: members,
+                    deadline: Some(deadline),
                 })
                 .await
         } else {

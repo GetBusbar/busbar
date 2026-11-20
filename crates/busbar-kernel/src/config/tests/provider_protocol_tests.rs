@@ -52,11 +52,12 @@ fn a_protocol_an_admitted_plane_declares_resolves() {
 /// A protocol no admitted plane declares is refused at resolve, naming the supported ones.
 #[test]
 fn a_protocol_no_admitted_plane_declares_is_refused_naming_the_supported_ones() {
-    let planes = [plane_declaring(&["anthropic", "openai"])];
+    // docs/errors/1.6/BUSBAR-3126.md states the line: the words sorted.
+    let planes = [plane_declaring(&["openai", "anthropic"])];
     let errors = resolve("nope", &planes).expect_err("an undeclared protocol is refused");
     assert!(
         errors.iter().any(|e| e.contains(
-            "provider 'mock' uses unknown protocol 'nope' (supported: anthropic, openai)"
+            "provider 'mock' has unknown protocol 'nope': must be one of: anthropic, openai"
         )),
         "{errors:?}"
     );
