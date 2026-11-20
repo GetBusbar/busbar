@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use busbar_contract::crypto::ed25519::SigningKey;
-use busbar_contract::json::{json, Value};
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{bearer, post_json, send, Deployment, Node, WAIT};
 
 /// The registered agent.
@@ -96,14 +96,15 @@ fn signed_card(signer: &SigningKey) -> Value {
 }
 
 /// The first string at member `name`, at any depth of `value`.
-fn find_str<'v>(value: &'v serde_json::Value, name: &str) -> Option<&'v str> {
-    match value {
-        serde_json::Value::Object(map) => map
-            .get(name)
-            .and_then(serde_json::Value::as_str)
-            .or_else(|| map.values().find_map(|inner| find_str(inner, name))),
-        serde_json::Value::Array(items) => items.iter().find_map(|inner| find_str(inner, name)),
-        _ => None,
+fn find_str<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
+    if let Some(map) = value.as_object() {
+        map.get(&name)
+            .and_then(Value::as_str)
+            .or_else(|| map.iter().find_map(|(_, inner)| find_str(inner, name)))
+    } else if let Some(items) = value.as_array() {
+        items.iter().find_map(|inner| find_str(inner, name))
+    } else {
+        None
     }
 }
 
@@ -192,14 +193,13 @@ impl Agent {
                         common::upstream::respond(&mut conn, 404, &"{}");
                         return;
                     }
-                    let request: serde_json::Value =
-                        serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                    let request = busbar_contract::json::parse_value(&body).unwrap_or_default();
                     let rpc = request.get("jsonrpc").is_some();
                     let method = request["method"].as_str().unwrap_or_default().to_owned();
                     let id = request["id"].clone();
                     let answer = if method == "SendMessage" || method == "message/send" {
                         sent.fetch_add(1, Ordering::SeqCst);
-                        serde_json::json!({
+                        json!({
                             "jsonrpc": "2.0",
                             "id": id,
                             "result": { "task": {
@@ -214,18 +214,18 @@ impl Agent {
                         held.lock()
                             .expect("the registrations")
                             .push(String::from_utf8_lossy(&body).into_owned());
-                        let config = serde_json::json!({
+                        let config = json!({
                             "taskId": FAR,
                             "id": format!("busbar-{FAR}"),
                             "url": find_str(&request, "url").unwrap_or_default(),
                         });
                         if rpc {
-                            serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": config })
+                            json!({ "jsonrpc": "2.0", "id": id, "result": config })
                         } else {
                             config
                         }
                     } else {
-                        serde_json::json!({
+                        json!({
                             "jsonrpc": "2.0",
                             "id": id,
                             "error": { "code": -32601, "message": format!("method {method:?} is not scripted") },
@@ -453,7 +453,7 @@ fn tunnel(mut client: TcpStream, to: u16, seen: &Mutex<Vec<String>>) {
 fn boot(tag: &str, agent: &Agent, root: &str, proxy: &Proxy, hook: &Webhook) -> (Node, String) {
     let deployment = Deployment::new(tag);
     let public = format!("https://127.0.0.1:{}", deployment.data);
-    let ca = serde_json::to_string(&hook.ca_pem).expect("a YAML-compatible PEM string");
+    let ca = busbar_contract::json::to_string(&hook.ca_pem).expect("a YAML-compatible PEM string");
     let node = deployment
         .public_url_override(&public)
         .section(&format!(
@@ -484,7 +484,7 @@ fn connect_and_approve(node: &Node) {
             None,
         );
         assert_eq!(reply.status, 200, "connect reports: {}", reply.text());
-        serde_json::from_slice::<serde_json::Value>(&reply.body)
+        busbar_contract::json::parse_value(&reply.body)
             .unwrap_or_else(|_| panic!("connect answers JSON: {}", reply.text()))
     };
     let report = connect();
@@ -518,14 +518,14 @@ fn connect_and_approve(node: &Node) {
 
 /// One JSON-RPC request to [`AGENT`] through the data listener: the status, the answer as JSON (null
 /// when it is not) and its text.
-fn rpc(node: &Node, token: &str, body: &serde_json::Value) -> (u16, serde_json::Value, String) {
+fn rpc(node: &Node, token: &str, body: &Value) -> (u16, Value, String) {
     let reply = post_json(
         node.data,
         &format!("/a2a/agents/{AGENT}"),
         token,
         body.to_string().as_bytes(),
     );
-    let answer = serde_json::from_slice(&reply.body).unwrap_or(serde_json::Value::Null);
+    let answer = busbar_contract::json::parse_value(&reply.body).unwrap_or_default();
     (reply.status, answer, reply.text())
 }
 
@@ -562,7 +562,7 @@ fn queued_push(tag: &str, status: u16) -> Queued {
     let (status, answer, text) = rpc(
         &node,
         &token,
-        &serde_json::json!({
+        &json!({
             "jsonrpc": "2.0",
             "id": 1,
             "method": "SendMessage",
@@ -595,7 +595,7 @@ fn queued_push(tag: &str, status: u16) -> Queued {
     let (status, answer, text) = rpc(
         &node,
         &token,
-        &serde_json::json!({
+        &json!({
             "jsonrpc": "2.0",
             "id": 2,
             "method": "CreateTaskPushNotificationConfig",
@@ -621,7 +621,7 @@ fn queued_push(tag: &str, status: u16) -> Queued {
     // 4. Busbar registers its own callback with the agent, under the task's token; the agent never
     // sees the caller's webhook or credential.
     let registration = agent.registration();
-    let registered: serde_json::Value = serde_json::from_str(&registration)
+    let registered = busbar_contract::json::parse_value(registration.as_bytes())
         .unwrap_or_else(|_| panic!("the registration is JSON: {registration}"));
     let callback = format!("{public}/a2a/push");
     assert_eq!(
@@ -644,7 +644,7 @@ fn queued_push(tag: &str, status: u16) -> Queued {
     );
 
     // 5. The agent pushes an event to Busbar's callback: it is taken, and the push queued.
-    let event = serde_json::json!({ "task": {
+    let event = json!({ "task": {
         "id": FAR,
         "contextId": "ctx-far-1",
         "status": { "state": "TASK_STATE_INPUT_REQUIRED" },
@@ -714,8 +714,8 @@ fn e2e_push_delivery_an_agents_push_is_one_post_to_the_callers_webhook() {
         "the caller's credential rides the delivery: {head}"
     );
     let text = String::from_utf8_lossy(body).into_owned();
-    let note: serde_json::Value =
-        serde_json::from_slice(body).unwrap_or_else(|_| panic!("the notification is JSON: {text}"));
+    let note = busbar_contract::json::parse_value(body)
+        .unwrap_or_else(|_| panic!("the notification is JSON: {text}"));
     assert_eq!(
         note["task"]["id"].as_str(),
         Some(queued.ours.as_str()),
