@@ -3,8 +3,6 @@
 
 //! THE CONNECTION TABLE, lowered: [`crate::conn::Conns`] as a `#[repr(C)]` table of host slots.
 
-use std::os::raw::c_void;
-
 use crate::abi::shared::{DeclStr, WireField};
 use crate::conn::ConnError;
 
@@ -83,14 +81,6 @@ impl RawConnOutcome {
             _ => Err(ConnError::Fault),
         }
     }
-}
-
-/// The host's context for ONE plugin instance: opaque to the plugin, handed back on every call.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct ConnCtx {
-    /// The host's per-instance state; never dereferenced by a plugin.
-    pub ptr: *mut c_void,
 }
 
 /// [`OpenDesc`], borrowed for the call.
