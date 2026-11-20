@@ -377,6 +377,83 @@ agents: {}
     assert!(out.ends_with("agents: {}\n"), "{out}");
 }
 
+/// RULES A6 (migrate, never refuse; LINE-T4, card R32 job 72805: a 1.5.5 document refused VERIFY at
+/// `models.test-model.provider`): the chain removes root `models:` and `pools:` and adds the plane
+/// block that holds them at `models:`'s position. That is a removal and an addition, not a rename
+/// of `models:`: the removed entries take their lines, the block lands after `providers:`, and
+/// every other line keeps its bytes.
+#[test]
+fn a_root_moved_into_a_plane_block_at_its_position_is_removed_and_added() {
+    let source = "\
+listen: x   # data
+providers:
+  mock:
+    api_key: none
+models:
+  test-model:
+    provider: mock
+pools:
+  pool-a:
+    members:
+      - model: test-model
+";
+    let before = tree_of(source);
+    let planned = tree_of(
+        "\
+listen: x
+providers:
+  mock:
+    api_key: none
+llm:
+  models:
+    test-model:
+      provider: mock
+  pools:
+    pool-a:
+      members:
+        - name: test-model
+",
+    );
+    let written = rewrite(source, &before, &planned, "config.yaml").unwrap();
+    assert!(yaml::same_tree(&tree_of(&written), &planned), "{written}");
+    assert!(
+        written.starts_with("listen: x   # data\nproviders:\n  mock:\n    api_key: none\nllm:\n"),
+        "{written}"
+    );
+}
+
+/// RULES A6 (LINE-T4, card R32 job 72805: the stamped default config refused VERIFY at
+/// `tools.authorization_servers`): a key the chain moves into a new sibling written at its position
+/// (`authorization_servers:` under `resource:`) is removed and the sibling added; the kept key and
+/// its comment keep their bytes.
+#[test]
+fn a_key_moved_into_a_new_sibling_at_its_position_is_removed_and_added() {
+    let source = "\
+tools:
+  canonical_uri: \"http://127.0.0.1:1/mcp\"   # the audience
+  authorization_servers: [\"http://127.0.0.1:2\"]
+agents: {}
+";
+    let before = tree_of(source);
+    let planned = tree_of(
+        "\
+tools:
+  canonical_uri: \"http://127.0.0.1:1/mcp\"
+  resource:
+    authorization_servers: [\"http://127.0.0.1:2\"]
+agents: {}
+",
+    );
+    let written = rewrite(source, &before, &planned, "config.yaml").unwrap();
+    assert!(yaml::same_tree(&tree_of(&written), &planned), "{written}");
+    assert!(
+        written
+            .starts_with("tools:\n  canonical_uri: \"http://127.0.0.1:1/mcp\"   # the audience\n"),
+        "{written}"
+    );
+    assert!(written.ends_with("agents: {}\n"), "{written}");
+}
+
 // ---- rewrite: the operator's text edited to a planned tree --------------------------------------
 
 fn tree_of(text: &str) -> yaml::Value {

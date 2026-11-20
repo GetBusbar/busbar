@@ -18,6 +18,7 @@ use crate::native_listener_fixture::{
     llm_lane_units, plane_deployment, retired, with_native_fixture, with_native_fixture_serving,
     NativeFixture, RateCard, ScriptedUpstream, CHAT_ANSWER, MODEL, POOL, SERVING_POOL,
 };
+use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
 
 /// How long a count the money book settles after the answer is given to arrive: the bound the
 /// fixture's own waits use.
