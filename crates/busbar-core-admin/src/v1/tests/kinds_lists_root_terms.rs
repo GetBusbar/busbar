@@ -5,6 +5,7 @@
 //! `/kinds` names each plane's root config term from its own declaration (core holds no list of
 //! them), and `/usage` reports counts per declared class, with no token fields of its own.
 
+use busbar_contract::json::JsonValueTrait as _;
 use busbar_kernel::plane_driver::registry::PlaneDeclaration;
 
 /// A planted plane declaring `term` as its one root config term.

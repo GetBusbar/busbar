@@ -39,9 +39,7 @@ pub(crate) fn drop_owned_lines(owned: &[Box<str>], fields: &mut Vec<(String, Vec
         return;
     }
     fields.retain_mut(|(name, value)| {
-        let own = owned
-            .iter()
-            .any(|line| name.eq_ignore_ascii_case(line));
+        let own = owned.iter().any(|line| name.eq_ignore_ascii_case(line));
         if own {
             drop(busbar_contract::secure::SecureVec::from(std::mem::take(
                 value,
@@ -355,5 +353,4 @@ mod tests {
         }
         assert_eq!(Message::of_flags(MSG_TEXT | MSG_BINARY), None);
     }
-
 }

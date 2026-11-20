@@ -116,7 +116,10 @@ fn fixture_dir(tag: &str) -> PathBuf {
 struct Destination {
     name: &'static str,
     port: u16,
+    /// The registration pin (`cert_spki`): `sha256/<base64>` of the SubjectPublicKeyInfo.
     pin: String,
+    /// The same key as core's `tls.pin_spki` writes it: `sha256:<64 hex>`.
+    spki: String,
     ca_pem: String,
 }
 
@@ -169,7 +172,7 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
         keyed.push_str(&format!(
             "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n    tls:\n      pin_spki: [\"{pin}\"]\n      trust: {ca}\n",
             name = d.name,
-            pin = d.pin,
+            pin = d.spki,
             ca = yaml_text(&d.ca_pem),
         ));
         models.push_str(&format!(
@@ -443,14 +446,19 @@ impl Ca {
 struct Leaf {
     key: rcgen::KeyPair,
     pin: String,
+    spki: String,
 }
 
 impl Leaf {
     fn new() -> Leaf {
         use rcgen::PublicKeyData as _;
         let key = rcgen::KeyPair::generate().expect("a leaf key");
-        let pin = busbar_contract::transport::trust::key_pin(&key.subject_public_key_info());
-        Leaf { key, pin }
+        let der = key.subject_public_key_info();
+        let pin = busbar_contract::transport::trust::key_pin(&der);
+        let mut h = busbar_contract::crypto::Sha256::new();
+        h.update(&der);
+        let spki = format!("sha256:{}", hex::encode(h.finish()));
+        Leaf { key, pin, spki }
     }
 }
 
