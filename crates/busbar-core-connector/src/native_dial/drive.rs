@@ -512,7 +512,7 @@ impl NativeConnection {
         destination_accepts: bool,
     ) -> Result<SecureVec, NativeFailure> {
         if self.located.carrier == busbar_plugin_abi::plane::CARRIER_WEBSOCKET {
-            crate::outbound::ws::drop_handshake_lines(&mut head.fields);
+            crate::outbound::upgraded::drop_handshake_lines(&mut head.fields);
         }
         let slots = match handed_back {
             Some(slots) => slots,
