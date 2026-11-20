@@ -2227,6 +2227,12 @@ mod native_unit_records;
 #[path = "tests/native_opens_no_money.rs"]
 mod native_opens_no_money;
 
+/// MONEY, LEDGER F-8 (PROOF-107): a full journal is answered durability unavailable, never a
+/// silent close of the caller's connection, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_full_journal.rs"]
+mod native_full_journal;
+
 #[cfg(all(test, unix))]
 #[test]
 fn root_listeners_keep_the_connector_connection_bound() {
