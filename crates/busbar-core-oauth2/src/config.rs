@@ -162,21 +162,22 @@ pub struct StaticClientJwk {
     pub d: Option<String>,
 }
 
-/// Why an `oauth_as:` block was refused at boot. Every arm names the field and what a correct value
-/// looks like, because an operator reading "invalid oauth_as config" cannot act on it.
+/// Why the issuer's identity or its `oauth_as:` block was refused. Every arm names the field and
+/// what a correct value looks like, because an operator reading "invalid oauth_as config" cannot
+/// act on it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AsCfgError {
-    /// `issuer` is empty.
-    MissingIssuer,
-    /// `issuer` is not an absolute `http(s)` URL.
-    IssuerNotAbsolute(String),
-    /// `issuer` carries a query or a fragment. RFC 8414 §2 makes the issuer a URL with no query and
-    /// no fragment, and it is compared for exact equality, so normalising one away here would hand
-    /// back a string that no longer equals what a client discovered.
-    IssuerHasQueryOrFragment(String),
-    /// `issuer` ends in `/`. A trailing slash makes `{issuer}/token` into `{issuer}//token`, which
-    /// is a different path, and the RFC 9207 `iss` comparison is byte-for-byte.
-    IssuerHasTrailingSlash(String),
+    /// `public_url` is not an absolute `http(s)` origin with no path, query or fragment. Every
+    /// issuer path is fixed under that origin, and RFC 8414 section 2 compares the issuer for
+    /// exact equality, so nothing is normalised away.
+    PublicUrlNotAnOrigin(String),
+    /// The 1.6-dev `oauth_as.issuer` names another identity than `public_url`: `(issuer,
+    /// public_url)`. Serving under `public_url` would change an identity clients already
+    /// discovered, so nothing is served until the two agree.
+    IssuerDiffers(String, String),
+    /// `oauth_as.issuer` is written and `public_url` is not: the identity it names has no origin
+    /// this deployment serves.
+    IssuerWithoutPublicUrl(String),
     /// `default_grant` names a scope that is not a legal RFC 6749 §3.3 scope token.
     ScopeNotAToken(String),
     /// A token lifetime is zero or past its ceiling: `field`, the value, and the ceiling.
