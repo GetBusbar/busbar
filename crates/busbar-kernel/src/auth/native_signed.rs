@@ -107,16 +107,9 @@ pub fn coverage(
     }
 }
 
-/// A request as it was received: the one source of the bytes that are verified and, after that,
-/// parsed.
-pub trait Received {
-    /// The body, byte for byte as it arrived.
-    fn raw_body(&self) -> &[u8];
-}
-
 /// How a replay claim ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Claim {
+enum Claim {
     /// The first sighting.
     Won,
     /// Seen before, on this replica or another.
