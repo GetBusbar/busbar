@@ -194,7 +194,7 @@ pub(crate) fn plan_for_validate(
         )
     };
     let migrated = env(MIGRATED_ENV).is_some();
-    let Some(plan) = plan_text_as(
+    let Some(mut plan) = plan_text_as(
         config,
         &text,
         (migrated, providers_flag, ignore_overlay),
@@ -206,6 +206,10 @@ pub(crate) fn plan_for_validate(
     else {
         return Ok(Vec::new());
     };
+    // The 1.5.5 admin token reference becomes boot's `settings: {sha256}` shape without being
+    // resolved (no secret instance is open here), so the planned document is one the strict read
+    // takes, as boot's write makes it.
+    plan.judge_operator_tokens().map_err(text_of)?;
     let mut lines: Vec<String> = plan
         .report()
         .iter()
