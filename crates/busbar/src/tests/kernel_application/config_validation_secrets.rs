@@ -108,3 +108,29 @@ fn a_1_5_token_is_refused_with_the_settings_remedy_by_actual_validate() {
         "the refusal is the token: remedy, not an unresolved secret; got: {refused}"
     );
 }
+
+/// OP-X2 (moved from the secret-file plugin's tests: it exercises core's config validation, not the plugin): a
+/// provider credential that names the file secret module with an empty `settings.path` is refused by validate,
+/// and the refusal names the field, the module and the non-empty rule.
+#[test]
+fn validate_rejects_an_empty_canonical_file_secret_ref() {
+    use crate::distribution::config_validation_application::{
+        make_provider, make_root_cfg, proto_a, validate,
+    };
+    use std::collections::HashMap;
+    let empty_file: config::SecretRef =
+        busbar_contract::yaml::from_str("{ module: file, settings: { path: \"\" } }")
+            .expect("canonical empty-path file ref deserializes");
+    let mut providers = HashMap::new();
+    let mut provider = make_provider(proto_a(), "https://api.acme.example.com", "IGNORED");
+    provider.api_key = empty_file;
+    providers.insert("acme".to_string(), provider);
+    let errs = validate(&make_root_cfg(providers, HashMap::new(), HashMap::new()))
+        .expect_err("an empty canonical file path must fail validation");
+    assert!(
+        errs.iter().any(|e| e.contains("providers.acme.api_key")
+            && e.contains("'file'")
+            && e.to_lowercase().contains("non-empty")),
+        "expected a non-empty settings.path error naming providers.acme.api_key; got: {errs:?}"
+    );
+}

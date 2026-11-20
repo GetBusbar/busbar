@@ -59,7 +59,7 @@ mod image {
     use busbar_plugin_abi::need::need::secret;
     use busbar_plugin_abi::need::{ChainBytes, SecretHandle};
     use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{Out, Records, Reply};
+    use busbar_plugin_abi::records::{Out, Records, Reply, Writer};
     use busbar_plugin_abi::store as wire;
     use busbar_plugin_abi::Store;
 
