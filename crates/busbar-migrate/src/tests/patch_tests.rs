@@ -56,11 +56,11 @@ fn module(word: &str) -> Value {
 /// schema orders before it, at the siblings' indentation; nothing else moves.
 #[test]
 fn an_added_key_lands_at_the_schema_position() {
-    let source = "# keys\nlisten: x\nmodels: {}   # none yet\n\nsecurity: {}\n";
+    let source = "# keys\nlisten: x\nadmin_listen: y   # none yet\n\nsecurity: {}\n";
     let out = patched(source, |root| schema_insert(root, "store", module("m"))).unwrap();
     assert_eq!(
         out,
-        "# keys\nlisten: x\nmodels: {}   # none yet\nstore:\n  module: m\n\nsecurity: {}\n"
+        "# keys\nlisten: x\nadmin_listen: y   # none yet\nstore:\n  module: m\n\nsecurity: {}\n"
     );
     // A nested entry lands after its preceding sibling, at that sibling's indentation.
     let source = "auth:\n    chain: [sso]   # one\n\nmodels: {}\n";
@@ -168,6 +168,65 @@ fn an_edit_the_writer_cannot_place_is_refused_verify() {
     .unwrap_err();
     assert_eq!(refused.word(), "VERIFY", "{refused}");
     assert!(refused.to_string().contains("`pools.0`"), "{refused}");
+}
+
+/// RULES A6 (migrate, never refuse; TABLE-47): a flow mapping written as an item of a block
+/// sequence (`- { model: m }`, the 1.5.5 member spelling) whose keys the chain changes is
+/// re-emitted in place in flow style, its unchanged scalars copied from their source slices; every
+/// other line keeps its bytes.
+#[test]
+fn a_flow_item_of_a_block_sequence_is_rewritten_in_place() {
+    let source = "\
+models:
+  test-model:
+    provider: mock
+pools:
+  pool-a:   # the one pool
+    members:
+      - { model: test-model }
+      - { model: other, weight: 'w 2' }   # second
+      - plain
+";
+    let mut planned = None;
+    let out = patched(source, |root| {
+        let Some(Value::Map(pools)) = root.get_key_mut("pools") else {
+            panic!("pools")
+        };
+        let Some(Value::Map(pool)) = pools.get_key_mut("pool-a") else {
+            panic!("pool-a")
+        };
+        let Some(Value::Array(members)) = pool.get_key_mut("members") else {
+            panic!("members")
+        };
+        for member in members.iter_mut() {
+            let Some(fields) = member.as_mapping_mut() else {
+                continue;
+            };
+            for (key, _) in fields.iter_mut() {
+                if key.as_str() == Some("model") {
+                    *key = Value::from("name");
+                }
+            }
+        }
+        planned = Some(Value::Map(root.clone()));
+    })
+    .unwrap();
+    assert_eq!(
+        out,
+        "\
+models:
+  test-model:
+    provider: mock
+pools:
+  pool-a:   # the one pool
+    members:
+      - {name: test-model}
+      - {name: other, weight: 'w 2'}   # second
+      - plain
+"
+    );
+    let reread: Value = yaml::from_str(&out).unwrap();
+    assert!(yaml::same_tree(&reread, &planned.unwrap()), "proof one");
 }
 
 // ---- rewrite: the operator's text edited to a planned tree --------------------------------------

@@ -286,7 +286,15 @@ fn deployment_plane_property_without_reach_refuses_even_when_an_image_admits_it(
 
 #[test]
 fn no_descriptor_authority_or_incompatible_pool_is_a_configuration_refusal() {
-    assert!(refused(CATALOG, DEPLOY, &[]).contains("no configured provider plane"));
+    // No provider plane admitted: the `pools:` block is an opaque plane block core reads no member
+    // from (ROOT-TERM-CUT), and no plane owns the provider's descriptor options, so the catalog
+    // entry is judged whole and its plane-only option is refused.
+    let none = refused(CATALOG, DEPLOY, &[]);
+    assert!(
+        none.contains("providers.yaml: providers.p: unknown field")
+            && none.contains("no loaded plane speaks this provider's dialect"),
+        "{none}"
+    );
     let separate = [
         plane("a", &["wire-a"], SCHEMA),
         plane("b", &["wire-b"], SCHEMA),
