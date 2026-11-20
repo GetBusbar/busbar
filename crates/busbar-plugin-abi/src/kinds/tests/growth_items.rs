@@ -285,6 +285,16 @@ fn legacy_class() {
     }
 }
 
+/// DESIGN-REFINE section 14: a route's entry-span name, the next free number after LG_CLASS.
+#[test]
+fn plane_route_span() {
+    use plane::tag as p;
+    assert_eq!(p::D_ROUTE_SPAN, 0x01AB);
+    assert!(is_describe(p::D_ROUTE_SPAN) && p::LIST.contains(&p::D_ROUTE_SPAN));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_ROUTE_SPAN));
+    assert_ne!(p::D_ROUTE_SPAN, p::LG_CLASS);
+}
+
 /// DESIGN-REVIEW E01-C11: the member-group position, beside D_UPSTREAM_PATH in the wide describe range.
 #[test]
 fn group_path() {
