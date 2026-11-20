@@ -132,7 +132,7 @@ impl ConnectorPushSink {
 }
 
 /// A `Retry-After` the receiver stated as delta-seconds (RFC 9110 §10.2.3); an HTTP-date or anything else is none.
-fn retry_after(headers: &[(Box<str>, busbar_contract::secure::SecureVec)]) -> Option<u64> {
+pub(super) fn retry_after(headers: &[(Box<str>, busbar_contract::secure::SecureVec)]) -> Option<u64> {
     let (_, value) = headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))?;
