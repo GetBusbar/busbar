@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use crate::cost::{
-    measurement_lane, split_measurement_lane, Author, PriceEntryDraft, ClassPrice, History,
-    LaneClass, RateCard,
+    measurement_lane, split_measurement_lane, Author, ClassPrice, History, LaneClass,
+    PriceEntryDraft, RateCard,
 };
 
 #[test]

@@ -30,7 +30,7 @@ fn configured(policy_epoch: u64) -> busbar_kernel_ledger::cost::Author {
 
 #[test]
 fn audit_rate_card_provenance_keeps_the_actual_key_across_peer_insertion() {
-    use busbar_kernel_ledger::cost::{Author, PriceEntryDraft, EntryKey, History};
+    use busbar_kernel_ledger::cost::{Author, EntryKey, History, PriceEntryDraft};
     let card = crate::root::kernel::card_from_config(
         std::iter::empty::<(&str, busbar_contract::billing::RawTierRates)>(),
         0,

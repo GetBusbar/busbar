@@ -98,7 +98,7 @@ fn the_journals_cards_migrate_under_time_keys_and_collapse_duplicates() {
 fn the_migration_prices_every_instant_as_devs_rebuild_did_with_a_refused_correction() {
     for keyed in [false, true] {
         use crate::root::kernel::{
-            card_from_raw, PriceTableApplied, PriceTableForm, CorrectionBase, RootHistory,
+            card_from_raw, CorrectionBase, PriceTableApplied, PriceTableForm, RootHistory,
         };
         use crate::root::units_admin::{amendment_body, AmendmentRecord};
         let applied = |card: &CardFields, from: u64, at: u64| {

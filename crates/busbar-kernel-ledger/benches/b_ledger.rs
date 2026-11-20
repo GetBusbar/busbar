@@ -21,7 +21,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use busbar_kernel_ledger::cost::{Author, PriceEntryDraft, History, RateCard, RawRateEra};
+use busbar_kernel_ledger::cost::{Author, History, PriceEntryDraft, RateCard, RawRateEra};
 use busbar_kernel_ledger::usage::FeeEras;
 
 #[cfg(not(target_env = "msvc"))]
