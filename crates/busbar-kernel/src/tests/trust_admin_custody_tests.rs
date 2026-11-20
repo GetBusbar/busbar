@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use busbar_contract::services::codes::service as svc;
-use busbar_contract::services::{Caller, HostServices, Later, Ran, Stored, TrustKeyRef};
+use busbar_contract::services::{Caller, Later, Ran, Stored, TrustKeyRef};
 
 use super::{InstanceFacts, KernelServices};
 use crate::trust::book::{Reviewed, Ruling, TrustBook};
