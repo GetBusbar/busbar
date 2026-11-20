@@ -462,9 +462,7 @@ impl CredentialMeta {
 /// The owned secret allocation is erased on drop, including hydrated rows and decoded mint
 /// requests. This does not erase copies made by a caller or a serializer's internal scratch.
 ///
-/// DOES carry `Serialize`/`Deserialize` — this is the successor to `AwsCredential` (which also
-/// carried the plaintext secret and also derived serde), not to the old `AwsKeyEntry` (a purely
-/// in-memory type that withheld it): persisted records use JSON over a
+/// DOES carry `Serialize`/`Deserialize`: persisted records use JSON over a
 /// ptr+len boundary (see `plugin-abi`), and this type is exactly what a backend both persists and
 /// returns across that wire, so the derive is load-bearing, not optional. The leak surface this
 /// closes is DEBUG-LOGGING (`tracing` records via `Debug`, never serde), so that is where the
