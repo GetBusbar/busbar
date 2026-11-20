@@ -66,16 +66,17 @@ pub struct WalkPlan {
     pub(crate) walks: Vec<WalkBinding>,
 }
 
-/// The configured native seat and the one pool its actual egress walk can inspect and constrain.
+/// The configured native seat and its registration pool (the walk named like the seat, if any).
 /// Routes are the exact admitted PlanePort route ids. Native seats currently have no container
 /// authority; a container attachment therefore refuses construction rather than disappearing.
+/// The pools a request may select are exactly the walks frozen in the seat's tables: the
+/// registration pool and every walk of the seat's own provider catalog.
 pub struct SeatScope {
     pub section: String,
     pub routes: Vec<u32>,
     pub pool: Option<String>,
 }
 
-/// Complete per-seat policy, frozen before the driver or any tick worker is published.
 /// Complete per-seat policy, frozen before the driver or any tick worker is published.
 pub struct Bindings {
     pub(crate) scope: SeatScope,
