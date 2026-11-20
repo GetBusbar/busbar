@@ -31,7 +31,11 @@ fn module_of(entry: &Value) -> Option<&str> {
 /// 1d: one report line for each instance of `resolved` whose `module:` word no installed plugin
 /// answers to. `modules` is `None` when the boot cannot list them: nothing is reported, and the
 /// boot's own unknown-module refusal speaks. The document is not changed.
-pub(crate) fn report_plugins(resolved: &Value, modules: Option<&[String]>, report: &mut Vec<String>) {
+pub(crate) fn report_plugins(
+    resolved: &Value,
+    modules: Option<&[String]>,
+    report: &mut Vec<String>,
+) {
     let Some(modules) = modules else {
         return;
     };

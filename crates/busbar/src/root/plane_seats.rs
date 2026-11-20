@@ -1067,8 +1067,10 @@ fn channels_of(
 /// `insecure_transport.accept` (`InstanceSpec.limits.accept`).
 ///
 /// # Errors
-/// An upstream states a TLS check this path cannot enforce, or the connection table refused a member's need or
-/// anchors: the plane does not open (a configured upstream is never silently unreachable or unchecked).
+/// An upstream states a TLS check this path cannot enforce, its `tls.client_identity` does not resolve through
+/// custody to a certificate chain and its key, or the connection table refused a member's need or anchors (its
+/// client identity among them): the plane does not open (a configured upstream is never silently unreachable,
+/// unchecked, or stripped of the identity it is configured to present).
 pub(crate) fn compose(
     shared: &SeatShared,
     instance: &str,

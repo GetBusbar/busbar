@@ -1329,3 +1329,112 @@ mod native_route_plan {
         }
     }
 }
+
+/// THE UNIT ID IS THE REQUEST ID (ADMIN-API-1.6 §3.4, C5): the data plane stamps every answer,
+/// whole, streamed or refused, with the node-qualified id its sealed record carries as `unit`
+/// (`Node::unit_id`: the node the bound book seals as, this process's boot nonce, the unit's key);
+/// an upstream `x-request-id` a plane forwards is replaced, a request that opened no unit is
+/// stamped with nothing, and two nodes or a restart never share one id. The answers are built by
+/// the builders the mount and the native data listener answer with, and stamped by the one
+/// function both call.
+#[tokio::test]
+async fn record_unit_is_request_id() {
+    const NODE: u64 = 0x0123_4567_89ab_cdef;
+    let key = busbar_contract::UnitKey::new(42);
+    let store = crate::root::durability::tests::NativeFixture::new(NODE).await;
+    let book = Arc::new(Mutex::new(store.book().await));
+    let node = crate::root::plane_node::Node::new();
+    assert_eq!(node.unit_id(key), None, "no book is bound: no node seals the unit");
+    node.bind_book(Arc::clone(&book));
+    let id = node.unit_id(key).expect("a bound node names its units");
+    let nonce = busbar_kernel::snapshot::boot_nonce();
+    let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    let canonical = format!("node_0123456789abcdef.{hex}.42");
+    assert_eq!(id.to_string(), canonical);
+    let sealed_as = book
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .record
+        .node();
+    assert_eq!(
+        Some(id),
+        busbar_kernel_audit::UnitId::of(sealed_as, nonce, key.get()),
+        "the id the unit's sealed record carries"
+    );
+
+    let forwarded = || {
+        vec![
+            (b"content-type".to_vec(), b"application/json".to_vec()),
+            (b"x-request-id".to_vec(), b"upstream-forwarded".to_vec()),
+            (b"x-request-id".to_vec(), b"upstream-second".to_vec()),
+        ]
+    };
+    let stamped = |response: &PlaneResponse| -> Vec<String> {
+        response
+            .headers()
+            .get_all("x-request-id")
+            .iter()
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Whole.
+    let mut whole = response_of(vec![
+        ToClient::Head {
+            status: 200,
+            fields: forwarded(),
+        },
+        ToClient::Body(b"ok".to_vec()),
+        ToClient::End,
+    ]);
+    stamp_request_id(whole.headers_mut(), Some(id));
+    assert_eq!(stamped(&whole), vec![canonical.clone()], "whole");
+    assert_eq!(whole.headers()["content-type"], "application/json");
+
+    // Streamed: the head the plane wrote first, the body after it.
+    let (sink, head, body) = pipe();
+    assert!(sink.items(vec![
+        ToClient::Head {
+            status: 200,
+            fields: forwarded(),
+        },
+        ToClient::Body(b"data: ok\n\n".to_vec()),
+    ]));
+    drop(sink);
+    let (status, fields) = head.await.unwrap();
+    let mut streamed = with_head(status, fields, Body::new(PipeBody(body)));
+    stamp_request_id(streamed.headers_mut(), Some(id));
+    assert_eq!(stamped(&streamed), vec![canonical.clone()], "streamed");
+
+    // Refused.
+    let mut refused = blocked_response(&LimitBlocked::Limit {
+        group: "g".into(),
+        metric: "requests",
+        window: None,
+        pool: None,
+        downgrade_to: None,
+        retry_after: Some(30),
+    });
+    stamp_request_id(refused.headers_mut(), Some(id));
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(stamped(&refused), vec![canonical.clone()], "refused");
+
+    // No unit was opened: nothing is stamped.
+    let mut quiet = response_of(vec![ToClient::Head {
+        status: 204,
+        fields: Vec::new(),
+    }]);
+    stamp_request_id(quiet.headers_mut(), None);
+    assert!(
+        quiet.headers().get("x-request-id").is_none(),
+        "no id is stamped for a unit that was never minted"
+    );
+
+    let other_node = busbar_kernel_audit::UnitId::of(NODE - 1, nonce, 42);
+    let mut restarted_nonce = nonce;
+    restarted_nonce[0] ^= 0xff;
+    let restarted = busbar_kernel_audit::UnitId::of(NODE, restarted_nonce, 42);
+    for other in [other_node, restarted] {
+        assert_ne!(other.map(|o| o.to_string()), Some(canonical.clone()));
+    }
+}
