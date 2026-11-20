@@ -796,6 +796,10 @@ fn close_on_exec_from_3() {
 #[path = "tests/migrate_seam.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "tests/migrate_moves.rs"]
+mod migrate_moves;
+
 /// Read before canonical instances open, so normalization never overwrites a later operator edit.
 pub(crate) fn normalization_source() -> Result<Option<(PathBuf, SecureString)>, String> {
     if !stamped() {
