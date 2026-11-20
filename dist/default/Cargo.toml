@@ -610,9 +610,11 @@ busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/b
 busbar-secret-env = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-env", rev = "7600d42bccf4e473fbb26bbb2d2eaee3c7eecb79" }
 busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-file", rev = "6de6f178e27509493f9c9361c5428ebfadd1242c" }
 # THE HTTP TRANSPORT (kind: transport), a MIN-3 image pulled at a pinned rev; the logic crate whose `PLUGIN` header
-# the root admits. The pin is the transport 2.0 image (its line/all head 6080d2fc7c, on the cohort SDK with the helper in busbar-plugin-abi feature `memio`): one output model, every byte
+# the root admits. The pin is the transport 2.0 image (its line/all head 01876b3f85, on the cohort SDK with the helper in busbar-plugin-abi feature `memio`): one output model, every byte
 # either role writes a WIRE_PART naming its stream; an image before transport 2.0 is refused at load by its version.
-busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "6080d2fc7c6f13940e892033b658bd591ec44996" }
+# It states D_IDLE: an HTTP/1.1 server session between messages lets go of hyper's connection at the idle notice
+# (`MemIo::retire_tasks`, which this tree's busbar-plugin-abi carries through the [patch] below).
+busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "01876b3f85023ca0f36263f85b5fc666db935e50" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).

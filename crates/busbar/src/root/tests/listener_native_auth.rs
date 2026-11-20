@@ -1708,6 +1708,26 @@ impl Installer {
         node.bind_book(Arc::clone(&book.durability));
         node.bind_native_notary()
             .expect("bind the native audit notary to the money book");
+        // As at boot, after the node is bound: the audit notary signs the money book, so the
+        // book's original chain is ready for native entries.
+        let audit = book
+            .audit
+            .as_ref()
+            .expect("the application Store's money book carries its audit services");
+        let gov = Arc::downgrade(&rig.gov);
+        let floor = Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
+            as crate::root::durability::notary::FloorHints;
+        assert!(
+            audit.start_notary(
+                busbar_kernel::config::sections::DEFAULT_AUDIT_SEAL_EVERY_MS,
+                busbar_kernel::governance::drain::DrainClock::new(
+                    busbar_kernel::governance::drain::DRAIN_TIMEOUT,
+                ),
+                Some(floor),
+                Arc::clone(&book.durability),
+            ),
+            "the audit notary starts on the money book"
+        );
         let post = Arc::new(crate::root::plane_node::NodeEndPost::new(Arc::clone(&node)));
         let money = Arc::new(busbar_kernel::plane_driver::PlaneMoney::new(
             Arc::clone(&rig.gov),
