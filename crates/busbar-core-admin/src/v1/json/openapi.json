@@ -10004,6 +10004,48 @@
         },
         "noun": "diagnostic"
       },
+      "egress.credential_in_clear_admitted": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "egress"
+      },
+      "egress.dial_refused": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "egress"
+      },
+      "egress.insecure_transport_refused": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "egress"
+      },
+      "egress.tls_anchor_file_changed": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "egress"
+      },
+      "egress.tls_anchor_withdrawn": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "egress"
+      },
+      "egress.tls_verification_failed": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "egress"
+      },
       "export.loss": {
         "data_schema": {
           "additionalProperties": true,
