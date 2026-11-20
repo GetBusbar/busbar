@@ -95,12 +95,29 @@ impl Callsite for Site {
     }
 }
 
+/// What one head-field rule (D_HEAD_SPAN) decides on a route it is read on.
+pub(crate) enum Pick {
+    /// The route's own entry span (D_ROUTE_SPAN), where it states one.
+    Own,
+    /// This callsite; `None`: the arrival opens no entry span.
+    Span(Option<&'static Site>),
+}
+
+/// One head-field rule as a route reads it: the field, the first bytes its value must start
+/// with (empty: any value) and what it decides.
+pub(crate) struct Head {
+    pub(crate) field: Box<str>,
+    pub(crate) prefix: Box<[u8]>,
+    pub(crate) pick: Pick,
+}
+
 /// The spans one plane's driver opens, built when it binds (`off_path::plane_port`): its
-/// `forward` callsite, with a field per label fact the plane declared, and one entry callsite per
-/// route that states D_ROUTE_SPAN.
+/// `forward` callsite, with a field per label fact the plane declared, one entry callsite per
+/// route that states D_ROUTE_SPAN and, per route, the head-field rules read before it.
 pub(crate) struct Spans {
     pub(crate) forward: &'static Site,
     pub(crate) entries: BTreeMap<u32, &'static Site>,
+    pub(crate) heads: BTreeMap<u32, Box<[Head]>>,
 }
 
 impl Spans {
@@ -120,15 +137,33 @@ impl Spans {
         Span::new(meta, &fields.value_set_all(&values[..fields.len()]))
     }
 
-    /// The entry span `route` states, opened around its arrival: it carries no field (the fields
-    /// docs/observability.md documents for an entry span; a route's `{placeholder}` names are the
-    /// route's, never the span's). A route that states none, or a span below the hot-path level,
-    /// opens nothing.
-    pub(super) fn entry(&self, route: u32) -> Span {
-        let Some(site) = self.entries.get(&route) else {
-            return Span::none();
-        };
-        let Some(meta) = site.enabled() else {
+    /// The entry span of an arrival on `route` whose head field `name` reads as `field(name)` (its
+    /// first value): head fields first, then the route (docs/observability.md). The first
+    /// head-field rule read on the route whose field the arrival carries, its value starting with
+    /// the rule's prefix, decides: its span, or none, or the route's own; no rule deciding, the
+    /// span `route` states. It carries no field (the fields docs/observability.md documents for an
+    /// entry span; a route's `{placeholder}` names are the route's, never the span's). A route that
+    /// states none, or a span below the hot-path level, opens nothing; below the level no head
+    /// field is read.
+    pub(super) fn entry<'h>(&self, route: u32, field: impl Fn(&str) -> Option<&'h [u8]>) -> Span {
+        let mut site = self.entries.get(&route).copied();
+        if let Some(heads) = self.heads.get(&route) {
+            let level = crate::observability::HOTPATH_LEVEL;
+            if !(level <= STATIC_MAX_LEVEL && level <= LevelFilter::current()) {
+                return Span::none();
+            }
+            let decided = heads.iter().find(|head| {
+                field(&head.field).is_some_and(|value| value.starts_with(&head.prefix))
+            });
+            if let Some(Head {
+                pick: Pick::Span(chosen),
+                ..
+            }) = decided
+            {
+                site = *chosen;
+            }
+        }
+        let Some(meta) = site.and_then(Site::enabled) else {
             return Span::none();
         };
         Span::new(meta, &meta.fields().value_set_all(&[]))
