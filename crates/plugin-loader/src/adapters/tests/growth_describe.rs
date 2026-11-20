@@ -102,7 +102,7 @@ fn a_caller_class_stands_for_its_mask() {
     for (class, mask) in [
         (p::CALLER_HOLDER, p::AUTH_PRINCIPAL),
         (p::CALLER_ANYONE, p::AUTH_OPTIONAL),
-        (p::CALLER_SIGNED, p::AUTH_SIGNED_INGRESS),
+        (p::CALLER_SIGNED, p::AUTH_PRINCIPAL),
     ] {
         let mut r = Reply::new();
         let rec = p::RouteRec {
@@ -267,4 +267,50 @@ fn a_legacy_name_for_an_undeclared_class_or_a_bad_group_path_is_refused() {
             "{paths:?}"
         );
     }
+}
+
+/// A signed-sender upgrade route on which money moves (a telephony door: GET upgrade, the walk, a unit),
+/// mask 0 and class SIGNED: loads, because the bound auth instances yield the principal the unit is
+/// billed to. The old signed-ingress bit alone could not carry money and is not what SIGNED means.
+#[test]
+fn a_signed_billed_upgrade_route_with_mask_zero_loads() {
+    const GET: u32 = 1;
+    let mut r = Reply::new();
+    let rec = p::RouteRec {
+        route: 5,
+        methods: GET,
+        flags: p::ROUTE_UPGRADE,
+        auth: 0,
+    };
+    r.put_pod_tail(t::D_ROUTE, &rec, b"/x/{call_id}").unwrap();
+    r.put(t::D_ROUTE_ADMISSION, &admission(5, 2, 2, 1, "stuff_kind"))
+        .unwrap();
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route: 5,
+            class: p::CALLER_SIGNED,
+        },
+    )
+    .unwrap();
+    let d = describe(&r).expect("a signed, billed upgrade route loads");
+    assert_eq!(d.routes[0].auth, p::AUTH_PRINCIPAL);
+    assert_eq!(d.route_callers, [(5, p::CALLER_SIGNED)]);
+    // The same route with every other class: HOLDER loads too, ANYONE cannot carry money.
+    let mut r2 = Reply::new();
+    r2.put_pod_tail(t::D_ROUTE, &rec, b"/x/{call_id}").unwrap();
+    r2.put(t::D_ROUTE_ADMISSION, &admission(5, 2, 2, 1, "stuff_kind"))
+        .unwrap();
+    r2.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route: 5,
+            class: p::CALLER_ANYONE,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        describe(&r2).unwrap_err(),
+        DescribeInvalid("describe.route_admission")
+    );
 }
