@@ -109,8 +109,8 @@ struct Destination {
 
 #[derive(Default)]
 struct AppendState {
-    destinations: HashMap<String, Destination>,
-    ready: VecDeque<String>,
+    destinations: HashMap<Arc<str>, Destination>,
+    ready: VecDeque<Arc<str>>,
     queued: usize,
     closing: bool,
 }
@@ -264,7 +264,7 @@ fn start_secrets() -> Option<SyncSender<SecretJob>> {
 pub fn append(dest: &DiskDest, bytes: &[u8]) -> DiskReport {
     let due = dest
         .rotate_at
-        .is_some_and(|limit| std::fs::metadata(&dest.path).is_ok_and(|m| m.len() >= limit));
+        .is_some_and(|limit| std::fs::metadata(&*dest.path).is_ok_and(|m| m.len() >= limit));
 
     let truncate = due && dest.rotate == DiskRotate::Truncate;
     let (renamed, faults) = match dest.rotate {
@@ -276,7 +276,7 @@ pub fn append(dest: &DiskDest, bytes: &[u8]) -> DiskReport {
         .write(true)
         .append(!truncate)
         .truncate(truncate)
-        .open(&dest.path);
+        .open(&*dest.path);
     let rotated = renamed;
     let report = |step, error| DiskReport {
         step,
