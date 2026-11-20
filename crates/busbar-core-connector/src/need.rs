@@ -854,6 +854,16 @@ where
         } else {
             None
         };
+        // The transport gate, before the CHECK authority, the pool lookup and any DNS: the mode a Need
+        // states is authoritative at Need time, so an insecure attempt is refused (and audited) as
+        // one whatever the instance declared (TRANSPORT-SECURITY-POLICY §3 "At the Need").
+        let admit = match admit_open(cx.limits.accept, p.bits, n.dest) {
+            Ok(a) => a,
+            Err(e) => {
+                policy::refused(cx, &self.reported, n.dest);
+                return Err(e);
+            }
+        };
         let checked = self.network(
             cx,
             busbar_plugin_abi::need::op::OPEN,
@@ -862,14 +872,6 @@ where
             n.dest,
         )?;
         let class = checked.class();
-        // The transport gate, before the pool lookup and before any DNS.
-        let admit = match admit_open(cx.limits.accept, p.bits, n.dest) {
-            Ok(a) => a,
-            Err(e) => {
-                policy::refused(cx, &self.reported, n.dest);
-                return Err(e);
-            }
-        };
         // The class's scheme rule (TRANSPORT-SECURITY-POLICY §1): the open web is reached secured
         // only, whatever the instance accepts; both the rule and the acceptance must admit.
         if !crate::conns::scheme_admits(class, p.bits != TLS_NONE) {
