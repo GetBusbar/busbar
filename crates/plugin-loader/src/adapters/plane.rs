@@ -2070,6 +2070,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         &self.describe.checked_kinds
     }
 
+    fn refusal_envelope(&self, route: u32) -> bool {
+        self.describe.refusal_envelope_routes.contains(&route)
+    }
+
     fn admin_openapi(&self) -> Option<&str> {
         self.describe.admin_openapi.as_deref()
     }
