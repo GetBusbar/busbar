@@ -265,8 +265,7 @@ mod tests {
         assert_eq!(names, ["authorization", "x-proto-protocol"]);
         let mut whole = vec![("upgrade".to_owned(), b"x".to_vec())];
         drop_owned_lines(&[], &mut whole);
-        assert_eq!(whole.len(), 1, "a transport that owns no line takes none");|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["authorization", "sec-websocket-protocol"]);
+        assert_eq!(whole.len(), 1, "a transport that owns no line takes none");
     }
 
     #[test]

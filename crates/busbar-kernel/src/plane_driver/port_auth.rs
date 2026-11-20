@@ -372,15 +372,16 @@ pub fn refuse<K: Calls + ?Sized>(
     }
 }
 
-/// `render(RENDER_CATALOG)` for a ROUTE_CATALOG route: arg = one CAT_MODEL per model.
+/// `render(RENDER_CATALOG)` for a ROUTE_CATALOG route: arg = one catalog record per member of the route's walk kind
+/// the caller is granted; the plane renders the list in its own dialect.
 pub fn catalog<K: Calls + ?Sized>(
     calls: &K,
     req: &PlaneIn<'_>,
-    models: &[&str],
+    members: &[&str],
     effects: &dyn Effects,
 ) -> Result<Vec<ToClient>, SessionError> {
     let mut arg = Reply::new();
-    busbar_ports::codec::plane::encode_catalog(&mut arg, models)
+    busbar_ports::codec::plane::encode_catalog(&mut arg, members)
         .map_err(|_| SessionError::Encode)?;
     render(
         calls,
