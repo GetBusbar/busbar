@@ -442,3 +442,7 @@ pub fn catalog<K: Calls + ?Sized>(
 #[cfg(test)]
 #[path = "tests/port_auth_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/refuse_request_tests.rs"]
+mod refuse_request_tests;
