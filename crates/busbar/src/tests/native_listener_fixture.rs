@@ -181,6 +181,10 @@ const CHILD: &str = "BUSBAR_NATIVE_LISTENER_FIXTURE_CHILD";
 const WITNESS: &str = "native-listener-fixture: exercised";
 /// How long one fixture child may run, boot included.
 const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long one fixture step (an answer, a join at teardown) may take, the bound this file's
+/// waits already use: well inside [`CHILD_TIMEOUT`], so a stuck step is named by its own
+/// refusal instead of timing the whole child out.
+const STEP: Duration = Duration::from_secs(10);
 
 /// A fixture boots one whole deployment, and a process boots once: its process-wide rows (the
 /// deployment id the host vtable keeps once, the connector's carrier hand-over) belong to that
@@ -566,15 +570,17 @@ where
         per_request_fee: cfg.per_request_fee,
     })
     .await;
-    workers
-        .stop()
+    tracing::info!("native listener fixture: the exercise returned; tearing the deployment down");
+    tokio::time::timeout(STEP, workers.stop())
         .await
+        .expect("the fixture's generation workers join within a step")
         .expect("join the fixture's generation workers");
     flusher.abort();
     if let Some(budget_flusher) = budget_flusher {
         let _ = flusher_stop.send(());
-        budget_flusher
+        tokio::time::timeout(STEP, budget_flusher)
             .await
+            .expect("the budget flusher joins within a step")
             .expect("the budget flusher joins after its final flush");
     }
     drop(exports);
@@ -625,13 +631,19 @@ async fn native_listener_fixture() {
 
             let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
             let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
-            let resp = reqwest::Client::new()
+            let probe = reqwest::Client::new()
                 .get(format!("http://{addr}{}", busbar_kernel::auth::LIVEZ_PATH))
-                .send()
+                .send();
+            let resp = tokio::time::timeout(STEP, probe)
                 .await
+                .expect("the native listener answers its liveness probe within a step")
                 .expect("the native listener answers a real HTTP request");
             assert_eq!(resp.status(), 200);
-            assert_eq!(resp.text().await.expect("the liveness body reads"), "ok");
+            let body = tokio::time::timeout(STEP, resp.text())
+                .await
+                .expect("the liveness body arrives within a step")
+                .expect("the liveness body reads");
+            assert_eq!(body, "ok");
             assert_eq!(
                 fixture.node.native_pending(),
                 0,
