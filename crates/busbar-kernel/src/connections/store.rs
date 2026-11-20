@@ -33,6 +33,9 @@ use busbar_ports::{CallCx, PortError};
 
 use super::callback::CallbackAnswer;
 use super::pkce;
+
+#[path = "connect_url.rs"]
+pub(super) mod connect_url;
 use crate::plane_grants::{core_caller, core_name};
 use crate::plugin_records::{CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope};
 use crate::upstreams::{UpstreamAuth, Upstreams};
@@ -353,7 +356,7 @@ impl<R: PluginRecords> StoreConnections<R> {
             .await
     }
 
-    /// Keeps `plain` sealed under `binding` as row `key` of core's own namespace `name`, for `ttl_s` seconds.
+    /// Keeps `plain` sealed under `binding` as row `key` of core's own namespace `name`, for [`LOGIN_TTL_S`].
     async fn put_sealed(
         &self,
         name: &str,
@@ -561,20 +564,14 @@ impl<R: PluginRecords> StoreConnections<R> {
             };
             let plain = row.encode().ok_or(RecordsDenied::TooLarge)?;
             let binding = login_binding(&state_key).ok_or(RecordsDenied::TooLarge)?;
-            let sealed = self
-                .seal
-                .seal(&binding, plain.as_slice())
-                .ok_or(RecordsDenied::Unavailable)?;
-            let ns = named_caller(LOGIN_PLUGIN, LOGIN_NAME, who.deadline);
-            self.records
-                .put(
-                    &ns,
-                    Scope::default(),
-                    state_key.as_bytes(),
-                    &sealed,
-                    LOGIN_TTL_S,
-                )
-                .await?;
+            self.put_sealed(
+                LOGIN_NAME,
+                &state_key,
+                &binding,
+                plain.as_slice(),
+                who.deadline,
+            )
+            .await?;
             Ok(url)
         })
     }
