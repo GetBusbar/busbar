@@ -1304,32 +1304,65 @@ fn egress_of(
     })
 }
 
-/// Dormant probes for a seat whose plane states FB_PROBES: recovery probes only
-/// (`HealthModeInput::Dead`: a member is probed while the breaker holds it off), the limits' default interval and
-/// timeout. `None` = the plane states no probes or walks no member.
+/// Probes for a seat whose plane states FB_PROBES. A provider-backed member runs by its provider entry's
+/// `health:` block (docs/configuration.md "Health probing": `mode` default `none`, a keyless provider never
+/// probed); a member no provider entry states (a registration or section upstream) gets recovery probes only
+/// (`HealthModeInput::Dead`: probed while the breaker holds it off). An unstated interval or timeout is the
+/// process-wide `health.default_probe_*`. `None` = the plane states no probes or walks no member.
 fn probes_of(
     port: &Arc<dyn PlanePort>,
     egress: &PortEgress,
     pool: &SeatPool,
+    catalog: Option<&CatalogSeat>,
 ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
+    use busbar_kernel::config::providers::HealthMode;
     if port.facts() & busbar_plugin_abi::plane::FB_PROBES == 0 || pool.members.is_empty() {
         return None;
     }
+    let (default_interval, default_timeout) = busbar_kernel::config::limits::installed().map_or(
+        (
+            busbar_kernel::config::limits::DEFAULT_PROBE_INTERVAL_SECS,
+            busbar_kernel::config::limits::DEFAULT_PROBE_TIMEOUT_SECS,
+        ),
+        |l| (l.default_probe_interval_secs, l.default_probe_timeout_secs),
+    );
     let members = probe_targets(pool);
     let schedule = Arc::new(ProbeSchedule::new(members.len()));
     let probers: Vec<ProbeMember> = members
         .iter()
         .enumerate()
-        .map(|(index, member)| ProbeMember {
-            index,
-            name: member.name().to_owned(),
-            cfg: ProbeCfg::resolve(
-                HealthModeInput::Dead,
-                None,
-                None,
-                busbar_kernel::config::limits::DEFAULT_PROBE_INTERVAL_SECS,
-                busbar_kernel::config::limits::DEFAULT_PROBE_TIMEOUT_SECS,
-            ),
+        .map(|(index, member)| {
+            let cfg = match catalog
+                .and_then(|catalog| catalog.plan.target(&member.pool, &member.qualified_member))
+            {
+                Some(target) => {
+                    let health = target.health.as_ref();
+                    let mode = match health.map(|health| health.mode) {
+                        Some(HealthMode::Active) => HealthModeInput::Active,
+                        Some(HealthMode::Dead) => HealthModeInput::Dead,
+                        Some(HealthMode::None) | None => HealthModeInput::None,
+                    };
+                    ProbeCfg::resolve(
+                        mode,
+                        health.and_then(|health| health.interval_secs),
+                        health.and_then(|health| health.timeout_secs),
+                        default_interval,
+                        default_timeout,
+                    )
+                }
+                None => ProbeCfg::resolve(
+                    HealthModeInput::Dead,
+                    None,
+                    None,
+                    default_interval,
+                    default_timeout,
+                ),
+            };
+            ProbeMember {
+                index,
+                name: member.name().to_owned(),
+                cfg,
+            }
         })
         .collect();
     let dialect = port
@@ -1501,7 +1534,7 @@ pub(crate) fn compose(
                     instance,
                 ),
             );
-            let probes = probes_of(&port, &walk, &pool);
+            let probes = probes_of(&port, &walk, &pool, catalog.map(Arc::as_ref));
             let held: Arc<dyn HeldHttp> = Arc::new(UpstreamHttp {
                 owner,
                 instance: Arc::from(instance),
