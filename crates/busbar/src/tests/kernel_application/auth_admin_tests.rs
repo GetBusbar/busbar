@@ -60,6 +60,13 @@ async fn serve(
         "store": { "module": module, "settings": store_settings },
         "advanced": {  },
     });
+    // Read as the product reads a configuration file: its own JSON value, numbers kept numbers.
+    let document = busbar_contract::json::parse_value(
+        serde_json::to_string(&document)
+            .expect("the deployment document renders")
+            .as_bytes(),
+    )
+    .expect("the deployment document is JSON");
     native_admin::serve(native_admin::AdminServing::new(
         document,
         crate::root::test_plugins::trusted_config(&directory),
