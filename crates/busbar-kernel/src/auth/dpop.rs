@@ -92,7 +92,6 @@ impl Refusal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Surface {
     Door,
-    Plane,
     Exchange,
     Session,
 }
@@ -101,7 +100,6 @@ impl std::fmt::Display for Surface {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Door => "door",
-            Self::Plane => "plane",
             Self::Exchange => "exchange",
             Self::Session => "session",
         })

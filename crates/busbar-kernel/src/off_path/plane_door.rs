@@ -843,6 +843,7 @@ pub(crate) fn openapi(decl: &PlaneDecl) -> serde_json::Value {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn filled(target: &str, name: &str) -> String {
     let mut path = String::with_capacity(target.len() + 3 * name.len());
     for (i, seg) in target.split('/').enumerate() {

@@ -745,6 +745,9 @@ pub(crate) struct ProbeEgress {
     journal: Arc<Counted>,
 }
 
+/// The outcomes the breaker was told, by destination.
+type Told = Vec<(DestinationId, Outcome)>;
+
 impl ProbeEgress {
     pub(crate) fn new(served: bool) -> Self {
         Self::of(if served {
@@ -819,9 +822,7 @@ impl ProbeEgress {
     }
 
     /// The outcomes the breaker was told as organic traffic, and as probe findings.
-    pub(crate) fn outcomes(
-        &self,
-    ) -> (Vec<(DestinationId, Outcome)>, Vec<(DestinationId, Outcome)>) {
+    pub(crate) fn outcomes(&self) -> (Told, Told) {
         (
             self.book.observed.lock().unwrap().clone(),
             self.book.probed.lock().unwrap().clone(),

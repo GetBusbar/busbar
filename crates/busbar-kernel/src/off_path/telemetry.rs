@@ -12,11 +12,13 @@ use std::sync::{Arc, OnceLock};
 
 use crate::diag_warn;
 use crate::diagnostics::TELEMETRY_SLOT_TABLE_FULL;
+#[cfg(test)]
+use crate::telemetry::PRODUCER_DRIVE;
 use crate::telemetry::{
     bank_key, counter_slot, declared_dialects, histogram_slot, phase_duration_slot, registry,
     AppSlots, CounterSlot, HistogramSlot, LaneFamily, LocalBank, MountedFamily, RequestFamily,
     SlotDesc, SlotTable, COUNTER_CHUNK, DISPOSITIONS, HIST_CHUNK, HIST_PARKED, KEY_SEP, OUTCOMES,
-    POOL_LABEL_UNRESOLVED, PRODUCER_DRIVE, REASONS, RESPONSE_READY,
+    POOL_LABEL_UNRESOLVED, REASONS, RESPONSE_READY,
 };
 
 /// The process's translation slot table: one slot per ordered pair of the model plane's declared
@@ -127,6 +129,7 @@ impl AppSlots {
                             ],
                         )
                     }),
+                    #[cfg(test)]
                     producer_duration: phase_duration_slot(plane, PRODUCER_DRIVE, proto, pool),
                     duration: histogram_slot(
                         REQUEST_DURATION_SECONDS,

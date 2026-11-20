@@ -3,6 +3,7 @@
 
 use busbar_contract::abi::plane::UnitCount;
 use busbar_contract::caps::ReasonCode;
+#[cfg(test)]
 use busbar_contract::plane::codes::{
     cancel_bills_reported_units, CANCEL_ABORTED, CANCEL_FAILED, CANCEL_OK_PARTIAL,
 };
@@ -108,6 +109,7 @@ impl std::fmt::Debug for OpenUnitEvidence {
 }
 
 /// The driver's own facts about a unit (never the plane's word alone).
+#[cfg(test)]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Facts {
     /// A far-end piece reached the plane.
@@ -165,6 +167,7 @@ pub struct CancelBill {
 }
 
 impl CancelBill {
+    #[cfg(test)]
     pub(crate) fn new(cause: ReasonCode, disposition: Option<u32>, facts: &Facts) -> Self {
         let disposition = match disposition {
             Some(d @ (CANCEL_OK_PARTIAL | CANCEL_FAILED | CANCEL_ABORTED)) => d,

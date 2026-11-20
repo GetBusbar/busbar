@@ -120,10 +120,13 @@ impl tracing::field::Visit for Values<'_> {
     }
 }
 
+/// One closed `forward_once` span: its parent and its recorded fields.
+type Attempt = (Option<u64>, Fields);
+
 /// Every closed `forward_once` span (its parent and its recorded fields) and every `busbar::request` event.
 #[derive(Clone, Default)]
 struct Seen {
-    attempts: Arc<Mutex<Vec<(Option<u64>, Fields)>>>,
+    attempts: Arc<Mutex<Vec<Attempt>>>,
     summaries: Arc<Mutex<Vec<Fields>>>,
 }
 

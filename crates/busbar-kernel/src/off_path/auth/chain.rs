@@ -282,7 +282,7 @@ pub(crate) fn admin_keys_arm(app: &crate::state::App, headers: &HeaderMap, now: 
                     resolved: Some(key),
                     signed_authority: None,
                 },
-                crate::auth::native_keys::CoreKey::admin(authority),
+                Box::new(crate::auth::native_keys::CoreKey::admin(authority)),
             )
         }
         Some(_) => KeysAdmin::Refused("credential_invalid"),
