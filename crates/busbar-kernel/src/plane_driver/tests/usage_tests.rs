@@ -162,6 +162,21 @@ fn usage_class_undeclared_is_refused_and_the_kept_set_never_grows() {
     assert!(usage.last().iter().all(|kept| usage.declares(&kept.class)));
 }
 
+/// NEEDS 142: there is no unbounded session. A session that declared nothing (the `Default` a result
+/// starts from) keeps no class at all: every class is refused and nothing is kept.
+#[test]
+fn usage_class_none_declared_keeps_nothing() {
+    let mut usage = SessionUsage::default();
+    for at in 0..100 {
+        assert_eq!(
+            usage.answer(&format!("class_{at}"), rec(1, 0, SRC_REPORTED)),
+            Err(UsageInvalid::Class)
+        );
+    }
+    assert!(usage.is_empty());
+    assert_eq!(usage.revision(), 0);
+}
+
 /// Declared classes keep exact money: the accepted values are billed once, exactly as reported,
 /// and a refused undeclared report prices nothing (P087B).
 #[test]
