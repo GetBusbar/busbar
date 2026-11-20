@@ -12,7 +12,7 @@ The configuration was read under the grammar its admitted modules declared at th
 
 ## How to fix it
 
-Reload (or restart) to read the configuration again. At boot, make config.yaml's plugins: block admit the same module, write the canonical `{ module: ..., settings: ... }` reference, or start once with --ignore-overlay and remove the pin with POST /api/v1/admin/plugins/rollback.
+Reload (or restart) to read the configuration again. At boot, make config.yaml's plugins: block admit the same module, write the canonical `{ module: ..., settings: ... }` reference, or start once with --config-only and remove the pin with POST /api/v1/admin/plugins/rollback.
 
 ---
 

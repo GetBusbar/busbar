@@ -5034,7 +5034,7 @@
         "description": "One `InfoView.warnings` entry.",
         "properties": {
           "code": {
-            "description": "What the warning is, an extensible set: `overlay_ignored` (booted with `--ignore-overlay`:\nthe persisted config overlay was not merged; a later reload or apply re-merges it).",
+            "description": "What the warning is, an extensible set: `overlay_ignored` (booted with `--config-only`:\nthe persisted config overlay was not merged; a later reload or apply re-merges it).",
             "type": "string"
           },
           "message": {

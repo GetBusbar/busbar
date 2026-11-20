@@ -57,7 +57,7 @@ The thousands digit is the area.
 |---|---|---|
 | [BUSBAR-3003](/docs/1.6/errors/BUSBAR-3003/) | Config overlay unreadable/corrupt on apply (refusing to overwrite) | 1.6.0 |
 | [BUSBAR-3004](/docs/1.6/errors/BUSBAR-3004/) | Config overlay written by a newer busbar on apply (refusing to overwrite) | 1.6.0 |
-| [BUSBAR-3005](/docs/1.6/errors/BUSBAR-3005/) | Config overlay corrupt at boot (starting on base config.yaml alone) | 1.6.0 |
+| [BUSBAR-3005](/docs/1.6/errors/BUSBAR-3005/) | Config overlay corrupt at boot (boot refused) | 1.6.0 |
 | [BUSBAR-3006](/docs/1.6/errors/BUSBAR-3006/) | Config overlay written by a newer busbar (boot refuses to start) | 1.6.0 |
 | [BUSBAR-3007](/docs/1.6/errors/BUSBAR-3007/) | Config overlay patch does not parse (entry not applied) | 1.6.0 |
 | [BUSBAR-3008](/docs/1.6/errors/BUSBAR-3008/) | plugins.min_versions floor is not valid semver (anti-downgrade disarmed) | 1.6.0 |

@@ -509,7 +509,7 @@ fn process(app: &App) -> Value {
             None,
         ),
         input(
-            "--ignore-overlay",
+            "--config-only",
             "flag",
             busbar_kernel::appbuild::booted_with_ignore_overlay(),
             Some(Value::from(
