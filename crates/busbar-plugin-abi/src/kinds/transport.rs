@@ -198,6 +198,11 @@ crate::kind! {
             pub path: u32,
             pub from: u32,
         }
+        /// 1.6 growth, D_SCHEME head: the scheme's default port and SCH_* flags.
+        pub struct SchemeRec {
+            pub default_port: u32,
+            pub flags: u32,
+        }
         }
         tags {
             /// 0x0100 was WRITE (a plain write with no owner): retired with transport 2.0, see `retired`.
@@ -436,6 +441,9 @@ crate::kind! {
             M_DATAGRAM: u64 = 1 << 4;
             M_EVENT: u64 = 1 << 5;
             M_OFFER: u64 = 1 << 6;
+        /// 1.6 growth, SchemeRec.flags.
+            SCH_TLS: u32 = 1;
+            SCH_DATAGRAM: u32 = 2;
         }
         retired { 0x0100, 0x010B, 0x010C, 0x0180 }
         /// A new conn or datagram session. Answer (after the shim's TOKEN): WIRE_PART* (preface), WAKE_AT?; with

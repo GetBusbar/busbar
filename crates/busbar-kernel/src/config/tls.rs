@@ -86,7 +86,7 @@ impl TlsRoots {
 /// Where one PEM document comes from: a file, an environment variable, or inline text.
 ///
 /// A secret-store reference is refused: the trust store is built before any secret plugin can be
-/// reached (a vault's own CA would have to come from the vault), and a CA is public material.
+/// reached (a secret store's own CA would have to come from that store), and a CA is public material.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum TlsSource {
     /// `{ file: <path> }`: read at boot (and digested by the hourly sweep).

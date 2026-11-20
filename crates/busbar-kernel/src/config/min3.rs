@@ -291,7 +291,7 @@ struct Block<'a> {
     section: &'a str,
     /// The configured instance name (`store` for the one store).
     name: &'a str,
-    /// The block's path in the file, as a refusal names it (`store`, `secrets.vault`).
+    /// The block's path in the file, as a refusal names it (`store`, `secrets.<module>`).
     path: String,
     insecure_transport: Option<&'a YamlValue>,
 }

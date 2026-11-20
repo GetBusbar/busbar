@@ -464,9 +464,10 @@ fn each_plane_card_is_its_own_switch() {
         &std::collections::BTreeMap::from([("p".to_string(), Default::default())]),
     );
     let card = RateCard::from_config(
-        empty
-            .as_ref()
-            .map(|m| m.iter().map(|(lane, (tiers, _))| (lane.as_str(), *tiers))),
+        empty.as_ref().map(|m| {
+            m.iter()
+                .map(|(lane, (tiers, _))| (lane.as_str(), tiers.clone()))
+        }),
         0,
     );
     assert!(matches!(
