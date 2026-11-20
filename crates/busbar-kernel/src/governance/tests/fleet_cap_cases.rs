@@ -98,3 +98,36 @@ async fn two_nodes_on_one_store_never_admit_past_a_budget_cap() {
         "the fleet admits up to its cap"
     );
 }
+
+#[tokio::test]
+async fn a_node_shutting_down_returns_its_unspent_credit_to_the_fleet() {
+    const CAP: u64 = 5;
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let cm = model(&[(
+        "fleet",
+        group_cfg(
+            None,
+            true,
+            vec![limit(LimitMetric::Requests, CAP, Some(LimitWindow::Day))],
+        ),
+    )]);
+    let k = key("vk_fleet_release", Some("fleet"));
+    let now = 1_700_000_000;
+    assert!(
+        admit_on(&a, &cm, &k, now).await,
+        "the first request is admitted"
+    );
+    // A reserved spare credit with its first admission; its shutdown hands the spare back.
+    a.release_fleet_caps(&cm).await;
+    let mut admitted = 1;
+    for _ in 0..2 * CAP {
+        if admit_on(&b, &cm, &k, now).await {
+            admitted += 1;
+        }
+    }
+    assert_eq!(
+        admitted, CAP,
+        "the other node spends what the stopped one left unspent, and no more"
+    );
+}
