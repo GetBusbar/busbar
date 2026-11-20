@@ -1278,7 +1278,6 @@ impl Steps<'_> {
             table: self.seat.table.clone(),
             section_pools: self.seat.section_pools.clone(),
             trust: self.seat.trust.clone(),
-            sugars: self.seat.sugars.clone(),
         };
         let wiring = compose_seat(
             &seat,
@@ -2080,12 +2079,8 @@ fn prepare_serving_owned(
     let registrations = declared
         .iter()
         .map(|(name, split)| {
-            busbar_kernel::plane_driver::port_egress::SeatPool::of(
-                name,
-                &split.definitions,
-                &sugars,
-            )
-            .map(|pool| (name.clone(), pool))
+            busbar_kernel::plane_driver::port_egress::SeatPool::of(name, &split.definitions)
+                .map(|pool| (name.clone(), pool))
         })
         .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
     let selected_policy = (!converting)
@@ -2484,7 +2479,6 @@ pub(super) async fn finish_with_store(
         section_pools,
         // Every seat's walk verifies its members against the same judge (ONE-PATH step 2).
         trust: trust.as_ref().map(|book| Arc::clone(book.judge())),
-        sugars: built.sugars.clone(),
     };
     let mut steps = Steps {
         images: &images,
