@@ -549,3 +549,53 @@ fn a_member_pin_registration_carries_its_client_identity_and_one_custody_cannot_
     assert!(!why.contains(IDENTITY_PATH), "{why}");
     assert!(!why.contains(UNAVAILABLE), "{why}");
 }
+
+/// LEDGER S-R6, the refusal half: a registration whose client identity holds a private key that does not match its
+/// certificate chain is refused whole when the seat composes, naming the member and the key, never composed without
+/// the identity; and no private key byte of either key (PEM text, its base64 body or its DER) appears in the
+/// refusal.
+#[test]
+fn a_member_pin_registration_whose_client_identity_key_does_not_match_its_chain_is_refused_whole_and_leaks_no_key(
+) {
+    let pki = Pki::new("Member Root");
+    let leaf = pki.leaf("member.example", "member leaf");
+    let clients = Pki::new("Client Root");
+    let client = clients.leaf("busbar.client", "busbar client");
+    let other = clients.leaf("busbar.other", "another client");
+    let mismatched = Issued {
+        der: client.der.clone(),
+        pem: client.pem.clone(),
+        key_der: other.key_der.clone(),
+        key_pem: other.key_pem.clone(),
+        pin_hex: client.pin_hex.clone(),
+    };
+    let members = json!({"member": {"url": "https://member.example/", "tls": {
+        "trust": pki.ca.pem.as_str(),
+        "pin_spki": [leaf.pin_hex.as_str()],
+        "client_identity": identity_ref(),
+    }}});
+
+    let why = compose(members, &custody(Some(&mismatched))).err().expect(
+        "a key that does not match its chain is refused, never composed without the identity",
+    );
+    assert!(
+        why.contains("upstreams.member.tls.client_identity"),
+        "{why}"
+    );
+    assert!(!why.contains(IDENTITY_PATH), "{why}");
+    for key in [&client, &other] {
+        let body: String = key
+            .key_pem
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        assert!(!why.contains("PRIVATE KEY"), "{why}");
+        assert!(!why.contains(&body), "{why}");
+        assert!(
+            !why.as_bytes()
+                .windows(key.key_der.len())
+                .any(|w| w == key.key_der.as_slice()),
+            "{why}"
+        );
+    }
+}

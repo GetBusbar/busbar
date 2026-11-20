@@ -92,7 +92,7 @@ async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
         .expect("the freshly built actual OIDC product is required");
     // A native MIN-3 image: its stamp names it (the door statement reader is gone with the door path).
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "test-scope-module", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let viewers_token = common::credentials::token_for("viewers", &["viewers"], AUDIENCE);
     let admins_token = common::credentials::token_for("admins", &["admins"], AUDIENCE);
     let strangers_token = common::credentials::token_for("strangers", &["strangers"], AUDIENCE);

@@ -1,6 +1,6 @@
 # Adding a provider
 
-Busbar's thesis is **protocols, not providers**. It implements six wire protocols natively on both sides; a *provider* is just a catalog entry that says which protocol it speaks and where it lives. Adding one is a config entry you write yourself; no code changes hands. Any provider that speaks one of the six protocols, `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere`, is a few lines of YAML. No new code, no pull request to Busbar, no waiting on an "integration."
+Busbar's thesis is **protocols, not providers**. It implements its wire protocols natively on both sides, as words the loaded planes declare; a *provider* is just a catalog entry that says which protocol it speaks and where it lives. Adding one is a config entry you write yourself; no code changes hands. Any provider that speaks one of those protocols (for LLMs `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere`; for decisions `jev` and `openai-decisions`) is a few lines of YAML. No new code, no pull request to Busbar, no waiting on an "integration."
 
 ## What a provider entry is
 
@@ -8,7 +8,7 @@ Providers live in `providers.yaml` as a map of name → definition. The shipped 
 
 | Field | Required | What it is |
 |---|---|---|
-| `protocol` | **yes** | The wire protocol the provider speaks: `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, or `cohere`. |
+| `protocol` | **yes** | The wire protocol the provider speaks: one of the words the loaded planes declare. The LLM plane declares `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere` and `bedrock-invoke`; the decisions plane declares `jev`, `nanojev`, `gemini-decisions` and `openai-decisions`; the streaming plane declares its realtime words and also `openai` and `gemini`. A word no loaded plane declares is refused when a model reaches the entry, and the refusal names the supported words. |
 | `base_url` | **yes** | Scheme + host (+ optional path prefix). Must be `https://` for external endpoints. |
 | `error_map` | no | Provider-specific **JSON** error codes → a canonical disposition: one of `auth`, `billing`, `rate_limit`, `context_length`, `overloaded`, `server_error`, `timeout`, `network`, or `client_error` (the shipped catalog mostly uses `billing`/`rate_limit`). HTTP-status errors (429/5xx/401/…) are classified automatically without this. |
 | `path` | no | Override the upstream request path appended to `base_url`: for providers that embed an API version in `base_url`. Static, ignores the per-request model. |
@@ -204,6 +204,61 @@ defaults to loopback only, so set `OLLAMA_HOST=0.0.0.0` before `ollama serve`. L
 always this.
 
 Running busbar directly on the host avoids both issues.
+
+## Decisions: hosted and self-hosted
+
+The decisions plane has its own protocol words, so its providers are entries in the same catalog. An entry carries a
+`protocol` and a connection and nothing else that names a plane: the plane that declares the word judges the entry,
+and an entry whose word no loaded plane declares does nothing until a decisions model names it (it is then refused,
+naming the words the loaded planes support). The decisions plane declares no native credential presentation, so every
+decisions entry states its `auth`. An entry writes no `error_map` (the LLM plane owns that key, and the decisions
+plane owns none).
+
+| Entry | `protocol` | `base_url` | Credential | Notes |
+|---|---|---|---|---|
+| `typesafe` | `jev` | `https://api.typesafe.ai` | bearer | TypeSafe System One |
+| `openai-decisions` | `openai-decisions` | `https://api.openai.com` | bearer | caller side is `POST /v1/decisions` |
+| `liquid-decisions` | `jev` | `https://api.liquid.ai/decisions` | bearer | implements TypeSafe's System One API |
+| `upstage-decisions` | `jev` | `https://api.upstage.ai` | bearer | BETA: Upstage says the schema may change; confirm the base host at staging |
+| `openrouter-decisions` | `jev` | `https://openrouter.ai/api` | bearer | |
+| `ollama-cloud-decisions` | `jev` | `https://ollama.com` | bearer | |
+
+Each shipped entry cites the vendor's own page in `providers.yaml`. Not shipped: a Gemini Decisions entry (its key
+travels in the `x-goog-api-key` header, which a catalog entry cannot state yet) and Cloudflare Clef (its path and
+answer envelope are not shown to be System One's).
+
+### Self-hosted decisions servers
+
+These are not shipped, because the shipped catalog is `https://` only (see Local models above). Add them to your own
+`providers.yaml`, and accept plaintext to a literal loopback address in the decisions section:
+
+```yaml
+# providers.yaml
+ollama-local-decisions:           # Ollama v0.35.0 or later: POST /v1/systemone
+  protocol: jev
+  base_url: http://127.0.0.1:11434
+  auth: bearer
+strands-decider:                  # strands-decider serve: POST /v1/systemone
+  protocol: jev
+  base_url: http://127.0.0.1:8000
+  auth: bearer
+clm:                              # clm-serve: POST /v1/systemone
+  protocol: jev
+  base_url: http://127.0.0.1:8700
+  auth: bearer
+```
+
+```yaml
+# config.yaml
+providers:
+  strands-decider:
+    api_key: none                 # this server takes no credential
+decisions:
+  insecure_transport: { accept: plaintext, reason: "local decisions server on loopback" }
+  models:
+    local-decider:
+      provider: strands-decider
+```
 
 ## `error_map` and the breaker (why we vet)
 

@@ -368,7 +368,13 @@ fn e2e_health_after_apply_is_200_and_503_only_while_the_upstream_is_down() {
         (200, "ok"),
         "/healthz right after the apply, upstream reachable"
     );
-    assert_ready_on_both(data, admin, 200, "ok", "right after the apply, upstream reachable");
+    assert_ready_on_both(
+        data,
+        admin,
+        200,
+        "ok",
+        "right after the apply, upstream reachable",
+    );
     std::thread::sleep(interval);
     let after_probe = healthz(data);
     assert_eq!(
@@ -405,8 +411,20 @@ fn e2e_health_after_apply_is_200_and_503_only_while_the_upstream_is_down() {
     // The upstream back: the next probe makes the lane usable again.
     let upstream = Upstream::start(port);
     healthz_becomes(data, 200, "ok", "the upstream is back after the apply");
-    probe_becomes(data, "/readyz", 200, "ok", "the upstream is back: data readiness");
-    probe_becomes(admin, "/readyz", 200, "ok", "the upstream is back: admin readiness");
+    probe_becomes(
+        data,
+        "/readyz",
+        200,
+        "ok",
+        "the upstream is back: data readiness",
+    );
+    probe_becomes(
+        admin,
+        "/readyz",
+        200,
+        "ok",
+        "the upstream is back: admin readiness",
+    );
 
     drop(node);
     drop(upstream);

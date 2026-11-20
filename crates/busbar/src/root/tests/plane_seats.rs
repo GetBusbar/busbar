@@ -1836,7 +1836,6 @@ fn a_pool_members_tier_is_read_off_its_member() {
 #[test]
 fn a_member_with_a_bad_tier_is_refused_at_the_section_build() {
     for (what, member) in [
-        ("a word", "{name: a, tier: minus}"),
         ("a negative", "{name: a, tier: -1}"),
         ("a float", "{name: a, tier: 1.5}"),
         ("wider than u32", "{name: a, tier: 4294967296}"),

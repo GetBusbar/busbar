@@ -1144,9 +1144,10 @@ async fn actual_inbound_foreign_binding_and_session_custody() {
 
 /// OWED-095 G:161 (SECURITY-OWED row 32). At the native listener an unauthenticated call on an
 /// audience-bound plane is 401 with the plane's Bearer challenge naming its `resource_metadata`
-/// under core's public URL; a token minted for that audience is admitted there and counts as no
-/// credential on every other route (another plane, core's keyed route, a path no route mounts);
-/// a plain data-plane key is refused on the audience-bound plane.
+/// under core's public URL; a token minted for that audience is admitted there and on every other
+/// route (another plane, core's keyed route, a path no route mounts) is refused exactly as a key
+/// nobody issued is (RFC 6750 §3.1 `invalid_token`); a plain data-plane key is refused on the
+/// audience-bound plane with the plane's challenge and `invalid_token`.
 #[tokio::test]
 async fn an_audience_bound_token_is_confined_to_its_door_plane() {
     let rig = Rig::new().await;
@@ -1183,25 +1184,31 @@ async fn an_audience_bound_token_is_confined_to_its_door_plane() {
         "admitted on its own plane"
     );
 
-    let keyed_nobody = rig.unverified(5, KEYED, Vec::new()).await;
+    // Off its plane the bound token is any rejected token: told what a key nobody issued is told
+    // (RFC 6750 §3.1 `invalid_token`), never that it is good somewhere else.
+    let rejected: Option<&[u8]> = Some(b"Bearer error=\"invalid_token\"");
+    let keyed_forged = rig.unverified(5, KEYED, bearer("bbk_not-a-key")).await;
+    assert_eq!(keyed_forged.header("www-authenticate"), rejected);
     assert_eq!(
         rig.unverified(7, KEYED, bearer(&bound)).await,
-        keyed_nobody,
-        "no credential on another plane"
+        keyed_forged,
+        "a rejected credential on another plane"
     );
-    let core_nobody = rig.core_key(9, Vec::new()).await;
-    assert_eq!(core_nobody.status, 401);
+    let core_forged = rig.core_key(9, bearer("bbk_not-a-key")).await;
+    assert_eq!(core_forged.status, 401);
+    assert_eq!(core_forged.header("www-authenticate"), rejected);
     assert_eq!(
         rig.core_key(11, bearer(&bound)).await,
-        core_nobody,
-        "no credential on core's keyed route"
+        core_forged,
+        "a rejected credential on core's keyed route"
     );
-    let unrouted_nobody = rig.unrouted(13, UNROUTED, Vec::new()).await;
-    assert_eq!(unrouted_nobody.status, 401);
+    let unrouted_forged = rig.unrouted(13, UNROUTED, bearer("bbk_not-a-key")).await;
+    assert_eq!(unrouted_forged.status, 401);
+    assert_eq!(unrouted_forged.header("www-authenticate"), rejected);
     assert_eq!(
         rig.unrouted(15, UNROUTED, bearer(&bound)).await,
-        unrouted_nobody,
-        "no credential where no route is mounted"
+        unrouted_forged,
+        "a rejected credential where no route is mounted"
     );
 
     let (plain_key, plain) = rig.mint("plain-data-key").await;
@@ -1210,10 +1217,21 @@ async fn an_audience_bound_token_is_confined_to_its_door_plane() {
         plain_key.id,
         "the plain key is good on the plane bound to no audience"
     );
+    let refused_plain = rig.unverified(19, AUDIENCE_PATH, bearer(&plain)).await;
     assert_eq!(
-        rig.unverified(19, AUDIENCE_PATH, bearer(&plain)).await,
-        nobody,
-        "a plain key is refused on the audience-bound plane"
+        (refused_plain.status, &refused_plain.body),
+        (nobody.status, &nobody.body),
+        "a plain key is refused on the audience-bound plane with the one 401"
+    );
+    assert_eq!(
+        refused_plain.header("www-authenticate"),
+        Some(
+            format!(
+                "Bearer error=\"invalid_token\", resource_metadata=\"{PUBLIC_URL}/.well-known/oauth-protected-resource/aud\""
+            )
+            .as_bytes()
+        ),
+        "the plane's challenge, and that the presented key was rejected"
     );
 }
 
@@ -1529,9 +1547,11 @@ async fn delivered_counts(
 /// OWED-095 G:132 (SECURITY-OWED row 31). The native listener's refusals answer core's exact
 /// bytes: 405 with `Allow` (and 404) only to a verified caller, the one 401 to anyone else; 413
 /// for a verified caller's body over the cap, the one 401 for an unverified one; and on the
-/// audience-bound plane the 401 carries its protected-resource metadata challenge, the same bytes
-/// with or without a credential. A refused request is retired at its refusal (its binding is
-/// never live again) and its delivery writes exactly one count to the real sink, the
+/// audience-bound plane the 401 carries its protected-resource metadata challenge. RFC 6750
+/// §3.1: the challenge to a caller that presented a credential which was rejected carries
+/// `error="invalid_token"`, and the challenge to a caller that presented none carries no `error`;
+/// the status and body are the same either way. A refused request is retired at its refusal (its
+/// binding is never live again) and its delivery writes exactly one count to the real sink, the
 /// connection's core, and no record line.
 #[tokio::test]
 async fn actual_inbound_refusals_preserve_builder_bytes_unit_retirement_and_real_sink_events() {
@@ -1546,6 +1566,14 @@ async fn actual_inbound_refusals_preserve_builder_bytes_unit_retirement_and_real
     let one_401 = Answer {
         status: 401,
         headers: vec![json(), field("www-authenticate", b"Bearer")],
+        body: core_body("authentication_required", TEXT_UNVERIFIED),
+    };
+    let rejected_401 = Answer {
+        status: 401,
+        headers: vec![
+            json(),
+            field("www-authenticate", b"Bearer error=\"invalid_token\""),
+        ],
         body: core_body("authentication_required", TEXT_UNVERIFIED),
     };
 
@@ -1563,8 +1591,9 @@ async fn actual_inbound_refusals_preserve_builder_bytes_unit_retirement_and_real
     assert_eq!(
         rig.unrouted_as(5, "GET", KEYED, bearer("bbk_not-a-key"))
             .await,
-        one_401,
-        "an unverified caller learns nothing of the route's methods"
+        rejected_401,
+        "an unverified caller learns nothing of the route's methods, only that its token was \
+         rejected"
     );
     // 404: the same rule for a path no route has.
     assert_eq!(
@@ -1611,8 +1640,9 @@ async fn actual_inbound_refusals_preserve_builder_bytes_unit_retirement_and_real
         "an unverified caller's oversized body is the one 401, not 413"
     );
 
-    // Protected-resource metadata: the audience-bound plane's 401, the same bytes whatever is
-    // presented.
+    // Protected-resource metadata: the audience-bound plane's 401 keeps its `resource_metadata`
+    // whatever is presented; a presented credential it rejects (a key nobody issued, a key minted
+    // for no audience) is also told `error="invalid_token"`.
     let metadata_401 = Answer {
         status: 401,
         headers: vec![
@@ -1627,14 +1657,28 @@ async fn actual_inbound_refusals_preserve_builder_bytes_unit_retirement_and_real
         ],
         body: core_body("authentication_required", TEXT_UNVERIFIED),
     };
-    for (stream, fields) in [
-        (15, Vec::new()),
-        (17, bearer("bbk_not-a-key")),
-        (19, bearer(&token)),
+    let metadata_rejected_401 = Answer {
+        status: 401,
+        headers: vec![
+            json(),
+            field(
+                "www-authenticate",
+                format!(
+                    "Bearer error=\"invalid_token\", resource_metadata=\"{PUBLIC_URL}/.well-known/oauth-protected-resource/aud\""
+                )
+                .as_bytes(),
+            ),
+        ],
+        body: core_body("authentication_required", TEXT_UNVERIFIED),
+    };
+    for (stream, fields, expected) in [
+        (15, Vec::new(), &metadata_401),
+        (17, bearer("bbk_not-a-key"), &metadata_rejected_401),
+        (19, bearer(&token), &metadata_rejected_401),
     ] {
         assert_eq!(
-            rig.unverified(stream, AUDIENCE_PATH, fields).await,
-            metadata_401
+            &rig.unverified(stream, AUDIENCE_PATH, fields).await,
+            expected
         );
     }
     let (reason, response, _refusal, _binding, _owner) =
@@ -1669,6 +1713,72 @@ async fn actual_inbound_refusals_preserve_builder_bytes_unit_retirement_and_real
 // `bind_native_notary`), with the serving generation's billing (`min3_candidate::native_served`).
 // The node's terminal book is funded from its own process accounts, separate from the requests'
 // budget, so every byte either side holds is read exactly.
+
+/// Set in the child process a terminal-book case re-executes itself in ([`in_own_process`]).
+const TERMINAL_CHILD: &str = "BUSBAR_TERMINAL_BOOK_CASE_CHILD";
+/// What the child prints once its case returned: a child that ran no case never prints it.
+const TERMINAL_WITNESS: &str = "terminal-book case: exercised";
+/// How long one case's child may run, its rig included.
+const TERMINAL_CHILD_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Each case binds the application Store's money book (`boot::book`), and a process binds it once
+/// (its rate-card Store is bound once per process). So the case re-executes itself, alone, in a
+/// child process (`--exact` on the test thread's name, [`TERMINAL_CHILD`] set) and judges the
+/// child here: it must exit successfully within [`TERMINAL_CHILD_TIMEOUT`] and print
+/// [`TERMINAL_WITNESS`]. Returns `true` in the child, which runs the case.
+fn in_own_process() -> bool {
+    if std::env::var_os(TERMINAL_CHILD).is_some() {
+        return true;
+    }
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let name = std::thread::current()
+        .name()
+        .expect("the test runner names the case's thread")
+        .to_owned();
+    let mut child = Child(
+        std::process::Command::new(std::env::current_exe().expect("the test binary's path"))
+            .args(["--exact", &name, "--nocapture"])
+            .env(TERMINAL_CHILD, "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("start the case in its own process"),
+    );
+    // Drained as it is written, so a talkative child never blocks on a full pipe.
+    let mut stdout = child.0.stdout.take().expect("the case child's output");
+    let output = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut output = String::new();
+        let _ = stdout.read_to_string(&mut output);
+        output
+    });
+    let until = std::time::Instant::now() + TERMINAL_CHILD_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.0.try_wait().expect("poll the case child") {
+            break status;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "the case child timed out"
+        );
+        std::thread::park_timeout(Duration::from_millis(5));
+    };
+    let output = output.join().expect("read the case child's output");
+    assert!(
+        status.success(),
+        "the case child failed: {status}: {output}"
+    );
+    assert!(
+        output.contains(TERMINAL_WITNESS),
+        "the case child did not complete its case: {output}"
+    );
+    false
+}
 
 /// The bytes of the node accounts' Data class (`with_limits(_, NODE_BYTES, NODE_OPERATOR)`).
 const NODE_BYTES: u32 = 1 << 22;
@@ -1859,6 +1969,9 @@ fn operator_door(rig: &Rig) -> (PhysicalListener, PhysicalConnection, Arc<Proces
 /// ordinary terminal slot reserved before the entry are returned).
 #[tokio::test]
 async fn reservation_uses_the_request_class_and_unwinds_before_effects() {
+    if !in_own_process() {
+        return;
+    }
     let rig = Rig::new().await;
     let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
     let (_, token) = rig.mint("terminal-class").await;
@@ -1938,6 +2051,7 @@ async fn reservation_uses_the_request_class_and_unwinds_before_effects() {
         request_before,
         "the refused entry returns every byte it reserved from its request"
     );
+    println!("{TERMINAL_WITNESS}");
 }
 
 /// OWED-095 G:123 (cut-root/TESTS.tsv:578). On a node with no bound terminal book (production's
@@ -1947,6 +2061,9 @@ async fn reservation_uses_the_request_class_and_unwinds_before_effects() {
 /// admits the next authorized unit: the refusal was the unbound book's, not another gate's.
 #[tokio::test]
 async fn unbound_terminal_storage_refuses_before_effects() {
+    if !in_own_process() {
+        return;
+    }
     let rig = Rig::new().await;
     let installer = Installer::new(
         &rig,
@@ -2006,6 +2123,7 @@ async fn unbound_terminal_storage_refuses_before_effects() {
         "with its terminal storage bound the same node admits the next unit"
     );
     assert_eq!(installer.node.terminal_pending(), 1);
+    println!("{TERMINAL_WITNESS}");
 }
 
 /// OWED-095 G:124 (cut-root/TESTS.tsv:579). With the node's Data storage saturated,
@@ -2013,6 +2131,9 @@ async fn unbound_terminal_storage_refuses_before_effects() {
 /// unit: the Operator reserve is the operator's, never lent to Data.
 #[tokio::test]
 async fn saturated_data_terminal_storage_keeps_operator_reservations() {
+    if !in_own_process() {
+        return;
+    }
     let rig = Rig::new().await;
     let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
     let (_, token) = rig.mint("terminal-saturated").await;
@@ -2074,4 +2195,5 @@ async fn saturated_data_terminal_storage_keeps_operator_reservations() {
         total > saturated.4 .0,
         "the Operator unit's entry is charged to the Operator reserve"
     );
+    println!("{TERMINAL_WITNESS}");
 }

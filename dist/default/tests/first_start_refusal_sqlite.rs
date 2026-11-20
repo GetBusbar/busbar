@@ -84,12 +84,7 @@ impl Fixture {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("plugins")).unwrap();
         if governed {
-            common::credentials::install_auth_plugin(
-                &dir.join("plugins"),
-                "e2e-idp-module",
-                "e2e-idp",
-                true,
-            );
+            common::credentials::install_auth_plugin(&dir.join("plugins"), "e2e-idp-module", true);
         }
         common::fresh_namespace::stage(&dir);
         std::fs::write(dir.join("providers.yaml"), "{}\n").unwrap();

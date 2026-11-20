@@ -336,3 +336,28 @@ fn a_planes_own_member_naming_a_dialect_it_does_not_state_is_refused() {
         "the refusal names the member: {errors}"
     );
 }
+
+#[test]
+fn a_word_tier_is_a_label_and_never_a_refusal() {
+    // ROOT-TERM-CUT G5: docs/configuration.md defines a member's `tier` as the operator's label,
+    // given to hooks and inert for the walk (the 1.5.5 meaning, which 1.5.5 wrote as a word). An
+    // unsigned integer tier is also the member's walk rung; a word is none.
+    use crate::plane_driver::request_admission::declared_groups;
+    let block = yaml(
+        "pools:\n  g:\n    members: [{name: a, tier: large}, {name: b, tier: small}, c]\n  \
+         h:\n    members: [{name: a, tier: 2}, {name: b, tier: overflow}]\n",
+    );
+    let groups = declared_groups(&block, &[], &[])
+        .unwrap_or_else(|why| panic!("a word tier is a label, so the group reads: {why}"));
+    assert_eq!(groups["g"].pool.members, ["a", "b", "c"]);
+    assert_eq!(
+        groups["g"].tiers,
+        [0, 1, 2],
+        "no rung written: the written order"
+    );
+    assert_eq!(
+        groups["h"].tiers,
+        [2, 0],
+        "an integer tier is the member's rung; a word is none"
+    );
+}

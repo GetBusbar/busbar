@@ -547,7 +547,7 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
     std::fs::write(&signing, hex::encode([7u8; 32])).expect("normal configured signing key");
     let oidc_path = common::plugins::token_verifier_cdylib_path().expect("actual OIDC library");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "ordinary-oidc", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         "models": {},
@@ -665,7 +665,7 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     std::fs::write(&signing, hex::encode([7u8; 32])).expect("normal configured signing key");
     let oidc_path = common::plugins::token_verifier_cdylib_path().expect("actual OIDC library");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "ordinary-oidc", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         "models": {},

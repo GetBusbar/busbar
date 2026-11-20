@@ -545,7 +545,12 @@ mod routed {
         }
     }
 
-    /// A key of group `team`; `scopes` = its `allowed_scopes` (pool kind), `None` unrestricted.
+    /// The pool grant of a key that may use every pool: `allowed_scopes` `pool: ["*"]`. Key access
+    /// is deny by default (ARCH-DECISIONS 7), so a key that states no list reaches no pool.
+    const EVERY_POOL: Option<&[&str]> = Some(&[crate::plane_grants::grant::ALL_ITEMS]);
+
+    /// A key of group `team`; `scopes` = its `allowed_scopes` (pool kind), `None` = no list at
+    /// all, which reaches nothing.
     fn team_key(scopes: Option<&[&str]>) -> Arc<VirtualKey> {
         Arc::new(VirtualKey {
             id: "k".into(),
@@ -690,7 +695,7 @@ mod routed {
             downgrading("frontier", 25, "value"),
             limit(LimitMetric::Budget, 1_000, Some("value")),
         ]);
-        let key = team_key(None);
+        let key = team_key(EVERY_POOL);
         let mut held = Vec::new();
         for unit in 1..=2 {
             let c = charge(&b, &key, unit, "frontier");
@@ -753,7 +758,7 @@ mod routed {
             downgrading("second", 1, "third"),
             downgrading("third", 1, "second"),
         ]);
-        let key = team_key(None);
+        let key = team_key(EVERY_POOL);
         let first = charge(&b, &key, 1, "first");
         assert_eq!(admitted(&first).pool(), format!("seat{SEP}first"));
         assert_eq!(first.downgraded, None);
@@ -865,7 +870,7 @@ mod routed {
             downgrading("frontier", 10, "value"),
             limit(LimitMetric::Budget, 10, Some("value")),
         ]);
-        let key = team_key(None);
+        let key = team_key(EVERY_POOL);
         let on_frontier = charge(&b, &key, 1, "frontier");
         assert_eq!(admitted(&on_frontier).pool(), format!("seat{SEP}frontier"));
         let on_value = charge(&b, &key, 2, "frontier");
@@ -900,7 +905,7 @@ mod routed {
     fn exhausted_pool_walk_bills_under_a_member_lane() {
         use crate::plane_driver::MoneySeam as _;
         let b = book(vec![limit(LimitMetric::Budget, 1_000, Some("frontier"))]);
-        let key = team_key(None);
+        let key = team_key(EVERY_POOL);
         let c = charge(&b, &key, 1, "frontier");
         let request = admitted(&c).clone();
         assert_eq!(
@@ -1036,7 +1041,7 @@ mod routed {
     #[test]
     fn money_openers_take_no_default_lane() {
         let b = book(Vec::new());
-        let key = team_key(None);
+        let key = team_key(EVERY_POOL);
         // The routed unit's number is outside the billing mint's first keys, as in production,
         // where every unit number comes from that one mint.
         let routed = charge(&b, &key, 9_001, "frontier");

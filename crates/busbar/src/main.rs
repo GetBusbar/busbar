@@ -1365,6 +1365,11 @@ async fn run(
     let probes = Arc::new(busbar_kernel::endpoints::ProbeState::new(
         book.as_ref().map(|book| book.runtime_journal.clone()),
     ));
+    // Every listener's `/readyz` (the data listener's per-generation router included) reads
+    // these, not only the admin router's extension.
+    if app_handle.set_probes(Arc::clone(&probes)).is_err() {
+        die("readiness probes bound twice");
+    }
     let admin_router = busbar_kernel::router::build_admin_router_on_with_dispatch_layer(
         &app_handle,
         req_body_max,

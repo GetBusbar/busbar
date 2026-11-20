@@ -160,22 +160,28 @@ pub fn harness_release_key_hex() -> String {
     hex::encode(harness_release_key().verifying_key().as_bytes())
 }
 
-pub fn install_auth_plugin(plugins_dir: &Path, module: &str, alias: &str, first_party: bool) {
-    let lib = super::plugins::token_verifier_cdylib_path()
-        .and_then(|p| std::fs::read(p).ok())
-        .unwrap_or_else(|| {
-            super::plugins::missing(
-                "pinned token-verifying `kind: auth` plugin's",
-                super::plugins::BUILD_PINNED,
-            )
-        });
+/// Stage the token-verifying image as a native MIN-3 archive, its manifest completed from the
+/// image's stamp and header as `busbar pack` completes it (alias and former_names are the image's,
+/// never a test word).
+pub fn install_auth_plugin(plugins_dir: &Path, module: &str, first_party: bool) {
+    let path = super::plugins::token_verifier_cdylib_path().unwrap_or_else(|| {
+        super::plugins::missing(
+            "pinned token-verifying `kind: auth` plugin's",
+            super::plugins::BUILD_PINNED,
+        )
+    });
+    let lib = std::fs::read(&path).unwrap_or_else(|_| {
+        super::plugins::missing(
+            "pinned token-verifying `kind: auth` plugin's",
+            super::plugins::BUILD_PINNED,
+        )
+    });
     let publisher = if first_party {
         super::plugins::FIXTURE_PUBLISHER
     } else {
         "third-party"
     };
-    let mut m = super::plugins::manifest("auth", module, publisher);
-    m.alias = alias.into();
+    let m = super::plugins::native_manifest("auth", &path, publisher);
     let bytes = if first_party {
         super::plugins::signed(&harness_release_key(), m, &lib)
     } else {

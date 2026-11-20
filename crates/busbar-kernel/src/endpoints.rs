@@ -230,6 +230,18 @@ pub async fn livez() -> Response {
     (StatusCode::OK, "ok").into_response()
 }
 
+/// `/readyz` as every listener serves it: the process's probes come from the handle the root
+/// bound them to, so a data listener's per-generation router answers from the same inputs as the
+/// admin listener (an `Extension` a router carries still takes precedence).
+pub async fn readyz_route(
+    axum::extract::State(handle): axum::extract::State<std::sync::Arc<crate::state::AppHandle>>,
+    current: crate::state::CurrentApp,
+    probes: Option<axum::Extension<std::sync::Arc<ProbeState>>>,
+) -> Response {
+    let probes = probes.or_else(|| handle.probes().cloned().map(axum::Extension));
+    readyz(current, probes).await
+}
+
 /// A side-effect-free snapshot of this process's current admission eligibility.
 pub async fn readyz(
     crate::state::CurrentApp(app): crate::state::CurrentApp,
