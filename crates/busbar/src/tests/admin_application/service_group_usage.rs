@@ -131,10 +131,9 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
-        "rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
+        "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
             input_utok: 10.0, output_utok: 10.0, ..Default::default()
-        })]),
+        })])},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -258,10 +257,9 @@ async fn get_group_usage_unknown_group_not_found() {
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
-        "rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
+        "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
             input_utok: 10.0, output_utok: 10.0, ..Default::default()
-        })]),
+        })])},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -344,10 +342,9 @@ async fn get_group_usage_governance_off_zero_usage_caps_projected() {
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
-        "rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
+        "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
             input_utok: 10.0, output_utok: 10.0, ..Default::default()
-        })]),
+        })])},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},

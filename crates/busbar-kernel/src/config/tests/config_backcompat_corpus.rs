@@ -21,11 +21,17 @@
 //! WHAT THE SNAPSHOT CAPTURES, and what it deliberately does NOT. It renders ONLY the billing/limits
 //! projection of the resolved `RootCfg`, in a stable, sorted, timestamp-free text form:
 //!   * `per_request_fee`,
-//!   * `limits.default_max_tokens` and the four `reasoning_effort_budgets` rungs,
+//!   * `pools.limits.default_max_tokens` and the four `reasoning_effort_budgets` rungs, as written,
 //!   * `rate_card` — every model's four per-token tiers (a `BTreeMap`, already ordered),
 //!   * `models.*` — the resolved per-model caps (`default_max_tokens`, `max_requests`, `max_concurrent`),
 //!   * `groups.*` — each group's `enabled`/`parent` and its ordered limits (metric, amount, window,
 //!     pool scope, on-exhaust behavior, downgrade target) plus any `child_default` template.
+//!
+//! ROOT-TERM-CUT: the corpus is written in the 1.6.0 shape the upgrade moves a 1.5.x file to: root
+//! `models:`, `rate_card:` and `per_request_fee:` sit inside the llm plane's `pools:` block (lanes
+//! priced by `units.<tier>`, the fee as `fees.per_request`). The snapshot reads each from where it
+//! now lives and renders it in the SAME text, so every golden is byte-identical to its 1.5.x
+//! baseline.
 //!
 //! It does NOT capture listen addresses, auth, providers, TLS, or anything else — narrowing the
 //! snapshot to the money surface is what makes a RED here MEAN "billing/limits resolution changed"
@@ -55,16 +61,10 @@ fn corpus_configs() -> Vec<PathBuf> {
     v
 }
 
-/// The admitted provider plane serving `proto-a`, the dialect every corpus provider resolves to here.
+/// The admitted provider plane serving `proto-a`, the dialect every corpus provider resolves to here,
+/// keeping its members in its `pools:` block where plane-llm declares them.
 fn corpus_plane() -> crate::plane_driver::provider_catalog::ProviderPlane {
-    crate::plane_driver::provider_catalog::ProviderPlane {
-        instance: "llm".into(),
-        image: "busbar-plane-llm".into(),
-        dialects: ["proto-a".into()].into(),
-        schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
-        member_paths: Vec::new(),
-        group_paths: Vec::new(),
-    }
+    crate::tests::pools_plane(crate::tests::LLM, &["proto-a"])
 }
 
 fn defs_for(deploy: &DeployCfg) -> HashMap<String, ProviderDef> {
@@ -102,49 +102,93 @@ fn corpus_sources() -> busbar_contract::secret_ref::Sugars {
     sources
 }
 
-fn rate(v: f64) -> String {
-    format!("{v}")
+/// A lane's unit rate in micro-units, spelled as the 1.5.x float rendering spelled the same figure
+/// (`3`, `0.3`, `3.75`, `0.075`); a unit the lane does not price is `unpriced`.
+fn rate(
+    units: &std::collections::BTreeMap<String, busbar_kernel_ledger::cost::UnitRate>,
+    class: &str,
+) -> String {
+    let Some(rate) = units.get(class) else {
+        return "unpriced".to_owned();
+    };
+    let nanos = rate.nanos_per_unit();
+    let (whole, frac) = (nanos / 1_000, nanos % 1_000);
+    if frac == 0 {
+        whole.to_string()
+    } else {
+        format!("{whole}.{frac:03}")
+            .trim_end_matches('0')
+            .to_owned()
+    }
 }
 
-fn snapshot(cfg: &super::RootCfg) -> String {
+fn snapshot(cfg: &super::RootCfg, deploy: &DeployCfg) -> String {
+    use busbar_contract::yaml::{MappingExt as _, ValueExt as _};
     use std::fmt::Write as _;
     let mut s = String::new();
 
-    let _ = writeln!(s, "per_request_fee = {}", cfg.per_request_fee);
+    let fee = cfg
+        .plane_fees
+        .get(crate::tests::LLM)
+        .map_or(0, |fees| fees.per_request);
+    let _ = writeln!(s, "per_request_fee = {fee}");
+    // The token limits are the llm plane's own (`pools.limits`, ROOT-TERM-CUT): rendered as its
+    // block hands them to the plane, `-` where unwritten (the plane applies its own default).
+    let block = crate::tests::pools_block(deploy);
+    let limit = |path: &[&str]| {
+        path.iter()
+            .try_fold(&block, |value, key| value.get(*key))
+            .and_then(|value| value.as_u64())
+            .map_or_else(|| "-".to_string(), |v| v.to_string())
+    };
     let _ = writeln!(
         s,
-        "limits.default_max_tokens = {}",
-        cfg.limits.default_max_tokens
+        "pools.limits.default_max_tokens = {}",
+        limit(&["limits", "default_max_tokens"])
     );
-    let b = cfg.limits.reasoning_effort_budgets;
+    let rung = |name: &str| limit(&["limits", "reasoning_effort_budgets", name]);
     let _ = writeln!(
         s,
-        "limits.reasoning_effort_budgets = minimal={} low={} medium={} high={}",
-        b.minimal, b.low, b.medium, b.high
+        "pools.limits.reasoning_effort_budgets = minimal={} low={} medium={} high={}",
+        rung("minimal"),
+        rung("low"),
+        rung("medium"),
+        rung("high")
     );
 
     s.push_str("rate_card:\n");
-    match &cfg.rate_card {
-        None => s.push_str("  <absent>\n"),
-        Some(rc) => {
-            for (model, r) in rc {
-                let _ = writeln!(
-                    s,
-                    "  {model}: input={} output={} cache_read={} cache_write={}",
-                    rate(r.input_utok),
-                    rate(r.output_utok),
-                    rate(r.cache_read_utok),
-                    rate(r.cache_write_rate()),
-                );
-            }
-        }
+    // The resolved card: the llm plane's lanes, composed under its plane.
+    let lanes = cfg.rate_card.iter().flatten().filter_map(|(key, entry)| {
+        let (plane, lane) = busbar_kernel_ledger::cost::split_plane_lane(key);
+        (plane == crate::tests::LLM && !lane.is_empty()).then_some((lane, entry))
+    });
+    let mut absent = true;
+    for (model, r) in lanes {
+        absent = false;
+        let _ = writeln!(
+            s,
+            "  {model}: input={} output={} cache_read={} cache_write={}",
+            rate(&r.units, "input"),
+            rate(&r.units, "output"),
+            rate(&r.units, "cache_read"),
+            rate(&r.units, "cache_write"),
+        );
+    }
+    if absent {
+        s.push_str("  <absent>\n");
     }
 
     s.push_str("models:\n");
-    let mut model_names: Vec<&String> = cfg.models.keys().collect();
+    let mut model_names: Vec<String> = block
+        .get("models")
+        .and_then(|models| models.as_mapping())
+        .into_iter()
+        .flat_map(|models| models.keys())
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect();
     model_names.sort();
     for name in model_names {
-        let m = &cfg.models[name];
+        let m = crate::tests::pools_model(deploy, &name);
         let dmt = m
             .default_max_tokens
             .map_or_else(|| "-".to_string(), |v| v.to_string());
@@ -204,11 +248,12 @@ fn render_limit(l: &super::LimitCfg) -> String {
 fn snapshot_for(config_path: &Path) -> String {
     let yaml = std::fs::read_to_string(config_path)
         .unwrap_or_else(|e| panic!("read corpus config {}: {e}", config_path.display()));
-    let sources = corpus_sources();
-    let deploy: DeployCfg = busbar_contract::yaml::with_deserializer(&yaml, |d| {
-        busbar_contract::secret_ref::context::deserialize(d, &sources)
-    })
-    .unwrap_or_else(|e| panic!("parse corpus config {}: {e}", config_path.display()));
+    let grammar = crate::tests::with_pools_plane(
+        crate::config::Grammar::new(corpus_sources(), Default::default(), Vec::new()),
+        crate::tests::LLM,
+    );
+    let deploy = crate::config::deploy_from_yaml_str(&yaml, &grammar)
+        .unwrap_or_else(|e| panic!("parse corpus config {}: {e}", config_path.display()));
     let defs = defs_for(&deploy);
     // A real boot resolves against the admitted provider planes (41ba31d8d2): admit the one plane that
     // serves the corpus's provider dialect, as production admits the LLM plane.
@@ -221,7 +266,7 @@ fn snapshot_for(config_path: &Path) -> String {
                 errs.join("\n  - ")
             )
         });
-    snapshot(&cfg)
+    snapshot(&cfg, &deploy)
 }
 
 fn golden_path(config_path: &Path) -> PathBuf {
@@ -234,12 +279,12 @@ fn golden_path(config_path: &Path) -> PathBuf {
 fn a_1_5_5_limits_config_parses_and_resolves_after_the_pre_release_key_removal() {
     let snap = snapshot_for(&corpus_dir().join("03_limits_and_effort_budgets.yaml"));
     assert!(
-        snap.contains("limits.default_max_tokens = 2048\n"),
+        snap.contains("pools.limits.default_max_tokens = 2048\n"),
         "{snap}"
     );
     assert!(
         snap.contains(
-            "limits.reasoning_effort_budgets = minimal=512 low=2000 medium=10000 high=50000\n"
+            "pools.limits.reasoning_effort_budgets = minimal=512 low=2000 medium=10000 high=50000\n"
         ),
         "{snap}"
     );

@@ -180,6 +180,21 @@ impl FileImages {
         }
     }
 
+    /// The unit family a declared usage class counts in, from the ABI unit it states
+    /// (`D_USAGE_CLASS`): the family words of the contract's billable classes (`token`, `count`,
+    /// `byte`, `duration`, `character`). A token class counts toward a `tokens:` cap.
+    fn unit_family(unit: u32) -> &'static str {
+        use busbar_plugin_abi::plane as p;
+        match unit {
+            p::UNIT_TOKENS => busbar_kernel::plane_driver::registry::TOKEN_FAMILY,
+            p::UNIT_BYTES => "byte",
+            p::UNIT_MILLISECONDS => "duration",
+            p::UNIT_CHARACTERS => "character",
+            // UNIT_COUNT; the describe decode admits no other unit.
+            _ => "count",
+        }
+    }
+
     /// Publish these images' plane rows as the process plane list (R19): each admitted plane
     /// image's describe (its instance name, the section its block is read under, its route walk
     /// kinds and `D_CHECKED_KIND` kinds, its usage classes and whether it declares
@@ -217,8 +232,8 @@ impl FileImages {
                     kinds.push(kind);
                 }
             }
-            let classes: Vec<&str> = (describe.usage_classes.iter())
-                .map(|class| &*class.class)
+            let classes: Vec<(&str, &str)> = (describe.usage_classes.iter())
+                .map(|class| (&*class.class, Self::unit_family(class.unit)))
                 .collect();
             decls.push(described_plane(&DescribedPlane {
                 instance,

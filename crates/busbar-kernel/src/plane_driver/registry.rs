@@ -110,12 +110,16 @@ pub struct DescribedPlane<'a> {
     /// The scope kinds its routes state (each route's walk kind) and those it checks
     /// (`D_CHECKED_KIND`), distinct, in declared order. The first names one registration.
     pub kinds: &'a [&'a str],
-    /// Its declared usage classes (`D_USAGE_CLASS`), in declared order.
-    pub classes: &'a [&'a str],
+    /// Its declared usage classes (`D_USAGE_CLASS`), in declared order, each with the unit family
+    /// its declared unit counts in.
+    pub classes: &'a [BillableClassOf<'a>],
     /// Whether it declared legacy names (`D_LEGACY_CLASS`): the plane an unqualified 1.5.5 lane
     /// belongs to, so the fallback plane.
     pub legacy: bool,
 }
+
+/// One declared usage class of a [`DescribedPlane`]: `(class, unit family)`.
+pub type BillableClassOf<'a> = (&'a str, &'a str);
 
 fn leaked(text: &str) -> &'static str {
     Box::leak(Box::from(text))
@@ -124,16 +128,24 @@ fn leaked(text: &str) -> &'static str {
 /// [`DescribedPlane`]'s registry row, made once per admitted plane image at start. The row's hooks
 /// are inert: a described plane is served through its port seat, never through a registry hook.
 /// The noun one registration is called by (in a not-found answer, an audit action and resource)
-/// is the plane's first declared scope kind, else its section. Of its usage classes, the fee
-/// units core counts (`per_request`, `per_session`) are its fee units; the money it bills is
-/// judged from its describe by `config_validate::declared_units`, so the row states no billable
-/// class of its own (one judgement per card, never two).
+/// is the plane's first declared scope kind, else its section. Every declared usage class is a
+/// billable class of the row (its `rate_card` units are judged against them like any plane's), and
+/// of them the fee units core counts (`per_request`, `per_session`) are its fee units.
 #[must_use]
 pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
     let noun = leaked(plane.kinds.first().copied().unwrap_or(plane.section));
     let fee_units: &'static [&'static str] = [PER_REQUEST, PER_SESSION]
         .into_iter()
-        .filter(|unit| plane.classes.contains(unit))
+        .filter(|unit| plane.classes.iter().any(|(class, _)| class == unit))
+        .collect::<Vec<_>>()
+        .leak();
+    let billable_classes: &'static [BillableClass] = plane
+        .classes
+        .iter()
+        .map(|(class, family)| BillableClass {
+            class: leaked(class),
+            family: leaked(family),
+        })
         .collect::<Vec<_>>()
         .leak();
     let scope_kinds: &'static [&'static str] = plane
@@ -153,7 +165,7 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
         signing_domain: None,
         signing_kid_prefix: None,
         owned_config_sections: &[],
-        billable_classes: &[],
+        billable_classes,
         class_parents: &[],
         fee_units,
         metric_families: &[],
@@ -186,7 +198,6 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
     };
     Box::leak(Box::new(PlaneDecl::assemble(declaration, hooks)))
 }
@@ -254,15 +265,11 @@ pub fn install_planes(decls: &'static [&'static PlaneDecl]) {
 pub use crate::off_path::plane_registry::build_dispatch;
 pub(crate) use crate::off_path::plane_registry::merged_boot_plane_decls;
 
-pub const CORE_OWNED_CONCRETE_SECTIONS: &[&str] = &[
-    "providers",
-    "models",
-    "pools",
-    "rate_card",
-    "limits",
-    "oauth_as",
-    "credentials",
-];
+/// The core sections no plane may claim as one of its own (`owned_config_sections`): only
+/// kind-neutral ones. A plane's root term and the keys inside its block (`models`, `rate_card`,
+/// ...) are the plane's, never listed here (ARCH-PLAN D1, KR-I2).
+pub const CORE_OWNED_CONCRETE_SECTIONS: &[&str] =
+    &["providers", "limits", "oauth_as", "credentials"];
 
 pub fn plane_decls() -> &'static [&'static PlaneDecl] {
     if let Some(planes) = published_planes() {
@@ -466,12 +473,6 @@ pub(crate) type BuildRuntimeHook = fn(
 pub(crate) type ViewerHook = fn(
     &(dyn std::any::Any + Send + Sync),
 ) -> &dyn crate::plane_driver::route_tables::EngineTablesView;
-
-/// [`PlaneDecl::resolve_provider`]: one provider's catalog definition merged with its deployment.
-pub(crate) type ResolveProviderHook = fn(
-    &crate::config::providers::ProviderDef,
-    &crate::config::providers::ProviderDeploy,
-) -> crate::config::providers::ResolvedProvider;
 
 #[cfg(feature = "openapi-schema")]
 pub(crate) const fn stated_schemas_hook() -> Option<OpenapiSchemasHook> {
@@ -696,27 +697,6 @@ plane_behaviour! {
     /// plane's own `Default` rather than a re-parse of an empty document. `None` for a plane with no
     /// registry section.
     default_section: Option<fn(&PlaneDecl) -> Box<dyn crate::config::plane_sections::PlaneCfg>>,
-
-    /// MERGE ONE PROVIDER'S CATALOG DEFINITION (`providers.yaml`, [`crate::config::providers::ProviderDef`])
-    /// WITH ITS OPERATOR DEPLOYMENT (`config.yaml`'s `providers:` entry,
-    /// [`crate::config::providers::ProviderDeploy`]) INTO THE RESOLVED
-    /// [`crate::config::providers::ResolvedProvider`] a lane is built from — the providers/models/pools
-    /// LOGIC seam (1.6.0 pools stage-B). `busbar_kernel::config::resolve` calls this at the EXACT point
-    /// the per-deployment merge always ran (right after the catalog lookup, itself unconditional core
-    /// orchestration — "provider referenced but not found in providers.yaml" stays a core error), so
-    /// the merged fields and their precedence (deployment override wins, catalog default otherwise)
-    /// are byte-identical to the pre-seam inline merge. Pure — no I/O, no `errors` side channel, so it
-    /// cannot itself reorder or add a validation error.
-    ///
-    /// `providers`/`pools` are `CORE_OWNED_CONCRETE_SECTIONS` and are NEVER evicted from
-    /// `DeployCfg`/`RootCfg` (see that constant's doc) — unlike a plane's own sections, a
-    /// `providers:` entry is parsed and merged UNCONDITIONALLY, whether or not any plane is
-    /// installed. So `None` (no plane implements the hook) is not an
-    /// "absent config section" refusal the way it is for a container plane's endpoint block: `resolve`
-    /// falls back to its OWN byte-identical copy of this same merge, so a build with no plane
-    /// implementing it keeps merging providers exactly as every prior release has, rather than silently
-    /// dropping configured providers out of `RootCfg::providers`.
-    resolve_provider: Option<ResolveProviderHook>,
 }
 
 #[cfg(test)]

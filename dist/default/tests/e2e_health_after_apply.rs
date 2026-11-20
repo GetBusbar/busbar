@@ -104,26 +104,13 @@ impl Drop for Upstream {
     }
 }
 
-/// The rate card entry pricing [`MODEL`] per token, every open class explicit 0.
+/// The rate card entry pricing [`MODEL`] per token, every declared class at the figure 1.5.5
+/// billed it at (`common::llm_card`).
 fn rate_card() -> Value {
-    json!({
-        MODEL: {
-            "input_utok": 2000, "output_utok": 8000,
-            "units": {
-                "search_units": 0, "classifications": 0, "web_fetch_requests": 0,
-                "unitemized_tokens": 0, "images": 0, "audio_ms": 0,
-                "guardrail_automated_reasoning_policies": 0,
-                "guardrail_automated_reasoning_policy_units": 0,
-                "guardrail_content_policy_image_units": 0,
-                "guardrail_content_policy_units": 0,
-                "guardrail_contextual_grounding_policy_units": 0,
-                "guardrail_sensitive_information_policy_free_units": 0,
-                "guardrail_sensitive_information_policy_units": 0,
-                "guardrail_topic_policy_units": 0,
-                "guardrail_word_policy_units": 0
-            }
-        }
-    })
+    let units =
+        busbar_contract::json::parse_value(common::llm_card::units_json(2000, 8000).as_bytes())
+            .expect("the card's units are JSON");
+    json!({ MODEL: { "units": units } })
 }
 
 /// The deployment (`config.yaml`) and its provider library (`providers.yaml`): one keyed provider
@@ -154,13 +141,13 @@ fn deployment(dir: &Path, data: u16, admin: u16, upstream: &Upstream) -> (Value,
                 "health": { "mode": "active", "interval_secs": 1, "timeout_secs": 1 }
             }
         },
-        "models": { MODEL: { "provider": "mock" } },
-        "pools": { "priced": { "members": [{ "model": MODEL }] } },
-        "llm": {
-            "insecure_transport": { "accept": "plaintext", "reason": "loopback scripted upstream" }
-        },
-        "rate_card": rate_card(),
-        "per_request_fee": 0
+        "pools": {
+            "models": { MODEL: { "provider": "mock" } },
+            "priced": { "members": [{ "model": MODEL }] },
+            "insecure_transport": { "accept": "plaintext", "reason": "loopback scripted upstream" },
+            "rate_card": rate_card(),
+            "fees": { "per_request": 0 }
+        }
     });
     let providers = json!({
         "mock": { "protocol": "openai", "base_url": upstream.base_url(), "error_map": {} }

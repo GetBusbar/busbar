@@ -335,7 +335,7 @@ pub struct RevokeView {
 /// `POST /config/reload`: a reload re-reads disk and rebuilds the `App` but does not rebind sockets,
 /// rebuild the TLS acceptor, or re-open the store. It is always EMPTY when nothing was durably stored
 /// (no overlay); `note` names the affected fields instead. Everything else
-/// (`rate_card`/`per_request_fee`/`security`/`health`/`routing`) is LIVE on the swap;
+/// (`security`/`health`/`routing`) is LIVE on the swap;
 /// `limits` is live EXCEPT four boot-scoped fields (see `reload_to_apply_fields`):
 /// `upstream_request_timeout_secs`/`pool_max_idle_per_host`/`pool_idle_timeout_secs`, which the
 /// reused `UpstreamClients` only reads once at boot, and `max_inbound_concurrent`, which is baked

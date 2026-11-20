@@ -156,7 +156,7 @@ fn a_document_edit_at_an_old_path_lands_at_the_new_home() {
         r#"{"set": {"/advanced/trusted_proxies": ["192.0.2.0/24"], "/advanced/tls/roots": "system"}}"#,
     );
     let edited = edit
-        .parse_deploy_yaml("providers: {}\nmodels: {}\n")
+        .parse_deploy_yaml("providers: {}\n")
         .expect("the edit applies");
     assert_eq!(edited.client_address.trusted_proxies, ["192.0.2.0/24"]);
     assert_eq!(edited.outbound.tls.roots, tls::TlsRoots::System);

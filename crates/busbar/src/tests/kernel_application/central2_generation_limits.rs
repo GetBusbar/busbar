@@ -57,7 +57,6 @@ async fn a_built_generations_limits_are_in_force_only_once_it_is_live() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "auth": { "chain": [] },
             "store": { "module": module.clone(), "settings": settings },
             "advanced": {  },

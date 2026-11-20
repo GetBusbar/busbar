@@ -1096,7 +1096,6 @@ static TOKEN_FAMILY_PLANE: crate::plane_driver::registry::PlaneDecl =
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     };
 
@@ -2130,7 +2129,6 @@ static CLASS_PARENT_PLANE: crate::plane_driver::registry::PlaneDecl =
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     };
 

@@ -471,13 +471,16 @@ impl NativeDataRoute {
             Err(_) => return Err(DataRefused::Unsupported),
         };
         // KA-F9/F45: a chain instance that states its own challenge (D_CHALLENGE) answers the
-        // route's 401 with it; the plane's route challenge stays only where none does.
-        let challenge = owners
-            .chain
-            .challenge()
-            .filter(|_| !open)
-            .and_then(|text| instance_challenge(text, app.public_url.as_deref(), seat.public_url()))
-            .or(plane_challenge);
+        // route's 401 with it; else core's own where the chain names `keys` (OAUTH-CORE s3); the
+        // plane's route challenge stays only where neither does.
+        let challenge = super::native_keys::route_challenge(
+            owners.chain.challenge().filter(|_| !open),
+            owners.chain.admits_keys(),
+            app.public_url.as_deref(),
+            seat.public_url(),
+            seat.audience.as_deref(),
+            plane_challenge,
+        );
         if !seat.driver.caller().same_incarnation(target.caller())
             || !Arc::ptr_eq(seat.driver.core(), owners.generation.core())
             || !seat

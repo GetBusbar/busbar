@@ -13,7 +13,7 @@ const ADMIN_VERBS: [(&str, &str, &str); 6] = [
     ("GET", "/health", "ReadOnly"),
     ("GET", "/tools/{name}/changes", "ReadOnly"),
     ("GET", "/tools/{name}/health", "ReadOnly"),
-    ("POST", "/agents/{name}/approve", "Full"),
+    ("POST", "/{term}/{name}/approve", "Full"),
     ("POST", "/agents/{name}/connect", "Full"),
     ("POST", "/tools/{name}/connect", "Full"),
 ];
@@ -207,7 +207,6 @@ async fn the_audit_naming_is_derived_from_the_plane() {
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

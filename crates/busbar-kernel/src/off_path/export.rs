@@ -487,15 +487,22 @@ pub(crate) fn configured_instance(
             })
         }
         None => {
-            errors.push(
-                coded::config_export_invalid(format!(
-                    "export.{name}.module: unknown exporter '{}'; the built-in export modules are \
-                 {}",
-                    def.module.trim(),
-                    linked_modules().join(" | ")
-                ))
-                .into(),
-            );
+            let word = def.module.trim();
+            let linked = linked_modules();
+            let detail = if linked.is_empty() {
+                format!(
+                    "export.{name}.module: unknown exporter '{word}': no installed export plugin \
+                     provides `{word}`; installed: none. Install the export plugin that answers to \
+                     `{word}` (its identity or a former name)"
+                )
+            } else {
+                format!(
+                    "export.{name}.module: unknown exporter '{word}'; the built-in export modules \
+                     are {}",
+                    linked.join(" | ")
+                )
+            };
+            errors.push(coded::config_export_invalid(detail).into());
             None
         }
     }

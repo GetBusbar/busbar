@@ -23,7 +23,9 @@ mod common;
 mod e2e_support;
 
 use base64::Engine as _;
-use e2e_support::{chat_answer, llm, send, Node, Reply, Scripted, WEBHOOK_SIGNATURE_IMAGE};
+use e2e_support::{
+    chat_answer, llm, llm_with, send, Node, Reply, Scripted, WEBHOOK_SIGNATURE_IMAGE,
+};
 
 /// The secret the sender and the deployment share: 32 bytes, written as the sender's console
 /// shows it (`whsec_` and its base64).
@@ -38,15 +40,17 @@ const EVENT: &[u8] =
 /// binds it by.
 const WEBHOOK_ROUTE: u32 = 11;
 
-/// The operator's binding of the webhook route to the `openai-webhooks` verifier.
-fn bound_section() -> String {
-    format!("llm:\n  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [openai-webhooks] }}\n")
+/// The operator's binding of the webhook route to the `openai-webhooks` verifier (in the llm
+/// plane's `pools:` block).
+fn bound_routes() -> String {
+    format!("  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [openai-webhooks] }}\n")
 }
 
 /// A node with the verifier configured; `bound`: the operator binds the webhook route to it.
 fn node(tag: &str, upstream: &Scripted, bound: bool) -> Node {
     let b64 = base64::engine::general_purpose::STANDARD;
-    let deployment = llm(tag, upstream, None)
+    let routes = if bound { bound_routes() } else { String::new() };
+    llm_with(tag, upstream, None, &routes)
         .staged_image("auth", WEBHOOK_SIGNATURE_IMAGE)
         .identity(
             "openai-webhooks",
@@ -55,12 +59,8 @@ fn node(tag: &str, upstream: &Scripted, bound: bool) -> Node {
                  signing_secret: {{ env: {SECRET_ENV} }} }} }}"
             ),
         )
-        .env(SECRET_ENV, &format!("whsec_{}", b64.encode(SECRET)));
-    if bound {
-        deployment.section(&bound_section()).boot()
-    } else {
-        deployment.boot()
-    }
+        .env(SECRET_ENV, &format!("whsec_{}", b64.encode(SECRET)))
+        .boot()
 }
 
 fn boot(tag: &str, upstream: &Scripted) -> Node {

@@ -763,6 +763,7 @@ pub(crate) fn mint_policy_from_auth(
                         .clone()
                         .map(|list| (crate::plane_grants::grant::carried_grant_field(), list))
                         .into_iter()
+                        .chain(c.plane_grants.clone())
                         .collect(),
                     binding_modes: modes_to_wire(&c.binding_modes),
                 },

@@ -49,7 +49,7 @@ fn the_boot_worker_count_is_the_cores_this_process_may_use() {
 
     std::fs::write(
         &config_path,
-        "providers: {}\nmodels: {}\nadvanced:\n  worker_threads: 5\n",
+        "providers: {}\nadvanced:\n  worker_threads: 5\n",
     )
     .unwrap();
     std::env::set_var(ENV_CONFIG, &config_path);
@@ -425,7 +425,6 @@ async fn the_boot_path_keeps_its_journal_in_the_store_with_a_configured_director
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "store": { "module": store_module },
             "auth": { "chain": [] },
         }),
@@ -715,7 +714,6 @@ async fn one_seal_after_two_reloads() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "store": { "module": store_module },
             "auth": { "chain": [] },
         }),

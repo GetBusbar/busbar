@@ -107,7 +107,6 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -390,7 +389,6 @@ async fn test_admin_v1_audit_records_mutations() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -587,7 +585,6 @@ async fn test_admin_v1_delete_hook_takes_effect_live() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -765,7 +762,6 @@ async fn test_admin_v1_base_hook_is_read_only_via_api() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -949,7 +945,6 @@ async fn base_hook_delete_conflict_outranks_a_stale_if_match() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -1101,7 +1096,6 @@ async fn limit_zero_does_not_produce_a_self_referential_cursor() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -1352,7 +1346,6 @@ async fn test_admin_v1_hook_register_persists_to_overlay() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -1407,7 +1400,7 @@ async fn test_admin_v1_hook_register_persists_to_overlay() {
     assert!(doc.global_hooks.iter().any(|g| g == "persisted_gate"));
 
     let fresh_deploy: busbar_kernel::config::DeployCfg =
-        json::from_value(&json::json!({"providers": {}, "models": {}})).unwrap();
+        json::from_value(&json::json!({"providers": {}})).unwrap();
     let mut fresh =
         busbar_kernel::config::resolve(&fresh_deploy, &std::collections::HashMap::new())
             .expect("minimal config resolves");
