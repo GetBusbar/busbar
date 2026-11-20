@@ -1527,6 +1527,8 @@ mod carriers {
             image: "image-chat".into(),
             dialects: ["wire-a".to_owned()].into(),
             schema: SCHEMA.into(),
+            member_paths: Vec::new(),
+            group_paths: Vec::new(),
         }];
         let resolved = crate::config::resolve_with_provider_planes(&deploy, &definitions, &planes)
             .unwrap_or_else(|errors| panic!("{errors:?}"));

@@ -650,6 +650,8 @@ fn catalog_plan() -> crate::plane_driver::provider_catalog::CatalogPlan {
             image: "image".into(),
             dialects: ["wire".into()].into(),
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+            member_paths: Vec::new(),
+            group_paths: Vec::new(),
         }],
     )
     .unwrap();
