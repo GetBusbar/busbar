@@ -72,10 +72,7 @@ fn measurement_composition_does_not_install_legacy_zero_tiers() {
         ClassPrice::Unpriced
     );
     let present = RateCard::from_config(
-        Some([
-            (lane.as_str(), super::zero4()),
-            ("\u{1f}", super::zero4()),
-        ]),
+        Some([(lane.as_str(), super::zero4()), ("\u{1f}", super::zero4())]),
         0,
     );
     assert!(present.pricing_enabled());

@@ -533,9 +533,6 @@ pub(crate) type SectionPoolsByInstance =
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConfiguredSectionPool {
     pub(crate) pool: SectionPool,
-    /// Each member's core-owned tier, in `pool.members`' order ([`pool_members`]): the walk offers
-    /// the lowest tier first, so a pool that writes no tier is walked in its declared order.
-    pub(crate) tiers: Vec<u32>,
     pub(crate) breaker: Option<busbar_kernel::config::BreakerCfg>,
 }
 
