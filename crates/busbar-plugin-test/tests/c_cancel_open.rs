@@ -185,7 +185,7 @@ static OWNER:OnceLock<std::thread::ThreadId> = OnceLock::new();
 /// with whether its bytes were all zero and whether the watched slot was still leased (its record still in the
 /// slot table).
 fn observe(event: PoolEvent<'_>) {
-    DIAG.lock().unwrap().push(format!(
+    DIAG.lock().unwrap_or_else(|e| e.into_inner()).push(format!(
         "{:?} {:?} {}",
         std::thread::current().id(),
         match &event {
@@ -271,7 +271,7 @@ fn buffers_are_released_zeroed_after_cancel_returns_and_the_lease_last() {
     assert_eq!(
         held.len(),
         4,
-        "req, both OutBufs and results are out of the pool while the chain is parked: {held:x?} DIAG {:#?} me {me:?}", DIAG.lock().unwrap()
+        "req, both OutBufs and results are out of the pool while the chain is parked: {held:x?} DIAG {:#?} me {me:?}", DIAG.lock().unwrap_or_else(|e| e.into_inner()).clone()
     );
     assert!(
         registry.scrub_of(slot).is_some(),
