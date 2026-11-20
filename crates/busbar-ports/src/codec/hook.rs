@@ -121,7 +121,10 @@ pub fn encode_view(w: &mut impl Writer, v: &HookView<'_>) -> Result<(), Full> {
 fn candidate(w: &mut impl Writer, c: &CandidateIn<'_>) -> Result<(), Full> {
     // The tail is nested records after the Pod: a Pod head cannot ride `put_nested`.
     let mut tail = Reply::new();
+    // The member's name: C_MEMBER is the generic view's record; C_MODEL carries the same name for
+    // a hook built before it, until E01 phase 2 retires C_MODEL.
     tail.put_text(tag::C_MODEL, c.model)?;
+    tail.put_text(tag::C_MEMBER, c.model)?;
     tail.put_text(tag::C_PROVIDER, c.provider)?;
     if let Some(t) = c.tier {
         tail.put_text(tag::C_TIER, t)?;
@@ -393,6 +396,7 @@ mod tests {
             inner_tags,
             [
                 tag::C_MODEL,
+                tag::C_MEMBER,
                 tag::C_PROVIDER,
                 tag::C_TIER,
                 tag::C_TAG,
@@ -402,22 +406,23 @@ mod tests {
             ]
         );
         assert_eq!(inner[0].1, b"m0");
-        assert_eq!(inner[2].1, b"gold");
+        assert_eq!(inner[1].1, b"m0");
+        assert_eq!(inner[3].1, b"gold");
         let nested0 = Records::new(tail0).collect::<Result<Vec<_>, _>>().unwrap();
-        let (t0, c0) = nested0[5].pod_tail::<CostTermRec>().unwrap();
+        let (t0, c0) = nested0[6].pod_tail::<CostTermRec>().unwrap();
         assert_eq!(
             (t0.price_per_unit, t0.expected_units, t0.flags),
             (0.5, 10.0, 0)
         );
         assert_eq!(c0, b"input");
-        let (t1, c1) = nested0[6].pod_tail::<CostTermRec>().unwrap();
+        let (t1, c1) = nested0[7].pod_tail::<CostTermRec>().unwrap();
         assert!(t1.price_per_unit.is_nan());
         assert_eq!(t1.flags, abi::COST_UNPRICED);
         assert_eq!(c1, b"output");
         // A candidate with no tier has no C_TIER record.
         let (_, tail1) = all[7].pod_tail::<CandidateRec>().unwrap();
         let t: Vec<u16> = recs(tail1).iter().map(|r| r.0).collect();
-        assert_eq!(t, [tag::C_MODEL, tag::C_PROVIDER]);
+        assert_eq!(t, [tag::C_MODEL, tag::C_MEMBER, tag::C_PROVIDER]);
         // Budgets.
         let (b1, bt1) = all[8].pod_tail::<BudgetRec>().unwrap();
         assert_eq!(
