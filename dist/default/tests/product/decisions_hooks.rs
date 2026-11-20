@@ -29,10 +29,11 @@ mod decisions_hooks {
     use crate::e2e_support::{post_json, Deployment, Node, Reply, WEBREQUEST_HOOK_IMAGE};
 
     /// The caller's decisions request.
-    const CALLER: &[u8] = br#"{"state":{"amount":7}}"#;
+    /// It names its model: the walk judges the key's grant on the item the request names.
+    const CALLER: &[u8] = br#"{"model":"jev-1","state":{"amount":7}}"#;
 
     /// The document the rewrite hook replaces the request with.
-    const REWRITTEN: &str = r#"{"state":{"amount":0}}"#;
+    const REWRITTEN: &str = r#"{"model":"jev-1","state":{"amount":0}}"#;
 
     /// The provider's decision.
     const DECIDED: &str =
@@ -227,7 +228,7 @@ mod decisions_hooks {
     fn rewrite(body: &[u8]) -> String {
         match op_of(body).as_str() {
             "transform" => json!({"rewrite": {"messages": [
-                {"role": "user", "content": {"state": {"amount": 0}}}
+                {"role": "user", "content": {"model": "jev-1", "state": {"amount": 0}}}
             ]}}),
             _ => json!({}),
         }
@@ -410,12 +411,10 @@ mod decisions_hooks {
                 "the gate is attached to every walk"
             );
         }
-        // Key access is deny by default: the caller's key is granted the decisions plane. The
-        // caller's request names no model (the node's one model serves it), so the grant is the
-        // plane's every item, `["*"]`: a list naming `jev-1` alone does not cover an unnamed one.
+        // Key access is deny by default: the caller's key is granted the one decisions model.
         let key = node.mint(&json!({
             "name": format!("decisions-hooks-{tag}"),
-            "allowed_decisions": ["*"],
+            "allowed_decisions": ["jev-1"],
         }));
         Served {
             node,
