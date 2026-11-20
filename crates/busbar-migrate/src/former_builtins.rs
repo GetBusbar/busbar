@@ -61,11 +61,9 @@ pub(crate) fn carry_exporters(
         else {
             continue;
         };
-        let reason = format!(
-            "1.5.5 linked `{word}` in; 1.6.0 ships it as the separately installed plugin {}, \
-             carried by the 1.6.0 upgrade",
-            plugin.identity
-        );
+        // One short plain line: the patch writer keeps the operator's flow mappings in flow
+        // style, where a folded (long) scalar or a `,` would not read back as written.
+        let reason = format!("{word} was built in; install {}", plugin.identity);
         let mut acceptance = Pairs::new();
         acceptance.insert_key("accept", Value::from(SKIP));
         acceptance.insert_key("reason", Value::from(reason.as_str()));
