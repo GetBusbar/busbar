@@ -792,13 +792,14 @@ fn render_native_refusal(
         fn emit(&self, _: u64, _: &[u8]) {}
     }
     let headers = lent_headers(http);
+    let query = http.query();
     let req = PlaneIn {
         route,
         flags: 0,
         auth,
         method: http.method(),
         path: http.path(),
-        query: http.query(),
+        query: &query,
         headers: &headers,
         identity: &[],
         request_id: http.request_id,
@@ -1200,13 +1201,28 @@ pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
 pub(crate) static DECLARED_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Box<[Box<str>]>>> =
     std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(Box::default()));
 
+/// The query parameters every admitted auth instance declares a credential carrier (its `CF_QUERY` `D_CARRIER`
+/// fields), once each: the caller's credential whichever route's chain judged the request, so no plane is lent
+/// one in the query it builds the upstream target from ([`HttpIn::query`]). Additive for the process, like
+/// [`DECLARED_CARRIERS`].
+pub(crate) static DECLARED_QUERY_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Box<[Box<str>]>>> =
+    std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(Box::default()));
+
 pub use crate::off_path::plane_port::declare_carriers;
+pub(crate) use crate::off_path::plane_port::declare_query_carriers;
 
 /// Declare every credential carrier one admitted auth instance reads ([`declare_carriers`]), from what its image
 /// states: its `D_CRED_HEADER*` names and every `D_CARRIER` presented in a header, a `CF_PROOF` field included (a
 /// proof binds the caller's credential, so it is the caller's too). A `CF_COOKIE` carrier names a cookie inside
-/// `cookie`, which core always withholds. A `CF_QUERY` carrier is a query parameter, not a head field.
+/// `cookie`, which core always withholds. A `CF_QUERY` carrier is a query parameter
+/// ([`declare_query_carriers`]): never lent in the plane's query.
 pub fn declare_auth_carriers(port: &dyn busbar_ports::auth::AuthPort) {
+    declare_query_carriers(
+        port.carriers()
+            .iter()
+            .filter(|carrier| carrier.place == busbar_ports::auth::CarrierPlace::Query)
+            .map(|carrier| &*carrier.field),
+    );
     let headers = port
         .carriers()
         .iter()
@@ -1231,6 +1247,19 @@ pub fn is_client_credential(name: &str) -> bool {
             .load()
             .iter()
             .any(|carrier| carrier.eq_ignore_ascii_case(name))
+}
+
+/// `query` (without its `?`) as a plane may see it: every parameter but those an admitted auth instance declares
+/// a carrier ([`DECLARED_QUERY_CARRIERS`]), raw or form-encoded key alike. Borrowed when it holds none.
+#[must_use]
+pub(crate) fn lent_query(query: &str) -> std::borrow::Cow<'_, str> {
+    let declared = DECLARED_QUERY_CARRIERS.load();
+    if declared.is_empty() || query.is_empty() {
+        return std::borrow::Cow::Borrowed(query);
+    }
+    let is_carrier = |key: &str| declared.iter().any(|carrier| **carrier == *key);
+    crate::auth::without_query_text_where(query, &is_carrier)
+        .map_or(std::borrow::Cow::Borrowed(query), std::borrow::Cow::Owned)
 }
 
 /// Where a request's method, target and header fields live (see [`HttpIn`]).
@@ -1295,9 +1324,16 @@ impl HttpIn {
         }
     }
 
-    /// The query without its `?`; empty when the target has none.
+    /// The query the plane may see, without its `?` (empty when the target has none): the query as it arrived
+    /// but for every parameter an admitted auth instance declares a carrier ([`DECLARED_QUERY_CARRIERS`]), raw
+    /// or form-encoded key alike. Borrowed when it holds none.
     #[must_use]
-    pub fn query(&self) -> &str {
+    pub fn query(&self) -> std::borrow::Cow<'_, str> {
+        lent_query(self.arrived_query())
+    }
+
+    /// The query as it arrived, carriers included: core's own reads, never lent to a plane.
+    fn arrived_query(&self) -> &str {
         match &self.head {
             HttpHead::Parts { uri, .. } => uri.query().unwrap_or_default(),
             HttpHead::Snapshot(snapshot) => snapshot.query(),
@@ -1348,7 +1384,7 @@ impl HttpIn {
         }
         if self.method() != snapshot.method()
             || self.path() != snapshot.path()
-            || self.query() != snapshot.query()
+            || self.arrived_query() != snapshot.query()
         {
             return false;
         }
@@ -1624,13 +1660,14 @@ async fn serve_session(
             .as_ref()
             .and_then(|u| u.journal.as_deref())
             .is_some_and(|journal| journal.keeps_end_user());
+    let query = http.query();
     let build = one_lifetime(|auth, identity, ticket_record| PlaneIn {
         route: route.route,
         flags: if project { RQ_PROJECT } else { 0 },
         auth,
         method: http.method(),
         path: http.path(),
-        query: http.query(),
+        query: &query,
         headers: &headers,
         identity,
         request_id: http.request_id,
