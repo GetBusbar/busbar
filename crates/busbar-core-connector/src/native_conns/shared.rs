@@ -214,17 +214,6 @@ impl Shared {
             waker.wake();
         }
     }
-
-    /// The connection alone again (the last reference): back to its owner, to be kept idle or
-    /// closed. `Err` while another exchange still holds it.
-    pub(crate) fn into_alone(self: Arc<Self>) -> Result<NativeConnection, Arc<Self>> {
-        Arc::try_unwrap(self).map(|shared| {
-            shared
-                .conn
-                .into_inner()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        })
-    }
 }
 
 /// Run `with` on the exchange's connection, owned alone or shared. `None` = it has none (still
@@ -507,14 +496,6 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
         if keyed.conns.is_empty() && keyed.entry.empty() {
             self.keys.remove(key);
         }
-    }
-
-    /// A kept idle connection was taken into use for `key`.
-    pub(crate) fn taken_into_use(&mut self, key: &K, conn: &C, session: &Session) {
-        let keyed = self.keys.entry(key.clone()).or_default();
-        keyed.entry.dial_began();
-        keyed.entry.dial_opened(session);
-        keyed.conns.push(conn.clone());
     }
 
     /// A connection of `key` left use (failed, closed, or went idle); `same` tells its handle

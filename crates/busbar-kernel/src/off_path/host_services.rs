@@ -7,7 +7,7 @@
 //! it runs per request.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use busbar_contract::Secret;

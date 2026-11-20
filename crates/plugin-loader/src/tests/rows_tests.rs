@@ -204,3 +204,42 @@ fn reference_slots_are_the_reference_fields_the_statement_names() {
     assert!(rows.reference_slots("nope").is_empty());
     std::fs::remove_dir_all(dir).expect("remove the scratch directory");
 }
+
+/// SECRET-SLOTS-DECL: a native image carries no Statement; the positions its slots answer are the
+/// D_SECRET_PATH and D_REF_PATH pointers its admitted describe declared, for exactly its bytes, as
+/// settings paths. An image no admission described declares nothing, so its references stay refused.
+#[test]
+fn a_native_images_slots_are_the_positions_its_describe_declared() {
+    use busbar_plugin_abi::records::tag;
+    let described = crate::instance::Described {
+        kind: busbar_plugin_abi::types::KindCode::Auth,
+        methods: 0,
+        facts: 0,
+        items: vec![
+            (tag::D_SECRET_PATH, b"/signing_secret".to_vec()),
+            (tag::D_SECRET_PATH, b"/hosts/*/pass~1word".to_vec()),
+            (tag::D_REF_PATH, b"/base_url".to_vec()),
+            (tag::D_SECRET_PATH, b"".to_vec()),
+            (tag::D_SECRET_PATH, b"/dotted.key".to_vec()),
+        ],
+        schema: None,
+        metrics: Vec::new(),
+    };
+    let digest = [0x5a; 32];
+    crate::cold::rows::record_declared(&digest, &described);
+    assert_eq!(
+        crate::cold::rows::declared(&hex::encode(digest), tag::D_SECRET_PATH),
+        vec!["signing_secret".to_string(), "hosts.*.pass/word".to_string()],
+        "exactly the declared secret positions, in describe order; none a settings path cannot name"
+    );
+    assert_eq!(
+        crate::cold::rows::declared(&hex::encode(digest).to_uppercase(), tag::D_REF_PATH),
+        vec!["base_url".to_string()],
+        "the reference positions apart, by either spelling of the digest"
+    );
+    assert!(
+        crate::cold::rows::declared(&hex::encode([0x5b; 32]), tag::D_SECRET_PATH).is_empty(),
+        "an image no admission described declares nothing"
+    );
+    assert!(crate::cold::rows::declared("not a digest", tag::D_SECRET_PATH).is_empty());
+}

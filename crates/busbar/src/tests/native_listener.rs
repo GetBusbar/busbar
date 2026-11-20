@@ -87,6 +87,7 @@ where
     use crate::test_common::plugins;
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 
+    crate::dist_root_install::install();
     busbar_core_admin::install();
     // The linked operator credential, published and bound as the production start stage does.
     crate::root::test_plugins::bind_operator();
