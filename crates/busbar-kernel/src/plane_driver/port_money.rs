@@ -105,6 +105,7 @@ const fn units_source(source: u32) -> Option<u32> {
 
 /// What a `plane-usage-unread` row states: the final report the money could not price, or why the session
 /// refused the report.
+#[derive(Clone, Copy)]
 enum Unread<'a> {
     Stated(&'a SessionUsage),
     Refused(UsageInvalid),
