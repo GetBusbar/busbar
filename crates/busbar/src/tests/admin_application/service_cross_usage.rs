@@ -157,7 +157,7 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
         &directory,
         &[(LANE, PROVIDER)],
     );
-    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document.clone(),
             crate::root::test_plugins::trusted_config(&directory),
@@ -166,6 +166,9 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
         .providers(provider_defs.clone()),
     )
     .await;
+    // The current configuration rebuilds against the same Store under the booted App's rules.
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let rules = app.root_rules.clone();
     document["rate_card"] = serde_json::to_value(BTreeMap::from([(
         LANE,
         busbar_kernel::config::RateEntryCfg {
