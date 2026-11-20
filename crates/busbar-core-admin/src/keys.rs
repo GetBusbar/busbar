@@ -105,8 +105,8 @@ impl CreateKeyReq {
         {
             return Err("audience must be a nonempty string");
         }
-        if self.audience.is_some() && self.issue_aws_credential {
-            return Err("audience cannot be combined with issue_aws_credential");
+        if self.audience.is_some() && !self.issue.is_empty() {
+            return Err("audience cannot be combined with issue");
         }
         Ok(())
     }

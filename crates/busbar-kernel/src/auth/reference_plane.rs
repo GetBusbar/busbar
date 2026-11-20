@@ -49,8 +49,7 @@ pub fn routes() -> Vec<ReferenceRoute> {
         Money::Unit,
     );
     distinct.caller_state = CallerState::Distinct;
-    distinct.challenge =
-        Some("Reference realm=\"{public_url}/.well-known/reference\"".into());
+    distinct.challenge = Some("Reference realm=\"{public_url}/.well-known/reference\"".into());
     let mut signed = record(
         RouteClass::Data,
         Who::SIGNED_INGRESS,
