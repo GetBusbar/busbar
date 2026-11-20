@@ -45,8 +45,6 @@ struct Answer {
     content_type: Option<String>,
     /// `grpc-status` from the head (trailers-only answer) or the closing trailers.
     grpc_status: Option<String>,
-    /// Whether `grpc-status` arrived in trailers after the body, not in the head.
-    in_trailers: bool,
 }
 
 /// Call `method` of the A2A service with one empty message; the request ends in trailers when
@@ -132,7 +130,6 @@ async fn call(
     Ok(Answer {
         http_status,
         content_type,
-        in_trailers: trailer_status.is_some(),
         grpc_status: trailer_status.or(head_status),
     })
 }
@@ -150,7 +147,10 @@ fn run(node: &Node, token: &str, method: &str, request_trailers: bool) -> Answer
 }
 
 fn assert_closes_with_status(answer: &Answer, what: &str) {
-    assert_eq!(answer.http_status, 200, "{what}: gRPC answers are HTTP 200: {answer:?}");
+    assert_eq!(
+        answer.http_status, 200,
+        "{what}: gRPC answers are HTTP 200: {answer:?}"
+    );
     assert!(
         answer
             .content_type
@@ -197,5 +197,4 @@ fn a_refused_grpc_call_still_closes_with_a_grpc_status_in_trailers() {
         Some("0"),
         "an unknown method is not OK: {answer:?}"
     );
-    let _ = answer.in_trailers;
 }
