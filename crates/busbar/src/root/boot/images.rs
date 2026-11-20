@@ -638,7 +638,7 @@ pub(crate) fn publish_start() -> Result<(), String> {
 
 /// The recognizer's plane instance names and their section keys (each admitted plane's described
 /// root term, DESIGN-REFINE G2), and which instances serve HTTP routes on the data listener:
-/// oauth_as protects exactly those planes' audiences (WP1-GAP r3, section 2.3).
+/// the issuer of core credentials names exactly those planes' audiences (WP1-GAP r3, section 2.3).
 fn with_http_instances(
     grammar: Grammar,
     aliases: &[(String, String)],
