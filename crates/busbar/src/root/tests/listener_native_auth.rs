@@ -2226,7 +2226,7 @@ mod native_images {
     use busbar_plugin_loader::instance::{
         Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
     };
-    use busbar_ports::auth::AuthIn;
+    use busbar_ports::auth::{AuthIn, AuthPort};
 
     use super::*;
 
