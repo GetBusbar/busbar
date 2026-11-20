@@ -879,6 +879,26 @@ mod e2e_audit_and_egress_promised {
                 "a sealed checkpoint re-hashes: {checkpoint}"
             );
         }
+
+        // THE RECORD READ BACK states what was answered: `status` is the answer's HTTP status
+        // (`docs/audit-link-v1.md`: "`status`, `ttft_us` and `total_us` are the answer's HTTP status
+        // and timing in microseconds; 0 means none or not measured"). The served call was answered
+        // 200, so its verified line says 200.
+        let line = lines
+            .values()
+            .find(|line| served_line(line, &served_key))
+            .expect("the served unit's verified line");
+        assert_eq!(
+            line["status"], "200",
+            "the served unit's audit line states the 200 it was answered: {line}"
+        );
+    }
+
+    /// The served unit's line: a link line of the data class whose subject is the served key.
+    fn served_line(line: &Value, key: &e2e_support::Key) -> bool {
+        line["recipe"] == verifier::LINK_V1
+            && line["op_class"] == "data"
+            && line["subject_value"] == key.id.as_str()
     }
 
     // ------------------------------------------------------------------------------------------------

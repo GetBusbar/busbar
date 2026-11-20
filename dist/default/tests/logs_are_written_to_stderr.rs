@@ -87,11 +87,19 @@ fn a_bad_log_flag_and_a_set_rust_log_warn_once_and_the_node_serves_at_info() {
     let data_port = common::boot::free_port();
     let admin_port = common::boot::free_port();
     std::fs::write(dir.join("providers.yaml"), "{}\n").unwrap();
+    // A 1.6.0 document (stamped), so the start is one process image: a 1.5.5 file is upgraded on
+    // boot and the process re-executes onto the stamped file, which is a second start.
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            "listen: \"127.0.0.1:{data_port}\"\nadmin_listen: \"127.0.0.1:{admin_port}\"\n\
-             store: {{module: memory}}\nadmin_require_mtls: false\nauth:\n  chain: [anonymous]\nproviders: {{}}\nmodels: {{}}\n"
+            "config_version: 1\n\
+             listen: \"127.0.0.1:{data_port}\"\n\
+             listen_insecure_transport: {{accept: [plaintext], reason: \"loopback test listener\"}}\n\
+             admin_listen: \"127.0.0.1:{admin_port}\"\n\
+             admin_listen_insecure_transport: {{accept: [plaintext], reason: \"loopback test admin listener\"}}\n\
+             store: {{module: memory}}\nadmin_require_mtls: false\n\
+             auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{allowed_pools: [\"*\"]}}\n\
+             providers: {{}}\nmodels: {{}}\n"
         ),
     )
     .unwrap();
