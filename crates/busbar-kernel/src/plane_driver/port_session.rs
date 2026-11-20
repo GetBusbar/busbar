@@ -1439,6 +1439,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             return Err(SessionError::NotDriven);
         }
         let declaration = FrozenUsage::of(calls, Some(req.route), origin)?;
+        // NEEDS 142 (SECURITY): the session keeps only the plane's declared classes; any other is refused.
+        let usage = SessionUsage::declared(Arc::clone(&declaration.classes));
         let invocation = effects.invocation().cloned();
         let mut once = Once::default();
         let mut answer = Answer::default();
