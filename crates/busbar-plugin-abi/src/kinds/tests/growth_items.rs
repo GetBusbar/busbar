@@ -369,3 +369,25 @@ fn target_caller_owned() {
     assert_eq!(plane::TGT_CALLER_OWNED, 2);
     assert_ne!(plane::TGT_CALLER_OWNED, plane::TGT_SIGHT);
 }
+
+/// DESIGN-REFINE section 23: `need::op::CHILD` (the one child request an instance's configuration grants) has
+/// its frozen number, distinct from every other op.
+#[test]
+fn need_child() {
+    use crate::need::op;
+    assert_eq!(op::CHILD, 11);
+    for other in [
+        op::OPEN,
+        op::STARTTLS,
+        op::WRITE,
+        op::READ,
+        op::CLOSE,
+        op::FETCH,
+        op::SECRET,
+        op::RECORD,
+        op::DIRECTORY,
+        op::APPEND,
+    ] {
+        assert_ne!(other, op::CHILD, "op {other} is not CHILD");
+    }
+}
