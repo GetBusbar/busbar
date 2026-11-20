@@ -35,7 +35,6 @@ async fn hook_register_and_replace_refuse_oversized_timeouts_without_swapping() 
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -163,7 +162,6 @@ async fn reload_refuses_env_policy_injection_without_publishing() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -217,7 +215,7 @@ async fn reload_refuses_env_policy_injection_without_publishing() {
     let config_path = dir.join("config.yaml");
     let providers_path = dir.join("providers.yaml");
     std::fs::write(&providers_path, "{}\n").unwrap();
-    std::fs::write(&config_path, r#"{providers: {}, models: {}, store: {module: memory}, auth: {policy: {self_mint: false, max_ttl: "${BUSBAR_TEST_KC_ADMIN_POLICY_TTL}"}}}"#).unwrap();
+    std::fs::write(&config_path, r#"{providers: {}, store: {module: memory}, auth: {policy: {self_mint: false, max_ttl: "${BUSBAR_TEST_KC_ADMIN_POLICY_TTL}"}}}"#).unwrap();
     app.config_path = Some(config_path);
     app.providers_path = Some(providers_path);
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(

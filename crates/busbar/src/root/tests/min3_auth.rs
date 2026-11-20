@@ -312,7 +312,6 @@ async fn store_app() -> Arc<busbar_kernel::state::App> {
     let mut document = busbar_contract::json::json!({
         "public_url": "https://gw.example",
         "providers": {},
-        "models": {},
         "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": {"file": signing} },
         "identity-providers": {},
         "store": { "module": module, "settings": plugins::application_store_settings(&directory) },
