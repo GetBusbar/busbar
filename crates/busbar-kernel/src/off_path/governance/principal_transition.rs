@@ -2127,9 +2127,9 @@ pub fn requirements_of(
         let product_sha256 = if format.is_empty() {
             String::new()
         } else {
-            match registry.archive_sha256(&definition.module) {
+            match image.archive_sha256 {
                 Some(hash) => hash,
-                None if row.linked => executable_sha256()?,
+                None if image.linked => executable_sha256()?,
                 None => {
                     return Err("auth principal provenance has no admitted artifact digest".into());
                 }
@@ -2137,7 +2137,7 @@ pub fn requirements_of(
         };
         requirements.push(Requirement {
             provider: provider.clone(),
-            plugin: row.name.clone(),
+            plugin: image.name,
             format,
             domain_sha256,
             product_sha256,
@@ -2146,6 +2146,40 @@ pub fn requirements_of(
     }
     requirements.sort();
     Ok(requirements)
+}
+
+/// What [`requirements_of`] reads of one admitted auth image, whatever its arrival.
+struct AdmittedAuthImage {
+    name: String,
+    settings_schema: Option<String>,
+    archive_sha256: Option<String>,
+    linked: bool,
+}
+
+/// The admitted auth image `module` names (its name, alias or identity): a plugin row of kind
+/// auth, else a native image. `None`: no admitted auth image answers it.
+fn admitted_auth_image(
+    module: &str,
+    registry: &dyn busbar_contract::plugin_rows::PluginRows,
+    native: &[NativeAuthImage],
+) -> Option<AdmittedAuthImage> {
+    if let Some(row) = registry.resolve(module) {
+        return (row.kind == "auth").then(|| AdmittedAuthImage {
+            archive_sha256: registry.archive_sha256(module),
+            name: row.name,
+            settings_schema: row.settings_schema,
+            linked: row.linked,
+        });
+    }
+    native
+        .iter()
+        .find(|image| image.identity == module || image.alias == module)
+        .map(|image| AdmittedAuthImage {
+            name: image.identity.clone(),
+            settings_schema: image.settings_schema.clone(),
+            archive_sha256: image.archive_sha256.clone(),
+            linked: image.archive_sha256.is_none(),
+        })
 }
 
 /// What [`running_executable`] opens, as its refusals name it.
