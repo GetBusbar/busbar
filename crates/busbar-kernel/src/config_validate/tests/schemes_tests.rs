@@ -254,9 +254,17 @@ fn a_protocol_word_picks_the_carrier_whose_transport_declares_it() {
     assert_eq!(table.carrier_of_protocol("X-FRAMED"), Some(framed));
     assert_eq!(table.carrier_of_protocol("x-other.2+b"), Some(other));
     assert_eq!(table.carrier_of_protocol("x-unknown"), None);
-    assert_eq!(table.carrier_of_protocol("x-stream"), None, "a scheme is not a protocol word");
+    assert_eq!(
+        table.carrier_of_protocol("x-stream"),
+        None,
+        "a scheme is not a protocol word"
+    );
     assert_eq!(table.carrier_of_protocol("not/a word"), None);
-    assert_eq!(base().carrier_of_protocol("x-framed"), None, "no declaration, no word");
+    assert_eq!(
+        base().carrier_of_protocol("x-framed"),
+        None,
+        "no declaration, no word"
+    );
 
     let twice: [Box<str>; 1] = [Box::from("x-framed")];
     let why = base()
@@ -274,7 +282,7 @@ fn a_protocol_word_picks_the_carrier_whose_transport_declares_it() {
 fn before_the_declared_table_every_word_is_uncarried() {
     assert_eq!(carrier_of_protocol("x-proto"), UNCARRIED);
     assert_ne!(UNCARRIED, CARRIER_DEFAULT);
-    for carrier in [CARRIER_HTTP, CARRIER_GRPC, CARRIER_WEBSOCKET, CARRIER_RTC, CARRIER_STDIO] {
-        assert_ne!(UNCARRIED, carrier);
+    for kept in [busbar_plugin_abi::plane::CARRIER_DATAGRAM, CARRIER_STDIO] {
+        assert_ne!(UNCARRIED, kept, "a carrier number the interface keeps");
     }
 }
