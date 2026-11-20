@@ -441,11 +441,13 @@ impl GovState {
         out.resize_with(operation_ids.len(), || None);
 
         // T: every retained candidate is confirmed first, in one keep.
-        let retained: Vec<(usize, RecoveryEvent)> = operation_ids
-            .iter()
-            .enumerate()
-            .filter_map(|(at, id)| self.pending_recovery_event(*id).map(|event| (at, event)))
-            .collect();
+        let mut retained: Vec<(usize, RecoveryEvent)> = Vec::with_capacity(operation_ids.len());
+        retained.extend(
+            operation_ids
+                .iter()
+                .enumerate()
+                .filter_map(|(at, id)| self.pending_recovery_event(*id).map(|event| (at, event))),
+        );
         self.keep_phase(&mut out, retained).await;
 
         // V: each operation's driver is held for the rest of the pass. The guards borrow
@@ -495,11 +497,13 @@ impl GovState {
             selected.push((at, event));
         }
         // The verify-only Intent re-keep: a no-op unless a candidate reappeared.
-        let intents: Vec<(usize, RecoveryEvent)> = selected
-            .iter()
-            .filter(|(_, event)| event.state == RecoveryState::Intent)
-            .cloned()
-            .collect();
+        let mut intents: Vec<(usize, RecoveryEvent)> = Vec::with_capacity(selected.len());
+        intents.extend(
+            selected
+                .iter()
+                .filter(|(_, event)| event.state == RecoveryState::Intent)
+                .cloned(),
+        );
         let verified = self.keep_phase(&mut out, intents).await;
 
         // A: each Intent sent here is applied to the ledger, then staged Applied; an Intent never
@@ -598,9 +602,13 @@ impl GovState {
             out[at] = Some(Ok(()));
         }
         drop(running);
-        out.into_iter()
-            .map(|answer| answer.unwrap_or_else(|| Err(invalid("raw recovery result missing"))))
-            .collect()
+        let mut answers = Vec::with_capacity(out.len());
+        answers.extend(
+            out.into_iter().map(|answer| {
+                answer.unwrap_or_else(|| Err(invalid("raw recovery result missing")))
+            }),
+        );
+        answers
     }
 
     /// One keep phase: every event in one keep batch. A failure is written to its operation's
@@ -613,7 +621,13 @@ impl GovState {
         if events.is_empty() {
             return Vec::new();
         }
-        let (at, events): (Vec<usize>, Vec<RecoveryEvent>) = events.into_iter().unzip();
+        let mut at: Vec<usize> = Vec::with_capacity(events.len());
+        let mut batch: Vec<RecoveryEvent> = Vec::with_capacity(events.len());
+        for (slot, event) in events {
+            at.push(slot);
+            batch.push(event);
+        }
+        let events = batch;
         let mut kept = Vec::with_capacity(at.len());
         let mut results = self.keep_recovery_events(&events).await.into_iter();
         for at in at {
