@@ -18,7 +18,7 @@ pools:
     members:
       - { target: claude, weight: 1 }
 "#;
-const BOOT_MINIMAL_CONFIG: &str = "providers: {}\nmodels: {}\n";
+const BOOT_MINIMAL_CONFIG: &str = "providers: {}\n";
 fn boot_config_dir(
     tag: &str,
     config_yaml: &str,
@@ -250,7 +250,7 @@ fn boot_locked_config_has_no_overlay() {
         }
     }
     crate::dist_root_install::install();
-    let cfg = "providers: {}\nmodels: {}\nconfig:\n  locked: true\n";
+    let cfg = "providers: {}\nconfig:\n  locked: true\n";
     let (dir, config_path, _p) = boot_config_dir("locked", cfg);
     let loaded = load_config_from_disk(
         &config_path,
@@ -332,7 +332,7 @@ fn boot_providers_file_pointer_is_honored_and_override_wins() {
     std::fs::write(&catalog, "{}\n").unwrap();
     std::fs::write(
         &config_path,
-        "providers: {}\nmodels: {}\nproviders_file: catalog.yaml\n",
+        "providers: {}\nproviders_file: catalog.yaml\n",
     )
     .unwrap();
 

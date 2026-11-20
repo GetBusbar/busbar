@@ -4,26 +4,37 @@
 # flat per_request_fee. rate_card is carried through `resolve` VERBATIM, so this snapshot is
 # exactly what the cost model reads. M3 moving the parse to the retired engine crate must leave
 # these numbers byte-identical.
+# ROOT-TERM-CUT: written in the 1.6.0 shape the upgrade moves it to (busbar-migrate moves.rs): root
+# `models:`, `rate_card:` and `per_request_fee:` sit inside the llm plane's `pools:` block; each lane
+# field `<tier>_utok` is `units.<tier>` at the same figure (an exact decimal string where it is
+# fractional), and the tiers gpt-4o omitted are written as 1.5.x billed them (cache_read 0,
+# cache_write at its input rate). The golden is unchanged.
 listen: "0.0.0.0:8080"
-per_request_fee: 5
 providers:
   anthropic:
     api_key: { env: ANTHROPIC_API_KEY }
   openai:
     api_key: { env: OPENAI_API_KEY }
-models:
-  claude-sonnet:
-    provider: anthropic
-    default_max_tokens: 8192
-  gpt-4o:
-    provider: openai
-    default_max_tokens: 4096
-rate_card:
-  claude-sonnet:
-    input_utok: 3.0
-    output_utok: 15.0
-    cache_read_utok: 0.3
-    cache_write_utok: 3.75
-  gpt-4o:
-    input_utok: 2.5
-    output_utok: 10.0
+pools:
+  models:
+    claude-sonnet:
+      provider: anthropic
+      default_max_tokens: 8192
+    gpt-4o:
+      provider: openai
+      default_max_tokens: 4096
+  rate_card:
+    claude-sonnet:
+      units:
+        input: 3
+        output: 15
+        cache_read: "0.3"
+        cache_write: "3.75"
+    gpt-4o:
+      units:
+        input: "2.5"
+        output: 10
+        cache_read: 0
+        cache_write: "2.5"
+  fees:
+    per_request: 5

@@ -179,10 +179,7 @@ pub const PER_REQUEST: &str = "per_request";
 /// The reserved class a plane's SESSION fee units are counted under — one per opened session (#44
 pub const PER_SESSION: &str = "per_session";
 
-/// **A PLANE'S FEE LANE**, `"<plane>\u{1f}"`: the lane its fee units ([`PER_REQUEST`],
-pub fn plane_fee_lane(plane: &str) -> String {
-    format!("{plane}{}", crate::cost::PLANE_LANE_SEP)
-}
+pub use crate::off_path::rate::plane_fee_lane;
 
 /// The fee lane of the plane a QUALIFIED lane belongs to, read off the lane itself: a lane
 /// `"<plane>\u{1f}<lane>"` begins with its plane's fee lane `"<plane>\u{1f}"`, so this is that
@@ -214,6 +211,27 @@ fn fee_lane_measurement_kind(plane: &str) -> Option<&str> {
         return None;
     }
     rest.get(..length)
+}
+
+/// Which per-request fee a signed correction names ([`RateCard::fee_corrected`]): the flat card's
+/// (1.5.5's `per_request_fee:`), or one plane's own `fees.per_request`, by plane key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeeTarget<'p> {
+    /// The flat card's fee.
+    Flat,
+    /// The fee of the plane with this key.
+    Plane(&'p str),
+}
+
+/// Why a signed fee correction names no fee the card holds: correcting it would change nothing
+/// any request is charged, so it is refused rather than recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeeRefused {
+    /// The card has no flat card, no flat fee, and prices its planes alone (a current card): its
+    /// per-request fees are its planes', so the correction must name the plane.
+    NoFlatFee,
+    /// The card holds neither a card nor fees for the plane named.
+    NoPlane,
 }
 
 /// One plane's configured fees, in minor units (#44: `fees = { per_request | per_session }`).

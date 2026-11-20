@@ -68,7 +68,7 @@ fn a_1_5_token_is_refused_with_the_settings_remedy_by_actual_validate() {
     // ADMIN-TOKEN-MIGRATE: a 1.5 `token:` on a definition that is not the operator credential's
     // is refused, naming the definition; the never-set variable is never read.
     let misplaced = refusal_of(serde_json::json!({
-        "listen": "127.0.0.1:8080", "providers": {}, "models": {},
+        "listen": "127.0.0.1:8080", "providers": {},
         "identity-providers": {
             "oracle-keys": { "module": "keys", "token": { "env": "BUSBAR_TEST_NEVER_SET_ORACLE_UNUSED_TOKEN" } }
         },
@@ -87,7 +87,7 @@ fn a_1_5_token_is_refused_with_the_settings_remedy_by_actual_validate() {
     // ADMIN-TOKEN-MIGRATE: a 1.5 `token:` on the operator credential is refused with its remedy,
     // the 1.6 `settings: {sha256: ..}` form, before any secret is resolved.
     let mut operator = serde_json::json!({
-        "listen": "127.0.0.1:8080", "providers": {}, "models": {},
+        "listen": "127.0.0.1:8080", "providers": {},
         "identity-providers": {},
         "auth": { "chain": [] },
         "store": { "module": module, "settings": settings },
@@ -130,7 +130,7 @@ fn validate_rejects_an_empty_canonical_file_secret_ref() {
     let mut provider = make_provider(proto_a(), "https://api.acme.example.com", "IGNORED");
     provider.api_key = empty_file;
     providers.insert("acme".to_string(), provider);
-    let mut cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(providers);
     // The grammar a real read has: the linked secret images' declared words (core names no module; the
     // image that answers `file` declares its own required setting).
     cfg.grammar =

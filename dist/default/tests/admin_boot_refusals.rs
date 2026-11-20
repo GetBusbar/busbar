@@ -29,7 +29,10 @@
 
 #[path = "common/boot.rs"]
 mod boot;
+#[path = "common/llm_card.rs"]
+mod llm_card;
 
+use busbar_contract::json::JsonValueTrait as _;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
@@ -122,9 +125,9 @@ impl Boot<'_> {
         };
         let served = if self.far_end.is_some() {
             format!(
-                "pools:\n  e2e:\n    members:\n      - {{ model: test-model }}\n\
-                 llm:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback far end\" }}\n\
-                 rate_card:\n{}per_request_fee: 0\n",
+                "  e2e:\n    members:\n      - {{ model: test-model }}\n\
+                 \x20 insecure_transport: {{ accept: plaintext, reason: \"loopback far end\" }}\n\
+                 \x20 rate_card:\n{}  fees: {{ per_request: 0 }}\n",
                 rate_entry("test-model")
             )
         } else {
@@ -153,9 +156,10 @@ identity-providers:
 {idps}{auth}{signing_key}providers:
   mock:
     api_key: {api_key}
-models:
-  test-model:
-    provider: mock
+pools:
+  models:
+    test-model:
+      provider: mock
 {served}"#,
                 operator = self.operator,
                 idps = self.idps,
@@ -374,7 +378,8 @@ fn admin_boot_refusals_blank_admin_token_refuses_to_start() {
 
 #[test]
 fn admin_boot_refusals_an_unregistered_auth_module_is_refused_with_the_1_5_5_bytes() {
-    let cell: serde_json::Value = serde_json::from_str(BOOT_133).expect("the golden cell parses");
+    let cell =
+        busbar_contract::json::parse_value(BOOT_133.as_bytes()).expect("the golden cell parses");
     let golden_status = cell["status"]
         .as_i64()
         .expect("the cell records its exit status");
@@ -534,19 +539,10 @@ const RETIRED_HEADER: &str = "x-admin-token";
 /// The admin audit action a refused retired-header request is recorded under.
 const RETIRED_ACTION: &str = "admin.retired_header";
 
-/// One `rate_card:` entry: the model priced per token, every open class explicit 0, so a call is
-/// never refused for want of a price.
+/// One `pools.rate_card:` entry: the model priced per token, every declared class at the figure
+/// 1.5.5 billed it at (`llm_card`), so a call is never refused for want of a price.
 fn rate_entry(model: &str) -> String {
-    format!(
-        "  {model}: {{ input_utok: 1, output_utok: 1, units: {{ \
-         search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
-         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }}\n"
-    )
+    llm_card::lane(model, 1, 1)
 }
 
 /// An OpenAI far end on loopback: every request is answered one chat completion, and its head is
@@ -592,7 +588,7 @@ fn chat_far_end() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
                     }
                 }
                 kept.lock().expect("the heads").push(head);
-                let answer = serde_json::json!({
+                let answer = busbar_contract::json::json!({
                     "id": "chatcmpl-retired", "object": "chat.completion", "created": 1,
                     "model": "test-model",
                     "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
@@ -776,7 +772,7 @@ fn x_admin_token_is_withheld_from_the_far_end() {
         .find('{')
         .zip(minted.rfind('}'))
         .map_or("", |(open, close)| &minted[open..=close]);
-    let minted: serde_json::Value = serde_json::from_str(object)
+    let minted = busbar_contract::json::parse_value(object.as_bytes())
         .unwrap_or_else(|e| panic!("the minted key parses: {e}: {minted}"));
     let key = minted["token"]
         .as_str()

@@ -50,6 +50,7 @@
 mod common;
 
 use base64::Engine as _;
+use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -206,7 +207,8 @@ auth:
 providers:
   {PROVIDER}:
     api_key: {api_key}
-models:
+pools:
+  models:
 "#,
             data = self.data,
             admin = self.admin,
@@ -214,7 +216,7 @@ models:
             signing = self.signing.display(),
         );
         for model in models {
-            text.push_str(&format!("  {model}:\n    provider: {PROVIDER}\n"));
+            text.push_str(&format!("    {model}:\n      provider: {PROVIDER}\n"));
         }
         assert!(
             !text.contains(SECRET),
@@ -499,15 +501,14 @@ fn stop(fixture: &Fixture, mut node: common::boot::Reap) {
 }
 
 /// `node` at `pointer` is the opaque secret handle core binds a declared secret position to.
-fn assert_handle(at: &str, doc: &serde_json::Value, pointer: &str, raw: &str) {
-    let node = doc
-        .pointer(pointer)
+fn assert_handle(at: &str, doc: &json::Value, pointer: &str, raw: &str) {
+    let node = json::pointer(doc, pointer)
         .unwrap_or_else(|| panic!("{at}: the plane was handed its {pointer}: {raw}"));
     let handle = node
         .as_object()
         .filter(|map| map.len() == 1)
-        .and_then(|map| map.get("$secret"))
-        .and_then(serde_json::Value::as_u64);
+        .and_then(|map| map.get(&"$secret"))
+        .and_then(json::Value::as_u64);
     assert!(
         handle.is_some_and(|n| (1..=65_535).contains(&n)),
         "{at}: the credential at {pointer} reaches the plane as its opaque handle \
@@ -525,36 +526,36 @@ fn assert_handed_references(fixture: &Fixture, phase: &str, declared_interpolate
     );
     for (n, raw) in handed.iter().enumerate() {
         let at = format!("the settings core handed the plane at its `{phase}` open #{n}");
-        let mut doc: serde_json::Value =
-            serde_json::from_str(raw).unwrap_or_else(|_| panic!("{at} are one JSON document"));
+        let mut doc = json::parse_value(raw.as_bytes())
+            .unwrap_or_else(|_| panic!("{at} are one JSON document"));
         assert_eq!(
-            doc.pointer("/phase"),
-            Some(&serde_json::json!(phase)),
+            json::pointer(&doc, "/phase"),
+            Some(&json::json!(phase)),
             "{at} are this phase's block: {raw}"
         );
         assert_eq!(
-            doc.pointer("/declared_ref"),
-            Some(&serde_json::json!(RESOLVED)),
+            json::pointer(&doc, "/declared_ref"),
+            Some(&json::json!(RESOLVED)),
             "{at}: a reference at the plane's declared plain position (D_REF_PATH) reaches it \
              resolved, so the recorder sees a resolution where one is declared"
         );
         // The resolved value is at that one declared position: everything else is scanned for
         // every planted value.
-        doc["declared_ref"] = serde_json::Value::Null;
+        doc["declared_ref"] = json::Value::default();
         assert_no_secret(&at, &doc.to_string());
         assert_handle(&at, &doc, "/vault/token", raw);
         if declared_interpolated {
             assert_handle(&at, &doc, "/vault/api_key", raw);
         }
         assert_eq!(
-            doc.pointer("/endpoint"),
-            Some(&serde_json::json!(format!("http://{HOST}/v1"))),
+            json::pointer(&doc, "/endpoint"),
+            Some(&json::json!(format!("http://{HOST}/v1"))),
             "{at}: a non-credential interpolation reaches the plane filled (the variables were \
              read)"
         );
         assert_eq!(
-            doc.pointer("/args"),
-            Some(&serde_json::json!(["--flag", HOST])),
+            json::pointer(&doc, "/args"),
+            Some(&json::json!(["--flag", HOST])),
             "{at}: an interpolation inside a list reaches the plane filled"
         );
     }
@@ -564,10 +565,10 @@ fn assert_handed_references(fixture: &Fixture, phase: &str, declared_interpolate
 fn assert_no_record_holds_a_secret(fixture: &Fixture, when: &str) {
     for (file, text) in fixture.every_record() {
         for line in text.lines() {
-            let mut doc: serde_json::Value = serde_json::from_str(line)
+            let mut doc = json::parse_value(line.as_bytes())
                 .unwrap_or_else(|_| panic!("{when}: {file} holds one JSON document per line"));
-            if doc.pointer("/declared_ref") == Some(&serde_json::json!(RESOLVED)) {
-                doc["declared_ref"] = serde_json::Value::Null;
+            if json::pointer(&doc, "/declared_ref") == Some(&json::json!(RESOLVED)) {
+                doc["declared_ref"] = json::Value::default();
             }
             assert_no_secret(
                 &format!("{when}: the settings the plane recorded in {file}"),

@@ -21,7 +21,7 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 /// A deployment that loads on its own, so only the held text decides each case below.
-const DEPLOYMENT: &str = "providers: {}\nmodels: {}\nstore:\n  module: memory\n  settings: {}\n";
+const DEPLOYMENT: &str = "providers: {}\nstore:\n  module: memory\n  settings: {}\n";
 
 /// Holds one document per path, as the migrate-on-boot seam holds its plan.
 struct Held(Vec<(PathBuf, String)>);

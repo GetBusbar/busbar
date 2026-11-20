@@ -18,9 +18,11 @@ mod e2e_support;
 
 use std::time::{Duration, Instant};
 
+use busbar_contract::json::{
+    self, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Value,
+};
 use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Node, Reply, Scripted};
 use e2e_support::{ADMIN_TOKEN, WAIT};
-use serde_json::Value;
 
 /// The model the rate card prices: the only lane any call here may be billed under.
 const MODEL: &str = "apply-priced-model";
@@ -40,17 +42,12 @@ const COUNTS: &str = "busbar: 1 models, 1 pools";
 const GROUP: &str = "apply-group-1";
 const SECOND_GROUP: &str = "apply-group-2";
 
-/// The rate card: the model priced per token, every open class explicit 0, no flat fee.
+/// The rate card and fees of the `pools:` block: the model priced per token, every declared class
+/// at the figure 1.5.5 billed it at (`common::llm_card`), no flat fee.
 fn rate_card() -> String {
     format!(
-        "rate_card:\n  {MODEL}: {{ input_utok: {INPUT_UTOK}, output_utok: {OUTPUT_UTOK}, units: {{ \
-         search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
-         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }}\nper_request_fee: 0\n"
+        "  rate_card:\n{}  fees: {{ per_request: 0 }}\n",
+        common::llm_card::lane(MODEL, INPUT_UTOK, OUTPUT_UTOK)
     )
 }
 
@@ -69,7 +66,7 @@ fn exact(value: &Value) -> Option<u128> {
 
 /// An answer's JSON body, read here (the support module's own JSON type is not this file's concern).
 fn body(reply: &Reply) -> Value {
-    serde_json::from_slice(&reply.body)
+    json::parse_value(&reply.body)
         .unwrap_or_else(|_| panic!("the answer is JSON: {} {}", reply.status, reply.text()))
 }
 
@@ -93,7 +90,7 @@ struct Key {
 
 fn mint(node: &Node, name: &str) -> Key {
     // Key access is deny by default (ARCH-DECISIONS section 7): the key is granted every pool.
-    let spec = serde_json::json!({ "name": name, "allowed_pools": ["*"] }).to_string();
+    let spec = json::json!({ "name": name, "allowed_pools": ["*"] }).to_string();
     let reply = operator(node, "POST", "/api/v1/admin/keys", &[], spec.as_bytes());
     assert!(
         reply.status < 300,
@@ -153,7 +150,7 @@ fn topology(node: &Node) -> (String, String) {
 /// Console sends (it reads the engine's own files and replaces `groups`).
 fn booted_documents(node: &Node, groups: &[&str]) -> Vec<u8> {
     let config_path = node.config_path();
-    let read = |path: &std::path::Path| -> serde_json::Value {
+    let read = |path: &std::path::Path| -> Value {
         let text = std::fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("the node's own {} reads: {e}", path.display()));
         busbar_contract::yaml::from_str(&text)
@@ -161,20 +158,18 @@ fn booted_documents(node: &Node, groups: &[&str]) -> Vec<u8> {
     };
     let mut config = read(&config_path);
     let providers = read(&config_path.with_file_name("providers.yaml"));
-    let table: serde_json::Map<String, serde_json::Value> = groups
-        .iter()
-        .map(|group| {
-            (
-                (*group).to_owned(),
-                serde_json::json!({ "limits": [ { "budget": 100_000_000, "per": "day" } ] }),
-            )
-        })
-        .collect();
+    let mut table = json::Map::new();
+    for group in groups {
+        table.insert(
+            group,
+            json::json!({ "limits": [ { "budget": 100_000_000, "per": "day" } ] }),
+        );
+    }
     config
         .as_object_mut()
         .expect("the booted config is a mapping")
-        .insert("groups".to_owned(), serde_json::Value::Object(table));
-    serde_json::to_vec(&serde_json::json!({ "config": config, "providers": providers }))
+        .insert(&"groups", Value::from(table));
+    json::to_vec(&json::json!({ "config": config, "providers": providers }))
         .expect("the apply body")
 }
 
@@ -328,14 +323,12 @@ fn e2e_apply_keeps_priced_pools_served_and_priced_as_booted() {
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
     let node = Deployment::new("apply-keeps-pools")
         .keyless_provider(PROVIDER, "openai", &upstream.url(""))
-        .section(&format!("models:\n  {MODEL}:\n    provider: {PROVIDER}\n"))
         .section(&format!(
-            "pools:\n  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n"
+            "pools:\n  models:\n    {MODEL}:\n      provider: {PROVIDER}\n  \
+             {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback stand-in upstream\" }}\n{}",
+            rate_card()
         ))
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback stand-in upstream\" }\n",
-        )
-        .section(&rate_card())
         .boot();
 
     // Boot: the counts the node states, and the topology the operator reads.

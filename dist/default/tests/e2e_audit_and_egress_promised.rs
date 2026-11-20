@@ -74,21 +74,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::json;
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
     chat_answer, post_json, Deployment, Node, Scripted, WAIT, WEBREQUEST_HOOK_IMAGE,
 };
-use serde_json::Value;
 
 /// The pool every call here names.
 const POOL: &str = "e2e";
 
-/// A loopback provider over plaintext needs the operator's stated acceptance.
+/// A loopback provider over plaintext needs the operator's stated acceptance (a key of the llm
+/// plane's `pools:` block).
 const LLM_PLAINTEXT: &str =
-    "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n";
+    "  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n";
 
-/// The pool `e2e` over the keyless `test-model`, with no hook.
-const PLAIN_POOL: &str = "pools:\n  e2e:\n    members:\n      - { model: test-model }\n";
+/// The pool `e2e` over the keyless `test-model`, with no hook (an entry of the `pools:` block).
+const PLAIN_POOL: &str = "  e2e:\n    members:\n      - { model: test-model }\n";
 
 /// A text no deployment holds but the caller's prompt.
 const PROMPT_WITNESS: &str = "c32-prompt-witness-5be1d07a93f4";
@@ -100,12 +100,14 @@ const PROVIDER_CREDENTIAL: &str = "sk-c32-provider-credential-4f1e9a7b2c6d0e85";
 const SECRET_RUN: usize = 12;
 
 /// The deployment every test starts from: one keyless OpenAI provider at `upstream`, the model
-/// `test-model` over it, plaintext to loopback accepted.
-fn served_llm(tag: &str, upstream: &str) -> Deployment {
+/// `test-model` over it, plaintext to loopback accepted, and `pools` (entries of the same
+/// `pools:` block).
+fn served_llm(tag: &str, upstream: &str, pools: &str) -> Deployment {
     Deployment::new(tag)
         .keyless_provider("mock", "openai", upstream)
-        .section("models:\n  test-model:\n    provider: mock\n")
-        .section(LLM_PLAINTEXT)
+        .section(&format!(
+            "pools:\n  models:\n    test-model:\n      provider: mock\n{LLM_PLAINTEXT}{pools}"
+        ))
 }
 
 /// One OpenAI chat request for `pool` carrying `text` as the user's message.
@@ -204,7 +206,7 @@ fn secret_run_in(haystack: &[u8], secret: &[u8]) -> Option<String> {
 fn admin_json(node: &Node, path: &str) -> Value {
     let reply = node.operator("GET", path, None);
     assert_eq!(reply.status, 200, "GET {path}: {}", reply.text());
-    serde_json::from_slice(&reply.body)
+    busbar_contract::json::parse_value(&reply.body)
         .unwrap_or_else(|why| panic!("GET {path} answers JSON ({why}): {}", reply.text()))
 }
 
@@ -222,7 +224,7 @@ fn mint(node: &Node, name: &str, pools: &[&str]) -> e2e_support::Key {
 mod verifier {
     use std::collections::BTreeMap;
 
-    use serde_json::Value;
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Value};
 
     /// The link line's recipe name (`docs/audit-link-v1.md`).
     pub const LINK_V1: &str = "busbar.audit.link.v1";
@@ -752,9 +754,7 @@ mod e2e_audit_and_egress_promised {
     #[test]
     fn c19_a_third_party_verifies_every_audit_record_from_the_three_reads() {
         let upstream = Scripted::start(200, &chat_answer(3, 2));
-        let node = served_llm("c19-audit", &upstream.url(""))
-            .section(PLAIN_POOL)
-            .boot();
+        let node = served_llm("c19-audit", &upstream.url(""), PLAIN_POOL).boot();
         let served_key = mint(&node, "c19-served", &[POOL]);
         let refused_key = mint(&node, "c19-refused", &["a-pool-no-request-names"]);
 
@@ -839,7 +839,7 @@ mod e2e_audit_and_egress_promised {
         assert!(!op_class.is_empty(), "a line's op_class is not empty");
         op_class[0] ^= 0x01;
         tampered.records[at]["op_class"] =
-            Value::String(String::from_utf8(op_class).expect("still text"));
+            Value::from(String::from_utf8(op_class).expect("still text").as_str());
         let why = verifier::verify(&fields, &keys, &tampered, 1, tip_seq)
             .expect_err("a record with one byte changed is refused");
         assert!(why.contains("does not recompute"), "{why}");
@@ -858,7 +858,7 @@ mod e2e_audit_and_egress_promised {
             .to_vec();
         signature[0] = if signature[0] == b'0' { b'1' } else { b'0' };
         forged.stamps[at]["signature"] =
-            Value::String(String::from_utf8(signature).expect("still hex"));
+            Value::from(String::from_utf8(signature).expect("still hex").as_str());
         let why = verifier::verify(&fields, &keys, &forged, 1, tip_seq)
             .expect_err("a stamp with one byte of its signature changed is refused");
         assert!(why.contains("does not verify"), "{why}");
@@ -914,7 +914,9 @@ mod e2e_audit_and_egress_promised {
             "{when}: ledger verification: {verified}"
         );
         assert_eq!(
-            verified["findings"].as_array().map(Vec::len),
+            verified["findings"]
+                .as_array()
+                .map(|findings| findings.len()),
             Some(0),
             "{when}: no finding: {verified}"
         );
@@ -945,9 +947,7 @@ mod e2e_audit_and_egress_promised {
     #[test]
     fn c57_ledger_verification_answers_ok_on_an_untouched_store_and_after_traffic() {
         let upstream = Scripted::start(200, &chat_answer(3, 2));
-        let node = served_llm("c57-verify", &upstream.url(""))
-            .section(PLAIN_POOL)
-            .boot();
+        let node = served_llm("c57-verify", &upstream.url(""), PLAIN_POOL).boot();
 
         verifies_clean(&node, "an untouched store");
 
@@ -972,9 +972,7 @@ mod e2e_audit_and_egress_promised {
     fn c31_a_provider_redirect_is_a_failure_and_its_target_is_never_dialled() {
         let target = FarEnd::start(json_answer(200, &chat_answer(3, 2).to_string()));
         let provider = FarEnd::start(redirect_to(&target.url("/v1/chat/completions")));
-        let node = served_llm("c31-provider", &provider.url(""))
-            .section(PLAIN_POOL)
-            .boot();
+        let node = served_llm("c31-provider", &provider.url(""), PLAIN_POOL).boot();
         let key = mint(&node, "c31-provider", &[POOL]);
 
         let reply = post_json(
@@ -1013,16 +1011,17 @@ mod e2e_audit_and_egress_promised {
         let upstream = Scripted::start(200, &chat_answer(3, 2));
         let target = FarEnd::start(json_answer(200, r#"{"abstain":true}"#));
         let hook = FarEnd::start(redirect_to(&target.url("/decide")));
-        let node = served_llm("c31-hook", &upstream.url(""))
-            .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
-            .section(&format!(
-                "hooks:\n{}",
-                webrequest_gate("gate", &hook.url("/decide"), "")
-            ))
-            .section(
-                "pools:\n  hooks: [gate]\n  e2e:\n    members:\n      - { model: test-model }\n",
-            )
-            .boot();
+        let node = served_llm(
+            "c31-hook",
+            &upstream.url(""),
+            &format!("  hooks: [gate]\n{PLAIN_POOL}"),
+        )
+        .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
+        .section(&format!(
+            "hooks:\n{}",
+            webrequest_gate("gate", &hook.url("/decide"), "")
+        ))
+        .boot();
         let key = mint(&node, "c31-hook", &[POOL]);
 
         let reply = post_json(
@@ -1065,30 +1064,28 @@ mod e2e_audit_and_egress_promised {
         let open = FarEnd::start(abstain.clone());
         let granted = FarEnd::start(abstain);
         let node = Deployment::new("c32-hook-payload")
-        .keyless_provider("mock", "openai", &upstream.url(""))
-        // Keyed, over loopback plaintext under the `llm:` acceptance: its credential is resolved and,
-        // as docs/configuration.md:2124 admits, presented in clear only under that acceptance.
-        .provider("shut", "openai", &upstream.url(""))
-        .env("MOCK_KEY", PROVIDER_CREDENTIAL)
-        .section(
-            "models:\n  test-model:\n    provider: mock\n  locked-model:\n    provider: shut\n",
-        )
-        .section(LLM_PLAINTEXT)
-        .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
-        .section(&format!(
-            "hooks:\n{}{}",
-            webrequest_gate("open", &open.url("/decide"), ""),
-            webrequest_gate(
-                "granted",
-                &granted.url("/decide"),
-                "    prompt: ro\n    user: ro\n"
-            )
-        ))
-        .section(
-            "pools:\n  hooks: [open, granted]\n  e2e:\n    members:\n      - { model: test-model }\n  \
-             locked:\n    members:\n      - { model: locked-model }\n",
-        )
-        .boot();
+            .keyless_provider("mock", "openai", &upstream.url(""))
+            // Keyed, over loopback plaintext under the `pools:` acceptance: its credential is
+            // resolved and, as docs/configuration.md:2124 admits, presented in clear only under
+            // that acceptance.
+            .provider("shut", "openai", &upstream.url(""))
+            .env("MOCK_KEY", PROVIDER_CREDENTIAL)
+            .section(&format!(
+                "pools:\n  models:\n    test-model:\n      provider: mock\n    locked-model:\n      \
+                 provider: shut\n{LLM_PLAINTEXT}  hooks: [open, granted]\n{PLAIN_POOL}  \
+                 locked:\n    members:\n      - {{ model: locked-model }}\n",
+            ))
+            .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
+            .section(&format!(
+                "hooks:\n{}{}",
+                webrequest_gate("open", &open.url("/decide"), ""),
+                webrequest_gate(
+                    "granted",
+                    &granted.url("/decide"),
+                    "    prompt: ro\n    user: ro\n"
+                )
+            ))
+            .boot();
         let key = mint(&node, "c32-caller", &[POOL, "locked"]);
 
         let served = post_json(

@@ -33,19 +33,11 @@ const WITHHELD_POOL: &str = "withheld-pool";
 const WITHHELD_MODEL: &str = "withheld-model";
 const WITHHELD: &str = "withheld";
 
-/// One `rate_card:` entry: the model priced per token, every open class explicit 0, so a call is
-/// never refused for want of a price (a refusal here must be the scope's).
+/// One `pools.rate_card:` entry: the model priced per token, every declared class at the figure
+/// 1.5.5 billed it at (`common::llm_card`), so a call is never refused for want of a price (a
+/// refusal here must be the scope's).
 fn rate_entry(model: &str) -> String {
-    format!(
-        "  {model}: {{ input_utok: 1, output_utok: 1, units: {{ \
-         search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
-         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }}\n"
-    )
+    common::llm_card::lane(model, 1, 1)
 }
 
 /// Two pools over one keyless loopback provider, each routing its own model; an open key (granted
@@ -55,17 +47,12 @@ fn scoped_node(tag: &str, upstream: &Scripted) -> (Node, Key, Key) {
     let node = Deployment::new(tag)
         .keyless_provider("mock", "openai", &upstream.url(""))
         .section(&format!(
-            "models:\n  {GRANTED_MODEL}:\n    provider: mock\n  {WITHHELD_MODEL}:\n    provider: mock\n"
-        ))
-        .section(&format!(
-            "pools:\n  {GRANTED_POOL}:\n    members:\n      - {{ model: {GRANTED_MODEL} }}\n  \
-             {WITHHELD_POOL}:\n    members:\n      - {{ model: {WITHHELD_MODEL} }}\n"
-        ))
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
-        )
-        .section(&format!(
-            "rate_card:\n{}{}per_request_fee: 0\n",
+            "pools:\n  models:\n    {GRANTED_MODEL}:\n      provider: mock\n    \
+             {WITHHELD_MODEL}:\n      provider: mock\n  \
+             {GRANTED_POOL}:\n    members:\n      - {{ model: {GRANTED_MODEL} }}\n  \
+             {WITHHELD_POOL}:\n    members:\n      - {{ model: {WITHHELD_MODEL} }}\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+             rate_card:\n{}{}  fees: {{ per_request: 0 }}\n",
             rate_entry(GRANTED_MODEL),
             rate_entry(WITHHELD_MODEL)
         ))

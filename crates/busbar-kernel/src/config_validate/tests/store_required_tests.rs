@@ -11,7 +11,7 @@ use super::validate;
 #[test]
 fn a_stamped_config_with_no_store_is_refused_with_its_code_page() {
     let deploy = crate::config::deploy_from_yaml_str(
-        "config_version: 1\nlisten: 127.0.0.1:8080\nproviders: {}\nmodels: {}\n",
+        "config_version: 1\nlisten: 127.0.0.1:8080\nproviders: {}\n",
         &crate::config::Grammar::empty(),
     )
     .expect("a store-less stamped document parses; validation refuses it");

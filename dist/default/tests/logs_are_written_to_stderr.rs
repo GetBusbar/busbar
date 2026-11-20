@@ -30,7 +30,7 @@ fn a_serving_gateway_logs_to_stderr_and_writes_nothing_to_stdout() {
              admin_listen_insecure_transport: {{accept: [plaintext], reason: \"loopback test admin listener\"}}\n\
              store: {{module: memory}}\nadmin_require_mtls: false\n\
              auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{allowed_pools: [\"*\"]}}\n\
-             providers: {{}}\nmodels: {{}}\n"
+             providers: {{}}\n"
         ),
     )
     .unwrap();
@@ -105,7 +105,7 @@ fn a_bad_log_flag_and_a_set_rust_log_warn_once_and_the_node_serves_at_info() {
              admin_listen_insecure_transport: {{accept: [plaintext], reason: \"loopback test admin listener\"}}\n\
              store: {{module: memory}}\nadmin_require_mtls: false\n\
              auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{allowed_pools: [\"*\"]}}\n\
-             providers: {{}}\nmodels: {{}}\n"
+             providers: {{}}\n"
         ),
     )
     .unwrap();

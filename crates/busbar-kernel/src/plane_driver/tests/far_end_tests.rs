@@ -116,7 +116,7 @@ fn piece(kind: PieceKind, len: usize, status: Option<(u32, Option<u64>)>) -> Pie
             _ => WireStatusClass::FarEndFault,
         }),
         status_code: status.map(|(c, _)| c),
-        status_namespace: status.map(|_| "test-status".to_owned()),
+        status_namespace: status.map(|_| "test-status".into()),
         retry_after_secs: status.and_then(|(_, r)| r),
 
         fault: status.and_then(|(c, _)| match c {
@@ -383,6 +383,8 @@ impl PollConns for Table {
     }
 }
 
+type Observed = Vec<(DestinationId, Outcome)>;
+
 /// A breaker that classifies by the transport's fault reading and records every outcome it is told.
 #[derive(Default)]
 struct Book {
@@ -582,9 +584,6 @@ impl Fielding for Done {
     }
 }
 impl OutboundAuth for Bearer {
-    fn open_outbound(&self, _: &str, _: &[u8], _: &serde_json::Value) -> Result<u64, String> {
-        Ok(1)
-    }
     fn fields_now(&self, _: u64, r: &FieldsRequest) -> Option<Fields> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.stall.load(Ordering::SeqCst) {
@@ -763,8 +762,33 @@ impl ProbeEgress {
         Self::of(Script::Answer(status, None, vec![b"probe answer"]))
     }
 
+    /// Two members of pool `p`, each answering 200 (`port_egress_tests` operator egress): `m0` at
+    /// `a.test` presenting its own configured credential, and `m1` at `b.test`, whose configured
+    /// binding relays the caller's credential (passthrough).
+    pub(crate) fn pair() -> Self {
+        Self::over(&[
+            ("a.test", Script::Answer(200, None, vec![b"a"])),
+            ("b.test", Script::Answer(200, None, vec![b"b"])),
+        ])
+    }
+
+    /// The URL of every connection the far end was asked to open, in order.
+    pub(crate) fn opened_urls(&self) -> Vec<String> {
+        self.table
+            .opened
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|row| row.0.clone())
+            .collect()
+    }
+
     fn of(script: Script) -> Self {
-        let mut r = rig(&[("a.test", script)], OnExhausted::Status503, None);
+        Self::over(&[("a.test", script)])
+    }
+
+    fn over(hosts: &[(&'static str, Script)]) -> Self {
+        let mut r = rig(hosts, OnExhausted::Status503, None);
         let journal = Arc::new(Counted::default());
         r.egress.journal = Arc::clone(&journal) as Arc<dyn Journal>;
         Self {
@@ -797,9 +821,7 @@ impl ProbeEgress {
     }
 
     /// The outcomes the breaker was told as organic traffic, and as probe findings.
-    pub(crate) fn outcomes(
-        &self,
-    ) -> (Vec<(DestinationId, Outcome)>, Vec<(DestinationId, Outcome)>) {
+    pub(crate) fn outcomes(&self) -> (Observed, Observed) {
         (
             self.book.observed.lock().unwrap().clone(),
             self.book.probed.lock().unwrap().clone(),
@@ -1635,6 +1657,100 @@ async fn a_401_takes_the_member_down_and_is_relayed_to_the_plane() {
         r.table.opened.lock().unwrap().len(),
         1,
         "one egress: the next member is never dialled"
+    );
+}
+
+/// 1.6 growth (plane.rs FC_MEMBER_DOWN): the plane's member-down verdict takes a member down for every
+/// caller only when the attempt presented the member's own credential. On a passthrough attempt the
+/// credential that failed is the caller's: one caller's bad key never takes the shared member down.
+#[tokio::test]
+async fn a_member_down_verdict_on_the_callers_own_credential_never_takes_the_shared_member_down() {
+    for (member, observed) in [
+        ("m0", vec![(DestinationId::new(1), Outcome::HardDown)]),
+        ("m1", Vec::new()),
+    ] {
+        let r = rig(
+            &[
+                ("a.test", Script::Answer(400, None, vec![b"down"])),
+                ("b.test", Script::Answer(400, None, vec![b"down"])),
+            ],
+            OnExhausted::Status503,
+            None,
+        );
+        let t = token();
+        let far = r.egress.unit(UnitRoute {
+            allowed_member: Some(member.into()),
+            caller_credential: Some(crate::auth::CallerCredential::adopted(
+                busbar_contract::Secret::new(b"caller-key".to_vec()),
+            )),
+            ..route()
+        });
+        let Pick::Member {
+            name, passthrough, ..
+        } = far.member(&t, 1).await
+        else {
+            panic!("a member")
+        };
+        assert_eq!((name.as_str(), passthrough), (member, member == "m1"));
+        assert!(far.send(&t, request()).await);
+        let p = far.next(&t).await.expect("a piece");
+        assert!(!p.fail_over, "the plane reads the answer: {p:?}");
+        far.judged(&t, FAULT_HARD);
+        assert_eq!(*r.book.observed.lock().unwrap(), observed, "{member}");
+    }
+}
+
+fn need(name: &str, at_least: u64) -> crate::plane_driver::port_upstream::Need {
+    crate::plane_driver::port_upstream::Need {
+        name: name.into(),
+        at_least,
+    }
+}
+
+/// 1.6 growth (plane.rs W_NEEDS): the walk takes only a member whose `capacity.<name>` meets every need, the
+/// hooks are shown only those, and a raised need narrows the walk from the next pick on. A member that
+/// carries no capacity of the name never meets a need of it.
+#[tokio::test]
+async fn a_need_walks_only_the_members_whose_capacity_meets_it() {
+    let mut r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"small"])),
+            ("b.test", Script::Answer(200, None, vec![b"large"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    {
+        let members = &mut r.egress.pools.get_mut(POOL).unwrap().members;
+        members[0].capacity = Arc::from([(Box::from("window"), 1000)]);
+        members[1].capacity = Arc::from([(Box::from("window"), 4000), (Box::from("depth"), 1)]);
+    }
+    let t = token();
+
+    let far = r.egress.unit(route());
+    far.need(&t, &[need("window", 1000)]);
+    assert_eq!(
+        far.candidates(&t).unwrap().members.len(),
+        2,
+        "at the need is enough"
+    );
+    far.need(&t, &[need("window", 2000)]);
+    let candidates = far.candidates(&t).unwrap();
+    assert_eq!(candidates.members.len(), 1);
+    assert_eq!(candidates.members[0].idx, 1);
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m1"));
+
+    let far = r.egress.unit(route());
+    far.need(&t, &[need("window", 500), need("depth", 1)]);
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m1"));
+
+    let far = r.egress.unit(route());
+    far.need(&t, &[need("window", 8000)]);
+    assert!(far.candidates(&t).unwrap().members.is_empty());
+    assert!(!matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(
+        r.table.opened.lock().unwrap().is_empty(),
+        "nothing was dialled"
     );
 }
 
@@ -3489,9 +3605,6 @@ struct ByHandle {
 }
 
 impl OutboundAuth for ByHandle {
-    fn open_outbound(&self, _: &str, _: &[u8], _: &serde_json::Value) -> Result<u64, String> {
-        Ok(1)
-    }
     fn fields_now(&self, handle: u64, _: &FieldsRequest) -> Option<Fields> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Some(Fields::Ready(vec![AuthField {
@@ -4299,14 +4412,14 @@ async fn protected_auth_never_uses_a_raw_connector_and_does_not_blame_the_destin
 #[test]
 fn opaque_status_namespace_survives_without_a_reserved_fallback() {
     let mut answer = piece(PieceKind::Fields, 0, Some((0, None)));
-    answer.status_namespace = Some("vendor-unknown-numbering".to_owned());
+    answer.status_namespace = Some("vendor-unknown-numbering".into());
     let code = super::wire_code(&answer).expect("zero is a valid numbered status");
     assert_eq!(code.namespace.as_ref(), "vendor-unknown-numbering");
     assert_eq!(code.code, 0);
     assert_eq!(code.in_namespace("other-vendor"), None);
     answer.status_namespace = None;
     assert!(super::wire_code(&answer).is_none());
-    answer.status_namespace = Some("".to_owned());
+    answer.status_namespace = Some("".into());
     assert!(super::wire_code(&answer).is_none());
 }
 

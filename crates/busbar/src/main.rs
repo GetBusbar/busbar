@@ -391,7 +391,7 @@ fn main() {
         let argv = root::cli::argv();
         let config =
             std::path::PathBuf::from(root::cli::resolve_config_path(argv.config.as_deref()));
-        root::migrate::run(&config, argv.providers_flag, argv.ignore_overlay)
+        root::migrate::run(&config, argv.providers_flag_given(), argv.ignore_overlay)
             .unwrap_or_else(|error| die(error));
     }
     #[cfg(not(unix))]
@@ -740,6 +740,7 @@ async fn run(
             .protect(&base_cfg)
             .unwrap_or_else(|error| die(error)),
         instances: Arc::clone(&boot_instances),
+        booted: Default::default(),
     };
     // The power-on self-test's verdict before the serving path's first crypto use (#172): the trust
     // store, the Store's opening and every listener come after it.
@@ -1045,6 +1046,7 @@ async fn run(
     let audit_seal_every = deploy.audit.seal_every;
 
     busbar_kernel::router::configure_server_timing(response_headers_cfg.server_timing);
+    root::port_mount::configure_route_headers(response_headers_cfg.route_policy);
 
     let resolved_export = config::resolve_export_in(
         &deploy.export,
@@ -2220,6 +2222,17 @@ pub(crate) mod native_listener_fixture;
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_unit_records.rs"]
 mod native_unit_records;
+
+/// MONEY, LEDGER M-1, M-2 and the ungrouped key (PROOF-081): what opens no money, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_opens_no_money.rs"]
+mod native_opens_no_money;
+
+/// MONEY, LEDGER F-8 (PROOF-107): a full journal is answered durability unavailable, never a
+/// silent close of the caller's connection, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_full_journal.rs"]
+mod native_full_journal;
 
 #[cfg(all(test, unix))]
 #[test]

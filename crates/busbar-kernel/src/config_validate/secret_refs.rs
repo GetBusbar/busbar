@@ -196,7 +196,6 @@ fn walk_secret_refs_with_boot_token<'a>(
 
         groups: _,
         rate_card: _,
-        per_request_fee: _,
         plane_fees: _,
         limits: _,
         blocked_metadata_hosts: _,
@@ -205,7 +204,6 @@ fn walk_secret_refs_with_boot_token<'a>(
         guard: _,
         outbound_tls: _,
         proxy_resolution: _,
-        upstream_credentials: _,
 
         plane_sections: _,
 
@@ -214,9 +212,6 @@ fn walk_secret_refs_with_boot_token<'a>(
         hooks: _,
         export: _,
         export_defs: _,
-
-        models: _,
-        pools: _,
 
         endpoint_resources: _,
 
@@ -233,7 +228,6 @@ fn walk_secret_refs_with_boot_token<'a>(
     if let Some(crate::config::CheckedIssuance {
         block: _,
         secret_refs,
-        admin_origin: _,
     }) = oauth_as
     {
         refs.extend(secret_refs.iter().map(|(path, key)| (path.clone(), key)));
