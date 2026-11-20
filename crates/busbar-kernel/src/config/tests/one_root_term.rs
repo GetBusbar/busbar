@@ -111,7 +111,7 @@ nested:
 const RESERVED_BLOCK: &str = "\
 hooks: [h]
 upstream_credentials: own
-usage_observations: {}
+usage_observations: { m1: { accounting_namespace: ns, classes: [calls], reserve_nanos: 1 } }
 routes: { r1: { auth_instances: [a] } }
 pools: { p: { members: [m1], breaker: { trip: 3 }, gates: [g] } }
 work: { max_live: 4, retain_s: 60 }
