@@ -229,7 +229,7 @@ pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
 /// Declare the query carriers of one admitted auth instance (its `CF_QUERY` `D_CARRIER` fields): a query
 /// parameter no plane is lent, whichever route's chain judged the request. An empty name declares nothing.
 /// Off the request path, like [`declare_carriers`].
-pub(crate) fn declare_query_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
+pub fn declare_query_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
     let named: Vec<Box<str>> = carriers
         .into_iter()
         .filter(|carrier| !carrier.is_empty())
