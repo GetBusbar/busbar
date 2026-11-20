@@ -72,9 +72,7 @@ impl AuthSet {
             // Every carrier an admitted instance reads is a client credential on every route,
             // whichever chain judges it: no plane is lent it (`declare_carriers`), before any
             // route of this generation serves.
-            busbar_kernel::plane_driver::port::declare_carriers(
-                opened.port.cred_headers().iter().map(|carrier| &**carrier),
-            );
+            busbar_kernel::plane_driver::port::declare_auth_carriers(&*opened.port);
             order.push(Arc::clone(&name));
             instances.insert(
                 name,
