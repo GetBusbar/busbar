@@ -96,9 +96,16 @@ impl std::fmt::Debug for HookRecords {
 #[derive(Clone, Default)]
 struct Projection {
     facts: Vec<(u32, FactVal)>,
-    /// The conversation, one wiping buffer shared by every holder (the stage, a granted call's
-    /// worker, a request tap): wiped when its last holder lets go, never copied between them.
+    /// The fields the plane stated by its declared names (PROJECT_FIELD), name → value, each name
+    /// once (a later statement replaces an earlier one).
+    fields: Vec<(Box<str>, Box<str>)>,
+    /// The content document (the plane's CONTENT, or its 1.5.5 CONVERSATION), one wiping buffer
+    /// shared by every holder (the stage, a granted call's worker, a request tap): wiped when its
+    /// last holder lets go, never copied between them.
     conversation: Option<Arc<SecureVec>>,
+    /// The type the plane declared for its CONTENT (D_CONTENT_TYPE); `None` = the document is a
+    /// CONVERSATION (`conversation1`).
+    content_type: Option<Box<str>>,
     expects: Vec<ExpectItem>,
 }
 
@@ -109,8 +116,19 @@ impl Drop for Projection {
                 wipe_text(value);
             }
         }
+        for (_, value) in &mut self.fields {
+            wipe_text(value);
+        }
     }
 }
+
+/// The field name a plane states its end user under (`records.user`): lent to a hook only under
+/// `user: ro`, as PJ_END_USER is.
+pub(super) const FIELD_END_USER: &str = "end_user";
+
+/// The field name a plane states whether the request's text was read whole under: lent to a hook
+/// only beside the content, as PJ_TEXT_COMPLETE is.
+pub(super) const FIELD_TEXT_COMPLETE: &str = "request_text_complete";
 
 /// Wipe a projected text fact's whole allocation through the counted secure wipe; the fact is
 /// left empty. A `Box<str>` becomes its `String` without a copy.
@@ -138,8 +156,23 @@ impl Projection {
                 self.facts.push((*key, value.clone()));
             }
         }
+        for (name, value) in &answer.fields {
+            self.fields.retain_mut(|(held, old)| {
+                if held != name {
+                    return true;
+                }
+                wipe_text(old);
+                false
+            });
+            self.fields.push((name.clone(), value.clone()));
+        }
         if let Some(conversation) = &answer.conversation {
             self.conversation = Some(Arc::new(conversation.clone()));
+            self.content_type = None;
+        }
+        if let Some((content_type, content)) = &answer.content {
+            self.conversation = Some(Arc::new(content.clone()));
+            self.content_type = Some(content_type.clone());
         }
         for expected in &answer.expects {
             self.expects.retain(|held| held.class != expected.class);
@@ -173,7 +206,15 @@ impl Projection {
             }
             false
         });
+        self.fields.retain_mut(|(name, value)| {
+            if &**name != FIELD_END_USER {
+                return true;
+            }
+            wipe_text(value);
+            false
+        });
         self.conversation = None;
+        self.content_type = None;
         self.expects.clear();
     }
 }

@@ -9,7 +9,7 @@ Providers live in `providers.yaml` as a map of name → definition. The shipped 
 | Field | Required | What it is |
 |---|---|---|
 | `protocol` | **yes** | The wire protocol the provider speaks: one of the words the loaded planes declare. The LLM plane declares `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere` and `bedrock-invoke`; the decisions plane declares `jev`, `nanojev`, `gemini-decisions` and `openai-decisions`; the streaming plane declares its realtime words and also `openai` and `gemini`. A word no loaded plane declares is refused when a model reaches the entry, and the refusal names the supported words. |
-| `base_url` | **yes** | Scheme + host (+ optional path prefix). Must be `https://` for external endpoints. |
+| `base_url` | **yes** | Scheme + host (+ optional path prefix). Must be `https://` for external endpoints. The plane appends the protocol's own path to it (`/v1/chat/completions`, `/v1/embeddings`, `/v1/audio/transcriptions`, `/v1/messages`, ...), so `base_url` is NOT the API root: write `https://api.openai.com`, never `https://api.openai.com/v1` (that sends `/v1/v1/chat/completions`). A prefix is kept in front: `https://gw.example/prefix` sends `/prefix/v1/chat/completions`. A provider whose API embeds its own version path uses `path` (see Non-standard endpoints). |
 | `error_map` | no | Provider-specific **JSON** error codes → a canonical disposition: one of `auth`, `billing`, `rate_limit`, `context_length`, `overloaded`, `server_error`, `timeout`, `network`, or `client_error` (the shipped catalog mostly uses `billing`/`rate_limit`). HTTP-status errors (429/5xx/401/…) are classified automatically without this. |
 | `path` | no | Override the upstream request path appended to `base_url`: for providers that embed an API version in `base_url`. Static, ignores the per-request model. |
 | `path_base` | no | For URL-model protocols (Gemini): override the hardcoded base segment (`/v1beta/models`) while keeping the per-request `/{model}:verb` suffix, e.g. to reach Google Vertex AI's project/location-scoped layout. |
@@ -29,7 +29,7 @@ The API key is **not** in this file. `config.yaml` supplies it as a secret refer
 # providers.yaml
 my-provider:
   protocol: openai
-  base_url: https://api.my-provider.com/v1
+  base_url: https://api.my-provider.com      # no /v1: the plane appends /v1/<operation>
   # optional: map provider-specific JSON error codes to a disposition
   error_map:
     insufficient_quota: billing
@@ -96,7 +96,7 @@ Add the entry to the `providers.yaml` you deploy:
 ```yaml
 ollama:
   protocol: openai
-  base_url: http://localhost:11434/v1
+  base_url: http://localhost:11434           # no /v1: the plane appends /v1/<operation>
   error_map: {}
 ```
 
@@ -146,7 +146,7 @@ validation, fingerprint log, audit record and expiry sweep apply as for every ot
 # providers.yaml
 internal-vllm:
   protocol: openai
-  base_url: https://vllm.corp.internal/v1
+  base_url: https://vllm.corp.internal       # no /v1: the plane appends /v1/<operation>
   error_map: {}
 ```
 
@@ -192,7 +192,7 @@ to a static address on your Docker network and name that address in your `provid
 ```yaml
 ollama:
   protocol: openai
-  base_url: http://192.0.2.5:11434/v1
+  base_url: http://192.0.2.5:11434           # no /v1: the plane appends /v1/<operation>
   error_map: {}
 ```
 

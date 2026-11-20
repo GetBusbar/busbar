@@ -273,6 +273,7 @@ fn with_view<R>(case: &Case, f: impl FnOnce(&HookView<'_>) -> R) -> R {
         candidates: &cands,
         budgets: &budgets,
         conversation: case.conversation.as_deref(),
+        content_type: None,
         body: case.body.as_deref(),
         identity: case.identity.as_deref(),
     };

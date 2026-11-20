@@ -13,7 +13,7 @@ use super::Call;
 pub(super) type Signals<'a> = smallvec::SmallVec<[(u32, FactRef<'a>); 32]>;
 
 /// One hook call's request projection fields (P_FIELD), name → value, on the stack.
-pub(super) type Fields<'a> = smallvec::SmallVec<[(&'static str, FactRef<'a>); 12]>;
+pub(super) type Fields<'a> = smallvec::SmallVec<[(&'a str, FactRef<'a>); 12]>;
 
 /// The name a projected request fact is handed to a hook under (P_FIELD). The plane answers the
 /// generic projection keys (PJ_*); until it states its fields by name (PROJECT_FIELD), core names
@@ -33,21 +33,50 @@ fn field_name(key: u32) -> Option<&'static str> {
     })
 }
 
+/// Whether a field the plane stated by its own name (PROJECT_FIELD) is lent to a call: the end user
+/// only when the call receives the identity, whether the text was read whole only beside the
+/// content (as PJ_END_USER and PJ_TEXT_COMPLETE are); every other field always.
+pub(super) fn lends_field(name: &str, identity: bool, content: bool) -> bool {
+    (name != super::FIELD_END_USER || identity) && (name != super::FIELD_TEXT_COMPLETE || content)
+}
+
 /// The request projection fields of one call, from exactly the facts [`signals`] lent it (so a field
 /// the call is not granted is never among them), plus the request's ingress protocol and
-/// `has_tools` (`1` when the request declares a tool).
-pub(super) fn fields<'a>(lent: &[(u32, FactRef<'a>)], ingress_protocol: &'a str) -> Fields<'a> {
+/// `has_tools` (`1` when the request declares a tool), then the fields the plane stated by its own
+/// names that [`lends_field`] lends (`identity`: the call receives the caller; `content`: it
+/// receives the content). A name the plane stated replaces core's name for a generic key.
+pub(super) fn fields<'a>(
+    lent: &[(u32, FactRef<'a>)],
+    plane: &'a [(Box<str>, Box<str>)],
+    identity: bool,
+    content: bool,
+    ingress_protocol: &'a str,
+) -> Fields<'a> {
+    let named = || {
+        plane
+            .iter()
+            .filter(move |(name, _)| lends_field(name, identity, content))
+    };
+    let stated = |name: &str| named().any(|(held, _)| &**held == name);
     let mut out = Fields::new();
-    out.push(("ingress_protocol", FactRef::Text(ingress_protocol)));
+    if !stated("ingress_protocol") {
+        out.push(("ingress_protocol", FactRef::Text(ingress_protocol)));
+    }
     for &(key, value) in lent {
         let Some(name) = field_name(key) else {
             continue;
         };
+        if stated(name) {
+            continue;
+        }
         if let (PJ_TOOL_COUNT, FactRef::U(count)) = (key, value) {
-            out.push(("has_tools", FactRef::U(u64::from(count > 0))));
+            if !stated("has_tools") {
+                out.push(("has_tools", FactRef::U(u64::from(count > 0))));
+            }
         }
         out.push((name, value));
     }
+    out.extend(named().map(|(name, value)| (&**name, FactRef::Text(&**value))));
     out
 }
 
@@ -151,7 +180,7 @@ mod tests {
         ]
     }
 
-    fn named(fields: &Fields<'_>) -> Vec<(&'static str, String)> {
+    fn named<'a>(fields: &Fields<'a>) -> Vec<(&'a str, String)> {
         fields
             .iter()
             .map(|(name, value)| {
@@ -172,7 +201,7 @@ mod tests {
         let call = call_with(PromptAccess::No, UserAccess::No);
         let lent = signals(&facts, &call, false);
         assert_eq!(
-            named(&fields(&lent, "openai-chat")),
+            named(&fields(&lent, &[], false, false, "openai-chat")),
             [
                 ("ingress_protocol", "openai-chat".to_owned()),
                 ("model", "asked-model".to_owned()),
@@ -192,9 +221,45 @@ mod tests {
         let facts = projected();
         let call = call_with(PromptAccess::Ro, UserAccess::Ro);
         let lent = signals(&facts, &call, true);
-        let shown = named(&fields(&lent, "openai-chat"));
+        let shown = named(&fields(&lent, &[], true, true, "openai-chat"));
         assert!(shown.contains(&("end_user", "end-user-9".to_owned())));
         assert!(shown.contains(&("request_text_complete", "1".to_owned())));
         assert_eq!(shown.len(), 11);
+    }
+
+    /// E01 phase 2 item 5 (ARCH-E13): the fields a plane states by its own names (PROJECT_FIELD)
+    /// are shown by those names on the same grant as the generic ones (`end_user` only with
+    /// `user: ro`, `request_text_complete` only beside the content), and a name the plane states
+    /// replaces core's name for the same generic key: one `model`, the plane's.
+    #[test]
+    fn plane_named_fields_are_shown_by_their_names_on_the_same_grant() {
+        let facts = projected();
+        let plane: Vec<(Box<str>, Box<str>)> = vec![
+            ("model".into(), "plane-model".into()),
+            ("turns".into(), "3".into()),
+            ("end_user".into(), "plane-user".into()),
+            ("request_text_complete".into(), "1".into()),
+        ];
+
+        let call = call_with(PromptAccess::No, UserAccess::No);
+        let lent = signals(&facts, &call, false);
+        let shown = named(&fields(&lent, &plane, false, false, "openai-chat"));
+        assert!(shown.contains(&("model", "plane-model".to_owned())));
+        assert!(!shown.contains(&("model", "asked-model".to_owned())));
+        assert!(shown.contains(&("turns", "3".to_owned())));
+        assert!(!shown
+            .iter()
+            .any(|(name, _)| *name == "end_user" || *name == "request_text_complete"));
+
+        let call = call_with(PromptAccess::Ro, UserAccess::Ro);
+        let lent = signals(&facts, &call, true);
+        let shown = named(&fields(&lent, &plane, true, true, "openai-chat"));
+        assert!(shown.contains(&("end_user", "plane-user".to_owned())));
+        assert!(!shown.contains(&("end_user", "end-user-9".to_owned())));
+        assert!(shown.contains(&("request_text_complete", "1".to_owned())));
+        assert_eq!(shown.iter().filter(|(name, _)| *name == "model").count(), 1);
+        assert!(lends_field("turns", false, false));
+        assert!(!lends_field("end_user", false, true));
+        assert!(!lends_field("request_text_complete", true, false));
     }
 }

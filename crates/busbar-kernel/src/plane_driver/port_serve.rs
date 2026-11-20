@@ -442,10 +442,21 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     };
     let (mut task, first) = Task::begin(calls, req, body, &buffered).map_err(at("begin"))?;
     let outcome = async {
-        let mut answers = task
-            .resolve_before_hooks(first, drive.resolver, &buffered)
-            .await
-            .map_err(at("screen"))?;
+        // A route that binds no hook has nothing between its walk and its money to show the
+        // request to: its screen holds every write, and asks nothing of the plane's answers that
+        // only a hook needs.
+        let hooked = drive
+            .effects
+            .hooks()
+            .is_some_and(|hooks| hooks.binder.active(req.route));
+        let mut answers = if hooked {
+            task.resolve_before_hooks(first, drive.resolver, &buffered)
+                .await
+        } else {
+            task.resolve_before_admission(first, drive.resolver, &buffered)
+                .await
+        }
+        .map_err(at("screen"))?;
         let wants = answers
             .iter()
             .find_map(|answer| answer.forward.as_ref())
@@ -654,6 +665,8 @@ struct WalkEnd {
     wait: Option<u32>,
     /// Why the last attempt sent no request (a `FACT_UNSENT` value), named on the exhausted piece.
     unsent: Option<u32>,
+    /// The refusal the walk's own judgement gives the unit ([`Members::refusal`]).
+    refusal: Option<u32>,
 }
 
 impl WalkEnd {
@@ -661,6 +674,7 @@ impl WalkEnd {
         Self {
             wait: members.retry_after(),
             unsent: members.unsent(),
+            refusal: members.refusal(),
         }
     }
 }
@@ -890,11 +904,15 @@ async fn exhausted<K: Calls + ?Sized>(
     end: WalkEnd,
     local_quota: bool,
 ) -> Result<(), SessionError> {
-    let WalkEnd { wait, unsent } = end;
+    let WalkEnd {
+        wait,
+        unsent,
+        refusal,
+    } = end;
     let code = if local_quota {
         busbar_plugin_abi::fail::refused::R_RATE_LIMITED
     } else {
-        R_NO_ROUTE
+        refusal.unwrap_or(R_NO_ROUTE)
     };
     let refusal = drive.refusals.for_core(req.route, code);
     let before = ran.client.len();

@@ -931,6 +931,7 @@ async fn one_probe_round_reports_one_finding() {
             POOL.into(),
             busbar_plugin_abi::host_side::caller::Accept::default(),
             targets,
+            crate::plane_driver::verify_step::SeatVerify::new(None, POOL),
         );
         let far = walk.probes(vec![crate::plane_driver::port_egress::ProbeTarget {
             destination: DestinationId::new(1),
@@ -4957,7 +4958,8 @@ async fn exhausted_end_over(r: &Rig) -> (Option<u32>, Option<u32>) {
     let t = token();
     let make = |_: &Wants, _: Option<&RequestPoolReceipt>| r.egress.unit(route());
     let targets = |_: &str, _: &str| Some(MemberTarget::bare());
-    let walk = EgressWalk::new(&make, &t, &targets);
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, POOL);
+    let walk = EgressWalk::new(&make, &t, &targets, &verify);
     let (mut members, mut send) = (walk.members(), walk.sender());
     let unsent = Failure {
         verdict: ATT_RETRY,
@@ -4979,6 +4981,85 @@ async fn exhausted_end_over(r: &Rig) -> (Option<u32>, Option<u32>) {
         members.failed(&member, &unsent);
     }
     (members.retry_after(), members.unsent())
+}
+
+/// ONE-PATH step 2, VERIFY (E11, BA-F-6), in the walk itself: every member the egress walk has in
+/// hand is verified before it can be dialled. Members the trust book holds and the operator has
+/// not approved (a declared pin still pending) are never handed out, and a walk left with no
+/// verified member is refused `R_NOT_TRUSTED`, not "no route". The control: the same members with
+/// no book holding them are configured destinations and are walked as before, with no refusal.
+#[tokio::test]
+async fn the_walk_verifies_every_member_before_it_is_dialled() {
+    use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
+    use crate::plane_driver::port_upstream::{Members, Wants};
+    use crate::plane_driver::request_admission::RequestPoolReceipt;
+    use crate::plane_driver::verify_step::SeatVerify;
+    use crate::trust::book::TrustBook;
+    use crate::trust::reverify::Policy;
+    use crate::trust::section::{DeclaredPin, TrustEntry};
+    use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+
+    let pending = || TrustEntry {
+        pin: Some(DeclaredPin {
+            mechanism: "fingerprint".into(),
+            root: false,
+            peer_key: false,
+            key: None,
+            fingerprint: Some("sha256:declared".into()),
+        }),
+        policy: Policy {
+            ttl_ms: 0,
+            recovery_backoff_ms: 0,
+        },
+        approved: std::collections::BTreeMap::new(),
+    };
+    let held = TrustBook::default();
+    held.admit(
+        &Arc::<str>::from(POOL),
+        [("m0".to_owned(), pending()), ("m1".to_owned(), pending())],
+        [],
+    );
+    let held = Arc::new(held);
+    for (book, untrusted) in [(Some(held), true), (None, false)] {
+        let r = rig(
+            &[
+                ("a.test", Script::Answer(200, None, vec![b"ok"])),
+                ("b.test", Script::Answer(200, None, vec![b"ok"])),
+            ],
+            OnExhausted::Status503,
+            None,
+        );
+        let verify = SeatVerify::new(book, POOL);
+        let t = token();
+        let make = |_: &Wants, _: Option<&RequestPoolReceipt>| r.egress.unit(route());
+        let targets = |_: &str, _: &str| Some(MemberTarget::bare());
+        let walk = EgressWalk::new(&make, &t, &targets, &verify);
+        let mut members = walk.members();
+        let picked = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            members.next(&Wants::default()),
+        )
+        .await
+        .expect("the walk ends");
+        if untrusted {
+            assert_eq!(
+                picked.map(|member| member.upstream),
+                None,
+                "a member the operator never approved is never handed out to be dialled"
+            );
+            assert_eq!(
+                members.refusal(),
+                Some(R_NOT_TRUSTED),
+                "a walk with no verified member left is refused as not trusted"
+            );
+        } else {
+            assert!(
+                picked.is_some(),
+                "a configured member no book holds is walked"
+            );
+            assert_eq!(members.refusal(), None);
+        }
+    }
 }
 
 /// v1.5.5 `an_exhausted_walk_whose_last_member_refused_its_credential_fails_credential_unavailable`
@@ -5381,4 +5462,47 @@ async fn an_attempt_moves_its_fields_into_the_head_and_copies_no_value() {
         extra < values + values / 2,
         "the far end copied the fields' values ({extra} bytes over {values} for one copy): {sent:?}"
     );
+}
+
+/// A provider's `base_url` is a prefix, not the API root: the far end's URL is `base_url` (less its
+/// trailing `/`s) followed by the plane's own path, which always begins `/v1/<operation>` for an
+/// OpenAI-protocol provider. This is v1.5.5's composition, kept for upgrades; docs/providers.md says
+/// so and its examples carry no `/v1`.
+#[test]
+fn test_base_url_is_a_prefix_the_plane_appends_its_v1_path_to() {
+    let url = |base: &str, target: &str| {
+        let mut out = String::new();
+        join_into(&mut out, base, target.as_bytes());
+        out
+    };
+    for (base, target, want) in [
+        (
+            "http://h",
+            "/v1/chat/completions",
+            "http://h/v1/chat/completions",
+        ),
+        (
+            "http://h/",
+            "/v1/chat/completions",
+            "http://h/v1/chat/completions",
+        ),
+        (
+            "http://h/prefix",
+            "/v1/chat/completions",
+            "http://h/prefix/v1/chat/completions",
+        ),
+        (
+            "http://h/prefix/",
+            "/v1/audio/speech",
+            "http://h/prefix/v1/audio/speech",
+        ),
+        // A base_url that already ends /v1 is a prefix like any other: the path doubles.
+        (
+            "http://h/v1",
+            "/v1/chat/completions",
+            "http://h/v1/v1/chat/completions",
+        ),
+    ] {
+        assert_eq!(url(base, target), want, "{base} + {target}");
+    }
 }

@@ -38,6 +38,12 @@ fn boot(tag: &str) -> Node {
         .boot()
 }
 
+/// The plane's audience, `<public_url>/a2a` (docs/a2a.md "The audience"): the gRPC leg's tokens are
+/// audience-checked too, so the caller's key is bound to it.
+fn audience(node: &Node) -> String {
+    format!("http://127.0.0.1:{}/a2a", node.data)
+}
+
 /// What a gRPC call came back as.
 #[derive(Debug)]
 struct Answer {
@@ -176,7 +182,7 @@ fn assert_closes_with_status(answer: &Answer, what: &str) {
 #[test]
 fn e2e_a2a_grpc_trailers_call_whose_request_ends_in_trailers_is_answered_with_a_grpc_status() {
     let node = boot("a2a-grpc-trailers");
-    let key = node.mint(&json!({ "name": "e2e-a2a-grpc" }));
+    let key = node.mint(&json!({ "name": "e2e-a2a-grpc", "audience": audience(&node) }));
 
     let with = run(&node, &key.token, "GetTask", true);
     assert_closes_with_status(&with, "a request with trailers");
@@ -192,7 +198,7 @@ fn e2e_a2a_grpc_trailers_call_whose_request_ends_in_trailers_is_answered_with_a_
 #[test]
 fn e2e_a2a_grpc_trailers_refused_call_still_closes_with_a_grpc_status_in_trailers() {
     let node = boot("a2a-grpc-refusal");
-    let key = node.mint(&json!({ "name": "e2e-a2a-grpc-refusal" }));
+    let key = node.mint(&json!({ "name": "e2e-a2a-grpc-refusal", "audience": audience(&node) }));
 
     // A method the service does not have: refused, and refused in gRPC's own representation.
     let answer = run(&node, &key.token, "NoSuchMethod", true);

@@ -16,8 +16,8 @@
 //!   names, as the native chain resolved it before the plane saw a byte ([`seen_of`]; the mount runs no chain of
 //!   its own): an anonymous request stays anonymous and a credential nothing resolved is a refusal of the route's
 //!   class.
-//! - AUTH_SIGNED_INGRESS runs the Standard Webhooks check and the replay claim ([`signed_of`]) before admission. The
-//!   route's webhook secret has no configured source yet, so a signed route admits nothing until one is stated.
+//! - AUTH_SIGNED_INGRESS admits nothing here: a signed route is verified only by its bound auth instance on the native
+//!   path (D6), before the plane sees a byte; core keeps no signature scheme of its own.
 //! - ROUTE_ADMIN is served on the admin listener, not here (`port_admin`, installed at boot).
 //!
 //! - ROUTE_UPGRADE (§12.27) is sealed as a line of its plane ([`guest_lines`]) and served by the native listener:
@@ -36,9 +36,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use busbar_contract::route::{RouteAuth, RouteMethod};
 use busbar_contract::route::{METHOD_DELETE, METHOD_GET, METHOD_PATCH, METHOD_POST, METHOD_PUT};
-use busbar_contract::secret_ref::SecretRef;
 use busbar_kernel::governance::{GovCtx, LimitBlocked};
-use busbar_kernel::ingress::signed_ingress;
 use busbar_kernel::plane_driver::dispatch::LaneQualifier;
 use busbar_kernel::plane_driver::port::{
     HttpHead, HttpIn, PortSeat, ServeError, ServeIn, Served, Unit,
@@ -47,18 +45,15 @@ use busbar_kernel::plane_driver::port_admin;
 use busbar_kernel::plane_driver::port_admission::{AdmittedUnit, Pending};
 use busbar_kernel::plane_driver::port_auth::{self, Credentials, Presented, Principal, Subject};
 use busbar_kernel::plane_driver::port_billing::{end_of, PortBilling};
-use busbar_kernel::plane_driver::port_intents::Namespace;
 use busbar_kernel::plane_driver::port_routes::Mounted;
 use busbar_kernel::plane_driver::port_session::{ClientSink, ToClient};
 use busbar_kernel::plane_driver::request_admission::RequestAllocation;
 use busbar_kernel::plane_driver::{HeadFields, NativeAdmissionError};
-use busbar_kernel::plane_grants::{IngressVerifier, ReplayGuard};
 use busbar_kernel::plane_routes::{PlaneReqCtx, PlaneResponse, PlaneRouteFuture, PlaneRouteSpec};
 use busbar_kernel::state::{App, AppHandle};
 use busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL;
 use busbar_plugin_abi::plane::AUTH_PRINCIPAL;
 use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_SIGNED_INGRESS};
-use busbar_plugin_abi::types::{Bytes as WireBytes, Pair, Str};
 use bytes::Bytes;
 use tokio::sync::{mpsc, oneshot};
 
@@ -403,53 +398,6 @@ fn app_of(engine: &Arc<dyn std::any::Any + Send + Sync>) -> Option<Arc<App>> {
     }
 }
 
-/// The webhook secret configured for (plane instance, route), if any.
-pub(crate) type IngressSecrets = Arc<dyn Fn(&str, u32) -> Option<SecretRef> + Send + Sync>;
-
-/// What a signed route needs, built at boot from the process's custody: the Standard Webhooks verifier, the replay
-/// guard, and the webhook secret of (plane instance, route) the operator configured.
-pub(crate) struct Ingress {
-    pub(crate) verifier: Arc<dyn IngressVerifier>,
-    pub(crate) replay: Arc<dyn ReplayGuard>,
-    pub(crate) secrets: IngressSecrets,
-}
-
-/// The route's signature check for `PlaneIn`'s admission: `None` when the route is not AUTH_SIGNED_INGRESS (no
-/// check ran), `Some(true)` only for a verified first sighting, else `Some(false)`. A route with no configured
-/// secret is `Some(false)`: nothing is admitted unsigned.
-pub(crate) async fn signed_of(
-    ingress: &Ingress,
-    who: &Namespace,
-    route: &Mounted,
-    http: &HttpIn,
-    now_s: u64,
-) -> Option<bool> {
-    if route.effective != AUTH_SIGNED_INGRESS {
-        return None;
-    }
-    let Some(secret) = (ingress.secrets)(&who.name, route.route) else {
-        return Some(false);
-    };
-    let mut pairs: Vec<Pair<'_>> = Vec::new();
-    http.each_header(|name, value| {
-        pairs.push(Pair {
-            name: Str::new(name),
-            value: WireBytes::new(value),
-        });
-    });
-    let admitted = signed_ingress::admit(
-        &*ingress.verifier,
-        &*ingress.replay,
-        &who.caller(),
-        &secret,
-        &pairs,
-        &http.body,
-        now_s,
-    )
-    .await;
-    Some(admitted.is_ok())
-}
-
 /// The model names a ROUTE_CATALOG route lists: the governed principal's view of the request's engine
 /// snapshot. A request that carries no governance context lists nothing.
 fn models_of(engine: &Arc<dyn std::any::Any + Send + Sync>, gov: Option<&GovCtx>) -> Vec<String> {
@@ -502,7 +450,9 @@ pub(crate) fn stamp_request_id(headers: &mut HeaderMap, unit: Option<busbar_kern
     }
 }
 
-fn retry_header(response: &mut PlaneResponse, retry_after: Option<u64>) {
+/// Stamp `Retry-After: <seconds>` on `response` when a wait is stated: the one place a plane answer's
+/// retry wait becomes a header, for the mounted and the native listener alike.
+pub(crate) fn retry_header(response: &mut PlaneResponse, retry_after: Option<u64>) {
     if let Some(seconds) = retry_after {
         if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
             response.headers_mut().insert(header::RETRY_AFTER, value);
@@ -595,7 +545,6 @@ impl Counted {
 async fn answer(
     seat: &PortSeat,
     route: &Mounted,
-    ingress: Option<&Ingress>,
     billing: Option<&PortBilling>,
     generation: Option<&Arc<super::serve::DataRoutes>>,
     mut ctx: PlaneReqCtx,
@@ -727,10 +676,10 @@ async fn answer(
     };
     let http = http_in(&mut ctx);
     let request = ctx.request.clone();
-    let signed = match ingress {
-        Some(ingress) => signed_of(ingress, &seat.who, route, &http, now_s).await,
-        None => None,
-    };
+    // NEEDS 326 (D6, security): the port mount verifies no signature of its own. A signed route is verified only by
+    // its bound auth instance on the native path, before the plane sees a byte; here an AUTH_SIGNED_INGRESS route
+    // states no verified sighting, so it admits nothing.
+    let signed = None;
     let models = if route.catalog {
         models_of(&ctx.engine, ctx.gov.as_ref())
     } else {
@@ -910,11 +859,10 @@ pub(crate) fn upgrade_refusal_items(
     }
 }
 
-/// One spec per (data route, verb) of every seat, catalog routes included. `ingress` is what an
-/// AUTH_SIGNED_INGRESS route verifies with (`None` = no route can be admitted as signed).
+/// One spec per (data route, verb) of every seat, catalog routes included. A signed route is verified by its bound
+/// auth instance on the native path; this mount admits none (NEEDS 326).
 pub(crate) fn routes(
     seats: &[PortSeat],
-    ingress: Option<Arc<Ingress>>,
     billing: Option<&PortBilling>,
     generation: Option<Arc<super::serve::DataRoutes>>,
 ) -> Vec<PlaneRouteSpec> {
@@ -924,7 +872,6 @@ pub(crate) fn routes(
             for method in methods_of(route.methods) {
                 let seat = seat.clone();
                 let mounted = route.clone();
-                let ingress = ingress.clone();
                 let billing = billing.cloned();
                 let generation = generation.clone();
                 out.push(PlaneRouteSpec {
@@ -934,19 +881,11 @@ pub(crate) fn routes(
                     handler: Arc::new(move |ctx: PlaneReqCtx| -> PlaneRouteFuture {
                         let seat = seat.clone();
                         let mounted = mounted.clone();
-                        let ingress = ingress.clone();
                         let billing = billing.clone();
                         let generation = generation.clone();
                         Box::pin(async move {
-                            answer(
-                                &seat,
-                                &mounted,
-                                ingress.as_deref(),
-                                billing.as_ref(),
-                                generation.as_ref(),
-                                ctx,
-                            )
-                            .await
+                            answer(&seat, &mounted, billing.as_ref(), generation.as_ref(), ctx)
+                                .await
                         })
                     }),
                 });

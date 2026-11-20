@@ -40,17 +40,21 @@ use busbar_contract::crypto::ed25519::SigningKey;
 use busbar_contract::json::{JsonValueTrait as _, Value, json};
 use e2e_support::{Deployment, Node, Reply, post_json};
 
-include!(concat!(env!("OUT_DIR"), "/source_scan_needles.rs"));
+/// Each linked secret source owner's `tests/source_scan_needles.json`, as the build script found
+/// them (a platform path list, read at run time).
+const SOURCE_SCAN_NEEDLES: &str = env!("BUSBAR_SOURCE_SCAN_NEEDLES");
 
 /// How long a node may take to serve or to refuse.
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The linked secret sources' own needles, plus `extra` (the reference's path and file name).
 fn needles(extra: &[&str]) -> Vec<String> {
-    let mut all: Vec<String> = SOURCE_SCAN_NEEDLES
-        .iter()
-        .flat_map(|json| {
-            let words: Vec<String> = busbar_contract::json::parse_str(json)
+    let mut all: Vec<String> = std::env::split_paths(SOURCE_SCAN_NEEDLES)
+        .filter(|file| !file.as_os_str().is_empty())
+        .flat_map(|file| {
+            let json = std::fs::read_to_string(&file)
+                .unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+            let words: Vec<String> = busbar_contract::json::parse_str(&json)
                 .expect("a source owner's scan needles are a JSON list of strings");
             assert!(
                 !words.is_empty() && words.iter().all(|word| !word.trim().is_empty()),

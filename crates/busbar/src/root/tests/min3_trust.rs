@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The operator's out-of-band root reaches core's verifier (IF §12.10 TRUST_APPROVAL, §12.14): a plane instance's
-//! counterparties carry their `trust.<instance>.<upstream>` approval into a real `CoreTrustBook` over a memory
+//! counterparties carry their `trust.<section key>.<upstream>` approval into a real `CoreTrustBook` over a memory
 //! record, so TRUST_VERIFY checks a signature against the root the operator configured, and against nothing else.
 
 use std::sync::{Arc, Mutex};
@@ -15,6 +15,9 @@ use busbar_kernel::trust::DemotionRecord;
 use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
 use busbar_plugin_abi::plane::{SIGNED_MALFORMED_ROOT, SIGNED_NOT_BY_ROOT, SIGNED_VERIFIED};
 use busbar_plugin_abi::types::KindCode;
+
+use busbar_contract::yaml::Value;
+use busbar_kernel::config::min3::trust_entries;
 
 use super::*;
 
@@ -43,7 +46,7 @@ fn signed(k: &SigningKey, payload: &[u8]) -> String {
     format!(r#"[{{"protected":"{protected}","signature":"{signature}"}}]"#)
 }
 
-/// One `trust.<instance>` mapping read from YAML text, as the document reader carries it.
+/// One `trust.<section key>` mapping read from YAML text, as the document reader carries it.
 fn written(text: &str) -> BTreeMap<String, Value> {
     busbar_contract::yaml::from_str::<BTreeMap<String, busbar_contract::yaml::UntypedValue>>(text)
         .expect("an approval mapping")
@@ -52,12 +55,16 @@ fn written(text: &str) -> BTreeMap<String, Value> {
         .collect()
 }
 
-/// `trust.a2a` as the operator writes it: `billing` pinned to `k`'s key.
-fn approvals(k: &SigningKey) -> BTreeMap<String, Value> {
-    written(&format!(
-        "billing:\n  root:\n    mechanism: jws_issuer_key\n    key: \"{}\"\n",
-        key_info(k)
-    ))
+/// `trust.agents` as the operator writes it (`billing` pinned to `k`'s key), read as the configuration read reads it.
+fn approvals(k: &SigningKey) -> BTreeMap<String, TrustEntry> {
+    trust_entries(
+        "agents",
+        &written(&format!(
+            "billing:\n  root:\n    mechanism: jws_issuer_key\n    key: \"{}\"\n",
+            key_info(k)
+        )),
+    )
+    .expect("the approval reads")
 }
 
 fn plane() -> Caller<'static> {
@@ -135,8 +142,8 @@ fn audited<T>(body: impl FnOnce() -> T) -> (T, Vec<String>) {
 #[tokio::test]
 async fn a_configured_root_verifies_its_own_signature_and_no_other() {
     let issuer = key(7);
-    let entries =
-        counterparties("a2a", ["billing"], Some(&approvals(&issuer))).expect("the approval reads");
+    let entries = counterparties("agents", ["billing"], Some(&approvals(&issuer)))
+        .expect("the approval reads");
     let book = admitted(entries).await;
     let mut named = String::new();
     assert_eq!(
@@ -166,7 +173,7 @@ async fn a_configured_root_verifies_its_own_signature_and_no_other() {
 
 #[tokio::test]
 async fn with_no_approval_the_root_is_missing_and_audited() {
-    let entries = counterparties("a2a", ["billing"], None).expect("no approval is no refusal");
+    let entries = counterparties("agents", ["billing"], None).expect("no approval is no refusal");
     let book = admitted(entries).await;
     let (verdict, actions) = audited(|| {
         let mut named = String::new();
@@ -189,14 +196,14 @@ async fn with_no_approval_the_root_is_missing_and_audited() {
 
 #[test]
 fn an_approval_for_an_unconfigured_upstream_refuses_the_generation() {
-    let refused = counterparties("a2a", ["ledger"], Some(&approvals(&key(7))))
+    let refused = counterparties("agents", ["ledger"], Some(&approvals(&key(7))))
         .expect_err("an approval never stands for a counterparty that is not there");
-    assert!(refused.contains("trust.a2a.billing"), "{refused}");
+    assert!(refused.contains("trust.agents.billing"), "{refused}");
 }
 
 #[test]
 fn every_configured_upstream_is_a_counterparty_and_only_the_approved_one_is_pinned() {
-    let entries = counterparties("a2a", ["ledger", "billing"], Some(&approvals(&key(7))))
+    let entries = counterparties("agents", ["ledger", "billing"], Some(&approvals(&key(7))))
         .expect("the approval reads");
     let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["billing", "ledger"]);
@@ -218,9 +225,9 @@ fn every_configured_upstream_is_a_counterparty_and_only_the_approved_one_is_pinn
 #[test]
 fn a_malformed_approval_refuses_with_cores_text_verbatim() {
     let bad = written("billing:\n  root:\n    mechanism: jws_issuer_key\n    key: not-a-key\n");
-    let refused = counterparties("a2a", ["billing"], Some(&bad)).expect_err("not a key");
+    let refused = trust_entries("agents", &bad).expect_err("not a key");
     let json = busbar_contract::json::to_value(&bad["billing"]).unwrap();
-    let expected = busbar_kernel::trust::plane_book::approval_entry("trust.a2a.billing", &json)
+    let expected = busbar_kernel::trust::plane_book::approval_entry("trust.agents.billing", &json)
         .expect_err("the kernel refuses it too");
     assert_eq!(refused, expected);
 }

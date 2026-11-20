@@ -25,11 +25,10 @@ use busbar_kernel::auth::native_ticket::{IssuerBound, Issuers, Redeem, TicketDes
 use busbar_kernel::channels::signals::SignalRegistry;
 use busbar_kernel::channels::SessionSignals;
 use busbar_kernel::config::{PluginsCfg, RootCfg};
+use busbar_kernel::connections::{ConnectLogins, StoreConnections};
 use busbar_kernel::directory::{KernelDirectory, LogEvents};
 use busbar_kernel::host_services::Standing;
 use busbar_kernel::host_services::{DestJudge, KernelServices};
-use busbar_kernel::ingress::replay::StoreReplay;
-use busbar_kernel::ingress::signed_ingress::{RouteSecrets, StandardWebhooks};
 use busbar_kernel::persistence::boot_identity::BootIdentity;
 use busbar_kernel::persistence::startup::Startup;
 use busbar_kernel::plane_driver::plane_judge::PlaneJudge;
@@ -60,7 +59,6 @@ use busbar_ports::store::StoreHandle;
 use busbar_kernel::teller::Kernel;
 
 use super::plane_seats::{compose as compose_seat, ConnTable, SeatShared, SpawnCustody};
-use super::port_mount::Ingress;
 use super::secret_custody::{BootCustody, BootSecrets};
 
 /// The complete records owner shared by serving Needs, replay and plane drivers.
@@ -214,20 +212,23 @@ mod entitle;
 /// SIGHT and TRUST are the serving kernel's trust book over its durable decision record
 /// ([`KernelServices::plane_trust_book`]), the one the admin trust verbs decide in; `None` (no kernel, or no Store
 /// attached to the record) answers unknown for every check. ENTITLE is not built here: the seat adds it over the
-/// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. SIGN, CONNECT and
-/// RENDEZVOUS have no production owner at boot yet (no host signing key, caller-connection store or media carrier is
-/// built here), so each answers its fail-closed value.
+/// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. CONNECT is the
+/// seat's caller connections ([`Steps::caller_connections`]), `None` without them. SIGN and RENDEZVOUS have no
+/// production owner at boot yet (no host signing key or media carrier is built here), so each answers its
+/// fail-closed value.
 fn plane_services(
     observations: &ObsCustody,
     tickets: Arc<dyn Tickets>,
     judge: Option<Arc<dyn DestJudge>>,
     trust: Option<Arc<CoreTrustBook>>,
+    connections: Option<Arc<StoreConnections<Records>>>,
 ) -> Services {
     Services {
         judge: Some(judge.map_or_else(PlaneJudge::unavailable, PlaneJudge::new)),
         tickets: Some(tickets),
         observations: Some(Arc::new(observations.clone())),
         trust,
+        connections,
         ..Services::default()
     }
 }
@@ -283,6 +284,8 @@ pub(crate) struct Booted {
     )>,
     pub(crate) auth: Arc<super::min3_auth::AuthSet>,
     pub(crate) provisioning: Vec<Arc<super::provisioning_mount::ProvisionMount>>,
+    /// Every seat's caller connections: core's `/auth/connect` and `connect_callback` routes (`connect_mount`).
+    pub(crate) connects: Arc<super::connect_mount::Seats>,
     pub(crate) config_version: u64,
     pub(crate) seats: Vec<PortSeat>,
     pub(crate) core: Arc<CoreSecrets>,
@@ -393,46 +396,6 @@ pub(crate) async fn recover_ports(booted: &Booted, app: Arc<busbar_kernel::state
         }
     }
     attempted
-}
-
-/// Webhook secrets by reference, through custody (a route's secret resolves like any other reference: by reference,
-/// an empty call stack, no source named in an error). A reference that does not resolve verifies nothing.
-struct CustodySecrets(Arc<BootSecrets>);
-
-impl RouteSecrets for CustodySecrets {
-    fn resolve<'a>(&'a self, reference: &'a SecretRef) -> BoxFut<'a, Option<SecureVec>> {
-        Box::pin(async move {
-            self.0
-                .resolve_ref(
-                    busbar_kernel::store::monotonic_ns(),
-                    CORE_SECRET_DEADLINE,
-                    reference,
-                )
-                .await
-                .ok()
-        })
-    }
-}
-
-/// What the plane routes of class AUTH_SIGNED_INGRESS verify with (IF §12.11, TRANSPORT-SECURITY-POLICY): core's
-/// Standard Webhooks verifier over custody and the replay claim in the core store. The IF names no config key for a
-/// route's webhook secret and K7's `Min3Config` carries none yet, so no route has one: every signed route answers
-/// `R_BAD_CREDENTIAL` until the operator's `routes.<id>` block supplies it (the same answer the unwired route gave).
-///
-/// This is the OLD mount's check only (`port_mount::signed_of`), and it admits nothing. A native listener serves
-/// a signed route through the route's own auth instances instead: the opened instances that read its signature
-/// header (`busbar-auth-webhook-signature`, whose signing secret is its own settings' reference), bound as a
-/// `NativeSignedRoute` under the body bound those instances state as `D_BODY_MAX` (`AuthPort::body_max`), by
-/// the listener plan (`min3_listener_plan::signed_admits`, `min3_physical::assemble_slot`). Nothing here is on
-/// that path, and it needs no boot wiring beyond the auth instances every candidate already opens.
-pub(crate) fn signed_ingress(booted: &Booted) -> Arc<Ingress> {
-    Arc::new(Ingress {
-        verifier: Arc::new(StandardWebhooks::new(CustodySecrets(Arc::clone(
-            &booted.secrets,
-        )))),
-        replay: Arc::new(StoreReplay::new(booted.records.clone())),
-        secrets: Arc::new(|_: &str, _: u32| None),
-    })
 }
 
 /// The MIN-3 images the plugins directory's scan holds, each with its signed manifest's `alias` (a plane instance is
@@ -626,8 +589,13 @@ pub(super) fn plane_instances(
                 // (`plane_seats::plane_section`: a pool's `breaker:` and a member's tier are the
                 // walk's): the plane owns and validates the rest of its documented block,
                 // `canonical_uri` included (core also reads the audience off it, [`plane_audiences`]).
-                serde_json::to_vec(&super::plane_seats::plane_section(section))
-                    .map_err(|error| format!("{name}: the plane's section is not JSON ({error})"))?
+                // A credential `${VAR}` fill is bound back to its reference (`filled::plane_bound`), so
+                // the plane is handed a handle at a position it declared and never the bytes (F:154).
+                busbar_kernel::config::filled::plane_bound_bytes(
+                    &[name.as_str()],
+                    &super::plane_seats::plane_section(section),
+                )
+                .map_err(|error| format!("{name}: {error}"))?
             }
             None => b"{}".to_vec(),
         };
@@ -1092,6 +1060,13 @@ struct Steps<'r> {
     probes: Mutex<Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>>,
     /// Each plane instance's audience ([`plane_audiences`]): what its seat is bound to.
     audiences: std::collections::BTreeMap<String, String>,
+    /// The generation's `trust:` approvals by plane section key ([`busbar_kernel::config::min3::Min3Config::trust`]):
+    /// what [`Steps::admit_trust`] admits each instance's counterparties with.
+    trust_approvals: busbar_kernel::config::min3::TrustEntries,
+    /// The opened auth instances a caller connection logs in through; set once they are open, before any plane.
+    logins: Option<Arc<dyn ConnectLogins>>,
+    /// Every seat's caller connections, by instance: what core's connect and callback routes answer through.
+    connects: Mutex<super::connect_mount::Seats>,
 }
 
 impl Steps<'_> {
@@ -1143,22 +1118,23 @@ impl Steps<'_> {
     }
 
     /// Admit plane instance `instance` into the seats' trust book: each upstream configured for it a
-    /// counterparty with its `trust.<instance>.<upstream>` approval, or with nothing approved
-    /// ([`super::min3_trust::counterparties`]; an approval for an upstream it does not configure refuses the
-    /// generation), then every decision and quarantine the durable record keeps for it replayed (P059's rule: a
-    /// decision made while the rows are read is never undone by them). A record that cannot be read refuses the
-    /// generation, which leaves a live one as it was; with no book there is nothing to admit and every check
-    /// answers unknown. The generation's `trust:` approvals do not reach the seats yet (NEEDS: carried from the
-    /// configuration into `Steps`), so every counterparty is admitted unapproved: fail closed.
+    /// counterparty with its `trust.<section key>.<upstream>` approval (keyed like the instance's own section, by
+    /// its root term), or with nothing approved ([`super::min3_trust::counterparties`]; an approval for an upstream
+    /// it does not configure refuses the generation), then every decision and quarantine the durable record keeps
+    /// for it replayed (P059's rule: a decision made while the rows are read is never undone by them). A record
+    /// that cannot be read refuses the generation, which leaves a live one as it was; with no book there is nothing
+    /// to admit and every check answers unknown.
     async fn admit_trust(&self, instance: &str) -> Result<(), String> {
         let Some(book) = &self.trust else {
             return Ok(());
         };
+        let section = self.images.grammar.section_key_of(instance);
+        let approvals = self.trust_approvals.get(section);
         let counterparties = match self.seat.upstreams.get(instance) {
             Some(upstreams) => {
-                super::min3_trust::counterparties(instance, upstreams.names(), None)?
+                super::min3_trust::counterparties(section, upstreams.names(), approvals)?
             }
-            None => Vec::new(),
+            None => super::min3_trust::counterparties(section, std::iter::empty(), approvals)?,
         };
         book.admit(instance, counterparties)
             .await
@@ -1197,6 +1173,36 @@ impl Steps<'_> {
         self.compose_plane(spec, who, port, hooks, opened_hooks)
     }
 
+    /// Plane instance `instance`'s caller connections (CONNECT, `RF_CONNECT_URL`) over its own upstream table, sealed
+    /// under keys derived from core's `auth.signing_key`, entered in [`Steps::connects`] for core's browser routes.
+    /// `None` (CONNECT answers its fail-closed value) without the auth instances, a signing key of at least 32
+    /// bytes, the instance's public URL or an upstream table.
+    fn caller_connections(
+        &self,
+        plugin: &str,
+        instance: &str,
+        public_url: Option<&str>,
+    ) -> Option<Arc<StoreConnections<Records>>> {
+        let upstreams = self.seat.upstreams.get(instance)?;
+        let connections = Arc::new(StoreConnections::new(
+            Arc::clone(&self.shared.records),
+            self.core.signing_key.as_ref()?.as_slice(),
+            Arc::clone(upstreams) as Arc<dyn busbar_kernel::upstreams::Upstreams>,
+            Arc::clone(self.logins.as_ref()?),
+            public_url?,
+        )?);
+        let mut connects = self.connects.lock().unwrap_or_else(PoisonError::into_inner);
+        connects.insert(plugin, instance, Arc::clone(&connections));
+        for name in upstreams.names() {
+            if let Some(callback) = busbar_kernel::upstreams::Upstreams::get(&**upstreams, name)
+                .and_then(|def| def.auth.as_ref()?.connect_callback.clone())
+            {
+                connects.add_callback(&callback);
+            }
+        }
+        Some(connections)
+    }
+
     fn compose_plane(
         &self,
         spec: &InstanceSpec<'_>,
@@ -1225,7 +1231,12 @@ impl Steps<'_> {
             // The operator's `routes.<id>.auth` choice arrives with the K7 config (slice 9 leaves it unset).
             &|_| None,
         )
-        .map_err(|error| OpenError::Unknown(format!("plane route declaration refused: {error}")))?;
+        .map_err(|error| {
+            OpenError::Unknown(format!(
+                "plane `{}` route declaration refused: {error}",
+                spec.name
+            ))
+        })?;
         let driver = hooks
             .bind(self.registry, spec.name, driver, opened_hooks)
             .map_err(OpenError::Unknown)?;
@@ -1266,6 +1277,8 @@ impl Steps<'_> {
             kernel: Arc::clone(&self.seat.kernel),
             table: self.seat.table.clone(),
             section_pools: self.seat.section_pools.clone(),
+            trust: self.seat.trust.clone(),
+            sugars: self.seat.sugars.clone(),
         };
         let wiring = compose_seat(
             &seat,
@@ -1330,6 +1343,7 @@ impl Steps<'_> {
                 tickets,
                 judge,
                 self.trust.clone(),
+                self.caller_connections(&who.plugin, spec.name, spec.public_url),
             ),
             services.standing(),
         ));
@@ -1397,6 +1411,31 @@ fn plane_audiences(
                 )
             })?;
         audiences.insert((*instance).to_owned(), audience.to_owned());
+    }
+    Ok(audiences)
+}
+
+/// Each plane instance's audience with the route audiences its block binds (D6
+/// `<term>.routes.<id>.audience`, read and checked by `config::min3`) folded in. A seat has one
+/// audience: two routes of one instance bound to two resources, or a route resource beside a different
+/// written section audience, refuse the boot rather than serve one of them unbound.
+fn with_route_audiences(
+    mut audiences: std::collections::BTreeMap<String, String>,
+    routes: &busbar_kernel::config::min3::RouteAudiences,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    for ((instance, route), audience) in routes {
+        match audiences.get(&**instance) {
+            Some(bound) if **bound != **audience => {
+                return Err(format!(
+                    "plane `{instance}`: route {route}'s audience `{audience}` differs from \
+                     `{bound}`: one plane instance is bound to one audience"
+                ))
+            }
+            Some(_) => {}
+            None => {
+                audiences.insert(instance.to_string(), audience.to_string());
+            }
+        }
     }
     Ok(audiences)
 }
@@ -2041,8 +2080,12 @@ fn prepare_serving_owned(
     let registrations = declared
         .iter()
         .map(|(name, split)| {
-            busbar_kernel::plane_driver::port_egress::SeatPool::of(name, &split.definitions)
-                .map(|pool| (name.clone(), pool))
+            busbar_kernel::plane_driver::port_egress::SeatPool::of(
+                name,
+                &split.definitions,
+                &sugars,
+            )
+            .map(|pool| (name.clone(), pool))
         })
         .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
     let selected_policy = (!converting)
@@ -2246,7 +2289,10 @@ fn prepare_serving_owned(
         converting,
         normalization_source,
         section_pools,
-        audiences: plane_audiences(&cfg.instance_sections())?,
+        audiences: with_route_audiences(
+            plane_audiences(&cfg.instance_sections())?,
+            &cfg.min3.route_audiences,
+        )?,
         _bootstrap_registry: Arc::clone(&sources.registry),
     })
 }
@@ -2411,6 +2457,18 @@ pub(super) async fn finish_with_store(
         work_binder,
         auth_policy.ticket_caps,
     ));
+    // One trust book for every seat of this generation: the serving kernel's own judge over its durable
+    // decision record, so the admin trust verbs and the planes' SIGHT/TRUST_* read and write the same book.
+    let trust = services
+        .as_ref()
+        .and_then(|kernel| kernel.plane_trust_book())
+        .map(Arc::new);
+    if trust.is_none() {
+        tracing::warn!(
+            "no durable trust decision record is attached: every native plane trust check answers unknown \
+             (nothing a plane sights is served on trust)"
+        );
+    }
     let seat = SeatShared {
         upstreams: declared
             .iter()
@@ -2424,19 +2482,10 @@ pub(super) async fn finish_with_store(
         kernel: Arc::new(Kernel::new()),
         table: ConnTable::installed(),
         section_pools,
+        // Every seat's walk verifies its members against the same judge (ONE-PATH step 2).
+        trust: trust.as_ref().map(|book| Arc::clone(book.judge())),
+        sugars: built.sugars.clone(),
     };
-    // One trust book for every seat of this generation: the serving kernel's own judge over its durable
-    // decision record, so the admin trust verbs and the planes' SIGHT/TRUST_* read and write the same book.
-    let trust = services
-        .as_ref()
-        .and_then(|kernel| kernel.plane_trust_book())
-        .map(Arc::new);
-    if trust.is_none() {
-        tracing::warn!(
-            "no durable trust decision record is attached: every native plane trust check answers unknown \
-             (nothing a plane sights is served on trust)"
-        );
-    }
     let mut steps = Steps {
         images: &images,
         registry: &built.registry,
@@ -2454,6 +2503,9 @@ pub(super) async fn finish_with_store(
         seat,
         probes: Mutex::default(),
         audiences,
+        trust_approvals: auth_policy.trust.clone(),
+        logins: None,
+        connects: Mutex::default(),
     };
     // LEGACY-KEYFILE-MARKER r2 §3: before any converting open, hand the registry the plan's side-table
     // marks; the loader checks each against the image's D_SECRET_PATH and writes `$migrated` into the
@@ -2795,6 +2847,9 @@ pub(super) async fn finish_with_store(
         )?
         .reading_keys_from(key_carriers),
     );
+    steps.logins = Some(Arc::new(super::connect_mount::AuthLogins(Arc::clone(
+        &auth,
+    ))));
     use busbar_kernel::retry::{RetryPolicy, RetrySite};
     let retry = RetryPolicyImpl::default();
     let cache = Arc::new(busbar_kernel::custody::CredCache::new(
@@ -2913,6 +2968,12 @@ pub(super) async fn finish_with_store(
         .invocations
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
+    let connects = Arc::new(
+        steps
+            .connects
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner),
+    );
     let ticking = seats.clone();
     let booted = Arc::new(Booted {
         _channel_accounts: channel_accounts,
@@ -2926,6 +2987,7 @@ pub(super) async fn finish_with_store(
         _opened: walked.opened,
         auth,
         provisioning,
+        connects,
         config_version: environment.app.config_version,
         seats,
         core,
@@ -3144,6 +3206,79 @@ impl ValidateOpened {
             prefix,
             _secrets: secrets,
         })
+    }
+
+    /// Each admitted plane instance's own dry-run check (`Registry::check`,
+    /// the plane's `check`) over exactly the bag a stamped boot opens it with: its section as
+    /// [`plane_instances`] carries it, the registrations' core-owned fields lifted ([`declared_planes`]) and
+    /// core's `public_url` written. What the plane refuses at boot it refuses here, in its own words, so
+    /// `--validate` and boot accept the same documents. Nothing opens and nothing serves.
+    pub(crate) async fn plane_refusals(
+        &self,
+        cfg: &RootCfg,
+        aliases: &[(String, String)],
+    ) -> Vec<String> {
+        let registry = &self.built.registry;
+        let planes: Vec<PlaneImage> = aliases
+            .iter()
+            .filter(|(identity, _)| {
+                registry
+                    .described(identity)
+                    .is_some_and(|described| described.kind == KindCode::Plane)
+            })
+            .cloned()
+            .map(|(identity, alias)| PlaneImage { identity, alias })
+            .collect();
+        let mut instances = match plane_instances(
+            &planes,
+            &cfg.instance_sections(),
+            &cfg.min3.insecure_transport,
+        ) {
+            Ok(instances) => instances,
+            Err(refused) => return vec![refused],
+        };
+        let declared = match declared_planes(registry, &mut instances) {
+            Ok(declared) => declared,
+            Err(refused) => return vec![refused],
+        };
+        let section_of = |name: &'_ str| -> String {
+            cfg.grammar()
+                .map_or(name, |grammar| grammar.section_key_of(name))
+                .to_owned()
+        };
+        let mut refusals = Vec::new();
+        // The `trust:` approvals judged as admit judges them ([`Steps::admit_trust`]): one for an upstream its
+        // plane does not configure refuses here as it refuses the boot.
+        for (name, split) in &declared {
+            let section = section_of(name);
+            if let Err(refused) = super::min3_trust::counterparties(
+                &section,
+                split.definitions.names(),
+                cfg.min3.trust.get(&section),
+            ) {
+                refusals.push(refused);
+            }
+        }
+        for one in &instances {
+            let spec = InstanceSpec {
+                store_migration: None,
+                purpose: busbar_plugin_loader::instance::OpenPurpose::Canonical,
+                identity: &one.identity,
+                name: &one.name,
+                config_json: &one.config,
+                limits: one.limits,
+                public_url: cfg.public_url.as_deref(),
+                caller_upstreams: &[],
+            };
+            if let Err(error) = registry.check(&spec).await {
+                let section = section_of(&one.name);
+                refusals.push(format!(
+                    "`{section}`: {}",
+                    super::boot::walk::OpenText(&error)
+                ));
+            }
+        }
+        refusals
     }
 
     /// Each provider whose `auth:` names an outbound style an admitted auth image declares, and whose credential
