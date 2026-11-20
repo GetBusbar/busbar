@@ -22,8 +22,6 @@
 //! did not reach the directory (store fault, no grant, a malformed `in`). Bytes go into the
 //! caller's [`ServiceBufs`] under the short-buffer rule.
 
-use crate::abi::mechanism::check::{self};
-
 /// [`DirectoryResult::state`], [`DirectoryCreateIn::state`]: active.
 pub const STATE_ACTIVE: u32 = 1;
 /// Inactive: the kernel holds a linked principal whose subject is inactive.
