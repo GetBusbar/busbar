@@ -410,6 +410,10 @@ fn assert_refused_at_mcp(node: &Node, reply: &Reply, what: &str) {
     assert_eq!(reply.header_names(), nobody.header_names(), "{what}");
 }
 
+/// The cases live under the target's own name, so the target's name selects every one of them.
+mod e2e_mcp_audience {
+use super::*;
+
 #[test]
 fn the_migrated_document_binds_the_audience_on_routes_2_3_and_4_and_restarts() {
     let node = boot("routes");
@@ -551,4 +555,5 @@ fn a_key_minted_for_the_mcp_audience_is_refused_on_the_llm_plane() {
         "the data plane's own key: {}",
         served.text()
     );
+}
 }

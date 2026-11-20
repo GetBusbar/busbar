@@ -329,9 +329,13 @@ fn the_generator_refuses_every_retired_axis() {
 #[test]
 fn the_manifest_links_a_plane_through_its_door() {
     let manifest = read("Cargo.toml");
+    let declared = manifest
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or(""))
+        .find(|l| l.contains("plane_doors") || l.contains("plane-doors"));
     assert!(
-        !manifest.contains("plane_doors"),
-        "the manifest still names a plane-door table"
+        declared.is_none(),
+        "the manifest still declares a plane-door table: {declared:?}"
     );
     let (all, _) = linked_source(&manifest, &|_: &str| true);
     assert!(

@@ -103,12 +103,12 @@ fn a_store_less_1_5_5_config_names_the_store_1_5_5_implied() {
         written,
         format!("config_version: 1\n{CARRIED_LISTEN}auth: {{chain: [keys]}}\nstore:\n  module: postgres\n")
     );
-    // 1b always reports the overlay it looked for (package 2); the chain changed nothing of the store.
+    // 1b always reports the overlay it looked for (package 2) and, from 1.5.5, where the log filter
+    // now lives (UD-45); the chain changed nothing of the store.
     assert!(
-        report
-            .iter()
-            .all(|line| line.starts_with("overlay: ")
-                || crate::carried_listener_audit(line).is_some()),
+        report.iter().all(|line| line.starts_with("overlay: ")
+            || line == crate::LOG_SURFACE_LINE
+            || crate::carried_listener_audit(line).is_some()),
         "{report:?}"
     );
 }
