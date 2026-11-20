@@ -98,7 +98,6 @@ crates/busbar-core-connector/src/tls/tests.rs                                   
 crates/busbar-core-oauth2/Cargo.toml                                                       # D
 crates/busbar-core-oauth2/src/config_schema.rs                                             # D
 crates/busbar-core-oauth2/src/config.rs                                                    # D
-crates/busbar-core-oauth2/src/tests/config_tests.rs                                        # D
 crates/busbar-kernel/Cargo.toml                                                            # D
 crates/busbar-kernel/src/auth/tests/login_tests.rs                                         # D
 crates/busbar-kernel/src/auth/tests/plugin_chain_tests.rs                                  # D
@@ -140,7 +139,6 @@ crates/busbar-kernel/src/export/tests/plugin_tests.rs                           
 crates/busbar-kernel/src/governance/tests/principal_transition_tests.rs                    # D
 crates/busbar-kernel/src/host_observations.rs                                              # D
 crates/busbar-kernel/src/host_record_bootstrap.rs                                          # D
-crates/busbar-kernel/src/oauth_as/seam.rs                                                  # D
 crates/busbar-kernel/src/observe.rs                                                        # D
 crates/busbar-kernel/src/off_path/export.rs                                                # D
 crates/busbar-kernel/src/off_path/governance/principal_transition.rs                       # D
