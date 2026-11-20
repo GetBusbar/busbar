@@ -4207,7 +4207,9 @@ impl KernelServices {
         Ran::Now(self.work_unbound(caller))
     }
 
-    fn work_status(&self, caller: &Caller, reference: &[u8], later: Later) -> Ran {
+    /// `work.status`: only the status of a reference in the caller's instance namespace. Requires
+    /// no unit and discloses no principal, handle, or record. Only SETTLED proves success.
+    pub fn work_status(&self, caller: &Caller, reference: &[u8], later: Later) -> Ran {
         match self.native_work_writer(caller) {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(writer)) => {
@@ -4237,7 +4239,8 @@ impl KernelServices {
         Ran::Now(self.work_unbound(caller))
     }
 
-    fn work_settle(
+    /// `work.settle`: settle `caller`'s live handle `handle` with its final `record`.
+    pub fn work_settle(
         &self,
         caller: &Caller,
         unit: Option<u64>,
