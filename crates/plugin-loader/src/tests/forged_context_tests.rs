@@ -34,7 +34,7 @@ use busbar_plugin_abi::records::{tag, Out, Records, Reply, TokenRec, Writer};
 use busbar_plugin_abi::types::{Bytes, KindCode, Slice, Status, Str};
 use busbar_plugin_abi::Plane;
 
-use crate::call::kinds::plane::{OnSession, Proxy};
+use crate::call::kinds::plane::{self as session_calls, Proxy};
 use crate::call::Mono;
 use crate::instance::{ErrorBook, SlotRecord};
 
@@ -225,7 +225,7 @@ fn a_forged_context_in_a_session_call_answers_fault_and_quarantines() {
     // The control: the same non-lifecycle call without the forged context is OK and the instance stays live.
     let mut buf = Pool::global().acquire(MAX_OUT);
     let honest = session
-        .upstream(&mut buf, Mono::NONE, &target(0))
+XXUP
         .expect("an honest upstream answers");
     assert!(honest.is_ok());
     drop(buf);
