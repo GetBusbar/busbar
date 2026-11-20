@@ -89,19 +89,20 @@ pub enum AdmissionError {
     Money,
 }
 
-/// Operator domain is distinct from the internal walk key and the pricing lane.
+/// Operator domain is distinct from the internal walk key and the pricing lane. Core knows one
+/// kind of routed domain (ONE-PATH, Route): the name the plane forwarded, whichever walk holds it
+/// (a member group, the seat's whole registration walk, one member on its own) or the registered
+/// command it names. What the name means to the plane (a pool, a model, a server) core never learns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestDomain {
-    NamedPool(String),
-    DirectModel(String),
-    Registration(String),
+    Named(String),
     Local,
 }
 impl RequestDomain {
     /// The operator name the unit's pool is qualified with (`""` for a local unit).
     pub fn name(&self) -> &str {
         match self {
-            Self::NamedPool(n) | Self::DirectModel(n) | Self::Registration(n) => n,
+            Self::Named(n) => n,
             Self::Local => "",
         }
     }
