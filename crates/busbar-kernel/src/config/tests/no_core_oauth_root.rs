@@ -7,7 +7,7 @@
 //! through migrate, which moves it into such an instance. A hosted-login method's client credentials
 //! are that instance's own settings, never core keys.
 
-use crate::config::{augment_config_error, BrowserLoginCfg, DeployCfg, IdentityProviderCfg};
+use crate::config::{augment_config_error, BrowserLoginCfg};
 
 fn refused<T: serde::de::DeserializeOwned + std::fmt::Debug>(yaml: &str, key: &str) {
     let err = match busbar_contract::yaml::from_str::<T>(yaml).map_err(augment_config_error) {
