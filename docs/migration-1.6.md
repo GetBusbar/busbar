@@ -191,15 +191,13 @@ from the launcher when convenient. An empty `BUSBAR_PROVIDERS` counts as unset.
 | Retired variable | What 1.6 does with it | Current configuration |
 |---|---|---|
 | `BUSBAR_PROVIDERS` | read as the catalog path, as 1.5.5 did, unless `--providers` names one | `providers_file:` or `--providers` |
-| `BUSBAR_WORKER_THREADS` | read as 1.5.5 did: it wins over `advanced.worker_threads` | `advanced.worker_threads` |
-| `TOKIO_WORKER_THREADS` | read as 1.5.5 did, below `advanced.worker_threads` | `advanced.worker_threads` |
+| `BUSBAR_WORKER_THREADS` | ignored | none: one data worker per CPU core |
+| `TOKIO_WORKER_THREADS` | ignored | none: one data worker per CPU core |
 | `BUSBAR_UPSTREAM_HTTP1_ONLY` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.http1_only` |
 | `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.h2_prior_knowledge` |
 
-The data worker count is read once at start in 1.5.5's order: `BUSBAR_WORKER_THREADS`, then
-`advanced.worker_threads`, then `TOKIO_WORKER_THREADS`, then one worker per CPU core the process may
-use. A variable that is set but is not a positive integer is named in one warning and the next
-source decides.
+The data worker count is no longer configurable: 1.6.0 runs one data worker per CPU core the
+process may use (its CPU affinity and container CPU limit).
 
 `BUSBAR_CONFIG_OVERLAY` is read only on the one-time upgrade boot, to select the old overlay file
 (see [the old overlay moves into the Store](#the-old-overlay-moves-into-the-store)); it has no
@@ -645,11 +643,9 @@ address is derived only from a loopback `admin_listen` (`http(s)://127.0.0.1:808
   configuration (or settings overlay, or settings `PUT`) that carries the key still loads and
   applies: the value is ignored, never written back, and one warning line names the key at boot
   and on every apply. A value of `0`, which 1.5.5 refused, is ignored the same way.
-- `advanced.worker_threads` is still read, as a positive integer, in the order described under
-  [environment inputs](#environment-inputs); absent, one data worker runs per CPU core the process
-  may use (its CPU affinity and container CPU limit). 1.6.0 refuses `0`, which 1.5.5 ignored, so
-  the upgrade removes `advanced.worker_threads: 0` with one report line and the default count runs
-  as before.
+- `advanced.worker_threads` is removed: a configuration that carries it still loads, the value is
+  ignored with one warning, and the upgrade drops the key. One data worker runs per CPU core the
+  process may use.
 - Operator settings left `advanced` for their own sections: `advanced.upstream_http1_only` and
   `advanced.upstream_h2_prior_knowledge` (1.5.5 keys) are `outbound.http1_only` and
   `outbound.h2_prior_knowledge`; `advanced.response_headers.server_timing` (1.5.5) is
