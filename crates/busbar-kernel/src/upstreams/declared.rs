@@ -33,6 +33,9 @@ pub struct Declared {
     pub origins: BTreeMap<Box<str>, String>,
     pub parsed: BTreeMap<Box<str>, UpstreamCfg>,
     retained: BTreeMap<String, Map>,
+    /// The operator's block as written, less every retained registration's core fields: the only source a
+    /// plane's migrate may move a registration's connection values from (DESIGN-REFINE §17).
+    legacy: Value,
     /// The library entry's plane keys added to each registration's visible copy (path -> keys): the plane reads
     /// them, but the document keeps the reference, so they are taken out again on reattach.
     lent: BTreeMap<String, Vec<String>>,
@@ -181,6 +184,7 @@ pub fn declared_with_library(
 ) -> Result<Declared, Vec<String>> {
     let members = registrations(authored, pointers)?;
     let mut visible_bag = authored.clone();
+    let mut legacy = authored.clone();
     let mut definitions = BTreeMap::new();
     let mut origins = BTreeMap::new();
     let mut parsed = BTreeMap::new();
@@ -250,6 +254,11 @@ pub fn declared_with_library(
             }
         }
         let tokens = decode(&path).map_err(|e| vec![e])?;
+        if let Some(member) = node_mut(&mut legacy, &tokens).and_then(Value::as_object_mut) {
+            for key in CORE_KEYS {
+                member.remove(key);
+            }
+        }
         if let Some(member) = node_mut(&mut visible_bag, &tokens).and_then(Value::as_object_mut) {
             for key in CORE_KEYS {
                 member.remove(key);
@@ -276,6 +285,7 @@ pub fn declared_with_library(
         origins,
         parsed,
         retained,
+        legacy,
         lent,
         pointers: pointers.iter().map(|p| (*p).to_owned()).collect(),
         instance: instance.to_owned(),

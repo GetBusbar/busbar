@@ -200,14 +200,14 @@ fn assert_priced(node: &Node, key: &Key, calls: usize, phase: &str) {
     let want = per_call() * calls as u128;
     let deadline = Instant::now() + WAIT;
     let usage = loop {
-        let reply = node.operator("GET", "/api/v1/admin/usage", None);
+        let reply = operator(node, "GET", "/api/v1/admin/usage", &[], b"");
         assert_eq!(
             reply.status,
             200,
             "{phase}: the usage read prices every served call: {}",
             reply.text()
         );
-        let usage = reply.json();
+        let usage = body(&reply);
         if exact(&usage["total"]["requests"]) == Some(calls as u128) {
             break usage;
         }
@@ -317,7 +317,7 @@ fn an_applied_booted_config_keeps_serving_and_pricing_its_models_and_pools() {
     let (booted, _) = topology(&node);
 
     // (1) The key the Console mints, and a priced call before any change.
-    let key = node.mint(&busbar_contract::json::json!({ "name": "apply-keeps-pools" }));
+    let key = mint(&node, "apply-keeps-pools");
     let mut served = 0;
     serve_and_price(&node, &key, &upstream, &mut served, "boot");
 
@@ -328,15 +328,17 @@ fn an_applied_booted_config_keeps_serving_and_pricing_its_models_and_pools() {
     ] {
         let logged = count_lines(&node).len();
         let (_, etag) = topology(&node);
-        let reply = guarded_post(
+        // The Console sends the read's ETag in `If-Match`.
+        let reply = operator(
             &node,
+            "POST",
             "/api/v1/admin/config/apply",
-            &etag,
+            &[("If-Match", etag.as_str())],
             &booted_documents(&node, groups),
         );
         assert_eq!(reply.status, 200, "{phase}: applied: {}", reply.text());
         assert_eq!(
-            reply.json()["applied"].as_bool(),
+            body(&reply)["applied"].as_bool(),
             Some(true),
             "{phase}: {}",
             reply.text()
@@ -347,7 +349,7 @@ fn an_applied_booted_config_keeps_serving_and_pricing_its_models_and_pools() {
 
     // (4) A reload of the unchanged file: back to disk truth, which serves the same.
     let logged = count_lines(&node).len();
-    let reply = node.operator("POST", "/api/v1/admin/config/reload", None);
+    let reply = operator(&node, "POST", "/api/v1/admin/config/reload", &[], b"");
     assert_eq!(reply.status, 200, "reload: {}", reply.text());
     assert_same_as_boot(&node, logged, &booted, "reload");
     serve_and_price(&node, &key, &upstream, &mut served, "reload");

@@ -3567,7 +3567,8 @@ impl KernelServices {
         Ran::Later
     }
 
-    fn records_secret(&self, kind: &str, id: &str, _later: Later) -> Ran {
+    /// `records.secret`: the secret of the host-held credential `id` of `kind`.
+    pub fn records_secret(&self, kind: &str, id: &str, _later: Later) -> Ran {
         let Some(credentials) = self.credentials.as_ref() else {
             return Ran::Now(Stored::refused(NO_CREDENTIAL_SOURCE));
         };
@@ -3597,14 +3598,16 @@ impl KernelServices {
         })
     }
 
-    fn disk_append(&self, dest: &DiskDest, bytes: Vec<u8>, later: Later) -> Ran {
+    /// `disk.append`: append `bytes` to the destination the host bound, on its bounded disk lane.
+    pub fn disk_append(&self, dest: &DiskDest, bytes: Vec<u8>, later: Later) -> Ran {
         match self.disk.submit(dest.clone(), bytes, later) {
             Ok(()) => Ran::Later,
             Err(report) => Ran::Now(report.stored()),
         }
     }
 
-    fn session_emit(&self, caller: &Caller, session: u64, bytes: &[u8]) -> Stored {
+    /// `session.emit`: write `bytes`, unsolicited, on the open carrier session `session`.
+    pub fn session_emit(&self, caller: &Caller, session: u64, bytes: &[u8]) -> Stored {
         let Some(principal) = self.sessions.emit(caller.incarnation(), session, bytes) else {
             return Stored::refused(SESSION_NOT_OPEN);
         };
@@ -3627,7 +3630,9 @@ impl KernelServices {
         Stored::ready(0)
     }
 
-    fn outbound_authorize(
+    /// Publish, bind, revoke or prepare scoped outbound custody. READY is a nonzero scalar revision
+    /// or `1` for preparation; prepared bodies are consumed by one secured governed dispatch.
+    pub fn outbound_authorize(
         &self,
         caller: &Caller,
         unit: Option<u64>,
@@ -3680,7 +3685,8 @@ impl KernelServices {
         }
     }
 
-    fn ticket_mint(
+    /// `ticket.mint`: mint a ticket for the principal of `unit`.
+    pub fn ticket_mint(
         &self,
         caller: &Caller,
         unit: Option<u64>,
@@ -3737,7 +3743,8 @@ impl KernelServices {
         })
     }
 
-    fn ticket_take(&self, _caller: &Caller, unit: Option<u64>) -> Stored {
+    /// `ticket.take`: the record of the ticket that admitted `unit`, once.
+    pub fn ticket_take(&self, _caller: &Caller, unit: Option<u64>) -> Stored {
         match unit.and_then(|u| self.units.take_ticket(u)) {
             Some(Some(record)) => Stored {
                 bytes: record,
@@ -3749,7 +3756,8 @@ impl KernelServices {
         }
     }
 
-    fn random_fill(&self, len: u64) -> Stored {
+    /// `random.fill`: `len` bytes from the kernel's CSPRNG.
+    pub fn random_fill(&self, len: u64) -> Stored {
         if len == 0 || len > svc::MAX_RANDOM_FILL {
             return Stored::refused(FILL_OUT_OF_RANGE);
         }
@@ -3764,7 +3772,8 @@ impl KernelServices {
         }
     }
 
-    fn trust_unreached(&self, caller: &Caller, counterparty: &str) -> Stored {
+    /// `trust.sight` with `TRUST_UNREACHABLE`: the plane could not reach `counterparty`.
+    pub fn trust_unreached(&self, caller: &Caller, counterparty: &str) -> Stored {
         match self.trust.last_verdict(caller.namespace(), counterparty) {
             Ok(sight) => Stored::ready(sight_code(sight)),
             Err(Unjudged::UnknownInstance) => Stored::refused(NOT_ADMITTED),
@@ -3772,7 +3781,8 @@ impl KernelServices {
         }
     }
 
-    fn trust_decide(
+    /// `trust.decide`: the operator's decision (`approve`, at `expected` when stated) about a key.
+    pub fn trust_decide(
         &self,
         caller: &Caller,
         ticket: busbar_contract::abi::mechanism::ticket::Ticket,
