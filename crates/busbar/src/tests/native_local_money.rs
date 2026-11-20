@@ -17,37 +17,25 @@
 
 use super::*;
 
-use crate::native_listener_fixture::{with_native_fixture_serving, NativeFixture, RateCard};
+use crate::native_listener_fixture::{
+    llm_lane_units, retired, with_native_fixture_serving, NativeFixture, RateCard, CHAT_ANSWER,
+    MODEL, SERVING_POOL,
+};
 
-/// The model the fixture's plane serves, the one lane the stated card prices.
-const MODEL: &str = "fixture-model";
 /// The flat fee the card states (cents per request): a counted request carries it.
 const PER_REQUEST_FEE: i64 = 1;
 
-/// The card this test states: [`MODEL`] per token, every open class explicit, and a flat fee, so
-/// an uncounted answer that were charged anything would show it.
+/// The card this test states: [`MODEL`] per token, every other declared class explicitly free,
+/// and a flat fee, so an uncounted answer that were charged anything would show it.
 fn card() -> RateCard {
     RateCard {
-        lanes: serde_json::json!({ MODEL: {
-            "units": {
-                "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000,
-                "search_units": 0, "classifications": 0, "web_fetch_requests": 0,
-                "unitemized_tokens": 0, "images": 0, "audio_ms": 0,
-                "guardrail_automated_reasoning_policies": 0,
-                "guardrail_automated_reasoning_policy_units": 0,
-                "guardrail_content_policy_image_units": 0, "guardrail_content_policy_units": 0,
-                "guardrail_contextual_grounding_policy_units": 0,
-                "guardrail_sensitive_information_policy_free_units": 0,
-                "guardrail_sensitive_information_policy_units": 0,
-                "guardrail_topic_policy_units": 0, "guardrail_word_policy_units": 0,
-            },
-        } }),
+        lanes: busbar_contract::json::json!({ MODEL: { "units": llm_lane_units(2000, 8000, 0, 2000) } }),
         per_request_fee: PER_REQUEST_FEE,
     }
 }
 
 /// A loopback upstream that answers every request with one OpenAI chat answer and counts every
-/// request it was sent, whatever its method.
+/// request it was sent, whatever its method (a listing proxied upstream would be a GET).
 fn upstream() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the loopback upstream");
     let url = format!(
@@ -64,47 +52,11 @@ fn upstream() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
                     return;
                 }
                 counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let answer = serde_json::json!({
-                    "id": "chatcmpl-1",
-                    "object": "chat.completion",
-                    "created": 1,
-                    "model": MODEL,
-                    "choices": [{"index": 0, "finish_reason": "stop",
-                        "message": {"role": "assistant", "content": "pong"}}],
-                    "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
-                });
-                crate::test_common::upstream::respond(&mut conn, 200, &answer);
+                crate::test_common::upstream::respond(&mut conn, 200, &CHAT_ANSWER);
             });
         }
     });
     (url, reached)
-}
-
-/// A fresh data key on the App's governance (no grant field named: every pool): its id and its
-/// bearer.
-async fn key(fixture: &NativeFixture, name: &str) -> (String, String) {
-    let app = fixture.app.load();
-    let governance = app
-        .governance
-        .as_ref()
-        .expect("the App governs keys on the application Store");
-    let now = busbar_kernel::store::now();
-    let (record, secret) = governance
-        .mint_signed_async(
-            busbar_kernel::governance::NewKeySpec {
-                name: name.to_owned(),
-                ..Default::default()
-            },
-            now + busbar_kernel::governance::mint_policy::DEFAULT_KEY_TTL_SECS,
-            now,
-        )
-        .await
-        .expect("mint a data key");
-    let bearer = secret
-        .expose(&busbar_kernel::seal::lend())
-        .as_str()
-        .to_owned();
-    (record.id, bearer)
 }
 
 /// The key's whole-life bucket as the money book holds it, once every pending budget is
@@ -129,32 +81,18 @@ async fn charged(fixture: &NativeFixture, key: &str) -> (u64, busbar_contract::C
     (usage.requests, usage.tokens, usage.spend_cents)
 }
 
-/// Wait until no native unit is installed on the node and its terminal book is empty.
-async fn retired(node: &root::plane_node::Node) {
-    let gone = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while node.native_pending() != 0 || node.terminal_pending() != 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await;
-    assert!(
-        gone.is_ok(),
-        "the unit retires: {} installed, {} in the terminal book",
-        node.native_pending(),
-        node.terminal_pending()
-    );
-}
-
 /// LEDGER M-3 end to end: the native plane's uncounted local answer (its listing) on a keyed,
 /// priced deployment is answered, reaches no upstream, and is charged nothing; the same key's
 /// served chat call afterwards is counted once.
-#[tokio::test]
+// A multi-thread runtime, as `main` boots on: the serving fixture's `{file:}` signing key is
+// resolved by a synchronous reader that hands the resolve to the boot's runtime and waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_uncounted_native_local_answer_is_charged_nothing() {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let (url, reached) = upstream();
     with_native_fixture_serving(card(), MODEL, &url, |fixture| async move {
         assert_eq!(fixture.per_request_fee, PER_REQUEST_FEE, "the stated fee");
-        let (id, bearer) = key(&fixture, "m3-local").await;
+        let (key, bearer) = fixture.mint_key("p082-local", &[SERVING_POOL]).await;
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
 
@@ -167,6 +105,10 @@ async fn an_uncounted_native_local_answer_is_charged_nothing() {
         let status = listing.status().as_u16();
         let body = listing.text().await.expect("the listing reads");
         assert_eq!(status, 200, "the plane answers its listing locally: {body}");
+        assert!(
+            body.contains(SERVING_POOL),
+            "the listing shows the key's granted pool: {body}"
+        );
         retired(&fixture.node).await;
         assert_eq!(
             reached.load(std::sync::atomic::Ordering::SeqCst),
@@ -178,7 +120,7 @@ async fn an_uncounted_native_local_answer_is_charged_nothing() {
             0,
             "a local answer leaves no money open"
         );
-        let (requests, tokens, spend) = charged(&fixture, &id).await;
+        let (requests, tokens, spend) = charged(&fixture, &key.id).await;
         assert_eq!(requests, 0, "an uncounted local answer counts no request");
         assert_eq!(
             tokens,
@@ -191,8 +133,8 @@ async fn an_uncounted_native_local_answer_is_charged_nothing() {
         let chat = reqwest::Client::new()
             .post(format!("http://{addr}/v1/chat/completions"))
             .bearer_auth(&bearer)
-            .json(&serde_json::json!({
-                "model": MODEL,
+            .json(&busbar_contract::json::json!({
+                "model": SERVING_POOL,
                 "messages": [{"role": "user", "content": "ping"}],
             }))
             .send()
@@ -207,14 +149,18 @@ async fn an_uncounted_native_local_answer_is_charged_nothing() {
             1,
             "the chat call reached the upstream once"
         );
-        let (requests, _, _) = charged(&fixture, &id).await;
+        let (requests, _, spend) = charged(&fixture, &key.id).await;
         assert_eq!(
             requests, 1,
             "the served call is counted, the listing is not"
         );
+        assert!(
+            spend >= PER_REQUEST_FEE,
+            "the served call carries its fee, so the read sees a charge: {spend}"
+        );
 
         shutdown_tx.send(()).expect("signal the listener to stop");
-        tokio::time::timeout(std::time::Duration::from_secs(2), serving)
+        tokio::time::timeout(Duration::from_secs(2), serving)
             .await
             .expect("the listener stops once shutdown fires")
             .expect("the listener task joins");
