@@ -66,7 +66,13 @@ pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(
         .config_projection
         .as_ref()
         .and_then(|value| value.downcast_ref::<super::door_steps::DoorConfig>())
-        .map(|config| config.data_chain.iter().map(|name| name.as_str().into()).collect())
+        .map(|config| {
+            config
+                .data_chain
+                .iter()
+                .map(|name| name.as_str().into())
+                .collect()
+        })
         .unwrap_or_default();
     app.native_data = if data_names.is_empty() {
         None
