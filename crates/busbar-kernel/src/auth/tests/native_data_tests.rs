@@ -417,6 +417,7 @@ fn fixture_of(
         resource: None,
         name: "shared".into(),
         allow_private: false,
+        insecure_transport: None,
         url: Some("https://example.invalid/".into()),
         command: None,
         tls: crate::upstreams::UpstreamTls {

@@ -128,6 +128,7 @@ impl StagedCatalog {
                 },
                 ride_anchors: Vec::new(),
                 spelled: Vec::new(),
+                accept: None,
             };
             // A WebSocket request to the model dials its provider's base URL in the WebSocket scheme
             // (docs/voice.md: realtime sessions dial the model's provider), on the need allocated for it.

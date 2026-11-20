@@ -187,6 +187,7 @@ impl Node {
                             anchors: Default::default(),
                             rides: Vec::new(),
                             spelled: Vec::new(),
+                            accept: None,
                             need: NeedId(0),
                             base_url: format!("https://{lane}.test/"),
                             auth: None,
