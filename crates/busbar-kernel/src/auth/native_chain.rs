@@ -395,15 +395,21 @@ impl NativeChain {
                 .all(|instance| !instance.opened.port.cred_headers().is_empty())
     }
 
+    /// Whether the chain reads a credential from header `name`: one its instances declare
+    /// (D_CRED_HEADER), or a field its `keys` member reads a key from (its configured carriers).
+    /// Every scan of a head's credentials (presented, audience, sender constraint, core's own
+    /// keys) reads exactly these, so a credential is never admitted by moving it to a field one
+    /// scan skips.
     pub fn reads_header(&self, name: &str) -> bool {
-        self.instances.iter().any(|instance| {
-            instance
-                .opened
-                .port
-                .cred_headers()
-                .iter()
-                .any(|header| header.eq_ignore_ascii_case(name))
-        })
+        self.reads_key_carrier(name)
+            || self.instances.iter().any(|instance| {
+                instance
+                    .opened
+                    .port
+                    .cred_headers()
+                    .iter()
+                    .any(|header| header.eq_ignore_ascii_case(name))
+            })
     }
 
     pub async fn prepare_snapshot(
