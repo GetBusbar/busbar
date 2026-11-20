@@ -800,7 +800,7 @@ impl ScriptedUpstream {
 /// The plane deployment's one model, the only lane its card prices.
 pub(crate) const MODEL: &str = "fixture-model";
 /// The plane deployment's one pool, the anonymous caller's whole grant.
-const POOL: &str = "fixture";
+pub(crate) const POOL: &str = "fixture";
 /// The serving fixture's one pool ([`with_native_fixture_serving`]): a request names it.
 pub(crate) const SERVING_POOL: &str = "served";
 
