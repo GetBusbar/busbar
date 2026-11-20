@@ -163,12 +163,29 @@ pub fn declared(
     pointers: &[&str],
     anchor: &dyn Fn(&str) -> Result<Arc<TrustAnchor>, String>,
 ) -> Result<Declared, Vec<String>> {
+    declared_with_library(instance, authored, pointers, &Map::new(), None, anchor)
+}
+
+/// [`declared`] over the `providers:` connection library (ARCH-PLAN D2, D2a): a registration writing
+/// `provider: <name>` takes its connection from `library[<name>]`, inline core fields are an unnamed entry, and
+/// both go through the one resolver (`crate::config::providers::resolve_connection`). The entry's plane-owned keys
+/// are judged by `schema` (the plane's D_PROVIDER_SCHEMA) and lent to the registration's visible copy where it
+/// does not write them itself.
+pub fn declared_with_library(
+    instance: &str,
+    authored: &Value,
+    pointers: &[&str],
+    library: &Map,
+    schema: Option<&busbar_contract::provider_keys::ProviderKeys>,
+    anchor: &dyn Fn(&str) -> Result<Arc<TrustAnchor>, String>,
+) -> Result<Declared, Vec<String>> {
     let members = registrations(authored, pointers)?;
     let mut visible_bag = authored.clone();
     let mut definitions = BTreeMap::new();
     let mut origins = BTreeMap::new();
     let mut parsed = BTreeMap::new();
     let mut retained = BTreeMap::new();
+    let mut lent = BTreeMap::new();
     let mut refused = Vec::new();
     for (name, path, value) in members {
         let at = format!("{instance}{path}");
@@ -178,7 +195,27 @@ pub fn declared(
                 core.insert(*key, value.clone());
             }
         }
-        let entry = Value::from(core.clone());
+        let connection = match crate::config::providers::resolve_connection(
+            library,
+            &at,
+            &Value::from(core.clone()),
+            schema,
+        ) {
+            Ok(connection) => connection,
+            Err(mut errors) => {
+                refused.append(&mut errors);
+                continue;
+            }
+        };
+        if !connection.allow_metadata_hosts.is_empty() {
+            // Fail closed and say so: a registration's destination keeps core's metadata block.
+            refused.push(format!(
+                "{at}: its `providers:` entry sets `allow_metadata_hosts`, which a registration's connection does \
+                 not take; the metadata block stays in force"
+            ));
+            continue;
+        }
+        let entry = Value::from(connection.core);
         let cfg = match parse_upstream_entry(&at, &entry) {
             Ok(cfg) => cfg,
             Err(mut errors) => {
