@@ -812,7 +812,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-mcp"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=8592c262e45d05826eaeae8421a7161921f91e90#8592c262e45d05826eaeae8421a7161921f91e90"
+source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=1c0e78e6c8de362898fe80a739b0b11f030d6350#1c0e78e6c8de362898fe80a739b0b11f030d6350"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -830,7 +830,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=5a789bf326463d47beb529b5abcafcbf19c5fd77#5a789bf326463d47beb529b5abcafcbf19c5fd77"
+source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=ad95d10b89c80906ef9109b5837018578572cd55#ad95d10b89c80906ef9109b5837018578572cd55"
 dependencies = [
  "bumpalo",
  "busbar-contract",

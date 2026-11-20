@@ -13,8 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use busbar_contract::config::UpstreamCreds;
 use busbar_contract::json::{
-    self, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Map as JsonMap,
-    Value as JsonValue,
+    self, JsonContainerTrait as _, JsonValueTrait as _, Map as JsonMap, Value as JsonValue,
 };
 use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::yaml::{Value as YamlValue, ValueExt};
@@ -448,6 +447,23 @@ fn blocks(deploy: &DeployCfg) -> Vec<Block<'_>> {
             insecure_transport: def.insecure_transport.as_ref(),
         });
     }
+    // A provider's own acceptance is that of the outbound auth binding core opens for it (`<p>-outbound`),
+    // keyed (`providers`, `<p>`); its loopback-only rule needs the resolved `token_url`
+    // ([`provider_acceptance_refusal`]).
+    let mut providers: Vec<_> = deploy
+        .providers
+        .iter()
+        .filter_map(|(name, def)| Some((name.as_str(), def.insecure_transport.as_ref()?)))
+        .collect();
+    providers.sort_by_key(|(name, _)| *name);
+    for (name, written) in providers {
+        out.push(Block {
+            section: PROVIDERS_SECTION,
+            name,
+            path: format!("providers.{name}"),
+            insecure_transport: Some(written),
+        });
+    }
     for (name, written) in &deploy.plane_insecure_transport {
         out.push(Block {
             section: name.as_str(),
@@ -741,6 +757,44 @@ fn insecure_transport_of(path: &str, value: &YamlValue) -> Result<InsecureTransp
     insecure_transport_at(&format!("{path}.insecure_transport"), value)
 }
 
+/// The section word a provider's own `insecure_transport` is keyed by in [`InsecureTransportMap`]: (`providers`,
+/// `<p>`), the acceptance of the outbound auth binding core opens for provider `<p>` (`<p>-outbound`).
+pub const PROVIDERS_SECTION: &str = "providers";
+
+/// LOOPBACK ONLY: the refusal of `providers.<name>.insecure_transport` unless the provider's effective
+/// `token_url` (the entry's own over its catalog's) names a loopback host. The acceptance exists for a token
+/// endpoint served in plaintext on the node's own host; plaintext toward any other host is never accepted for
+/// it, whatever the entry says (docs/configuration.md "The plaintext rule"). Loopback is a loopback address
+/// literal (127.0.0.0/8, `::1`, an IPv4-mapped loopback) or `localhost`, read on the URL; the connector judges
+/// the located address again at every dial and sends the credential in clear to loopback alone.
+#[must_use]
+pub fn provider_acceptance_refusal(name: &str, token_url: Option<&str>) -> Option<String> {
+    let at = format!("providers.{name}.insecure_transport");
+    let Some(url) = token_url else {
+        return Some(format!(
+            "BUSBAR-3163: {at} is set, but the provider has no token_url: the acceptance is only for the \
+             provider's own token endpoint on a loopback host. Remove {at}"
+        ));
+    };
+    let loopback = busbar_contract::net::url_host(url).is_some_and(|host| {
+        let host = host.strip_suffix('.').unwrap_or(&host);
+        host.eq_ignore_ascii_case("localhost")
+            || busbar_contract::net::host_ip(host).is_some_and(|ip| match ip {
+                std::net::IpAddr::V4(v4) => v4.is_loopback(),
+                std::net::IpAddr::V6(v6) => {
+                    v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+                }
+            })
+    });
+    (!loopback).then(|| {
+        format!(
+            "BUSBAR-3163: {at} is set, but the provider's token_url is not on a loopback host: plaintext is \
+             accepted for a provider's token endpoint on loopback only (127.0.0.0/8, ::1, localhost), never \
+             toward another host. Serve the token endpoint over verified TLS and remove {at}"
+        )
+    })
+}
+
 /// One acceptance object as written at `at`, its full key (`<path>.insecure_transport`, or a root listener's
 /// `listen_insecure_transport`): the keys and the `accept` words are judged here so each refusal names its key,
 /// then [`InsecureTransportDoc::resolve_at`] judges the list and the reason.
@@ -974,18 +1028,20 @@ impl InsecureTransport {
 /// attachment table (DESIGN-REVIEW M4).
 pub type RegistrationHooks = BTreeMap<String, Vec<String>>;
 
-/// Take each registration's own `hooks:` off a plane's bag, at every member of the plane's declared
-/// registration pointers (`D_UPSTREAM_PATH`, RFC 6901, last token `*`), before the plane's schema,
-/// `check` and `open` see the bag. A list of bare hook names is returned keyed `<term>/<member>`; any
-/// other shape, an empty name, a dotted name or a name reaching onto another section (`sections`)
-/// is refused, never dropped. A member writing no `hooks` attaches nothing.
+/// Take each registration's own `hooks:` off a plane's block, at every member of the plane's
+/// declared registration pointers (`D_UPSTREAM_PATH`, RFC 6901, last token `*`), as the document is
+/// read and so before the plane's schema, `check` and `open` see the block. A list of bare hook
+/// names is returned keyed `<term>/<member>`; any other shape, an empty name, a dotted name or a
+/// name reaching onto another section (`sections`) is refused, never dropped. A member writing no
+/// `hooks` attaches nothing.
 pub fn lift_registration_hooks(
     term: &str,
-    bag: &mut JsonValue,
+    bag: &mut YamlValue,
     pointers: &[&str],
     sections: &[&'static str],
 ) -> Result<RegistrationHooks, Vec<String>> {
     use busbar_contract::section::REGISTRATION_HOOKS_KEY as HOOKS;
+    use busbar_contract::yaml::MappingExt as _;
     let mut attached = RegistrationHooks::new();
     let mut refused = Vec::new();
     for pointer in pointers {
@@ -997,19 +1053,20 @@ pub fn lift_registration_hooks(
         };
         let Some(members) = parent
             .iter()
-            .try_fold(&mut *bag, |node, token| {
-                node.as_object_mut()?.get_mut(&token.as_str())
-            })
-            .and_then(|node| node.as_object_mut())
+            .try_fold(&mut *bag, |node, token| node.get_mut(token.as_str()))
+            .and_then(ValueExt::as_mapping_mut)
         else {
             continue;
         };
         for (member, entry) in members.iter_mut() {
-            let at = format!("{term}{}/{}", parent_text(&parent), escaped(member));
-            let Some(written) = entry.as_object_mut().and_then(|e| e.remove(&HOOKS)) else {
+            let Some(member) = member.as_str() else {
                 continue;
             };
-            let names = match written.as_array() {
+            let at = format!("{term}{}/{}", parent_text(&parent), escaped(member));
+            let Some(written) = entry.as_mapping_mut().and_then(|e| e.remove_key(HOOKS)) else {
+                continue;
+            };
+            let names = match written.as_sequence() {
                 Some(list) => list
                     .iter()
                     .map(|name| name.as_str().map(str::to_owned))

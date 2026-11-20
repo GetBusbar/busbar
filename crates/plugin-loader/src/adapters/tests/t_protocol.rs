@@ -151,6 +151,6 @@ fn a_word_anywhere_else_or_off_the_grammar_is_refused() {
             word(r, &longest);
         })
         .expect("32 characters is a word"),
-        [longest.clone()]
+        std::slice::from_ref(&longest)
     );
 }
