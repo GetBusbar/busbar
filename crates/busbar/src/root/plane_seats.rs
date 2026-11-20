@@ -596,6 +596,7 @@ fn pools_of(
                     fallback,
                     member_granted,
                 },
+                tiers: member_tiers(pool),
                 breaker: None,
             },
         );
