@@ -37,7 +37,7 @@ pub(super) fn schema() -> Value {
     );
     let mut schema = object(
         json!({
-            "issuer":{"type":"string","description":"Canonical absolute HTTP(S) issuer; owner trims surrounding whitespace and refuses query, fragment or trailing slash."},
+            "issuer":nullable(json!({"type":"string","description":"1.6-dev spelling of the issuer identity, kept so such a block loads unchanged. The identity is public_url; a value naming anything else leaves the issuer serving nothing until the two agree."})),
             "signing_key":nullable(secret),"key_id":nullable(json!({"type":"string"})),
             "default_grant":strings(),"access_token_ttl_secs":ttl(super::MAX_ACCESS_TOKEN_TTL_SECS,super::DEFAULT_ACCESS_TOKEN_TTL.as_secs()),
             "refresh_token_ttl_secs":ttl(super::MAX_REFRESH_TOKEN_TTL_SECS,super::DEFAULT_REFRESH_TOKEN_TTL.as_secs()),

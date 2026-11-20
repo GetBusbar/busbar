@@ -562,42 +562,37 @@ fn is_scope_token(s: &str) -> bool {
 pub(crate) fn seam_check(
     block: &busbar_contract::yaml::Value,
 ) -> Result<Vec<(String, SecretRef)>, String> {
-    let identity = identity_of(block)?;
-    Ok(secret_refs(&identity)
+    let cfg = settings_of(Some(block))?;
+    judged_settings(&cfg).map_err(|e| e.to_string())?;
+    Ok(secret_refs(&cfg)
         .into_iter()
         .map(|(path, key)| (path, key.clone()))
         .collect())
 }
 
-pub(crate) fn identity_of(block: &busbar_contract::yaml::Value) -> Result<AsIdentity, String> {
-    let cfg: OauthAsCfg =
-        busbar_contract::yaml::from_value(block.clone()).map_err(|e| format!("oauth_as: {e}"))?;
-    AsIdentity::from_cfg(&cfg).map_err(|e| e.to_string())
+/// The settings an optional `oauth_as:` block states: every default when there is none.
+pub(crate) fn settings_of(
+    block: Option<&busbar_contract::yaml::Value>,
+) -> Result<OauthAsCfg, String> {
+    match block {
+        None => Ok(OauthAsCfg::default()),
+        Some(block) => busbar_contract::yaml::from_value(block.clone())
+            .map_err(|e| format!("oauth_as: {e}")),
+    }
 }
 
-pub(crate) fn secret_refs(identity: &AsIdentity) -> Vec<(String, &SecretRef)> {
-    let AsIdentity {
+pub(crate) fn secret_refs(cfg: &OauthAsCfg) -> Vec<(String, &SecretRef)> {
+    let OauthAsCfg {
         signing_key,
 
         issuer: _,
-        issuer_path: _,
-        metadata_path: _,
-        authorize_path: _,
-        token_path: _,
-        device_authorization_path: _,
-        revocation_path: _,
-        register_path: _,
-        jwks_path: _,
-        par_path: _,
-
-        fapi2: _,
-
-        clients: _,
-        default_grant: _,
-        access_token_ttl: _,
-        refresh_token_ttl: _,
         key_id: _,
-    } = identity;
+        default_grant: _,
+        access_token_ttl_secs: _,
+        refresh_token_ttl_secs: _,
+        fapi2: _,
+        clients: _,
+    } = cfg;
     signing_key
         .iter()
         .map(|key| (SIGNING_KEY_PATH.to_string(), key))
@@ -609,7 +604,7 @@ pub(crate) const SIGNING_KEY_PATH: &str = "oauth_as.signing_key";
 #[path = "config_schema.rs"]
 mod authoring_schema;
 
-/// The raw `oauth_as:` grammar, authored by the same owner that validates and resolves it.
+/// The raw optional `oauth_as:` grammar, authored by the same owner that validates and resolves it.
 pub fn input_schema() -> serde_json::Value {
     authoring_schema::schema()
 }
