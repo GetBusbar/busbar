@@ -416,3 +416,29 @@ mod admin_application_admin_hook_attachments;
 
 #[path = "admin_application/admin_served_surface.rs"]
 mod admin_application_admin_served_surface;
+
+// The hook administration scenarios (OP-H4: taken from busbar-hook-webrequest line head 089dce9;
+// they test core's admin surface with the hook as its MIN-3 image, so core holds them).
+#[path = "admin_application/admin_config_history_and_overlay.rs"]
+mod admin_application_admin_config_history_and_overlay;
+
+#[path = "admin_application/admin_hook_crud_contracts.rs"]
+mod admin_application_admin_hook_crud_contracts;
+
+#[path = "admin_application/admin_hook_overlay_reset.rs"]
+mod admin_application_admin_hook_overlay_reset;
+
+#[path = "admin_application/admin_hook_read_metadata.rs"]
+mod admin_application_admin_hook_read_metadata;
+
+#[path = "admin_application/admin_hook_replacement.rs"]
+mod admin_application_admin_hook_replacement;
+
+#[path = "admin_application/admin_hook_settings_ack.rs"]
+mod admin_application_admin_hook_settings_ack;
+
+#[path = "admin_application/admin_hook_timeout.rs"]
+mod admin_application_admin_hook_timeout;
+
+#[path = "admin_application/admin_scope_ladder.rs"]
+mod admin_application_admin_scope_ladder;
