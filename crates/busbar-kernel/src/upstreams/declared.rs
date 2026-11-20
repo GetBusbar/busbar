@@ -292,6 +292,10 @@ pub fn declared_with_library(
     })
 }
 
+#[cfg(test)]
+#[path = "tests/moved_registration.rs"]
+mod moved_registration;
+
 /// Reserved, unambiguous host identity; operator names cannot contain the NUL namespace marker.
 pub(crate) fn implicit_identity(instance: &str, name: &str) -> Box<str> {
     format!(
