@@ -31,16 +31,18 @@ fn plugin(fixture: &str, side: &str) -> Vec<String> {
     scan_plugin_repo(&fixtures().join(fixture).join(side), &vocab()).expect("the fixture scans")
 }
 
-/// The `file:line` of each finding of one rule, in order, without repeats.
+/// The `file:line` (or `file` for a whole-file finding) of each finding of one rule, in order, without repeats.
 fn at(findings: &[String], rule: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for finding in findings.iter().filter(|f| f.contains(rule)) {
         let mut parts = finding.splitn(3, ':');
-        let place = format!(
-            "{}:{}",
-            parts.next().unwrap_or(""),
-            parts.next().unwrap_or("")
-        );
+        let file = parts.next().unwrap_or("");
+        let place = match parts.next() {
+            Some(line) if !line.is_empty() && line.chars().all(|c| c.is_ascii_digit()) => {
+                format!("{file}:{line}")
+            }
+            _ => file.to_string(),
+        };
         if !out.contains(&place) {
             out.push(place);
         }
@@ -170,11 +172,14 @@ fn core_scan_s4_finds_authn_reading_a_plane_block() {
 }
 
 #[test]
-fn core_scan_s5_finds_an_authn_item_in_the_plane_kind() {
+fn core_scan_s5_finds_an_authn_item_in_the_plane_kind_and_a_foreign_kind() {
     let found = core("s5_plane_auth_item", "bad");
     assert_eq!(
         at(&found, "(S5 abi-kind-neutral)"),
-        ["crates/busbar-plugin-abi/src/kinds/plane.rs:5"],
+        [
+            "crates/busbar-plugin-abi/src/kinds/plane.rs:5",
+            "crates/busbar-plugin-abi/src/kinds/model.rs"
+        ],
         "{found:#?}"
     );
     // The twin keeps the retired item on the kind's retired lists only (D9).

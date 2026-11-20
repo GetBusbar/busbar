@@ -10,7 +10,7 @@
 pub const BEARER: &str = "bearer";
 /// Style `api-key`: `<settings.header>: <credential>`.
 pub const API_KEY: &str = "api-key";
-/// Style `sigv4`: a request signature (`settings.service`, `settings.region`).
+/// Style `sigv4`: a request signature (`settings.service`; the signing region is the auth instance's own).
 pub const SIGV4: &str = "sigv4";
 /// Style `oauth-token-exchange`: RFC 8693 (`settings.token_url`, `resource`, `subject_token_type`).
 pub const TOKEN_EXCHANGE: &str = "oauth-token-exchange";
@@ -95,10 +95,6 @@ pub enum Row<'a> {
     Sign {
         /// The signing service name.
         service: &'a str,
-        /// Host labels after which the region appears.
-        region_after: &'a [Box<str>],
-        /// The region used when none is read from the host.
-        region_default: &'a str,
     },
 }
 
@@ -147,23 +143,11 @@ pub enum Settings {
         /// The protocol word.
         protocol: Box<str>,
     },
-    /// `sigv4` from a `Sign` row: `service`, `region`, and core's `region_unread` text when the default was used.
+    /// `sigv4` from a `Sign` row: `service` only. Core derives no region from a destination host (ARCH-PLAN E06):
+    /// the signing instance reads its region from the URL it signs for, or from its own `region` setting.
     Sign {
         /// The signing service.
         service: Box<str>,
-        /// The signing region.
-        region: Box<str>,
-        /// Core's text when the default region was used.
-        region_unread: Option<Box<str>>,
-    },
-    /// A catalog style word's binding: the forwarded keys of the resolved provider entry (§8.6 item 2).
-    Forwarded {
-        /// The provider's token endpoint.
-        token_url: Option<Box<str>>,
-        /// The provider's scope.
-        scope: Option<Box<str>>,
-        /// The provider's subject token type.
-        subject: Option<Box<str>>,
     },
     /// `upstreams.<n>.auth: {bearer: ..}`: no settings.
     Empty,
@@ -205,7 +189,6 @@ impl core::fmt::Debug for Settings {
         let variant = match self {
             Settings::Header { .. } => "Header",
             Settings::Sign { .. } => "Sign",
-            Settings::Forwarded { .. } => "Forwarded",
             Settings::Empty => "Empty",
             Settings::ApiKey { .. } => "ApiKey",
             Settings::TokenExchange { .. } => "TokenExchange",
