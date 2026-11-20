@@ -515,21 +515,15 @@ impl BrowserLoginCfg {
         &'a self,
         seal: &'a busbar_contract::caps::KernelSeal,
     ) -> impl Serialize + 'a {
+        let _ = seal;
         #[derive(Serialize)]
-        struct View<'a, F0: Serialize> {
-            client_secret: F0,
-            client_id: &'a Option<String>,
+        struct View<'a> {
             #[serde(skip_serializing_if = "Option::is_none")]
             max_failures: &'a Option<u32>,
             #[serde(skip_serializing_if = "Option::is_none")]
             failure_window: &'a Option<String>,
         }
         View {
-            client_secret: self
-                .client_secret
-                .as_ref()
-                .map(|value| value.authoring(seal)),
-            client_id: &self.client_id,
             max_failures: &self.max_failures,
             failure_window: &self.failure_window,
         }

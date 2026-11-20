@@ -109,6 +109,7 @@ pub(crate) fn facts() -> crate::Facts {
         env: no_env,
         cwd: std::env::temp_dir(),
         ephemeral_stores: None,
+        moves: crate::Moves::default(),
     }
 }
 
