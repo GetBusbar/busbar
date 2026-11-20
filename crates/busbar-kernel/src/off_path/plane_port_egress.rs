@@ -172,6 +172,35 @@ impl SeatPool {
     }
 }
 
+/// THE ONE READER of an upstream's client identity: `reference` resolved through `custody` to one PEM text holding
+/// the certificate chain (leaf first) and its private key, read through rustls-pki-types' PEM reader. Err = core
+/// text saying what is wrong, never the reference's source, custody's own text, or any byte of the material.
+fn client_identity(
+    custody: &dyn busbar_contract::secret::SecretResolve,
+    reference: &busbar_contract::secret_ref::SecretRef,
+) -> Result<busbar_contract::transport::trust::ClientIdentity, &'static str> {
+    use rustls_pki_types::pem::PemObject as _;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+    const NOT_AN_IDENTITY: &str = "is not one PEM text holding a certificate chain, leaf first, and its private key";
+    let held = custody
+        .resolve(reference)
+        .map_err(|_| "could not be resolved through the secret kind")?;
+    let seal = crate::seal::lend();
+    let pem = held.expose(&seal).as_slice();
+    let mut cert_chain = Vec::new();
+    for cert in CertificateDer::pem_slice_iter(pem) {
+        cert_chain.push(cert.map_err(|_| NOT_AN_IDENTITY)?.as_ref().to_vec());
+    }
+    if cert_chain.is_empty() {
+        return Err(NOT_AN_IDENTITY);
+    }
+    let key = PrivateKeyDer::from_pem_slice(pem).map_err(|_| NOT_AN_IDENTITY)?;
+    Ok(busbar_contract::transport::trust::ClientIdentity {
+        cert_chain,
+        private_key: key.secret_der().to_vec().into(),
+    })
+}
+
 /// How a configured upstream reads as the plane's `Target` (§6.1): an upstream the instance's table names is a
 /// bare target (no plane-owned provider keys, base path or parameters: an upstream carries none, IF §12.1); any
 /// other name is not this instance's and the walk passes it over.
