@@ -156,11 +156,13 @@ async fn serve(tag: &str, shape: Shape) -> Served {
     let plugin_document = crate::root::test_plugins::config_document(
         &crate::root::test_plugins::trusted_config(&directory),
     );
+    // The data listener admits the anonymous caller with no grant (this file serves admin only);
+    // admin requests are judged by `admin_auth` alone.
     let auth = if shape.no_signer {
-        json::json!({ "chain": [], "admin_auth": [operator] })
+        json::json!({ "chain": ["anonymous"], "admin_auth": [operator] })
     } else {
         json::json!({
-            "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key }
+            "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key }
         })
     };
     let mut document = json::json!({
@@ -177,11 +179,23 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
 
+    // The App is started from files on disk, as a writable deployment is: every configuration
+    // write builds its next generation on this base (an App started without files is the
+    // ephemeral mode, which refuses those writes before their own checks run).
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(
+        &config_path,
+        json::to_string(&document).expect("the document serializes"),
+    )
+    .expect("write the config file");
+    std::fs::write(&providers_path, b"{}").expect("write the providers file");
     let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     if shape.probe_plane {
