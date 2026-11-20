@@ -580,6 +580,11 @@ crate::kind! {
             /// plane-originated delivery (A2A push notifications). PUSH_URL is text, nested in PUSH only.
             PUSH = 0x0111;
             PUSH_URL = 0x0112;
+            /// PUSH-CORE, additive: nested in PUSH only, at most once, after PUSH_URL. U32Rec: the `$trust` handle
+            /// of an operator CA in this instance's bound settings (a D_TRUST_PATH position). Core resolves it when
+            /// the push is queued, and the delivery then trusts ONLY that CA's roots, never the public roots beside
+            /// it. Absent = the public roots. A handle the instance's settings do not hold queues nothing.
+            PUSH_TRUST = 0x0166;
             /// per-session timer (keepalives, protocol timeouts).
             WAKE_AT = 0x0113;
             /// `render` inputs: REFUSAL (RefusalRec + text) and CAT_MODEL* (text, model names core shows).

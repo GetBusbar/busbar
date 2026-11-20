@@ -1676,7 +1676,24 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
     ) -> Result<Vec<Answer>, SessionError> {
-        self.resolve_stage(first, resolver, effects, true).await
+        self.resolve_stage(first, resolver, effects, Screen::Hooks)
+            .await
+    }
+
+    /// The pending admission's screen on a route that binds no hook: the reads are answered and
+    /// every write is held until the unit is open, as for [`Self::resolve_before_hooks`]; a held
+    /// write the plane awaits before it says anything more (a record it redeems, then answers) is
+    /// held too, since no hook waits between the walk and the money to be shown the request. The
+    /// walk is then resolved from what the plane stated: no FORWARD is a local admission, and a
+    /// local admission never acquires a route later.
+    pub async fn resolve_before_admission(
+        &mut self,
+        first: Answer,
+        resolver: &Resolver<'_>,
+        effects: &dyn Effects,
+    ) -> Result<Vec<Answer>, SessionError> {
+        self.resolve_stage(first, resolver, effects, Screen::Admission)
+            .await
     }
 
     /// Resolves the intents of `first` and of every answer their results provoke. Answers come back in delivery
@@ -1688,7 +1705,8 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
     ) -> Result<Vec<Answer>, SessionError> {
-        self.resolve_stage(first, resolver, effects, false).await
+        self.resolve_stage(first, resolver, effects, Screen::Off)
+            .await
     }
 
     async fn resolve_stage(
@@ -1696,8 +1714,9 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         first: Answer,
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
-        screening: bool,
+        screen: Screen,
     ) -> Result<Vec<Answer>, SessionError> {
+        let screening = screen != Screen::Off;
         let mut out = Vec::new();
         // The task's queue, lent to this stage; an error ends the session, so only a stage that finishes hands it back.
         let mut queue = std::mem::take(&mut self.queue);
@@ -1719,10 +1738,17 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             let intents = std::mem::take(&mut answer.intents);
             let lent = std::mem::take(&mut answer.lent);
             if screening && !intents.is_empty() {
+                // A HANDLE is neither: it names the scope the answer's own intents run in, so it
+                // is asked with the answer's reads and held with its writes.
                 let reads = intents.iter().any(prerequisite);
-                let writes = intents.iter().any(|intent| !prerequisite(intent));
+                let writes = intents
+                    .iter()
+                    .any(|intent| !prerequisite(intent) && !scopes(intent));
                 if (reads && (writes || held_effects))
-                    || (writes && answer.forward.is_none() && answer.client.is_empty())
+                    || (screen == Screen::Hooks
+                        && writes
+                        && answer.forward.is_none()
+                        && answer.client.is_empty())
                 {
                     return Err(SessionError::HookPrerequisite);
                 }
@@ -1792,6 +1818,18 @@ pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> 
     }
 }
 
+/// Which screen a stage of a session's intents runs under.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    /// None: every intent is resolved as the plane states it.
+    Off,
+    /// A pending admission on a route that binds no hook: reads answered, writes held.
+    Admission,
+    /// A route whose hooks are shown the request: reads answered, writes held, and a write the
+    /// plane awaits with nothing else stated is refused (the hooks would be shown nothing).
+    Hooks,
+}
+
 /// These operations can discover a deferred route without opening a wire or changing state.
 fn prerequisite(intent: &Intent) -> bool {
     matches!(
@@ -1800,8 +1838,13 @@ fn prerequisite(intent: &Intent) -> bool {
             | Intent::Entitle { .. }
             | Intent::Judge { .. }
             | Intent::Work { op: WORK_FIND, .. }
-            | Intent::Handle { .. }
     ) || verifies_destination(intent)
+}
+
+/// HANDLE: the scope the anonymous caller's intents in the same answer run in. It reads nothing
+/// and writes nothing; it goes where the answer's other intents go.
+fn scopes(intent: &Intent) -> bool {
+    matches!(intent, Intent::Handle { .. })
 }
 
 /// The one path's Verify step: a read of the operator's approval of a destination (TRUST, whatever
