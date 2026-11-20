@@ -11,7 +11,7 @@ use busbar_contract::Count;
 use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
 use serde::{Deserialize, Serialize};
 
-use super::recovery::{RecoveryEvent, RecoveryState};
+use super::recovery::RecoveryEvent;
 use super::{GovState, RecordStoreError, RecordStoreResult};
 use crate::persistence::journal::runtime::Carried;
 
@@ -187,17 +187,17 @@ pub trait UnitCheckpointSink: Send + Sync {
     }
 }
 
-mod book;
+pub(crate) mod book;
 
 pub use book::UnitAuditMiss;
 pub(crate) use book::UnitCustody;
 use book::{Pending, PendingBook};
 
 #[derive(Default)]
-pub(super) struct UnitCheckpointBook {
+pub(crate) struct UnitCheckpointBook {
     identity: Arc<()>,
-    sink: OnceLock<Arc<dyn UnitCheckpointSink>>,
-    pending: PendingBook,
+    pub(crate) sink: OnceLock<Arc<dyn UnitCheckpointSink>>,
+    pub(crate) pending: PendingBook,
     flushing: tokio::sync::Mutex<()>,
 }
 
@@ -209,7 +209,7 @@ impl UnitCheckpointBook {
 }
 
 /// A checkpoint refusal: its message is a fixed word of the program, so nothing is allocated.
-fn error(message: &'static str) -> RecordStoreError {
+pub(crate) fn error(message: &'static str) -> RecordStoreError {
     RecordStoreError::fixed(message)
 }
 
@@ -541,85 +541,6 @@ impl GovState {
         }
     }
 
-    /// Bind after usage recovery is attached and before admitting any units. A recovered running
-    /// unit ends at its last confirmed report, without reconstructing an admission or a fee.
-    pub async fn attach_unit_checkpoint_sink(
-        &self,
-        sink: Arc<dyn UnitCheckpointSink>,
-    ) -> RecordStoreResult<()> {
-        if !self.recovery_enabled() {
-            return Err(error("running unit custody requires usage recovery"));
-        }
-        let mut recovered = sink.replay().await?;
-        let persisted_versions: BTreeMap<_, _> = recovered
-            .iter()
-            .map(|snapshot| (snapshot.id, snapshot.revision))
-            .collect();
-        for snapshot in &mut recovered {
-            snapshot.validate()?;
-            if let Some(partitions) = &mut snapshot.partitions {
-                if !snapshot.ended || partitions.fee.pending() {
-                    partitions.recover_running();
-                    snapshot.ended = true;
-                    snapshot.revision = snapshot
-                        .revision
-                        .checked_add(1)
-                        .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
-                }
-            }
-            if snapshot.partitions.is_some() && snapshot.terminal.is_none() {
-                snapshot.terminal = Some(self.unit_terminal_events(snapshot)?);
-                snapshot.revision = snapshot
-                    .revision
-                    .checked_add(1)
-                    .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
-                snapshot.validate()?;
-            }
-            self.validate_selected_terminal(snapshot)?;
-            sink.recover_audit(snapshot).await?;
-        }
-        self.unit_checkpoints
-            .sink
-            .set(sink)
-            .map_err(|_| error("unit checkpoint sink already attached"))?;
-        {
-            let mut pending = self.unit_checkpoints.pending.lock();
-            for mut snapshot in recovered {
-                // A selected running recovery was advanced before audit reconstruction above;
-                // its recovered disposition must still be published, not treated as an ACK.
-                let persisted = persisted_versions.get(&snapshot.id).copied();
-                if !snapshot.ended {
-                    snapshot.ended = true;
-                    snapshot.revision = snapshot
-                        .revision
-                        .checked_add(1)
-                        .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
-                }
-                if pending
-                    .insert(snapshot.id, Pending::recovered(snapshot, persisted))
-                    .is_some()
-                {
-                    return Err(error("duplicate running unit checkpoint"));
-                }
-            }
-        }
-        if let Err(failed) = self.flush_unit_checkpoints().await {
-            let owned = self.unit_checkpoints.pending.lock().all(|entry| {
-                entry.persisted() == Some(entry.snapshot().revision)
-                    && entry.snapshot().terminal.as_ref().is_some_and(|events| {
-                        events
-                            .iter()
-                            .all(|event| self.recovery_event(event.operation_id).is_some())
-                    })
-            });
-            if !owned {
-                return Err(failed);
-            }
-            tracing::warn!(error = %failed, "recovered unit targets remain admission-blocked while durable usage custody awaits resolution");
-        }
-        Ok(())
-    }
-
     /// Admission's question, answered from the book's recovered-target index without its lock.
     pub(super) fn unresolved_unit_target(&self, bucket: &str, window: u64) -> bool {
         self.unit_checkpoints.pending.blocks(bucket, window)
@@ -627,7 +548,7 @@ impl GovState {
 
     /// Synchronous shutdown barrier: reports and an active native flush retain
     /// custody even when no RPC is currently being polled.
-    pub(super) fn has_unsettled_unit_checkpoints(&self) -> bool {
+    pub(crate) fn has_unsettled_unit_checkpoints(&self) -> bool {
         !self.unit_checkpoints.pending.lock().is_empty()
             || self.unit_checkpoints.flushing.try_lock().is_err()
     }
@@ -832,176 +753,8 @@ impl GovState {
         first_error.map_or(Ok(()), Err)
     }
 
-    /// One batch through the phases (SHUTDOWN-HANG F3.3): P for every item that moved, then T
-    /// (every terminal operation selected before any is driven), then V-K2 (each operation driven
-    /// to Settled), then R (one removal per settled unit, carrying its audit hint). Per-item order
-    /// is unchanged, and every phase isolates its items: one that fails leaves the batch with its
-    /// error and is retried next pass, while its siblings continue. Returns the failures.
-    async fn flush_unit_batch(
-        &self,
-        sink: &dyn UnitCheckpointSink,
-        ids: &[[u8; 16]],
-    ) -> Vec<([u8; 16], RecordStoreError)> {
-        let mut failed = Vec::new();
-        let mut items = Vec::with_capacity(ids.len());
-        for id in ids {
-            match self.unit_flush_item(*id) {
-                Ok(Some(item)) => items.push(item),
-                Ok(None) => {}
-                Err(why) => failed.push((*id, why)),
-            }
-        }
-
-        // P: persist every item whose revision is not yet persisted.
-        let moved: Vec<usize> = (0..items.len())
-            .filter(|&at| items[at].persisted != Some(items[at].snapshot.revision))
-            .collect();
-        if !moved.is_empty() {
-            let snapshots: Vec<UnitCheckpoint> =
-                moved.iter().map(|&at| items[at].snapshot.clone()).collect();
-            let mut results = sink.persist_batch(&snapshots).await.into_iter();
-            for &at in &moved {
-                let item = &mut items[at];
-                match results.next() {
-                    Some(Ok(())) => {
-                        if let Some(mut entry) = self.unit_checkpoints.pending.lock().edit(&item.id)
-                        {
-                            entry.set_persisted(item.snapshot.revision);
-                        }
-                    }
-                    Some(Err(why)) => item.failed = Some(why),
-                    None => item.failed = Some(error("unit checkpoint batch result missing")),
-                }
-            }
-        }
-        // A running item is done once persisted; a failed one leaves the batch.
-        items.retain_mut(|item| match item.failed.take() {
-            Some(why) => {
-                failed.push((item.id, why));
-                false
-            }
-            None => item.snapshot.terminal.is_some() && !item.awaiting_terminal_reader,
-        });
-
-        // T: select every terminal operation of the batch before driving any, in one keep.
-        let mut intents: Vec<(usize, RecoveryEvent)> = Vec::new();
-        for (at, item) in items.iter_mut().enumerate() {
-            let start = intents.len();
-            match self
-                .unselected_unit_terminal(&item.snapshot, at, &mut intents)
-                .await
-            {
-                Ok(()) => {}
-                Err(why) => {
-                    intents.truncate(start);
-                    item.failed = Some(why);
-                }
-            }
-        }
-        intents.retain(|(at, _)| items[*at].failed.is_none());
-        if !intents.is_empty() {
-            let events: Vec<RecoveryEvent> =
-                intents.iter().map(|(_, event)| event.clone()).collect();
-            let results = self.keep_recovery_events(&events).await;
-            for ((at, _), result) in intents.iter().zip(results) {
-                if let Err(why) = result {
-                    items[*at].failed.get_or_insert(why);
-                }
-            }
-        }
-        // V-K2: drive every selected operation of the batch to Settled, in lockstep.
-        let mut operations: Vec<(usize, [u8; 16])> = Vec::new();
-        for (at, item) in items.iter().enumerate() {
-            if item.failed.is_none() {
-                operations.extend(
-                    item.snapshot
-                        .terminal
-                        .iter()
-                        .flatten()
-                        .map(|initial| (at, initial.operation_id)),
-                );
-            }
-        }
-        if !operations.is_empty() {
-            let ids: Vec<[u8; 16]> = operations.iter().map(|(_, id)| *id).collect();
-            let results = self.drive_raw_recoveries(&ids).await;
-            // One ambiguous operation does not strand its siblings; a unit is settled only when
-            // all of its operations are.
-            for ((at, id), result) in operations.iter().zip(results) {
-                let item = &mut items[*at];
-                if let Err(failed) = result {
-                    item.failed.get_or_insert(failed);
-                } else if !self
-                    .recovery_event(*id)
-                    .is_some_and(|e| e.state == RecoveryState::Settled)
-                {
-                    item.failed.get_or_insert_with(|| {
-                        error("terminal unit awaits durable recovery acknowledgement")
-                    });
-                }
-            }
-        }
-        // R: recovered targets refreshed, then one removal per settled unit.
-        for item in &mut items {
-            if item.failed.is_none() && item.recovered {
-                if let Err(why) = self.refresh_recovered_unit_targets(&item.snapshot).await {
-                    item.failed = Some(why);
-                }
-            }
-        }
-        items.retain_mut(|item| match item.failed.take() {
-            Some(why) => {
-                failed.push((item.id, why));
-                false
-            }
-            None => true,
-        });
-        if items.is_empty() {
-            return failed;
-        }
-        let results = {
-            let removals: Vec<UnitRemoval<'_>> = items
-                .iter()
-                .map(|item| UnitRemoval {
-                    snapshot: &item.snapshot,
-                    audit: self.unit_checkpoint_audit_hint(&item.id),
-                })
-                .collect();
-            sink.remove_batch(&removals).await
-        };
-        let mut results = results.into_iter();
-        for item in &items {
-            match results.next() {
-                Some(Ok(())) => {
-                    let mut pending = self.unit_checkpoints.pending.lock();
-                    let Some(mut entry) = pending.edit(&item.id) else {
-                        failed.push((
-                            item.id,
-                            error("original checkpoint disappeared before R acknowledgement"),
-                        ));
-                        continue;
-                    };
-                    if let Err(why) =
-                        entry.confirm_ordinary(&item.snapshot, item.ordinary_signal.as_ref())
-                    {
-                        failed.push((item.id, why));
-                        continue;
-                    }
-                    pending.remove(&item.id);
-                    drop(pending);
-                    for event in item.snapshot.terminal.iter().flatten() {
-                        self.forget_confirmed_recovery(event.operation_id);
-                    }
-                }
-                Some(Err(why)) => failed.push((item.id, why)),
-                None => failed.push((item.id, error("unit checkpoint batch result missing"))),
-            }
-        }
-        failed
-    }
-
     /// An entry's flush snapshot, with its terminal events sealed when it has just ended.
-    fn unit_flush_item(&self, id: [u8; 16]) -> RecordStoreResult<Option<UnitFlushItem>> {
+    pub(crate) fn unit_flush_item(&self, id: [u8; 16]) -> RecordStoreResult<Option<UnitFlushItem>> {
         let mut pending = self.unit_checkpoints.pending.lock();
         let Some(mut entry) = pending.edit(&id) else {
             return Ok(None);
@@ -1084,40 +837,17 @@ impl GovState {
         entry.terminal_reader_accepted();
         Ok(Some(snapshot))
     }
-
-    /// Phase T for one unit: restore its terminal receipts, check each selected terminal
-    /// operation is this exact identity, and push the Intents not yet selected onto `intents`,
-    /// tagged with `at` (the pass keeps them in one batch).
-    async fn unselected_unit_terminal(
-        &self,
-        snapshot: &UnitCheckpoint,
-        at: usize,
-        intents: &mut Vec<(usize, RecoveryEvent)>,
-    ) -> RecordStoreResult<()> {
-        self.validate_selected_terminal(snapshot)?;
-        for initial in snapshot.terminal.iter().flatten() {
-            self.restore_unit_terminal_receipt(initial).await?;
-            if self.recovery_event(initial.operation_id).is_none() {
-                intents.push((at, initial.clone()));
-            } else if self.recovery_initial_event(initial.operation_id).as_ref() != Some(initial) {
-                return Err(error(
-                    "terminal unit operation identity differs from recovery custody",
-                ));
-            }
-        }
-        Ok(())
-    }
 }
 
 /// One entry in a flush batch.
-struct UnitFlushItem {
-    id: [u8; 16],
-    snapshot: UnitCheckpoint,
-    persisted: Option<u64>,
-    recovered: bool,
-    awaiting_terminal_reader: bool,
-    ordinary_signal: Option<Arc<ordinary_completion::OrdinarySignal>>,
-    failed: Option<RecordStoreError>,
+pub(crate) struct UnitFlushItem {
+    pub(crate) id: [u8; 16],
+    pub(crate) snapshot: UnitCheckpoint,
+    pub(crate) persisted: Option<u64>,
+    pub(crate) recovered: bool,
+    pub(crate) awaiting_terminal_reader: bool,
+    pub(crate) ordinary_signal: Option<Arc<ordinary_completion::OrdinarySignal>>,
+    pub(crate) failed: Option<RecordStoreError>,
 }
 
 #[cfg(test)]

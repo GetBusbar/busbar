@@ -29,7 +29,7 @@ mod self_serve;
 pub use self_serve::self_subject_id;
 
 #[path = "ledger_adjust.rs"]
-pub(super) mod ledger_adjust;
+pub(crate) mod ledger_adjust;
 pub use ledger_adjust::{
     metering_lane, AdjustRefused, Adjustment, PricedBucket, UsageAdjustment, ADJUST_DOWN_BUCKET,
     ADJUST_UP_BUCKET,
@@ -712,55 +712,6 @@ impl GovState {
     #[cfg(test)]
     pub fn pending_metering_totals(&self) -> (usize, MeterCounts) {
         self.pending_metering.totals()
-    }
-
-    /// Inspect retained domain custody after request admission has stopped and
-    /// the final drivers have returned. This is an owner-state observation, not
-    /// a claim that a backend transaction or another process has quiesced.
-    pub fn has_unsettled_persistence(&self) -> bool {
-        if self.budget_flush_runner.is_running()
-            || !self
-                .budget_flushes
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
-            || !self
-                .deleting_budget_buckets
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
-        {
-            return true;
-        }
-        for index in 0..GOV_SHARDS {
-            let map = self.budget.shard_at(index).read();
-            if map.values().any(|cell| {
-                cell.dirty
-                    || cell.flushing != 0
-                    || cell.correction.is_some()
-                    || !cell.rolled.is_empty()
-                    || !cell.rolled_eras.is_empty()
-            }) {
-                return true;
-            }
-        }
-        let metering = &self.pending_metering;
-        if metering.flush_runner.is_running()
-            || !metering
-                .flight
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
-            || crate::off_path::governance::state::state_metering_nonzero(&metering.shards[..])
-        {
-            return true;
-        }
-        crate::off_path::governance::state::state_any_unsettled(
-            &self.corrections,
-            ledger_adjust::PendingCorrection::has_unsettled_persistence,
-        ) || self.has_unsettled_recovery()
-            || self.has_unsettled_unit_checkpoints()
-            || self.has_unsettled_ticket_operations()
     }
 
     pub async fn flush_metering(&self) -> usize {
@@ -2259,7 +2210,7 @@ pub(crate) fn money_refusal(
 
 /// A bucket's cell rebuilt from its durable rows (hydration, recovery, corrections and usage
 /// views); the rebuild itself is off-path code.
-pub(super) fn durable_cell(
+pub(crate) fn durable_cell(
     bucket_id: &str,
     row: busbar_contract::records::UsageLedger,
     eras: busbar_contract::records::UsageLedger,

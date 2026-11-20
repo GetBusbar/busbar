@@ -3,9 +3,7 @@
 
 //! `governance::runtime` off-path code (see `crate::off_path::governance`).
 
-use crate::governance::recovery::{
-    RecoveryError, RecoveryEvent, RecoveryItem, RecoverySelection, RecoveryState,
-};
+use crate::governance::recovery::{RecoveryError, RecoveryEvent, RecoverySelection};
 use busbar_contract::json::{self, JsonValueMutTrait as _, JsonValueTrait as _};
 
 /// `recovery`: summarize a replayed recovery Store into one verified selection per operation
@@ -32,36 +30,6 @@ pub(crate) fn recovery_summarize_chains(
     Ok(selections.into_values().collect())
 }
 
-/// `recovery`: the operator's recovery list page: unsettled local selections, overlaid by
-/// unsettled foreign inspections, from `after`, at most `limit` (admin control plane).
-pub(crate) fn recovery_list_page(
-    local: Vec<RecoveryEvent>,
-    foreign: Vec<crate::governance::recovery::RecoveryInspection>,
-    after: Option<[u8; 16]>,
-    limit: usize,
-) -> Vec<RecoveryItem> {
-    let mut items: std::collections::BTreeMap<_, _> = local
-        .into_iter()
-        .filter(|event| event.state != RecoveryState::Settled)
-        .map(|event| (event.operation_id, RecoveryItem::from_event(&event)))
-        .collect();
-    for inspection in foreign {
-        if inspection.event.state == RecoveryState::Settled {
-            continue;
-        }
-        let mut item = RecoveryItem::from_event(&inspection.event);
-        item.owner_node = Some(inspection.owner_node);
-        item.can_resolve = false;
-        items.insert(item.operation_id, item);
-    }
-    items
-        .into_iter()
-        .filter(|(id, _)| after.is_none_or(|after| *id > after))
-        .take(limit)
-        .map(|(_, item)| item)
-        .collect()
-}
-
 /// `recovery`: whether any operation still holds custody work (shutdown check).
 pub(crate) fn recovery_any_unsettled<'a>(
     mut entries: impl Iterator<Item = &'a crate::governance::recovery::RecoveryEntry>,
@@ -77,55 +45,6 @@ pub(crate) fn recovery_custody_counts<'a>(
         let (s, x) = entry.custody();
         (staged + usize::from(s), selected + usize::from(x))
     })
-}
-
-/// `recovery`: every selected recovery event (boot attach, recovery resume, operator list).
-pub(crate) fn recovery_selected_events<'a>(
-    entries: impl Iterator<Item = &'a crate::governance::recovery::RecoveryEntry>,
-) -> Vec<RecoveryEvent> {
-    entries.filter_map(|entry| entry.selected.clone()).collect()
-}
-
-/// `raw_recovery`: a recovery custody payload, encoded once per durable custody event.
-pub(crate) fn raw_recovery_encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, json::Error> {
-    json::to_vec(value)
-}
-
-/// `raw_recovery`: a recovered operation's original cells, plain before dated, rebuilt once per
-/// recovered operation.
-pub(crate) fn raw_recovery_cells<T>(plain: Option<T>, dated: Option<T>) -> Vec<T> {
-    plain.into_iter().chain(dated).collect()
-}
-
-/// `raw_recovery`: the bucket a usage recovery child names, owned once per flushed child.
-pub(crate) fn raw_recovery_bucket(bucket: &str) -> String {
-    bucket.to_owned()
-}
-
-/// `raw_recovery`: each selected operation's identity and revision, compared before and after
-/// one recovery resume pass.
-pub(crate) fn raw_recovery_revisions(events: &[RecoveryEvent]) -> Vec<([u8; 16], u64)> {
-    events
-        .iter()
-        .map(|event| (event.operation_id, event.revision))
-        .collect()
-}
-
-/// `raw_recovery`: the borrowed cells a recovered operation resubmits once.
-pub(crate) fn raw_recovery_cell_refs(
-    owned: &[(String, u64, busbar_contract::records::UsageDelta)],
-) -> Vec<(&str, u64, busbar_contract::records::UsageDelta)> {
-    owned
-        .iter()
-        .map(|(bucket, window, delta)| (bucket.as_str(), *window, delta.clone()))
-        .collect()
-}
-
-/// `raw_recovery`: the selected operations' identities, indexed once per custody capture.
-pub(crate) fn raw_recovery_operation_ids(
-    events: &[RecoveryEvent],
-) -> std::collections::BTreeSet<[u8; 16]> {
-    events.iter().map(|event| event.operation_id).collect()
 }
 
 /// `raw_recovery`: a recovery walk's work queue, seeded with its root.
@@ -261,7 +180,9 @@ pub(crate) fn raw_recovery_stamp_origin<E>(
     json::to_vec(&payload).map_err(|e| invalid(&e))
 }
 
-use crate::governance::exact_debt::{BudgetFlushFlight, ExactModelDelta, ExactUsageDelta};
+use crate::governance::exact_debt::{
+    BudgetFlushFlight, ExactModelDelta, ExactUsageDelta, SegmentedUsage, UsageSegment,
+};
 use busbar_contract::count::{Count, CountError, COUNT_SCALE};
 use busbar_contract::records::UsageDelta;
 
@@ -316,30 +237,111 @@ pub(crate) fn exact_debt_unit_in_era(
         .expect("raw debt exceeds Count range");
 }
 
-/// `exact_debt`: an acknowledged or parked signed delta as exact flush debt.
-pub(crate) fn exact_debt_from_signed(delta: &UsageDelta) -> Result<ExactUsageDelta, CountError> {
-    Ok(ExactUsageDelta {
-        requests: i128::from(delta.requests),
-        billable_requests: i128::from(delta.billable_requests),
-        models: delta
-            .models
-            .iter()
-            .map(|model| {
-                Ok(ExactModelDelta {
-                    model: model.model.clone(),
-                    scale: COUNT_SCALE,
-                    usage_units: model
-                        .usage_units
-                        .iter()
-                        .map(|(unit, count)| {
-                            Count::from_stored(*count, model.scale)
-                                .map(|n| (unit.clone(), n.micros()))
-                        })
-                        .collect::<Result<_, _>>()?,
+impl ExactUsageDelta {
+    /// `exact_debt`: an acknowledged signed chunk as exact flush debt. Off the request path: read
+    /// by raw recovery custody (quarantine of an unacknowledged chunk) and its tests.
+    pub(crate) fn from_signed(delta: &UsageDelta) -> Self {
+        Self::try_from_signed(delta).expect("internally generated raw debt has a valid scale")
+    }
+
+    /// `exact_debt`: an acknowledged signed delta as exact flush debt, or its scale error. Off the
+    /// request path: raw recovery custody validation (`validate_raw_recovery`) and `from_signed`.
+    pub(crate) fn try_from_signed(delta: &UsageDelta) -> Result<Self, CountError> {
+        Ok(ExactUsageDelta {
+            requests: i128::from(delta.requests),
+            billable_requests: i128::from(delta.billable_requests),
+            models: delta
+                .models
+                .iter()
+                .map(|model| {
+                    Ok(ExactModelDelta {
+                        model: model.model.clone(),
+                        scale: COUNT_SCALE,
+                        usage_units: model
+                            .usage_units
+                            .iter()
+                            .map(|(unit, count)| {
+                                Count::from_stored(*count, model.scale)
+                                    .map(|n| (unit.clone(), n.micros()))
+                            })
+                            .collect::<Result<_, _>>()?,
+                    })
                 })
-            })
-            .collect::<Result<_, CountError>>()?,
-    })
+                .collect::<Result<_, CountError>>()?,
+        })
+    }
+
+    /// `exact_debt`: this debt as the signed wire delta a flush chunk sends, when it fits. The
+    /// debt is handed over: each model and unit name moves into the chunk's own rows. Off the
+    /// request path: read only by `SegmentedUsage::chunk` below (and tests).
+    pub(crate) fn signed(self) -> Option<UsageDelta> {
+        Some(UsageDelta {
+            requests: i64::try_from(self.requests).ok()?,
+            billable_requests: i64::try_from(self.billable_requests).ok()?,
+            models: self
+                .models
+                .into_iter()
+                .map(|model| {
+                    let scale = model.scale;
+                    Some(busbar_contract::records::ModelTokensDelta {
+                        model: model.model,
+                        scale: COUNT_SCALE,
+                        usage_units: model
+                            .usage_units
+                            .into_iter()
+                            .filter(|(_, count)| *count != 0)
+                            .map(|(unit, count)| {
+                                Count::from_stored(count, scale)
+                                    .ok()
+                                    .map(|count| (unit, count.micros()))
+                            })
+                            .collect::<Option<_>>()?,
+                    })
+                })
+                .collect::<Option<_>>()?,
+        })
+    }
+}
+
+impl SegmentedUsage {
+    /// `exact_debt`: the next wire chunk of this debt, plain and dated, each field clamped to what
+    /// the signed wire delta carries. Off the request path: its callers are the background budget
+    /// flusher (`drive_budget_flush_flight`) and raw recovery custody (`usage_recovery_child`).
+    pub(crate) fn chunk(&self) -> (UsageDelta, UsageDelta) {
+        let mut plain = ExactUsageDelta::default();
+        let mut dated = ExactUsageDelta::default();
+        for (segment, count) in &self.0 {
+            let current = match segment {
+                UsageSegment::Requests => plain.requests,
+                UsageSegment::Fee(_) => plain.billable_requests,
+                UsageSegment::Unit { model, unit, .. } => plain
+                    .models
+                    .iter()
+                    .find(|row| row.model == *model)
+                    .and_then(|row| row.usage_units.get(unit))
+                    .copied()
+                    .unwrap_or(0),
+            };
+            let count = match segment {
+                UsageSegment::Requests | UsageSegment::Fee(_) => (*count).clamp(
+                    i128::from(i64::MIN) - current,
+                    i128::from(i64::MAX) - current,
+                ),
+                UsageSegment::Unit { .. } => match current.checked_add(*count) {
+                    Some(_) => *count,
+                    None if *count > 0 => i128::MAX - current,
+                    None => i128::MIN - current,
+                },
+            };
+            Self::add(&mut plain, &mut dated, segment, count);
+        }
+        (
+            plain.signed().expect("chunk aggregate bounded per field"),
+            dated
+                .signed()
+                .expect("chunk dated segments bounded per field"),
+        )
+    }
 }
 
 /// `exact_debt`: a signed delta handed over as exact flush debt (a refund parked in a rolled
@@ -369,36 +371,6 @@ pub(crate) fn exact_debt_from_signed_owned(
                 })
             })
             .collect::<Result<_, CountError>>()?,
-    })
-}
-
-/// `exact_debt`: exact flush debt as the signed wire delta a flush chunk sends, when it fits.
-/// The debt is handed over: each model and unit name moves into the chunk's own rows.
-pub(crate) fn exact_debt_signed(debt: ExactUsageDelta) -> Option<UsageDelta> {
-    Some(UsageDelta {
-        requests: i64::try_from(debt.requests).ok()?,
-        billable_requests: i64::try_from(debt.billable_requests).ok()?,
-        models: debt
-            .models
-            .into_iter()
-            .map(|model| {
-                let scale = model.scale;
-                Some(busbar_contract::records::ModelTokensDelta {
-                    model: model.model,
-                    scale: COUNT_SCALE,
-                    usage_units: model
-                        .usage_units
-                        .into_iter()
-                        .filter(|(_, count)| *count != 0)
-                        .map(|(unit, count)| {
-                            Count::from_stored(count, scale)
-                                .ok()
-                                .map(|count| (unit, count.micros()))
-                        })
-                        .collect::<Option<_>>()?,
-                })
-            })
-            .collect::<Option<_>>()?,
     })
 }
 
@@ -566,14 +538,6 @@ pub(crate) fn unit_checkpoint_book_flush_order<'a, T: 'a>(
     firsts
 }
 
-/// `unit_checkpoint/book`: one value per pending checkpoint (a non-retired exit's evidence).
-pub(crate) fn unit_checkpoint_book_map<'a, T: 'a, U>(
-    entries: impl Iterator<Item = (&'a [u8; 16], &'a T)>,
-    f: impl FnMut((&'a [u8; 16], &'a T)) -> U,
-) -> Vec<U> {
-    entries.map(f).collect()
-}
-
 /// `unit_checkpoint/book`: whether every pending checkpoint satisfies `f` (boot only).
 pub(crate) fn unit_checkpoint_book_all<'a, T: 'a>(
     mut entries: impl Iterator<Item = &'a T>,
@@ -615,13 +579,6 @@ pub(crate) fn unit_checkpoint_counts_shards(indices: impl Iterator<Item = usize>
     shards.sort();
     shards.dedup();
     shards
-}
-
-/// `unit_checkpoint_counts`: every captured target, or the first refusal (recovered-unit reload).
-pub(crate) fn unit_checkpoint_counts_try_collect<T>(
-    items: impl Iterator<Item = RecordStoreResult<T>>,
-) -> RecordStoreResult<Vec<T>> {
-    items.collect()
 }
 
 /// `unit_checkpoint_counts`: whether an ordinary flush flight still holds this bucket
