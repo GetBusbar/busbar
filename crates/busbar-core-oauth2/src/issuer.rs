@@ -204,6 +204,86 @@ pub(crate) fn open_signing_key(custody: &KeyCustody, sealed: &str) -> Option<Sec
     busbar_kernel::governance::at_rest::open(Some(custody), &signing_key_meta(), sealed)
 }
 
+/// The kept signing key's reading and keeping. Off the request path: only
+/// [`Issuer::build_carrying`] calls [`super::shared::Shared::signing_key`], once per generation
+/// (boot and reload), and the key it returns is held by the generation's carried state.
+impl super::shared::Shared {
+    /// The kept signing key (PKCS#8 DER), opened from its row. A row written before the key was
+    /// sealed (plain base64) is read once and sealed in place.
+    async fn stored_key(&self, custody: &KeyCustody) -> Result<Option<Vec<u8>>, String> {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let Some(body) = self.get_body("key", "signing").await.map_err(|e| e.0)? else {
+            return Ok(None);
+        };
+        let text =
+            std::str::from_utf8(&body).map_err(|_| super::cold::signing_key_undecodable())?;
+        if let Some(opened) = open_signing_key(custody, text) {
+            return b64
+                .decode(opened.as_str())
+                .map(Some)
+                .map_err(|_| super::cold::signing_key_undecodable());
+        }
+        if busbar_kernel::governance::at_rest::sealed_kid(text).is_some() {
+            return Err(super::cold::signing_key_sealed_elsewhere());
+        }
+        // Written in the clear by an earlier build: seal it where it lies. Whoever wins the swap,
+        // the row ends sealed and holds this same key.
+        let der = b64
+            .decode(&body)
+            .map_err(|_| super::cold::signing_key_undecodable())?;
+        let sealed = seal_signing_key(custody, text.as_bytes())?;
+        self.submit(Self::candidate(
+            &super::shared::atomic_schema("key"),
+            "signing",
+            Some(body),
+            sealed.into_bytes(),
+        ))
+        .await
+        .map_err(|e| e.0)?;
+        Ok(Some(der))
+    }
+
+    /// The deployment's one generated signing key: read from the store when a node already
+    /// generated it, else minted by `mint` and kept, SEALED by `custody`, never in the clear. Two
+    /// nodes minting at once keep one: the loser reads the winner's.
+    pub(crate) async fn signing_key(
+        &self,
+        mint: impl FnOnce() -> Result<Vec<u8>, String>,
+        custody: &KeyCustody,
+    ) -> Result<Vec<u8>, String> {
+        use busbar_contract::host_records::conditional::Decision;
+        if let Some(held) = self.stored_key(custody).await? {
+            return Ok(held);
+        }
+        let der = mint()?;
+        use base64::Engine as _;
+        let sealed = {
+            let plain = busbar_contract::secure::SecureString::from(
+                base64::engine::general_purpose::STANDARD.encode(&der),
+            );
+            seal_signing_key(custody, plain.as_str().as_bytes())?
+        };
+
+        match self
+            .submit(Self::candidate(
+                &super::shared::atomic_schema("key"),
+                "signing",
+                None,
+                sealed.into_bytes(),
+            ))
+            .await
+            .map_err(|e| e.0)?
+        {
+            Decision::Applied => Ok(der),
+            Decision::ConditionConflict => self
+                .stored_key(custody)
+                .await?
+                .ok_or_else(super::cold::signing_key_not_kept),
+        }
+    }
+}
+
 /// Why the issuer could not be built. Distinct from [`super::config::AsCfgError`] because these are
 /// failures of the RUNTIME (a key that will not load, an endpoint the library refuses to route)
 /// rather than of the grammar, and an operator needs to be able to tell the two apart.
