@@ -223,6 +223,27 @@ impl std::ops::Deref for WriteBytes {
     }
 }
 
+/// A queued write's key, unscoped. A work book reference is fixed-size by its shape and is
+/// carried inline; any other key is the writer's own bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteKey {
+    /// A work book reference.
+    Reference(crate::host_work::Reference),
+    /// Any other key.
+    Bytes(Vec<u8>),
+}
+
+impl std::ops::Deref for WriteKey {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Reference(reference) => reference,
+            Self::Bytes(bytes) => bytes,
+        }
+    }
+}
+
 /// One write on its way to the store.
 #[derive(Debug)]
 pub struct Write {
@@ -231,7 +252,7 @@ pub struct Write {
     /// The record kind's schema.
     pub schema: RecordSchemaId,
     /// The writer's key, unscoped.
-    pub key: Vec<u8>,
+    pub key: WriteKey,
     /// The bytes: shared with this write's overlay row when it has one, its own otherwise.
     pub value: WriteBytes,
     /// Its sequence in [`PendingRecords`].
