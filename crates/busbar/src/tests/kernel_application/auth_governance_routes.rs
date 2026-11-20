@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::root::test_plugins as plugins;
 use crate::test_common as common;
+use busbar_contract::json::JsonValueTrait as _;
 
 fn in_isolated_root() -> bool {
     const CHILD: &str = "BUSBAR_AUTH_GOVERNANCE_ROOT_CHILD";
