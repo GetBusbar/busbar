@@ -27,7 +27,7 @@ use syn::Item;
 
 use super::{host_link, is_test, item_attrs, rel, supply, Outcome};
 
-const KINDS: [&str; 7] = [
+pub(crate) const KINDS: [&str; 7] = [
     "auth",
     "export",
     "hook",

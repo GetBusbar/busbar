@@ -40,7 +40,7 @@ use syn::{BinOp, Expr, ExprLit, Item, Lit, Pat, Token};
 
 use super::core_scan::{identity_hits, test_file};
 use super::fleet::parse_registry;
-use super::plugin_rules::{fs_lines, is_plugin_crate};
+use super::plugin_rules::{fs_lines, is_plugin_crate, KINDS};
 use super::{is_test, item_attrs, rel, rust_files, scan_source, sorted_entries, Outcome};
 
 /// Core words a plugin may never claim: `pool(s)` are core's generic member groups in every plane block
@@ -72,6 +72,8 @@ const KEYED_READS: [&str; 8] = [
     "get_str",
     "pointer",
 ];
+/// S5: where the plugin interface declares its kinds.
+const KINDS_DIR: &str = "crates/busbar-plugin-abi/src/kinds";
 /// S5's subject: the plane kind's ABI items.
 const PLANE_ABI: [&str; 2] = [
     "crates/busbar-plugin-abi/src/kinds/plane",
@@ -855,6 +857,31 @@ pub(crate) fn scan_core(root: &Path, vocab: &Vocab) -> Outcome {
             }
             findings.extend(core_file_findings(&relative, &text, vocab));
         }
+    }
+    findings.extend(foreign_kinds(root)?);
+    Ok(findings)
+}
+
+/// S5: the plugin interface speaks exactly core's seven kinds: every production module under
+/// `busbar-plugin-abi/src/kinds` is one of them (or the `mod.rs` that lists them).
+fn foreign_kinds(root: &Path) -> Outcome {
+    let dir = root.join(KINDS_DIR);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut findings = Vec::new();
+    for path in sorted_entries(&dir)? {
+        let relative = rel(root, &path);
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let module = path.is_dir() || path.extension().is_some_and(|e| e == "rs");
+        if !module || stem == "mod" || test_file(Path::new(&relative)) || KINDS.contains(&stem) {
+            continue;
+        }
+        findings.push(format!(
+            "{relative}: the plugin interface declares `{stem}`, which is not one of core's kinds ({}) \
+             (S5 abi-kind-neutral)",
+            KINDS.join(", ")
+        ));
     }
     Ok(findings)
 }

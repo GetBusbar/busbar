@@ -1019,6 +1019,7 @@ mod tests {
                 trailers: false,
             }),
             ended: ended.clone(),
+            fault: Arc::new(|reason| panic!("a valid answer charged its plane: {reason:?}")),
         };
         // The producer is a task on this same runtime: it waits for the body's one slot, it does not block.
         let producer = tokio::spawn(async move {

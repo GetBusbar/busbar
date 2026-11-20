@@ -335,6 +335,81 @@ fn file_of(row: &serde_json::Value) -> Option<String> {
     serde_json::from_value::<Filed>(row.clone()).ok()?.file
 }
 
+/// The install view's trust evidence, by the admin contract's names (`PluginTrustView`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrustShape {
+    signature_present: bool,
+    key_fingerprint: Option<String>,
+    verdict: String,
+    keys_doc_version: Option<u64>,
+}
+
+/// The install view's fields, by the admin contract's names (`PluginInstallView`): what a successful
+/// `POST /plugins` answers. No field more, none fewer, each of its type.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallShape {
+    file: String,
+    interface_version: u32,
+    name: String,
+    note: String,
+    publisher: String,
+    trust: TrustShape,
+    version: String,
+}
+
+/// The install view of an unsigned `acme` upload admitted under `allow_untrusted`, held to its shape.
+fn assert_install_shape(v: &serde_json::Value) {
+    let keys = |object: &serde_json::Value| {
+        let mut keys: Vec<String> = object
+            .as_object()
+            .unwrap_or_else(|| panic!("an object: {object}"))
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(
+        keys(v),
+        [
+            "file",
+            "interface_version",
+            "name",
+            "note",
+            "publisher",
+            "trust",
+            "version"
+        ],
+        "the install view's fields: {v}"
+    );
+    assert_eq!(
+        keys(&v["trust"]),
+        [
+            "key_fingerprint",
+            "keys_doc_version",
+            "signature_present",
+            "verdict"
+        ],
+        "the install view's trust fields: {v}"
+    );
+    let typed: InstallShape = serde_json::from_value(v.clone())
+        .unwrap_or_else(|e| panic!("the install view's field types: {e}: {v}"));
+    assert_eq!(typed.publisher, "acme", "{v}");
+    assert_eq!(typed.version, "1.0.0", "{v}");
+    assert!(typed.interface_version > 0, "{v}");
+    assert!(!typed.file.is_empty() && !typed.name.is_empty(), "{v}");
+    assert!(!typed.note.is_empty(), "{v}");
+    assert!(!typed.trust.signature_present, "an unsigned upload: {v}");
+    assert_eq!(typed.trust.verdict, "unverified", "{v}");
+    assert_eq!(
+        typed.trust.key_fingerprint, None,
+        "no fingerprint is named for an unverified upload: {v}"
+    );
+    assert_eq!(typed.trust.keys_doc_version, None, "{v}");
+}
+
 fn linked_store_key() -> &'static str {
     crate::dist_root_install::install();
     crate::root::test_plugins::linked_store_module()
