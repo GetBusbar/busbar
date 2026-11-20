@@ -62,6 +62,50 @@ fn the_production_pgo_trainer_configuration_validates() {
     std::fs::remove_dir_all(dir).expect("remove the trainer fixture");
 }
 
+/// The public benchmark's busbar deployment, byte for byte as the benchmarking repository ships it
+/// (`gateways/busbar/{config,providers}.gen.yaml.tmpl` at 725ded1e0d; it may not be changed): a catalog
+/// entry states only `protocol` and `base_url`, which is all docs/providers.md requires (`error_map`
+/// and `auth` are optional), and the keys come from `config.yaml` `providers.<name>.api_key {env}`.
+#[cfg(all(unix, linked_section_pools))]
+#[test]
+fn the_published_benchmark_configuration_validates() {
+    let dir = fixture_dir("benchmark-busbar");
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/benchmark-busbar");
+    let read =
+        |name: &str| std::fs::read_to_string(fixture.join(name)).expect("benchmark template");
+    std::fs::write(
+        dir.join("config.yaml"),
+        read("config.gen.yaml.tmpl").replace("{GW_PORT}", "0"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("providers.yaml"),
+        read("providers.gen.yaml.tmpl").replace("{MOCK_PORT}", "9"),
+    )
+    .unwrap();
+    let validated = Command::new(common::boot::exe())
+        .arg("--validate")
+        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+        .env_remove("BUSBAR_PROVIDERS")
+        .env("BENCH_MOCK_KEY", "dummy")
+        .env(
+            "BENCH_BEDROCK_KEY",
+            "AKIAMOCKACCESSKEY:mock-secret-access-key",
+        )
+        .output()
+        .expect("validate the benchmark's deployment");
+    let stdout = String::from_utf8_lossy(&validated.stdout);
+    let stderr = String::from_utf8_lossy(&validated.stderr);
+    assert!(
+        validated.status.success(),
+        "stdout={stdout} stderr={stderr}"
+    );
+    assert!(!stderr.contains("schema /required"), "{stderr}");
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 use common::plugins;
 use std::path::{Path, PathBuf};
 use std::process::Command;
