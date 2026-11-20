@@ -121,7 +121,7 @@ providers: {{}}
 
 /// How one start of the binary ended.
 enum Start {
-    /// Both listeners served; the process was then stopped with SIGTERM. Its whole output.
+    /// Both listeners served; the process was then stopped. Its whole output.
     Served(String),
     /// The process exited on its own: its exit code and its whole output.
     Exited(i32, String),
@@ -878,7 +878,7 @@ fn start_on_store(dir: &Path, name: &str) -> Start {
         &store.to_string(),
         &plugins_block(dir, &[]),
     );
-    start(dir, &config, name)
+    run(dir, &config, name, true)
 }
 
 /// plugins/install: "The engine enforces configured minimum versions and a per-plugin first-party
