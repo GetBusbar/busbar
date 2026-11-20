@@ -1201,9 +1201,9 @@ pub(crate) fn scan_plugin_repo(repo: &Path, vocab: &Vocab) -> Outcome {
 /// `plugin-boundary <repo-dir> [--words <file>]`: the plane names come from core's `plugins.yaml`.
 pub(crate) fn plugin_boundary(root: &Path, args: &[String]) -> Outcome {
     let dir = args
-        .iter()
-        .find(|arg| !arg.starts_with("--"))
-        .ok_or("plugin-boundary <repo-dir> [--words <file>]")?;
+        .first()
+        .filter(|arg| !arg.starts_with("--"))
+        .ok_or("plugin-boundary <repo-dir> [--words <file>]: the repo dir comes first")?;
     let yaml = std::fs::read_to_string(root.join("plugins.yaml"))
         .map_err(|error| format!("plugins.yaml: {error}"))?;
     let vocab = Vocab::new(&yaml, &extra_words(args)?);
