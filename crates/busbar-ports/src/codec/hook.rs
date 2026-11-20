@@ -98,7 +98,10 @@ pub fn encode_view(w: &mut impl Writer, v: &HookView<'_>) -> Result<(), Full> {
         budget(w, b)?;
     }
     if let Some(c) = v.conversation {
-        w.put_fact_text(abi::S_CONTENT_TYPE, CONVERSATION_TYPE)?;
+        w.put_fact_text(
+            abi::S_CONTENT_TYPE,
+            v.content_type.unwrap_or(CONVERSATION_TYPE),
+        )?;
         w.put(tag::CONTENT, c)?;
     }
     if let Some(b) = v.body {
@@ -340,6 +343,7 @@ mod tests {
             candidates: &cands,
             budgets: &budgets,
             conversation: Some(b"{\"messages\":[]}"),
+            content_type: None,
             body: Some(b"raw"),
             identity: None,
         };
@@ -451,6 +455,7 @@ mod tests {
             candidates: &[],
             budgets: &[],
             conversation: None,
+            content_type: None,
             body: None,
             identity: None,
         };
@@ -458,6 +463,31 @@ mod tests {
         encode_view(&mut w, &v).unwrap();
         let order: Vec<u16> = recs(w.as_bytes()).iter().map(|r| r.0).collect();
         assert_eq!(order, [tag::P_FIELD]);
+    }
+
+    /// E01 phase 2 item 5 (ARCH-E13): a plane's CONTENT goes to the hook under the type the plane
+    /// declared (S_CONTENT_TYPE), never as a conversation.
+    #[test]
+    fn a_plane_content_is_sent_under_its_declared_type() {
+        let v = HookView {
+            signals: &[],
+            fields: &[],
+            candidates: &[],
+            budgets: &[],
+            conversation: Some(b"<doc/>"),
+            content_type: Some("chat1"),
+            body: None,
+            identity: None,
+        };
+        let mut w = Reply::new();
+        encode_view(&mut w, &v).unwrap();
+        let all: Vec<_> = Records::new(w.as_bytes()).map(|r| r.unwrap()).collect();
+        let (head, kind) = all[0]
+            .pod_tail::<busbar_plugin_abi::records::FactTextRec>()
+            .unwrap();
+        assert_eq!((head.key, kind), (abi::S_CONTENT_TYPE, &b"chat1"[..]));
+        assert_eq!((all[1].tag, all[1].body), (tag::CONTENT, &b"<doc/>"[..]));
+        assert_eq!(all.len(), 2);
     }
 
     #[test]
@@ -471,6 +501,7 @@ mod tests {
             candidates: &[],
             budgets: &[],
             conversation: None,
+            content_type: None,
             body: Some(b"x"),
             identity: Some(ident.as_bytes()),
         };
@@ -490,6 +521,7 @@ mod tests {
             candidates: &[],
             budgets: &[],
             conversation: None,
+            content_type: None,
             body: None,
             identity: None,
         };

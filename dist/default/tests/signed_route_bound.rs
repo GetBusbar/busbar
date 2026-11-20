@@ -38,7 +38,9 @@ const WEBHOOK_ROUTE: u32 = 11;
 fn boot(tag: &str, upstream: &Scripted) -> Node {
     let b64 = base64::engine::general_purpose::STANDARD;
     let routes =
-        format!("  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [bound-signer] }}\n");
+        format!(
+        "  webhooks: {{ openai_responses: true }}\n  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [bound-signer] }}\n"
+    );
     llm_with(tag, upstream, None, &routes)
         .chain("[anonymous]")
         .staged_image("auth", WEBHOOK_SIGNATURE_IMAGE)
