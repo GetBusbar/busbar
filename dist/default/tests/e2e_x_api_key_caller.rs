@@ -211,7 +211,7 @@ mod e2e_x_api_key_caller {
         assert_eq!(
             one.status,
             200,
-            "GET /v1/models/{MODEL} beside x-api-key and Cookie finds it: {}",
+            "GET /v1/models/{GRANTED_POOL} beside x-api-key and Cookie finds it: {}",
             one.text()
         );
 
@@ -246,9 +246,9 @@ mod e2e_x_api_key_caller {
         let (node, _, scoped) = node("xkey-refused", far_end);
 
         for (method, path, body) in [
-            ("POST", "/v1/messages", message(MODEL)),
+            ("POST", "/v1/messages", message(GRANTED_POOL)),
             ("GET", "/v1/models", Vec::new()),
-            ("GET", "/v1/models/xkey-model", Vec::new()),
+            ("GET", "/v1/models/xkey-granted", Vec::new()),
         ] {
             let none = sdk(&node, method, path, None, &body);
             assert!(
@@ -277,7 +277,7 @@ mod e2e_x_api_key_caller {
             "POST",
             "/v1/messages",
             Some(&scoped.token),
-            &message(OTHER_MODEL),
+            &message(OTHER_POOL),
         );
         assert_eq!(
             refused.status,
@@ -295,7 +295,7 @@ mod e2e_x_api_key_caller {
             "POST",
             "/v1/messages",
             Some(&scoped.token),
-            &message(MODEL),
+            &message(GRANTED_POOL),
         );
         assert_eq!(
             granted.status,

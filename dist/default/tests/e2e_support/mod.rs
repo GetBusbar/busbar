@@ -897,15 +897,20 @@ pub async fn grpc_call(
     Ok(answer)
 }
 
+/// Who signs a SigV4 request, and for which region and service.
+#[derive(Debug, Clone)]
+pub struct SigV4 {
+    pub akid: String,
+    pub secret: String,
+    pub region: String,
+    pub service: String,
+}
+
 /// The headers of a SigV4-signed request (AWS Signature Version 4; `x-amz-content-sha256` signed):
 /// `authorization`, `x-amz-date` and `x-amz-content-sha256`, for `method host path?query body`
-/// signed at `epoch` seconds with this access key.
-#[allow(clippy::too_many_arguments)]
+/// signed at `epoch` seconds.
 pub fn sigv4_headers(
-    akid: &str,
-    secret: &str,
-    region: &str,
-    service: &str,
+    signer: &SigV4,
     method: &str,
     host: &str,
     path: &str,
@@ -913,6 +918,12 @@ pub fn sigv4_headers(
     body: &[u8],
     epoch: u64,
 ) -> Vec<(String, String)> {
+    let SigV4 {
+        akid,
+        secret,
+        region,
+        service,
+    } = signer;
     let (amzdate, datestamp) = amz_time(epoch);
     let payload_hash = hex::encode(busbar_contract::crypto::sha256(body));
     let signed_headers = "host;x-amz-content-sha256;x-amz-date";
