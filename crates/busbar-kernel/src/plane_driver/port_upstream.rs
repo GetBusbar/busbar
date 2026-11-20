@@ -24,9 +24,9 @@ use busbar_contract::transport::fields::lines;
 use busbar_kernel_egress::ports::Outcome;
 use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
 use busbar_plugin_abi::plane::{
-    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
-    P_HEAD, P_TRAILERS, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER, W_MODEL, W_STICKY,
-    W_STREAM, W_UPSTREAM,
+    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_RETRY_ELSEWHERE, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK,
+    P_BODY, P_END, P_ERROR, P_HEAD, P_TRAILERS, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER,
+    W_MODEL, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
@@ -85,6 +85,11 @@ impl Wants {
                 (W_CAPABILITY, FactVal::Text(t)) => wants.capability = Some(t.clone()),
                 (W_MAX_TOKENS, FactVal::U(n)) => wants.max_tokens = Some(*n),
                 (W_UPSTREAM, FactVal::Text(t)) => wants.upstream = Some(t.clone()),
+                (W_NEEDS, FactVal::Text(t)) => {
+                    if let Some(need) = Need::read(t) {
+                        wants.raise(need);
+                    }
+                }
                 (W_STICKY, FactVal::Text(t)) if t.len() <= STICKY_MAX => {
                     wants.sticky = Some(t.clone());
                 }
@@ -97,6 +102,29 @@ impl Wants {
         wants.member = wants.member.or(legacy_member);
         wants.sticky = wants.sticky.or(legacy_sticky);
         wants
+    }
+
+    /// Holds `need`: a name already needed holds the stricter of the two, a new name joins the needs.
+    pub fn raise(&mut self, need: Need) {
+        match self.needs.iter_mut().find(|held| held.name == need.name) {
+            Some(held) => held.at_least = held.at_least.max(need.at_least),
+            None => self.needs.push(need),
+        }
+    }
+}
+
+impl Need {
+    /// One W_NEEDS text, `<want-key>=<decimal u64>`; `None` for any other shape.
+    #[must_use]
+    pub fn read(text: &str) -> Option<Self> {
+        let (name, least) = text.split_once('=')?;
+        if name.is_empty() || least.is_empty() || !least.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(Self {
+            name: name.into(),
+            at_least: least.parse().ok()?,
+        })
     }
 }
 
@@ -454,6 +482,9 @@ struct Fed {
     gone: bool,
     /// What the answers asked of a message exchange (an upgrade session's; empty for every other).
     asked: super::port_duplex::Asked,
+    /// The needs the answers stated beside their verdict (W_NEEDS): raised for the later members when the
+    /// attempt failed FC_RETRY_ELSEWHERE.
+    needs: Vec<Need>,
 }
 
 fn failing(attempt: Option<&AttemptItem>) -> bool {
@@ -474,6 +505,15 @@ async fn step<K: Calls + ?Sized>(
         fed.asked.take(&mut answer);
     }
     fed.client.extend(answer.client);
+    fed.needs.extend(
+        answer
+            .facts
+            .iter()
+            .filter_map(|(key, value)| match (*key, value) {
+                (W_NEEDS, FactVal::Text(text)) => Need::read(text),
+                _ => None,
+            }),
+    );
     if answer.attempt.is_some() {
         fed.attempt = answer.attempt;
     }
@@ -609,9 +649,11 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     }
     let mut attempts = 0_u32;
     let mut local_quota = false;
+    // The wants the later members are walked under, once an FC_RETRY_ELSEWHERE failure raised a need.
+    let mut raised: Option<Wants> = None;
     routed(effects, None);
     loop {
-        let Some(member) = members.next(wants).await else {
+        let Some(member) = members.next(raised.as_ref().unwrap_or(wants)).await else {
             return Ok(Attempted::Exhausted {
                 attempts,
                 local_quota,
@@ -629,7 +671,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             class: FC_SERVER,
             retry_after_s: 0,
         };
-        let fed = if task.selected_attempts() {
+        let mut fed = if task.selected_attempts() {
             let Some(prepared) =
                 task.prepare_selected(&member, attempts, dialect, model, effects)?
             else {
@@ -711,6 +753,14 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                     retry_after_s: a.retry_after_s,
                 },
             );
+            // This member cannot serve the request and another may: the need it stated is the one the
+            // later members must meet. A need beside any other failure raises nothing.
+            if a.class == FC_RETRY_ELSEWHERE && !fed.needs.is_empty() {
+                let later = raised.get_or_insert_with(|| wants.clone());
+                for need in std::mem::take(&mut fed.needs) {
+                    later.raise(need);
+                }
+            }
             continue;
         }
         task.served_attempt()?;
