@@ -301,6 +301,17 @@ impl RequestRoutes {
             .is_some_and(|catalog| !catalog.pools().is_empty())
     }
 
+    /// Whether this seat's one walk holds any member to route to, whichever source lent it (the
+    /// registration walk, a member group or, until its planes register their members, the provider
+    /// catalog). The generic successor of [`Self::routes_models`].
+    #[must_use]
+    pub fn walks_any_member(&self) -> bool {
+        let held = |lanes: &Arc<[Text]>| !lanes.is_empty();
+        self.catalog_lanes.iter().any(|(_, lanes)| held(lanes))
+            || self.registration_lanes.iter().any(|(_, lanes)| held(lanes))
+            || self.section_lanes.iter().any(|(_, lanes)| held(lanes))
+    }
+
     /// Whether `key` may use the operator domain `name` (K2). A declared kind checks the
     /// key's grant of that kind. With no declared kind, a keyed unit is admitted only by an
     /// unrestricted key or by its own non-empty authorized selection, which then narrows
