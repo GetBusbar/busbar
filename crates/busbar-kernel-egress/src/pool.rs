@@ -36,6 +36,10 @@ pub struct Member {
     /// The largest request this member accepts, where it declares one. The walk reads it only to
     /// exclude the members that share or undercut a limit that has just refused a request.
     pub context_max: Option<u64>,
+    /// The member's capacities, from the operator's `capacity.<name>=<decimal>` tags: what a plane's
+    /// needs (`W_NEEDS`) are compared with. Core reads each name as opaque text, never what it measures.
+    /// Shared: a member copied into a shaped pick copies no capacity.
+    pub capacity: std::sync::Arc<[(Box<str>, u64)]>,
     /// The lane this member is priced on, as the verify step sealed it.
     pub lane: Option<busbar_contract::LaneId>,
     /// Through this pool the member is reached with the caller's own credential (the pool's
@@ -145,6 +149,18 @@ impl QueueDepth {
             }) {
             Ok(before) | Err(before) => step(before),
         }
+    }
+}
+
+impl Member {
+    /// Whether this member carries capacity `name` at or above `at_least` (a plane's need, `W_NEEDS`). A
+    /// member that states no capacity of the name never meets a need of it.
+    #[must_use]
+    #[inline]
+    pub fn carries(&self, name: &str, at_least: u64) -> bool {
+        self.capacity
+            .iter()
+            .any(|(held, amount)| **held == *name && *amount >= at_least)
     }
 }
 

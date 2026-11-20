@@ -612,19 +612,6 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The declared aggregate byte bound of an Inspect request header, read without decoding the
-/// rest; `None` unless `bytes` is exactly an Inspect request in this codec's layout.
-pub(crate) fn inspect_allocation_bound(bytes: &[u8]) -> Option<usize> {
-    if bytes.len() != 24
-        || bytes.get(..8) != Some(MAGIC.as_slice())
-        || bytes.get(8..12) != Some(VERSION.to_le_bytes().as_slice())
-        || bytes.get(12..16) != Some([1, 0, 0, 0].as_slice())
-    {
-        return None;
-    }
-    Some(u32::from_le_bytes(bytes[20..24].try_into().ok()?) as usize)
-}
-
 /// Encode one exact request in protected ownership with aggregate allocation limits.
 pub fn encode_request<O>(request: &Request<O>, bounds: Bounds) -> Result<Secret<Vec<u8>>, Error> {
     let tag = match request {
