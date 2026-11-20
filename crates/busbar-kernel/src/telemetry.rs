@@ -372,11 +372,12 @@ pub fn pool_queued_on(pool_label: &str, depth: i64) {
         .unwrap_or_else(|p| p.into_inner())
         .get(pool_label)
         .map(Arc::clone);
-    let pool = match kept {
-        Some(pool) => pool,
-        None => crate::cold::host::telemetry_pool_label(pool_label),
-    };
-    metrics::gauge!(crate::snapshot::POOL_QUEUED, "pool" => pool).set(depth as f64);
+    match kept {
+        Some(pool) => {
+            metrics::gauge!(crate::snapshot::POOL_QUEUED, "pool" => pool).set(depth as f64);
+        }
+        None => crate::cold::host::telemetry_pool_queued_first(pool_label, depth),
+    }
 }
 
 pub fn translation(from: &str, to: &str) {
