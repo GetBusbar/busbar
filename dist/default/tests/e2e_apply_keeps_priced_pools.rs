@@ -292,7 +292,7 @@ fn assert_same_as_boot(node: &Node, logged_before: usize, booted: &str, phase: &
 }
 
 #[test]
-fn an_applied_booted_config_keeps_serving_and_pricing_its_models_and_pools() {
+fn e2e_apply_keeps_priced_pools_served_and_priced_as_booted() {
     assert_eq!(per_call(), 38_000, "the fixture's own arithmetic");
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
     let node = Deployment::new("apply-keeps-pools")
