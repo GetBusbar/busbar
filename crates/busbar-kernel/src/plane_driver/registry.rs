@@ -110,12 +110,16 @@ pub struct DescribedPlane<'a> {
     /// The scope kinds its routes state (each route's walk kind) and those it checks
     /// (`D_CHECKED_KIND`), distinct, in declared order. The first names one registration.
     pub kinds: &'a [&'a str],
-    /// Its declared usage classes (`D_USAGE_CLASS`), in declared order.
-    pub classes: &'a [&'a str],
+    /// Its declared usage classes (`D_USAGE_CLASS`), in declared order, each with the unit family
+    /// its declared unit counts in.
+    pub classes: &'a [BillableClassOf<'a>],
     /// Whether it declared legacy names (`D_LEGACY_CLASS`): the plane an unqualified 1.5.5 lane
     /// belongs to, so the fallback plane.
     pub legacy: bool,
 }
+
+/// One declared usage class of a [`DescribedPlane`]: `(class, unit family)`.
+pub type BillableClassOf<'a> = (&'a str, &'a str);
 
 fn leaked(text: &str) -> &'static str {
     Box::leak(Box::from(text))
@@ -124,16 +128,24 @@ fn leaked(text: &str) -> &'static str {
 /// [`DescribedPlane`]'s registry row, made once per admitted plane image at start. The row's hooks
 /// are inert: a described plane is served through its port seat, never through a registry hook.
 /// The noun one registration is called by (in a not-found answer, an audit action and resource)
-/// is the plane's first declared scope kind, else its section. Of its usage classes, the fee
-/// units core counts (`per_request`, `per_session`) are its fee units; the money it bills is
-/// judged from its describe by `config_validate::declared_units`, so the row states no billable
-/// class of its own (one judgement per card, never two).
+/// is the plane's first declared scope kind, else its section. Every declared usage class is a
+/// billable class of the row (its `rate_card` units are judged against them like any plane's), and
+/// of them the fee units core counts (`per_request`, `per_session`) are its fee units.
 #[must_use]
 pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
     let noun = leaked(plane.kinds.first().copied().unwrap_or(plane.section));
     let fee_units: &'static [&'static str] = [PER_REQUEST, PER_SESSION]
         .into_iter()
-        .filter(|unit| plane.classes.contains(unit))
+        .filter(|unit| plane.classes.iter().any(|(class, _)| class == unit))
+        .collect::<Vec<_>>()
+        .leak();
+    let billable_classes: &'static [BillableClass] = plane
+        .classes
+        .iter()
+        .map(|(class, family)| BillableClass {
+            class: leaked(class),
+            family: leaked(family),
+        })
         .collect::<Vec<_>>()
         .leak();
     let scope_kinds: &'static [&'static str] = plane
@@ -153,7 +165,7 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
         signing_domain: None,
         signing_kid_prefix: None,
         owned_config_sections: &[],
-        billable_classes: &[],
+        billable_classes,
         class_parents: &[],
         fee_units,
         metric_families: &[],

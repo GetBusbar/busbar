@@ -216,6 +216,27 @@ fn fee_lane_measurement_kind(plane: &str) -> Option<&str> {
     rest.get(..length)
 }
 
+/// Which per-request fee a signed correction names ([`RateCard::fee_corrected`]): the flat card's
+/// (1.5.5's `per_request_fee:`), or one plane's own `fees.per_request`, by plane key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeeTarget<'p> {
+    /// The flat card's fee.
+    Flat,
+    /// The fee of the plane with this key.
+    Plane(&'p str),
+}
+
+/// Why a signed fee correction names no fee the card holds: correcting it would change nothing
+/// any request is charged, so it is refused rather than recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeeRefused {
+    /// The card has no flat card, no flat fee, and prices its planes alone (a current card): its
+    /// per-request fees are its planes', so the correction must name the plane.
+    NoFlatFee,
+    /// The card holds neither a card nor fees for the plane named.
+    NoPlane,
+}
+
 /// One plane's configured fees, in minor units (#44: `fees = { per_request | per_session }`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PlaneFees {

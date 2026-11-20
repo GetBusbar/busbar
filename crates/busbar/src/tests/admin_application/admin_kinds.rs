@@ -340,10 +340,16 @@ async fn describe_is_closed() {
         "a core instance's facts are its state"
     );
     assert!(routing.body["plugin"].is_null());
-    for section in ["models", "providers", "pools"] {
+    assert!(
+        routing.body["config"].get("providers").is_some(),
+        "core/routing holds `providers`, where GET /providers moved: {}",
+        routing.text
+    );
+    // ROOT-TERM-CUT: models and pools are the llm plane's own block, never core configuration.
+    for section in ["models", "pools"] {
         assert!(
-            routing.body["config"].get(section).is_some(),
-            "core/routing holds `{section}`, where GET /{section} moved: {}",
+            routing.body["config"].get(section).is_none(),
+            "core/routing names no plane key `{section}`: {}",
             routing.text
         );
     }
@@ -399,6 +405,10 @@ async fn kinds_revision_moves_on_instance_change() {
         etag_of(&limits_before, "limits"),
         etag_of(&limits_after, "limits"),
         "the reconfigured instance's ETag moves"
+    );
+    assert!(
+        etag_of(&limits_before, "ledger").is_some(),
+        "the untouched instance is listed with its ETag"
     );
     assert_eq!(
         etag_of(&limits_before, "ledger"),
