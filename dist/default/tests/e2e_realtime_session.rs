@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use busbar_contract::json::{self, json, JsonValueTrait as _, Value};
 use e2e_support::{
-    bearer, realtime, streams_section, Deployment, Key, Node, WAIT, WS_TRANSPORT_IMAGE,
+    bearer, realtime, realtime_section, Deployment, Key, Node, WAIT, WS_TRANSPORT_IMAGE,
 };
 use futures::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -232,7 +232,7 @@ fn boot(tag: &str, provider: u16) -> Node {
         // The fake provider is plaintext `ws://` on loopback: only the streaming plane's own
         // audited acceptance admits that dial (configuration.md, "The plaintext rule"; no
         // loopback exemption).
-        .section(&streams_section(
+        .section(&realtime_section(
             "  insecure_transport: { accept: plaintext, reason: \"loopback test provider\" }\n",
         ))
         .boot()
