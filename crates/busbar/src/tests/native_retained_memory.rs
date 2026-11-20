@@ -5,7 +5,9 @@
 //! memory. Driven on the shared native-listener fixture (`native_listener_fixture.rs`): the real
 //! native data listener, the application Store (a separately built image whose rows live outside
 //! this process's allocator), its money book and the linked LLM plane serving one priced model
-//! from a kept-alive loopback upstream, under one minted key.
+//! from a kept-alive loopback upstream, called by the anonymous caller granted its one pool (the
+//! keyed fixture, `with_native_fixture_serving`, is refused at boot on the line by BUSBAR-3115:
+//! no admin credential can mint a key).
 //!
 //! The 50,000-call soak of CHAT-8K-CAP (`wip/CHAT-8K-CAP-soak`) measured the node's resident
 //! memory growing about 2 KB a call, against the soak's bound of 8 MiB over 40,000 calls (under
@@ -18,10 +20,12 @@
 
 use super::*;
 
-use crate::native_listener_fixture::{with_native_fixture_serving, NativeFixture, RateCard};
+use crate::native_listener_fixture::{with_native_fixture, Deployment, NativeFixture, RateCard};
 
 /// The model the fixture's plane serves, the only lane the card prices.
 const MODEL: &str = "fixture-model";
+/// The deployment's one pool, the anonymous caller's whole grant.
+const POOL: &str = "retained";
 /// The calls before the first reading: past the audit ring (`AUDIT_RING`, 1,024 records), the
 /// largest bounded structure a served call adds one entry to.
 const WARM: usize = 1_200;
@@ -88,6 +92,24 @@ async fn kept_alive_upstream() -> String {
     url
 }
 
+/// [`MODEL`] on the loopback `upstream` (plaintext, under the plane's own audited acceptance),
+/// priced by `card`, in the pool [`POOL`], which is the anonymous caller's whole grant.
+fn deployment(card: RateCard, upstream: &str) -> Deployment {
+    Deployment {
+        card,
+        sections: format!(
+            "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ \
+             allowed_pools: [{POOL}] }}\nproviders:\n  upstream:\n    api_key: none\npools:\n  \
+             models:\n    {MODEL}:\n      provider: upstream\n  insecure_transport: {{ accept: \
+             plaintext, reason: \"loopback scripted upstream\" }}\n  {POOL}:\n    members:\n      \
+             - {{ model: {MODEL} }}\n"
+        ),
+        catalog: format!(
+            "upstream:\n  protocol: openai\n  base_url: {upstream:?}\n  error_map: {{}}\n"
+        ),
+    }
+}
+
 /// The process's live heap bytes, as the counting allocator sees them.
 fn live_heap() -> i128 {
     let stats = crate::GLOBAL.stats();
@@ -95,20 +117,18 @@ fn live_heap() -> i128 {
         + stats.bytes_reallocated as i128
 }
 
-/// `calls` priced chat calls on `key`, [`CLIENTS`] at a time; every one is answered 200.
-async fn serve(client: &reqwest::Client, addr: std::net::SocketAddr, key: &str, calls: usize) {
+/// `calls` priced anonymous chat calls on [`POOL`], [`CLIENTS`] at a time; every one is answered 200.
+async fn serve(client: &reqwest::Client, addr: std::net::SocketAddr, calls: usize) {
     let mut clients = tokio::task::JoinSet::new();
     for lane in 0..CLIENTS {
         let client = client.clone();
-        let key = key.to_owned();
         let share = calls / CLIENTS + usize::from(lane < calls % CLIENTS);
         clients.spawn(async move {
             for _ in 0..share {
                 let response = client
                     .post(format!("http://{addr}/v1/chat/completions"))
-                    .bearer_auth(&key)
                     .json(&serde_json::json!({
-                        "model": MODEL,
+                        "model": POOL,
                         "messages": [{"role": "user", "content": "hi"}],
                     }))
                     .send()
@@ -163,8 +183,7 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
         } } }),
         per_request_fee: 0,
     };
-    with_native_fixture_serving(card, MODEL, &upstream, |fixture| async move {
-        let key = fixture.mint("rss-per-call").await;
+    with_native_fixture(deployment(card, &upstream), |fixture| async move {
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
         let client = reqwest::Client::builder()
@@ -172,9 +191,9 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
             .build()
             .expect("the client builds");
 
-        serve(&client, addr, &key, WARM).await;
+        serve(&client, addr, WARM).await;
         let (warm, warm_settled) = settled_heap(&fixture).await;
-        serve(&client, addr, &key, CALLS).await;
+        serve(&client, addr, CALLS).await;
         let (last, last_settled) = settled_heap(&fixture).await;
 
         let per_call = (last - warm) / CALLS as i128;
