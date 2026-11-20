@@ -1411,4 +1411,66 @@ mod driven {
         assert!(!conn.live(), "a closed session carries no other exchange");
         assert!(!conn.reusable(), "and is never lent");
     }
+
+    /// The same over TLS (CIMD-TLS-FETCH, the issuer's client metadata document fetch): the far end's
+    /// whole answer and its close_notify arrive in one read, so the session's CLOSE and the far end's
+    /// authenticated end are met in one feed. The session that closed with its answer is not handed
+    /// that end; the answer is read whole, never failed as "a call after the session was over".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tls_answer_whose_session_closes_with_it_is_read_whole_past_its_close_notify() {
+        let pki = pki();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
+        let addr = listener.local_addr().expect("its address");
+        let config = pki.server();
+        let far = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().expect("the dial");
+            let mut tls = rustls::ServerConnection::new(config).expect("a session");
+            {
+                let mut secure = rustls::Stream::new(&mut tls, &mut tcp);
+                assert_eq!(read_head(&mut secure), REQUEST);
+            }
+            // The answer and the close_notify are queued together and written as one run.
+            tls.writer()
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("the answer");
+            tls.send_close_notify();
+            let mut run = Vec::new();
+            while tls.wants_write() {
+                tls.write_tls(&mut run).expect("the records");
+            }
+            tcp.write_all(&run)
+                .expect("the answer and its close_notify");
+            tcp.flush().expect("flushed");
+        });
+        let mut conn = dial(
+            &format!("https://localhost:{}/", addr.port()),
+            addr,
+            Some(pki.client()),
+            HANG,
+            None,
+        );
+        until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the handshake ends");
+        framed(&mut conn, closing_after_its_answer);
+        let stream = sent(&mut conn).await;
+        // The answer, its close_notify and the carrier's end are all on the socket before the first read.
+        far.join().expect("the far end");
+        let mut buf = [0_u8; 64];
+        let head = piece(&mut conn, stream, &mut buf)
+            .await
+            .expect("the head the session closed with is read");
+        assert_eq!(
+            (head.kind, head.status_code, head.len),
+            (PieceKind::Fields, Some(204), 0),
+            "one empty Fields piece with its status"
+        );
+        let end = piece(&mut conn, stream, &mut buf)
+            .await
+            .expect("the answer completes");
+        assert_eq!(end.kind, PieceKind::Completion);
+        assert_eq!(conn.cause(), None, "nothing failed");
+        assert!(!conn.live(), "a closed session carries no other exchange");
+        assert!(!conn.reusable(), "and is never lent");
+    }
 }
