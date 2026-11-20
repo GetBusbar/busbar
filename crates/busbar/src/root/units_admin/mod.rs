@@ -849,7 +849,40 @@ impl busbar_core_admin::Governance for CoreGovernance {
         _admin: &busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
         request: &[u8],
     ) -> Result<AdminAnswer, busbar_core_admin::GovernanceError> {
-        let _effect = if matches!(verb, KernelVerb::AmendRateHistory | KernelVerb::Adjust) {
+        if verb == KernelVerb::AmendRateHistory {
+            // A back-dated correction out-ranks the entries before it, so a retry after a lost
+            // answer must be answered the first answer: never a second correction, nor the stale
+            // rates re-asserted over a newer one. Replayed inside the wrapper; effect admission
+            // only for a correction that runs, so a replay is answered without being re-admitted.
+            return bound::replayable(
+                &self.replays,
+                self.replay_store.as_ref(),
+                bound::ReplayScope {
+                    verb,
+                    actor: &self.attribution.principal,
+                },
+                &self.request,
+                request,
+                self.amendments.as_deref(),
+                bound::ReplayContext::None,
+                || async {
+                    let _effect = match self.admit_effect().await {
+                        Ok(guard) => guard,
+                        Err(answer) => return Ok(bound::EffectAnswer::unapplied(answer)),
+                    };
+                    amend_rate_history_outcome(
+                        self.history,
+                        self.amendments.as_deref(),
+                        request,
+                        self.request.at(),
+                        &self.attribution,
+                    )
+                    .await
+                },
+            )
+            .await;
+        }
+        let _effect = if verb == KernelVerb::Adjust {
             match self.admit_effect().await {
                 Ok(guard) => guard,
                 Err(answer) => return Ok(answer),
@@ -857,16 +890,6 @@ impl busbar_core_admin::Governance for CoreGovernance {
         } else {
             None
         };
-        if verb == KernelVerb::AmendRateHistory {
-            return amend_rate_history_effect(
-                self.history,
-                self.amendments.as_deref(),
-                request,
-                self.request.at(),
-                &self.attribution,
-            )
-            .await;
-        }
 
         if verb == KernelVerb::Adjust {
             let scope = match self.granted {
@@ -1205,6 +1228,8 @@ fn already_applied(
     })
 }
 
+/// [`amend_rate_history_outcome`]'s answer alone, outside the replay wrapper.
+#[cfg(test)]
 async fn amend_rate_history_effect(
     history: &crate::root::kernel::RootHistory,
     journal: Option<&AmendmentJournal>,
@@ -1212,6 +1237,23 @@ async fn amend_rate_history_effect(
     arrival_secs: u64,
     attribution: &AmendAttribution,
 ) -> Result<AdminAnswer, busbar_core_admin::GovernanceError> {
+    amend_rate_history_outcome(history, journal, body, arrival_secs, attribution)
+        .await
+        .map(|outcome| outcome.answer)
+}
+
+/// `POST /ledger/amend-rate-history`: the answer, and whether the correction was appended, which
+/// [`bound::replayable`] keeps under the request's `Idempotency-Key`. A refusal (`Err`, or a journal
+/// that would not admit the record) appended nothing, so its key is released; an appended
+/// correction's answer is kept, also the one whose record is sealed and not yet acknowledged, so
+/// a retry is answered it and never appends a second correction.
+async fn amend_rate_history_outcome(
+    history: &crate::root::kernel::RootHistory,
+    journal: Option<&AmendmentJournal>,
+    body: &[u8],
+    arrival_secs: u64,
+    attribution: &AmendAttribution,
+) -> Result<bound::EffectAnswer, busbar_core_admin::GovernanceError> {
     use busbar_contract::digest::sha256;
     use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
     use busbar_core_admin::GovernanceError;
@@ -1337,7 +1379,9 @@ async fn amend_rate_history_effect(
 
     if let Some(journal) = journal {
         if let Err(why) = journal.admit().await {
-            return Ok(bound::journal_unavailable(&why));
+            return Ok(bound::EffectAnswer::unapplied(bound::journal_unavailable(
+                &why,
+            )));
         }
     }
     let sealed_at = Mutex::new(None);
@@ -1439,9 +1483,13 @@ async fn amend_rate_history_effect(
     let sealed_position = *sealed_at.lock().unwrap_or_else(|p| p.into_inner());
     if let (Some(node_seq), Some(journal)) = (sealed_position, journal) {
         if let Err(why) = journal.acked(node_seq).await {
-            return Ok(bound::journal_unavailable(&format!(
-                "the correction is sealed at journal position {node_seq} and not yet kept by the \
-                 store: {why}; do not re-submit"
+            // The correction is already in the history: keep this answer under the key, so a
+            // retry is told the same and appends nothing.
+            return Ok(bound::EffectAnswer::applied(bound::journal_unavailable(
+                &format!(
+                    "the correction is sealed at journal position {node_seq} and not yet kept by \
+                     the store: {why}; do not re-submit"
+                ),
             )));
         }
     }
@@ -1461,7 +1509,7 @@ async fn amend_rate_history_effect(
     out.push_str(",\"reason_sha256\":");
     json_string(&hex::encode(reason_hash), &mut out);
     out.push('}');
-    Ok(json_answer(out.into_bytes()))
+    Ok(bound::EffectAnswer::applied(json_answer(out.into_bytes())))
 }
 
 /// Who asked for a correction — the fact the verbs unit resolved at Route and the durable amendment
