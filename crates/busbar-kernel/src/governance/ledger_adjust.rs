@@ -18,18 +18,8 @@ fn adjustment_slot(key_id: &str, lane: &str, era: impl Into<RawRateEra>) -> Stri
     ledger_off_path::ledger_adjust_slot(key_id, lane, &era_tag(era.into()))
 }
 
-#[must_use]
-pub fn metering_lane<'a>(model: &'a str, provider: &str) -> std::borrow::Cow<'a, str> {
-    if model.contains(PLANE_LANE_SEP) {
-        return std::borrow::Cow::Borrowed(model);
-    }
-    match crate::plane_driver::registry::plane_decl_for(provider) {
-        Some(decl) if !decl.fallback => {
-            std::borrow::Cow::Owned(ledger_off_path::ledger_adjust_plane_lane(decl.key, model))
-        }
-        _ => std::borrow::Cow::Borrowed(model),
-    }
-}
+// Read only off the request path (operator adjustments, the admin usage view).
+pub use crate::off_path::governance::ledger::metering_lane;
 
 /// Whether a metering row of `model` served by `provider` is on `lane`, as [`metering_lane`]
 /// names a row's lane. Compared where the parts lie: a named plane's lane (`plane SEP model`) is
@@ -265,28 +255,6 @@ impl GovState {
         })
     }
 
-    pub async fn adjust_usage_async(
-        &self,
-        cost: &crate::cost::CostModel,
-        adj: &Adjustment<'_>,
-    ) -> RecordStoreResult<Result<(), AdjustRefused>> {
-        let delta = ledger_off_path::ledger_adjust_whole_delta(adj.delta);
-        self.adjust_usage_exact_async(
-            cost,
-            &Adjustment {
-                key_id: adj.key_id,
-                pool: adj.pool,
-                model: adj.model,
-                entry_era: adj.entry_era,
-                entry_id: adj.entry_id,
-                card_epoch_ms: adj.card_epoch_ms,
-                delta: &delta,
-                now: adj.now,
-            },
-        )
-        .await
-    }
-
     pub async fn adjust_usage_exact_async(
         &self,
         cost: &crate::cost::CostModel,
@@ -341,15 +309,6 @@ impl GovState {
 
         let day = crate::governance::metering_bucket(epoch);
         self.correct_usage(cost, adj, day, action_id).await
-    }
-
-    pub async fn usage_adjustments_async(
-        &self,
-        day: u64,
-    ) -> RecordStoreResult<Vec<UsageAdjustment>> {
-        ledger_off_path::ledger_adjust_whole_adjustments(
-            self.usage_adjustments_exact_async(day).await?,
-        )
     }
 
     pub async fn usage_adjustments_exact_async(
