@@ -304,7 +304,10 @@ impl Effects for Observed<'_> {
             let mut facts = call::StageFacts::new();
             facts.push((abi::S_STAGE, FactVal::U(abi::STAGE_ROUTING)));
             facts.push((abi::S_ATTEMPT, FactVal::U(attempt.into())));
+            // The attempt's member: S_STAGE_MEMBER is the generic view's fact; S_STAGE_MODEL
+            // carries the same name for a hook built before it, until E01 phase 2 retires it.
             facts.push((abi::S_STAGE_MODEL, FactVal::Text(model.into())));
+            facts.push((abi::S_STAGE_MEMBER, FactVal::Text(model.into())));
             if let Some(remaining) = remaining {
                 facts.push((abi::S_REMAINING_CANDIDATES, FactVal::U(remaining as u64)));
             }
