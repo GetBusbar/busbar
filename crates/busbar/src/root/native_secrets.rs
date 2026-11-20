@@ -76,13 +76,6 @@ impl NativeSecrets {
             sources: grammar.secret_sources.clone(),
             linked: names_of(linked.collect()),
             settings: names_of(settings.collect()),
-        })));|(_, source)| linked.contains(source.identity.as_str()))
-            .map(|(name, _)| name.clone())
-            .collect();
-        self.admitted.store(Some(Arc::new(Admitted {
-            sugars: grammar.sugars.clone(),
-            sources: grammar.secret_sources.clone(),
-            linked: names,
         })));
     }
 
