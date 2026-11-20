@@ -62,7 +62,7 @@ pub fn fallback_pools_authorized(
 
 /// `, scope 'pool:<p>'` when a limit is scoped to one member group, nothing otherwise: the grant grammar's
 /// `<kind>:<value>` form, so the text names a scope and no plane.
-struct LimitScope<'a>(&'a Option<String>);
+struct LimitScope<'a>(&'a Option<busbar_contract::kept::Text>);
 
 impl std::fmt::Display for LimitScope<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

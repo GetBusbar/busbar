@@ -157,13 +157,13 @@ enum Held<'r> {
 
 /// Immutable route metadata from root's selected generation. It grants no unit authority.
 pub struct RequestRoutes {
-    identity: Arc<()>,
-    instance: String,
+    pub(crate) identity: Arc<()>,
+    pub(crate) instance: String,
     scope_kind: Option<Arc<str>>,
-    catalog: Option<Arc<CatalogPlan>>,
-    registration: Option<Arc<SeatPool>>,
+    pub(crate) catalog: Option<Arc<CatalogPlan>>,
+    pub(crate) registration: Option<Arc<SeatPool>>,
     registrations: Option<Arc<crate::upstreams::ConfiguredUpstreams>>,
-    section_pools: BTreeMap<String, SectionPool>,
+    pub(crate) section_pools: BTreeMap<String, SectionPool>,
     /// The catalog's walks, in `catalog.pools()` order, each with its members' qualified names.
     catalog_lanes: Vec<WalkLanes>,
     /// The registration pool with its members' qualified names.
@@ -173,7 +173,7 @@ pub struct RequestRoutes {
     member_lanes: Vec<Arc<[Text]>>,
     /// The section pools, in `section_pools` order, each with its members' qualified names
     /// (index for index with the pool's `members`).
-    section_lanes: Vec<WalkLanes>,
+    pub(crate) section_lanes: Vec<WalkLanes>,
 }
 impl RequestRoutes {
     pub fn new(
@@ -567,33 +567,64 @@ impl RequestAllocation {
         asked: &RequestDomain,
     ) -> Option<(RequestDomain, String)> {
         let governance = self.downgrades.as_ref()?;
-        let selection = self.selection.as_deref();
-        let mut walked = vec![asked.name().to_owned()];
-        let mut moved: Option<(RequestDomain, String)> = None;
-        loop {
-            let at = moved.as_ref().map_or(asked, |(domain, _)| domain);
-            let pool = format!("{}{PLANE_LANE_SEP}{}", routes.instance, at.name());
-            let Some(to) = governance.budget_downgrade(&self.cost, &self.key, &pool, self.arrived)
-            else {
-                break;
-            };
-            if walked.contains(&to) {
-                break;
-            }
-            let Ok((next, next_walk)) = routes.resolve(Some(&to)) else {
-                break;
-            };
-            if walked.iter().any(|name| name == next.name())
-                || !routes
-                    .walk_grants(&self.key, selection, &next)
-                    .contains_key(next_walk.as_str())
-            {
-                break;
-            }
-            walked.push(next.name().to_owned());
-            moved = Some((next, next_walk));
+        let walked = Walked {
+            name: asked.name(),
+            before: None,
+        };
+        self.downgrade_hop(governance, routes, asked, &walked)
+    }
+
+    /// One hop of [`Self::downgraded`]'s chain from `at`, then the hops after it: the pool the
+    /// chain ends on, or `None` when it stays at `at`. The pools already walked are the frames
+    /// of this recursion (`walked`), one per hop, so the chain copies no name.
+    fn downgrade_hop(
+        &self,
+        governance: &GovState,
+        routes: &RequestRoutes,
+        at: &RequestDomain,
+        walked: &Walked<'_>,
+    ) -> Option<(RequestDomain, String)> {
+        let pool = format!("{}{PLANE_LANE_SEP}{}", routes.instance, at.name());
+        let to = governance.budget_downgrade(&self.cost, &self.key, &pool, self.arrived)?;
+        if walked.holds(&to) {
+            return None;
         }
-        moved
+        let (next, next_walk) = routes.resolve(Some(to.as_str())).ok()?;
+        if walked.holds(next.name())
+            || !routes
+                .walk_grants(&self.key, self.selection.as_deref(), &next)
+                .contains_key(next_walk.as_str())
+        {
+            return None;
+        }
+        let here = Walked {
+            name: next.name(),
+            before: Some(walked),
+        };
+        match self.downgrade_hop(governance, routes, &next, &here) {
+            Some(further) => Some(further),
+            None => Some((next, next_walk)),
+        }
+    }
+}
+
+/// The pools a downgrade chain has walked, newest first: each hop's frame holds its own name and
+/// the hops before it.
+struct Walked<'a> {
+    name: &'a str,
+    before: Option<&'a Walked<'a>>,
+}
+
+impl Walked<'_> {
+    fn holds(&self, name: &str) -> bool {
+        let mut walked = Some(self);
+        while let Some(hop) = walked {
+            if hop.name == name {
+                return true;
+            }
+            walked = hop.before;
+        }
+        false
     }
 }
 impl Drop for RequestAllocation {

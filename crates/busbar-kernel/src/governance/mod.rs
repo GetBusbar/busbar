@@ -638,7 +638,8 @@ use crate::off_path::governance::test_recorders::whole_counts;
 
 /// Why an admission was refused by the group limit chain - carried to ingress so the rejection
 /// NAMES the exact blocking bucket (group + metric + window). Built only on the rejection path
-/// (cold), so the owned Strings are off the admit hot path.
+/// (cold). Every name is the cost model's shared text, or the key's own name for a refusal that
+/// names the key's bucket or group: a refusal copies no configured name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LimitBlocked {
     /// A specific limit bucket blocked: the owning group, the metric (`requests` | `tokens` |
@@ -647,22 +648,22 @@ pub enum LimitBlocked {
     /// traffic is capped), and - for a windowed limit - the seconds until its window rolls
     /// (`None` for `total`, which never rolls).
     Limit {
-        group: String,
+        group: Text,
         metric: &'static str,
         window: Option<&'static str>,
-        scope: Option<String>,
+        scope: Option<Text>,
         /// For a BUDGET block whose limit declared `on_exhaust: downgrade`: the pool ingress
         /// should re-admit + dispatch through instead of refusing. `None` = block.
-        downgrade_to: Option<String>,
+        downgrade_to: Option<Text>,
         retry_after: Option<u64>,
     },
     /// A group in the chain is FROZEN (`enabled: false`): every request charging through it is
     /// rejected while its history is kept.
-    Disabled(String),
+    Disabled(Text),
     /// The key names a `group` that does not exist in this node's config - FAIL-CLOSED
     /// (mint and boot validate this; it can only arise from a shared durable store whose keys
     /// reference a group another node's config no longer has).
-    MissingGroup(String),
+    MissingGroup(Text),
     /// The gateway is shutting down: governed admission closed at the drain's request cut.
     Draining,
     /// The terminal backlog (finished units awaiting settlement) reached its cap.
@@ -771,7 +772,8 @@ pub struct GovState {
 
     caches: Arc<RwLock<GovCaches>>,
 
-    concurrent: RwLock<HashMap<String, Arc<std::sync::atomic::AtomicI64>>>,
+    /// The in-flight gauges, keyed by the cost model's shared group name.
+    concurrent: RwLock<HashMap<Text, Arc<std::sync::atomic::AtomicI64>>>,
 
     /// The budget cells, keyed by the bucket's name as shared text: a charge, a flush flight and
     /// a fee capture name their bucket by sharing this key.
