@@ -2202,6 +2202,18 @@ mod forward_span {
     /// Serves one public request (`request_id` 7) to `path` on route 1 of `plane` with `seen` the
     /// default subscriber, on one current-thread core as the data listener runs it.
     fn serve_seen(plane: Arc<dyn PlanePort>, path: &str, seen: &Seen) {
+        serve_under(
+            plane,
+            path,
+            tracing_subscriber::registry().with(seen.clone()),
+        );
+    }
+
+    /// [`serve_seen`] with `subscriber` the default.
+    fn serve_under<S>(plane: Arc<dyn PlanePort>, path: &str, subscriber: S)
+    where
+        S: tracing::Subscriber + Send + Sync + 'static,
+    {
         let driver = driver_of(plane);
         let budget = ProcessAdmission::with_limits(2, 64, 8);
         let input = ServeIn {
@@ -2235,7 +2247,6 @@ mod forward_span {
             models: Vec::new(),
             deadline: None,
         };
-        let subscriber = tracing_subscriber::registry().with(seen.clone());
         tracing::subscriber::with_default(subscriber, || {
             let core = crate::rt::current_thread().enable_all().build().unwrap();
             assert!(core.block_on(driver.serve(input)).is_ok());
@@ -2386,5 +2397,106 @@ mod forward_span {
             assert!(driver.spans.forward(7).is_disabled());
         });
         assert!(seen.0.lock().unwrap().is_empty());
+    }
+
+    /// Every `busbar::request` event: the name of the span it was emitted in, and its fields.
+    #[derive(Clone, Default)]
+    struct Summaries(Arc<Mutex<Vec<(Option<String>, Fields)>>>);
+
+    impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> tracing_subscriber::Layer<S> for Summaries {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() == "busbar::request" {
+                let mut fields = Fields::new();
+                event.record(&mut Values(&mut fields));
+                let within = ctx.event_span(event).map(|span| span.name().to_string());
+                self.0.lock().unwrap().push((within, fields));
+            }
+        }
+    }
+
+    /// docs/observability.md, "The per-request summary: `busbar::request`": a unit its plane
+    /// refused ends with exactly one `request finished` event at DEBUG, inside the unit's `forward`
+    /// span (whose label fields are the plane's words), carrying the unit's own facts: its request
+    /// id, its plane, how governance and the session ended, why, the status the caller was
+    /// answered with and its latency. A fact the unit does not have is omitted, never invented.
+    #[test]
+    fn request_summary_a_refused_unit_states_one_summary_with_its_outcome_and_reason() {
+        let summaries = Summaries::default();
+        serve_under(
+            Arc::new(Stub::on("/forward")),
+            "/forward",
+            tracing_subscriber::registry().with(summaries.clone()),
+        );
+        let seen = summaries.0.lock().unwrap();
+        assert_eq!(seen.len(), 1, "one summary per unit: {seen:?}");
+        let (within, fields) = &seen[0];
+        assert_eq!(
+            within.as_deref(),
+            Some("forward"),
+            "emitted inside the unit's forward span: {fields:?}"
+        );
+        let field = |name: &str| fields.get(name).map(String::as_str);
+        assert_eq!(field("message"), Some("request finished"), "{fields:?}");
+        assert_eq!(field("request_id"), Some("7"), "{fields:?}");
+        assert_eq!(field("plane"), Some("forward-span"), "{fields:?}");
+        assert_eq!(
+            field("governance"),
+            Some("off"),
+            "no admission ran: {fields:?}"
+        );
+        assert_eq!(field("outcome"), Some("refused"), "{fields:?}");
+        assert_eq!(
+            field("reason"),
+            Some("unsupported"),
+            "the plane's refusal code, by its name: {fields:?}"
+        );
+        assert_eq!(field("attempts"), Some("0"), "{fields:?}");
+        assert_eq!(field("tried"), Some("-"), "{fields:?}");
+        assert_eq!(field("streamed"), Some("false"), "{fields:?}");
+        assert_eq!(field("cut"), Some("false"), "{fields:?}");
+        let status: u16 = field("status")
+            .and_then(|status| status.parse().ok())
+            .unwrap_or_else(|| panic!("the status the caller was answered with: {fields:?}"));
+        assert!(status >= 400, "a refusal's status: {fields:?}");
+        let latency_us: u64 = field("latency_us").unwrap().parse().unwrap();
+        let latency_ms: u64 = field("latency_ms").unwrap().parse().unwrap();
+        assert_eq!(latency_ms, latency_us / 1000, "{fields:?}");
+        for unknown in [
+            "unit_id",
+            "key_id",
+            "pool",
+            "requested",
+            "downgraded_to",
+            "lane",
+            "provider",
+            "walk",
+            "step",
+        ] {
+            assert!(
+                !fields.contains_key(unknown),
+                "{unknown} is not a fact of this unit: {fields:?}"
+            );
+        }
+    }
+
+    /// Below DEBUG the summary is off: nothing is emitted, at INFO or anywhere.
+    #[test]
+    fn request_summary_below_debug_states_nothing() {
+        use tracing_subscriber::layer::Layer as _;
+        let summaries = Summaries::default();
+        serve_under(
+            Arc::new(Stub::on("/forward")),
+            "/forward",
+            tracing_subscriber::registry().with(
+                summaries
+                    .clone()
+                    .with_filter(tracing::level_filters::LevelFilter::INFO),
+            ),
+        );
+        assert!(summaries.0.lock().unwrap().is_empty());
     }
 }
