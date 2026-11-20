@@ -341,10 +341,7 @@ impl RequestRoutes {
         if let Some(catalog) = &self.catalog {
             // `catalog_lanes` was read off this same immutable catalog, walk for walk.
             for (pool, (walk, lanes)) in catalog.pools().values().zip(&self.catalog_lanes) {
-                let name = match &pool.kind {
-                    RouteKind::NamedPool(name) | RouteKind::DirectModel(name) => name,
-                };
-                if !allowed(name) {
+                if !allowed(catalog_name(&pool.kind)) {
                     continue;
                 }
                 let members = granted(lanes, |_, lane| selected(walk.as_str(), lane.as_str()));
@@ -380,7 +377,7 @@ impl RequestRoutes {
         };
         let walk = match self.held(name).ok_or(AdmissionError::Route)? {
             Held::Catalog(walk, pool) => {
-                return Ok((RequestDomain::Named(pool.kind.name().into()), walk.into()));
+                return Ok((RequestDomain::Named(catalog_name(&pool.kind).into()), walk.into()));
             }
             Held::Section => name,
             Held::Registration | Held::Member(_) => self
