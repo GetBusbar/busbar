@@ -54,7 +54,14 @@ fn cx(n: u64) -> CallCx {
 /// What a verdict says, for failure messages. Never prints secret bytes: identity records stay out.
 fn describe(verdict: &Result<VerifyAnswer, PortError>) -> String {
     match verdict {
-        Ok(VerifyAnswer::Identity(id)) => format!("identity (subject {:?})", id.subject()),
+        Ok(VerifyAnswer::Identity(id)) => match id.replay() {
+            Some((key, ttl_s)) => format!(
+                "identity (subject {:?}) with a REPLAY record (key of {} bytes, ttl_s {ttl_s})",
+                id.subject(),
+                key.len()
+            ),
+            None => format!("identity (subject {:?}) without a REPLAY record", id.subject()),
+        },
         Ok(VerifyAnswer::NotMine) => "not mine".to_owned(),
         Ok(VerifyAnswer::Refused { code, text }) => format!("rejected (code {code}, {text:?})"),
         Ok(VerifyAnswer::IssuedWanted(id)) => format!("issued wanted {id:?}"),
@@ -66,6 +73,14 @@ fn describe(verdict: &Result<VerifyAnswer, PortError>) -> String {
 fn expected(expect: &Expect<'_>) -> String {
     match expect {
         Expect::Subject(s) => format!("identity (subject {s:?})"),
+        Expect::SubjectReplay {
+            subject,
+            key,
+            ttl_s,
+        } => format!(
+            "identity (subject {subject:?}) with a REPLAY record (key of {} bytes, ttl_s {ttl_s})",
+            key.len()
+        ),
         Expect::IssuedWanted(id) => format!("issued wanted {id:?}"),
         Expect::KeysStale => "keys stale".to_owned(),
         Expect::NotMine => "not mine".to_owned(),
@@ -76,6 +91,14 @@ fn expected(expect: &Expect<'_>) -> String {
 fn matches(expect: &Expect<'_>, verdict: &Result<VerifyAnswer, PortError>) -> bool {
     match (expect, verdict) {
         (Expect::Subject(want), Ok(VerifyAnswer::Identity(id))) => id.subject() == *want,
+        (
+            Expect::SubjectReplay {
+                subject,
+                key,
+                ttl_s,
+            },
+            Ok(VerifyAnswer::Identity(id)),
+        ) => id.subject() == *subject && id.replay() == Some((*key, *ttl_s)),
         (Expect::IssuedWanted(want), Ok(VerifyAnswer::IssuedWanted(id))) => id.as_ref() == *want,
         (Expect::KeysStale, Ok(VerifyAnswer::KeysStale)) => true,
         (Expect::NotMine, Ok(VerifyAnswer::NotMine)) => true,

@@ -65,9 +65,10 @@ fn the_boot_worker_count_is_the_cores_this_process_may_use() {
 #[test]
 fn config_only_requested_matches_the_exact_flag_only() {
     for (arg, expected) in [
-        ("--ignore-overlay", true),
+        ("--config-only", true),
         ("--safe-mode", false),
-        ("--ignore-overlay=true", false),
+        ("--ignore-overlay", false),
+        ("--config-only=true", false),
         ("--validate", false),
     ] {
         assert_eq!(

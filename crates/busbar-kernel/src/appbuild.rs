@@ -23,7 +23,7 @@ pub const ENV_CONFIG: &str = "BUSBAR_CONFIG";
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/busbar/config.yaml";
 
-/// The explicit open posture (`auth: { chain: [] }`) boots bannered. A configuration with no `auth:`
+/// The explicit open posture (`auth: { chain: [anonymous] }`) boots bannered. A configuration with no `auth:`
 /// block never reaches here: validation refuses it (#358).
 pub fn open_relay_banner(chain_empty: bool) -> Option<&'static str> {
     chain_empty.then_some(
