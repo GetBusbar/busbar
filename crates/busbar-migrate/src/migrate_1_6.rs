@@ -339,7 +339,13 @@ fn write_unit_rate(lane: &str, entry: &Pairs, missing: &[&str]) -> Result<WriteR
         }
         return Err(refusal);
     }
-    let rate = source
+    Ok((key, exact_rate(source)))
+}
+
+/// A card rate (micro-units per unit) as the exact `UnitRate` value the 1.6.0 card holds, and its
+/// rendering; `None` when it is not a number the card can hold exactly.
+pub(crate) fn exact_rate(source: &Value) -> Option<(Value, String)> {
+    source
         .as_f64()
         .and_then(busbar_kernel_ledger::cost::representable_nano_rate)
         .map(busbar_kernel_ledger::cost::UnitRate::from_nanos)
@@ -352,8 +358,7 @@ fn write_unit_rate(lane: &str, entry: &Pairs, missing: &[&str]) -> Result<WriteR
                     .unwrap_or_default(),
             };
             (value, shown)
-        });
-    Ok((key, rate))
+        })
 }
 
 /// 1.6.0 requires every billable unit of the fallback plane to be priced; a 1.5.5 lane billed the
