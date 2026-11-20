@@ -3,19 +3,16 @@
 
 //! A PINNED MEMBER'S CLIENT IDENTITY, END TO END THROUGH THE LINKED HTTP IMAGE (PROOF-072, LEDGER S-R6): a plane's
 //! member registrations are split from its config by core (`busbar_kernel::upstreams::declared`), composed into the
-//! seat's pool (`SeatPool::of`), and each member's anchors are sealed on the connector for its need as the root's
-//! seat egress does (`PollConns::anchor(owner, need, provider, base_url, anchors)`). The connector's HTTP carrier is
-//! the default distribution's own http image, and the far end is a real mutual-TLS server that asks every client for
-//! a certificate under its own client root and refuses a client that presents none.
+//! seat's pool with each registration's `tls.client_identity` (a secret reference) resolved through the process's
+//! secret custody (`SeatPool::presenting`, as the root composes a seat), and each member's anchors, exactly as
+//! composed, are sealed on the connector for its need as the root's seat egress does
+//! (`PollConns::anchor(owner, need, provider, base_url, anchors)`). The connector's HTTP carrier is the default
+//! distribution's own http image, and the far end is a real mutual-TLS server that asks every client for a
+//! certificate under its own client root and refuses a client that presents none.
 //!
 //! The peer key pin, the unrooted self-signed leaf and the CA served as a leaf (LEDGER S-R3, S-R4, S-R5) are proven
 //! on this same path in `native_registration_tls.rs`; every member here is also pinned and rooted, so the identity
 //! is checked on top of the pin, never instead of it.
-//!
-//! The seat composition does not yet carry a registration's `tls.client_identity` to its route (it refuses the
-//! registration whole, so a configured check is never silently dropped: the last test holds that). The identity is
-//! therefore sealed with the member's other anchors here, as the material the root resolves for it, through the one
-//! seal the root uses.
 
 #![cfg(unix)]
 
@@ -35,7 +32,7 @@ use busbar_contract::crypto::testing::rcgen::{
 };
 use busbar_contract::json::{json, Value};
 use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
-use busbar_contract::transport::trust::{ClientIdentity, EgressTrust};
+use busbar_contract::transport::trust::EgressTrust;
 use busbar_core_connector::native_dial::NativeCarrier;
 use busbar_core_connector::{Connector, Judged, Verdict};
 use busbar_kernel::plane_driver::port_egress::SeatPool;
