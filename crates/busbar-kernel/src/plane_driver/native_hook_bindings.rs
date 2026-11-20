@@ -47,6 +47,15 @@ pub enum WalkBinding {
     DirectModel {
         name: String,
     },
+    /// One walk of the seat's own egress, keyed exactly as its far end reports the walk a unit runs
+    /// under (`RoutedScope.pool`, no container): a provider-catalog pool or direct model. `label` is
+    /// the operator name the walk's counters carry; `config` is the named pool's own policy and
+    /// gates, `None` for a direct model (no pool policy to inherit, no pool gates to run).
+    Walk {
+        key: String,
+        label: String,
+        config: Option<crate::config::PoolCfg>,
+    },
 }
 
 /// Frozen attachment inputs shared by pre-open strategy planning and post-open table binding.
