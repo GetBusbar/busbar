@@ -168,6 +168,51 @@ fn mint_ceiling_wildcard_is_only_the_sole_member() {
         .is_ok());
 }
 
+/// One grant grammar in the mint ceiling (KR-I8): a ceiling caps a plane's kinds under that plane's
+/// own grant field `allowed_<root term>`, as a role binding grants them, not only under
+/// `allowed_pools`. The field grants every kind the plane declares; a kind it does not grant (the
+/// pool kind here) is refused; an unknown ceiling key still fails the parse.
+#[test]
+fn mint_ceiling_caps_a_plane_grant_written_under_its_own_field() {
+    crate::plane_grants::grant::declare_root_term("e05tools", ["e05_server", "e05_tool"]);
+    let parsed: crate::config::AuthPolicyCfg = busbar_contract::yaml::from_str(
+        "mint_ceilings:\n  app-admin:\n    allowed_e05tools: [docs]\n",
+    )
+    .expect("a mint ceiling takes a plane grant `allowed_<root term>`");
+    let mut auth = crate::config::AuthCfg::default_none();
+    auth.policy = parsed;
+    let policy = MintPolicy::from_auth(Some(&auth));
+    let roles = vec!["app-admin".to_string()];
+    let scope = |kind: &str, value: &str| ScopeRef {
+        kind: kind.to_string(),
+        value: value.to_string(),
+    };
+
+    let granted = vec![scope("e05_server", "docs"), scope("e05_tool", "docs")];
+    assert!(
+        policy
+            .check_mint(&req(&roles, Some(&granted), DAY, true))
+            .is_ok(),
+        "every kind the plane declares is capped by its one list"
+    );
+    let outside = vec![scope("e05_server", "billing")];
+    let err = policy
+        .check_mint(&req(&roles, Some(&outside), DAY, true))
+        .expect_err("a value outside the plane grant's list is refused");
+    assert!(err.contains("e05_server 'billing'"), "got: {err}");
+    let pools = vec![ScopeRef::pool("fast")];
+    let err = policy
+        .check_mint(&req(&roles, Some(&pools), DAY, true))
+        .expect_err("a kind the ceiling does not grant is refused");
+    assert!(err.contains("'pool'"), "got: {err}");
+
+    let typo = busbar_contract::yaml::from_str::<crate::config::AuthPolicyCfg>(
+        "mint_ceilings:\n  app-admin:\n    max_tll: 7d\n",
+    )
+    .expect_err("an unknown ceiling key still fails the parse");
+    assert!(typo.to_string().contains("max_tll"), "got: {typo}");
+}
+
 #[test]
 fn mint_ceiling_role_ttl_clamps_the_default() {
     let policy = role_policy(
