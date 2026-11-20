@@ -10,7 +10,6 @@
 
 # W3-D-CONTRACT: the old ABI, its settings, services and lifecycle codecs, and their old-ABI users.
 crates/busbar-contract/src/abi/                                                            # W3-D-CONTRACT
-crates/busbar-contract/src/auth_calls.rs                                                   # W3-D-CONTRACT
 crates/busbar-contract/src/persistence/lifecycle/codec/source.rs                           # W3-D-CONTRACT
 crates/busbar-contract/src/plane_calls.rs                                                  # W3-D-CONTRACT
 crates/busbar-contract/src/plugin_settings.rs                                              # W3-D-CONTRACT
@@ -19,8 +18,6 @@ crates/busbar-contract/src/services.rs                                          
 crates/busbar-contract/tests/architecture_surface.rs                                       # W3-D-CONTRACT
 crates/busbar-core-admin/src/keys.rs                                                       # W3-D-CONTRACT
 crates/busbar-core-admin/src/v1/json/contract_metadata.rs                                  # W3-D-CONTRACT
-crates/busbar-core-admin/src/v1/json/plane_input_schemas.rs                                # W3-D-CONTRACT
-crates/busbar-core-admin/src/v1/json/tests/plane_input_schemas.rs                          # W3-D-CONTRACT
 crates/busbar-core-admin/src/v1/tests/service_tests.rs                                     # W3-D-CONTRACT
 crates/busbar-core-oauth2/src/cimd.rs                                                      # W3-D-CONTRACT
 crates/busbar-core-oauth2/src/tests/cimd_tests.rs                                          # W3-D-CONTRACT
@@ -97,7 +94,6 @@ crates/busbar-core-connector/Cargo.toml                                         
 crates/busbar-core-connector/src/tls/tests.rs                                              # D
 crates/busbar-core-oauth2/Cargo.toml                                                       # D
 crates/busbar-core-oauth2/src/config_schema.rs                                             # D
-crates/busbar-core-oauth2/src/config.rs                                                    # D
 crates/busbar-kernel/Cargo.toml                                                            # D
 crates/busbar-kernel/src/auth/tests/login_tests.rs                                         # D
 crates/busbar-kernel/src/auth/tests/plugin_chain_tests.rs                                  # D
@@ -147,7 +143,6 @@ crates/busbar-kernel/src/off_path/plane_registry.rs                             
 crates/busbar-kernel/src/persistence/observations.rs                                       # D
 crates/busbar-kernel/src/plane_driver/port_hooks/tests.rs                                  # D
 crates/busbar-kernel/src/plane_driver/tests/door_tests.rs                                  # D
-crates/busbar-kernel/src/plane_driver/tests/far_end_tests.rs                               # D
 crates/busbar-kernel/src/plugin_config/binder.rs                                           # D
 crates/busbar-kernel/src/plugin_config/pointer.rs                                          # D
 crates/busbar-kernel/src/tests/observe_tests.rs                                            # D
@@ -221,7 +216,6 @@ crates/busbar/src/tests/kernel_application/central2_generation_limits.rs        
 crates/busbar/src/tests/kernel_application/central2_handler_panic.rs                       # D
 crates/busbar/src/tests/kernel_application/central2_provider_boot.rs                       # D
 crates/busbar/src/tests/kernel_application/central2_root_rules.rs                          # D
-crates/busbar/src/tests/kernel_application/central2_router_boundaries.rs                   # D
 crates/busbar/src/tests/kernel_application/central2_validator_order.rs                     # D
 crates/busbar/src/tests/kernel_application/config_parser_deploy.rs                         # D
 crates/busbar/src/tests/kernel_application/config_parser_groups_collision.rs               # D
