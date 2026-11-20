@@ -321,7 +321,7 @@ pub mod route1 {
     /// Writes one plane route in the one legal shape: D_ROUTE (the record with `auth` 0, then `path`),
     /// D_ROUTE_ADMISSION (`admission`, then `walk_kind`) and D_ROUTE_CALLER (`caller_class`). The route is
     /// judged by [`check`] first, under the mask its class stands for, so a plane cannot write a route the
-    /// loader refuses; on a fault nothing is written.
+    /// loader refuses; on a rule or caller fault nothing is written.
     pub fn write_route<W: crate::records::Writer>(
         out: &mut W,
         route: &RouteRec,

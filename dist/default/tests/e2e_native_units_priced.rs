@@ -134,7 +134,7 @@ fn a_1_5_5_card_boots_migrated_and_bills_the_partitioned_cache_write_at_the_exac
     let migrated = std::fs::read_to_string(dir.join("config.yaml")).expect("config.yaml");
     let doc: Value = busbar_contract::yaml::from_str(&migrated).expect("the migrated YAML");
     assert!(
-        doc.get_key("config_version").is_some(),
+        doc.get("config_version").is_some(),
         "the first boot stamped the migrated document:\n{migrated}"
     );
     let units = doc.at("rate_card").at("test-model").at("units");
