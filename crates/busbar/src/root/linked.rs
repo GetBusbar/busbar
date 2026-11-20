@@ -123,11 +123,15 @@ static DROPPED: std::sync::OnceLock<&'static crate::root::loader::PluginRegistry
 /// The diagnostics catalogue: the host's codes, each linked crate's `diagnostics` axis, and the codes
 /// a first-party dropped-in plugin declares.
 pub fn register_diagnostics(linked: &Linked) -> busbar_kernel::diagnostics::Catalogue {
-    let mut installed: Vec<&'static busbar_contract::diagnostic::Diagnostic> = linked
-        .diagnostics
-        .iter()
-        .flat_map(|diags| diags.iter().copied())
-        .collect();
+    // Compiled in or dropped in is the same to core: a linked code joins the catalogue under the
+    // same rule as a declared one (no code the catalogue already holds), and refuses the same way.
+    let mut installed = match linked_diagnostics(linked.diagnostics) {
+        Ok(installed) => installed,
+        Err(refusal) => {
+            eprintln!("busbar: {refusal}");
+            crate::root::exit::exit(2);
+        }
+    };
     if let Some(registry) = DROPPED.get().copied() {
         match declared_diagnostics(registry, &installed) {
             Ok(declared) => installed.extend(declared),
