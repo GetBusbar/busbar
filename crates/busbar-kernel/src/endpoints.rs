@@ -118,6 +118,10 @@ pub(crate) fn lane_body(snap: busbar_kernel::store::LaneSnapshot, t: u64) -> Val
     })
 }
 
+/// The grant kind of core's own pool table (`allowed_pools`, `governance::pool_allowed`): the kind
+/// a catalog judges with where no seat declares a walk kind.
+const CORE_POOL_KIND: &str = "pool";
+
 /// `qualifier` is the door's card qualifier (`DoorFacts.plane`), not a plane key: the catalogue is
 /// the plane it names ([`LaneQualifier::plane_key`](crate::plane_driver::dispatch::LaneQualifier::plane_key)).
 #[must_use]
@@ -138,14 +142,16 @@ pub fn catalog_names(
         .map(str::to_string)
         .collect();
     }
-    let restricted = gov.key.as_ref().is_some_and(|k| k.allowed_scopes.is_some());
-
     let view = app.engine_tables_view();
     let pools = view.pools();
 
-    let visible_pool = |name: &str| -> bool {
-        match gov.key.as_ref() {
-            Some(key) => pool_allowed(key, name),
+    // A name is listed exactly when admission would approve the key's call of it (Approve, ONE
+    // PATH step 3: `plane_grants::grant::approves`, deny by default, `["*"]` = every item), so
+    // the catalog never shows a name its caller cannot call. No seat declares a walk kind for
+    // core's own table, so core's pool kind judges it (`CORE_POOL_KIND`).
+    let visible = |name: &str| -> bool {
+        match gov.key.as_deref() {
+            Some(key) => crate::plane_grants::grant::approves(key, Some(CORE_POOL_KIND), name),
             None => true,
         }
     };
@@ -153,24 +159,17 @@ pub fn catalog_names(
     let mut names: Vec<&str> = pools
         .iter()
         .map(|(n, _)| *n)
-        .filter(|n| visible_pool(n))
+        .filter(|n| visible(n))
         .collect();
     names.sort();
 
+    // A model is listed only when the grant reaches it by its own name: a pool grant does not
+    // make the members it routes callable by name.
     let mut models: Vec<&str> = view
         .model_indices()
         .into_iter()
-        .filter_map(|(m, idx)| {
-            if !restricted {
-                return Some(m);
-            }
-
-            let routed = pools
-                .iter()
-                .filter(|(n, _)| visible_pool(n))
-                .any(|(_, member_idxs)| member_idxs.contains(&idx));
-            routed.then_some(m)
-        })
+        .map(|(m, _)| m)
+        .filter(|m| visible(m))
         .collect();
     models.sort();
     names.extend(models);

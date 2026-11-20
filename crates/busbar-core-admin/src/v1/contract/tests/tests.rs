@@ -166,7 +166,7 @@ fn usage_view_serializes_currency_from_const() {
         currency: (),
         rate_card_version: None,
         total: UsageBreakdown::default(),
-        by_model: Vec::new(),
+        by_member: Vec::new(),
         by_key: Vec::new(),
         by_key_truncated: false,
         others: None,
@@ -190,8 +190,8 @@ fn usage_view_serializes_currency_from_const() {
 
 #[test]
 fn a_usage_rows_classes_serialize_keyed_by_class_each_count_and_cost() {
-    let row = ModelUsageView {
-        model: "probe".to_string(),
+    let row = MemberUsageView {
+        member: "probe".to_string(),
         upstream: "agents".to_string(),
         usage: UsageBreakdown {
             requests: 1,
@@ -212,6 +212,11 @@ fn a_usage_rows_classes_serialize_keyed_by_class_each_count_and_cost() {
         serde_json::json!({"bytes": {"count": 30, "cost": 60_000}})
     );
     assert_eq!(v["spend_micros"], 70_000);
+    assert_eq!(v["member"], "probe");
+    assert!(
+        v.get("model").is_none(),
+        "a row names its member, not a model: {v}"
+    );
     let bare = serde_json::to_value(UsageBreakdown::default()).expect("serialize");
     assert!(bare.get("classes").is_none(), "no classes, no key: {bare}");
 }

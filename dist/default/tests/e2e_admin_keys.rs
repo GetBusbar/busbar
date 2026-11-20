@@ -164,14 +164,14 @@ fn a_minted_full_admin_key_is_served_on_the_admin_listener_until_revoked() {
         "a read with the admin key is served: {}",
         keys.text()
     );
-    let group = json!({ "name": "connector-made", "config": {} }).to_string();
+    let minted = json!({ "name": "connector-made" }).to_string();
     let made = answered(
         &node,
         "POST",
-        "/api/v1/admin/groups",
+        "/api/v1/admin/keys",
         &key.token,
         &[],
-        group.as_bytes(),
+        minted.as_bytes(),
         "a write with the admin key",
     );
     assert!(

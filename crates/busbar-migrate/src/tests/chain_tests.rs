@@ -15,8 +15,8 @@ use crate::scratch::{accept, facts, Scratch};
 use crate::steps::{Ladder, Step, Work, STEPS};
 use crate::templates::Template;
 use crate::{
-    chain, plan, write, Action, Adopted, Change, Facts, Inputs, LegacyPlane, Moves, Owner,
-    Refusal, Written,
+    chain, plan, write, Action, Adopted, Change, Facts, Inputs, LegacyPlane, Moves, Owner, Refusal,
+    Written,
 };
 
 /// The test-only step's table: one core key renamed.
@@ -104,7 +104,10 @@ fn a_format_0_file_runs_both_steps_and_is_stamped_once() {
     assert_eq!(second.len(), 1, "{:?}", ran.changes);
     assert_eq!(second[0].action, Action::Move);
     assert_eq!(second[0].path, ["admin_listen"]);
-    assert_eq!(second[0].to.as_deref(), Some(&["admin_address".to_owned()][..]));
+    assert_eq!(
+        second[0].to.as_deref(),
+        Some(&["admin_address".to_owned()][..])
+    );
     assert!(ran.report.contains(&second[0].line()), "{:?}", ran.report);
     assert!(
         ran.changes.iter().any(|c| c.step == 0),
@@ -121,7 +124,12 @@ fn a_format_1_file_runs_only_the_second_and_its_stamp_is_replaced() {
         ran.text,
         "# a 1.6.0 file\nconfig_version: 2 # the stamp\nlisten: x\nadmin_address: y\n"
     );
-    assert_eq!(ran.changes.len(), 1, "only the second step ran: {:?}", ran.changes);
+    assert_eq!(
+        ran.changes.len(),
+        1,
+        "only the second step ran: {:?}",
+        ran.changes
+    );
     assert_eq!(ran.changes[0].step, 1);
     assert_eq!(ran.report, vec![ran.changes[0].line()]);
 }
@@ -298,7 +306,10 @@ fn an_op_never_overwrites_an_occupied_destination() {
     .err()
     .expect("occupied under the star");
     assert_eq!(refusal.word(), "CONFIG", "{refusal}");
-    assert!(refusal.to_string().contains("`groups.a.entries`"), "{refusal}");
+    assert!(
+        refusal.to_string().contains("`groups.a.entries`"),
+        "{refusal}"
+    );
 }
 
 #[test]
@@ -367,9 +378,12 @@ fn the_backup_is_named_for_its_start() {
     let scratch = Scratch::new();
     let source = "listen: 127.0.0.1:8080\n";
     let path = scratch.deployment(source);
-    let planned = plan(&Inputs::new(&path, &facts(), &accept))
-        .unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert_eq!(planned.backup_path(), path.with_file_name("config.yaml.1.5.5"));
+    let planned =
+        plan(&Inputs::new(&path, &facts(), &accept)).unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert_eq!(
+        planned.backup_path(),
+        path.with_file_name("config.yaml.1.5.5")
+    );
     assert_eq!(write(&planned, &accept), Ok(Written::Stamped));
     assert_eq!(
         std::fs::read_to_string(path.with_file_name("config.yaml.1.5.5")).unwrap(),
@@ -389,8 +403,8 @@ fn an_unadopted_legacy_root_is_named_with_its_remedy() {
     let path = scratch.deployment("listen: 127.0.0.1:8080\nlegacy_widgets:\n  a: 1\n");
     let mut listed = facts();
     listed.moves.modules = Some(Vec::new());
-    let planned = plan(&Inputs::new(&path, &listed, &accept))
-        .unwrap_or_else(|refusal| panic!("{refusal}"));
+    let planned =
+        plan(&Inputs::new(&path, &listed, &accept)).unwrap_or_else(|refusal| panic!("{refusal}"));
     assert!(
         doc(planned.planned()).get("legacy_widgets").is_some(),
         "never dropped:\n{}",
@@ -426,17 +440,20 @@ fn an_unadopted_legacy_root_is_named_with_its_remedy() {
         term: "widgets".to_owned(),
         into: vec!["legacy".to_owned()],
     }];
-    let planned = plan(&Inputs::new(&path, &adopting, &accept))
-        .unwrap_or_else(|refusal| panic!("{refusal}"));
+    let planned =
+        plan(&Inputs::new(&path, &adopting, &accept)).unwrap_or_else(|refusal| panic!("{refusal}"));
     assert!(
-        planned.warnings().iter().all(|line| !line.contains("widgets")),
+        planned
+            .warnings()
+            .iter()
+            .all(|line| !line.contains("widgets")),
         "{:?}",
         planned.warnings()
     );
 
     // A boot that cannot list its plugins names nothing (as for a module word).
-    let planned = plan(&Inputs::new(&path, &facts(), &accept))
-        .unwrap_or_else(|refusal| panic!("{refusal}"));
+    let planned =
+        plan(&Inputs::new(&path, &facts(), &accept)).unwrap_or_else(|refusal| panic!("{refusal}"));
     assert!(planned
         .warnings()
         .iter()
@@ -474,8 +491,8 @@ fn an_adopted_root_card_is_still_priced_by_the_legacy_map() {
         }),
         ..Moves::default()
     };
-    let planned = plan(&Inputs::new(&path, &declared, &accept))
-        .unwrap_or_else(|refusal| panic!("{refusal}"));
+    let planned =
+        plan(&Inputs::new(&path, &declared, &accept)).unwrap_or_else(|refusal| panic!("{refusal}"));
     let written = doc(planned.planned());
     assert!(written.get("rate_card").is_none(), "{}", planned.planned());
     let lane = written

@@ -217,21 +217,29 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
     assert!((start..end).contains(&now));
 
     assert_eq!(body["total"]["requests"], 3);
-    assert_eq!(body["total"]["tokens_input"], 1400);
-    assert_eq!(body["total"]["tokens_output"], 400);
-    assert_eq!(body["total"]["tokens_cache_read"], 200);
-    assert_eq!(body["total"]["tokens_cache_creation"], 0);
+    assert_eq!(body["total"]["classes"]["input"]["count"], 1400);
+    assert_eq!(body["total"]["classes"]["output"]["count"], 400);
+    assert_eq!(body["total"]["classes"]["cache_read"]["count"], 200);
+    assert_eq!(
+        body["total"]["classes"]["cache_write"]["count"].as_u64(),
+        None,
+        "a class with no count is not listed"
+    );
+    assert!(
+        body["total"]["tokens_input"].is_null(),
+        "no token field on the wire"
+    );
     assert_eq!(body["total"]["spend_micros"], 1_030_000);
 
-    let by_model = body["by_model"].as_array().unwrap();
-    assert_eq!(by_model.len(), 2, "{by_model:?}");
-    let x = by_model.iter().find(|m| m["model"] == "model-1").unwrap();
+    let by_member = body["by_member"].as_array().unwrap();
+    assert_eq!(by_member.len(), 2, "{by_member:?}");
+    let x = by_member.iter().find(|m| m["member"] == "model-1").unwrap();
     assert_eq!(x["provider"], "vendor-a");
     assert_eq!(x["requests"], 2);
-    assert_eq!(x["tokens_input"], 1400);
+    assert_eq!(x["classes"]["input"]["count"], 1400);
 
     assert_eq!(x["spend_micros"], 1_020_000);
-    let z = by_model.iter().find(|m| m["model"] == "model-2").unwrap();
+    let z = by_member.iter().find(|m| m["member"] == "model-2").unwrap();
     assert_eq!(
         z["requests"], 1,
         "a flat (zero-token) response still counts"

@@ -16,7 +16,7 @@ use busbar_kernel::state::App;
 use crate::v1::contract::{
     AdminAuthView, AdminError, AuthView, BuildInfo, ClassUsage, ConfigValidateView,
     EffectiveConfigView, GroupView, HookHealthView, HookTransportView, HookView, InfoCrypto,
-    InfoView, InfoWarning, KeyUsageView, ModelUsageView, ModelView, NamedDefView, Page, PluginView,
+    InfoView, InfoWarning, KeyUsageView, MemberUsageView, ModelView, NamedDefView, Page, PluginView,
     PoolDetailView, PoolMemberStatusView, PoolMemberView, PoolView, ProviderView, UsageBreakdown,
     UsageView, UsageWindow,
 };

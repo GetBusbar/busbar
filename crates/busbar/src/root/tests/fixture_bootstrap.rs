@@ -10,6 +10,9 @@ use std::sync::OnceLock;
 #[path = "fixture_transport.rs"]
 mod transport;
 
+#[path = "fixture_auth.rs"]
+pub(crate) mod auth;
+
 struct Process {
     /// The process's one loader resources (`boot::images::process`): a process installs its plugin
     /// sinks once (a02080fd43), so the fixture shares the start stage's set rather than making a second.

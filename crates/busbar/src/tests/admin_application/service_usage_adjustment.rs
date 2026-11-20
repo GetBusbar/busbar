@@ -229,7 +229,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
     let before = total(&client, addr, day).await;
     assert_eq!(
         (
-            before["tokens_input"].as_u64().unwrap(),
+            before["classes"]["input"]["count"].as_u64().unwrap(),
             before["spend_micros"].as_i64().unwrap()
         ),
         (1_000, 2_500)
@@ -272,7 +272,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
     let after = total(&client, addr, day).await;
     assert_eq!(
         (
-            after["tokens_input"].as_u64().unwrap(),
+            after["classes"]["input"]["count"].as_u64().unwrap(),
             after["spend_micros"].as_i64().unwrap()
         ),
         (800, 2_000),
@@ -290,7 +290,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
     let again = total(&client, addr, day).await;
     assert_eq!(
         (
-            again["tokens_input"].as_u64().unwrap(),
+            again["classes"]["input"]["count"].as_u64().unwrap(),
             again["spend_micros"].as_i64().unwrap()
         ),
         (800, 2_000),

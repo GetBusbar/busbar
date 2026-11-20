@@ -8,10 +8,6 @@ mod rig;
 #[path = "stdio_boot.rs"]
 mod stdio_boot;
 
-/// The shared native admin serving fixture (ADMIN-SERVED-HARNESS).
-#[path = "native_admin_fixture.rs"]
-pub(crate) mod native_admin;
-
 #[path = "../../../../dist/default/tests/product/auth_plugin_chain_trust.rs"]
 mod auth_plugin_chain_trust;
 

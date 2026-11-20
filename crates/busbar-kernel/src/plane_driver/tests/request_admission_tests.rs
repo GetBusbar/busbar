@@ -19,15 +19,28 @@ impl NestRoute for NoChildren {
     }
 }
 
+/// A key that states every grant a fixture walk needs: key access is deny by default
+/// (ARCH-DECISIONS 7), so a key with no list reaches nothing. `pool` and `server` (a command
+/// registration's kind) are each `["*"]`.
+fn every_scope_key(id: &str) -> Arc<VirtualKey> {
+    Arc::new(VirtualKey {
+        id: id.into(),
+        enabled: true,
+        allowed_scopes: Some(
+            ["pool", "server"]
+                .into_iter()
+                .map(|kind| busbar_contract::records::ScopeRef {
+                    kind: kind.into(),
+                    value: crate::plane_grants::grant::ALL_ITEMS.into(),
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    })
+}
+
 fn context(unit: u64) -> (InvocationContext, NativeInvocationAdmission) {
-    context_with_key(
-        unit,
-        Arc::new(VirtualKey {
-            id: "payer".into(),
-            enabled: true,
-            ..Default::default()
-        }),
-    )
+    context_with_key(unit, every_scope_key("payer"))
 }
 
 fn context_with_key(
@@ -228,10 +241,11 @@ fn named_pool_and_direct_model_have_distinct_admitted_scope() {
     }
 }
 
-/// 1.5.5's `allowed_pools` table on the catalog seat (scope kind "pool", as the root states it for
-/// the seat that walks core's catalog): a restricted key reaches its pool and is refused (Scope,
-/// answered 403) on another; an unrestricted key and the open relay's anonymous key reach every
-/// pool. With no kind stated, a restricted key reaches nothing.
+/// The `allowed_pools` table on the catalog seat (scope kind "pool", as the root states it for
+/// the seat that walks core's catalog), under deny by default (ARCH-DECISIONS 7): a restricted key
+/// reaches its pool and is refused (Scope, answered 403) on another; a key granted `pool: ["*"]`
+/// reaches every pool; a key that states no grant, the anonymous key included, reaches none.
+/// With no kind stated, no key reaches anything.
 #[test]
 fn scope_kind_pool_judges_allowed_pools_as_v155_did() {
     let restricted = || {
@@ -242,9 +256,19 @@ fn scope_kind_pool_judges_allowed_pools_as_v155_did() {
             ..Default::default()
         })
     };
-    let unrestricted = || {
+    let every_pool = || {
         Arc::new(VirtualKey {
-            id: "unrestricted".into(),
+            id: "every-pool".into(),
+            enabled: true,
+            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(
+                crate::plane_grants::grant::ALL_ITEMS,
+            )]),
+            ..Default::default()
+        })
+    };
+    let no_grant = || {
+        Arc::new(VirtualKey {
+            id: "no-grant".into(),
             enabled: true,
             ..Default::default()
         })
@@ -261,8 +285,10 @@ fn scope_kind_pool_judges_allowed_pools_as_v155_did() {
     let table: Vec<(&str, Arc<VirtualKey>, &str, bool)> = vec![
         ("restricted key, its pool", restricted(), "p", true),
         ("restricted key, another pool", restricted(), "q", false),
-        ("unrestricted key", unrestricted(), "q", true),
-        ("anonymous key", anonymous(), "q", true),
+        ("every-pool key", every_pool(), "q", true),
+        ("every-pool key, its first pool", every_pool(), "p", true),
+        ("key with no grant", no_grant(), "q", false),
+        ("anonymous key with no grant", anonymous(), "q", false),
     ];
     for (unit, (case, key, selector, admitted)) in (40..).zip(table) {
         let (ctx, _lease) = context_with_key(unit, key);
@@ -273,12 +299,14 @@ fn scope_kind_pool_judges_allowed_pools_as_v155_did() {
             assert!(matches!(resolved, Err(AdmissionError::Scope)), "{case}");
         }
     }
-    let (ctx, _lease) = context_with_key(50, restricted());
-    let walk = RequestWalk::new(&ctx).unwrap();
-    assert!(matches!(
-        allocation(ctx).forward(&catalog_routes_with(None), &walk, Some("p")),
-        Err(AdmissionError::Scope)
-    ));
+    for (unit, key) in [(50, restricted()), (51, every_pool())] {
+        let (ctx, _lease) = context_with_key(unit, key);
+        let walk = RequestWalk::new(&ctx).unwrap();
+        assert!(matches!(
+            allocation(ctx).forward(&catalog_routes_with(None), &walk, Some("p")),
+            Err(AdmissionError::Scope)
+        ));
+    }
 }
 
 #[test]
@@ -368,6 +396,9 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
             id: "payer".into(),
             enabled: true,
             group: Some("g".into()),
+            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(
+                crate::plane_grants::grant::ALL_ITEMS,
+            )]),
             ..Default::default()
         }),
     );

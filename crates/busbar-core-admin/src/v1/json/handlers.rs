@@ -598,7 +598,7 @@ pub(crate) async fn get_admin_auth(State(handle): State<Arc<AppHandle>>) -> Resp
 /// The query parameters that select a usage SERIES (range mode). With none of them, `/usage` is the
 /// single-day read.
 const USAGE_SERIES_PARAMS: [&str; 11] = [
-    "from", "to", "group_by", "key", "group", "model", "provider", "kind", "instance", "cursor",
+    "from", "to", "group_by", "key", "group", "member", "provider", "kind", "instance", "cursor",
     "limit",
 ];
 
@@ -664,7 +664,7 @@ async fn get_usage_series(
                 Some(dim) => group_by.push(dim),
                 None => {
                     return bad(format!(
-                        "invalid `group_by`: `{name}` is not one of key, group, model, provider, kind, instance, bucket"
+                        "invalid `group_by`: `{name}` is not one of key, group, member, provider, kind, instance, bucket"
                     ))
                 }
             }
@@ -675,7 +675,7 @@ async fn get_usage_series(
     let filters = [
         ("key", UsageDim::Key),
         ("group", UsageDim::Group),
-        ("model", UsageDim::Model),
+        ("member", UsageDim::Member),
         ("provider", UsageDim::Provider),
         ("kind", UsageDim::Kind),
         ("instance", UsageDim::Instance),
@@ -686,7 +686,7 @@ async fn get_usage_series(
     let digest = cursor::filter_digest(
         q,
         &[
-            "from", "to", "window", "group_by", "key", "group", "model", "provider", "kind",
+            "from", "to", "window", "group_by", "key", "group", "member", "provider", "kind",
             "instance", "as_of",
         ],
     );
@@ -3500,7 +3500,7 @@ pub(crate) const V1_GET_PATHS: &[(&str, &str)] = &[
     ),
     (
         "/usage",
-        "Metering: current UTC-day bucket ({window, as_of, currency, total, by_model, by_key}), raw token split + derived spend_micros",
+        "Metering: current UTC-day bucket ({window, as_of, currency, total, by_member, by_key}), raw class counts + derived spend_micros",
     ),
     (
         "/config",

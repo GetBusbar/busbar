@@ -482,14 +482,11 @@ fn admit_dropped_images(
             }
             continue;
         }
-        match busbar_plugin_loader::admit::admit_bytes(&row.lib_bytes, &row.manifest, &policy) {
-            Ok(image) => admitted.push((image, row.manifest.alias.clone())),
-            Err(refusal) => tracing::debug!(
-                plugin = %row.manifest.name,
-                %refusal,
-                "not a MIN-3 image: it stays on the old path"
-            ),
-        }
+        // Owner rule (drop in or compiled in is the same to core): an image that does not admit refuses the boot
+        // exactly as a linked one does (`admit_linked_images`). There is no other path for it to stay on.
+        let image = busbar_plugin_loader::admit::admit_bytes(&row.lib_bytes, &row.manifest, &policy)
+            .map_err(|refusal| format!("plugin `{}`: {refusal}", row.manifest.name))?;
+        admitted.push((image, row.manifest.alias.clone()));
     }
     Ok(())
 }
@@ -1335,6 +1332,14 @@ impl Steps<'_> {
             ),
             services.standing(),
         ));
+        // The audience the seat is bound to: the one the operator wrote, else the one the plane's own
+        // routes declare ([`declared_audience`]). A plane that declares a protected resource is never
+        // served unbound to it.
+        let audience = match self.audiences.get(spec.name) {
+            Some(written) => Some(written.clone()),
+            None => declared_audience(driver.routes(), spec.public_url)
+                .map_err(|why| OpenError::Unknown(format!("plane `{}`: {why}", spec.name)))?,
+        };
         self.seats
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1346,7 +1351,7 @@ impl Steps<'_> {
                     .map_err(OpenError::Unknown)?,
                 instance: spec.name.to_owned(),
                 driver: Arc::new(driver),
-                audience: self.audiences.get(spec.name).cloned(),
+                audience,
                 intents: Arc::new(intents),
                 who,
                 request_routes: wiring.request_routes,
@@ -1393,6 +1398,113 @@ fn plane_audiences(
         audiences.insert((*instance).to_owned(), audience.to_owned());
     }
     Ok(audiences)
+}
+
+/// RFC 9728 §3.1: the well-known path segment a protected resource's metadata document is published
+/// under, inserted between the resource identifier's authority and its path.
+const PROTECTED_RESOURCE_METADATA: &str = "/.well-known/oauth-protected-resource";
+
+/// The `WWW-Authenticate` auth-param (RFC 9728 §5.1) naming a protected resource's metadata URL.
+const RESOURCE_METADATA_PARAM: &str = "resource_metadata=\"";
+
+/// The audience a plane instance declares for itself: the RFC 8707 resource its routes' 401
+/// challenge names. A route whose challenge points a caller at the protected-resource metadata
+/// `{public_url}/.well-known/oauth-protected-resource<path>` states that the route is the protected
+/// resource `<public_url><path>` (RFC 9728 §3.1; §3.3: the document's `resource` is exactly the
+/// identifier its well-known URL was built from), so the route is bound to that audience: a plane
+/// that tells callers which resource to obtain a token for is never served admitting a token
+/// minted for another resource, or for none. Read from what the plane's routes state, never from
+/// its name. `Ok(None)`: no route declares a resource, or the one it declares is under a public URL
+/// the operator configured none of (such a route is not mounted where a credential is read,
+/// `NativeDataRoute::admits`). Two routes of one instance declaring two resources, or a resource
+/// that is not an RFC 8707 resource indicator, refuse the instance: its seat has one audience.
+fn declared_audience(
+    routes: &busbar_kernel::plane_driver::port_routes::PortRoutes,
+    public_url: Option<&str>,
+) -> Result<Option<String>, String> {
+    let mut declared: Option<String> = None;
+    let challenged = routes
+        .data
+        .iter()
+        .chain(&routes.upgrade)
+        .chain(&routes.line)
+        .filter_map(|route| route.record.challenge.as_deref().map(|c| (route.route, c)));
+    for (route, challenge) in challenged {
+        let Some(resource) = challenge_resource(challenge, public_url)
+            .map_err(|why| format!("route {route}: {why}"))?
+        else {
+            continue;
+        };
+        if !resource_indicator(&resource) {
+            return Err(format!(
+                "route {route} declares the protected resource `{resource}`, which is not an \
+                 absolute http(s) URI naming a host with no fragment (RFC 8707 section 2)"
+            ));
+        }
+        match &declared {
+            Some(first) if *first != resource => {
+                return Err(format!(
+                    "route {route} declares the protected resource `{resource}` beside \
+                     `{first}`: one plane instance is bound to one audience"
+                ))
+            }
+            Some(_) => {}
+            None => declared = Some(resource),
+        }
+    }
+    Ok(declared)
+}
+
+/// The resource one route's challenge text declares through its `resource_metadata` parameter
+/// (RFC 9728 §5.1), with `{public_url}` written in as the mounted challenge writes it
+/// (`RouteRecord::mounted_challenge`). `Ok(None)`: the challenge names no metadata, or names it
+/// under a public URL that is not configured. A metadata URL that is not a well-known protected
+/// resource metadata URL is refused: no resource can be read from it.
+fn challenge_resource(challenge: &str, public_url: Option<&str>) -> Result<Option<String>, String> {
+    use busbar_kernel::auth::route_record::CHALLENGE_PUBLIC_URL;
+    let lower = challenge.to_ascii_lowercase();
+    let Some(at) = lower
+        .match_indices(RESOURCE_METADATA_PARAM)
+        .find_map(|(at, _)| {
+            // An auth-param name starts the text or follows a space or a comma (RFC 7235 §2.1).
+            let starts = lower[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|before| before == ' ' || before == ',');
+            starts.then_some(at + RESOURCE_METADATA_PARAM.len())
+        })
+    else {
+        return Ok(None);
+    };
+    let value = challenge[at..]
+        .split('"')
+        .next()
+        .filter(|value| !value.is_empty())
+        .ok_or("its challenge's `resource_metadata` names no URL")?;
+    let unreadable = || {
+        format!(
+            "its challenge's `resource_metadata` `{value}` is not a protected resource metadata \
+             URL (RFC 9728 section 3.1), so no resource can be read from it"
+        )
+    };
+    if let Some(rest) = value.strip_prefix(CHALLENGE_PUBLIC_URL) {
+        let path = rest
+            .strip_prefix(PROTECTED_RESOURCE_METADATA)
+            .filter(|path| path.is_empty() || path.starts_with('/'))
+            .ok_or_else(unreadable)?;
+        return Ok(public_url.map(|url| format!("{}{path}", url.trim_end_matches('/'))));
+    }
+    if value.contains(CHALLENGE_PUBLIC_URL) {
+        return Err(unreadable());
+    }
+    // A written URL: the resource is its origin and the path after the well-known segment.
+    let (scheme, rest) = value.split_once("://").ok_or_else(unreadable)?;
+    let authority_end = rest.find('/').ok_or_else(unreadable)?;
+    let path = rest[authority_end..]
+        .strip_prefix(PROTECTED_RESOURCE_METADATA)
+        .filter(|path| path.is_empty() || path.starts_with('/'))
+        .ok_or_else(unreadable)?;
+    Ok(Some(format!("{scheme}://{}{path}", &rest[..authority_end])))
 }
 
 /// RFC 8707 §2: a resource indicator is an absolute URI and does not include a fragment; an http(s)
@@ -1640,6 +1752,8 @@ pub(crate) struct ServingReady {
     staged_catalogs:
         std::collections::BTreeMap<String, super::min3_provider_catalog::StagedCatalog>,
     auth_policy: busbar_kernel::config::min3::Min3Config,
+    /// The fields the `keys` chain member reads a key from (`auth.chain` `keys` entry `carriers`).
+    key_carriers: busbar_kernel::issued::KeyCarriers,
     request_body_cap: usize,
     built: Built,
     instances: Vec<Configured>,
@@ -2105,6 +2219,12 @@ fn prepare_serving_owned(
         implicit_auth,
         staged_catalogs,
         auth_policy: cfg.min3.clone(),
+        key_carriers: cfg
+            .auth
+            .as_ref()
+            .map(|auth| auth.key_carriers())
+            .transpose()?
+            .unwrap_or_default(),
         request_body_cap: cfg.limits.request_body_max_bytes,
         built,
         shorthand_only: instances
@@ -2234,6 +2354,7 @@ pub(super) async fn finish_with_store(
         implicit_auth,
         mut staged_catalogs,
         auth_policy,
+        key_carriers,
         request_body_cap,
         built,
         instances,
@@ -2664,12 +2785,15 @@ pub(super) async fn finish_with_store(
         &opened_auth,
         Arc::clone(&records),
     )?;
-    let auth = Arc::new(super::min3_auth::AuthSet::new(
-        opened_auth,
-        &holds,
-        owners,
-        Duration::from_secs(auth_policy.unknown_key_refresh_s),
-    )?);
+    let auth = Arc::new(
+        super::min3_auth::AuthSet::new(
+            opened_auth,
+            &holds,
+            owners,
+            Duration::from_secs(auth_policy.unknown_key_refresh_s),
+        )?
+        .reading_keys_from(key_carriers),
+    );
     use busbar_kernel::retry::{RetryPolicy, RetrySite};
     let retry = RetryPolicyImpl::default();
     let cache = Arc::new(busbar_kernel::custody::CredCache::new(

@@ -106,7 +106,7 @@ fn tree(text: &str) -> Value {
     json::parse_value(text.as_bytes()).expect("self-test JSON")
 }
 
-fn cell(caller: &str) -> Cell {
+fn selftest_cell(caller: &str) -> Cell {
     Cell {
         line: 1,
         caller: caller.to_owned(),
@@ -169,7 +169,7 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
     let shapes = shapes();
     let planted = xdialect::case_of("planted", PLANTED);
     let documented = xdialect::case_of("documented", DOCUMENTED);
-    let cell = cell("alpha");
+    let cell = selftest_cell("alpha");
     let caller_env = tree(r#"{"body":{"prompt":"hi","temperature":0.5}}"#);
     let scripted_env = tree(r#"{"body":{"output":"ok"}}"#);
     let answer_env = tree(r#"{"body":{"text":"ok"}}"#);
@@ -237,7 +237,7 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
             .map(|(c, n)| ((*c).to_owned(), (*n).to_owned()))
             .collect()
     };
-    let gamma = crate::cell("gamma");
+    let gamma = selftest_cell("gamma");
     let bills = vec![
         (
             cell.label(),

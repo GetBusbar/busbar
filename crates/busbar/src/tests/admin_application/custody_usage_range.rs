@@ -232,14 +232,26 @@ impl Fixture {
 }
 
 fn assert_totals(view: &json::Value, count: u64) {
-    assert_eq!(view["total"]["tokens_input"].as_u64(), Some(count));
+    assert_eq!(
+        view["total"]["classes"]["input"]["count"].as_u64(),
+        Some(count)
+    );
     assert_eq!(view["total"]["spend_micros"].as_u64(), Some(0));
-    assert_eq!(view["by_model"].as_array().unwrap().len(), 1);
-    assert_eq!(view["by_model"][0]["tokens_input"].as_u64(), Some(count));
+    assert_eq!(view["by_member"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        view["by_member"][0]["classes"]["input"]["count"].as_u64(),
+        Some(count)
+    );
     assert_eq!(view["by_key"].as_array().unwrap().len(), 1);
-    assert_eq!(view["by_key"][0]["tokens_input"].as_u64(), Some(count));
+    assert_eq!(
+        view["by_key"][0]["classes"]["input"]["count"].as_u64(),
+        Some(count)
+    );
     let json = json::to_value(view).expect("usage wire view");
-    assert_eq!(json["total"]["tokens_input"].as_u64(), Some(count));
+    assert_eq!(
+        json["total"]["classes"]["input"]["count"].as_u64(),
+        Some(count)
+    );
 }
 
 #[tokio::test]

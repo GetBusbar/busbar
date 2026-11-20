@@ -168,8 +168,8 @@ pub fn admission_of(verdict: IssuerVerdict) -> Result<Option<Issued>, DataRefuse
 /// The admin listener's origin, as the operator's browser reaches it: `http(s)://{admin_listen}`,
 /// `https` exactly when `admin_tls` is set. The operator approval pages live there.
 ///
-/// Derived ONLY from a loopback `admin_listen` with a port (`127.0.0.1:8081`, `localhost:8081`,
-/// `[::1]:8081`): that address is reached on the host, over `ssh -L` or over `kubectl port-forward`,
+/// Derived ONLY from a literal loopback `admin_listen` with a port (`127.0.0.1:8081`, `[::1]:8081`;
+/// a name, `localhost` too, is resolved at bind time, so it is not one): that address is reached on the host, over `ssh -L` or over `kubectl port-forward`,
 /// all of which keep host and port, so the derived origin is exactly what the browser uses. Any other
 /// bind (a wildcard, a LAN address, a name behind NAT, an ingress or a mesh) gives no address busbar
 /// can know, so it is an error rather than a guess. The error goes to the owner, which decides what
@@ -194,12 +194,9 @@ pub fn admin_origin(admin_listen: &str, admin_tls: bool) -> Result<String, Strin
         Some(v6) => v6
             .parse::<std::net::Ipv6Addr>()
             .is_ok_and(|ip| ip.is_loopback()),
-        None => {
-            host.eq_ignore_ascii_case("localhost")
-                || host
-                    .parse::<std::net::Ipv4Addr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        }
+        None => host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback()),
     };
     if !loopback || !crate::config::bind_is_loopback(admin_listen) {
         return Err(refuse());

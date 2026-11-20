@@ -277,6 +277,9 @@ pub(crate) fn publish_linked_start() {
         prepared.publish_secrets();
         prepared.publish_hooks();
         prepared.publish_scope_kinds();
+        prepared
+            .publish_planes()
+            .expect("the linked plane images publish one plane list");
         prepared.publish_operator();
     });
 }
@@ -306,6 +309,9 @@ pub fn bind_operator_with_plugins(plugins: &busbar_kernel::config::PluginsCfg) -
     prepared.publish_secrets();
     prepared.publish_hooks();
     prepared.publish_scope_kinds();
+    prepared
+        .publish_planes()
+        .expect("the configured plane images publish one plane list");
     prepared.publish_operator();
     prepared
         .publish_native_auth()

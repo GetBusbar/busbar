@@ -180,6 +180,57 @@ impl FileImages {
         }
     }
 
+    /// Publish these images' plane rows as the process plane list (R19): each admitted plane
+    /// image's describe (its instance name, the section its block is read under, its route walk
+    /// kinds and `D_CHECKED_KIND` kinds, its usage classes and whether it declares
+    /// `D_LEGACY_CLASS`) becomes its row in `plane_decls()`, linked and dropped in alike. Called by
+    /// the start stage beside [`Self::publish_scope_kinds`]. `Err`: two images declare the 1.5.5
+    /// count columns.
+    pub(crate) fn publish_planes(&self) -> Result<(), String> {
+        use busbar_kernel::plane_driver::registry::{
+            described_plane, install_described_planes, DescribedPlane,
+        };
+        let mut decls = Vec::new();
+        for (identity, alias) in &self.aliases {
+            let Some(describe) = self
+                .images
+                .described(identity)
+                .and_then(|described| described.plane_describe())
+            else {
+                continue;
+            };
+            let instance = if alias.is_empty() {
+                identity.as_str()
+            } else {
+                alias.as_str()
+            };
+            let section = busbar_kernel::config::recognizer::section_key(
+                describe.root_term.as_deref(),
+                instance,
+            );
+            let mut kinds: Vec<&str> = Vec::new();
+            for kind in (describe.route_admissions.iter())
+                .map(|admission| &*admission.walk_kind)
+                .chain(describe.checked_kinds.iter().map(|kind| &**kind))
+            {
+                if !kind.is_empty() && !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+            let classes: Vec<&str> = (describe.usage_classes.iter())
+                .map(|class| &*class.class)
+                .collect();
+            decls.push(described_plane(&DescribedPlane {
+                instance,
+                section,
+                kinds: &kinds,
+                classes: &classes,
+                legacy: !describe.legacy_classes.is_empty(),
+            }));
+        }
+        install_described_planes(decls)
+    }
+
     /// Publish the operator claims of these images' auth images (D-OPERATOR): the start judgement, `--validate`
     /// and the restart check read them beside the door rows' claims. Called by the start stage only.
     pub(crate) fn publish_operator(&self) {
@@ -460,6 +511,7 @@ pub(crate) fn publish_start() -> Result<(), String> {
     prepared.publish_secrets();
     prepared.publish_hooks();
     prepared.publish_scope_kinds();
+    prepared.publish_planes()?;
     prepared.publish_operator();
     prepared.publish_native_auth()?;
     let _ = START_IMAGES_GRAMMAR.set(prepared.grammar.clone());

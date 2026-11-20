@@ -366,10 +366,8 @@ impl PhysicalKeyExecution {
         request.extensions_mut().insert(crate::governance::GovCtx {
             key: Some(Arc::clone(&self.authorization.key)),
         });
-        let prepared = &binding.prepared;
-        let router =
-            (prepared.dispatch_layer)(prepared.router.clone()).with_state(binding.handle.clone());
-        Ok(router
+        Ok(binding
+            .prepared_router()
             .oneshot(request)
             .await
             .unwrap_or_else(|never| match never {}))

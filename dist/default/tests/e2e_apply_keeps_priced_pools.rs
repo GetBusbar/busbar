@@ -223,14 +223,14 @@ fn assert_priced(node: &Node, key: &Key, calls: usize, phase: &str) {
         Some(want),
         "{phase}: the spend is the rate card's exact price: {usage}"
     );
-    let models = usage["by_model"].as_array().expect("by_model rows");
+    let models = usage["by_member"].as_array().expect("by_member rows");
     assert_eq!(
         models.len(),
         1,
         "{phase}: every call is filed under the one model lane: {usage}"
     );
     let row = models.iter().next().expect("the one model row");
-    assert_eq!(row["model"].as_str(), Some(MODEL), "{phase}: {usage}");
+    assert_eq!(row["member"].as_str(), Some(MODEL), "{phase}: {usage}");
     assert_eq!(
         exact(&row["requests"]),
         Some(calls as u128),

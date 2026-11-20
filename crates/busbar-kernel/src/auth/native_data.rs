@@ -650,6 +650,7 @@ impl NativeDataRoute {
                 }
                 None => false,
             };
+            let now_s = snapshot.now_s();
             let prepared = chain
                 .prepare_snapshot(cx, snapshot)
                 .await
@@ -658,6 +659,19 @@ impl NativeDataRoute {
             let NativePreparedAnswer::Identity(prepared) = prepared else {
                 return Err(DataRefused::Credential);
             };
+            // KA-F3..F7: the verifying instance's verdict facts. A stated audience must be the
+            // route's exactly (compared as opaque text) and a stated standing must not have
+            // ended; the one 401 either way. An instance that states no audience is still held
+            // to the head's audience pre-filter above until every verifier states its facts.
+            let identity = prepared.identity();
+            let facts = super::verdict_facts::VerdictFacts {
+                audience: identity.audience(),
+                bound: identity.bound(),
+                live_until_s: identity.live_until_s(),
+            };
+            let judged_audience = audience.filter(|_| facts.audience.is_some());
+            super::verdict_facts::judge(&facts, judged_audience, now_s)
+                .map_err(|_| DataRefused::Credential)?;
             Ok((prepared, minted_here))
         }
         .await;
