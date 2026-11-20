@@ -423,9 +423,8 @@ hook's decision logic is the same on either path.
   optional member individually, never the reply. Time series are the CONSUMER's job (a
   dashboard samples `status` and accumulates); an engine-retained `series` member is the reserved
   additive path. Optional: reply `{}` and Busbar treats status as unsupported.
-- **Reserved:** the reply field name **`report`** is reserved on per-request replies for per-request
-  hook data (attached to the completion-stage tap payload in a future release); do not use it for
-  anything else.
+- **Reserved:** the reply field name **`report`** is reserved on per-request replies; do not use
+  it.
 
 `describe` and `status` are fully optional: a hook that ignores them keeps working. None of the
 management calls can delay or fail request traffic: they run on a fresh management instance, never
