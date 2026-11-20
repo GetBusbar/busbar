@@ -259,16 +259,17 @@ fn main() {
 
     // The one subscriber, installed before any work so admission's diagnostics (the first-start
     // wait line, a takeover, an exit-time hand-over) reach stderr (FIRST-START-TAKEOVER §2.8).
-    // A RUST_LOG the console filter cannot read stops boot here: it is never silently replaced
-    // by the default level.
-    let trace_publisher = match busbar_kernel::observability::init_logging() {
-        Ok(publisher) => Some(publisher),
-        Err(busbar_kernel::observability::LoggingError::RustLog(e)) => die(e),
-        Err(e @ busbar_kernel::observability::LoggingError::AlreadyInitialized(_)) => {
-            eprintln!("busbar: {e}");
-            None
-        }
-    };
+    // The filter is `--log` for this run when given, else `info` until the configuration's `log:`
+    // is applied with the first generation. RUST_LOG is not read; a filter that does not read
+    // warns and falls back to info, and never stops the boot.
+    let trace_publisher =
+        match busbar_kernel::observability::init_logging(root::cli::argv().log.as_deref()) {
+            Ok(publisher) => Some(publisher),
+            Err(e) => {
+                eprintln!("busbar: {e}");
+                None
+            }
+        };
 
     // Retired launch inputs, before migration or any configuration is read: each one set is said
     // once and converted (read as 1.5.5 read it, or ignored); none refuses the start.
