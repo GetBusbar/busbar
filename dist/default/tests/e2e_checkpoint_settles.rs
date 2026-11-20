@@ -298,11 +298,10 @@ fn every_request_class_settles_its_money_checkpoint_and_the_budget_holds_exactly
         usage.text()
     );
     let usage = usage.json();
-    let buckets = usage["buckets"]
-        .as_array()
-        .unwrap_or_else(|| panic!("the group's usage has buckets: {usage}"));
-    let budget = buckets
-        .iter()
+    // A JSON array indexed past its end reads `null`.
+    let budget = (0usize..)
+        .map(|at| &usage["buckets"][at])
+        .take_while(|bucket| bucket.to_string() != "null")
         .find(|bucket| exact(&bucket["budget_cap"]) == Some(BUDGET_CENTS))
         .unwrap_or_else(|| panic!("the group's budget bucket: {usage}"));
     assert_eq!(
