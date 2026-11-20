@@ -2717,9 +2717,26 @@ pub(super) async fn finish_with_store(
     ))
 }
 
+/// The refusal line when an auth instance does not open: the instance named as the operator wrote it
+/// and the open error's own words (never its Debug form).
+fn serving_auth_refusal(
+    index: impl std::fmt::Display,
+    name: &str,
+    error: &busbar_plugin_loader::instance::OpenError,
+) -> String {
+    format!(
+        "serving auth {index} (identity-providers.{name}): {}",
+        super::boot::walk::OpenText(error)
+    )
+}
+
 #[cfg(test)]
 #[path = "tests/min3_boot.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/refusal_text.rs"]
+mod refusal_text_tests;
 
 /// The transport arm (W2-SW-TRANSPORT): every admitted MIN-3 transport image opened through
 /// `Registry::open_transport` and published for the connector.
