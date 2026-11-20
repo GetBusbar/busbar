@@ -38,6 +38,14 @@ name = "recording_plane"
 path = "tests/fixtures/recording_plane.rs"
 crate-type = ["cdylib"]
 
+# The issuer-squat plane image (ISSUER-PATH-RESERVE, OAUTH-CORE S12) as a dropped-in cdylib: its one route claims the
+# issuer's `POST /token`. `scripts/test-libs.sh` builds it for dist/default's tests
+# (BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB). Never a row of dist/default; never in a release build.
+[[example]]
+name = "issuer_squat_plane"
+path = "tests/fixtures/issuer_squat_plane.rs"
+crate-type = ["cdylib"]
+
 [[test]]
 name = "canary_scan"
 path = "tests/canary_scan.rs"
