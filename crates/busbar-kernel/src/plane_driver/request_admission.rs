@@ -366,37 +366,30 @@ impl RequestRoutes {
         self.section_grants(key, selection, &mut grants);
         grants
     }
+    /// The one walk a forwarded selector routes on: its domain (the name the plane forwarded) and
+    /// the walk's key. Every name resolves through [`Self::held`]; a member named on its own walks
+    /// the registration walk, confined to it by [`Self::walk_grants`].
     fn resolve(&self, selector: Option<&str>) -> Result<(RequestDomain, String), AdmissionError> {
-        if let Some(name) = selector {
-            if let Some(catalog) = &self.catalog {
-                if let Some(walk) = catalog.select(name) {
-                    let pool = catalog.pools().get(walk).ok_or(AdmissionError::Route)?;
-                    let domain = match &pool.kind {
-                        RouteKind::NamedPool(p) => RequestDomain::NamedPool(p.clone()),
-                        RouteKind::DirectModel(m) => RequestDomain::DirectModel(m.clone()),
-                    };
-                    return Ok((domain, walk.into()));
-                }
+        let Some(name) = selector else {
+            // An absent selector can choose the explicitly configured registration default only.
+            let registration = self.registration.as_ref().ok_or(AdmissionError::Route)?;
+            return Ok((
+                RequestDomain::Named(registration.pool.clone()),
+                registration.pool.clone(),
+            ));
+        };
+        let walk = match self.held(name).ok_or(AdmissionError::Route)? {
+            Held::Catalog(walk, pool) => {
+                return Ok((RequestDomain::Named(pool.kind.name().into()), walk.into()));
             }
-            if let Some(registration) = &self.registration {
-                if name == registration.pool {
-                    return Ok((
-                        RequestDomain::Registration(name.into()),
-                        registration.pool.clone(),
-                    ));
-                }
-            }
-            if self.section_pools.contains_key(name) {
-                return Ok((RequestDomain::NamedPool(name.into()), name.into()));
-            }
-            return Err(AdmissionError::Route);
-        }
-        // An absent selector can choose the explicitly configured registration default only.
-        let registration = self.registration.as_ref().ok_or(AdmissionError::Route)?;
-        Ok((
-            RequestDomain::Registration(registration.pool.clone()),
-            registration.pool.clone(),
-        ))
+            Held::Section => name,
+            Held::Registration | Held::Member(_) => self
+                .registration
+                .as_ref()
+                .map(|registration| registration.pool.as_str())
+                .ok_or(AdmissionError::Route)?,
+        };
+        Ok((RequestDomain::Named(name.into()), walk.into()))
     }
 }
 
