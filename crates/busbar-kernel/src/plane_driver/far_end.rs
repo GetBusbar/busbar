@@ -167,17 +167,17 @@ impl MemberRoute {
     }
 
     /// The need a `CARRIER_WEBSOCKET` request rides, as a far request names it (its index plus one; `0` =
-    /// the member's own): the bound need whose transport spells the member's base URL `ws://` or `wss://`,
-    /// or the member's own when the operator spelled the provider's `base_url` that way. `None` = the
-    /// member has no WebSocket ride: such a request is not sent to it.
+    /// the member's own): the bound need whose transport spells the member's base URL in a scheme the
+    /// message carrier declares (`D_SCHEME`, core's scheme table), or the member's own when the operator
+    /// spelled the provider's `base_url` that way. `None` = the member has no WebSocket ride: such a
+    /// request is not sent to it.
     #[must_use]
     pub fn websocket_ride(&self) -> Option<u32> {
         fn websocket(url: &str) -> bool {
-            let scheme = |name: &str| {
-                url.get(..name.len())
-                    .is_some_and(|head| head.eq_ignore_ascii_case(name))
-            };
-            scheme("ws://") || scheme("wss://")
+            crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| {
+                scheme.carrier(busbar_plugin_abi::plane::CARRIER_DEFAULT)
+                    == Ok(busbar_plugin_abi::plane::CARRIER_WEBSOCKET)
+            })
         }
         if let Some((need, _)) = self.spelled.iter().find(|(_, url)| websocket(url)) {
             return need.0.checked_add(1);
@@ -393,18 +393,15 @@ fn dialing(clock: &HostClock) -> Dialing {
     }
 }
 
-/// Whether `url` names TLS from its first byte (`https://`, `wss://`); every other scheme does not.
+/// Whether `url`'s scheme is a secured one: what the transport declaring it states (`D_SCHEME` SCH_TLS,
+/// core's scheme table, KR-B15). A scheme no admitted transport declares is not.
 fn url_is_tls(url: &str) -> bool {
-    let named = |prefix: &str| {
-        url.get(..prefix.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
-    };
-    named("https://") || named("wss://")
+    crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| scheme.secured)
 }
 
 /// Whether `url` may be dialled under `accept`: `transport_verdict` with the TLS mode the URL's scheme states
-/// (`https://` and `wss://` are TLS, every other scheme is not). `WaiveVerify` still dials verified: the
-/// connector's open takes no unverified mode, which is stricter than the acceptance allows, never looser.
+/// ([`url_is_tls`]). `WaiveVerify` still dials verified: the connector's open takes no unverified mode, which
+/// is stricter than the acceptance allows, never looser.
 #[must_use]
 pub(super) fn dial_admitted(
     accept: busbar_plugin_abi::host_side::caller::Accept,
@@ -1351,6 +1348,13 @@ impl EgressFarEnd<'_> {
             return;
         }
         let stated = plane.and_then(|(_, f)| WireFault::from_code(f));
+        // A caller-owned attempt (TGT_CALLER_OWNED: it presented the caller's own credential): the plane's
+        // hard verdict is the caller's own failure, ATT_RELAY for the breaker, whatever the breaker's table
+        // would read it as, so no plane's reading lets one caller bench a member every tenant shares
+        // (DESIGN-REFINE section 13).
+        if read.passthrough && stated == Some(WireFault::Hard) {
+            return;
+        }
         read.reason = read.reason.take().filter(|_| stated.is_some());
         let classified = match stated {
             Some(fault) => self.breaker().classify(
