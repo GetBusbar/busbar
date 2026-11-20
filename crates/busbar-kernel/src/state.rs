@@ -295,6 +295,11 @@ pub struct App {
     pending_selected_policy: Option<
         Arc<std::sync::Mutex<Option<crate::governance::selected_policy::PendingSelectedPolicy>>>,
     >,
+    /// THIS CANDIDATE'S TRUST ADMISSIONS (TRUST-RELOAD-STAGE): read and judged while it was prepared, put in the
+    /// one trust book every generation shares only at its publication ([`AppHandle`]'s swap, after its last
+    /// refusal), so a candidate refused at any step leaves the book as it was. Committed once; a copy of a
+    /// published App holds an emptied set.
+    staged_trust: Option<Arc<crate::trust::plane_book::StagedTrust>>,
     /// The directory the signed plugin tarballs live in (`plugins.dir`, default `plugins`). Carried
     /// on the snapshot so the Admin API plugin catalog (`GET /api/v1/admin/plugins?type=store`) and
     /// the install/remove/reload endpoints operate on the SAME directory the boot store-load
@@ -623,6 +628,19 @@ impl App {
             .map(|held| held.epoch())
     }
 
+    /// Hold this unpublished candidate's trust admissions until its publication (TRUST-RELOAD-STAGE): the
+    /// swap that publishes it commits them after its last refusal, and a refused candidate drops them.
+    pub fn stage_trust(
+        &mut self,
+        staged: Arc<crate::trust::plane_book::StagedTrust>,
+    ) -> Result<(), String> {
+        if self.prepared_generation().is_none() || self.staged_trust.is_some() {
+            return Err("staged trust does not belong to this reserved candidate".into());
+        }
+        self.staged_trust = Some(staged);
+        Ok(())
+    }
+
     pub(crate) fn assemble(
         parts: AppParts,
         tslots: Arc<crate::telemetry::AppSlots>,
@@ -765,6 +783,7 @@ impl App {
             selected_policy: None,
             selected_predecessor: None,
             pending_selected_policy: None,
+            staged_trust: None,
             plugins_dir,
             plugins_cfg,
             plugin_admission,
@@ -1283,6 +1302,11 @@ impl AppHandle {
             .filter(|held| held.pending())
         {
             held.publish();
+        }
+        // Past every refusal: the candidate's trust admissions enter the shared book as it is published, and
+        // never for a candidate refused above (TRUST-RELOAD-STAGE).
+        if let Some(staged) = &next.staged_trust {
+            staged.commit();
         }
         self.current.store(next.clone());
         *published = true;

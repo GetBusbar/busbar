@@ -378,6 +378,14 @@ impl Candidate {
                 return Err("native completion changed its early secret resolver".into());
             }
             app.prepare_selected_policy(selected)?;
+            // TRUST-RELOAD-STAGE: this generation's trust admissions enter the shared book only when the App
+            // is published; a candidate refused at any later step leaves the book as it was.
+            app.stage_trust(
+                native
+                    .staged_trust
+                    .clone()
+                    .ok_or("native candidate has no staged trust admissions")?,
+            )?;
             let served = native_served(Arc::clone(&native), app, &owner.node);
             let owners = super::min3_physical::SlotOwners {
                 auth: Arc::clone(&native.auth),
