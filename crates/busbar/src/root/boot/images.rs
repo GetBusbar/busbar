@@ -505,8 +505,8 @@ pub(crate) fn start_images_grammar() -> Option<&'static Grammar> {
 /// (SPEED-BOOT). Such a read admits the linked images alone, which cannot change within the process
 /// (a linked image has no archive to replace), so the boot's read of the same block would verify,
 /// describe and judge the same bytes a second time: [`prepare_boot`] hands it this result instead.
-static START_PREPARED: std::sync::OnceLock<(busbar_kernel::config::PluginsCfg, FileImages)> =
-    std::sync::OnceLock::new();
+static START_PREPARED: std::sync::Mutex<Option<(busbar_kernel::config::PluginsCfg, FileImages)>> =
+    std::sync::Mutex::new(None);
 
 /// Whether `input` reads no plugin directory: `plugins.enabled: false`, its own directory, no pins
 /// and no fetch. Its admitted images are then exactly the linked ones.
@@ -525,9 +525,13 @@ pub(crate) fn prepare_boot(
     input: &PhaseOneIn<'_>,
 ) -> Result<FileImages, GrammarRefusal> {
     if scans_no_directory(input) {
-        if let Some((plugins, prepared)) = START_PREPARED.get() {
-            if plugins == input.plugins {
-                return Ok(prepared.clone());
+        let start = START_PREPARED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some((plugins, prepared)) = start {
+            if &plugins == input.plugins {
+                return Ok(prepared);
             }
         }
     }
@@ -542,7 +546,9 @@ pub(crate) fn publish_start() -> Result<(), String> {
     });
     let prepared = prepare(&process, &PhaseOneIn::of(&plugins)).map_err(|refusal| refusal.0)?;
     if scans_no_directory(&PhaseOneIn::of(&plugins)) {
-        let _ = START_PREPARED.set((plugins.clone(), prepared.clone()));
+        *START_PREPARED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((plugins.clone(), prepared.clone()));
     }
     prepared.publish_secrets();
     prepared.publish_hooks();
