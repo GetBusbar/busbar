@@ -218,8 +218,11 @@ impl Telemetry for WalkTelemetry {
         busbar_kernel::telemetry::breaker_trip_on(pool, self.lane(destination));
     }
 
-    fn queued(&self, pool: &str, _delta: i64, depth: i64) {
-        busbar_kernel::telemetry::pool_queued_on(pool, depth);
+    /// `depth` is this generation's own pool copy's depth; the node's depth (what `/stats`, the
+    /// scrape and the gauge read) counts every generation's waiters, so the change is fed by `delta`.
+    fn queued(&self, pool: &str, delta: i64, _depth: i64) {
+        let node = busbar_kernel::plane_driver::route_tables::change_pool_queued_depth(pool, delta);
+        busbar_kernel::telemetry::pool_queued_on(pool, i64::try_from(node).unwrap_or(i64::MAX));
     }
 }
 

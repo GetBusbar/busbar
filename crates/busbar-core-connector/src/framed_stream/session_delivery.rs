@@ -91,15 +91,6 @@ fn timed_out() -> io::Error {
 pub(super) struct DeliveryIo<S> {
     io: Option<S>,
     delivery: Option<Delivery>,
-    pub(super) probe: WriteProbe,
-}
-
-/// PROBE (SPEED-ONEWRITE, temporary): the socket writes of the answer being timed.
-#[derive(Default, Debug)]
-pub(super) struct WriteProbe {
-    pub(super) writes: u32,
-    pub(super) first: Option<std::time::Instant>,
-    pub(super) last: Option<std::time::Instant>,
 }
 
 impl<S> DeliveryIo<S> {
@@ -107,7 +98,6 @@ impl<S> DeliveryIo<S> {
         Self {
             io: Some(io),
             delivery: Some(delivery),
-            probe: WriteProbe::default(),
         }
     }
 
@@ -215,11 +205,7 @@ impl<S: AsyncWrite + Unpin> DeliveryIo<S> {
         acts: &Actions,
         deadline: tokio::time::Instant,
     ) -> io::Result<()> {
-        let Self {
-            io,
-            delivery,
-            probe,
-        } = self;
+        let Self { io, delivery } = self;
         let io = io.as_mut().expect("live writer");
         let ledger = &mut delivery.as_mut().expect("live delivery owner").ledger;
         let runs: smallvec::SmallVec<[&Checked; 4]> =
@@ -237,10 +223,7 @@ impl<S: AsyncWrite + Unpin> DeliveryIo<S> {
             tokio::time::timeout_at(deadline, async {
                 let mut rest = &mut slices[..];
                 while !rest.is_empty() {
-                    probe.first.get_or_insert_with(std::time::Instant::now);
                     let took = io.write_vectored(rest).await?;
-                    probe.writes += 1;
-                    probe.last = Some(std::time::Instant::now());
                     if took == 0 {
                         return Err(io::ErrorKind::WriteZero.into());
                     }
@@ -262,7 +245,7 @@ impl<S: AsyncWrite + Unpin> DeliveryIo<S> {
     /// Flush the connection by `deadline`, then tell the driver what its carrier reports: only after
     /// a flush that succeeded can an answer be `whole`.
     pub(super) async fn flush(&mut self, deadline: tokio::time::Instant) -> io::Result<()> {
-        let Self { io, delivery, .. } = self;
+        let Self { io, delivery } = self;
         let io = io.as_mut().expect("live writer");
         tokio::time::timeout_at(deadline, io.flush())
             .await
@@ -277,7 +260,7 @@ impl<S: AsyncWrite + Unpin> DeliveryIo<S> {
     /// Shut the connection's write side down by `deadline` (an `END_SHUTDOWN`, a graceful `CLOSE`):
     /// an answer that ends by closing is `whole` only once this succeeded.
     pub(super) async fn shut(&mut self, deadline: tokio::time::Instant) -> io::Result<()> {
-        let Self { io, delivery, .. } = self;
+        let Self { io, delivery } = self;
         let io = io.as_mut().expect("live writer");
         tokio::time::timeout_at(deadline, io.shutdown())
             .await
