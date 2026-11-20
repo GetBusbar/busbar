@@ -2371,6 +2371,13 @@ fn lane_fixture(tag: &str, api_key: &str, style: &str, extra: &str, stamp: &str)
         format!("client-id:{LANE_PAIR_SECRET}"),
     )
     .unwrap();
+    // A 1.5.5 document writes its models at the root (the upgrade moves them); a stamped 1.6 one
+    // writes them in the llm plane's `pools:` block.
+    let models = if stamp.is_empty() {
+        "models:\n  test-model:\n    provider: mock\n"
+    } else {
+        "pools:\n  models:\n    test-model:\n      provider: mock\n"
+    };
     std::fs::write(
         dir.join("config.yaml"),
         format!(
@@ -2378,8 +2385,7 @@ fn lane_fixture(tag: &str, api_key: &str, style: &str, extra: &str, stamp: &str)
              listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
              admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
              auth: {{ chain: [] }}\nstore: {{module: memory}}\nproviders:\n  mock:\n    \
-             api_key: {api_key}\n    auth: {style}\n{extra}models:\n  test-model:\n    \
-             provider: mock\n"
+             api_key: {api_key}\n    auth: {style}\n{extra}{models}"
         ),
     )
     .unwrap();
