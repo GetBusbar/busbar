@@ -92,6 +92,14 @@ crate::kind! {
             /// Replaces today's MARK_WORD_HOOK marks. A pool that names the word as its ranking strategy is
             /// served by this hook, and the view carries the word as FACT_TEXT(S_ROUTING_POLICY) (§12.25).
             D_WORD = 0x0181;
+            /// 1.6 growth, nested in CANDIDATE: C_MEMBER (TEXT, the member's name); C_TAG_PAIR* (pair shape, one
+            /// opaque member tag, e.g. `capacity.<name>`).
+            C_MEMBER = 0x010C;
+            C_TAG_PAIR = 0x010D;
+            /// 1.6 growth, view: P_FIELD* (pair shape, one plane projection field) and CONTENT (bytes, the
+            /// plane's content document of type S_CONTENT_TYPE, only with FB_WANTS_PROMPT).
+            P_FIELD = 0x0115;
+            CONTENT = 0x0116;
         }
         consts {
             REQUIRED: u64 = 0;
@@ -155,6 +163,12 @@ crate::kind! {
             COST_UNPRICED: u32 = 1;
             M_ON: u64 = 1 << 0;
             M_ON_IO: u64 = 1 << 1;
+        /// 1.6 growth, view keys (FACT_TEXT): the plane's content type, the attempt's member at a stage tap,
+        /// the member group the request walks, and the plane's root term.
+            S_CONTENT_TYPE: u32 = 0x116;
+            S_STAGE_MEMBER: u32 = 0x117;
+            S_GROUP: u32 = 0x118;
+            S_PLANE: u32 = 0x119;
         }
         /// In-process opinion. Answer: VERDICT + its data, plus METRIC* (generic, any point). At POINT_NOTIFY
         /// only METRIC is read. Core clamps reject_status to 400..=499 (else 403), drops out-of-range ORDER
