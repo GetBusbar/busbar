@@ -95,15 +95,31 @@ struct Boot<'a> {
     auth: &'a str,
     /// `BUSBAR_ADMIN_TOKEN` and `BUSBAR_ADMIN_TOKEN_SHA256`.
     env: &'a str,
+    /// A loopback OpenAI far end the provider is dialled at, with the pool `e2e` over `test-model`
+    /// (and its price) so a data-plane call is served; `None`: a provider nothing answers.
+    far_end: Option<u16>,
 }
 
 impl Boot<'_> {
     fn write_configs(&self, dir: &Path, data: u16, admin: u16) {
+        let port = self.far_end.unwrap_or(9);
         std::fs::write(
             dir.join("providers.yaml"),
-            "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n",
+            format!(
+                "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{port}\"\n  error_map: {{}}\n"
+            ),
         )
         .expect("providers.yaml");
+        let served = if self.far_end.is_some() {
+            format!(
+                "pools:\n  e2e:\n    members:\n      - {{ model: test-model }}\n\
+                 llm:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback far end\" }}\n\
+                 rate_card:\n{}per_request_fee: 0\n",
+                rate_entry("test-model")
+            )
+        } else {
+            String::new()
+        };
         // The `keys` verifier needs the signing key 1.6.0 no longer generates: one the binary under test
         // generated for this run, as a file reference.
         let signing_key = if self.auth.contains("[keys]") {
