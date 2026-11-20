@@ -278,6 +278,12 @@ pub struct ProviderDeploy {
     /// Optional active health-probe settings (see ProviderDef::health). Overrides the catalog's
     /// `health` when set; this is the block the shipped `config.yaml` documents under a provider.
     pub health: Option<HealthCfg>,
+    /// The operator's acceptance of plaintext for the provider's own token endpoint (`token_url`), as
+    /// written: the `insecure_transport` of the outbound auth binding core opens for the provider
+    /// (`<p>-outbound`, which no config block names), read by [`super::min3::parse_min3`] and keyed
+    /// (`providers`, `<p>`). Loopback only: refused unless the effective `token_url` is on a loopback
+    /// host (TRANSPORT-SECURITY-POLICY §4, docs/configuration.md "The plaintext rule").
+    pub insecure_transport: Option<busbar_contract::yaml::Value>,
     /// The provider's options: every key of the entry that is not one of
     /// the keys above, under its far end's own wire name (`OpenAI-Organization`, `api-version`,
     /// ...), carried unread into the plane's table. The plane that speaks the provider's dialect
@@ -306,6 +312,8 @@ impl ProviderDeploy {
             auth: &'a Option<ProviderAuth>,
             allow_metadata_hosts: &'a Option<Vec<String>>,
             health: &'a Option<HealthCfg>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            insecure_transport: Option<&'a busbar_contract::yaml::Value>,
         }
         View {
             api_key: self.api_key.authoring(seal),
@@ -320,6 +328,7 @@ impl ProviderDeploy {
             auth: &self.auth,
             allow_metadata_hosts: &self.allow_metadata_hosts,
             health: &self.health,
+            insecure_transport: self.insecure_transport.as_ref(),
         }
     }
 }
@@ -352,6 +361,8 @@ struct ProviderDeployCore {
     allow_metadata_hosts: Option<Vec<String>>,
     #[serde(default)]
     health: Option<HealthCfg>,
+    #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
+    insecure_transport: Option<busbar_contract::yaml::Value>,
     #[serde(skip)]
     options: ProviderTable,
 }
@@ -539,6 +550,7 @@ pub const DEPLOY_KEYS: &[&str] = &[
     "auth",
     "allow_metadata_hosts",
     "health",
+    "insecure_transport",
 ];
 
 pub fn deployments<'de, D: serde::Deserializer<'de>>(
@@ -1232,6 +1244,7 @@ impl std::fmt::Debug for ProviderDeploy {
             auth,
             allow_metadata_hosts,
             health,
+            insecure_transport,
             options,
             ..
         } = self;
@@ -1248,6 +1261,7 @@ impl std::fmt::Debug for ProviderDeploy {
             .field("auth", auth)
             .field("allow_metadata_hosts", allow_metadata_hosts)
             .field("health", health)
+            .field("insecure_transport", insecure_transport)
             .field("options", &options.keys().collect::<Vec<_>>())
             .finish()
     }
