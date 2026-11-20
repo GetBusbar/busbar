@@ -4,13 +4,12 @@
 //! Export: `deliver` (async), `render` (plain), `confirm` (async, no bytes).
 
 use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::answer::Answer;
+use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
 use busbar_plugin_abi::host_side::pool::PooledOut;
 use zerocopy::{Immutable, IntoBytes};
 
-use super::Chained;
 use crate::call::{self, Frame, Mono};
 
 pub const DELIVER: u8 = 0;
@@ -56,7 +55,7 @@ impl Proxy {
         delivery: u64,
         attempt: u32,
         lines: u32,
-    ) -> impl Chained<'a> {
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         let head = DeliverHead {
             stream,
             _gap: 0,
@@ -91,7 +90,7 @@ impl Proxy {
         at: Mono,
         work: PooledOut,
         delivery: u64,
-    ) -> impl Chained<'a> {
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(
             &self.to,
             drv,

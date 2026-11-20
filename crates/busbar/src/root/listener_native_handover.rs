@@ -101,6 +101,24 @@ pub(crate) fn bound(owner: &Arc<StreamOwner>, until: tokio::time::Instant) {
     }
 }
 
+/// An upgraded session's limit, held by one side at a time: the caller's side of the session
+/// ([`UpgradePipe`]) until the connection's hand-over, then the connection's supervisor
+/// ([`AdoptedConnection::until`]), which ends the adopted session at it as timed out
+/// (CR_TIMEOUT). One holder, so the session is ended at its limit once and for one reason.
+pub(crate) struct SessionLimit(Mutex<Option<tokio::time::Instant>>);
+
+impl SessionLimit {
+    /// The limit while the caller's side holds it; `None` once handed over (or never stated).
+    fn at(&self) -> Option<tokio::time::Instant> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The limit, handed to the connection's supervisor: the caller's side holds it no more.
+    pub(crate) fn hand_over(&self) -> Option<tokio::time::Instant> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
 fn take_bound(owner: &Arc<StreamOwner>) -> Option<tokio::time::Instant> {
     let mut bounds = BOUNDS.lock().unwrap_or_else(PoisonError::into_inner);
     let at = bounds
@@ -145,13 +163,17 @@ struct PipeState {
 /// it"); a session writing to the caller has the item refused, which its relay reads the same
 /// way. Either way the plane is told once, the far end is let go, and nothing more is written:
 /// not a message, not the 101 of a session that would commit past its limit, and not the END (a
-/// session cut at its limit did not end in order, so the adopted transport closes it as a
-/// failure, never as a normal close). The answer's delivery then ends cut, and the unit settles
-/// by the data path's own settlement on the usage the session last stated.
+/// session cut at its limit did not end in order, so it is never closed as a normal close). The
+/// answer's delivery then ends cut, and the unit settles by the data path's own settlement on
+/// the usage the session last stated. Once the connection is handed over the limit is the
+/// connection's supervisor's ([`SessionLimit`]): it ends the adopted session at the limit as
+/// timed out (CR_TIMEOUT: transport-ws 1013, RFC 6455 §7.4.1), not as a failure (1011), and
+/// cancels its request, so the unit settles the same way, once.
 pub(crate) struct UpgradePipe {
-    /// The session's latest end: its plane's stated ceiling. `None`: the plane states none (or no
-    /// connection stands behind the pipe).
-    until: Option<tokio::time::Instant>,
+    /// The session's latest end: its plane's stated ceiling, held here until the hand-over.
+    /// `None`: the plane states none (or no connection stands behind the pipe), or it was handed
+    /// over.
+    limit: Arc<SessionLimit>,
     /// The limit's timer, made the first time the plane session waits for the caller.
     alarm: Mutex<Option<std::pin::Pin<Box<tokio::time::Sleep>>>>,
     http: Arc<dyn ClientSink>,
@@ -209,7 +231,7 @@ impl UpgradePipe {
     ) -> Arc<Self> {
         let (to_plane, from_caller) = mpsc::channel(CALLER_QUEUE);
         Arc::new(Self {
-            until,
+            limit: Arc::new(SessionLimit(Mutex::new(until))),
             alarm: Mutex::new(None),
             http,
             state: Mutex::new(PipeState {
@@ -244,7 +266,8 @@ impl UpgradePipe {
 
     /// Whether the session's limit has passed.
     fn past_limit(&self) -> bool {
-        self.until
+        self.limit
+            .at()
             .is_some_and(|until| tokio::time::Instant::now() >= until)
     }
 
@@ -354,7 +377,12 @@ impl ClientSink for UpgradePipe {
                     // transport answers UPGRADE to the 101 it is about to be given.
                     if let Some(hand) = &self.hand {
                         if let Some(to_plane) = state.to_plane.take() {
-                            announce(hand, to_plane, self.adopted_head(hand));
+                            announce(
+                                hand,
+                                to_plane,
+                                self.adopted_head(hand),
+                                Arc::clone(&self.limit),
+                            );
                         }
                     }
                     ToClient::Head { status, fields }
@@ -403,7 +431,8 @@ impl ClientSink for UpgradePipe {
 impl ClientMessages for UpgradePipe {
     fn poll_message(&self, cx: &mut Context<'_>) -> Poll<ClientEvent> {
         // The limit first: a caller that is still talking at the limit is cut all the same.
-        if let Some(until) = self.until {
+        // After the hand-over the limit is the connection's supervisor's, not this side's.
+        if let Some(until) = self.limit.at() {
             if self.state().limited {
                 return Poll::Ready(ClientEvent::Gone);
             }
@@ -466,6 +495,8 @@ struct Switching {
     to_plane: mpsc::Sender<ClientEvent>,
     carrier: ServedTransport,
     head: Result<Vec<u8>, ()>,
+    /// The session's limit, which the adopting supervisor takes over.
+    limit: Arc<SessionLimit>,
 }
 
 /// The committed upgrades whose connection has not been handed over yet, by the stream owner of
@@ -475,7 +506,12 @@ struct Switching {
 /// from this request's preparation to the supervisor is the dispatch's and the delivery's.
 static SWITCHING: Mutex<Vec<Switching>> = Mutex::new(Vec::new());
 
-fn announce(hand: &HandTo, to_plane: mpsc::Sender<ClientEvent>, head: Result<Vec<u8>, InputError>) {
+fn announce(
+    hand: &HandTo,
+    to_plane: mpsc::Sender<ClientEvent>,
+    head: Result<Vec<u8>, InputError>,
+    limit: Arc<SessionLimit>,
+) {
     let mut switching = SWITCHING.lock().unwrap_or_else(PoisonError::into_inner);
     // Requests that ended without a hand-over leave nothing behind.
     switching.retain(|entry| entry.owner.strong_count() > 0);
@@ -485,6 +521,7 @@ fn announce(hand: &HandTo, to_plane: mpsc::Sender<ClientEvent>, head: Result<Vec
         to_plane,
         carrier: hand.carrier.clone(),
         head: head.map_err(|_| ()),
+        limit,
     });
 }
 
@@ -528,6 +565,9 @@ pub(crate) struct AdoptedConnection<S> {
     pub(crate) feeds: mpsc::Sender<Feed>,
     /// Where the caller's events go: the plane session's side.
     pub(crate) to_plane: mpsc::Sender<ClientEvent>,
+    /// The upgraded session's limit, its plane's stated ceiling, now the supervisor's: at it the
+    /// supervisor ends the session as timed out (CR_TIMEOUT). `None`: the plane states none.
+    pub(crate) until: Option<tokio::time::Instant>,
 }
 
 /// THE ADOPT STEP (§12.27 step 3; delivery evidence E.5). The HTTP transport answered UPGRADE to
@@ -564,6 +604,7 @@ pub(crate) fn adopt<S>(
         to_plane,
         carrier,
         head,
+        limit,
         ..
     } = switching;
     let Ok(head) = head else {
@@ -639,6 +680,8 @@ pub(crate) fn adopt<S>(
             opened: None,
         })
         .map_err(|_| InputError::Invalid)?;
+    // Adopted: the session's limit is the supervisor's from here.
+    let until = limit.hand_over();
     Ok(AdoptedConnection {
         conn,
         io,
@@ -658,6 +701,7 @@ pub(crate) fn adopt<S>(
         registrations,
         feeds,
         to_plane,
+        until,
     })
 }
 

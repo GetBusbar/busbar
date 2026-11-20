@@ -78,6 +78,8 @@ struct Registered {
     source_instance: String,
     dispatch_available: bool,
     persistent: bool,
+    /// Declared by the instance core granted the host recorder (the admitted scrape sink).
+    scrape: bool,
     dispatch: Arc<dyn PluginHttpDispatch>,
 }
 
@@ -249,6 +251,26 @@ impl PluginRouteTable {
                 )
             })
     }
+
+    /// The admitted scrape sink's operator route at one of [`CORE_ADMIN_PATHS`]: `GET`, judged by
+    /// the admin chain (`RouteAuth::Admin`), declared by the instance core granted the host
+    /// recorder, with an opened dispatcher. No other route answers there.
+    fn admin_scrape(&self, path: &str) -> Option<&Registered> {
+        if !CORE_ADMIN_PATHS.contains(&path) {
+            return None;
+        }
+        self.by_path
+            .get(path)?
+            .iter()
+            .find(|(method, route)| {
+                *method == RouteMethod::Get
+                    && route.kind == RouteKind::Export
+                    && route.scrape
+                    && route.auth == RouteAuth::Admin
+                    && route.dispatch_available
+            })
+            .map(|(_, route)| route)
+    }
 }
 
 fn confine(kind: RouteKind, owner: &str, path: &str, scrape: bool) -> Result<(), String> {
@@ -311,6 +333,7 @@ pub fn build_route_table(decls: Vec<RouteDecl>) -> Result<PluginRouteTable, Stri
                 source_instance: decl.source_instance,
                 dispatch_available: decl.dispatch_available,
                 persistent: decl.persistent,
+                scrape: decl.scrape,
                 dispatch: decl.dispatch,
             },
         ));
@@ -360,8 +383,46 @@ pub fn method_filter_of(m: RouteMethod) -> MethodFilter {
     }
 }
 
-/// The admin-listener paths core serves itself.
+/// The admin-listener paths core serves itself. Their text scrape is answered by the admitted
+/// scrape route when that instance declares one there ([`admin_text_scrape`]).
 const CORE_ADMIN_PATHS: [&str; 2] = ["/metrics", "/metrics/hooks"];
+
+/// CC-40: the text scrape of the admin listener's `/metrics` or `/metrics/hooks`, answered by the
+/// admitted scrape route when that instance declares one there, else `None` (core encodes it).
+/// Called only from core's own admin handler for the path, after the admin chain and the named verb
+/// admitted the caller exactly as for core's encoder: the route moves no admission. The sink sees
+/// the method, the path and the caller's `Accept`, and no other header (never the admin
+/// credential). With `telemetry.enabled: false`, `/metrics` keeps core's documented refusal.
+pub async fn admin_text_scrape(
+    app: Arc<crate::state::App>,
+    path: &'static str,
+    accept: Option<&axum::http::HeaderValue>,
+) -> Option<Response> {
+    if path == "/metrics" && crate::snapshot::explicitly_off() {
+        return None;
+    }
+    app.plugin_routes.admin_scrape(path)?;
+    let request = EndpointRequest {
+        method: RouteMethod::Get.as_str().to_string(),
+        path: path.to_string(),
+        query: String::new(),
+        headers: accept
+            .and_then(|value| value.to_str().ok())
+            .map(|value| vec![("accept".to_string(), value.to_string())])
+            .unwrap_or_default(),
+        body: Vec::new(),
+    };
+    let served = tokio::task::spawn_blocking(move || {
+        let route = app.plugin_routes.admin_scrape(path)?;
+        let response = route.dispatch.handle_http_with_app(&app, &request);
+        Some(relay_response(&route.owner, path, response))
+    })
+    .await;
+    match served {
+        Ok(response) => response,
+        Err(_) => Some(StatusCode::BAD_GATEWAY.into_response_stub()),
+    }
+}
 
 pub fn mount_plugin_routes(
     mut router: axum::Router<Arc<crate::state::AppHandle>>,
@@ -369,8 +430,9 @@ pub fn mount_plugin_routes(
     admin: bool,
 ) -> axum::Router<Arc<crate::state::AppHandle>> {
     for (path, methods) in table.mounts_for_plane(admin) {
-        // The admin listener serves its own `/metrics` and `/metrics/hooks` (core's encoder); a
-        // plugin route on either would collide with it.
+        // The admin listener serves its own `/metrics` and `/metrics/hooks` (core's handler, which
+        // hands their text scrape to the admitted scrape route); a plugin route on either would
+        // collide with it.
         if admin && CORE_ADMIN_PATHS.contains(&path.as_str()) {
             continue;
         }
