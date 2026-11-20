@@ -775,6 +775,7 @@ pub mod need {
                 Req::Secret(_) => op::SECRET,
                 Req::Record(_) => op::RECORD,
                 Req::Directory(_) => op::DIRECTORY,
+                Req::Child(_) => op::CHILD,
                 Req::Batch { .. } => 0,
             }
         }
