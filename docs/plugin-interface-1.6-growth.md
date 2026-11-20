@@ -171,6 +171,13 @@ Tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRESS_PROTOC
 ---
 
 ## Export (kind 5)
+- Describe item `D_SCOPES_PATH = 0x4001` (TEXT: an RFC 6901 config pointer): core writes the pull scopes its
+  metric producers declare there before `check` and `open`, a JSON array of `{"scope": n, "path": "/.."}` in scope
+  order (today the recorder's general registry at `/metrics` and the hook families at `/metrics/hooks`,
+  `busbar_ports::export::PRODUCER_SCOPES`). An image stating it serves exactly those scopes, mounted by core, and
+  `render` is handed their ids: it states no D_SCOPE and names no scope id or path. At most once, only with
+  M_RENDER, never beside D_SCOPE (DescribeInvalid); the operator may not write that position. SDK:
+  `Describe::scopes_path(pointer)`. D_SCOPE stays for an image that serves its own fixed scopes.
 - Need (generic, `need.rs`): `APPEND: u32 = 10` — append the given bytes to the file destination granted to this
   instance (`{"$dest": n}`); core owns path, rotation and pruning by its own policy. Replaces D_DEST_PATH's
   rotation semantics (the APPEND answer record stays).
