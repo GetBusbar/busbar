@@ -1076,3 +1076,39 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
         "a walk's counters carry its operator name"
     );
 }
+
+/// DES-a2a-rq C1 (PRD-5): a `prompt: rw` hook that names no `on_error` fails closed; every other grant keeps
+/// `nothing`, and an explicit `on_error` always wins.
+#[test]
+fn a_prompt_rw_hook_without_on_error_fails_closed() {
+    let words = BTreeMap::new();
+    for (prompt, on_error, point, expected) in [
+        ("rw", None, POINT_REWRITE, PolicyOnError::Reject),
+        (
+            "rw",
+            Some("nothing"),
+            POINT_REWRITE,
+            PolicyOnError::Weighted,
+        ),
+        ("ro", None, POINT_ROUTE, PolicyOnError::Weighted),
+        ("no", None, POINT_ROUTE, PolicyOnError::Weighted),
+    ] {
+        let on_error = on_error.map_or(String::new(), |word| format!(r#","on_error":"{word}""#));
+        let hook: HookCfg = busbar_contract::json::parse_str(&format!(
+            r#"{{"kind":"gate","module":"image","prompt":"{prompt}"{on_error}}}"#
+        ))
+        .unwrap();
+        let hooks = [("guard".into(), hook)].into_iter().collect();
+        let ports = [("guard".into(), opened(1 << point, FB_WANTS_PROMPT, &[]))]
+            .into_iter()
+            .collect();
+        let call = Calls {
+            hooks: &hooks,
+            opened: &ports,
+            words: &words,
+        }
+        .named("guard", point)
+        .unwrap();
+        assert_eq!(call.on_error, expected, "prompt: {prompt}{on_error}");
+    }
+}
