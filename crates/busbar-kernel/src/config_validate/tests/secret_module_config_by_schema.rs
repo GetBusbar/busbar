@@ -78,3 +78,18 @@ fn a_secret_image_without_module_settings_is_refused_the_same_linked_or_dropped_
         "the text names no arrival: {dropped:?}"
     );
 }
+
+#[test]
+fn a_secret_image_that_declares_module_settings_takes_its_block_linked_or_dropped_in() {
+    for linked in [true, false] {
+        let errors = verdict(&Stub {
+            linked,
+            settings: true,
+        });
+        assert!(
+            errors.is_empty(),
+            "an image that declares module-level settings takes its `secrets.{MODULE}` block \
+             (linked: {linked}): {errors:?}"
+        );
+    }
+}
