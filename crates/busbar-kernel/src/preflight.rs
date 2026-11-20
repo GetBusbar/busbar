@@ -545,12 +545,6 @@ pub fn plugins_preflight(
         .map(|(name, def)| (name.as_str(), def.module.trim()))
         .filter(|(_, m)| !m.is_empty() && is_real_identity_provider_plugin_ref(m, in_process))
         .collect();
-    let idp_refs_human = |refs: &[(&str, &str)]| {
-        refs.iter()
-            .map(|(n, m)| format!("identity-providers.{n} (module '{m}')"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
 
     let hook_plugin_refs: Vec<String> = {
         let mut v: Vec<String> = hooks_cfg
