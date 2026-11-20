@@ -19,7 +19,7 @@ mod common;
 mod e2e_support;
 
 use busbar_contract::json::json;
-use e2e_support::{bearer, chat_answer, llm, llm_with, post_json, send, Node, Reply, Scripted};
+use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Node, Reply, Scripted};
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use opentelemetry_proto::tonic::common::v1::any_value::Value as AnyValue;
 use opentelemetry_proto::tonic::trace::v1::Span;
@@ -59,11 +59,24 @@ fn otlp_entry(name: &str, url: &str) -> String {
     )
 }
 
+/// The LLM deployment these tests serve: one keyless OpenAI provider at the loopback `upstream`
+/// (a credential is never presented over plaintext), its reasoned plaintext acceptance, the model
+/// `test-model` and the pool `e2e` over it, and `block` (more keys of `pools:`, indented two spaces).
+fn served(tag: &str, upstream: &Scripted, block: &str) -> Deployment {
+    Deployment::new(tag)
+        .keyless_provider("mock", "openai", &upstream.url(""))
+        .section(&format!(
+            "pools:\n  models:\n    test-model:\n      provider: mock\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+             e2e:\n    members:\n      - {{ model: test-model }}\n{block}"
+        ))
+}
+
 /// A node serving the LLM plane at `upstream`, with the OTLP image dropped in and one sink posting
 /// to the collector on `collector` at `/v1/traces`.
 fn otlp_node(tag: &str, upstream: &Scripted, collector: u16, block: &str) -> Node {
     image(OTLP_IMAGE);
-    llm_with(tag, upstream, None, block)
+    served(tag, upstream, block)
         .staged_image("export", OTLP_IMAGE)
         .section(&format!(
             "export:\n{}",
@@ -537,7 +550,7 @@ fn write_1_5_5(dir: &Path, data: u16, extra: &str) {
         format!(
             "listen: \"127.0.0.1:{data}\"\nstore: {{module: memory}}\nplugins: {}\n\
              providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\nmodels:\n  test-model:\n    \
-             provider: mock\n{extra}",
+             provider: mock\nauth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ allowed_pools: [\"*\"] }}\n{extra}",
             common::plugins::trusted_config_document(&dir.join("plugins"))
         ),
     )
@@ -572,8 +585,9 @@ const UNDECLARED: &str = "did not declare it as a secret";
 
 /// E:45. A 1.5.5 config whose export sinks read secrets from the environment (the OTLP `url`, the
 /// webhook's `url` and `auth_header.value`, each `{ env: … }` as 1.5.5 wrote them) validates, boots
-/// and serves, and the collector the environment named hears the spans. The one 1.6.0 addition is
-/// the reasoned plaintext acceptance on the loopback collector's sink (BUSBAR-3160).
+/// and serves, and the collector the environment named hears the spans. The 1.6.0 additions an
+/// operator makes are the explicit anonymous chain (BUSBAR-8014: 1.5.5 ran a config with no `auth:`
+/// as an open relay) and the reasoned plaintext acceptance on the loopback collector (BUSBAR-3160).
 #[test]
 fn a_1_5_5_config_reading_export_secrets_from_the_environment_boots_and_serves() {
     let dir = scratch("env-secrets");
@@ -676,7 +690,7 @@ const EXPOSITION: &str = "text/plain; version=0.0.4";
 /// granted the host recorder `/metrics` renders) and the scrape sink configured.
 fn prometheus_node(tag: &str, upstream: &Scripted) -> Node {
     image(PROMETHEUS_IMAGE);
-    llm(tag, upstream, None)
+    served(tag, upstream, "")
         .staged_release_image("export", PROMETHEUS_IMAGE)
         .section(&format!("export:\n{SCRAPE_SINK}"))
         .boot()
@@ -845,7 +859,7 @@ fn validate_orders_a_webhook_sinks_refusals_among_the_limits_as_before() {
         .arg("--validate")
         .output()
         .expect("run busbar --validate");
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let stderr = said(&out);
     assert!(
         !out.status.success(),
         "the config fails validation: {}",
@@ -853,7 +867,7 @@ fn validate_orders_a_webhook_sinks_refusals_among_the_limits_as_before() {
     );
     let refusal: Vec<&str> = stderr
         .lines()
-        .skip_while(|l| !l.contains("config validation failed:"))
+        .skip_while(|l| !l.contains("config validation failed"))
         .skip(1)
         .take_while(|l| l.starts_with("  - "))
         .collect();
@@ -871,7 +885,7 @@ fn validate_orders_a_webhook_sinks_refusals_among_the_limits_as_before() {
     );
     for (line, (path, setting)) in refusal.iter().zip(order) {
         assert!(
-            line.starts_with(&format!("  - {path}")) && setting.is_none_or(|s| line.contains(s)),
+            line.contains(path) && setting.is_none_or(|s| line.contains(s)),
             "1.5.5's order is {order:?}; got {refusal:#?}"
         );
     }
