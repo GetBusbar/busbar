@@ -13,8 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use busbar_contract::config::UpstreamCreds;
 use busbar_contract::json::{
-    self, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Map as JsonMap,
-    Value as JsonValue,
+    self, JsonContainerTrait as _, JsonValueTrait as _, Map as JsonMap, Value as JsonValue,
 };
 use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::yaml::{Value as YamlValue, ValueExt};
@@ -1029,18 +1028,20 @@ impl InsecureTransport {
 /// attachment table (DESIGN-REVIEW M4).
 pub type RegistrationHooks = BTreeMap<String, Vec<String>>;
 
-/// Take each registration's own `hooks:` off a plane's bag, at every member of the plane's declared
-/// registration pointers (`D_UPSTREAM_PATH`, RFC 6901, last token `*`), before the plane's schema,
-/// `check` and `open` see the bag. A list of bare hook names is returned keyed `<term>/<member>`; any
-/// other shape, an empty name, a dotted name or a name reaching onto another section (`sections`)
-/// is refused, never dropped. A member writing no `hooks` attaches nothing.
+/// Take each registration's own `hooks:` off a plane's block, at every member of the plane's
+/// declared registration pointers (`D_UPSTREAM_PATH`, RFC 6901, last token `*`), as the document is
+/// read and so before the plane's schema, `check` and `open` see the block. A list of bare hook
+/// names is returned keyed `<term>/<member>`; any other shape, an empty name, a dotted name or a
+/// name reaching onto another section (`sections`) is refused, never dropped. A member writing no
+/// `hooks` attaches nothing.
 pub fn lift_registration_hooks(
     term: &str,
-    bag: &mut JsonValue,
+    bag: &mut YamlValue,
     pointers: &[&str],
     sections: &[&'static str],
 ) -> Result<RegistrationHooks, Vec<String>> {
     use busbar_contract::section::REGISTRATION_HOOKS_KEY as HOOKS;
+    use busbar_contract::yaml::MappingExt as _;
     let mut attached = RegistrationHooks::new();
     let mut refused = Vec::new();
     for pointer in pointers {
@@ -1052,19 +1053,20 @@ pub fn lift_registration_hooks(
         };
         let Some(members) = parent
             .iter()
-            .try_fold(&mut *bag, |node, token| {
-                node.as_object_mut()?.get_mut(&token.as_str())
-            })
-            .and_then(|node| node.as_object_mut())
+            .try_fold(&mut *bag, |node, token| node.get_mut(token.as_str()))
+            .and_then(ValueExt::as_mapping_mut)
         else {
             continue;
         };
         for (member, entry) in members.iter_mut() {
-            let at = format!("{term}{}/{}", parent_text(&parent), escaped(member));
-            let Some(written) = entry.as_object_mut().and_then(|e| e.remove(&HOOKS)) else {
+            let Some(member) = member.as_str() else {
                 continue;
             };
-            let names = match written.as_array() {
+            let at = format!("{term}{}/{}", parent_text(&parent), escaped(member));
+            let Some(written) = entry.as_mapping_mut().and_then(|e| e.remove_key(HOOKS)) else {
+                continue;
+            };
+            let names = match written.as_sequence() {
                 Some(list) => list
                     .iter()
                     .map(|name| name.as_str().map(str::to_owned))
