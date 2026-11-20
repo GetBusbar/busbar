@@ -322,7 +322,11 @@ pub fn resolve(
         };
         let instance = plane.instance.as_str();
         for (name, model) in &own.models {
-            let at = format!("{instance}.{name}");
+            let at = own
+                .written_at
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| format!("{instance}.{name}"));
             if model
                 .resource
                 .as_deref()
