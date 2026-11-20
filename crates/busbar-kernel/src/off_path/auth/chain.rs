@@ -41,6 +41,10 @@ impl AdminAuthChain {
             match entry.module.as_str() {
                 // An operator-backed entry with no settings is unset: nothing opens.
                 _ if backed && entry.settings.is_empty() => {}
+                // An operator-backed entry with settings, its `module:` naming the operator by
+                // its key or its canonical plugin name: the root's native admin chain opens and
+                // judges it over the admitted operator image; the door axis opens nothing.
+                _ if backed && crate::preflight::native_auth_answers(op) => {}
                 // The built-in `keys` position opens no plugin: the admin chain judges it itself.
                 crate::config::KEYS_MODULE => {}
                 // A native (MIN-3) auth image's admin chain is the root's native one (min3_admin_auth), built over its
@@ -62,10 +66,18 @@ impl AdminAuthChain {
                 }
             }
         }
+        // Every definition the admin chain can name: the admin chain's own entries (an
+        // operator-backed provider under another name is resolved there and is not a hosted-login
+        // method, so `methods` never lists it), then the hosted-login methods.
         let defs = cfg
-            .methods
+            .admin_auth
             .iter()
-            .map(|(n, m)| (n.as_str(), m.module.trim()));
+            .map(|e| (e.name.as_str(), e.module.trim()))
+            .chain(
+                cfg.methods
+                    .iter()
+                    .map(|(n, m)| (n.as_str(), m.module.trim())),
+            );
         Ok(Self {
             modules: foldhash::HashMap::default(),
             operator: Operator::open(op, defs, &is_op, false, foldhash::HashMap::default()),
