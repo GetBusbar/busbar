@@ -46,7 +46,9 @@ fn stage_image(directory: &Path, kind: &str, path: &Path) -> String {
 }
 
 impl NativeExport {
-    async fn open(image: &str, settings: serde_json::Value) -> Self {
+    /// `variable` names the test-library variable (scripts/test-libs.sh) that holds the image of the exporter
+    /// under test. Unset is a failure naming the variable: never a skip, never a profile-directory fallback.
+    async fn open(variable: &str, settings: serde_json::Value) -> Self {
         crate::dist_root_install::install();
         let name = format!("native-export-{}", busbar_kernel::door::op_id().counter());
         let directory = crate::root::test_plugins::scratch(&name);
@@ -55,9 +57,14 @@ impl NativeExport {
             "store",
             &crate::root::test_plugins::application_store_library(),
         );
-        let path = crate::root::test_plugins::cdylib_path(image).unwrap_or_else(|| {
-            crate::root::test_plugins::missing(image, crate::root::test_plugins::BUILD_PINNED)
-        });
+        let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
+            panic!("{variable} is unset: it names the Export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+        }));
+        assert!(
+            path.is_absolute() && path.is_file(),
+            "{variable} must name an existing image file, got {}",
+            path.display()
+        );
         let export_module = stage_image(&directory, "export", &path);
         let plugins = crate::root::test_plugins::trusted_config(&directory);
         let mut document = serde_json::json!({
@@ -345,7 +352,7 @@ impl Receiver {
 async fn installed_webhook_retry_after_cannot_extend_stop_or_start_another_attempt() {
     let mut receiver = Receiver::start(true).await;
     let mut fixture = NativeExport::open(
-        "busbar_export_webhook_plugin",
+        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
         serde_json::json!({"url": receiver.url}),
     )
     .await;
@@ -403,7 +410,7 @@ async fn installed_webhook_cancellation_counts_queued_and_inflight_and_retains_n
     }
     let mut receiver = Receiver::start(false).await;
     let mut fixture = NativeExport::open(
-        "busbar_export_webhook_plugin",
+        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
         serde_json::json!({"url": receiver.url}),
     )
     .await;
@@ -451,7 +458,7 @@ async fn installed_webhook_cancellation_counts_queued_and_inflight_and_retains_n
 async fn acknowledged_native_webhook_finishes_root_shutdown_and_retires_actual_writer() {
     let mut receiver = Receiver::start(false).await;
     let mut fixture = NativeExport::open(
-        "busbar_export_webhook_plugin",
+        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
         serde_json::json!({"url": receiver.url}),
     )
     .await;
@@ -479,7 +486,7 @@ async fn acknowledged_native_webhook_finishes_root_shutdown_and_retires_actual_w
 async fn cancelled_native_webhook_root_finish_retains_writer_and_original_loss() {
     let mut receiver = Receiver::start(false).await;
     let mut fixture = NativeExport::open(
-        "busbar_export_webhook_plugin",
+        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
         serde_json::json!({"url": receiver.url}),
     )
     .await;
@@ -714,9 +721,73 @@ impl NativeExport {
 }
 
 #[tokio::test]
+async fn installed_file_export_appends_the_delivered_line_to_its_destination() {
+    let logs = crate::root::test_plugins::scratch("native-export-file-destination");
+    let log = logs.join("requests.log");
+    let fixture = NativeExport::open(
+        "BUSBAR_TEST_EXPORT_FILE_CDYLIB",
+        serde_json::json!({"path": log.to_str().unwrap()}),
+    )
+    .await;
+    fixture.send(b"file-export-line", Box::new(()));
+    tokio::time::timeout(WAIT, async {
+        while fixture.door.delivered() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the file image acknowledges the delivered line");
+    let written = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Ok(bytes) = std::fs::read(&log) {
+                if !bytes.is_empty() {
+                    return bytes;
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("core appended the line to the destination the image was bound to");
+    assert!(String::from_utf8_lossy(&written).contains("file-export-line"));
+    assert_eq!(fixture.door.dropped(), 0);
+}
+
+#[tokio::test]
+async fn installed_otlp_export_posts_the_delivered_span_to_its_collector() {
+    let mut receiver = Receiver::start(false).await;
+    let fixture = NativeExport::open(
+        "BUSBAR_TEST_EXPORT_OTLP_CDYLIB",
+        serde_json::json!({"url": receiver.url}),
+    )
+    .await;
+    let span = br#"{"trace_id":"0000000000000001","span_id":"0000000000000001","name":"otlp-span","start":1,"duration_us":1}"#;
+    assert_eq!(
+        fixture
+            .door
+            .deliver(ExportStream::Traces as u8, span.to_vec(), Box::new(())),
+        Delivered::Queued
+    );
+    let body = receiver.next().await;
+    assert!(
+        body.windows(9).any(|w| w == b"otlp-span"),
+        "the OTLP request carries the delivered span's name"
+    );
+    receiver.release.notify_waiters();
+    tokio::time::timeout(WAIT, async {
+        while fixture.door.delivered() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the collector's 2xx acknowledges the span");
+    receiver.finish().await;
+}
+
+#[tokio::test]
 async fn installed_export_routes_and_restart_pending_follow_add_remove_and_reversion() {
     let mut fixture = NativeExport::open(
-        "busbar_export_prometheus_plugin",
+        "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB",
         serde_json::json!({"buffer_seconds": 60}),
     )
     .await;

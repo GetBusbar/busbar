@@ -30,7 +30,7 @@ fn a_tls_material_refusal_names_the_listener_once() {
     let port = common::boot::free_port();
     std::fs::write(
         dir.join("providers.yaml"),
-        "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
+        "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n",
     )
     .unwrap();
     std::fs::write(
@@ -39,6 +39,11 @@ fn a_tls_material_refusal_names_the_listener_once() {
             r#"listen: "127.0.0.1:{port}"
 admin_listen: "127.0.0.1:0"
 store: {{module: memory}}
+auth:
+  chain: [anonymous]
+  role_bindings:
+    anonymous:
+      "*": {{ allowed_pools: ["*"] }}
 tls:
   cert: {{ env: BOOT_TLS_ONCE_CERT }}
   key: {{ env: BOOT_TLS_ONCE_KEY }}

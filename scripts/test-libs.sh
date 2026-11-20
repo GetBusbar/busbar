@@ -32,6 +32,8 @@ webrequest         BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB           busbar-hook-webr
 oidc               BUSBAR_TEST_AUTH_OIDC_CDYLIB                 busbar-auth-oidc
 export-prometheus  BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB          busbar-export-prometheus
 export-webhook     BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB            busbar-export-webhook
+export-file        BUSBAR_TEST_EXPORT_FILE_CDYLIB               busbar-export-file
+export-otlp        BUSBAR_TEST_EXPORT_OTLP_CDYLIB               busbar-export-otlp
 '
 
 test_lib() { # test_lib <name> <variable> <repository>
