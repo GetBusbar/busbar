@@ -132,6 +132,9 @@ pub(crate) enum Parsed {
 pub(crate) struct Argv {
     pub(crate) config: Option<String>,
     pub(crate) providers: Option<String>,
+    /// `--providers` was given on the command line (not read from the retired `BUSBAR_PROVIDERS`):
+    /// the one-time upgrade refuses only the flag, which 1.5.5 never had.
+    pub(crate) providers_flag: bool,
     pub(crate) ignore_overlay: bool,
     /// `--stdio`: serve the one configured plane line route on stdin/stdout (WP1-GAP r3 §1.3).
     pub(crate) stdio: bool,
@@ -236,6 +239,7 @@ pub(crate) fn argv() -> &'static Argv {
     ARGV.get_or_init(|| {
         let mut argv = Argv::parse(std::env::args_os().skip(1));
         // A 1.5.5 launcher's catalog path, read as 1.5.5 read it, unless the command line names one.
+        argv.providers_flag = argv.providers.is_some();
         if argv.providers.is_none() {
             argv.providers = crate::root::retired_env::providers_path(|n| std::env::var_os(n));
         }
@@ -582,11 +586,8 @@ pub(crate) async fn validate_config_command() -> i32 {
     // Old settings are migrated, never refused: an unstamped (1.5.5) config.yaml is judged as boot
     // runs it, the document boot's migration plans in memory, and the plan's report is said. Nothing
     // is written.
-    match crate::root::migrate::plan_for_validate(
-        &config_path,
-        providers_override.is_some(),
-        ignore_overlay,
-    ) {
+    match crate::root::migrate::plan_for_validate(&config_path, argv.providers_flag, ignore_overlay)
+    {
         Ok(lines) => {
             for line in lines {
                 println!("migration: {line}");
@@ -739,11 +740,20 @@ fn list_plugins_config(
             let store = l.deploy.store.as_ref().map(|g| g.module.clone());
             Ok((l.deploy.plugins, store))
         }
-        Err(e) => Err(diagnostics::CLI_LIST_PLUGINS_CONFIG_UNREADABLE.coded(format_args!(
-            "config {} exists but is not readable ({e}); refusing to inventory the default plugins block",
-            config_path.display()
-        ))
-        .to_string()),
+        // Start refused the directory, so no module's words exist to type the file under: the
+        // inventory still reads its own `plugins:` block and `store.module` (the refusal is printed
+        // as an inventory line).
+        Err(e) => crate::root::boot::start_refusal()
+            .and_then(|_| crate::root::boot::inventory_block(config_path))
+            .ok_or_else(|| {
+                diagnostics::CLI_LIST_PLUGINS_CONFIG_UNREADABLE
+                    .coded(format_args!(
+                        "config {} exists but is not readable ({e}); refusing to inventory the \
+                         default plugins block",
+                        config_path.display()
+                    ))
+                    .to_string()
+            }),
     }
 }
 
