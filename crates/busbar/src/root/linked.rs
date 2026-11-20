@@ -273,3 +273,7 @@ fn linked_images() -> &'static [busbar_kernel::preflight::LinkedImage] {
             .collect()
     })
 }
+
+#[cfg(test)]
+#[path = "tests/retired_in_this_distribution.rs"]
+mod retired_in_this_distribution;

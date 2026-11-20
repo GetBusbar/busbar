@@ -105,10 +105,10 @@ fn the_kernel_answers_to_the_root_words_once_handed_in() {
 }
 
 #[test]
-fn the_hook_name_word_space_is_the_frozen_words_and_the_operator_word() {
+fn the_hook_name_word_space_is_the_terminals_the_operator_word_and_only_declared_words() {
     hand_in_the_root_words();
     let op = operator_words().provider;
-    for word in busbar_kernel::config::FROZEN_HOOK_NAME_WORD_SPACE
+    for word in busbar_kernel::config::RESERVED_HOOK_NAMES
         .iter()
         .copied()
         .chain([op])
@@ -119,23 +119,41 @@ fn the_hook_name_word_space_is_the_frozen_words_and_the_operator_word() {
         );
     }
     assert!(
-        !busbar_kernel::config::FROZEN_HOOK_NAME_WORD_SPACE.contains(&op),
+        !busbar_kernel::config::RESERVED_HOOK_NAMES.contains(&op),
         "the operator word is the root's, never the kernel's"
     );
     assert!(!busbar_kernel::config::is_reserved_hook_name(&format!(
         "{op}-2"
     )));
 
-    let mut space: Vec<&str> = busbar_kernel::config::FROZEN_HOOK_NAME_WORD_SPACE.to_vec();
-    space.push(op);
-    space.sort();
+    // 1.5.5's whole hook-name word space: the terminals and the operator word are core's and the
+    // root's; every other word of it is reserved only once an admitted hook image declares it.
     let want: Vec<String> = operator_1_5_5()["hook_word_space"]
         .as_array()
         .expect("the 1.5.5 hook-name word space")
         .iter()
         .map(|w| w.as_str().expect("a word").to_string())
         .collect();
-    assert_eq!(space, want, "1.5.5's whole hook-name word space");
+    for word in busbar_kernel::config::RESERVED_HOOK_NAMES
+        .iter()
+        .copied()
+        .chain([op])
+    {
+        assert!(
+            want.iter().any(|w| w == word),
+            "`{word}` is in 1.5.5's word space"
+        );
+    }
+    for word in &want {
+        if busbar_kernel::config::RESERVED_HOOK_NAMES.contains(&word.as_str()) || word == op {
+            continue;
+        }
+        assert!(
+            !busbar_kernel::config::is_reserved_hook_name(word)
+                || crate::root::off_path::hooks::NATIVE.declares_word(word),
+            "`{word}` is reserved though no admitted hook image declares it"
+        );
+    }
 }
 
 #[test]
