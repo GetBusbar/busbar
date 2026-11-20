@@ -387,10 +387,12 @@ async fn supervise(
                         ) {
                             Ok(next) => {
                                 driver.set(session::drive(next.conn, next.io, next.progress, next.wiring));
-                                inputs = next.inputs;
                                 close = Some(next.close);
-                                registrations = next.registrations;
-                                feeds = next.feeds;
+                                lanes = session::CoreLanes::made(session::CoreEnds {
+                                    registrations: next.registrations,
+                                    feeds: next.feeds,
+                                    inputs: next.inputs,
+                                });
                                 adopted = Some(AdoptedSide { to_plane: next.to_plane, held: None });
                                 // No further request arrives on an adopted connection.
                                 waiting.clear();
