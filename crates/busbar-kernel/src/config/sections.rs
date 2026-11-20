@@ -230,8 +230,9 @@ impl SecretModuleCfg {
     }
 }
 
-/// The `advanced:` block: the durability tuning (`usage_flush_interval_ms`) and nothing else an
-/// operator chooses. Every other key here is an old one: REMOVED (no longer a setting, ignored)
+/// The `advanced:` block: the durability tuning (`usage_flush_interval_ms`, `wait_for_commit`)
+/// and the data-plane worker count (`worker_threads`). Every other key here is an old one: REMOVED
+/// (no longer a setting, ignored)
 /// or MOVED (read, then carried to its own section when the document is read,
 /// [`super::DeployCfg::carry_moved`]). Neither kind is ever written back.
 #[derive(Debug, Deserialize, Serialize, Clone)]
