@@ -232,9 +232,8 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         app.config_path = Some(config_path);
         app.providers_path = Some(providers_path);
     }
-    let router = busbar_kernel::build_router(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-    );
+    let router =
+        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -259,7 +258,11 @@ const DONE: &str = "P095-42-CHILD-DONE ";
 /// Run this exact test once per value of `var`, each in its own process, and return every
 /// observation line the children printed. A child that fails, times out or does not finish fails
 /// the parent.
-fn run_children(var: &str, values: &[String], budget: std::time::Duration) -> Vec<serde_json::Value> {
+fn run_children(
+    var: &str,
+    values: &[String],
+    budget: std::time::Duration,
+) -> Vec<serde_json::Value> {
     struct Child(std::process::Child);
     impl Drop for Child {
         fn drop(&mut self) {
@@ -293,7 +296,10 @@ fn run_children(var: &str, values: &[String], budget: std::time::Duration) -> Ve
                     .unwrap()
                     .read_to_string(&mut output)
                     .unwrap();
-                assert!(status.success(), "child {var}={value} failed: {status}: {output}");
+                assert!(
+                    status.success(),
+                    "child {var}={value} failed: {status}: {output}"
+                );
                 break output;
             }
             assert!(
@@ -509,12 +515,24 @@ fn surface_cases() -> Vec<Case> {
 
 /// The fixture writes every surface batch starts from; returns the ids of `live` and `gone`.
 async fn surface_fixture(s: &Served) -> (String, String) {
-    s.must("POST", "/groups", r#"{"name":"og","config":{"parent":"team"}}"#)
-        .await;
-    s.must("POST", "/groups", r#"{"name":"og-child","config":{"parent":"og"}}"#)
-        .await;
-    s.must("POST", "/groups", r#"{"name":"bound","config":{"parent":"team"}}"#)
-        .await;
+    s.must(
+        "POST",
+        "/groups",
+        r#"{"name":"og","config":{"parent":"team"}}"#,
+    )
+    .await;
+    s.must(
+        "POST",
+        "/groups",
+        r#"{"name":"og-child","config":{"parent":"og"}}"#,
+    )
+    .await;
+    s.must(
+        "POST",
+        "/groups",
+        r#"{"name":"bound","config":{"parent":"team"}}"#,
+    )
+    .await;
     s.must("POST", "/keys", r#"{"name":"bound-key","group":"bound"}"#)
         .await;
     let id = |body: serde_json::Value| {
@@ -600,7 +618,12 @@ fn surface_answers(var: &str) -> BTreeMap<String, serde_json::Value> {
     let values: Vec<String> = (0..count).map(|i| i.to_string()).collect();
     run_children(var, &values, std::time::Duration::from_secs(180))
         .into_iter()
-        .map(|o| (o["label"].as_str().expect("a labelled answer").to_string(), o))
+        .map(|o| {
+            (
+                o["label"].as_str().expect("a labelled answer").to_string(),
+                o,
+            )
+        })
         .collect()
 }
 
@@ -803,27 +826,216 @@ fn keys_cases(no_signer: bool) -> Vec<KeysCase> {
     let overlong = format!("/keys/vk_{}", "a".repeat(200));
     let missing = format!("/keys/{MISSING_KEY}");
     vec![
-        ("list_bad_cursor", "GET", "/keys?cursor=%21%21".into(), None, None, BAD, INVALID, "malformed_cursor"),
-        ("list_bad_enabled", "GET", "/keys?enabled=maybe".into(), None, None, BAD, INVALID, "invalid_query_value"),
-        ("mint_bad_json", "POST", "/keys".into(), None, Some("{"), BAD, INVALID, "malformed_body"),
-        ("mint_reserved_label", "POST", "/keys".into(), None, Some(r#"{"name":"k","labels":{"key":"v"}}"#), BAD, INVALID, "invalid_labels"),
-        ("mint_both_expiry_fields", "POST", "/keys".into(), None, Some(r#"{"name":"k","expires_in":"1h","expires_at":9999999999}"#), BAD, INVALID, "key_expiry_fields"),
-        ("mint_parent_without_group", "POST", "/keys".into(), None, Some(r#"{"name":"k","parent":"team"}"#), BAD, INVALID, "parent_without_group"),
-        ("read_overlong_id", "GET", overlong.clone(), None, None, BAD, INVALID, "overlong"),
-        ("read_unknown", "GET", missing.clone(), None, None, MISSING, NOT_FOUND, "unknown_resource"),
-        ("patch_overlong_id", "PATCH", overlong.clone(), None, Some("{}"), BAD, INVALID, "overlong"),
-        ("patch_malformed_if_match", "PATCH", missing.clone(), Some(BAD_ETAG), Some("{}"), BAD, INVALID, "malformed_if_match"),
-        ("patch_bad_json", "PATCH", missing.clone(), None, Some("{"), BAD, INVALID, "malformed_body"),
-        ("patch_unknown", "PATCH", missing.clone(), None, Some("{}"), MISSING, NOT_FOUND, "unknown_resource"),
-        ("delete_overlong_id", "DELETE", overlong.clone(), None, None, BAD, INVALID, "overlong"),
-        ("delete_malformed_if_match", "DELETE", missing.clone(), Some(BAD_ETAG), None, BAD, INVALID, "malformed_if_match"),
-        ("delete_unknown", "DELETE", missing.clone(), None, None, MISSING, NOT_FOUND, "unknown_resource"),
-        ("usage_overlong_id", "GET", format!("{overlong}/usage"), None, None, BAD, INVALID, "overlong"),
-        ("usage_unknown", "GET", format!("{missing}/usage"), None, None, MISSING, NOT_FOUND, "unknown_resource"),
-        ("rotate_overlong_id", "POST", format!("{overlong}/rotate"), None, None, BAD, INVALID, "overlong"),
-        ("rotate_unknown", "POST", format!("{missing}/rotate"), None, None, MISSING, NOT_FOUND, "unknown_resource"),
-        ("revoke_overlong_id", "POST", format!("{overlong}/revoke"), None, None, BAD, INVALID, "overlong"),
-        ("revoke_unknown", "POST", format!("{missing}/revoke"), None, None, MISSING, NOT_FOUND, "unknown_resource"),
+        (
+            "list_bad_cursor",
+            "GET",
+            "/keys?cursor=%21%21".into(),
+            None,
+            None,
+            BAD,
+            INVALID,
+            "malformed_cursor",
+        ),
+        (
+            "list_bad_enabled",
+            "GET",
+            "/keys?enabled=maybe".into(),
+            None,
+            None,
+            BAD,
+            INVALID,
+            "invalid_query_value",
+        ),
+        (
+            "mint_bad_json",
+            "POST",
+            "/keys".into(),
+            None,
+            Some("{"),
+            BAD,
+            INVALID,
+            "malformed_body",
+        ),
+        (
+            "mint_reserved_label",
+            "POST",
+            "/keys".into(),
+            None,
+            Some(r#"{"name":"k","labels":{"key":"v"}}"#),
+            BAD,
+            INVALID,
+            "invalid_labels",
+        ),
+        (
+            "mint_both_expiry_fields",
+            "POST",
+            "/keys".into(),
+            None,
+            Some(r#"{"name":"k","expires_in":"1h","expires_at":9999999999}"#),
+            BAD,
+            INVALID,
+            "key_expiry_fields",
+        ),
+        (
+            "mint_parent_without_group",
+            "POST",
+            "/keys".into(),
+            None,
+            Some(r#"{"name":"k","parent":"team"}"#),
+            BAD,
+            INVALID,
+            "parent_without_group",
+        ),
+        (
+            "read_overlong_id",
+            "GET",
+            overlong.clone(),
+            None,
+            None,
+            BAD,
+            INVALID,
+            "overlong",
+        ),
+        (
+            "read_unknown",
+            "GET",
+            missing.clone(),
+            None,
+            None,
+            MISSING,
+            NOT_FOUND,
+            "unknown_resource",
+        ),
+        (
+            "patch_overlong_id",
+            "PATCH",
+            overlong.clone(),
+            None,
+            Some("{}"),
+            BAD,
+            INVALID,
+            "overlong",
+        ),
+        (
+            "patch_malformed_if_match",
+            "PATCH",
+            missing.clone(),
+            Some(BAD_ETAG),
+            Some("{}"),
+            BAD,
+            INVALID,
+            "malformed_if_match",
+        ),
+        (
+            "patch_bad_json",
+            "PATCH",
+            missing.clone(),
+            None,
+            Some("{"),
+            BAD,
+            INVALID,
+            "malformed_body",
+        ),
+        (
+            "patch_unknown",
+            "PATCH",
+            missing.clone(),
+            None,
+            Some("{}"),
+            MISSING,
+            NOT_FOUND,
+            "unknown_resource",
+        ),
+        (
+            "delete_overlong_id",
+            "DELETE",
+            overlong.clone(),
+            None,
+            None,
+            BAD,
+            INVALID,
+            "overlong",
+        ),
+        (
+            "delete_malformed_if_match",
+            "DELETE",
+            missing.clone(),
+            Some(BAD_ETAG),
+            None,
+            BAD,
+            INVALID,
+            "malformed_if_match",
+        ),
+        (
+            "delete_unknown",
+            "DELETE",
+            missing.clone(),
+            None,
+            None,
+            MISSING,
+            NOT_FOUND,
+            "unknown_resource",
+        ),
+        (
+            "usage_overlong_id",
+            "GET",
+            format!("{overlong}/usage"),
+            None,
+            None,
+            BAD,
+            INVALID,
+            "overlong",
+        ),
+        (
+            "usage_unknown",
+            "GET",
+            format!("{missing}/usage"),
+            None,
+            None,
+            MISSING,
+            NOT_FOUND,
+            "unknown_resource",
+        ),
+        (
+            "rotate_overlong_id",
+            "POST",
+            format!("{overlong}/rotate"),
+            None,
+            None,
+            BAD,
+            INVALID,
+            "overlong",
+        ),
+        (
+            "rotate_unknown",
+            "POST",
+            format!("{missing}/rotate"),
+            None,
+            None,
+            MISSING,
+            NOT_FOUND,
+            "unknown_resource",
+        ),
+        (
+            "revoke_overlong_id",
+            "POST",
+            format!("{overlong}/revoke"),
+            None,
+            None,
+            BAD,
+            INVALID,
+            "overlong",
+        ),
+        (
+            "revoke_unknown",
+            "POST",
+            format!("{missing}/revoke"),
+            None,
+            None,
+            MISSING,
+            NOT_FOUND,
+            "unknown_resource",
+        ),
     ]
 }
 
@@ -833,7 +1045,13 @@ fn frozen_bytes(body: &serde_json::Value) -> String {
     let e = &body["error"];
     format!(
         r#"{{"code":{},"error":{{"code":{},"details":{},"message":{},"reason":{},"request_id":{},"retryable":{}}}}}"#,
-        body["code"], e["code"], e["details"], e["message"], e["reason"], e["request_id"], e["retryable"]
+        body["code"],
+        e["code"],
+        e["details"],
+        e["message"],
+        e["reason"],
+        e["request_id"],
+        e["retryable"]
     )
 }
 
@@ -850,10 +1068,13 @@ async fn keys_error_surface_is_byte_stable() {
             },
         )
         .await;
-        s.must("POST", "/groups", r#"{"name":"leaf","config":{"parent":"team"}}"#)
-            .await;
-        for (label, method, path, if_match, body, status, code, reason) in keys_cases(no_signer)
-        {
+        s.must(
+            "POST",
+            "/groups",
+            r#"{"name":"leaf","config":{"parent":"team"}}"#,
+        )
+        .await;
+        for (label, method, path, if_match, body, status, code, reason) in keys_cases(no_signer) {
             let first = s.call(method, &path, if_match, body).await;
             let again = s.call(method, &path, if_match, body).await;
             assert_eq!(
@@ -992,19 +1213,149 @@ async fn named_map_error_surface_answers_its_declared_taxonomy() {
     let ghost = format!("/{PROBE_SECTION}/ghost");
     let ghost_settings = format!("{ghost}/settings");
     let def = r#"{"url":"https://probe.example/x"}"#;
-    let cases: Vec<(&str, &str, &String, &String, Option<&str>, Option<&str>, u16, &str, &str)> = vec![
-        ("put_malformed_body", "PUT", &item, &x, None, Some("{"), BAD, INVALID, "malformed_body"),
-        ("put_bad_if_match", "PUT", &item, &x, Some(BAD_ETAG), Some(def), BAD, INVALID, "malformed_if_match"),
-        ("put_stale_if_match", "PUT", &item, &x, Some(STALE), Some(def), CONFLICT, VERSION, "stale_if_match"),
-        ("put_no_disk_base", "PUT", &item, &x, None, Some(def), BAD, INVALID, "no_disk_base"),
-        ("patch_malformed_body", "PATCH", &settings, &ghost_settings, None, Some("{"), BAD, INVALID, "malformed_body"),
-        ("patch_bad_if_match", "PATCH", &settings, &ghost_settings, Some(BAD_ETAG), Some(r#"{"settings":{}}"#), BAD, INVALID, "malformed_if_match"),
-        ("patch_stale_if_match", "PATCH", &settings, &ghost_settings, Some(STALE), Some(r#"{"settings":{}}"#), CONFLICT, VERSION, "stale_if_match"),
-        ("patch_unknown", "PATCH", &settings, &ghost_settings, None, Some(r#"{"settings":{}}"#), MISSING, NOT_FOUND, "unknown_resource"),
-        ("delete_bad_if_match", "DELETE", &item, &ghost, Some(BAD_ETAG), None, BAD, INVALID, "malformed_if_match"),
-        ("delete_stale_if_match", "DELETE", &item, &ghost, Some(STALE), None, CONFLICT, VERSION, "stale_if_match"),
-        ("delete_unknown", "DELETE", &item, &ghost, None, None, MISSING, NOT_FOUND, "unknown_resource"),
-        ("get_unknown", "GET", &item, &ghost, None, None, MISSING, NOT_FOUND, "unknown_resource"),
+    let cases: Vec<(
+        &str,
+        &str,
+        &String,
+        &String,
+        Option<&str>,
+        Option<&str>,
+        u16,
+        &str,
+        &str,
+    )> = vec![
+        (
+            "put_malformed_body",
+            "PUT",
+            &item,
+            &x,
+            None,
+            Some("{"),
+            BAD,
+            INVALID,
+            "malformed_body",
+        ),
+        (
+            "put_bad_if_match",
+            "PUT",
+            &item,
+            &x,
+            Some(BAD_ETAG),
+            Some(def),
+            BAD,
+            INVALID,
+            "malformed_if_match",
+        ),
+        (
+            "put_stale_if_match",
+            "PUT",
+            &item,
+            &x,
+            Some(STALE),
+            Some(def),
+            CONFLICT,
+            VERSION,
+            "stale_if_match",
+        ),
+        (
+            "put_no_disk_base",
+            "PUT",
+            &item,
+            &x,
+            None,
+            Some(def),
+            BAD,
+            INVALID,
+            "no_disk_base",
+        ),
+        (
+            "patch_malformed_body",
+            "PATCH",
+            &settings,
+            &ghost_settings,
+            None,
+            Some("{"),
+            BAD,
+            INVALID,
+            "malformed_body",
+        ),
+        (
+            "patch_bad_if_match",
+            "PATCH",
+            &settings,
+            &ghost_settings,
+            Some(BAD_ETAG),
+            Some(r#"{"settings":{}}"#),
+            BAD,
+            INVALID,
+            "malformed_if_match",
+        ),
+        (
+            "patch_stale_if_match",
+            "PATCH",
+            &settings,
+            &ghost_settings,
+            Some(STALE),
+            Some(r#"{"settings":{}}"#),
+            CONFLICT,
+            VERSION,
+            "stale_if_match",
+        ),
+        (
+            "patch_unknown",
+            "PATCH",
+            &settings,
+            &ghost_settings,
+            None,
+            Some(r#"{"settings":{}}"#),
+            MISSING,
+            NOT_FOUND,
+            "unknown_resource",
+        ),
+        (
+            "delete_bad_if_match",
+            "DELETE",
+            &item,
+            &ghost,
+            Some(BAD_ETAG),
+            None,
+            BAD,
+            INVALID,
+            "malformed_if_match",
+        ),
+        (
+            "delete_stale_if_match",
+            "DELETE",
+            &item,
+            &ghost,
+            Some(STALE),
+            None,
+            CONFLICT,
+            VERSION,
+            "stale_if_match",
+        ),
+        (
+            "delete_unknown",
+            "DELETE",
+            &item,
+            &ghost,
+            None,
+            None,
+            MISSING,
+            NOT_FOUND,
+            "unknown_resource",
+        ),
+        (
+            "get_unknown",
+            "GET",
+            &item,
+            &ghost,
+            None,
+            None,
+            MISSING,
+            NOT_FOUND,
+            "unknown_resource",
+        ),
     ];
     let mut failures = Vec::new();
     for (label, method, template, path, if_match, body, status, code, reason) in cases {
@@ -1042,13 +1393,55 @@ async fn named_map_section_routes_answer_wrong_method_unknown_name_and_bad_body(
     let item = format!("{root}/served-surface-probe");
     let settings = format!("{item}/settings");
     let cases: [(&str, &String, Option<&str>, u16, &str, &str); 7] = [
-        ("POST", &root, Some("{}"), 405, "method_not_allowed", "wrong method on the root"),
-        ("POST", &item, Some("{}"), 405, "method_not_allowed", "wrong method on one name"),
-        ("PUT", &settings, Some("{}"), 405, "method_not_allowed", "wrong method on settings"),
+        (
+            "POST",
+            &root,
+            Some("{}"),
+            405,
+            "method_not_allowed",
+            "wrong method on the root",
+        ),
+        (
+            "POST",
+            &item,
+            Some("{}"),
+            405,
+            "method_not_allowed",
+            "wrong method on one name",
+        ),
+        (
+            "PUT",
+            &settings,
+            Some("{}"),
+            405,
+            "method_not_allowed",
+            "wrong method on settings",
+        ),
         ("GET", &item, None, 404, NOT_FOUND, "unknown name"),
-        ("DELETE", &item, None, 404, NOT_FOUND, "unknown name, deleted"),
-        ("PUT", &item, Some("{"), 400, INVALID, "malformed definition body"),
-        ("PATCH", &settings, Some("{"), 400, INVALID, "malformed settings body"),
+        (
+            "DELETE",
+            &item,
+            None,
+            404,
+            NOT_FOUND,
+            "unknown name, deleted",
+        ),
+        (
+            "PUT",
+            &item,
+            Some("{"),
+            400,
+            INVALID,
+            "malformed definition body",
+        ),
+        (
+            "PATCH",
+            &settings,
+            Some("{"),
+            400,
+            INVALID,
+            "malformed settings body",
+        ),
     ];
     for (method, path, body, status, code, what) in cases {
         let answer = s.call(method, path, None, body).await;

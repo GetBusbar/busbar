@@ -20,3 +20,7 @@ mod hook_stage_projection;
 #[cfg(test)]
 #[path = "tests/read_view_redaction.rs"]
 mod read_view_redaction;
+
+#[cfg(test)]
+#[path = "tests/kinds_lists_root_terms.rs"]
+mod kinds_lists_root_terms;

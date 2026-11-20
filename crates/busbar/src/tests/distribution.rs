@@ -418,3 +418,6 @@ mod admin_application_admin_kinds;
 
 #[path = "admin_application/admin_hook_attachments.rs"]
 mod admin_application_admin_hook_attachments;
+
+#[path = "admin_application/admin_served_surface.rs"]
+mod admin_application_admin_served_surface;
