@@ -34,7 +34,6 @@ async fn test_1_5_2_keys_arm_resolves_the_vkey() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "auth": { "chain": ["keys"], "signing_key": { "file": signing } },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
