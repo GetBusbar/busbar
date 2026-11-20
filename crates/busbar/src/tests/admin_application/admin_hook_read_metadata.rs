@@ -480,7 +480,7 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential")
         .expect("write actual provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
         .next()
         .expect("a linked provider dialect");
