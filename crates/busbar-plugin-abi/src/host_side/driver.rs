@@ -820,16 +820,32 @@ async fn run_one<N: Needs>(
 #[derive(Clone, Copy)]
 pub enum Need<'a> {
     Open(OpenNeed<'a>),
-    StartTls { conn: ConnId, tls: TlsMode<'a> },
-    Write { conn: ConnId, bytes: &'a [u8] },
-    Read { conn: ConnId, max: u32 },
-    Close { conn: ConnId, reusable: bool },
+    StartTls {
+        conn: ConnId,
+        tls: TlsMode<'a>,
+    },
+    Write {
+        conn: ConnId,
+        bytes: &'a [u8],
+    },
+    Read {
+        conn: ConnId,
+        max: u32,
+    },
+    Close {
+        conn: ConnId,
+        reusable: bool,
+    },
     Fetch(FetchNeed<'a>),
-    Secret { handle: u32 },
+    Secret {
+        handle: u32,
+    },
     Record(RecordNeed<'a>),
     Directory(DirNeed<'a>),
     /// DESIGN-REFINE section 23: the payload of the one child request the calling instance's grant names.
-    Child { payload: &'a [u8] },
+    Child {
+        payload: &'a [u8],
+    },
 }
 
 const INVALID: NeedErr = NeedErr::Invalid;
@@ -1019,7 +1035,9 @@ pub fn decode_need(body: &[u8]) -> Result<Need<'_>, NeedErr> {
         op::DIRECTORY => decode_directory(&rec, [a0, a1, a2, a3]).map(Need::Directory),
         op::CHILD => {
             // The plugin names no plane, route, member, credential or URL: every field but the payload is 0.
-            ensure(rec.flags == 0 && rec.a == 0 && rec.b == 0 && rec.secret == 0 && rec.trust == 0)?;
+            ensure(
+                rec.flags == 0 && rec.a == 0 && rec.b == 0 && rec.secret == 0 && rec.trust == 0,
+            )?;
             ensure(a1.is_empty() && a2.is_empty() && a3.is_empty())?;
             Ok(Need::Child { payload: a0 })
         }

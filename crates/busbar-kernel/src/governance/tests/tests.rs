@@ -140,6 +140,56 @@ async fn vk_prefixed_principal_id_cannot_alias_a_virtual_key_bucket() {
 use super::native_ledger_fixture::*;
 use super::*;
 
+/// Hands the process-wide limits back as they were when it was made, also on panic. Production
+/// has no reset path; a test that installs limits owns putting them back.
+pub(super) struct LimitsRestore {
+    original: Option<crate::config::LimitsResolved>,
+}
+
+impl LimitsRestore {
+    fn read() -> Self {
+        Self {
+            original: crate::config::limits::installed(),
+        }
+    }
+}
+
+impl Drop for LimitsRestore {
+    fn drop(&mut self) {
+        // Nothing installed means every reader falls back to the defaults, which is exactly what
+        // the default resolved limits carry; the test-only installer has no way to clear the slot.
+        let restored = self.original.clone().unwrap_or_default();
+        crate::config::limits::install(&restored);
+    }
+}
+
+/// Serialises the tests that install limits (one static lock for its life) and restores what it
+/// read when it was made when it drops.
+pub(super) struct LimitsGuard {
+    // Field order: the limits are restored (restore drops first) while the lock is still held.
+    _restore: LimitsRestore,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+static LIMITS_INSTALLERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+impl LimitsGuard {
+    pub(super) fn take() -> Self {
+        let lock = LIMITS_INSTALLERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self {
+            _restore: LimitsRestore::read(),
+            _lock: lock,
+        }
+    }
+
+    /// An inner restore point under the lock this guard already holds.
+    pub(super) fn scope(&self) -> LimitsRestore {
+        LimitsRestore::read()
+    }
+}
+
 #[path = "ordinary_flush_unknown_cases.rs"]
 mod ordinary_flush_unknown_cases;
 
