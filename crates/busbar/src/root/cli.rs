@@ -89,7 +89,13 @@ CONFIG INPUTS:
 ENVIRONMENT:
     BUSBAR_CONFIG       path to config.yaml     (default: /etc/busbar/config.yaml; overridden by
                         -c/--config)
-    RUST_LOG            log level: error|warn|info|debug|trace  (default: info)
+
+LOGGING:
+    --log <filter>      the console log filter for this run; overrides config.yaml `log:` (which is
+                        reloadable) and a reload does not replace it. A filter is one level
+                        (off|error|warn|info|debug|trace) or comma-separated target=level
+                        directives, e.g. busbar=debug,hyper=warn (default: info). A filter that
+                        does not read is a warning and info. RUST_LOG is not read.
 
 Flags:
     --config-only       boot from the config file alone: the admin overlay is not read at boot
