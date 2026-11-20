@@ -877,17 +877,19 @@ async fn drive_answers<K: Calls + ?Sized, M: Members, S: UpSend>(
     Ok(ran)
 }
 
-/// No member is left: the plane is told (one REFUSAL, `P_EXHAUSTED`) and answers the client now. `wait` is the
-/// walk's Retry-After (IF §12.3): the refusal's head carries it unless the plane already stated one (the REFUSAL
-/// record has no field for it, so core stamps the head the client gets).
+/// No member is left: the plane is told (one REFUSAL, `P_EXHAUSTED`) and answers the client now. `end.wait` is
+/// the walk's Retry-After (IF §12.3): the refusal's head carries it unless the plane already stated one (the
+/// REFUSAL record has no field for it, so core stamps the head the client gets). `end.unsent`, when the walk's
+/// last attempt sent no request, follows the REFUSAL as `FACT(FACT_UNSENT)`, naming why.
 async fn exhausted<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     req: &PlaneIn<'_>,
     drive: Seams<'_>,
     ran: &mut Ran,
-    wait: Option<u32>,
+    end: WalkEnd,
     local_quota: bool,
 ) -> Result<(), SessionError> {
+    let WalkEnd { wait, unsent } = end;
     let code = if local_quota {
         busbar_plugin_abi::fail::refused::R_RATE_LIMITED
     } else {
@@ -896,7 +898,12 @@ async fn exhausted<K: Calls + ?Sized>(
     let refusal = drive.refusals.for_core(req.route, code);
     let before = ran.client.len();
     let mut arg = Reply::new();
-    if encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text).is_err() {
+    let encoded = encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text).and_then(|()| {
+        unsent.map_or(Ok(()), |class| {
+            arg.put_fact(FACT_UNSENT, u64::from(class))
+        })
+    });
+    if encoded.is_err() {
         ran.client.extend(plain_refusal(&refusal));
         stamp_retry_after(&mut ran.client[before..], wait);
         return Ok(());
