@@ -58,3 +58,31 @@ fn a_line_session_is_admitted_by_the_native_chain_alone() {
         "auth/admit.rs judges the session's head with the data chain"
     );
 }
+
+/// BA-F-9 (kernel): the token exchange verifies its caller with the data chain alone, through
+/// the same head-only judgement, and the admitted-request projection completes no plane line.
+#[test]
+fn the_token_exchange_and_the_admitted_projection_run_no_second_auth_chain() {
+    for (file, source) in [
+        (
+            "auth/exchange.rs",
+            include_str!("../../../../busbar-kernel/src/auth/exchange.rs"),
+        ),
+        (
+            "auth/admitted.rs",
+            include_str!("../../../../busbar-kernel/src/auth/admitted.rs"),
+        ),
+    ] {
+        for runner in LEGACY {
+            assert!(
+                !source.contains(runner),
+                "{file} names `{runner}`: a second Authenticate implementation beside NativeChain"
+            );
+        }
+    }
+    assert!(
+        include_str!("../../../../busbar-kernel/src/auth/exchange.rs")
+            .contains("native_data::judge_head"),
+        "auth/exchange.rs judges the exchange's head with the data chain"
+    );
+}

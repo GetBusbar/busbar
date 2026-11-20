@@ -7,7 +7,6 @@ use busbar_kernel::cost::{
     self as ledger_cost, Author, History, LedgerEntry, PriceEntryDraft, RateCard,
 };
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 const LANE: &str = "m-priced-chat";
 const PROVIDER: &str = "priced-chat";
@@ -137,7 +136,9 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
         "models": {},
@@ -156,39 +157,15 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
         &directory,
         &[(LANE, PROVIDER)],
     );
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document.clone(),
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document.clone(),
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay()
+        .providers(provider_defs.clone()),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &provider_defs)
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config.clone(),
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the node book and rate history");
-    limits
-        .keep()
-        .await
-        .expect("the actual boot card commits after the book opens");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     document["rate_card"] = serde_json::to_value(BTreeMap::from([(
         LANE,
         busbar_kernel::config::RateEntryCfg {
@@ -324,11 +301,8 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
             Some(i128::from(TOKENS) * 2 * 10_i128.pow(busbar_contract::count::COUNT_SCALE))
         );
     }
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, server, _book) = served.into_parts();
     let response = reqwest::Client::new()
         .get(format!("http://{addr}/api/v1/admin/usage?window={bucket}"))
         .header("authorization", "Bearer admintok")

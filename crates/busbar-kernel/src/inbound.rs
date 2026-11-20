@@ -638,10 +638,6 @@ impl RequestAdmission {
             .is_ok()
     }
 
-    pub(crate) fn principal(&self, principal: &str) {
-        self.inner.pending.set_principal(principal);
-    }
-
     /// Finish a host refusal before the teller has taken ownership.
     pub fn refuse(
         &self,
@@ -1425,13 +1421,6 @@ impl AsRef<[u8]> for FieldBytes {
     fn as_ref(&self) -> &[u8] {
         self.0.as_slice()
     }
-}
-
-/// The served (stripped) head converted back to HTTP for the operator adapter: a different input
-/// from the unit's original, so it is not the unit's [`Derived`] map.
-pub(crate) fn served_header_map(head: &Head) -> axum::http::HeaderMap {
-    busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::ServedHeaderMap);
-    build_header_map(head)
 }
 
 fn build_header_map(head: &Head) -> axum::http::HeaderMap {
