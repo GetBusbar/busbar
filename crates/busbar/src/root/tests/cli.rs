@@ -219,3 +219,18 @@ fn secret_ref_validate_resolves_documented_env_and_file_references_as_boot_does(
     std::env::remove_var(variable);
     std::fs::remove_dir_all(&directory).expect("remove the validate fixture");
 }
+
+/// UD-63: a 1.5.5 launcher's `BUSBAR_PROVIDERS` names the catalog but is not the `--providers` flag
+/// (1.5.5 had none); only the command line gives the flag.
+#[test]
+fn the_providers_env_is_not_the_providers_flag() {
+    let env = |name: &str| {
+        (name == "BUSBAR_PROVIDERS").then(|| std::ffi::OsString::from("/old/providers.yaml"))
+    };
+    let launcher = super::argv_with_env(Vec::<&str>::new(), env);
+    assert_eq!(launcher.providers.as_deref(), Some("/old/providers.yaml"));
+    assert!(!launcher.providers_flag_given());
+    let flagged = super::argv_with_env(["--providers", "/new/providers.yaml"], env);
+    assert_eq!(flagged.providers.as_deref(), Some("/new/providers.yaml"));
+    assert!(flagged.providers_flag_given());
+}
