@@ -491,3 +491,50 @@ fn audit_action_catalogue_closed() {
     assert!(!AUDIT_ACTIONS.contains(&"keyset.rotated"));
     assert!(action_admitted(&["config"], "config.apply"));
 }
+
+fn egress_literals(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            egress_literals(&path, found);
+        } else if path.extension().is_some_and(|e| e == "rs")
+            && !path.to_string_lossy().contains("tests")
+        {
+            let text = std::fs::read_to_string(&path).unwrap();
+            for part in text.split("\"egress.").skip(1) {
+                if let Some(end) = part.find('"') {
+                    let name = &part[..end];
+                    if !name.is_empty()
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'.')
+                    {
+                        found.insert(format!("egress.{name}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_written_egress_action_is_catalogued() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut found = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(&crates).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            egress_literals(&src, &mut found);
+        }
+    }
+    assert!(
+        found.contains("egress.credential_in_clear_admitted"),
+        "{found:?}"
+    );
+    for action in &found {
+        assert!(
+            AUDIT_ACTIONS.contains(&action.as_str()),
+            "{action} is written but not catalogued"
+        );
+    }
+}
