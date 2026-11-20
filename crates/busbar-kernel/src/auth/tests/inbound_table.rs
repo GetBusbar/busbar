@@ -1407,7 +1407,7 @@ fn an_audience_bound_plane_takes_only_a_bound_credential() {
 fn a_governance_block_is_answered_by_its_row() {
     use crate::governance::LimitBlocked;
     let limit = |metric: &'static str, retry_after: Option<u64>| LimitBlocked::Limit {
-        group: "g".into(),
+        group: busbar_contract::kept::Text::fixed("g"),
         metric,
         window: retry_after.map(|_| "minute"),
         scope: None,
@@ -1416,8 +1416,8 @@ fn a_governance_block_is_answered_by_its_row() {
     };
     #[rustfmt::skip]
     let rows = [
-        (LimitBlocked::MissingGroup("g".into()), Refusal::GroupUnknown, 403),
-        (LimitBlocked::Disabled("g".into()), Refusal::GroupFrozen, 403),
+        (LimitBlocked::MissingGroup(busbar_contract::kept::Text::fixed("g")), Refusal::GroupUnknown, 403),
+        (LimitBlocked::Disabled(busbar_contract::kept::Text::fixed("g")), Refusal::GroupFrozen, 403),
         (limit("concurrent", None), Refusal::InFlight, 429),
         (limit("requests", Some(12)), Refusal::Window { retry_after_s: 12 }, 429),
         (limit("tokens", Some(3)), Refusal::Window { retry_after_s: 3 }, 429),
