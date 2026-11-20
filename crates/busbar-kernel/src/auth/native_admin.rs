@@ -283,6 +283,42 @@ impl ExecutionAdmission {
     }
 }
 
+/// The verdict an admitted native identity stands for, and the scope cap of its position: an
+/// admin key is its key (its `admin` grant is its door, uncapped by any module); any other
+/// identity is its provider's principal under that provider's cap.
+fn admitted_verdict(
+    app: &App,
+    prepared: &PreparedIdentity,
+) -> (super::ChainVerdict, Option<busbar_contract::authz::Scope>) {
+    if let Some(core) = prepared.core_key() {
+        let key = Arc::clone(core.key());
+        return (
+            super::ChainVerdict::Identified {
+                module: busbar_contract::kept::Text::fixed(crate::config::KEYS_MODULE),
+                principal: super::admin_key_principal(&key),
+                resolved: Some(key),
+                signed_authority: None,
+            },
+            None,
+        );
+    }
+    let identity = prepared.identity();
+    (
+        super::ChainVerdict::Identified {
+            module: prepared.provider_text(),
+            principal: super::Principal {
+                id: identity.subject().to_owned(),
+                name: None,
+                roles: identity.groups().map(str::to_owned).collect(),
+                ttl_secs: identity.cache_s().map(u64::from),
+            },
+            resolved: None,
+            signed_authority: None,
+        },
+        super::module_admin_scope_cap(app, prepared.provider()),
+    )
+}
+
 /// Validate an HTTP projection without allocating an ABI Pair view or losing empty-query presence.
 /// This compares content only; execution additionally requires the exact snapshot Arc identity.
 pub fn snapshot_matches_http(
