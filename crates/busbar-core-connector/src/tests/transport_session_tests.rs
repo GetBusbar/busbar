@@ -1549,9 +1549,7 @@ fn rig() -> Rig {
     let counters = Arc::new(SessionCounters::default());
     let wiring = Wiring {
         delivery: DeliveryLedger::default(),
-        registrations,
-        feeds: feed_rx,
-        inbound: inbound_tx,
+        lanes: SessionLanes::made(registrations, feed_rx, inbound_tx),
         close: close_rx,
         write_timeout: Duration::from_secs(5),
         drain_grace: Duration::from_secs(5),
@@ -1612,7 +1610,7 @@ async fn an_abandoned_registration_stops_its_answer_and_holds_nothing() {
     let s = scripted(Box::new(serving), None, false);
     let mut r = rig();
     let (registration, registrations) = mpsc::channel(1);
-    r.wiring.registrations = registrations;
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
     let (mut peer, server) = tokio::io::duplex(64);
     let mut inbound = r.inbound;
     let feeds = r.feeds;
@@ -1661,7 +1659,7 @@ async fn a_registration_for_a_stream_the_transport_never_announced_is_refused() 
     let s = scripted(Box::new(serving), None, false);
     let mut r = rig();
     let (registration, registrations) = mpsc::channel(1);
-    r.wiring.registrations = registrations;
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
     let (peer, server) = tokio::io::duplex(64);
     let feeds = r.feeds;
     let body = async move {
@@ -1698,7 +1696,7 @@ async fn an_answer_is_whole_when_its_end_mark_is_out_and_the_engine_holds_the_la
     let s = scripted(Box::new(serving), None, false);
     let mut r = rig();
     let (registration, registrations) = mpsc::channel(1);
-    r.wiring.registrations = registrations;
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
     let (mut peer, server) = tokio::io::duplex(64);
     let mut inbound = r.inbound;
     let feeds = r.feeds;
@@ -1837,7 +1835,7 @@ async fn a_small_answer_ready_whole_leaves_in_one_socket_write() {
     let s = scripted(Box::new(serving), None, false);
     let mut r = rig();
     let (registration, registrations) = mpsc::channel(1);
-    r.wiring.registrations = registrations;
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
     let (mut peer, server) = tokio::io::duplex(64);
     let wrote = Arc::new(Mutex::new(Vec::new()));
     let writes = Arc::new(AtomicU64::new(0));
@@ -1936,7 +1934,7 @@ async fn a_breach_of_the_output_model_writes_nothing_charges_the_instance_and_fa
     );
     let mut r = rig();
     let (registration, registrations) = mpsc::channel(2);
-    r.wiring.registrations = registrations;
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
     let (mut peer, server) = tokio::io::duplex(64);
     let mut inbound = r.inbound;
     let feeds = r.feeds;
@@ -2015,7 +2013,7 @@ async fn a_stream_the_engine_reset_that_the_transport_never_ends_closes_the_conn
     let mut r = rig();
     r.wiring.write_timeout = Duration::from_millis(50);
     let (registration, registrations) = mpsc::channel(1);
-    r.wiring.registrations = registrations;
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
     let (mut peer, server) = tokio::io::duplex(64);
     let mut inbound = r.inbound;
     let feeds = r.feeds;
@@ -3739,7 +3737,7 @@ async fn a_reset_stream_s_late_body_does_not_close_the_window_of_an_accepted_con
     );
     let mut r = rig();
     let (registration, registrations) = mpsc::channel(1);
-    r.wiring.registrations = registrations;
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
     let (mut peer, server) = tokio::io::duplex(64);
     let mut inbound = r.inbound;
     let feeds = r.feeds;
