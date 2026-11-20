@@ -5,10 +5,8 @@
 //!
 //! W1-K8B's arms are the class rules (`busbar_kernel::auth::route_chain`): the default effective set, the
 //! per-request classification ((d): a ticket-marked credential runs TICKET only, never the key chain) and (e)
-//! `routes.<id>.auth` narrowing the set. The admission arms (a)-(c), (f) need W1-K10's `Tickets`.
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
+//! `routes.<id>.auth` narrowing the set. The admission arms (a)-(f) run through the production ticket door
+//! (`ticket_either_arms`).
 
 use busbar_kernel::auth::route_chain::{applied_class, effective_classes};
 use busbar_plugin_abi::plane::{
@@ -95,8 +93,243 @@ fn routes_auth_narrows_the_set_and_refuses_a_class_the_route_does_not_offer() {
     assert!(effective_classes("bare", 0, None).is_err());
 }
 
+/// The store's clock (UNIX seconds); the arms pass each request's `now_s` themselves.
+static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(NOW);
+const NOW: u64 = 1_800_000_000;
+const PLANE: &str = "plane-streaming";
+const NAME: &str = "realtime";
+const INSTANCE: u64 = 7;
+const RECORD: &[u8] = b"session-config\x00\xff";
+
+fn clock() -> u64 {
+    CLOCK.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn who() -> busbar_kernel::plane_driver::port_intents::Namespace {
+    busbar_kernel::plane_driver::port_intents::Namespace {
+        plugin: std::sync::Arc::from(PLANE),
+        name: std::sync::Arc::from(NAME),
+        instance: INSTANCE,
+        slot: 0,
+    }
+}
+
+fn bearer(credential: &str) -> Vec<(String, Vec<u8>)> {
+    vec![(
+        "authorization".to_owned(),
+        format!("Bearer {credential}").into_bytes(),
+    )]
+}
+
+fn head(headers: &[(String, Vec<u8>)]) -> impl Iterator<Item = (&str, &[u8])> + '_ {
+    headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_slice()))
+}
+
+/// C-TICKET-EITHER (a)-(f) on one PRINCIPAL|TICKET route (the reference plane's ticket route), through the
+/// production ticket door: core's sealed store with the issuer bound in (`IssuerBound<SealedTickets>`), two
+/// replicas over one shared store, and the request-path verifier (`NativeTicketVerifier`) the native data chain
+/// runs at step 2. Every ticket refusal reaches the caller as the one 401 (the admission table's
+/// `Refusal::Unverified`); the reason (`TicketRefused`, e.g. `Replayed` for IF R_REPLAYED) goes to the log only.
 #[test]
-#[ignore = "owner: W1-K8B; re-checked 2026-11-16, W2-SW-AUTH: the Tickets store is on dev (busbar-kernel plane_grants/tickets.rs SealedTickets, unit-tested in plane_grants/tests.rs a_once_ticket_admits_exactly_one_request and a_ticket_record_is_read_not_taken_unless_once) but route_chain::applied_class has no production caller, so a PRINCIPAL|TICKET route is not admitted through it until the auth switch-over (draft MR !2481); the boot still builds ClosedTickets without a signing key (min3_boot.rs:158); K10 remainder is open MR !2651"]
 fn ticket_either_arms() {
-    todo!("owner: W1-K8B (C-TICKET-EITHER admission arms; W1-K10's Tickets)")
+    use std::sync::Arc;
+
+    use busbar_contract::records::VirtualKey;
+    use busbar_kernel::auth::admission_table::{decide, Admission, Decision, Target, Verified};
+    use busbar_kernel::auth::native_ticket::{
+        IssuerBound, Issuers, NativeTicketVerifier, Redeem, TicketJudged, TicketRefused,
+        TICKET_DOOR,
+    };
+    use busbar_kernel::auth::reference_plane::route_of;
+    use busbar_kernel::auth::route_record::{RouteRecord, Who};
+    use busbar_kernel::persistence::facade::CoreStore;
+    use busbar_kernel::plane_grants::{SealedTickets, TicketMint, Tickets};
+    use busbar_kernel::plugin_records::StoreRecords;
+
+    type Door = IssuerBound<SealedTickets<StoreRecords>>;
+
+    let rt = crate::k10_rig::runtime();
+    let shared: Arc<CoreStore> = rt.block_on(crate::k10_rig::store());
+    let issuer = Arc::new(VirtualKey {
+        id: "key-alice".into(),
+        generation_hash: "g1".into(),
+        name: "key-alice".into(),
+        enabled: true,
+        ..Default::default()
+    });
+    let issuers = Issuers::new();
+    let standing = {
+        let issuer = Arc::clone(&issuer);
+        Arc::new(move |admitted: &Arc<VirtualKey>, _now: u64| {
+            (admitted.id == issuer.id).then(|| Arc::clone(&issuer))
+        }) as busbar_kernel::host_services::Standing
+    };
+    let replica = || -> Arc<Door> {
+        let sealed = SealedTickets::new(
+            StoreRecords::with_clock(Arc::clone(&shared), clock),
+            &[7u8; 32],
+            clock,
+        )
+        .expect("a 32-byte host key");
+        Arc::new(IssuerBound::new(
+            sealed,
+            Arc::clone(&issuers),
+            Arc::clone(&standing),
+            clock,
+        ))
+    };
+    let (door_a, door_b) = (replica(), replica());
+    let verifier = |door: &Arc<Door>| {
+        NativeTicketVerifier::new(Arc::clone(door) as Arc<dyn Redeem>, who(), TICKET_DOOR)
+    };
+    let (replica_a, replica_b) = (verifier(&door_a), verifier(&door_b));
+    let mint = |ttl_s: u64| -> String {
+        let _serving = issuers.enter(INSTANCE, "alice", &issuer);
+        let plane = who();
+        let (ticket, _) = rt
+            .block_on(door_a.mint(
+                &plane.caller(),
+                TicketMint {
+                    subject: "alice",
+                    scope: "realtime",
+                    audience: TICKET_DOOR,
+                    ttl_s,
+                    once: true,
+                    prefix: "ek_",
+                    record: RECORD,
+                },
+            ))
+            .expect("a served principal mints");
+        ticket.into()
+    };
+    let either: RouteRecord = route_of(Admission::Ticket)
+        .expect("the reference plane has a ticket route")
+        .record;
+    assert!(
+        either.who.has(Who::PRINCIPAL) && either.who.has(Who::TICKET),
+        "the route under test offers both classes"
+    );
+    let refused = |judged: &TicketJudged, record: &RouteRecord| -> TicketRefused {
+        let facts = judged.facts(record, false);
+        assert!(
+            matches!(
+                decide(Target::Route(record), &facts),
+                Decision::Refuse {
+                    verified: false,
+                    ..
+                }
+            ),
+            "a refused ticket never reaches the plane: {judged:?}"
+        );
+        match judged {
+            TicketJudged::Refused(reason) => *reason,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    };
+
+    // (a) A key on the PRINCIPAL|TICKET route is no ticket: step 2 leaves it to the route's chain, which
+    // admits it as PRINCIPAL; no ticket is spent and no ticket_record exists for it.
+    let key = bearer("sk-live-0123456789abcdef");
+    let judged = rt.block_on(replica_a.verify(&either, head(&key), NOW + 1));
+    assert!(matches!(judged, TicketJudged::NoTicket), "(a) {judged:?}");
+    assert_eq!(
+        judged.facts(&either, true).verified,
+        None,
+        "(a) the key is judged by the chain"
+    );
+
+    // (b) A minted ticket is admitted as TICKET with the minted record byte for byte.
+    let ticket = mint(60);
+    assert!(ticket.starts_with("ek_"));
+    let judged = rt.block_on(replica_a.verify(&either, head(&bearer(&ticket)), NOW + 1));
+    assert_eq!(
+        judged.facts(&either, false).verified,
+        Some(Verified::Ticket)
+    );
+    let TicketJudged::Admitted(admitted) = &judged else {
+        panic!("(b) a live ticket is admitted: {judged:?}")
+    };
+    assert_eq!(admitted.identity().subject(), "alice");
+    assert_eq!(
+        admitted.ticket_record(),
+        RECORD,
+        "(b) ticket_record is the minted record"
+    );
+
+    // (c) The same ticket again, on the same replica and on a second one sharing the store: replayed.
+    let again = rt.block_on(replica_a.verify(&either, head(&bearer(&ticket)), NOW + 2));
+    assert_eq!(refused(&again, &either), TicketRefused::Replayed, "(c)");
+    let elsewhere = rt.block_on(replica_b.verify(&either, head(&bearer(&ticket)), NOW + 2));
+    assert_eq!(
+        refused(&elsewhere, &either),
+        TicketRefused::Replayed,
+        "(c) second replica"
+    );
+
+    // (d) An expired ticket is refused as expired and is never tried as a key (the chain never sees it).
+    let short = mint(30);
+    let expired = rt.block_on(replica_a.verify(&either, head(&bearer(&short)), NOW + 31));
+    assert_eq!(refused(&expired, &either), TicketRefused::Expired, "(d)");
+
+    // (e) routes.<id>.auth narrows the set: `principal` refuses a ticket (unspent), `ticket` refuses a key.
+    let principal_only = RouteRecord {
+        who: Who::PRINCIPAL,
+        ..either.clone()
+    };
+    let unspent = mint(60);
+    let judged = rt.block_on(replica_a.verify(&principal_only, head(&bearer(&unspent)), NOW + 1));
+    assert_eq!(
+        refused(&judged, &principal_only),
+        TicketRefused::RouteTakesNoTicket,
+        "(e) principal"
+    );
+    let ticket_only = RouteRecord {
+        who: Who::TICKET,
+        ..either.clone()
+    };
+    let judged = rt.block_on(replica_a.verify(&ticket_only, head(&key), NOW + 1));
+    assert!(matches!(judged, TicketJudged::NoTicket));
+    assert_eq!(
+        judged.facts(&ticket_only, true).verified,
+        Some(Verified::Denied),
+        "(e) ticket: a key is not verified"
+    );
+    assert!(matches!(
+        decide(
+            Target::Route(&ticket_only),
+            &judged.facts(&ticket_only, true)
+        ),
+        Decision::Refuse { .. }
+    ));
+    let spent_later = rt.block_on(replica_a.verify(&either, head(&bearer(&unspent)), NOW + 2));
+    assert!(
+        matches!(spent_later, TicketJudged::Admitted(_)),
+        "(e) the ticket the principal route refused was not spent"
+    );
+
+    // (f) Two concurrent presentations of one MINT_ONCE ticket, one per replica: exactly one is admitted.
+    let once = mint(60);
+    let presented = bearer(&once);
+    let (left, right) = rt.block_on(async {
+        tokio::join!(
+            replica_a.verify(&either, head(&presented), NOW + 1),
+            replica_b.verify(&either, head(&presented), NOW + 1),
+        )
+    });
+    let admitted = [&left, &right]
+        .iter()
+        .filter(|judged| matches!(judged, TicketJudged::Admitted(_)))
+        .count();
+    assert_eq!(admitted, 1, "(f) exactly one of {left:?} / {right:?}");
+    for judged in [&left, &right] {
+        if let TicketJudged::Refused(reason) = judged {
+            assert_eq!(
+                *reason,
+                TicketRefused::Replayed,
+                "(f) the loser is replayed"
+            );
+        }
+    }
 }
