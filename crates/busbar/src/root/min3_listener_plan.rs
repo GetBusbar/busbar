@@ -165,7 +165,9 @@ impl NativeListenerPlan {
                             .get(&seat.instance)
                             .and_then(|routes| routes.get(&route.route))
                             .is_some_and(Option::is_none);
-                        if not_served {
+                        // A listing more than one plane declares is served on its first
+                        // declarer's line (`port_mount::guest_lines`).
+                        if not_served || mounts.data.listings.rides(&seat.instance, route.route) {
                             continue;
                         }
                         if !guests.lines().iter().any(|line| {
