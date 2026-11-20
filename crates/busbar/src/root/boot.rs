@@ -608,6 +608,22 @@ fn listener_needs_from(
         let candidate = candidates
             .get(selection.candidate)
             .ok_or_else(|| format!("{}: no such candidate", selection.instance))?;
+        if candidate.kind == KindCode::Plane
+            && !candidate
+                .needs
+                .iter()
+                .any(|need| need.direction == DIRECTION_INBOUND && need.target_from == "ingress")
+        {
+            let (settings, base) = settings(candidate, &selection.instance)?;
+            if settings.0 .0.get("ingress").is_some_and(|v| !v.is_null()) {
+                return Err(format!(
+                    "{base}.ingress: names a listener that never opens; plane `{}` declares no \
+                     inbound listener on `ingress`. Remove the block, or serve it on the root \
+                     `listen` address",
+                    candidate.name
+                ));
+            }
+        }
         if !candidate
             .needs
             .iter()
