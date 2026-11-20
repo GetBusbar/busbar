@@ -1805,16 +1805,12 @@ pub fn resolve_with_provider_planes(
     for line in &deploy.carried {
         tracing::warn!("{line}");
     }
-    for name in deploy
-        .plane_rate_cards
-        .keys()
-        .chain(
-            deploy
-                .plane_rate_cards
-                .values()
-                .flat_map(|card| card.keys()),
-        )
-    {
+    for name in deploy.plane_rate_cards.keys().chain(
+        deploy
+            .plane_rate_cards
+            .values()
+            .flat_map(|card| card.keys()),
+    ) {
         if name.chars().any(char::is_control) {
             errors
                 .push("rate_card lane and plane names must not contain control characters".into());
@@ -2128,17 +2124,14 @@ pub fn resolve_with_provider_planes(
             errors.push(coded::config_provider_protocol_unknown(refusal).into());
         }
     }
-    let catalogs = match crate::plane_driver::provider_catalog::resolve(
-        deploy,
-        &resolved_providers,
-        planes,
-    ) {
-        Ok(catalogs) => catalogs,
-        Err(refused) => {
-            errors.extend(refused);
-            Default::default()
-        }
-    };
+    let catalogs =
+        match crate::plane_driver::provider_catalog::resolve(deploy, &resolved_providers, planes) {
+            Ok(catalogs) => catalogs,
+            Err(refused) => {
+                errors.extend(refused);
+                Default::default()
+            }
+        };
 
     if errors.is_empty() {
         let security = deploy.security.clone().unwrap_or_default();
