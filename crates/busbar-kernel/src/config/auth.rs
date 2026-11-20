@@ -336,10 +336,12 @@ impl RoleBindingCfg {
                 })
                 .flat_map(|(kinds, names)| {
                     kinds.into_iter().flat_map(move |kind| {
-                        names.iter().map(move |value| busbar_contract::records::ScopeRef {
-                            kind: kind.clone(),
-                            value: value.clone(),
-                        })
+                        names
+                            .iter()
+                            .map(move |value| busbar_contract::records::ScopeRef {
+                                kind: kind.clone(),
+                                value: value.clone(),
+                            })
                     })
                 })
                 .collect()
