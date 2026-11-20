@@ -586,7 +586,13 @@ where
         .expect("join the fixture's generation workers");
     flusher.abort();
     if let Some(budget_flusher) = budget_flusher {
+        // The shutdown drain's money order (`root::shutdown`): the stop broadcast starts the money
+        // driver's drain passes; once the requests are done it is told to stop (`money_stop`),
+        // runs the final budget and metering flushes and returns. Without the stop it would pass
+        // until the drain clock's budget expired.
         let _ = flusher_stop.send(());
+        drain_clock.set_requests_done();
+        drain_clock.stop_money();
         tokio::time::timeout(STEP, budget_flusher)
             .await
             .expect("the budget flusher joins within a step")
