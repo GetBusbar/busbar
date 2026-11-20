@@ -127,7 +127,6 @@ pub fn admin_request_spends_budget(
         .strip_prefix(crate::admin::gate::ADMIN_PREFIX)
         .unwrap_or(path);
     method == "GET" && crate::plane_driver::port_admin::serves(seats, method, rel)
-}| "PUT" | "PATCH" | "DELETE")
 }
 
 /// One (principal, class) budget in the current window: (admitted, denied).
