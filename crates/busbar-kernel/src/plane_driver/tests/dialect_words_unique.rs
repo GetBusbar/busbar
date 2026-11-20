@@ -8,7 +8,7 @@
 //! linked image and a dropped-in one meet the same refusal. Pure: no plane list is installed.
 
 use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply};
+use busbar_plugin_abi::records::{Records, Reply, Writer};
 use busbar_plugin_loader::adapters::plane::{decode_describe, DescribeInvalid};
 
 use super::{DescribedPlane, DialectWords};
