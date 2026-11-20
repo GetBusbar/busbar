@@ -277,75 +277,91 @@ fn members_match(usage: &Value, want: &[Expected]) -> Result<(), String> {
             want.len()
         ));
     }
-    for expect in want {
-        let row = rows
-            .iter()
-            .find(|row| row["member"] == expect.member)
-            .ok_or_else(|| format!("no member row for `{}`: {usage}", expect.member))?;
-        if row["provider"] != expect.provider {
+    // Every member's fault is reported, not only the first, with the whole answer.
+    let faults: Vec<String> = want
+        .iter()
+        .filter_map(|expect| member_matches(rows, expect).err())
+        .collect();
+    if faults.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{}\nthe usage read: {usage}", faults.join("\n")))
+    }
+}
+
+/// [`members_match`] for one expected member.
+fn member_matches(rows: &[Value], expect: &Expected) -> Result<(), String> {
+    let row = rows
+        .iter()
+        .find(|row| row["member"] == expect.member)
+        .ok_or_else(|| format!("no member row for `{}`", expect.member))?;
+    // Checked last, so a wrong provider does not hide the member's money.
+    let provider = if row["provider"] == expect.provider {
+        Ok(())
+    } else {
+        Err(format!(
+            "member `{}` is filed under provider {}, not `{}` (its spend and classes are \
+                 otherwise exact): {row}",
+            expect.member, row["provider"], expect.provider
+        ))
+    };
+    for (what, got, want) in [
+        ("requests", whole(&row["requests"]), expect.requests),
+        ("spend_micros", whole(&row["spend_micros"]), expect.spend),
+    ] {
+        if got != Some(want) {
             return Err(format!(
-                "member `{}` is filed under provider {}, not `{}`",
-                expect.member, row["provider"], expect.provider
-            ));
-        }
-        for (what, got, want) in [
-            ("requests", whole(&row["requests"]), expect.requests),
-            ("spend_micros", whole(&row["spend_micros"]), expect.spend),
-        ] {
-            if got != Some(want) {
-                return Err(format!(
-                    "member `{}` {what} is {got:?}, {want} expected: {row}",
-                    expect.member
-                ));
-            }
-        }
-        let classes = row["classes"]
-            .as_object()
-            .ok_or_else(|| format!("member `{}` states no classes: {row}", expect.member))?;
-        let mut costed: u128 = 0;
-        for (class, usage) in classes {
-            let cost = whole(&usage["cost"])
-                .ok_or_else(|| format!("class `{class}` states no whole cost: {row}"))?;
-            costed += cost;
-            match expect
-                .classes
-                .iter()
-                .find(|(name, _, _)| *name == class.as_str())
-            {
-                Some((_, count, price)) => {
-                    if whole(&usage["count"]) != Some(*count) || cost != *price {
-                        return Err(format!(
-                            "member `{}` class `{class}` is {usage}, count {count} cost {price} \
-                             expected",
-                            expect.member
-                        ));
-                    }
-                }
-                None if cost != 0 => {
-                    return Err(format!(
-                        "member `{}` is charged for class `{class}` it never used: {usage}",
-                        expect.member
-                    ))
-                }
-                None => {}
-            }
-        }
-        for (class, _, _) in &expect.classes {
-            if !classes.contains_key(*class) {
-                return Err(format!(
-                    "member `{}` does not state class `{class}`: {row}",
-                    expect.member
-                ));
-            }
-        }
-        if costed != expect.spend {
-            return Err(format!(
-                "member `{}` class costs sum to {costed}, its spend is {}",
-                expect.member, expect.spend
+                "member `{}` {what} is {got:?}, {want} expected: {row}",
+                expect.member
             ));
         }
     }
-    Ok(())
+    let classes = row["classes"]
+        .as_object()
+        .ok_or_else(|| format!("member `{}` states no classes: {row}", expect.member))?;
+    let mut costed: u128 = 0;
+    for (class, usage) in classes {
+        let cost = whole(&usage["cost"])
+            .ok_or_else(|| format!("class `{class}` states no whole cost: {row}"))?;
+        costed += cost;
+        match expect
+            .classes
+            .iter()
+            .find(|(name, _, _)| *name == class.as_str())
+        {
+            Some((_, count, price)) => {
+                if whole(&usage["count"]) != Some(*count) || cost != *price {
+                    return Err(format!(
+                        "member `{}` class `{class}` is {usage}, count {count} cost {price} \
+                             expected",
+                        expect.member
+                    ));
+                }
+            }
+            None if cost != 0 => {
+                return Err(format!(
+                    "member `{}` is charged for class `{class}` it never used: {usage}",
+                    expect.member
+                ))
+            }
+            None => {}
+        }
+    }
+    for (class, _, _) in &expect.classes {
+        if !classes.contains_key(*class) {
+            return Err(format!(
+                "member `{}` does not state class `{class}`: {row}",
+                expect.member
+            ));
+        }
+    }
+    if costed != expect.spend {
+        return Err(format!(
+            "member `{}` class costs sum to {costed}, its spend is {}",
+            expect.member, expect.spend
+        ));
+    }
+    provider
 }
 
 /// The plane whose root term is `term`: its `/kinds` row and its describe read.
@@ -1161,7 +1177,8 @@ mod e2e_plane_facts_wire {
             }
             assert!(
                 Instant::now() < deadline,
-                "the file exporter wrote no record to {} for the served unit",
+                "the dropped-in `request-log-file` exporter (default streams: logs) wrote no record \
+                 to {} for the served unit within the wait: the logs stream delivered nothing (ARCH-E13)",
                 path.display()
             );
             std::thread::sleep(Duration::from_millis(100));
