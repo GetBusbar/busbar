@@ -49,7 +49,8 @@ pub const fn source_bills(source: u32) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageInvalid {
     /// The class text is empty, longer than 64 bytes or outside `[a-z0-9_.:]`, or names a class the
-    /// plane did not declare ([`SessionUsage::declares`] tells the two apart).
+    /// plane did not declare ([`SessionUsage::declares`] tells the two apart). Either way the session
+    /// notes it ([`SessionUsage::refuse_undeclared`]) and its end audits `usage_class_undeclared` once.
     Class,
     /// `scale` > 9.
     Scale,
@@ -70,51 +71,99 @@ pub struct Reported {
 const SOURCES: [u32; 3] = [SRC_REPORTED, SRC_ESTIMATED, SRC_FLOOR];
 
 /// The last value per (class, source) a session answered (IF §12.4, §8.6 `UsageRec` round 11).
+///
+/// NEEDS 142 (SECURITY): there is no unbounded session. Every session keeps only the classes its
+/// plane declared at describe; `Default` declares none, so it keeps nothing (a result's empty usage).
 #[derive(Debug, Clone, Default)]
 pub struct SessionUsage {
     last: Vec<Reported>,
     /// The usage classes the plane declared at describe (ARCH-DECISIONS 2), shared, never copied:
-    /// the only classes this session keeps. `None` only for a session opened without a declaration.
-    declared: Option<Arc<[UsageClass]>>,
+    /// the only classes this session keeps.
+    declared: Arc<[UsageClass]>,
+    /// The first class this session refused as undeclared, as its audit row names it
+    /// ([`audited_class`]): kept once, never replaced, so a flood of classes costs one row.
+    undeclared: Option<Box<str>>,
     /// How many times a USAGE changed the kept set (0 = never): two reads of one session's usage
     /// at the same revision are the same set.
     revision: u64,
 }
 
-impl SessionUsage {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
+/// A refused class as an audit row may name it: at most [`MAX_CLASS`] bytes (the describe's name
+/// limit), every byte outside `[a-z0-9_.:]` written `?`, so plane text never shapes the row.
+#[must_use]
+pub fn audited_class(class: &str) -> Box<str> {
+    class
+        .chars()
+        .take(MAX_CLASS)
+        .map(|c| match c {
+            'a'..='z' | '0'..='9' | '_' | '.' | ':' => c,
+            _ => '?',
+        })
+        .collect()
+}
 
+impl SessionUsage {
     /// A session's usage bounded by the plane's declared classes: it keeps only those, so its kept
     /// set is sized once at open (one value per declared class and source) and never grows.
     #[must_use]
     pub fn declared(classes: Arc<[UsageClass]>) -> Self {
         Self {
             last: Vec::with_capacity(classes.len() * SOURCES.len()),
-            declared: Some(classes),
+            declared: classes,
+            undeclared: None,
             revision: 0,
         }
     }
 
-    /// Whether this session keeps `class`: a declared class, or any well-formed class when the
-    /// session was opened without a declaration.
+    /// Tests: a session whose plane declared exactly `classes` (token units, no expected count).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn declaring(classes: &[&str]) -> Self {
+        Self::declared(
+            classes
+                .iter()
+                .map(|class| UsageClass {
+                    class: (*class).into(),
+                    unit: busbar_plugin_abi::plane::UNIT_TOKENS,
+                    expected_units: None,
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether this session keeps `class`: only a class its plane declared.
     #[must_use]
     pub fn declares(&self, class: &str) -> bool {
         self.declared
-            .as_deref()
-            .is_none_or(|classes| classes.iter().any(|declared| &*declared.class == class))
+            .iter()
+            .any(|declared| &*declared.class == class)
+    }
+
+    /// The first class this session refused as undeclared, cut for its audit row; `None` when it
+    /// refused none.
+    #[must_use]
+    pub fn undeclared(&self) -> Option<&str> {
+        self.undeclared.as_deref()
+    }
+
+    /// Note that this session refused `class` as undeclared. Only the first is kept: the session
+    /// ends at its first refusal and is audited once.
+    pub fn refuse_undeclared(&mut self, class: &str) {
+        if self.undeclared.is_none() {
+            self.undeclared = Some(audited_class(class));
+        }
     }
 
     /// Keep one USAGE from any `request`, `piece` or `end` answer: it replaces the (class, source)'s
-    /// previous value, never adds to it. A class the plane did not declare is refused and not kept.
+    /// previous value, never adds to it. A class the plane did not declare (a malformed class never
+    /// is) is refused first, whatever the rest of the report, and not kept.
     pub fn answer(&mut self, class: &str, rec: UsageRec) -> Result<(), UsageInvalid> {
         if class.is_empty()
             || class.len() > MAX_CLASS
             || !class
                 .bytes()
                 .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b':'))
+            || !self.declares(class)
         {
             return Err(UsageInvalid::Class);
         }
@@ -123,9 +172,6 @@ impl SessionUsage {
         }
         if !SOURCES.contains(&rec.source) {
             return Err(UsageInvalid::Source);
-        }
-        if !self.declares(class) {
-            return Err(UsageInvalid::Class);
         }
         if let Some(kept) = self
             .last

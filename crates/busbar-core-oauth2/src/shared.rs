@@ -1335,7 +1335,7 @@ impl Shared {
     /// sealed (plain base64) is read once and sealed in place.
     async fn stored_key(
         &self,
-        custody: &dyn crate::issuer::KeyCustody,
+        custody: &crate::issuer::KeyCustody,
     ) -> Result<Option<Vec<u8>>, String> {
         use base64::Engine as _;
         let b64 = base64::engine::general_purpose::STANDARD;
@@ -1344,7 +1344,7 @@ impl Shared {
         };
         let text =
             std::str::from_utf8(&body).map_err(|_| super::cold::signing_key_undecodable())?;
-        if let Some(opened) = custody.open(text) {
+        if let Some(opened) = crate::issuer::open_signing_key(custody, text) {
             return b64
                 .decode(opened.as_str())
                 .map(Some)
@@ -1358,7 +1358,7 @@ impl Shared {
         let der = b64
             .decode(&body)
             .map_err(|_| super::cold::signing_key_undecodable())?;
-        let sealed = custody.seal(text.as_bytes())?;
+        let sealed = crate::issuer::seal_signing_key(custody, text.as_bytes())?;
         self.submit(Self::candidate(
             &atomic_schema("key"),
             "signing",
@@ -1376,7 +1376,7 @@ impl Shared {
     pub(crate) async fn signing_key(
         &self,
         mint: impl FnOnce() -> Result<Vec<u8>, String>,
-        custody: &dyn crate::issuer::KeyCustody,
+        custody: &crate::issuer::KeyCustody,
     ) -> Result<Vec<u8>, String> {
         if let Some(held) = self.stored_key(custody).await? {
             return Ok(held);
@@ -1387,7 +1387,7 @@ impl Shared {
             let plain = busbar_contract::secure::SecureString::from(
                 base64::engine::general_purpose::STANDARD.encode(&der),
             );
-            custody.seal(plain.as_str().as_bytes())?
+            crate::issuer::seal_signing_key(custody, plain.as_str().as_bytes())?
         };
 
         match self
