@@ -252,12 +252,66 @@ pub(crate) fn assignment(
 /// assignment holds against these admitted images' described facts. An installed carrier's image, when admitted,
 /// holds to the carrier's role as a linked one does.
 pub(crate) fn validate(images: &busbar_plugin_loader::instance::Images) -> Result<(), String> {
-    assignment(
+    let carriers = assignment(
         crate::LINKED_CARRIERS,
         crate::INSTALLED_CARRIERS,
         |identity| images.described(identity).is_some(),
-    )?
-    .check(|identity| images.described(identity).map(|one| (one.kind, one.facts)))
+    )?;
+    carriers.check(|identity| images.described(identity).map(|one| (one.kind, one.facts)))?;
+    install_schemes(&carriers, |identity| {
+        images.described(identity).map(|one| {
+            busbar_ports::codec::transport::decode_declares(
+                one.items.iter().map(|(tag, body)| (*tag, body.as_slice())),
+            )
+            .map_err(|_| format!("transport image `{identity}`: its declarations are invalid"))
+        })
+    })
+}
+
+/// THE SCHEME TABLE FROM DECLARATIONS (BOUNDARY KA-F20, CC-50): each assigned carrier's transport states the
+/// schemes it dials (`D_SCHEME`); the process table is built from those alone and installed once
+/// (`busbar_kernel::config_validate::schemes::install`; a later read whose declarations differ is refused). A
+/// carrier whose transport states no scheme and frames a byte stream rides another's stream scheme; a datagram
+/// scheme is never a dial row. While no assigned transport states a scheme (images built before transport 2.1)
+/// nothing is installed and the kernel's phase-1 bridge stays in force.
+fn install_schemes(
+    carriers: &Carriers<Arc<str>>,
+    declares: impl Fn(&str) -> Option<Result<busbar_ports::transport::TransportDeclares, String>>,
+) -> Result<(), String> {
+    use busbar_kernel::config_validate::schemes::{self, DeclaredCarrier, DeclaredScheme};
+    let mut stated: Vec<(u32, Vec<DeclaredScheme>, bool)> = Vec::new();
+    for (carrier, _) in CARRIERS {
+        let Ok(identity) = carriers.get(carrier) else {
+            continue;
+        };
+        let Some(declared) = declares(identity).transpose()? else {
+            continue;
+        };
+        let rows = declared
+            .schemes
+            .iter()
+            .filter(|one| !one.datagram)
+            .map(|one| DeclaredScheme {
+                scheme: one.scheme.clone(),
+                secured: one.tls,
+                default_port: one.default_port,
+            })
+            .collect();
+        stated.push((carrier, rows, declared.messages));
+    }
+    if stated.iter().all(|(_, rows, _)| rows.is_empty()) {
+        return Ok(());
+    }
+    let declared: Vec<DeclaredCarrier<'_>> = stated
+        .iter()
+        .map(|(carrier, rows, messages)| DeclaredCarrier {
+            carrier: *carrier,
+            schemes: rows,
+            rides_streams: rows.is_empty() && !*messages && *carrier != CARRIER_RTC,
+            messages: *messages,
+        })
+        .collect();
+    schemes::install(schemes::SchemeTable::from_declared(&declared)?)
 }
 
 /// `busbar --list-plugins`: each carrier and the image the build assigns it, the separately installed image that
