@@ -1644,6 +1644,13 @@ impl Described {
         caller_upstreams: &[Box<str>],
         name: &str,
     ) -> Result<(), OpenError> {
+        if self.kind == KindCode::Export {
+            // The pull scopes core's metric producers declare, at each D_SCOPES_PATH (export only).
+            for p in self.paths(busbar_plugin_abi::export::tag::D_SCOPES_PATH) {
+                chains::set_at(v, p, producer_scopes(), name)?;
+            }
+            return Ok(());
+        }
         if self.kind != KindCode::Plane {
             return Ok(());
         }
@@ -1672,6 +1679,20 @@ impl Described {
         let frame = chains::frame(&self.items);
         crate::adapters::plane::decode_describe(Records::new(&frame), self.methods, self.facts).ok()
     }
+}
+
+/// The D_SCOPES_PATH value: `[{"scope": n, "path": "/.."}, ..]`, one per producer-declared pull scope.
+fn producer_scopes() -> json::Value {
+    let scopes = busbar_ports::export::PRODUCER_SCOPES
+        .iter()
+        .map(|s| {
+            let mut scope = json::Map::new();
+            scope.insert("scope", json::Value::from(s.scope));
+            scope.insert("path", json::Value::from(s.path));
+            json::Value::from(scope)
+        })
+        .collect::<Vec<json::Value>>();
+    json::Value::from(scopes)
 }
 
 /// Indices into the `instances` slice given to `boot_plan`, in execution order, with the r6 phase of each.

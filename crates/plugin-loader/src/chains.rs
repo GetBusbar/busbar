@@ -897,9 +897,14 @@ impl Registry {
             KindCode::Export,
             busbar_plugin_abi::export::tag::D_DEST_PATH,
         );
+        let scope_paths = kind_paths(
+            KindCode::Export,
+            busbar_plugin_abi::export::tag::D_SCOPES_PATH,
+        );
         let write_urls = s.public_url.is_some() && !urls.is_empty();
         let marked = !marks.is_empty();
-        let (bound, dests) = if write_urls || !ups.is_empty() || !dest_paths.is_empty() || marked {
+        let rewrite = write_urls || !ups.is_empty() || !scope_paths.is_empty() || marked;
+        let (bound, dests) = if rewrite || !dest_paths.is_empty() {
             let mut v: json::Value = json::parse_value(resolved.as_slice()).map_err(|e| {
                 plan_error(format!("{}: the bound config is not JSON: {e}", s.name))
             })?;
@@ -910,7 +915,7 @@ impl Registry {
                 .described
                 .write_core_values(&mut v, s.public_url, s.caller_upstreams, s.name)?;
             let dests = count_dests(&v);
-            if write_urls || !ups.is_empty() || marked {
+            if rewrite {
                 (SecureVec::from(json::to_vec(&v).unwrap_or_default()), dests)
             } else {
                 (resolved, dests)
