@@ -110,4 +110,4 @@ impl<K: Calls + ?Sized + Send + Sync + 'static, F: ProbeFar> PortProbes<K, F> {
 
 #[cfg(test)]
 #[path = "tests/port_probes_tests.rs"]
-mod tests;
+pub(crate) mod tests;

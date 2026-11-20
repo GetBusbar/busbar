@@ -264,7 +264,8 @@ fn buffers_are_released_zeroed_after_cancel_returns_and_the_lease_last() {
     assert_eq!(
         held.len(),
         4,
-        "req, both OutBufs and results are out of the pool while the chain is parked: {held:x?}    );
+        "req, both OutBufs and results are out of the pool while the chain is parked: {held:x?}"
+    );
     assert!(
         registry.scrub_of(slot).is_some(),
         "the chain's slot is leased while it is parked"
