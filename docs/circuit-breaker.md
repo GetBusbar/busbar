@@ -4,11 +4,11 @@ Busbar attributes every upstream failure to a cause, benches only the target at 
 
 The breaker runs on **all three planes**: a pool member on the LLM plane, an MCP tool server, an A2A agent. Most of this page is written in the LLM plane's vocabulary (pools, lanes and cells) because that is where member selection lives; [the breaker on the MCP and A2A planes](#the-breaker-on-the-mcp-and-a2a-planes) covers what is the same (everything about health and reroute-before-first-byte) and what is deliberately different (an accepted A2A task is pinned to its member — failover there is an admission-time choice, never a migration).
 
-Cross-references: [Pools](/docs/pools/) (structure) · [In-flight failover](/docs/failover/) (what happens when a lane trips) · [Configuration](/docs/configuration/) (field reference) · [MCP](/docs/mcp/) and [A2A](/docs/a2a/) (the two other planes this breaker runs on, and what each returns when a target is tripped).
+Cross-references: [Pools](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/pools.md) (structure) · [In-flight failover](/docs/failover/) (what happens when a lane trips) · [Configuration](/docs/configuration/) (field reference) · [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) (the two other planes this breaker runs on, and what each returns when a target is tripped).
 
 ## Concepts: pools, lanes, and cells
 
-> New to pools? The [**Pools**](pools.md) guide covers what a pool is, how member selection works, the full config reference, and copy-paste recipes. This section is the short version, focused on how the three terms map to the circuit breaker below.
+> New to pools? The [**Pools**](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/pools.md) guide covers what a pool is, how member selection works, the full config reference, and copy-paste recipes. This section is the short version, focused on how the three terms map to the circuit breaker below.
 
 Three terms underpin everything else.
 
@@ -259,7 +259,7 @@ A tripped tool server answers HTTP **`503`** with a **`Retry-After`** header pop
 { "reason": "upstream_unavailable", "server": "acme", "retry_after_ms": 12000 }
 ```
 
-The breaker is consulted before any socket, immediately after the authorization gate and before the dispatch loop, and the task-creating path consults it at the same position and *before* the task row is minted. [MCP](/docs/mcp/#what-a-tripped-upstream-returns) carries the full response.
+The breaker is consulted before any socket, immediately after the authorization gate and before the dispatch loop, and the task-creating path consults it at the same position and *before* the task row is minted. [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#what-a-tripped-upstream-returns) carries the full response.
 
 **It is an error, never a tool result with `isError: true`.** MCP's `isError` means *the tool ran and it failed*. A tripped breaker means *the call never happened*. Returning the second as the first tells the calling model that a tool executed and reported a failure. The model then reasons from a lie, and may report that false result onward as fact. The reserved JSON-RPC codes are each wrong for a specific reason: `-32603` internal error blames Busbar, `-32601` method-not-found says the tool does not exist when it does, and `-32602` invalid-params blames the caller.
 
@@ -267,7 +267,7 @@ The breaker is consulted before any socket, immediately after the authorization 
 
 The same status applies: this is the 1.6.0 caller contract on all three bindings. The trip and the fast refusal are in force; the plane's rendering of the `rejected` task with its task id is not yet asserted by a served test.
 
-A2A has what MCP lacks: task state is first class. A fresh submission to a tripped agent yields the task state **`rejected`**, not `failed`, returned **with a task id**, alongside `503` and the same exact `Retry-After`. A verb naming an *existing* task is different: the task lives at exactly one backend and a tripped backend must not end it, so the verb gets the refusal and the row keeps its last-known state. [A2A](/docs/a2a/#what-a-tripped-agent-returns) carries the full response.
+A2A has what MCP lacks: task state is first class. A fresh submission to a tripped agent yields the task state **`rejected`**, not `failed`, returned **with a task id**, alongside `503` and the same exact `Retry-After`. A verb naming an *existing* task is different: the task lives at exactly one backend and a tripped backend must not end it, so the verb gets the refusal and the row keeps its last-known state. [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md#what-a-tripped-agent-returns) carries the full response.
 
 The two states are different claims and the spec gives us both. `failed` means we tried and it broke. `rejected` means **we did not accept this work**, which is literally what a breaker refusing to start a call has done. The caller still gets a task id to poll and correlate, so it loses nothing, and **the calling agent decides whether and when to retry.** Busbar does not invent a retry schedule on another agent's behalf.
 

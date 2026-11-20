@@ -171,7 +171,7 @@ hooks:
 ## Plane sections: `tools` · `agents` · `streams` · `decisions` · `mcp` · `oauth_as`
 
 Each non-LLM plane owns its own top-level section, parsed and documented by that plane (see
-[MCP](mcp.md), [A2A](a2a.md) and [voice.md](voice.md)). Core
+[MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md), [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) and [voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md)). Core
 reserves only `hooks`, `upstream_credentials`, `usage_observations`, `pools`, `rate_card` and `fees` inside
 them ([Reserved names](configuration.md#reserved-names)). `oauth_as:` is an opaque section owned by the OAuth
 authorization-server plane. Neither is detailed here.
