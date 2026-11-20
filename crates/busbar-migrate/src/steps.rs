@@ -66,6 +66,7 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         return Ok(text.to_owned());
     };
     migrate_1_6::run(root, template.resolved(), work.facts, work.report)?;
+    crate::moves::run(root, &work.facts.moves, work.report)?;
     crate::secret_instances::name_modules(root, work.report)?;
     match &work.facts.ephemeral_stores {
         Some(stores) => {
@@ -81,14 +82,21 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         work.facts,
         work.report,
     )?;
-    let listed = catalog::resolved(work.path, template.resolved(), work.facts)?;
-    legacy_credentials::bind_jwt_bearer(
-        root,
-        template.resolved(),
-        &listed,
-        work.report,
-        &mut work.marks,
-    )?;
+    match &work.facts.moves.outbound_styles {
+        Some(styles) => {
+            crate::provider_bindings::split(root, styles, work.report, &mut work.marks)?;
+        }
+        None => {
+            let listed = catalog::resolved(work.path, template.resolved(), work.facts)?;
+            legacy_credentials::bind_jwt_bearer(
+                root,
+                template.resolved(),
+                &listed,
+                work.report,
+                &mut work.marks,
+            )?;
+        }
+    }
     let patched = patch::rewrite(text, template.tree(), &after, "config.yaml")?;
     if patched != text {
         template.parity(&patched, &after, work.facts.env, "config.yaml")?;
