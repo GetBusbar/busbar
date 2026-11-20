@@ -1208,8 +1208,7 @@ pub(crate) static DECLARED_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Box<[
 pub(crate) static DECLARED_QUERY_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Box<[Box<str>]>>> =
     std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(Box::default()));
 
-pub use crate::off_path::plane_port::declare_carriers;
-pub(crate) use crate::off_path::plane_port::declare_query_carriers;
+pub use crate::off_path::plane_port::{declare_carriers, declare_query_carriers};
 
 /// Declare every credential carrier one admitted auth instance reads ([`declare_carriers`]), from what its image
 /// states: its `D_CRED_HEADER*` names and every `D_CARRIER` presented in a header, a `CF_PROOF` field included (a
@@ -1252,7 +1251,7 @@ pub fn is_client_credential(name: &str) -> bool {
 /// `query` (without its `?`) as a plane may see it: every parameter but those an admitted auth instance declares
 /// a carrier ([`DECLARED_QUERY_CARRIERS`]), raw or form-encoded key alike. Borrowed when it holds none.
 #[must_use]
-pub(crate) fn lent_query(query: &str) -> std::borrow::Cow<'_, str> {
+pub fn lent_query(query: &str) -> std::borrow::Cow<'_, str> {
     let declared = DECLARED_QUERY_CARRIERS.load();
     if declared.is_empty() || query.is_empty() {
         return std::borrow::Cow::Borrowed(query);
