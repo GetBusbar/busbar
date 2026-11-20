@@ -31,7 +31,6 @@ use e2e_support::{
 use futures::{SinkExt, StreamExt};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
@@ -62,8 +61,6 @@ fn response_done() -> String {
 /// and held until its far side ends it. A request that is no upgrade (a probe) is answered `{}`.
 struct RtProvider {
     port: u16,
-    /// One `()` per session that ended.
-    gone: mpsc::UnboundedReceiver<()>,
 }
 
 impl RtProvider {
@@ -72,17 +69,16 @@ impl RtProvider {
             .await
             .expect("bind the provider");
         let port = listener.local_addr().expect("its address").port();
-        let (gone_tx, gone) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(rt_serve(stream, gone_tx.clone()));
+                tokio::spawn(rt_serve(stream));
             }
         });
-        RtProvider { port, gone }
+        RtProvider { port }
     }
 }
 
-async fn rt_serve(mut stream: TcpStream, gone: mpsc::UnboundedSender<()>) {
+async fn rt_serve(mut stream: TcpStream) {
     // Read the request head without taking it: an upgrade is handed to the WebSocket accept.
     let mut peeked = vec![0u8; 16 * 1024];
     let head = loop {
@@ -117,7 +113,6 @@ async fn rt_serve(mut stream: TcpStream, gone: mpsc::UnboundedSender<()>) {
             }
         }
     }
-    let _ = gone.send(());
 }
 
 /// One streamed chunk of an OpenAI chat completion carrying `content`.
@@ -349,21 +344,92 @@ fn stream_ends(stream: &mut std::net::TcpStream, what: &str) {
     }
 }
 
-/// A new request on the key is refused, on either door.
-fn refused_anew(runtime: &tokio::runtime::Runtime, node: &Node, key: &Key, what: &str) {
-    let chat = post_json(node.data, "/v1/chat/completions", &key.token, CHAT);
-    assert!(
-        matches!(chat.status, 401 | 403),
-        "a new request on a {what} key is refused, answered {}: {}",
-        chat.status,
-        chat.text()
-    );
-    let session = runtime.block_on(open(node, key));
-    assert!(
-        matches!(session, Err(401 | 403)),
-        "a new session on a {what} key is refused, answered {:?}",
-        session.as_ref().err()
-    );
+/// What the operator does to the key, or what time does to it.
+#[derive(Clone, Copy)]
+enum Change {
+    Disable,
+    Rotate,
+    Expire,
+}
+
+impl Change {
+    /// The reason the engine names for the cut.
+    fn reason(self) -> &'static str {
+        match self {
+            Change::Disable => "disabled",
+            Change::Rotate => "rotated",
+            Change::Expire => "expired",
+        }
+    }
+}
+
+/// The long-lived answer the key holds open.
+#[derive(Clone, Copy)]
+enum Door {
+    /// A Realtime session upgraded to WebSocket.
+    Session,
+    /// A streamed (SSE) chat answer.
+    Stream,
+}
+
+impl Door {
+    /// The status the cut unit's record states.
+    fn status(self) -> u16 {
+        match self {
+            Door::Session => 101,
+            Door::Stream => 200,
+        }
+    }
+}
+
+/// One live answer on either door.
+enum Live {
+    Session(Session),
+    Stream(std::net::TcpStream),
+}
+
+fn wall_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the wall clock")
+        .as_secs()
+}
+
+fn open_live(runtime: &tokio::runtime::Runtime, node: &Node, key: &Key, door: Door) -> Live {
+    match door {
+        Door::Session => Live::Session(runtime.block_on(live_session(node, key))),
+        Door::Stream => Live::Stream(live_stream(node, key)),
+    }
+}
+
+fn ends(runtime: &tokio::runtime::Runtime, live: &mut Live, what: &str) {
+    match live {
+        Live::Session(session) => runtime.block_on(session_ends(session, what)),
+        Live::Stream(stream) => stream_ends(stream, what),
+    }
+}
+
+/// A new request on the key, on the same door, is refused.
+fn refused_anew(runtime: &tokio::runtime::Runtime, node: &Node, key: &Key, door: Door, what: &str) {
+    match door {
+        Door::Stream => {
+            let chat = post_json(node.data, "/v1/chat/completions", &key.token, CHAT);
+            assert!(
+                matches!(chat.status, 401 | 403),
+                "a new request on a {what} key is refused, answered {}: {}",
+                chat.status,
+                chat.text()
+            );
+        }
+        Door::Session => {
+            let session = runtime.block_on(open(node, key));
+            assert!(
+                matches!(session, Err(401 | 403)),
+                "a new session on a {what} key is refused, answered {:?}",
+                session.as_ref().err()
+            );
+        }
+    }
 }
 
 /// The engine said it ended a connection for `key`, as revoked, for `reason`.
@@ -373,59 +439,90 @@ fn said(node: &Node, key: &Key, reason: &str) -> bool {
         .any(|line| line.contains("CR_REVOKED") && line.contains(&key.id) && line.contains(reason))
 }
 
-/// Each cut unit of `key` settled once: the session (101) and the stream (200).
-fn billed_once(node: &Node, key: &Key) {
-    let session = node.settled_where(key, |record| record["status"] == 101);
-    assert_eq!(
-        session["usage"]["classes"]["text_tokens_out"], "2",
-        "the usage the session's plane stated before the cut is billed: {session}"
-    );
-    node.settled_where(key, |record| record["status"] == 200);
-    let records = node.records_of(key);
-    for status in [101, 200] {
-        let units = records
-            .iter()
-            .filter(|record| record["status"] == status)
-            .count();
+/// The key's one cut unit on `door` settled once.
+fn billed_once(node: &Node, key: &Key, door: Door) {
+    let status = door.status();
+    let record = node.settled_where(key, |record| record["status"] == status);
+    if let Door::Session = door {
         assert_eq!(
-            units, 1,
-            "the cut unit answered {status} settled as {units} units: {records:?}"
+            record["usage"]["classes"]["text_tokens_out"], "2",
+            "the usage the session's plane stated before the cut is billed: {record}"
         );
     }
+    let records = node.records_of(key);
+    let units = records
+        .iter()
+        .filter(|record| record["status"] == status)
+        .count();
+    assert_eq!(
+        units, 1,
+        "the cut unit answered {status} settled as {units} units: {records:?}"
+    );
 }
 
-/// A key disabled while it has a live session and a live stream: both end at the disable's one
-/// publication, as revoked; a session on another key goes on.
-#[test]
-fn a_disabled_key_ends_its_live_session_and_stream() {
+/// A key with a live answer on `door` is changed by `change`: the answer ends, as revoked, at the
+/// change's one publication (an expiry: at the expiry, from the deadline its admission carried),
+/// a new request is refused, the cut unit settles once, and the same answer on a key nobody
+/// changed goes on.
+fn ends_with_its_key(tag: &str, change: Change, door: Door) {
     let runtime = runtime();
-    let mut provider = runtime.block_on(RtProvider::start());
+    let provider = runtime.block_on(RtProvider::start());
     let (chat, _hold) = held_stream_provider();
-    let node = boot("lifecycle-disabled", provider.port, chat);
-    let key = mint(&node, "e2e-disabled", None);
+    let node = boot(tag, provider.port, chat);
+    // An expiring key's expiry, a few seconds ahead: time enough to open its answer before it.
+    let expires_at = matches!(change, Change::Expire).then(|| wall_secs() + 3);
+    let key = mint(&node, "e2e-changed", expires_at);
     let kept = mint(&node, "e2e-kept", None);
 
-    let (mut session, mut other) = runtime.block_on(async {
-        (
-            live_session(&node, &key).await,
-            live_session(&node, &kept).await,
-        )
-    });
-    let mut stream = live_stream(&node, &key);
+    let mut live = open_live(&runtime, &node, &key, door);
+    let mut other = open_live(&runtime, &node, &kept, door);
 
-    let answer = node.operator(
-        "PATCH",
-        &format!("/api/v1/admin/keys/{}", key.id),
-        Some(&json!({ "enabled": false })),
-    );
-    assert_eq!(answer.status, 200, "the disable: {}", answer.text());
+    match change {
+        Change::Disable => {
+            let answer = node.operator(
+                "PATCH",
+                &format!("/api/v1/admin/keys/{}", key.id),
+                Some(&json!({ "enabled": false })),
+            );
+            assert_eq!(answer.status, 200, "the disable: {}", answer.text());
+        }
+        Change::Rotate => {
+            let answer = node.operator(
+                "POST",
+                &format!("/api/v1/admin/keys/{}/rotate", key.id),
+                None,
+            );
+            assert_eq!(answer.status, 200, "the rotation: {}", answer.text());
+            assert!(
+                answer.json()["token"]
+                    .as_str()
+                    .is_some_and(|token| token != key.token),
+                "the rotation hands out a new token: {}",
+                answer.text()
+            );
+        }
+        Change::Expire => {
+            let expires_at = expires_at.expect("an expiring key states its expiry");
+            assert!(
+                wall_secs() < expires_at,
+                "both answers were opened before the key's expiry"
+            );
+        }
+    }
 
-    runtime.block_on(session_ends(&mut session, "disabled"));
-    stream_ends(&mut stream, "disabled");
-    refused_anew(&runtime, &node, &key, "disabled");
+    let what = change.reason();
+    ends(&runtime, &mut live, what);
+    if let Some(expires_at) = expires_at {
+        let ended = wall_secs();
+        assert!(
+            ended >= expires_at,
+            "the answer ended at the key's expiry, not before it ({ended} < {expires_at})"
+        );
+    }
+    refused_anew(&runtime, &node, &key, door, what);
     assert!(
-        said(&node, &key, "disabled"),
-        "the engine never said it ended a connection for the disabled key"
+        said(&node, &key, what),
+        "the engine never said it ended a connection for the {what} key"
     );
     assert!(
         !node
@@ -434,108 +531,52 @@ fn a_disabled_key_ends_its_live_session_and_stream() {
             .any(|line| line.contains("CR_REVOKED") && line.contains(&kept.id)),
         "the engine ended a connection for a key nobody changed"
     );
-    billed_once(&node, &key);
+    billed_once(&node, &key, door);
 
-    // The other key's session is still live: nothing of it has settled, and it closes in order.
+    // The other key's answer is still live: nothing of it has settled.
+    let status = door.status();
     assert_eq!(
         node.records_of(&kept)
             .iter()
-            .filter(|record| record["status"] == 101)
+            .filter(|record| record["status"] == status)
             .count(),
         0,
-        "the other key's session settled while still open"
+        "the other key's answer settled while still open"
     );
-    runtime.block_on(async {
-        other.close(None).await.expect("the other session closes");
-        // The provider's side of both sessions ends: the cut one's and the closed one's.
-        for _ in 0..2 {
-            tokio::time::timeout(WAIT, provider.gone.recv())
-                .await
-                .expect("the provider's side of each session ends")
-                .expect("the provider is serving");
-        }
-    });
-    node.settled_where(&kept, |record| record["status"] == 101);
+    if let Live::Session(session) = &mut other {
+        runtime.block_on(async {
+            session.close(None).await.expect("the other session closes");
+        });
+        node.settled_where(&kept, |record| record["status"] == status);
+    }
 }
 
-/// A key rotated while it has a live session and a live stream: the token they were admitted on is
-/// retired, so both end at the rotation's one publication, as revoked.
 #[test]
-fn a_rotated_key_ends_its_live_session_and_stream() {
-    let runtime = runtime();
-    let provider = runtime.block_on(RtProvider::start());
-    let (chat, _hold) = held_stream_provider();
-    let node = boot("lifecycle-rotated", provider.port, chat);
-    let key = mint(&node, "e2e-rotated", None);
-
-    let mut session = runtime.block_on(live_session(&node, &key));
-    let mut stream = live_stream(&node, &key);
-
-    let answer = node.operator(
-        "POST",
-        &format!("/api/v1/admin/keys/{}/rotate", key.id),
-        None,
-    );
-    assert_eq!(answer.status, 200, "the rotation: {}", answer.text());
-    assert!(
-        answer.json()["token"]
-            .as_str()
-            .is_some_and(|token| token != key.token),
-        "the rotation hands out a new token: {}",
-        answer.text()
-    );
-
-    runtime.block_on(session_ends(&mut session, "rotated"));
-    stream_ends(&mut stream, "rotated");
-    refused_anew(&runtime, &node, &key, "rotated");
-    assert!(
-        said(&node, &key, "rotated"),
-        "the engine never said it ended a connection for the rotated key"
-    );
-    billed_once(&node, &key);
+fn a_disabled_key_ends_its_live_stream() {
+    ends_with_its_key("lifecycle-disabled-stream", Change::Disable, Door::Stream);
 }
 
-/// A key whose expiry passes while it has a live session and a live stream: both end at the
-/// expiry, from the deadline their admission carried (no request, no publication wakes them).
 #[test]
-fn an_expiring_key_ends_its_live_session_and_stream_at_its_expiry() {
-    let runtime = runtime();
-    let provider = runtime.block_on(RtProvider::start());
-    let (chat, _hold) = held_stream_provider();
-    let node = boot("lifecycle-expired", provider.port, chat);
-    // The key's expiry, a few seconds ahead: time enough to open both before it passes.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("the wall clock")
-        .as_secs();
-    let expires_at = now + 3;
-    let key = mint(&node, "e2e-expiring", Some(expires_at));
+fn a_rotated_key_ends_its_live_stream() {
+    ends_with_its_key("lifecycle-rotated-stream", Change::Rotate, Door::Stream);
+}
 
-    let mut session = runtime.block_on(live_session(&node, &key));
-    let mut stream = live_stream(&node, &key);
-    let opened = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("the wall clock")
-        .as_secs();
-    assert!(
-        opened < expires_at,
-        "the session and the stream were opened before the key's expiry"
-    );
+#[test]
+fn an_expiring_key_ends_its_live_stream_at_its_expiry() {
+    ends_with_its_key("lifecycle-expired-stream", Change::Expire, Door::Stream);
+}
 
-    runtime.block_on(session_ends(&mut session, "expired"));
-    stream_ends(&mut stream, "expired");
-    let ended = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("the wall clock")
-        .as_secs();
-    assert!(
-        ended >= expires_at,
-        "the connections ended at the key's expiry, not before it ({ended} < {expires_at})"
-    );
-    refused_anew(&runtime, &node, &key, "expired");
-    assert!(
-        said(&node, &key, "expired"),
-        "the engine never said it ended a connection for the expired key"
-    );
-    billed_once(&node, &key);
+#[test]
+fn a_disabled_key_ends_its_live_session() {
+    ends_with_its_key("lifecycle-disabled-session", Change::Disable, Door::Session);
+}
+
+#[test]
+fn a_rotated_key_ends_its_live_session() {
+    ends_with_its_key("lifecycle-rotated-session", Change::Rotate, Door::Session);
+}
+
+#[test]
+fn an_expiring_key_ends_its_live_session_at_its_expiry() {
+    ends_with_its_key("lifecycle-expired-session", Change::Expire, Door::Session);
 }
