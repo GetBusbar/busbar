@@ -10,6 +10,13 @@
 # and SDK checked against the cohort, built `--features dropped-in` in the debug profile. A miss is
 # a failure of the job's set-up (return 1), never a skipped test.
 #
+# The contract an image is built against is THIS tree's, never the plugin's own SDK pin: every busbar
+# crate the plugin's lock reaches is patched to this tree's crate of the same name (both source URLs a
+# plugin may name busbar by), exactly as dist/default's [patch] does for a linked row. The image so
+# carries the engine contract of the tree under test and the loader's contract check (BUSBAR-6013)
+# judges it as it would a rebuilt release image; a plugin source that no longer compiles against this
+# tree is a set-up failure (the plugin needs its repin), never a stale image staged.
+#
 # Reads: TEST_LIBS_GIT (the forge's GetBusbar group URL; default $CI_SERVER_URL/GetBusbar),
 #   TEST_LIBS_SRC (where the pinned sources are fetched; default $CI_PROJECT_DIR/target/test-libs/src;
 #   a source already there at the pinned commit is used as it is, so an offline machine works once
@@ -41,7 +48,7 @@ export-otlp        BUSBAR_TEST_EXPORT_OTLP_CDYLIB               busbar-export-ot
 '
 
 test_lib() { # test_lib <name> <variable> <repository>
-  local name=$1 variable=$2 repo=$3 root pins pin revision lock sdk package image source out built
+  local name=$1 variable=$2 repo=$3 root pins pin revision lock sdk package image source out built contract patches
   root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
   pins=$root/scripts/ci-product-pins.json
   pin=$(jq -ce --arg repo "$repo" '[.products[] | select(.repo == $repo)] | select(length == 1) | .[0]' "$pins") || { echo "test-libs: $repo is not exactly one row of the product vector"; return 1; }
@@ -60,16 +67,42 @@ test_lib() { # test_lib <name> <variable> <repository>
   test -z "$(git -C "$source" status --porcelain --untracked-files=no)" || { echo "test-libs: $source is not the pinned source"; return 1; }
   printf '%s  %s\n' "$lock" "$source/Cargo.lock" | sha256sum -c --quiet || { echo "test-libs: $repo lock differs from its pin"; return 1; }
   test "$(cut -d' ' -f1 "$source/.busbar-ref")" = "$sdk" || { echo "test-libs: $repo source SDK differs from the declared product cohort"; return 1; }
-  cargo build --locked --manifest-path "$source/Cargo.toml" -p "$package" --lib --features dropped-in --target-dir "$out" || return 1
+  contract=$(git -C "$root" rev-parse HEAD) || return 1
+  patches=$(test_lib_contract_patches "$root" "$source/Cargo.lock") || { echo "test-libs: $repo names a busbar crate this tree does not carry"; return 1; }
+  # The patches re-resolve the busbar rows of the plugin's lock (not --locked); the pinned lock is put
+  # back whatever the build's outcome, so the source stays the pinned source.
+  mapfile -t patches <<<"$patches"
+  cargo build --manifest-path "$source/Cargo.toml" -p "$package" --lib --features dropped-in --target-dir "$out" "${patches[@]}"
+  built=$?
+  git -C "$source" checkout -q -- Cargo.lock || return 1
+  test "$built" = 0 || { echo "test-libs: $repo does not build against this tree's contract ($contract)"; return 1; }
   built=$out/debug/$image
   test -f "$built" || { echo "test-libs: $package built no $image"; return 1; }
   export "$variable=$built"
   mkdir -p "$root/ci-reports/house"
   sha256sum "$built" > "$root/ci-reports/house/$name.sha256"
-  jq -n --arg name "$name" --arg variable "$variable" --arg repo "$repo" --arg commit "$revision" --arg sdk "$sdk" \
-    '{name:$name,variable:$variable,repo:$repo,commit:$commit,sdk:$sdk,profile:"debug",features:["dropped-in"],trust:"actual test fixture; not signed shipping evidence"}' \
+  jq -n --arg name "$name" --arg variable "$variable" --arg repo "$repo" --arg commit "$revision" --arg sdk "$sdk" --arg contract "$contract" \
+    '{name:$name,variable:$variable,repo:$repo,commit:$commit,sdk:$sdk,contract:$contract,profile:"debug",features:["dropped-in"],trust:"actual test fixture; not signed shipping evidence"}' \
     >> "$root/ci-reports/house/source.jsonl"
-  echo "test-libs: $variable=$built ($repo@$revision)"
+  echo "test-libs: $variable=$built ($repo@$revision, built against this tree's contract $contract)"
+}
+
+# test_lib_contract_patches <root> <plugin Cargo.lock>: one `--config` argument per line patching every busbar
+# crate the lock reaches (a package whose source is GetBusbar/busbar by git) to this tree's crate of that name,
+# under both URLs a plugin names busbar by. A cargo `--config` patch wins over the plugin manifest's own patch of
+# the same crate. A crate this tree's workspace does not carry is a failure (return 1), never an unpatched row.
+test_lib_contract_patches() {
+  local root=$1 lock=$2 members crates crate dir url
+  members=$(cargo metadata --no-deps --format-version 1 --manifest-path "$root/Cargo.toml") || return 1
+  crates=$(awk '/^\[\[package\]\]/ { name = "" } /^name = / { name = $3; gsub(/"/, "", name) }
+    /^source = "git\+https:\/\/(github\.com|git\.getbusbar\.dev)\/GetBusbar\/busbar(\.git)?[?#]/ { print name }' "$lock" | sort -u)
+  test -n "$crates" || return 1
+  for crate in $crates; do
+    dir=$(jq -er --arg crate "$crate" '[.packages[] | select(.name == $crate)] | select(length == 1) | .[0].manifest_path | rtrimstr("/Cargo.toml")' <<<"$members") || return 1
+    for url in https://github.com/GetBusbar/busbar https://git.getbusbar.dev/GetBusbar/busbar.git; do
+      printf '%s\n' "--config=patch.\"$url\".$crate.path=\"$dir\""
+    done
+  done
 }
 
 test_libs() { # test_libs [name...]: the named libraries, or every row of the table
