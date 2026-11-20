@@ -435,8 +435,9 @@ async fn a_held_unit_delete_preserves_signed_audit_and_detaches_the_money_driver
     );
     seen.still_admitted().await;
     gate.release();
+    // Replay refuses while the detached delete is still in flight; done means it answers empty.
     eventually("the detached delete releases terminal custody", || async {
-        sink.replay().await.unwrap().is_empty()
+        matches!(sink.replay().await, Ok(lines) if lines.is_empty())
     })
     .await;
     assert_eq!(
