@@ -1122,12 +1122,11 @@ pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
         .filter_map(|carrier| http::HeaderName::from_bytes(carrier.as_bytes()).ok())
         .map(|name| Box::from(name.as_str()))
         .collect();
-    if named
-        .iter()
-        .all(|name| DECLARED_CARRIERS.load().contains(name))
-    {
+    let known = DECLARED_CARRIERS.load();
+    if named.iter().all(|name| known.contains(name)) {
         return;
     }
+    drop(known);
     DECLARED_CARRIERS.rcu(|known| {
         let mut grown: Vec<Box<str>> = known.iter().cloned().collect();
         for name in &named {
