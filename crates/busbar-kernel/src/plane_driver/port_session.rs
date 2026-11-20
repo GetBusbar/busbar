@@ -1061,6 +1061,24 @@ impl Answer {
                     record,
                 });
             }
+            PlaneOut::IssueForResource {
+                check,
+                flags,
+                ttl_s,
+                resource,
+                record,
+            } => {
+                let lent = &mut self.lent;
+                let resource = lent.put(resource.as_bytes());
+                let record = record.map(|r| lent.put(r));
+                self.intents.push(Intent::Issue {
+                    check,
+                    flags,
+                    ttl_s,
+                    resource,
+                    record,
+                });
+            }
             PlaneOut::Sign {
                 check,
                 flags,
