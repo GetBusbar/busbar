@@ -609,7 +609,7 @@ busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/b
 # crate (`busbar-secret-env-plugin`, same repo) is NOT a dependency: it is built from this pinned
 # checkout by the build:dlopen-cdylibs step and dlopened.
 busbar-secret-env = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-env", rev = "81c1e6ce9ae50870aec27923edd30775d68847e8" }
-busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-file", rev = "b9272aa8bf7d330f2b46aa2957b9cda8f714b9d9" }
+busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-file", rev = "7205b1da912177a023ac59dee06d6d7cea526d46" }
 # THE HTTP TRANSPORT (kind: transport), a MIN-3 image pulled at a pinned rev; the logic crate whose `PLUGIN` header
 # the root admits. The pin is the transport 2.0 image (its line/all head 7f70c4a933, on the cohort SDK with the helper in busbar-plugin-abi feature `memio`): one output model, every byte
 # either role writes a WIRE_PART naming its stream; an image before transport 2.0 is refused at load by its version.
@@ -621,7 +621,7 @@ busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-h
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
-busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "6dcf9e5203e2cdea9c30b1ddbb51560820e87f25" }
+busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "213714da7a6aedcf172e4267901e819b9e0a934e" }
 # THE OAUTH MINTING STYLES (kind: auth): the logic crate the root links on its `auths` axis (feature
 # `auth-oauth`; P2 D1: the kernel's own minting copies are deleted). One pin: the lane pin over predev's
 # rev that names the connection table's credential-unavailable cause in its exhaustive maps, plus the
@@ -635,20 +635,20 @@ busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", 
 # advanced.allow_destinations names it, as BUSBAR-3025 says. Its `open` judges the credential as the
 # mint reads it (P077, LEDGER S-R38, line/all 89aabbb5c8): a malformed `client_id:client_secret` pair or
 # service account is refused at boot and at `--validate`, as 1.5.5 refused it.
-busbar-auth-oauth = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth", rev = "be07386dd0bb628d9041a408220290938e30731f" }
+busbar-auth-oauth = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth", rev = "67a61dc70a01babf2cf8ca0b92b6b5bf347fe0e2" }
 # THE SIGV4 STYLE (kind: auth): outbound signing and the inbound SigV4 verify, linked on the root's
 # `auths` axis (row `auth-sigv4`; P2 D1: the kernel's own SigV4 copies are deleted). One pin. The
 # pin carries the sealed-Secret port (#1021, Part 2 #54): its signing secret and session token are a
 # private `Held<Zeroizing<String>>` (busbar-auth-sigv4 #20; secret-hygiene check1, #1192).
 # On that pin, the signer logs the region warning 1.5.5 logged on every signature scoped to a
 # region defaulted at seal (`region_unread`), with the host (busbar-auth-sigv4 pin-1809-region-warn, merged onto the dev pin).
-busbar-auth-sigv4 = { git = "https://github.com/GetBusbar/busbar-auth-sigv4", rev = "3bf587d7da3db4a482104e8d09d15f2a92ebf65f" }
+busbar-auth-sigv4 = { git = "https://github.com/GetBusbar/busbar-auth-sigv4", rev = "e5f634068f0cd1bfdfd3a2709fa720bce00453eb" }
 # THE RANKING HOOK (kind: hook), pulled at a pinned rev: the logic crate the root links on its hooks
 # axis (row `hooks-ranking`). The root alone takes it: kernel tests link the external testkit's
 # R-FIX3 double (`busbar_kernel_testkit::test_support::ranking_double`) instead, and the root's
 # `linked_hook_ranking` tests prove the double states what this door states.
 busbar-hook-ranking = { git = "https://github.com/GetBusbar/busbar-hook-ranking", rev = "e2456140ec76ab702376cfdab44179d81086032c" }
-busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "266bc3fee48f13db82724add4bc430d26b1be356" }
+busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "02df003510b2601c4bab0104e5eea549f73dfc90" }
 # THE WEBRTC TRANSPORT (kind: transport), a MIN-3 image in the datagram role (ICE, SRTP, SCTP), pulled at a
 # pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its transport 2.0 head cb80ce3490 (line/all;
 # the image declares its alias `webrtc` as a former name). Its dropped-in cdylib twin and its gates live in

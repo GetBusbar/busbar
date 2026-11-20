@@ -15,7 +15,7 @@
     {
       "repo": "busbar-auth-header",
       "url": "https://github.com/GetBusbar/busbar-auth-header",
-      "commit": "6dcf9e5203e2cdea9c30b1ddbb51560820e87f25",
+      "commit": "213714da7a6aedcf172e4267901e819b9e0a934e",
       "package": "busbar-auth-header-plugin",
       "kind": "auth",
       "alias": "header",
@@ -26,7 +26,7 @@
     {
       "repo": "busbar-auth-ldap",
       "url": "https://github.com/GetBusbar/busbar-auth-ldap",
-      "commit": "52786f295dedcf0dbcbbcf10b9a47a731a6345f8",
+      "commit": "2404150829b8a27671d1ff4fd29be8f2e3852607",
       "package": "busbar-auth-ldap-plugin",
       "kind": "auth",
       "alias": "ldap",
@@ -40,7 +40,7 @@
     {
       "repo": "busbar-auth-sigv4",
       "url": "https://github.com/GetBusbar/busbar-auth-sigv4",
-      "commit": "3bf587d7da3db4a482104e8d09d15f2a92ebf65f",
+      "commit": "e5f634068f0cd1bfdfd3a2709fa720bce00453eb",
       "package": "busbar-auth-sigv4-plugin",
       "kind": "auth",
       "alias": "sigv4",
@@ -51,7 +51,7 @@
     {
       "repo": "busbar-auth-webhook-signature",
       "url": "https://github.com/GetBusbar/busbar-auth-webhook-signature",
-      "commit": "44728480a015118da864b35bb0f5714bf5023d80",
+      "commit": "c19a349906d78095ee759f0a5e771c763b1eaec2",
       "package": "busbar-auth-webhook-signature-plugin",
       "kind": "auth",
       "alias": "webhook-signature",
@@ -117,7 +117,7 @@
     {
       "repo": "busbar-secret-file",
       "url": "https://github.com/GetBusbar/busbar-secret-file",
-      "commit": "b9272aa8bf7d330f2b46aa2957b9cda8f714b9d9",
+      "commit": "7205b1da912177a023ac59dee06d6d7cea526d46",
       "package": "busbar-secret-file-plugin",
       "kind": "secret",
       "alias": "file",
@@ -153,7 +153,7 @@
     {
       "repo": "busbar-transport-grpc",
       "url": "https://github.com/GetBusbar/busbar-transport-grpc",
-      "commit": "365c3d8166f8a8bba4a9926f3de140c07dd984a1",
+      "commit": "a7f31bd565adaff37235bc5cb57c51102895d208",
       "package": "busbar-transport-grpc-plugin",
       "kind": "transport",
       "alias": "grpc",
@@ -211,7 +211,7 @@
     {
       "repo": "busbar-auth-oauth",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth",
-      "commit": "be07386dd0bb628d9041a408220290938e30731f",
+      "commit": "67a61dc70a01babf2cf8ca0b92b6b5bf347fe0e2",
       "package": "busbar-auth-oauth-plugin",
       "kind": "auth",
       "alias": "oauth",
@@ -222,7 +222,7 @@
     {
       "repo": "busbar-auth-oidc",
       "url": "https://github.com/GetBusbar/busbar-auth-oidc",
-      "commit": "422edf8f0557da6301fa42295dcffc928d4708b3",
+      "commit": "3096e58272140bebf2307107d55603bab5e50d20",
       "package": "busbar-auth-oidc-plugin",
       "kind": "auth",
       "alias": "oidc",
@@ -236,7 +236,7 @@
     {
       "repo": "busbar-export-otlp",
       "url": "https://github.com/GetBusbar/busbar-export-otlp",
-      "commit": "4ac5b719fc63b70dd4875f84026090464eef71d0",
+      "commit": "e68f376391d1ff18a76bff13c785314a3829441d",
       "package": "busbar-export-otlp-plugin",
       "kind": "export",
       "alias": "otlp",
@@ -372,7 +372,7 @@
     {
       "repo": "busbar-hook-complexity",
       "url": "https://github.com/GetBusbar/busbar-hook-complexity",
-      "commit": "266bc3fee48f13db82724add4bc430d26b1be356",
+      "commit": "02df003510b2601c4bab0104e5eea549f73dfc90",
       "package": "busbar-hook-complexity-plugin",
       "kind": "hook",
       "alias": "complexity",
