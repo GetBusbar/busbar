@@ -77,6 +77,7 @@ impl AuthCalls for Canned {
 fn chain(modules: &[(&str, &Arc<Canned>)], keys_in_chain: bool) -> AuthMiddleware {
     AuthMiddleware {
         keys_in_chain,
+        native: false,
         chain: modules
             .iter()
             .map(|(provider, calls)| ChainEntry {

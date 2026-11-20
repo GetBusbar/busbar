@@ -96,6 +96,11 @@ pub enum ChainVerdict {
 pub struct AuthMiddleware {
     pub keys_in_chain: bool,
 
+    /// The data chain names a position a native (MIN-3) auth image answers. Only the native data
+    /// chain (`App.native_data`) judges it; this chain holds no verifier for it, so it is never
+    /// open and admits nothing on its own.
+    pub(crate) native: bool,
+
     pub(crate) chain: Vec<ChainEntry>,
 
     pub(crate) readers: Vec<CredentialReader>,
@@ -797,7 +802,7 @@ impl AuthMiddleware {
     }
 
     pub fn is_open(&self) -> bool {
-        self.chain.is_empty() && !self.keys_in_chain
+        self.chain.is_empty() && !self.keys_in_chain && !self.native
     }
 
     pub fn run_chain(&self, candidate: Option<&str>) -> ChainVerdict {
@@ -846,7 +851,12 @@ impl AuthMiddleware {
         claim: &mut Option<ReplayClaim>,
     ) -> Result<ChainVerdict, VerifierUnavailable> {
         if self.chain.is_empty() && !self.keys_in_chain {
-            return Ok(ChainVerdict::Open);
+            // A native position is judged only by the native data chain: here it admits nothing.
+            return Ok(if self.native {
+                ChainVerdict::Denied
+            } else {
+                ChainVerdict::Open
+            });
         }
         for entry in &self.chain {
             let judged = judge(entry, head.request(candidate, now), reach).await?;
@@ -3306,6 +3316,7 @@ impl AuthMiddleware {
         let carrier = HeaderName::from_static(carrier);
         Self {
             keys_in_chain: true,
+            native: false,
             chain: Vec::new(),
             readers: vec![CredentialReader {
                 name: "reader".into(),
