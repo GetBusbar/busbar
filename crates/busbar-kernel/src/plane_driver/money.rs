@@ -1481,10 +1481,11 @@ fn usage_only<'a>(
 
 fn named(
     classes: &[String],
-    counts: impl IntoIterator<Item = (u32, Count)>,
+    counts: impl IntoIterator<Item = impl std::borrow::Borrow<(u32, Count)>>,
 ) -> Option<BTreeMap<String, Count>> {
     let mut units: BTreeMap<String, Count> = BTreeMap::new();
-    for (class, amount) in counts {
+    for count in counts {
+        let (class, amount) = *std::borrow::Borrow::<(u32, Count)>::borrow(&count);
         if let Some(name) = classes.get(class as usize) {
             let n = units.entry(name.clone()).or_insert(Count::ZERO);
             *n = n.checked_add(amount).ok()?;
