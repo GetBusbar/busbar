@@ -355,6 +355,8 @@ mod c_zeroize_fresh;
 mod c_zeroize_grow;
 #[path = "c_zeroize_sync.rs"]
 mod c_zeroize_sync;
+#[path = "export_door.rs"]
+mod export_door;
 // W2-FU2 (ce0eea0192): /metrics/hooks series across reload; added without wiring.
 #[path = "fu2-metrics-hooks-reload.rs"]
 mod fu2_metrics_hooks_reload;
