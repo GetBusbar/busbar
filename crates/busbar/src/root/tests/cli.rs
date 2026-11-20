@@ -163,7 +163,6 @@ fn secret_ref_validate_resolves_documented_env_and_file_references_as_boot_does(
         let config = directory.join("config.yaml");
         let document = busbar_contract::json::json!({
             "providers": {},
-            "models": {},
             "listen_insecure_transport": plain,
             "admin_listen_insecure_transport": plain,
             "auth": { "chain": [], "signing_key": signing_key },

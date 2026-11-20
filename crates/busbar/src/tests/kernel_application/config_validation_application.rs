@@ -25,11 +25,9 @@ fn validate_with_unset(cfg: &RootCfg, unset: &[String]) -> Result<(), Vec<String
 const MAX_DURATION_SECS: u64 = 30 * 365 * 86_400;
 const MAX_DURATION_MS: u64 = MAX_DURATION_SECS * 1_000;
 
-pub(crate) fn make_root_cfg(
-    providers: HashMap<String, config::ProviderCfg>,
-    models: HashMap<String, config::ModelCfg>,
-    pools: HashMap<String, config::PoolCfg>,
-) -> RootCfg {
+/// A core-only configuration: core's own sections, no plane block. Models and pools are the llm
+/// plane's (its `pools:` block, ROOT-TERM-CUT); a case that needs them reads a [`Doc`].
+pub(crate) fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     crate::dist_root_install::install();
     config::RootCfg {
         login_limits: Default::default(),
@@ -61,14 +59,10 @@ pub(crate) fn make_root_cfg(
             .into_iter()
             .map(|(name, p)| (name, p.into()))
             .collect(),
-        models,
-        pools,
-        upstream_credentials: busbar_kernel::auth::UpstreamCreds::Own,
+        rate_card: None,
         hooks: HashMap::new(),
         admin_auth: config::default_admin_auth_names(),
         groups: std::collections::BTreeMap::new(),
-        rate_card: None,
-        per_request_fee: 0,
         plane_fees: Default::default(),
         store: Some(config::StoreCfg {
             module: {
@@ -99,7 +93,7 @@ fn make_root_cfg_with_blocked(
     providers: HashMap<String, config::ProviderCfg>,
     blocked_metadata_hosts: Vec<String>,
 ) -> RootCfg {
-    let mut cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(providers);
     cfg.blocked_metadata_hosts = blocked_metadata_hosts;
     cfg
 }
@@ -150,52 +144,27 @@ fn proto_b() -> &'static str {
     shipped_protocol(1)
 }
 
-fn make_model(provider: &str, max_concurrent: usize) -> config::ModelCfg {
+/// One model of the llm plane's `pools.models` (the 1.5.5 `models.<name>` entry, unchanged), with a
+/// lane of `max_concurrent` slots.
+pub(crate) fn make_model(provider: &str, max_concurrent: usize) -> serde_json::Value {
     let mut m = make_model_unbounded(provider);
-    m.max_concurrent = Some(max_concurrent);
+    m["max_concurrent"] = serde_json::json!(max_concurrent);
     m
 }
 
-fn make_model_unbounded(provider: &str) -> config::ModelCfg {
-    config::ModelCfg {
-        resource: None,
-        protocol: None,
-        reasoning: None,
-        prompt_caching: None,
-        max_requests: -1,
-        provider: provider.into(),
-        max_concurrent: None,
-        default_max_tokens: None,
-        upstream_model: None,
-        attempt_timeout_ms: None,
-    }
+/// One model of the llm plane's `pools.models` that states no `max_concurrent` (unbounded).
+fn make_model_unbounded(provider: &str) -> serde_json::Value {
+    serde_json::json!({ "provider": provider })
 }
 
-fn make_pool(members: Vec<config::PoolMember>) -> config::PoolCfg {
-    config::PoolCfg {
-        upstream_credentials: None,
-        members,
-        breaker: None,
-        failover: None,
-        on_exhausted: None,
-        affinity: None,
-        policy: config::PoolPolicy::default(),
-        gates: Vec::new(),
-        base_named: false,
-        ..Default::default()
-    }
+/// One pool of the llm plane's `pools:` block: its members, read with core's group grammar.
+pub(crate) fn make_pool(members: Vec<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({ "members": members })
 }
 
-fn make_member(model: &str) -> config::PoolMember {
-    config::PoolMember {
-        reasoning: None,
-        model: model.into(),
-        weight: 1,
-        attempt_timeout_ms: None,
-        context_max: None,
-        tier: None,
-        tags: Vec::new(),
-    }
+/// One member of a pool: the model it names, at weight 1.
+pub(crate) fn make_member(model: &str) -> serde_json::Value {
+    serde_json::json!({ "model": model, "weight": 1 })
 }
 
 fn make_auth_chain(
@@ -257,25 +226,217 @@ fn make_trip(
     }
 }
 
-pub(crate) fn valid_maps() -> (
-    HashMap<String, config::ProviderCfg>,
-    HashMap<String, config::ModelCfg>,
-    HashMap<String, config::PoolCfg>,
-) {
+/// The one provider every core-only case configures.
+pub(crate) fn valid_providers() -> HashMap<String, config::ProviderCfg> {
     let mut providers = HashMap::new();
     providers.insert(
         "myprovider".to_string(),
         make_provider(proto_a(), "https://api.example.com", "API_KEY"),
     );
-    let mut models = HashMap::new();
-    models.insert("mymodel".to_string(), make_model("myprovider", 10));
-    let mut pools = HashMap::new();
-    pools.insert(
-        "mypool".to_string(),
-        make_pool(vec![make_member("mymodel")]),
-    );
-    (providers, models, pools)
+    providers
 }
+
+/// `valid_providers()` with the llm plane's block holding one model (`mymodel`, 10 slots) and one
+/// pool over it (`mypool`).
+pub(crate) fn valid_doc() -> Doc {
+    Doc::new()
+        .provider("myprovider", proto_a(), "https://api.example.com")
+        .model("mymodel", make_model("myprovider", 10))
+        .pool("mypool", make_pool(vec![make_member("mymodel")]))
+}
+
+/// The provider planes the linked images describe, read as boot reads them (the start stage's
+/// prepare of the linked images; `dist_root_install::provider_dialects` reads the same list).
+pub(crate) fn linked_provider_planes(
+) -> Vec<busbar_kernel::plane_driver::provider_catalog::ProviderPlane> {
+    static PLANES: std::sync::OnceLock<
+        Vec<busbar_kernel::plane_driver::provider_catalog::ProviderPlane>,
+    > = std::sync::OnceLock::new();
+    PLANES
+        .get_or_init(|| {
+            crate::dist_root_install::install();
+            let process =
+                crate::root::boot::images::process().expect("the process plugin resources");
+            let plugins = config::PluginsCfg {
+                enabled: false,
+                ..Default::default()
+            };
+            let files = crate::root::boot::images::prepare(
+                &process,
+                &config::grammar::PhaseOneIn::of(&plugins),
+            )
+            .map_err(|refusal| refusal.0)
+            .expect("the linked images prepare as the start stage prepares them");
+            crate::root::min3_provider_plan::descriptors(&files)
+                .expect("the linked plane images describe their provider planes")
+        })
+        .clone()
+}
+
+/// `document` read as boot reads config.yaml: typed under the linked images' prepared read (their
+/// grammar and their provider planes), so a configuration resolved from it carries the provider
+/// catalogs its plane blocks resolve to (the llm plane's models and pools are served from them).
+pub(crate) fn boot_read(document: serde_json::Value) -> Result<config::DeployCfg, Vec<String>> {
+    crate::dist_root_install::install();
+    let process = crate::root::boot::images::process().expect("the process plugin resources");
+    let plugins = config::PluginsCfg {
+        enabled: false,
+        ..Default::default()
+    };
+    let input = config::grammar::PhaseOneIn::of(&plugins);
+    let read = crate::root::boot::images::prepare(&process, &input)
+        .and_then(|images| images.prepared_read(&input))
+        .map(std::sync::Arc::new)
+        .map_err(|refusal| vec![refusal.0])?;
+    let mut deploy = config::deploy_from_deserializer(document, read.grammar())
+        .map_err(|e| vec![e.to_string()])?;
+    read.attach(&mut deploy).map_err(|e| vec![e])?;
+    Ok(deploy)
+}
+
+/// A deployment in the 1.6.0 shape (ROOT-TERM-CUT), written as an operator writes config.yaml:
+/// core's sections (`providers`, `hooks`, `groups`, `auth`, ...) beside the llm plane's root block
+/// `pools:`, which holds the plane's `models`, its pools, and core's reserved words of that block
+/// (`hooks`, `upstream_credentials`, `rate_card`, `fees`). Read under the linked grammar, resolved
+/// against the linked provider planes, and validated, as boot and `--validate` do.
+#[derive(Clone)]
+pub(crate) struct Doc {
+    /// The `providers:` deployment entries (the connection library).
+    providers: serde_json::Map<String, serde_json::Value>,
+    /// The provider catalog (`providers.yaml`) the entries resolve against.
+    defs: HashMap<String, config::ProviderDef>,
+    /// The llm plane's `pools:` block.
+    block: serde_json::Map<String, serde_json::Value>,
+    /// Every other top-level key.
+    root: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Doc {
+    /// The fixture core sections every case shares: both root listeners' written plaintext
+    /// acceptance (#359 SEC-L1), the explicit open auth posture (#358) and the linked store.
+    pub(crate) fn new() -> Self {
+        crate::dist_root_install::install();
+        let plaintext = serde_json::json!({
+            "accept": ["plaintext"], "reason": "test fixture listener"
+        });
+        let store = {
+            let path = crate::root::test_plugins::application_store_library();
+            crate::root::test_plugins::native_image(&path).name
+        };
+        let serde_json::Value::Object(root) = serde_json::json!({
+            "listen_insecure_transport": plaintext,
+            "admin_listen_insecure_transport": plaintext,
+            "auth": { "chain": [] },
+            "store": { "module": store },
+        }) else {
+            unreachable!("a JSON object literal")
+        };
+        Self {
+            providers: serde_json::Map::new(),
+            defs: HashMap::new(),
+            block: serde_json::Map::new(),
+            root,
+        }
+    }
+
+    /// A provider entry `name` of `protocol` at `base_url`, keyed by the unset variable `API_KEY`,
+    /// with the fixture catalog's one error-map row (as [`make_provider`] writes it).
+    pub(crate) fn provider(mut self, name: &str, protocol: &str, base_url: &str) -> Self {
+        let def: config::ProviderDef = busbar_contract::yaml::from_str(&format!(
+            "protocol: {protocol}\nbase_url: \"{base_url}\"\nerror_map:\n  \"400\": client_error\n"
+        ))
+        .expect("the fixture provider definition parses");
+        self.defs.insert(name.to_string(), def);
+        self.providers.insert(
+            name.to_string(),
+            serde_json::json!({ "api_key": { "env": "API_KEY" } }),
+        );
+        self
+    }
+
+    /// The block's model `name`.
+    pub(crate) fn model(mut self, name: &str, model: serde_json::Value) -> Self {
+        let models = self
+            .block
+            .entry("models")
+            .or_insert_with(|| serde_json::json!({}));
+        models[name] = model;
+        self
+    }
+
+    /// The block's pool `name`.
+    pub(crate) fn pool(self, name: &str, pool: serde_json::Value) -> Self {
+        self.block(name, pool)
+    }
+
+    /// Any other key of the block (`rate_card`, `fees`, `hooks`, `upstream_credentials`, ...).
+    pub(crate) fn block(mut self, key: &str, value: serde_json::Value) -> Self {
+        self.block.insert(key.to_string(), value);
+        self
+    }
+
+    /// The document as an operator writes it.
+    pub(crate) fn document(&self) -> serde_json::Value {
+        let mut doc = self.root.clone();
+        doc.insert(
+            "providers".into(),
+            serde_json::Value::Object(self.providers.clone()),
+        );
+        if !self.block.is_empty() {
+            doc.insert(
+                "pools".into(),
+                serde_json::Value::Object(self.block.clone()),
+            );
+        }
+        serde_json::Value::Object(doc)
+    }
+
+    /// The document read and resolved: every refusal of the read or the resolve.
+    pub(crate) fn read(&self) -> Result<config::ResolvedConfig, Vec<String>> {
+        let deploy = boot_read(self.document())?;
+        config::resolve_with_provider_planes(&deploy, &self.defs, &linked_provider_planes())
+    }
+
+    /// The resolved configuration of a document that reads and resolves.
+    pub(crate) fn cfg(&self) -> RootCfg {
+        match self.read() {
+            Ok(resolved) => resolved.config,
+            Err(errors) => panic!("the fixture document resolves: {errors:?}"),
+        }
+    }
+
+    /// The verdict boot and `--validate` give: every refusal of the read and the resolve, else
+    /// every refusal of validation.
+    pub(crate) fn refusals(&self) -> Result<(), Vec<String>> {
+        validate(&self.read()?.config)
+    }
+
+    /// The groups the llm plane's block holds, as core's walk reads them (its `D_GROUP_PATH` and
+    /// `D_UPSTREAM_PATH` pointers, `/*` and `/models/*`), each with core's group grammar.
+    pub(crate) fn groups(&self) -> std::collections::BTreeMap<String, config::PoolCfg> {
+        let block: busbar_contract::yaml::Value =
+            busbar_contract::yaml::to_value(serde_json::Value::Object(self.block.clone()))
+                .expect("the block is YAML");
+        busbar_kernel::plane_driver::request_admission::group_entries(
+            &block,
+            &LLM_GROUP_PATHS,
+            &LLM_MEMBER_PATHS,
+        )
+        .expect("the llm plane's pointers locate its groups")
+        .into_iter()
+        .map(|(name, at, entry)| {
+            let pool = busbar_contract::yaml::from_value::<config::PoolCfg>(entry.clone())
+                .unwrap_or_else(|why| panic!("{at}: {why}"));
+            (name, pool)
+        })
+        .collect()
+    }
+}
+
+/// The llm plane's group pointers (plane-llm describe, D_GROUP_PATH; NEEDS 780).
+pub(crate) const LLM_GROUP_PATHS: [&str; 1] = ["/*"];
+/// The llm plane's member pointers (plane-llm describe, D_UPSTREAM_PATH; NEEDS 780).
+pub(crate) const LLM_MEMBER_PATHS: [&str; 1] = ["/models/*"];
 
 #[test]
 fn test_validate_rejects_non_https_base_url() {
@@ -289,7 +450,7 @@ fn test_validate_rejects_non_https_base_url() {
     ] {
         let mut providers = HashMap::new();
         providers.insert("p".to_string(), make_provider(proto_a(), bad, "API_KEY"));
-        let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+        let cfg = make_root_cfg(providers);
         let errs = validate(&cfg)
             .unwrap_err_or_default(format!("non-https base_url '{bad}' must fail validation"));
         assert!(
@@ -308,7 +469,7 @@ fn test_validate_rejects_non_https_base_url() {
             "API_KEY",
         ),
     );
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     let errs =
         validate(&cfg).unwrap_err_or_default("http IMDS base_url must fail validation".into());
     assert!(
@@ -329,7 +490,7 @@ fn test_validate_accepts_a_private_or_loopback_literal_base_url() {
     ] {
         let mut providers = HashMap::new();
         providers.insert("p".to_string(), make_provider(proto_a(), url, "API_KEY"));
-        let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+        let cfg = make_root_cfg(providers);
         assert!(
             validate(&cfg).is_ok(),
             "a private or loopback literal base_url validates, as in 1.5.5: {url}"
@@ -344,58 +505,31 @@ fn test_validate_accepts_https_base_url() {
         "p".to_string(),
         make_provider(proto_a(), "https://api.example.com", "API_KEY"),
     );
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     assert!(validate(&cfg).is_ok(), "an https base_url must validate");
 }
 
-#[test]
-fn test_validate_rejects_zero_max_concurrent() {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "myprovider".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
-    let mut models = HashMap::new();
-    models.insert("zeromodel".to_string(), make_model("myprovider", 0));
+// `max_concurrent: 0` (BUSBAR-3102) is the llm plane's refusal of its own block since ROOT-TERM-CUT:
+// plane-llm `pools_block::the_plane_refuses_what_core_refused` ("model 'claude' has max_concurrent: 0").
 
-    models.insert("okmodel".to_string(), make_model("myprovider", 1));
-
-    let cfg = make_root_cfg(providers, models, HashMap::new());
-    let errs = validate(&cfg).expect_err("max_concurrent: 0 must fail validation");
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("zeromodel") && e.contains("max_concurrent: 0")),
-        "expected a max_concurrent:0 error for 'zeromodel'; got: {errs:?}"
-    );
-    assert!(
-        !errs.iter().any(|e| e.contains("okmodel")),
-        "a positive max_concurrent must not error; got: {errs:?}"
-    );
-}
-
+/// GAP (no plane-llm case yet, NEEDS 925): the plane's refusal of an oversized `max_concurrent`,
+/// read through the path boot and `--validate` take.
 #[test]
 fn test_validate_rejects_oversized_max_concurrent() {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "myprovider".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
-    let mut models = HashMap::new();
-
-    models.insert(
-        "hugemodel".to_string(),
-        make_model("myprovider", tokio::sync::Semaphore::MAX_PERMITS + 1),
-    );
-
-    models.insert("bigbutok".to_string(), make_model("myprovider", 5_000_000));
-
-    models.insert(
-        "boundarymodel".to_string(),
-        make_model("myprovider", tokio::sync::Semaphore::MAX_PERMITS),
-    );
-
-    let cfg = make_root_cfg(providers, models, HashMap::new());
-    let errs = validate(&cfg).expect_err("an oversized max_concurrent must fail validation");
+    let doc = Doc::new()
+        .provider("myprovider", proto_a(), "https://api.example.com")
+        .model(
+            "hugemodel",
+            make_model("myprovider", tokio::sync::Semaphore::MAX_PERMITS + 1),
+        )
+        .model("bigbutok", make_model("myprovider", 5_000_000))
+        .model(
+            "boundarymodel",
+            make_model("myprovider", tokio::sync::Semaphore::MAX_PERMITS),
+        );
+    let errs = doc
+        .refusals()
+        .expect_err("an oversized max_concurrent must fail validation");
     assert!(
         errs.iter()
             .any(|e| e.contains("hugemodel") && e.contains("max_concurrent")),
@@ -413,90 +547,37 @@ fn test_validate_rejects_oversized_max_concurrent() {
 
 #[test]
 fn test_validate_accepts_omitted_max_concurrent() {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "myprovider".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
-    let mut models = HashMap::new();
-    models.insert("unbounded".to_string(), make_model_unbounded("myprovider"));
-
-    let cfg = make_root_cfg(providers, models, HashMap::new());
-    validate(&cfg)
+    Doc::new()
+        .provider("myprovider", proto_a(), "https://api.example.com")
+        .model("unbounded", make_model_unbounded("myprovider"))
+        .refusals()
         .expect("a model omitting max_concurrent must validate (unbounded is the default)");
 }
 
-#[test]
-fn test_validate_rejects_bad_reasoning_effort_budgets() {
-    let base = || {
-        let mut providers = HashMap::new();
-        providers.insert(
-            "p".to_string(),
-            make_provider(proto_a(), "https://api.example.com", "K"),
-        );
-        let mut models = HashMap::new();
-        models.insert("m".to_string(), make_model("p", 10));
-        make_root_cfg(providers, models, HashMap::new())
-    };
+// `limits.reasoning_effort_budgets` (zero or non-ascending rungs) and `limits.default_max_tokens: 0`
+// (BUSBAR-3117) are the llm plane's refusals of its own `pools.limits` (ROOT-TERM-CUT, KR-I7):
+// plane-llm `pools_block::the_plane_refuses_what_core_refused`, with core's number and text.
 
-    let mut cfg = base();
-    cfg.limits.reasoning_effort_budgets = busbar_kernel::config::ReasoningEffortBudgets {
-        minimal: 0,
-        low: 4096,
-        medium: 8192,
-        high: 16384,
-    };
-    let errs = validate(&cfg).expect_err("zero budget must fail");
-    assert!(errs
-        .iter()
-        .any(|e| e.contains("reasoning_effort_budgets") && e.contains("> 0")));
-
-    let mut cfg2 = base();
-    cfg2.limits.reasoning_effort_budgets = busbar_kernel::config::ReasoningEffortBudgets {
-        minimal: 4096,
-        low: 1024,
-        medium: 8192,
-        high: 16384,
-    };
-    let errs2 = validate(&cfg2).expect_err("non-ascending must fail");
-    assert!(errs2
-        .iter()
-        .any(|e| e.contains("reasoning_effort_budgets") && e.contains("ascending")));
-}
-
+/// A member's `attempt_timeout_ms: 0` is core's group grammar (BUSBAR-3105). A model's own
+/// `attempt_timeout_ms: 0` (BUSBAR-3102) is the llm plane's refusal of its block: plane-llm
+/// `pools_block::the_plane_refuses_what_core_refused` ("model 'claude' has attempt_timeout_ms: 0").
 #[test]
 fn test_validate_rejects_zero_attempt_timeout_ms() {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "myprovider".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
-    let mut models = HashMap::new();
-    let mut zero = make_model("myprovider", 10);
-    zero.attempt_timeout_ms = Some(0);
-    models.insert("zerocap".to_string(), zero);
     let mut positive = make_model("myprovider", 10);
-    positive.attempt_timeout_ms = Some(5000);
-    models.insert("okcap".to_string(), positive);
-    models.insert("nocap".to_string(), make_model("myprovider", 10));
-
+    positive["attempt_timeout_ms"] = serde_json::json!(5000);
     let mut zero_member = make_member("okcap");
-    zero_member.attempt_timeout_ms = Some(0);
+    zero_member["attempt_timeout_ms"] = serde_json::json!(0);
     let mut ok_member = make_member("nocap");
-    ok_member.attempt_timeout_ms = Some(200);
-    let mut pools = HashMap::new();
-    pools.insert(
-        "mypool".to_string(),
-        make_pool(vec![zero_member, ok_member]),
-    );
+    ok_member["attempt_timeout_ms"] = serde_json::json!(200);
+    let doc = Doc::new()
+        .provider("myprovider", proto_a(), "https://api.example.com")
+        .model("okcap", positive)
+        .model("nocap", make_model("myprovider", 10))
+        .pool("mypool", make_pool(vec![zero_member, ok_member]));
 
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("attempt_timeout_ms: 0 must fail validation");
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("zerocap") && e.contains("attempt_timeout_ms: 0")),
-        "expected a model-level attempt_timeout_ms:0 error for 'zerocap'; got: {errs:?}"
-    );
+    let errs = doc
+        .refusals()
+        .expect_err("attempt_timeout_ms: 0 must fail validation");
     assert!(
         errs.iter().any(|e| e.contains("mypool")
             && e.contains("okcap")
@@ -511,25 +592,25 @@ fn test_validate_rejects_zero_attempt_timeout_ms() {
     );
 }
 
+/// The refusal is the llm plane's (plane-llm `pools_block::the_plane_refuses_what_core_refused`,
+/// "model 'claude' has max_requests: 0"). GAP (NEEDS 925): no plane-llm case holds that it is the
+/// ONLY refusal and that `-1` and a positive cap are accepted; this case holds it on the path boot
+/// and `--validate` take.
 #[test]
 fn test_validate_rejects_zero_max_requests() {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "myprovider".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
-    let mut models = HashMap::new();
     let mut zero = make_model("myprovider", 10);
-    zero.max_requests = 0;
-    models.insert("zeroreq".to_string(), zero);
-
-    models.insert("unlimited".to_string(), make_model("myprovider", 10));
+    zero["max_requests"] = serde_json::json!(0);
     let mut positive = make_model("myprovider", 10);
-    positive.max_requests = 100;
-    models.insert("capped".to_string(), positive);
+    positive["max_requests"] = serde_json::json!(100);
+    let doc = Doc::new()
+        .provider("myprovider", proto_a(), "https://api.example.com")
+        .model("zeroreq", zero)
+        .model("unlimited", make_model("myprovider", 10))
+        .model("capped", positive);
 
-    let cfg = make_root_cfg(providers, models, HashMap::new());
-    let errs = validate(&cfg).expect_err("max_requests: 0 must fail validation");
+    let errs = doc
+        .refusals()
+        .expect_err("max_requests: 0 must fail validation");
     assert!(
         errs.iter()
             .any(|e| e.contains("zeroreq") && e.contains("max_requests: 0")),
@@ -570,7 +651,7 @@ fn test_localhost_is_allowed_by_default() {
         "p".to_string(),
         make_provider(proto_a(), "https://localhost:11434/", "API_KEY"),
     );
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     assert!(
         validate(&cfg).is_ok(),
         "a localhost base_url must validate with no flag; got: {:?}",
@@ -578,31 +659,17 @@ fn test_localhost_is_allowed_by_default() {
     );
 }
 
-#[test]
-fn test_validate_rejects_pool_name_equals_model_name() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
+// A pool named like a model (BUSBAR-3104) is the llm plane's refusal of its block: plane-llm
+// `pools_block::the_plane_refuses_what_core_refused` ("pool name 'claude' conflicts with model name").
 
-    pools.insert(
-        "mymodel".to_string(),
-        make_pool(vec![make_member("mymodel")]),
-    );
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("pool name == model name must fail validation");
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("conflicts with model name") && e.contains("mymodel")),
-        "expected a pool/model name-collision error; got: {errs:?}"
-    );
-}
-
+/// GAP (NEEDS 925): plane-llm holds a pool named `admin`, not one named `api`; the llm plane's
+/// refusal of its block, read through the path boot and `--validate` take.
 #[test]
 fn test_validate_rejects_pool_named_api() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
-    pools.insert("api".to_string(), make_pool(vec![make_member("mymodel")]));
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("a pool named 'api' must fail validation");
+    let errs = valid_doc()
+        .pool("api", make_pool(vec![make_member("mymodel")]))
+        .refusals()
+        .expect_err("a pool named 'api' must fail validation");
     assert!(
         errs.iter()
             .any(|e| e.contains("pool name 'api' is reserved")),
@@ -617,7 +684,7 @@ fn test_validate_rejects_provider_named_api() {
         "api".to_string(),
         make_provider(proto_a(), "https://api.example.com", "API_KEY"),
     );
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     let errs = validate(&cfg).expect_err("a provider named 'api' must fail validation");
     assert!(
         errs.iter()
@@ -626,32 +693,21 @@ fn test_validate_rejects_provider_named_api() {
     );
 }
 
-#[test]
-fn test_validate_rejects_model_named_api() {
-    let (mut providers, mut models, pools) = valid_maps();
-    providers
-        .entry("myprovider".to_string())
-        .or_insert_with(|| make_provider(proto_a(), "https://api.example.com", "API_KEY"));
-    models.insert("api".to_string(), make_model("myprovider", 10));
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("a model named 'api' must fail validation");
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("model name 'api' is reserved")),
-        "expected a reserved-admin-name error for the model; got: {errs:?}"
-    );
-}
+// A model named `api` (BUSBAR-3103) is the llm plane's refusal of its block: plane-llm
+// `pools_block::the_plane_refuses_what_core_refused` ("model name 'api' is reserved").
 
+/// GAP (NEEDS 925): the 1.5.5 sentence. The llm plane prefixes its refusals with its block's name,
+/// so the 1.5.5 sentence must appear whole inside the plane's refusal; plane-llm words it
+/// differently today (an upgrade text difference to settle, not to drop).
 #[test]
 fn test_validate_rejects_pool_named_admin_with_legacy_message() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
-    pools.insert("admin".to_string(), make_pool(vec![make_member("mymodel")]));
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("a pool named 'admin' must fail validation");
+    let errs = valid_doc()
+        .pool("admin", make_pool(vec![make_member("mymodel")]))
+        .refusals()
+        .expect_err("a pool named 'admin' must fail validation");
     let want = "pool name 'admin' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a pool reachable via that path is unreachable to clients and bypasses per-pool governance; rename it";
     assert!(
-        errs.iter().any(|e| e == want),
+        errs.iter().any(|e| e.contains(want)),
         "expected the exact legacy reserved-name error for the pool; got: {errs:?}"
     );
 }
@@ -663,7 +719,7 @@ fn test_validate_rejects_provider_named_admin_with_legacy_message() {
         "admin".to_string(),
         make_provider(proto_a(), "https://api.example.com", "API_KEY"),
     );
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     let errs = validate(&cfg).expect_err("a provider named 'admin' must fail validation");
     let want = "provider name 'admin' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a provider reachable via the adhoc /admin/<model> route is unreachable to clients; rename it";
     assert!(
@@ -672,30 +728,25 @@ fn test_validate_rejects_provider_named_admin_with_legacy_message() {
     );
 }
 
+/// GAP (NEEDS 925): as the pool case above, for a model named `admin`.
 #[test]
 fn test_validate_rejects_model_named_admin_with_legacy_message() {
-    let (mut providers, mut models, pools) = valid_maps();
-    providers
-        .entry("myprovider".to_string())
-        .or_insert_with(|| make_provider(proto_a(), "https://api.example.com", "API_KEY"));
-    models.insert("admin".to_string(), make_model("myprovider", 10));
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("a model named 'admin' must fail validation");
+    let errs = valid_doc()
+        .model("admin", make_model("myprovider", 10))
+        .refusals()
+        .expect_err("a model named 'admin' must fail validation");
     let want = "model name 'admin' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a model reachable via /admin/v1/messages is unreachable to clients and bypasses per-model governance; rename it";
     assert!(
-        errs.iter().any(|e| e == want),
+        errs.iter().any(|e| e.contains(want)),
         "expected the exact legacy reserved-name error for the model; got: {errs:?}"
     );
 }
 
 #[test]
 fn test_validate_allows_api_prefixed_but_boundary_safe_names() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
-    pools.insert("apix".to_string(), make_pool(vec![make_member("mymodel")]));
-    let cfg = make_root_cfg(providers, models, pools);
+    let doc = valid_doc().pool("apix", make_pool(vec![make_member("mymodel")]));
     assert!(
-        validate(&cfg).is_ok(),
+        doc.refusals().is_ok(),
         "an 'apix' pool is boundary-safe and must validate"
     );
 }
@@ -787,13 +838,11 @@ fn test_validate_rejects_bad_breaker_params() {
     ];
 
     for (desc, breaker, expected) in cases {
-        let (providers, models, _) = valid_maps();
-        let mut pools = HashMap::new();
         let mut pool = make_pool(vec![make_member("mymodel")]);
-        pool.breaker = Some(breaker);
-        pools.insert("mypool".to_string(), pool);
-        let cfg = make_root_cfg(providers, models, pools);
-        let errs = validate(&cfg)
+        pool["breaker"] = serde_json::to_value(&breaker).expect("a breaker writes");
+        let doc = valid_doc().pool("mypool", pool);
+        let errs = doc
+            .refusals()
             .unwrap_err_or_default(format!("breaker case '{desc}' must fail validation"));
         assert!(
             errs.iter().any(|e| e.contains(expected)),
@@ -804,18 +853,16 @@ fn test_validate_rejects_bad_breaker_params() {
 
 #[test]
 fn test_validate_accepts_good_breaker_params() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
     let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool.breaker = Some(make_breaker(
+    pool["breaker"] = serde_json::to_value(&make_breaker(
         15,
         120,
         Some(make_trip(config::BreakerTripMode::ErrorRate, 30, 1.0, 1, 3)),
-    ));
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
+    ))
+    .expect("a breaker writes");
+    let doc = valid_doc().pool("mypool", pool);
     assert!(
-        validate(&cfg).is_ok(),
+        doc.refusals().is_ok(),
         "a well-formed breaker config must validate"
     );
 }
@@ -827,13 +874,11 @@ fn test_validate_rejects_zero_cooldown_breaker() {
         (15, 0, "max_cooldown_secs must be >= 1"),
         (0, 0, "base_cooldown_secs must be >= 1"),
     ] {
-        let (providers, models, _) = valid_maps();
-        let mut pools = HashMap::new();
         let mut pool = make_pool(vec![make_member("mymodel")]);
-        pool.breaker = Some(make_breaker(base, max, None));
-        pools.insert("mypool".to_string(), pool);
-        let cfg = make_root_cfg(providers, models, pools);
-        let errs = validate(&cfg).unwrap_err_or_default(format!(
+        pool["breaker"] =
+            serde_json::to_value(&make_breaker(base, max, None)).expect("a breaker writes");
+        let doc = valid_doc().pool("mypool", pool);
+        let errs = doc.refusals().unwrap_err_or_default(format!(
             "breaker base={base} max={max} must fail validation"
         ));
         assert!(
@@ -843,31 +888,23 @@ fn test_validate_rejects_zero_cooldown_breaker() {
         );
     }
 
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
     let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool.breaker = Some(make_breaker(1, 1, None));
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
+    pool["breaker"] = serde_json::to_value(&make_breaker(1, 1, None)).expect("a breaker writes");
+    let doc = valid_doc().pool("mypool", pool);
     assert!(
-        validate(&cfg).is_ok(),
+        doc.refusals().is_ok(),
         "a breaker with base==max==1 is the minimum well-formed config and must validate"
     );
 }
 
 #[test]
 fn test_validate_rejects_zero_failover_deadline() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
     let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool.failover = Some(config::FailoverCfg {
-        timeout_secs: 0,
-        exclusions: None,
-        max_hops: 3,
-    });
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("failover.timeout_secs: 0 must fail validation");
+    pool["failover"] = serde_json::json!({ "timeout_secs": 0, "max_hops": 3 });
+    let doc = valid_doc().pool("mypool", pool);
+    let errs = doc
+        .refusals()
+        .expect_err("failover.timeout_secs: 0 must fail validation");
     assert!(
         errs.iter()
             .any(|e| e.contains("failover.timeout_secs must be >= 1") && e.contains("mypool")),
@@ -877,35 +914,24 @@ fn test_validate_rejects_zero_failover_deadline() {
 
 #[test]
 fn test_validate_accepts_positive_failover_deadline_and_zero_cap() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
     let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool.failover = Some(config::FailoverCfg {
-        timeout_secs: 30,
-        exclusions: None,
-        max_hops: 0,
-    });
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
+    pool["failover"] = serde_json::json!({ "timeout_secs": 30, "max_hops": 0 });
+    let doc = valid_doc().pool("mypool", pool);
     assert!(
-        validate(&cfg).is_ok(),
+        doc.refusals().is_ok(),
         "a positive failover.timeout_secs with max_hops:0 must validate"
     );
 }
 
 #[test]
 fn test_validate_rejects_unknown_failover_exclusion() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
     let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool.failover = Some(config::FailoverCfg {
-        timeout_secs: 30,
-        exclusions: Some(vec!["mymodell".to_string()]),
-        max_hops: 3,
-    });
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("an unknown failover exclusion must fail validation");
+    pool["failover"] =
+        serde_json::json!({ "timeout_secs": 30, "exclusions": ["mymodell"], "max_hops": 3 });
+    let doc = valid_doc().pool("mypool", pool);
+    let errs = doc
+        .refusals()
+        .expect_err("an unknown failover exclusion must fail validation");
     assert!(
         errs.iter()
             .any(|e| e.contains("failover.exclusions references 'mymodell'")
@@ -918,8 +944,7 @@ fn test_validate_rejects_unknown_failover_exclusion() {
 fn a_role_binding_grant_of_an_undeclared_kind_is_refused_at_validation() {
     let binding: config::RoleBindingCfg = busbar_contract::yaml::from_str("allowed_widgets: [x]\n")
         .expect("`allowed_{kind}s` is a role-binding key");
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     let mut auth = config::AuthCfg::default_none();
     auth.chain = vec![config::AuthChainEntry::bare("keys")];
     auth.role_bindings.insert(
@@ -947,8 +972,7 @@ fn a_role_binding_grant_of_an_undeclared_kind_is_refused_at_validation() {
 
 #[test]
 fn test_validate_rejects_bad_chain_and_role_binding_scopes() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     let mut auth = config::AuthCfg::default_none();
     let mut entry = config::AuthChainEntry::bare("keys");
     entry.max_admin_scope = Some("superuser".to_string());
@@ -999,8 +1023,7 @@ fn a_verb_allow_list_naming_an_unknown_verb_is_refused_at_validation() {
     let errors_for = |yaml: &str| -> Vec<String> {
         let binding: config::RoleBindingCfg =
             busbar_contract::yaml::from_str(yaml).expect("`verbs:` is a role-binding key");
-        let (providers, models, pools) = valid_maps();
-        let mut cfg = make_root_cfg(providers, models, pools);
+        let mut cfg = make_root_cfg(valid_providers());
         let mut auth = config::AuthCfg::default_none();
         auth.chain = vec![config::AuthChainEntry::bare("keys")];
         auth.role_bindings.insert(
@@ -1042,8 +1065,7 @@ fn a_verb_allow_list_naming_an_unknown_verb_is_refused_at_validation() {
 
 #[test]
 fn validate_admin_scope_mint_now_errors() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     let mut auth = config::AuthCfg::default_none();
     let mut entry = config::AuthChainEntry::bare("keys");
     entry.max_admin_scope = Some("mint".to_string());
@@ -1078,8 +1100,7 @@ fn validate_admin_scope_mint_now_errors() {
 
 #[test]
 fn validate_admin_auth_plugin_name_no_longer_rejected() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     cfg.admin_auth = vec![
         busbar_kernel::config::operator_provider().to_string(),
         "oidc-admin".to_string(),
@@ -1097,32 +1118,21 @@ fn validate_admin_auth_plugin_name_no_longer_rejected() {
 
 #[test]
 fn test_validate_accepts_known_failover_exclusion() {
-    let (mut providers, mut models, _) = valid_maps();
-    providers
-        .entry("myprovider".to_string())
-        .or_insert_with(|| make_provider(proto_a(), "https://api.example.com", "API_KEY"));
-    models
-        .entry("secondmodel".to_string())
-        .or_insert_with(|| make_model("myprovider", 10));
-    let mut pools = HashMap::new();
     let mut pool = make_pool(vec![make_member("mymodel"), make_member("secondmodel")]);
-    pool.failover = Some(config::FailoverCfg {
-        timeout_secs: 30,
-        exclusions: Some(vec!["secondmodel".to_string()]),
-        max_hops: 3,
-    });
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
+    pool["failover"] =
+        serde_json::json!({ "timeout_secs": 30, "exclusions": ["secondmodel"], "max_hops": 3 });
+    let doc = valid_doc()
+        .model("secondmodel", make_model("myprovider", 10))
+        .pool("mypool", pool);
     assert!(
-        validate(&cfg).is_ok(),
+        doc.refusals().is_ok(),
         "a failover exclusion naming a real pool member must validate"
     );
 }
 
 #[test]
 fn test_validate_rejects_admin_token_without_module() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     let mut auth = config::AuthCfg::default_none();
     let mut entry = config::AuthChainEntry::bare(config::operator_provider());
     entry.token =
@@ -1162,8 +1172,7 @@ fn test_validate_rejects_admin_token_without_module() {
 #[test]
 fn test_validate_chain_tokens_module_removed_message() {
     for legacy in ["tokens", "static-tokens"] {
-        let (providers, models, pools) = valid_maps();
-        let mut cfg = make_root_cfg(providers, models, pools);
+        let mut cfg = make_root_cfg(valid_providers());
         cfg.auth = Some(make_auth_chain(
             &[legacy],
             busbar_kernel::auth::UpstreamCreds::Own,
@@ -1199,8 +1208,7 @@ fn test_validate_chain_tokens_module_removed_message() {
 
 #[test]
 fn test_validate_chain_unknown_module_rejected_keys_accepted() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = Some(make_auth_chain(
         &["okta"],
         busbar_kernel::auth::UpstreamCreds::Own,
@@ -1212,20 +1220,20 @@ fn test_validate_chain_unknown_module_rejected_keys_accepted() {
         validate(&cfg)
     );
 
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = Some(make_auth_chain(
         &["tokens"],
         busbar_kernel::auth::UpstreamCreds::Own,
     ));
-    let errs = validate(&cfg).expect_err("the removed 'tokens' module must still fail validation");
+    // `tokens` is plugin-shaped to the semantic pass; its refusal is plugin resolution's (see
+    // `test_validate_chain_tokens_module_removed_message`).
     assert!(
-        errs.iter().any(|e| e.contains("was REMOVED in 1.5.0")),
-        "expected the removed-module migration message; got: {errs:?}"
+        validate(&cfg).is_ok(),
+        "chain module 'tokens' passes the semantic pass; got: {:?}",
+        validate(&cfg)
     );
 
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = Some(make_auth_chain(
         &["keys"],
         busbar_kernel::auth::UpstreamCreds::Own,
@@ -1236,8 +1244,7 @@ fn test_validate_chain_unknown_module_rejected_keys_accepted() {
         validate(&cfg)
     );
 
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = Some(make_auth_chain(
         &[],
         busbar_kernel::auth::UpstreamCreds::Own,
@@ -1250,8 +1257,7 @@ fn test_validate_chain_unknown_module_rejected_keys_accepted() {
 
 #[test]
 fn test_1_5_2_keys_chain_without_mint_path_is_boot_error() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
 
     let mut auth = busbar_kernel::config::AuthCfg::default_none();
     auth.chain = vec![busbar_kernel::config::AuthChainEntry::bare(
@@ -1271,8 +1277,7 @@ fn test_1_5_2_keys_chain_without_mint_path_is_boot_error() {
 
 #[test]
 fn test_keys_chain_without_signing_key_is_boot_error() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
 
     let mut auth = busbar_kernel::config::AuthCfg::default_none();
     auth.chain = vec![busbar_kernel::config::AuthChainEntry::bare(
@@ -1308,8 +1313,7 @@ fn test_keys_chain_without_signing_key_is_boot_error() {
 
 #[test]
 fn test_1_5_2_oidc_chain_needs_no_mint_path() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = Some(make_auth_chain(
         &["test-idp-double"],
         busbar_kernel::auth::UpstreamCreds::Own,
@@ -1323,8 +1327,7 @@ fn test_1_5_2_oidc_chain_needs_no_mint_path() {
 
 #[test]
 fn test_1_5_2_keys_chain_external_admin_needs_full_scope_to_mint() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
 
     let mut auth = busbar_kernel::config::AuthCfg::default_none();
     auth.chain = vec![busbar_kernel::config::AuthChainEntry::bare(
@@ -1364,8 +1367,7 @@ fn test_1_5_2_keys_chain_external_admin_needs_full_scope_to_mint() {
 
 #[test]
 fn test_validate_token_on_non_operator_entry_rejected() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     let mut auth = config::AuthCfg::default_none();
     let mut entry = config::AuthChainEntry::bare("keys");
     entry.token =
@@ -1408,16 +1410,11 @@ fn test_validate_passthrough_warns_on_nonempty_configured_key() {
             vendor_b_env,
         ),
     );
-    let mut models = HashMap::new();
-    models.insert("leakymodel".to_string(), make_model("leaky", 10));
-    models.insert("vendorbmodel".to_string(), make_model("vendor-b", 10));
-    let mut cfg = make_root_cfg(providers, models, HashMap::new());
+    let mut cfg = passthrough_cfg(providers);
     cfg.auth = Some(make_auth_chain(
         &[],
         busbar_kernel::auth::UpstreamCreds::Passthrough,
     ));
-
-    cfg.upstream_credentials = busbar_kernel::auth::UpstreamCreds::Passthrough;
 
     let cap = WarnCapture::default();
     let subscriber = tracing_subscriber::registry().with(cap.clone());
@@ -1443,6 +1440,24 @@ fn test_validate_passthrough_warns_on_nonempty_configured_key() {
     );
 }
 
+/// `providers` served under the llm plane's all-pools `upstream_credentials: passthrough` (ROOT-TERM-CUT:
+/// the default is a word of the plane's block, and each member the catalog serves carries it): one
+/// model per provider in the block, read and resolved as boot reads it, then given `providers` as
+/// configured (each provider's own api_key reference).
+fn passthrough_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
+    let mut names: Vec<&String> = providers.keys().collect();
+    names.sort();
+    let mut doc = Doc::new().block("upstream_credentials", serde_json::json!("passthrough"));
+    for name in names {
+        doc = doc
+            .provider(name, proto_a(), "https://api.example.com")
+            .model(&format!("{name}-model"), make_model(name, 10));
+    }
+    let mut cfg = doc.cfg();
+    cfg.providers = make_root_cfg(providers).providers;
+    cfg
+}
+
 #[test]
 fn test_validate_passthrough_no_warn_when_all_keys_empty() {
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -1455,15 +1470,11 @@ fn test_validate_passthrough_no_warn_when_all_keys_empty() {
         "p".to_string(),
         make_provider(proto_a(), "https://api.example.com", empty_env),
     );
-    let mut models = HashMap::new();
-    models.insert("m".to_string(), make_model("p", 10));
-    let mut cfg = make_root_cfg(providers, models, HashMap::new());
+    let mut cfg = passthrough_cfg(providers);
     cfg.auth = Some(make_auth_chain(
         &[],
         busbar_kernel::auth::UpstreamCreds::Passthrough,
     ));
-
-    cfg.upstream_credentials = busbar_kernel::auth::UpstreamCreds::Passthrough;
 
     let cap = WarnCapture::default();
     let subscriber = tracing_subscriber::registry().with(cap.clone());
@@ -1480,8 +1491,7 @@ fn test_validate_passthrough_no_warn_when_all_keys_empty() {
 
 #[test]
 fn test_validate_empty_chain_carries_no_requirement() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = Some(make_auth_chain(
         &[],
         busbar_kernel::auth::UpstreamCreds::Own,
@@ -1515,7 +1525,7 @@ fn test_reject_cidr_metadata_entries() {
         "p".to_string(),
         make_provider(proto_b(), "https://api.vendor-a.example.com", "API_KEY"),
     );
-    let mut cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(providers);
     cfg.allow_metadata_hosts = vec!["\x310.0.0.0/8".to_string()];
     let errs = validate(&cfg).expect_err("the retired allow_metadata_hosts must fail validation");
     assert!(
@@ -1529,7 +1539,7 @@ fn test_reject_cidr_metadata_entries() {
         "prov".to_string(),
         make_provider_allow_hosts("https://api.vendor-a.example.com", &["169.254.169.254/32"]),
     );
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     let errs = validate(&cfg)
         .expect_err("the retired per-provider allow_metadata_hosts must fail validation");
     assert!(
@@ -1543,7 +1553,7 @@ fn test_reject_cidr_metadata_entries() {
         "p".to_string(),
         make_provider(proto_b(), "https://api.vendor-a.example.com", "API_KEY"),
     );
-    let mut cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(providers);
     cfg.blocked_metadata_hosts = vec![
         "169.254.169.254".to_string(),
         "metadata.example.com".to_string(),
@@ -1570,8 +1580,7 @@ const NO_HOST_ENTRIES: [&str; 10] = [
 ];
 
 fn no_host_entries_baseline() -> RootCfg {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = Some(make_auth_chain(
         &[],
         busbar_kernel::auth::UpstreamCreds::Own,
@@ -1658,7 +1667,7 @@ fn test_a_dropped_metadata_entry_lifts_no_real_target() {
     let provider = cfg
         .providers
         .get_mut("myprovider")
-        .expect("valid_maps names `myprovider`");
+        .expect("valid_providers names `myprovider`");
     provider.base_url = "https://169.254.169.254/".into();
     let errs = validate(&cfg).expect_err("the IMDS address stays refused");
     assert!(
@@ -1761,7 +1770,7 @@ fn test_ssrf_blocks_backslash_authority_bypass() {
             "API_KEY",
         ),
     );
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     let errs = validate(&cfg).expect_err("backslash-authority base_url must fail validation");
     assert!(
         errs.iter()
@@ -1790,7 +1799,7 @@ fn test_ssrf_blocks_embedded_tab_newline_bypass() {
         "p".to_string(),
         make_provider(proto_a(), "https://169.254.169\t.254", "API_KEY"),
     );
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     let errs = validate(&cfg).expect_err("embedded-tab base_url must fail validation");
     assert!(
         errs.iter()
@@ -1805,7 +1814,7 @@ fn test_validate_rejects_path_override_host_fusion() {
     let mut fused = make_provider(proto_b(), "https://api.example.com", "API_KEY");
     fused.path = Some(".evil.com/v1/chat/completions".to_string());
     providers.insert("fused".to_string(), fused);
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     let errs = validate(&cfg).expect_err("a host-fusing path override must fail validation");
     assert!(
         errs.iter()
@@ -1817,7 +1826,7 @@ fn test_validate_rejects_path_override_host_fusion() {
     let mut imds = make_provider(proto_b(), "https://api.example.com", "API_KEY");
     imds.path = Some("@169.254.169.254/latest/meta-data".to_string());
     providers2.insert("imds".to_string(), imds);
-    let cfg2 = make_root_cfg(providers2, HashMap::new(), HashMap::new());
+    let cfg2 = make_root_cfg(providers2);
     let errs2 = validate(&cfg2).expect_err("a userinfo-flip path override must fail validation");
     assert!(
         errs2
@@ -1833,7 +1842,7 @@ fn test_validate_accepts_well_formed_path_override() {
     let mut p = make_provider(proto_b(), "https://api.example.com/api/paas/v4", "API_KEY");
     p.path = Some("/chat/completions".to_string());
     providers.insert("ok".to_string(), p);
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     assert!(
         validate(&cfg).is_ok(),
         "a leading-slash path override on a public host must validate"
@@ -1842,13 +1851,12 @@ fn test_validate_accepts_well_formed_path_override() {
 
 #[test]
 fn test_validate_rejects_zero_weight_member() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
     let mut zero = make_member("mymodel");
-    zero.weight = 0;
-    pools.insert("mypool".to_string(), make_pool(vec![zero]));
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("a weight:0 pool member must fail validation");
+    zero["weight"] = serde_json::json!(0);
+    let errs = valid_doc()
+        .pool("mypool", make_pool(vec![zero]))
+        .refusals()
+        .expect_err("a weight:0 pool member must fail validation");
     assert!(
         errs.iter()
             .any(|e| e.contains("weight must be >= 1") && e.contains("mymodel")),
@@ -1856,13 +1864,15 @@ fn test_validate_rejects_zero_weight_member() {
     );
 }
 
+/// GAP (NEEDS 925): the llm plane refuses an empty member list (BUSBAR-3105) in other words than
+/// 1.6-dev core did and no plane-llm case holds it; this case holds the refusal on the path boot
+/// and `--validate` take.
 #[test]
 fn test_validate_rejects_empty_pool_members() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
-    pools.insert("emptypool".to_string(), make_pool(vec![]));
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("an empty-members pool must fail validation");
+    let errs = valid_doc()
+        .pool("emptypool", make_pool(vec![]))
+        .refusals()
+        .expect_err("an empty-members pool must fail validation");
     assert!(
         errs.iter()
             .any(|e| e.contains("emptypool") && e.contains("no members")),
@@ -1872,9 +1882,7 @@ fn test_validate_rejects_empty_pool_members() {
 
 #[test]
 fn test_validate_accepts_pool_with_at_least_one_member() {
-    let (providers, models, pools) = valid_maps();
-    let cfg = make_root_cfg(providers, models, pools);
-    let result = validate(&cfg);
+    let result = valid_doc().refusals();
     if let Err(errs) = &result {
         assert!(
             !errs.iter().any(|e| e.contains("no members")),
@@ -1885,14 +1893,11 @@ fn test_validate_accepts_pool_with_at_least_one_member() {
 
 #[test]
 fn test_validate_accepts_positive_weight_member() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
     let mut w = make_member("mymodel");
-    w.weight = 5;
-    pools.insert("mypool".to_string(), make_pool(vec![w]));
-    let cfg = make_root_cfg(providers, models, pools);
+    w["weight"] = serde_json::json!(5);
+    let doc = valid_doc().pool("mypool", make_pool(vec![w]));
     assert!(
-        validate(&cfg).is_ok(),
+        doc.refusals().is_ok(),
         "a positive-weight pool member must validate"
     );
 }
@@ -1904,7 +1909,7 @@ fn test_validate_rejects_https_internal_base_url() {
         "p".to_string(),
         make_provider(proto_a(), "https://169.254.169.254/", "API_KEY"),
     );
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     let errs = validate(&cfg).expect_err("https IMDS base_url must fail validation");
     assert!(
         errs.iter()
@@ -1913,17 +1918,26 @@ fn test_validate_rejects_https_internal_base_url() {
     );
 }
 
+/// A pool of the block whose `on_exhausted` falls back to `target`.
+fn falling_back_to(target: &str) -> serde_json::Value {
+    let mut pool = make_pool(vec![make_member("mymodel")]);
+    pool["on_exhausted"] = serde_json::json!({ "fallback_pool": target });
+    pool
+}
+
+/// A pool of the block whose `on_exhausted` queues up to `max_ms`.
+fn queueing(max_ms: u64) -> serde_json::Value {
+    let mut pool = make_pool(vec![make_member("mymodel")]);
+    pool["on_exhausted"] = serde_json::json!({ "queue": { "max_ms": max_ms } });
+    pool
+}
+
 #[test]
 fn test_validate_rejects_unknown_fallback_pool() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
-    let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool.on_exhausted = Some(config::OnExhaustedCfg::FallbackPool(
-        "does_not_exist".to_string(),
-    ));
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("on_exhausted referencing an unknown pool must fail");
+    let errs = valid_doc()
+        .pool("mypool", falling_back_to("does_not_exist"))
+        .refusals()
+        .expect_err("on_exhausted referencing an unknown pool must fail");
     assert!(
         errs.iter().any(
             |e| e.contains("on_exhausted references unknown fallback pool")
@@ -1935,47 +1949,30 @@ fn test_validate_rejects_unknown_fallback_pool() {
 
 #[test]
 fn test_validate_accepts_existing_fallback_pool() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
-    let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool.on_exhausted = Some(config::OnExhaustedCfg::FallbackPool("backup".to_string()));
-    pools.insert("mypool".to_string(), pool);
-
-    pools.insert(
-        "backup".to_string(),
-        make_pool(vec![make_member("mymodel")]),
-    );
-    let cfg = make_root_cfg(providers, models, pools);
+    let doc = valid_doc()
+        .pool("mypool", falling_back_to("backup"))
+        .pool("backup", make_pool(vec![make_member("mymodel")]));
     assert!(
-        validate(&cfg).is_ok(),
+        doc.refusals().is_ok(),
         "on_exhausted referencing an existing pool must validate"
     );
 }
 
 #[test]
 fn test_validate_accepts_queue_within_budget() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
-    let mut pool = make_pool(vec![make_member("mymodel")]);
-
-    pool.on_exhausted = Some(config::OnExhaustedCfg::Queue { max_ms: 250 });
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
+    let doc = valid_doc().pool("mypool", queueing(250));
     assert!(
-        validate(&cfg).is_ok(),
+        doc.refusals().is_ok(),
         "a queue max_ms within the failover budget must validate"
     );
 }
 
 #[test]
 fn test_validate_rejects_queue_max_ms_zero() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
-    let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool.on_exhausted = Some(config::OnExhaustedCfg::Queue { max_ms: 0 });
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("a 0 max_ms queue must fail validation");
+    let errs = valid_doc()
+        .pool("mypool", queueing(0))
+        .refusals()
+        .expect_err("a 0 max_ms queue must fail validation");
     assert!(
         errs.iter()
             .any(|e| e.contains("queue.max_ms must be > 0") && e.contains("mypool")),
@@ -1985,18 +1982,11 @@ fn test_validate_rejects_queue_max_ms_zero() {
 
 #[test]
 fn test_validate_rejects_queue_max_ms_exceeding_resolved_budget() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
-    let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool.failover = Some(config::FailoverCfg {
-        timeout_secs: 1,
-        exclusions: None,
-        max_hops: 3,
-    });
-    pool.on_exhausted = Some(config::OnExhaustedCfg::Queue { max_ms: 2000 });
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg)
+    let mut pool = queueing(2000);
+    pool["failover"] = serde_json::json!({ "timeout_secs": 1, "max_hops": 3 });
+    let errs = valid_doc()
+        .pool("mypool", pool)
+        .refusals()
         .expect_err("a max_ms above the resolved failover budget must fail validation");
     assert!(
         errs.iter()
@@ -2007,38 +1997,26 @@ fn test_validate_rejects_queue_max_ms_exceeding_resolved_budget() {
 
 #[test]
 fn test_validate_accepts_queue_max_ms_equal_to_resolved_budget() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
-    let mut pool = make_pool(vec![make_member("mymodel")]);
-
-    pool.failover = Some(config::FailoverCfg {
-        timeout_secs: 1,
-        exclusions: None,
-        max_hops: 3,
-    });
-    pool.on_exhausted = Some(config::OnExhaustedCfg::Queue { max_ms: 1000 });
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
+    let mut pool = queueing(1000);
+    pool["failover"] = serde_json::json!({ "timeout_secs": 1, "max_hops": 3 });
+    let doc = valid_doc().pool("mypool", pool);
     assert!(
-        validate(&cfg).is_ok(),
+        doc.refusals().is_ok(),
         "max_ms EXACTLY equal to the resolved failover budget must be accepted (only > is rejected)"
     );
 }
 
 #[test]
 fn test_validate_rejects_failover_timeout_secs_over_max() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
     let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool.failover = Some(config::FailoverCfg {
-        timeout_secs: config::MAX_FAILOVER_DEADLINE_SECS + 1,
-        exclusions: None,
-        max_hops: 3,
+    pool["failover"] = serde_json::json!({
+        "timeout_secs": config::MAX_FAILOVER_DEADLINE_SECS + 1,
+        "max_hops": 3,
     });
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs =
-        validate(&cfg).expect_err("a failover.timeout_secs above the 24h maximum must be rejected");
+    let errs = valid_doc()
+        .pool("mypool", pool)
+        .refusals()
+        .expect_err("a failover.timeout_secs above the 24h maximum must be rejected");
     assert!(
         errs.iter()
             .any(|e| e.contains("exceeds the maximum") && e.contains("mypool")),
@@ -2048,14 +2026,10 @@ fn test_validate_rejects_failover_timeout_secs_over_max() {
 
 #[test]
 fn test_validate_rejects_self_referential_fallback_pool() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
-    let mut pool = make_pool(vec![make_member("mymodel")]);
-
-    pool.on_exhausted = Some(config::OnExhaustedCfg::FallbackPool("mypool".to_string()));
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("a self-referential fallback pool must fail validation");
+    let errs = valid_doc()
+        .pool("mypool", falling_back_to("mypool"))
+        .refusals()
+        .expect_err("a self-referential fallback pool must fail validation");
     assert!(
         errs.iter()
             .any(|e| e.contains("references itself as its fallback pool") && e.contains("mypool")),
@@ -2079,16 +2053,11 @@ fn test_validate_rejects_self_referential_fallback_pool() {
 
 #[test]
 fn test_validate_rejects_two_pool_fallback_cycle() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
-    let mut a = make_pool(vec![make_member("mymodel")]);
-    a.on_exhausted = Some(config::OnExhaustedCfg::FallbackPool("pool_b".to_string()));
-    let mut b = make_pool(vec![make_member("mymodel")]);
-    b.on_exhausted = Some(config::OnExhaustedCfg::FallbackPool("pool_a".to_string()));
-    pools.insert("pool_a".to_string(), a);
-    pools.insert("pool_b".to_string(), b);
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("an A<->B fallback cycle must fail validation");
+    let errs = valid_doc()
+        .pool("pool_a", falling_back_to("pool_b"))
+        .pool("pool_b", falling_back_to("pool_a"))
+        .refusals()
+        .expect_err("an A<->B fallback cycle must fail validation");
     let cycle_errs: Vec<&String> = errs
         .iter()
         .filter(|e| e.contains("fallback_pool cycle detected"))
@@ -2107,15 +2076,13 @@ fn test_validate_rejects_two_pool_fallback_cycle() {
 
 #[test]
 fn test_validate_rejects_three_pool_fallback_cycle() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
+    let mut doc = valid_doc();
     for (name, next) in [("p1", "p2"), ("p2", "p3"), ("p3", "p1")] {
-        let mut p = make_pool(vec![make_member("mymodel")]);
-        p.on_exhausted = Some(config::OnExhaustedCfg::FallbackPool(next.to_string()));
-        pools.insert(name.to_string(), p);
+        doc = doc.pool(name, falling_back_to(next));
     }
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("a 3-pool fallback cycle must fail validation");
+    let errs = doc
+        .refusals()
+        .expect_err("a 3-pool fallback cycle must fail validation");
     let cycle_errs: Vec<&String> = errs
         .iter()
         .filter(|e| e.contains("fallback_pool cycle detected"))
@@ -2129,69 +2096,49 @@ fn test_validate_rejects_three_pool_fallback_cycle() {
 
 #[test]
 fn test_validate_accepts_acyclic_fallback_chain() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
-    let mut a = make_pool(vec![make_member("mymodel")]);
-    a.on_exhausted = Some(config::OnExhaustedCfg::FallbackPool("chain_b".to_string()));
-    let mut b = make_pool(vec![make_member("mymodel")]);
-    b.on_exhausted = Some(config::OnExhaustedCfg::FallbackPool("chain_c".to_string()));
-    let c = make_pool(vec![make_member("mymodel")]);
-    pools.insert("chain_a".to_string(), a);
-    pools.insert("chain_b".to_string(), b);
-    pools.insert("chain_c".to_string(), c);
-    let cfg = make_root_cfg(providers, models, pools);
+    let doc = valid_doc()
+        .pool("chain_a", falling_back_to("chain_b"))
+        .pool("chain_b", falling_back_to("chain_c"))
+        .pool("chain_c", make_pool(vec![make_member("mymodel")]));
     assert!(
-        validate(&cfg).is_ok(),
+        doc.refusals().is_ok(),
         "an acyclic A->B->C fallback chain must validate; got: {:?}",
-        validate(&cfg)
+        doc.refusals()
     );
 }
 
 #[test]
 fn test_validate_accepts_diamond_fallback_no_cycle() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
-    let mut a = make_pool(vec![make_member("mymodel")]);
-    a.on_exhausted = Some(config::OnExhaustedCfg::FallbackPool("dia_c".to_string()));
-    let mut b = make_pool(vec![make_member("mymodel")]);
-    b.on_exhausted = Some(config::OnExhaustedCfg::FallbackPool("dia_c".to_string()));
-    let c = make_pool(vec![make_member("mymodel")]);
-    pools.insert("dia_a".to_string(), a);
-    pools.insert("dia_b".to_string(), b);
-    pools.insert("dia_c".to_string(), c);
-    let cfg = make_root_cfg(providers, models, pools);
+    let doc = valid_doc()
+        .pool("dia_a", falling_back_to("dia_c"))
+        .pool("dia_b", falling_back_to("dia_c"))
+        .pool("dia_c", make_pool(vec![make_member("mymodel")]));
     assert!(
-        validate(&cfg).is_ok(),
+        doc.refusals().is_ok(),
         "a converging (diamond) fallback graph must validate; got: {:?}",
-        validate(&cfg)
+        doc.refusals()
     );
 }
 
 #[test]
 fn test_validate_accepts_session_affinity_mode() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
     let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool.affinity = Some(config::AffinityCfg {
-        mode: config::AffinityMode::Session,
-        header_name: Some("x-session-id".to_string()),
-    });
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
+    pool["affinity"] = serde_json::json!({ "mode": "session", "header_name": "x-session-id" });
+    let doc = valid_doc().pool("mypool", pool);
     assert!(
-        validate(&cfg).is_ok(),
+        doc.refusals().is_ok(),
         "the supported 'session' affinity mode must validate"
     );
 }
 
 #[test]
 fn test_validate_accepts_uppercase_url_scheme() {
-    let (mut providers, models, _) = valid_maps();
+    let mut providers = valid_providers();
 
     if let Some((_, p)) = providers.iter_mut().next() {
         p.base_url = "HTTPS://api.example.com".to_string();
     }
-    let cfg = make_root_cfg(providers, models, HashMap::new());
+    let cfg = make_root_cfg(providers);
     assert!(
         validate(&cfg).is_ok(),
         "an uppercase HTTPS:// scheme is RFC-valid and must not be rejected: {:?}",
@@ -2207,12 +2154,12 @@ fn test_validate_accepts_uppercase_url_scheme() {
 fn endpoint_userinfo_is_refused_without_echoing_credentials() {
     const PLANTED: &str = "svcuser:hunter2-P4ss@";
     let with_base = |base_url: String, path: Option<&str>, path_base: Option<&str>| {
-        let (mut providers, models, _) = valid_maps();
+        let mut providers = valid_providers();
         let p = providers.get_mut("myprovider").expect("the provider");
         p.base_url = base_url;
         p.path = path.map(str::to_string);
         p.path_base = path_base.map(str::to_string);
-        validate(&make_root_cfg(providers, models, HashMap::new()))
+        validate(&make_root_cfg(providers))
     };
 
     let accepted = with_base(format!("https://{PLANTED}api.example.com"), None, None);
@@ -2271,11 +2218,7 @@ fn endpoint_userinfo_is_refused_without_echoing_credentials() {
                 .expect("a provider style"),
         );
         providers.insert("myprovider".to_string(), p);
-        let mut models = HashMap::new();
-        models.insert("m".to_string(), make_model("myprovider", 10));
-        let mut pools = HashMap::new();
-        pools.insert("p".to_string(), make_pool(vec![make_member("m")]));
-        validate(&make_root_cfg(providers, models, pools))
+        validate(&make_root_cfg(providers))
     };
     let accepted = with_token_url(format!("https://{PLANTED}login.example.com/token"));
     assert!(
@@ -2317,16 +2260,12 @@ fn endpoint_userinfo_is_refused_without_echoing_credentials() {
 
 #[test]
 fn test_validate_rejects_empty_affinity_header_name() {
-    let (providers, models, _) = valid_maps();
-    let mut pools = HashMap::new();
     let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool.affinity = Some(config::AffinityCfg {
-        mode: config::AffinityMode::Session,
-        header_name: Some(String::new()),
-    });
-    pools.insert("mypool".to_string(), pool);
-    let cfg = make_root_cfg(providers, models, pools);
-    let err = validate(&cfg).expect_err("empty header_name must be rejected");
+    pool["affinity"] = serde_json::json!({ "mode": "session", "header_name": "" });
+    let err = valid_doc()
+        .pool("mypool", pool)
+        .refusals()
+        .expect_err("empty header_name must be rejected");
     assert!(
         err.iter().any(|e| e.contains("must not be empty")),
         "the error must name the empty-header-name problem: {err:?}"
@@ -2346,18 +2285,9 @@ fn test_validate_affinity_header_names_follow_the_http_token_grammar() {
         ("X/Session", false),
         ("X\u{7f}Session", false),
     ] {
-        let (providers, models, _) = valid_maps();
         let mut pool = make_pool(vec![make_member("mymodel")]);
-        pool.affinity = Some(config::AffinityCfg {
-            mode: config::AffinityMode::Session,
-            header_name: Some(name.to_string()),
-        });
-        let cfg = make_root_cfg(
-            providers,
-            models,
-            HashMap::from([("mypool".to_string(), pool)]),
-        );
-        let result = validate(&cfg);
+        pool["affinity"] = serde_json::json!({ "mode": "session", "header_name": name });
+        let result = valid_doc().pool("mypool", pool).refusals();
         if accepted {
             assert!(result.is_ok(), "valid field-name {name:?}: {result:?}");
         } else {
@@ -2372,25 +2302,14 @@ fn test_validate_affinity_header_names_follow_the_http_token_grammar() {
     }
 }
 
+/// The provider a model names is core's connection library, so this cross-reference stays core's.
 #[test]
 fn test_pool_member_model_with_unresolvable_provider_is_not_unknown_model() {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "realprovider".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
-
-    let mut models = HashMap::new();
-    models.insert("definedmodel".to_string(), make_model("ghostprovider", 10));
-
-    let mut pools = HashMap::new();
-    pools.insert(
-        "mypool".to_string(),
-        make_pool(vec![make_member("definedmodel")]),
-    );
-
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).unwrap_err_or_default(
+    let doc = Doc::new()
+        .provider("realprovider", proto_a(), "https://api.example.com")
+        .model("definedmodel", make_model("ghostprovider", 10))
+        .pool("mypool", make_pool(vec![make_member("definedmodel")]));
+    let errs = doc.refusals().unwrap_err_or_default(
         "a model with an unresolvable provider must fail validation".to_string(),
     );
 
@@ -2416,50 +2335,34 @@ fn test_pool_member_model_with_unresolvable_provider_is_not_unknown_model() {
     );
 }
 
-#[test]
-fn test_pool_member_truly_unknown_model_still_reports_unknown_model() {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "realprovider".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
+// A pool member naming no model of the block (BUSBAR-3105) is the llm plane's refusal of its block:
+// plane-llm `pools_block::the_plane_refuses_what_core_refused` ("pool 'smart' references unknown
+// model 'nope'").
 
-    let models = HashMap::new();
-
-    let mut pools = HashMap::new();
-    pools.insert(
-        "mypool".to_string(),
-        make_pool(vec![make_member("nosuchmodel")]),
-    );
-
-    let cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg)
-        .unwrap_err_or_default("an undefined member model must fail validation".to_string());
-
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("references unknown model") && e.contains("nosuchmodel")),
-        "a genuinely undefined model must still be reported as unknown; got: {errs:?}"
-    );
-    assert!(
-        !errs.iter().any(|e| e.contains("provider is unresolvable")),
-        "an undefined model must not get the provider-unresolvable message; got: {errs:?}"
-    );
-}
-
-fn plugin_pool_cfg(plugin: &str) -> RootCfg {
+/// A core-only configuration with the one provider `prov` the hook cases share.
+fn hooks_provider() -> HashMap<String, config::ProviderCfg> {
     let mut providers = HashMap::new();
     providers.insert(
         "prov".to_string(),
         make_provider(proto_a(), "https://api.example.com", "API_KEY"),
     );
-    let mut models = HashMap::new();
-    models.insert("m1".to_string(), make_model("prov", 4));
+    providers
+}
+
+/// The llm plane's block of the hook cases: model `m1` and pool `p1` over it, attaching `hooks`.
+fn hooks_doc(hooks: &[&str]) -> Doc {
     let mut pool = make_pool(vec![make_member("m1")]);
-    pool.gates = vec!["h".to_string()];
-    let mut pools = HashMap::new();
-    pools.insert("p1".to_string(), pool);
-    let mut cfg = make_root_cfg(providers, models, pools);
+    if !hooks.is_empty() {
+        pool["hooks"] = serde_json::json!(hooks);
+    }
+    Doc::new()
+        .provider("prov", proto_a(), "https://api.example.com")
+        .model("m1", make_model("prov", 4))
+        .pool("p1", pool)
+}
+
+fn plugin_pool_cfg(plugin: &str) -> RootCfg {
+    let mut cfg = hooks_doc(&["h"]).cfg();
     cfg.hooks.insert("h".to_string(), gate_hook(plugin, 150));
     cfg
 }
@@ -2485,30 +2388,12 @@ fn gate_hook(plugin: &str, timeout_ms: u64) -> config::HookCfg {
 }
 
 fn hooks_test_cfg() -> RootCfg {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "prov".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
-    let mut models = HashMap::new();
-    models.insert("m1".to_string(), make_model("prov", 4));
-    let pools = {
-        let mut p = HashMap::new();
-        p.insert("p1".to_string(), make_pool(vec![make_member("m1")]));
-        p
-    };
-    make_root_cfg(providers, models, pools)
+    make_root_cfg(hooks_provider())
 }
 
 #[test]
 fn test_pool_and_all_pools_undefined_hook_ref_rejected() {
-    let mut cfg = hooks_test_cfg();
-
-    cfg.pools
-        .get_mut("p1")
-        .unwrap()
-        .gates
-        .push("no-such-hook".to_string());
+    let mut cfg = hooks_doc(&["no-such-hook"]).cfg();
 
     cfg.global_hooks.push("also-missing".to_string());
     let errs = validate(&cfg).expect_err("undefined hook references must fail validate");
@@ -2624,14 +2509,7 @@ fn test_hook_reserved_name_rejected() {
             "prov".to_string(),
             make_provider(proto_a(), "https://api.example.com", "API_KEY"),
         );
-        let mut models = HashMap::new();
-        models.insert("m1".to_string(), make_model("prov", 4));
-        let pools = {
-            let mut p = HashMap::new();
-            p.insert("p1".to_string(), make_pool(vec![make_member("m1")]));
-            p
-        };
-        let mut cfg = make_root_cfg(providers, models, pools);
+        let mut cfg = make_root_cfg(providers);
         cfg.hooks
             .insert(reserved.to_string(), gate_hook("test-hook", 150));
         let errs = validate(&cfg).expect_err("a reserved hook name must be rejected");
@@ -2650,16 +2528,9 @@ fn test_hook_at_most_one_default() {
         "prov".to_string(),
         make_provider(proto_a(), "https://api.example.com", "API_KEY"),
     );
-    let mut models = HashMap::new();
-    models.insert("m1".to_string(), make_model("prov", 4));
-    let pools = {
-        let mut p = HashMap::new();
-        p.insert("p1".to_string(), make_pool(vec![make_member("m1")]));
-        p
-    };
     let mut two = gate_hook("test-hook", 150);
     two.default = true;
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(providers);
     cfg.hooks.insert("rank_a".to_string(), two.clone());
     cfg.hooks.insert("rank_b".to_string(), two);
     let errs = validate(&cfg).expect_err("two defaults must be rejected");
@@ -2685,17 +2556,10 @@ fn test_hook_default_on_tap_rejected() {
         "prov".to_string(),
         make_provider(proto_a(), "https://api.example.com", "API_KEY"),
     );
-    let mut models = HashMap::new();
-    models.insert("m1".to_string(), make_model("prov", 4));
-    let pools = {
-        let mut p = HashMap::new();
-        p.insert("p1".to_string(), make_pool(vec![make_member("m1")]));
-        p
-    };
     let mut tap = gate_hook("test-hook", 150);
     tap.kind = config::HookKind::Tap;
     tap.default = true;
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(providers);
     cfg.hooks.insert("watcher".to_string(), tap);
     let errs = validate(&cfg).expect_err("default tap must be rejected");
     assert!(
@@ -2712,14 +2576,7 @@ fn test_hook_nonreserved_name_ok() {
         "prov".to_string(),
         make_provider(proto_a(), "https://api.example.com", "API_KEY"),
     );
-    let mut models = HashMap::new();
-    models.insert("m1".to_string(), make_model("prov", 4));
-    let pools = {
-        let mut p = HashMap::new();
-        p.insert("p1".to_string(), make_pool(vec![make_member("m1")]));
-        p
-    };
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(providers);
     cfg.hooks
         .insert("compress".to_string(), gate_hook("test-hook", 150));
     if let Err(errs) = validate(&cfg) {
@@ -2789,7 +2646,7 @@ fn test_local_upstreams_allowed_by_default_no_flag() {
             "local".to_string(),
             make_provider(proto_b(), base, "API_KEY"),
         );
-        let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+        let cfg = make_root_cfg(providers);
         assert!(
             validate(&cfg).is_ok(),
             "local base_url '{base}' should validate with no flag, got: {:?}",
@@ -2805,7 +2662,7 @@ fn test_scheme_rule_public_http_rejected_https_allowed() {
         "pub".to_string(),
         make_provider(proto_b(), "http://api.example.com", "API_KEY"),
     );
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     let errs = validate(&cfg).expect_err("public http base_url must be rejected");
     assert!(
         errs.iter()
@@ -2816,7 +2673,7 @@ fn test_scheme_rule_public_http_rejected_https_allowed() {
     for ok in ["https://api.example.com", "http://\x310.0.0.5:8000"] {
         let mut providers = HashMap::new();
         providers.insert("p".to_string(), make_provider(proto_b(), ok, "API_KEY"));
-        let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+        let cfg = make_root_cfg(providers);
         assert!(
             validate(&cfg).is_ok(),
             "'{ok}' must validate (public https / local http); got: {:?}",
@@ -2851,7 +2708,7 @@ fn test_metadata_blocked_by_default_every_form() {
 
         let mut providers = HashMap::new();
         providers.insert("p".to_string(), make_provider(proto_b(), base, "API_KEY"));
-        let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+        let cfg = make_root_cfg(providers);
         let errs =
             validate(&cfg).expect_err(&format!("metadata base_url '{base}' must fail validation"));
         assert!(
@@ -2879,7 +2736,7 @@ fn test_a_metadata_base_url_is_refused_whatever_is_carved() {
             "meta".to_string(),
             make_provider_allow_hosts(base, &["169.254.169.254"]),
         );
-        let mut cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+        let mut cfg = make_root_cfg(providers);
         cfg.allow_all_metadata = true;
         let errs = validate(&cfg).expect_err("a metadata base_url is refused");
         assert!(
@@ -2952,7 +2809,7 @@ fn test_public_targets_unaffected() {
         assert!(ssrf_blocked_host(base, &[], true, &[]).is_none());
         let mut providers = HashMap::new();
         providers.insert("p".to_string(), make_provider(proto_b(), base, "API_KEY"));
-        let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+        let cfg = make_root_cfg(providers);
         assert!(
             validate(&cfg).is_ok(),
             "public https '{base}' must validate"
@@ -2966,7 +2823,7 @@ fn test_path_override_composition_under_metadata_rules() {
     ok.path = Some("/v1/chat/completions".to_string());
     let mut providers = HashMap::new();
     providers.insert("local".to_string(), ok);
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     assert!(
         validate(&cfg).is_ok(),
         "local http base_url + leading-slash path should validate, got: {:?}",
@@ -2977,305 +2834,295 @@ fn test_path_override_composition_under_metadata_rules() {
     evil.path = Some(".169.254.169.254/latest".to_string());
     let mut providers = HashMap::new();
     providers.insert("evil".to_string(), evil);
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     validate(&cfg).expect_err("authority-fusing path must be rejected");
 
     let mut p = make_provider(proto_b(), "https://api.example.com/api/paas/v4", "API_KEY");
     p.path = Some("/chat/completions".to_string());
     let mut providers = HashMap::new();
     providers.insert("ok".to_string(), p);
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     assert!(
         validate(&cfg).is_ok(),
         "well-formed leading-slash path on a public host must validate"
     );
 }
+/// The llm plane's block of the money cases: provider `p`, each of `model_names` (10 slots), and
+/// `pool1` over the first.
+fn cost_doc(model_names: &[&str]) -> Doc {
+    let mut doc = Doc::new().provider("p", proto_a(), "https://api.example.com");
+    for name in model_names {
+        doc = doc.model(name, make_model("p", 10));
+    }
+    if let Some(first) = model_names.first() {
+        doc = doc.pool("pool1", make_pool(vec![make_member(first)]));
+    }
+    doc
+}
 
 fn cost_cfg(model_names: &[&str]) -> RootCfg {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "p".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
-    let mut models = HashMap::new();
-    for name in model_names {
-        models.insert(name.to_string(), make_model("p", 10));
-    }
-    let mut pools = HashMap::new();
-    if let Some(first) = model_names.first() {
-        pools.insert("pool1".to_string(), make_pool(vec![make_member(first)]));
-    }
-    make_root_cfg(providers, models, pools)
+    cost_doc(model_names).cfg()
 }
 
-fn priced_entry() -> config::RateEntryCfg {
-    busbar_contract::yaml::from_str(
-        "input_utok: 3.0\noutput_utok: 15.0\ncache_read_utok: 0.3\ncache_write_utok: 3.75\n",
-    )
-    .expect("a fully-written entry must parse")
-}
-
-fn rate_card_for_actual_plane(
-    mut card: std::collections::BTreeMap<String, config::RateEntryCfg>,
-) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
-    let plane = busbar_kernel::plane_driver::registry::plane_decl_for(
+/// The llm plane as the registry declares it: the classes its card prices.
+fn llm_plane() -> &'static busbar_kernel::plane_driver::registry::PlaneDecl {
+    busbar_kernel::plane_driver::registry::plane_decl_for(
         busbar_kernel::plane_driver::dispatch::fallback_key(),
     )
-    .expect("the actual fallback plane is registered");
-    let zero = serde_json::from_value(serde_json::json!(0)).expect("an exact free unit rate");
-    for entry in card.values_mut() {
-        for class in plane.billable_classes {
-            if !busbar_contract::records::RESERVED_UNITS.contains(&class.class)
-                && !plane.fee_units.contains(&class.class)
-            {
-                entry.units.entry(class.class.to_owned()).or_insert(zero);
-            }
+    .expect("the actual llm plane is registered")
+}
+
+/// The classes the llm plane's card prices (its billable classes less its fee units), in
+/// declaration order.
+fn llm_priced_classes() -> Vec<&'static str> {
+    let plane = llm_plane();
+    plane
+        .billable_classes
+        .iter()
+        .map(|class| class.class)
+        .filter(|class| !plane.fee_units.contains(class))
+        .collect()
+}
+
+/// A card lane in the 1.6.0 form (`units.<class>`, the exact figures as written: integers, or
+/// decimal strings) completed with an explicit `0` for every class the plane declares that `units`
+/// leaves out (as migrate writes a 1.5.5 lane, D_LEGACY_CLASS).
+fn lane(units: serde_json::Value) -> serde_json::Value {
+    let mut units = units;
+    for class in llm_priced_classes() {
+        if units.get(class).is_none() {
+            units[class] = serde_json::json!(0);
         }
     }
-    card
+    serde_json::json!({ "units": units })
 }
 
-/// The paste-ready stub line the refusal prints for an unnamed model on the actual fallback
-/// plane: the four reserved `*_utok` tiers plus every open class the plane declares, in
-/// declaration order. `key` is the already-aligned `name:` column.
+/// The 1.5.5 fully-written entry (input 3, output 15, cache_read 0.3, cache_write 3.75 micro-units
+/// per token) in the 1.6.0 lane form, every other class at 0.
+fn priced_entry() -> serde_json::Value {
+    lane(serde_json::json!({
+        "input": 3, "output": 15, "cache_read": "0.3", "cache_write": "3.75"
+    }))
+}
+
+/// A card naming each of `entries` at the all-zero lane.
+fn rate_card_of(entries: &[&str]) -> serde_json::Value {
+    let mut card = serde_json::Map::new();
+    for name in entries {
+        card.insert(name.to_string(), lane(serde_json::json!({})));
+    }
+    serde_json::Value::Object(card)
+}
+
+/// The paste-ready stub line the refusal prints for an unpriced model of the llm plane's card:
+/// every class the plane declares at 0, under `units`, in declaration order. `key` is the
+/// already-aligned `name:` column.
 fn llm_stub(key: &str) -> String {
-    let plane = busbar_kernel::plane_driver::registry::plane_decl_for(
-        busbar_kernel::plane_driver::dispatch::fallback_key(),
-    )
-    .expect("the actual fallback plane is registered");
-    let open = (plane.billable_classes.iter())
-        .map(|c| c.class)
-        .filter(|c| {
-            !busbar_contract::records::RESERVED_UNITS.contains(c) && !plane.fee_units.contains(c)
-        })
-        .map(|c| format!("{c}: 0"))
+    let zero = llm_priced_classes()
+        .into_iter()
+        .map(|class| format!("{class}: 0"))
         .collect::<Vec<_>>()
         .join(", ");
-    let units = if open.is_empty() {
-        String::new()
-    } else {
-        format!(", units: {{ {open} }}")
-    };
-    format!(
-        "    {key} {{ input_utok: 0, output_utok: 0, cache_read_utok: 0, cache_write_utok: 0{units} }}\n"
-    )
+    format!("    {key} {{ units: {{ {zero} }} }}\n")
 }
 
-fn rate_card_of(entries: &[&str]) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
-    entries
-        .iter()
-        .map(|m| (m.to_string(), config::RateEntryCfg::default()))
-        .collect()
+/// The completeness refusal of the llm plane's card (the 1.5.5 sentence, at the card's 1.6.0 path).
+fn llm_card_incomplete(n: usize, stubs: &[String]) -> String {
+    let has = if n == 1 { " has" } else { "s have" };
+    format!(
+        "pools.rate_card is present but {n} configured model{has} no rate entry (rate_card is \
+         AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
+         Paste these under pools.rate_card and fill in your rates (micro-units per token):\n\n"
+    ) + &stubs.concat()
 }
 
 #[test]
 fn test_validate_completeness_refusal_precedes_the_unknown_model_error() {
-    let mut cfg = cost_cfg(&["a", "b", "c"]);
-    cfg.rate_card = Some(rate_card_for_actual_plane(rate_card_of(&["a", "nope"])));
-    let result = validate(&cfg);
-    let errors = result.expect_err("a partial card with an unknown model is refused");
+    let doc = cost_doc(&["a", "b", "c"]).block("rate_card", rate_card_of(&["a", "nope"]));
+    let errors = doc
+        .refusals()
+        .expect_err("a partial card with an unknown model is refused");
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert_eq!(
         errors[0],
-        "rate_card is present but 2 configured models have no rate entry (rate_card is \
-         AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
-         Paste these under rate_card and fill in your rates (micro-units per token):\n\n"
-            .to_string()
-            + &llm_stub("b:")
-            + &llm_stub("c:"),
+        llm_card_incomplete(2, &[llm_stub("b:"), llm_stub("c:")]),
     );
     assert!(
-        errors[1].starts_with("rate_card names model 'nope'"),
+        errors[1].starts_with("pools.rate_card names model 'nope'"),
         "{errors:?}"
     );
 }
 
 #[test]
 fn test_validate_missing_rates_warn_but_unknown_models_still_refuse() {
-    let mut cfg = cost_cfg(&["claude-opus-4"]);
-    cfg.rate_card = Some(rate_card_for_actual_plane(rate_card_of(&[
-        "some-other-model",
-    ])));
-    let result = validate(&cfg);
-    let joined = result
+    let doc = cost_doc(&["claude-opus-4"]).block("rate_card", rate_card_of(&["some-other-model"]));
+    let joined = doc
+        .refusals()
         .expect_err("an unknown rate-card model remains invalid")
         .join("\n");
     assert!(
-        joined.contains("rate_card is present but 1 configured model has no rate entry")
+        joined.contains("pools.rate_card is present but 1 configured model has no rate entry")
             && joined.contains(&llm_stub("claude-opus-4:")),
         "the configured model the card does not name is refused with a stub: {joined}"
     );
 
     assert!(
-        joined.contains("rate_card names model 'some-other-model'")
-            && joined.contains("not defined under models:"),
+        joined.contains("pools.rate_card names model 'some-other-model'")
+            && joined.contains("not defined under pools.models:"),
         "a card entry for an unknown model must error: {joined}"
     );
 
-    let mut cfg_ok = cost_cfg(&["claude-opus-4"]);
-    cfg_ok.rate_card = Some(rate_card_for_actual_plane(rate_card_of(&["claude-opus-4"])));
+    let doc_ok = cost_doc(&["claude-opus-4"]).block("rate_card", rate_card_of(&["claude-opus-4"]));
     assert!(
-        validate(&cfg_ok).is_ok(),
+        doc_ok.refusals().is_ok(),
         "a complete rate card passes; got: {:?}",
-        validate(&cfg_ok)
+        doc_ok.refusals()
     );
 
-    let cfg_absent = cost_cfg(&["claude-opus-4"]);
-    assert!(validate(&cfg_absent).is_ok());
+    let doc_absent = cost_doc(&["claude-opus-4"]);
+    assert!(doc_absent.refusals().is_ok());
 }
 
 #[test]
 fn test_validate_unpriced_class_with_billing_on_refuses_boot() {
-    let mut cfg = cost_cfg(&["claude-opus-4"]);
-    cfg.rate_card = Some(rate_card_for_actual_plane(rate_card_of(&[
-        "some-priced-model",
-    ])));
-    cfg.models
-        .insert("some-priced-model".to_string(), make_model("p", 10));
-    let result = validate(&cfg);
-    let errors = result.expect_err("a present card silent about a configured model refuses boot");
+    let doc = cost_doc(&["claude-opus-4"])
+        .model("some-priced-model", make_model("p", 10))
+        .block("rate_card", rate_card_of(&["some-priced-model"]));
+    let errors = doc
+        .refusals()
+        .expect_err("a present card silent about a configured model refuses boot");
     assert_eq!(
         errors,
-        vec![
-            "rate_card is present but 1 configured model has no rate entry (rate_card is \
-             AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
-             Paste these under rate_card and fill in your rates (micro-units per token):\n\n"
-                .to_string()
-                + &llm_stub("claude-opus-4:")
-        ],
+        vec![llm_card_incomplete(1, &[llm_stub("claude-opus-4:")])],
         "the refusal names the unpriced model with a stub"
     );
 }
 
 #[test]
 fn test_validate_absent_card_boots_free_no_refusal() {
-    let cfg = cost_cfg(&["claude-opus-4", "claude-sonnet-4"]);
+    let doc = cost_doc(&["claude-opus-4", "claude-sonnet-4"]);
     assert!(
-        cfg.rate_card.is_none(),
+        doc.document()["pools"].get("rate_card").is_none(),
         "the fixture must start with no rate_card (billing off)"
     );
     assert!(
-        validate(&cfg).is_ok(),
+        doc.refusals().is_ok(),
         "billing off (no rate_card) must NOT refuse boot; got: {:?}",
-        validate(&cfg)
+        doc.refusals()
     );
 }
 
+/// 1.5.5 refused a float rate the card could not hold at validation; the 1.6.0 card is written
+/// exactly (an integer, or a decimal string), so such a rate is refused where it is read, naming the
+/// model, the class and the rate as written.
 #[test]
 fn test_validate_rate_card_refuses_a_rate_the_card_cannot_hold() {
-    for (tier, v) in [
-        ("input_utok", 0.0004),
-        ("output_utok", 0.000_093_13),
-        ("cache_write_utok", 2.0e16),
-        ("input_utok", 0.0005),
-        ("output_utok", 0.0015),
-        ("cache_write_utok", 0.5005),
+    for (class, v) in [
+        ("input", "0.0004"),
+        ("output", "0.00009313"),
+        ("cache_write", "20000000000000000"),
+        ("input", "0.0005"),
+        ("output", "0.0015"),
+        ("cache_write", "0.5005"),
     ] {
-        let mut cfg = cost_cfg(&["m"]);
         let mut entry = priced_entry();
-        match tier {
-            "input_utok" => entry.input_utok = v,
-            "output_utok" => entry.output_utok = v,
-            _ => entry.cache_write_utok = Some(v),
-        }
-        cfg.rate_card = Some(rate_card_for_actual_plane(
-            [("m".to_string(), entry)].into_iter().collect(),
-        ));
-        let errs = validate(&cfg).expect_err("a rate the card cannot hold must refuse boot");
-        let want = format!("rate_card['m'].{tier} = {v} micro-units per token is a rate the card");
+        entry["units"][class] = serde_json::json!(v);
+        let errs = cost_doc(&["m"])
+            .block("rate_card", serde_json::json!({ "m": entry }))
+            .refusals()
+            .expect_err("a rate the card cannot hold must refuse boot");
         assert!(
-            errs.iter().any(|e| e.contains(&want)),
-            "must name the model, class and rate ({want}): {errs:?}"
+            errs.iter().any(|e| e.contains("rate_card")
+                && e.contains("'m'")
+                && e.contains(class)
+                && e.contains(&format!("`{v}` micro-units per unit"))),
+            "must name the model, class and rate ({class} = {v}): {errs:?}"
         );
     }
 
-    let mut cfg = cost_cfg(&["m"]);
     let mut entry = priced_entry();
-    entry.input_utok = 0.001;
-    entry.cache_read_utok = 0.0;
-    cfg.rate_card = Some(rate_card_for_actual_plane(
-        [("m".to_string(), entry)].into_iter().collect(),
-    ));
-    assert!(validate(&cfg).is_ok(), "{:?}", validate(&cfg));
+    entry["units"]["input"] = serde_json::json!("0.001");
+    entry["units"]["cache_read"] = serde_json::json!(0);
+    let doc = cost_doc(&["m"]).block("rate_card", serde_json::json!({ "m": entry }));
+    assert!(doc.refusals().is_ok(), "{:?}", doc.refusals());
 }
 
 #[test]
 fn test_validate_rate_card_refuses_naming_every_missing_model() {
-    let mut cfg = cost_cfg(&["alpha", "long-model-name"]);
-
-    cfg.rate_card = Some(rate_card_for_actual_plane(rate_card_of(&[])));
-    let result = validate(&cfg);
-    let errors = result.expect_err("a present empty card refuses every configured model");
+    let doc = cost_doc(&["alpha", "long-model-name"]).block("rate_card", rate_card_of(&[]));
+    let errors = doc
+        .refusals()
+        .expect_err("a present empty card refuses every configured model");
     assert_eq!(
         errors,
-        vec![
-            "rate_card is present but 2 configured models have no rate entry (rate_card is \
-             AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
-             Paste these under rate_card and fill in your rates (micro-units per token):\n\n"
-                .to_string()
-                + &llm_stub("alpha:          ")
-                + &llm_stub("long-model-name:")
-        ],
+        vec![llm_card_incomplete(
+            2,
+            &[llm_stub("alpha:          "), llm_stub("long-model-name:")]
+        )],
         "the refusal names every missing model, aligned"
     );
 }
 
 #[test]
 fn test_validate_rate_card_keyed_by_config_name_not_upstream() {
-    let mut cfg = cost_cfg(&["smart"]);
-    cfg.models.get_mut("smart").unwrap().upstream_model = Some("gpt-5".to_string());
+    let mut smart = make_model("p", 10);
+    smart["upstream_model"] = serde_json::json!("gpt-5");
+    let doc = Doc::new()
+        .provider("p", proto_a(), "https://api.example.com")
+        .model("smart", smart)
+        .pool("pool1", make_pool(vec![make_member("smart")]));
 
-    cfg.rate_card = Some(rate_card_for_actual_plane(rate_card_of(&["smart"])));
+    let priced = doc.clone().block("rate_card", rate_card_of(&["smart"]));
     assert!(
-        validate(&cfg).is_ok(),
+        priced.refusals().is_ok(),
         "the card is keyed by config model name; got: {:?}",
-        validate(&cfg)
+        priced.refusals()
     );
 
-    cfg.rate_card = Some(rate_card_for_actual_plane(rate_card_of(&["gpt-5"])));
-    let errs = validate(&cfg).expect_err("pricing the upstream name must fail");
+    let errs = doc
+        .block("rate_card", rate_card_of(&["gpt-5"]))
+        .refusals()
+        .expect_err("pricing the upstream name must fail");
     let joined = errs.join("\n");
     assert!(
         joined.contains("smart:"),
         "stub names the config model: {joined}"
     );
     assert!(
-        joined.contains("rate_card names model 'gpt-5'"),
+        joined.contains("pools.rate_card names model 'gpt-5'"),
         "the upstream-keyed entry is flagged unknown: {joined}"
     );
 }
 
+/// 1.5.5 refused NaN, negative and infinite float rates at validation; the 1.6.0 card holds none
+/// of them (no float is read), so each is refused where it is read, and a well-formed `0` is not.
 #[test]
 fn test_validate_rate_card_rejects_nan_and_negative_rates() {
-    let mut cfg = cost_cfg(&["m"]);
-    cfg.rate_card = Some(rate_card_for_actual_plane(
-        std::collections::BTreeMap::from([(
-            "m".to_string(),
-            config::RateEntryCfg {
-                input_utok: f64::NAN,
-                output_utok: -1.0,
-                cache_read_utok: f64::INFINITY,
-                cache_write_utok: Some(0.0),
-                ..Default::default()
-            },
-        )]),
-    ));
-    let errs = validate(&cfg).expect_err("NaN/negative/infinite rates must fail");
-    let joined = errs.join("\n");
-    assert!(joined.contains("rate_card['m'].input_utok"), "{joined}");
-    assert!(joined.contains("rate_card['m'].output_utok"), "{joined}");
-    assert!(
-        joined.contains("rate_card['m'].cache_read_utok"),
-        "{joined}"
-    );
-    assert!(
-        !joined.contains("rate_card['m'].cache_write_utok"),
-        "a well-formed tier (0) must not error: {joined}"
-    );
+    for (class, bad) in [
+        ("input", serde_json::json!("NaN")),
+        ("output", serde_json::json!(-1)),
+        ("cache_read", serde_json::json!("inf")),
+    ] {
+        let mut entry = lane(serde_json::json!({ "cache_write": 0 }));
+        entry["units"][class] = bad.clone();
+        let errs = cost_doc(&["m"])
+            .block("rate_card", serde_json::json!({ "m": entry }))
+            .refusals()
+            .expect_err("NaN/negative/infinite rates must fail");
+        let joined = errs.join("\n");
+        assert!(
+            joined.contains("rate_card") && joined.contains("'m'") && joined.contains(class),
+            "{class} = {bad}: {joined}"
+        );
+        assert!(
+            !joined.contains("cache_write"),
+            "a well-formed tier (0) must not error: {joined}"
+        );
+    }
 }
 
 #[test]
-fn test_rate_card_open_class_grammar_is_exact_and_refuses_a_reserved_class() {
+fn test_rate_card_open_class_grammar_is_exact_and_refuses_a_class_priced_twice() {
     let parse = |y: &str| {
         busbar_contract::yaml::from_str::<std::collections::BTreeMap<String, config::RateEntryCfg>>(
             y,
@@ -3305,15 +3152,18 @@ fn test_rate_card_open_class_grammar_is_exact_and_refuses_a_reserved_class() {
         "deny_unknown_fields stays"
     );
 
-    let mut cfg = cost_cfg(&["m"]);
-    cfg.rate_card = Some(rate_card_for_actual_plane(
-        parse("m: { input_utok: 1, units: { output: 5 } }\n").expect("parses"),
-    ));
-    let joined = validate(&cfg)
-        .expect_err("a reserved class under units: must fail")
+    // One class, one price: a lane writing a token class both as its 1.5.5 field and under
+    // `units` prices it twice, and is refused rather than one figure silently winning.
+    let mut entry = lane(serde_json::json!({ "output": 5 }));
+    entry["input_utok"] = serde_json::json!(1);
+    entry["units"]["input"] = serde_json::json!(2);
+    let joined = cost_doc(&["m"])
+        .block("rate_card", serde_json::json!({ "m": entry }))
+        .refusals()
+        .expect_err("a class priced twice must fail")
         .join("\n");
     assert!(
-        joined.contains("rate_card['m'].units.output names a reserved class"),
+        joined.contains("pools.rate_card['m']") && joined.contains("input"),
         "{joined}"
     );
 }
@@ -3322,28 +3172,19 @@ fn test_rate_card_open_class_grammar_is_exact_and_refuses_a_reserved_class() {
 fn test_validate_all_zero_rate_card_warns_but_does_not_fail() {
     use tracing_subscriber::layer::SubscriberExt as _;
 
-    let mut cfg = cost_cfg(&["priced-model", "free-by-accident"]);
-    let mut card = std::collections::BTreeMap::new();
-    card.insert(
-        "priced-model".to_string(),
-        config::RateEntryCfg {
-            input_utok: 3.0,
-            output_utok: 15.0,
-            cache_read_utok: 0.3,
-            cache_write_utok: Some(3.75),
-            ..Default::default()
-        },
-    );
-
-    card.insert(
-        "free-by-accident".to_string(),
-        config::RateEntryCfg::default(),
-    );
-    cfg.rate_card = Some(rate_card_for_actual_plane(card));
+    let doc = cost_doc(&["priced-model", "free-by-accident"]);
+    let with_card = |free: serde_json::Value| {
+        doc.clone().block(
+            "rate_card",
+            serde_json::json!({ "priced-model": priced_entry(), "free-by-accident": free }),
+        )
+    };
 
     let cap = WarnCapture::default();
     let subscriber = tracing_subscriber::registry().with(cap.clone());
-    let result = tracing::subscriber::with_default(subscriber, || validate(&cfg));
+    let result = tracing::subscriber::with_default(subscriber, || {
+        with_card(lane(serde_json::json!({}))).refusals()
+    });
 
     assert!(
         result.is_ok(),
@@ -3361,21 +3202,16 @@ fn test_validate_all_zero_rate_card_warns_but_does_not_fail() {
         !msgs.iter().any(|m| m.contains("priced-model")),
         "a model with non-zero rates must NOT warn: {msgs:?}"
     );
-    let card = cfg.rate_card.as_mut().expect("the configured rate card");
-    let unit = card["free-by-accident"]
-        .units
-        .keys()
-        .next()
-        .expect("the actual plane declares a non-token billable unit")
-        .clone();
-    card.get_mut("free-by-accident").unwrap().units.insert(
-        unit,
-        serde_json::from_value(serde_json::json!(1)).expect("an exact non-zero unit rate"),
-    );
+    let unit = llm_priced_classes()
+        .into_iter()
+        .find(|class| !busbar_contract::records::RESERVED_UNITS.contains(class))
+        .expect("the actual plane declares a non-token billable unit");
     let paid_units = WarnCapture::default();
     let subscriber = tracing_subscriber::registry().with(paid_units.clone());
-    tracing::subscriber::with_default(subscriber, || validate(&cfg))
-        .expect("a model with a priced non-token unit remains legal");
+    tracing::subscriber::with_default(subscriber, || {
+        with_card(lane(serde_json::json!({ (unit): 1 }))).refusals()
+    })
+    .expect("a model with a priced non-token unit remains legal");
     assert!(
         !paid_units
             .messages()
@@ -3386,23 +3222,25 @@ fn test_validate_all_zero_rate_card_warns_but_does_not_fail() {
     );
 }
 
+/// #77(5), inverted by the 1.6.0 card (docs/configuration.md "Per-plane rate cards"): a lane that
+/// leaves a declared class out leaves it UNPRICED (a warning at boot; `409 unpriced_class` when
+/// usage of it is priced), never a silent zero. Migrate writes the explicit 0 that 1.5.5 billed.
 #[test]
-fn test_validate_rate_card_entry_omitting_a_tier_is_accepted_and_bills_that_class_at_zero() {
-    let mut cfg = cost_cfg(&["claude-sonnet"]);
-
-    let card: std::collections::BTreeMap<String, config::RateEntryCfg> =
-        busbar_contract::yaml::from_str("claude-sonnet:\n  input_utok: 3.0\n  output_utok: 15.0\n")
-            .expect("the two-tier card must parse");
-    cfg.rate_card = Some(rate_card_for_actual_plane(card));
-
+fn test_validate_rate_card_entry_omitting_a_class_is_accepted_and_never_bills_it_at_zero() {
+    let partial: std::collections::BTreeMap<String, config::RateEntryCfg> =
+        busbar_contract::yaml::from_str("claude-sonnet:\n  units: { input: 3, output: 15 }\n")
+            .expect("the two-class card must parse");
+    let doc = cost_doc(&["claude-sonnet"]).block(
+        "rate_card",
+        serde_json::json!({ "claude-sonnet": { "units": { "input": 3, "output": 15 } } }),
+    );
     assert!(
-        validate(&cfg).is_ok(),
-        "WITNESS: boot ACCEPTS a card that leaves two classes unpriced — #77(5) says it must \
-         refuse. If this line starts failing, the refusal has landed and this test should be \
-         inverted, not deleted."
+        doc.refusals().is_ok(),
+        "boot ACCEPTS a card that leaves classes unpriced (each is a warning, not a refusal): {:?}",
+        doc.refusals()
     );
 
-    let micros = |card: &std::collections::BTreeMap<String, config::RateEntryCfg>,
+    let priced = |card: &std::collections::BTreeMap<String, config::RateEntryCfg>,
                   units: &std::collections::BTreeMap<String, u64>| {
         let model = busbar_kernel::cost::CostModel::resolve_parts(
             Some(card),
@@ -3417,27 +3255,27 @@ fn test_validate_rate_card_entry_omitting_a_tier_is_accepted_and_bills_that_clas
             &[entry],
             &busbar_kernel_ledger::cost::History::opening(model.card().clone(), 0),
         )
-        .expect("the model is on the card")
-        .micros_i64()
-        .expect("the fixture fits")
     };
     let a_day_of_cache_reads =
         std::collections::BTreeMap::from([("cache_read".to_string(), 10_000_000u64)]);
-    assert_eq!(
-        micros(cfg.rate_card.as_ref().unwrap(), &a_day_of_cache_reads),
-        0,
-        "the silent zero, measured: ten million cache-read tokens bill at nothing"
+    assert!(
+        priced(&partial, &a_day_of_cache_reads).is_err(),
+        "no silent zero: ten million cache-read tokens on a lane that prices no cache_read are \
+         unpriced, not free"
     );
 
-    let priced: config::RateEntryCfg = busbar_contract::yaml::from_str(
-        "input_utok: 3.0\noutput_utok: 15.0\ncache_read_utok: 0.3\ncache_write_utok: 3.75\n",
+    let full: config::RateEntryCfg = busbar_contract::yaml::from_str(
+        "units: { input: 3, output: 15, cache_read: \"0.3\", cache_write: \"3.75\" }\n",
     )
     .unwrap();
     assert_eq!(
-        micros(
-            &std::collections::BTreeMap::from([("claude-sonnet".to_string(), priced)]),
+        priced(
+            &std::collections::BTreeMap::from([("claude-sonnet".to_string(), full)]),
             &a_day_of_cache_reads
-        ),
+        )
+        .expect("the lane prices cache_read")
+        .micros_i64()
+        .expect("the fixture fits"),
         3_000_000,
         "three whole units (1e6 micro-units each) a day is what the silent zero swallowed"
     );
@@ -3445,46 +3283,46 @@ fn test_validate_rate_card_entry_omitting_a_tier_is_accepted_and_bills_that_clas
 
 #[test]
 fn test_validate_rate_card_entry_with_explicit_zero_tiers_is_free_not_unpriced() {
-    let mut cfg = cost_cfg(&["claude-sonnet"]);
-    let card: std::collections::BTreeMap<String, config::RateEntryCfg> =
-        busbar_contract::yaml::from_str(
-            "claude-sonnet:\n  input_utok: 3.0\n  output_utok: 15.0\n  cache_read_utok: 0.0\n  \
-         cache_write_utok: 0.0\n",
-        )
-        .expect("the four-tier card must parse");
-    cfg.rate_card = Some(rate_card_for_actual_plane(card));
-
+    let doc = cost_doc(&["claude-sonnet"]).block(
+        "rate_card",
+        serde_json::json!({
+            "claude-sonnet": lane(serde_json::json!({
+                "input": 3, "output": 15, "cache_read": 0, "cache_write": 0
+            }))
+        }),
+    );
     assert!(
-        validate(&cfg).is_ok(),
-        "#77(5): free is an EXPLICIT zero row — a tier the operator WROTE as 0.0 is priced, and \
+        doc.refusals().is_ok(),
+        "#77(5): free is an EXPLICIT zero row — a tier the operator WROTE as 0 is priced, and \
          priced at nothing is legal: {:?}",
-        validate(&cfg).err()
+        doc.refusals().err()
     );
 }
 
 #[test]
 fn test_validate_rate_card_entry_all_four_explicit_zeros_still_only_warns() {
-    let mut cfg = cost_cfg(&["free-on-purpose"]);
-    let card: std::collections::BTreeMap<String, config::RateEntryCfg> =
-        busbar_contract::yaml::from_str(
-            "free-on-purpose:\n  input_utok: 0.0\n  output_utok: 0.0\n  cache_read_utok: 0.0\n  \
-         cache_write_utok: 0.0\n",
-        )
-        .expect("the all-zero card must parse");
-    cfg.rate_card = Some(rate_card_for_actual_plane(card));
+    let doc = cost_doc(&["free-on-purpose"]).block(
+        "rate_card",
+        serde_json::json!({
+            "free-on-purpose": lane(serde_json::json!({
+                "input": 0, "output": 0, "cache_read": 0, "cache_write": 0
+            }))
+        }),
+    );
     assert!(
-        validate(&cfg).is_ok(),
+        doc.refusals().is_ok(),
         "an EXPLICITLY all-zero entry is a deliberate free model: {:?}",
-        validate(&cfg).err()
+        doc.refusals().err()
     );
 }
 
 #[test]
 fn test_validate_allows_a_flat_card_beside_a_plane_with_no_card_of_its_own() {
-    let mut cfg = cost_cfg(&["claude-sonnet"]);
-    cfg.rate_card = Some(rate_card_for_actual_plane(
-        std::collections::BTreeMap::from([("claude-sonnet".to_string(), priced_entry())]),
-    ));
+    let doc = cost_doc(&["claude-sonnet"]).block(
+        "rate_card",
+        serde_json::json!({ "claude-sonnet": priced_entry() }),
+    );
+    let mut cfg = doc.cfg();
     cfg.plane_sections.insert("mcp");
     cfg.endpoint_resources.insert(
         "mcp",
@@ -3497,37 +3335,33 @@ fn test_validate_allows_a_flat_card_beside_a_plane_with_no_card_of_its_own() {
     );
 }
 
+/// A plane card's refusal is said once, on the card's own path: no completeness stub for the lane
+/// it names and no dead-model entry beside it.
 #[test]
 fn test_validate_holds_a_plane_card_to_the_card_shape_and_leaves_the_flat_plane_off() {
-    let mut cfg = cost_cfg(&["claude-sonnet"]);
-    let bad: config::RateEntryCfg =
-        busbar_contract::yaml::from_str("input_utok: -1\n").expect("parses; validation refuses");
-    let good: config::RateEntryCfg = busbar_contract::yaml::from_str("units: { calls: 5 }\n")
-        .expect("an open-class entry parses");
-    let plane_card = std::collections::BTreeMap::from([
-        ("bad-lane".to_string(), bad),
-        ("good-lane".to_string(), good),
-    ]);
-    cfg.rate_card = busbar_kernel_ledger::cost::compose_plane_cards(
-        None,
-        &std::collections::BTreeMap::from([("p".to_string(), plane_card)]),
-    );
-    let errs = validate(&cfg).expect_err("a negative plane rate is refused");
-    assert_eq!(
-        errs,
-        vec![
-            "p.rate_card['bad-lane'].input_utok must be a finite, non-negative number of \
-             micro-units per token (got -1)"
-                .to_string()
-        ],
-        "one error, on the plane card's own path; no flat completeness stub, no dead-model entry"
+    let mut bad = priced_entry();
+    bad["units"]["input"] = serde_json::json!(-1);
+    let errs = cost_doc(&["claude-sonnet"])
+        .block("rate_card", serde_json::json!({ "claude-sonnet": bad }))
+        .refusals()
+        .expect_err("a negative plane rate is refused");
+    assert_eq!(errs.len(), 1, "one error: {errs:?}");
+    assert!(
+        errs[0].contains("pools.rate_card")
+            && errs[0].contains("'claude-sonnet'")
+            && errs[0].contains("a rate cannot be negative (got -1)"),
+        "on the plane card's own path; no flat completeness stub, no dead-model entry: {errs:?}"
     );
 }
 
 #[test]
 fn test_validate_allows_a_non_fallback_plane_when_billing_is_off() {
-    let mut cfg = cost_cfg(&["claude-sonnet"]);
-    assert!(cfg.rate_card.is_none(), "the fixture starts billing-off");
+    let doc = cost_doc(&["claude-sonnet"]);
+    assert!(
+        doc.document()["pools"].get("rate_card").is_none(),
+        "the fixture starts billing-off"
+    );
+    let mut cfg = doc.cfg();
     cfg.plane_sections.insert("mcp");
     cfg.endpoint_resources.insert(
         "mcp",
@@ -3540,20 +3374,32 @@ fn test_validate_allows_a_non_fallback_plane_when_billing_is_off() {
     );
 }
 
+/// The per-request fee is `pools.fees.per_request` (1.5.5 `per_request_fee:`, moved by migrate at
+/// the same figure): a whole number of minor units, so a negative fee, which would credit every
+/// request, is refused where it is read.
 #[test]
 fn test_validate_rejects_negative_per_request_fee() {
-    let mut cfg = cost_cfg(&["m"]);
-    cfg.per_request_fee = -1;
-    let errs = validate(&cfg).expect_err("a negative per_request_fee must fail validation");
+    let errs = cost_doc(&["m"])
+        .block("fees", serde_json::json!({ "per_request": -1 }))
+        .refusals()
+        .expect_err("a negative per_request fee must fail validation");
     assert!(
         errs.iter()
-            .any(|e| e.contains("per_request_fee must be >= 0") && e.contains("-1")),
+            .any(|e| e.contains("per_request") && e.contains("-1")),
         "expected the negative-fee error naming the value; got: {errs:?}"
     );
     for ok in [0, 1, 250] {
-        let mut cfg = cost_cfg(&["m"]);
-        cfg.per_request_fee = ok;
-        assert!(validate(&cfg).is_ok(), "per_request_fee {ok} must validate");
+        let doc = cost_doc(&["m"]).block("fees", serde_json::json!({ "per_request": ok }));
+        assert!(doc.refusals().is_ok(), "per_request {ok} must validate");
+        assert_eq!(
+            doc.cfg()
+                .plane_fees
+                .values()
+                .map(|fees| fees.per_request)
+                .collect::<Vec<_>>(),
+            [ok],
+            "the fee is held at the figure written"
+        );
     }
 }
 
@@ -3727,8 +3573,7 @@ fn auth_with_binding(
 
 #[test]
 fn test_validate_role_binding_module_must_be_in_a_chain() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = Some(auth_with_binding(
         &["keys"],
         "test-idp-double",
@@ -3745,8 +3590,7 @@ fn test_validate_role_binding_module_must_be_in_a_chain() {
         "expected the inactive-module error with the chain paste stub; got: {errs:?}"
     );
 
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = Some(auth_with_binding(
         &["keys"],
         "keys",
@@ -3769,8 +3613,7 @@ fn test_validate_role_binding_group_must_exist() {
         verbs: None,
         plane_grants: Default::default(),
     };
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = Some(auth_with_binding(&["keys"], "keys", "dev", binding.clone()));
     let errs = validate(&cfg).expect_err("a binding to a nonexistent group must fail");
     let joined = errs.join("\n");
@@ -3781,8 +3624,7 @@ fn test_validate_role_binding_group_must_exist() {
         "expected the missing-group error with the paste-ready stub; got: {joined}"
     );
 
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = Some(auth_with_binding(&["keys"], "keys", "dev", binding));
     cfg.groups.insert(
         "squad".to_string(),
@@ -3797,8 +3639,7 @@ fn test_validate_role_binding_group_must_exist() {
 
 #[test]
 fn test_validate_role_binding_reserved_role_name_rejected() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = Some(auth_with_binding(
         &["keys"],
         "keys",
@@ -3816,17 +3657,24 @@ fn test_validate_role_binding_reserved_role_name_rejected() {
     );
 }
 
-fn resolve_yaml(yaml: &str) -> Result<RootCfg, Vec<String>> {
+/// `yaml` read as boot reads config.yaml (the linked grammar).
+fn read_yaml(yaml: &str) -> Result<config::DeployCfg, Vec<String>> {
     crate::dist_root_install::install();
-    let deploy: config::DeployCfg =
-        busbar_contract::yaml::from_str(yaml).expect("the test DeployCfg yaml must parse");
+    config::deploy_from_yaml_str(yaml, &crate::root::boot::axis_test_grammar())
+        .map_err(|e| vec![e.to_string()])
+}
+
+/// `yaml` read and resolved against the fixture catalog's `acme` and the linked provider planes.
+fn resolve_yaml(yaml: &str) -> Result<RootCfg, Vec<String>> {
+    let deploy = read_yaml(yaml)?;
     let def: config::ProviderDef = busbar_contract::yaml::from_str(&format!(
         "protocol: {}\nbase_url: https://api.acme.example.com\nerror_map:\n  \"400\": client_error\n",
         proto_a()
     ))
     .unwrap();
     let defs = HashMap::from([("acme".to_string(), def)]);
-    config::resolve(&deploy, &defs)
+    config::resolve_with_provider_planes(&deploy, &defs, &linked_provider_planes())
+        .map(|resolved| resolved.config)
 }
 
 #[test]
@@ -3840,6 +3688,11 @@ fn test_validate_runs_on_resolved_root_cfg_clean_config() {
         op = config::operator_provider(),
         sha = busbar_kernel::test_hooks::operator::SETTINGS_SHA256,
     );
+    let zero_classes: String = llm_priced_classes()
+        .into_iter()
+        .filter(|class| !["input", "output"].contains(class))
+        .map(|class| format!(", {class}: 0"))
+        .collect();
     let yaml = operator
         + r#"
 listen: "0.0.0.0:8080"
@@ -3855,59 +3708,89 @@ auth:
 providers:
   acme:
     api_key: { env: ACME_API_KEY }
-models:
-  claude:
-    provider: acme
 pools:
+  models:
+    claude:
+      provider: acme
   main:
     members:
       - model: claude
+  rate_card:
+    claude: { units: { input: 3, output: 15"#
+        + &zero_classes
+        + r#" } }
+  fees:
+    per_request: 1
 groups:
   eng:
     limits:
       - { requests: 500, per: minute }
-rate_card:
-  claude: { input_utok: 3.0, output_utok: 15.0 }
-per_request_fee: 1
 store:
   module: memory
 advanced:
   rate_sweep_interval: 256
 "#;
-    let mut cfg = resolve_yaml(&yaml).expect("the clean config must resolve");
-    cfg.rate_card = cfg.rate_card.map(rate_card_for_actual_plane);
+    let cfg = resolve_yaml(&yaml).expect("the clean config must resolve");
     assert!(
         validate(&cfg).is_ok(),
         "the resolved clean config must validate; got: {:?}",
         validate(&cfg)
     );
 
-    assert_eq!(cfg.per_request_fee, 1);
-    assert!(cfg.rate_card.as_ref().unwrap().contains_key("claude"));
+    assert_eq!(
+        cfg.plane_fees
+            .values()
+            .map(|fees| fees.per_request)
+            .collect::<Vec<_>>(),
+        [1],
+        "the llm plane's per-request fee is held at the figure written"
+    );
+    let deploy = read_yaml(&yaml).expect("the clean config reads");
+    assert_eq!(
+        deploy
+            .plane_rate_cards
+            .values()
+            .map(|card| card.keys().cloned().collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        [["claude".to_string()]],
+        "the llm plane's card is read, keyed by the config model name"
+    );
+    assert_eq!(
+        deploy.plane_rate_cards.values().next().expect("the card")["claude"].units["output"]
+            .nanos_per_unit(),
+        15_000,
+        "15 micro-units per output token, exactly"
+    );
     assert!(cfg.groups.contains_key("eng"));
     assert_eq!(cfg.store.as_ref().unwrap().module, "memory");
 }
 
+/// GAP (NEEDS 925): the llm plane refuses a member naming no model of its block in the 1.5.5
+/// sentence (plane-llm `pools_block::the_plane_refuses_what_core_refused`, "pool 'smart' references
+/// unknown model 'nope'"); this case holds that the operator reads that sentence whole on the path
+/// boot and `--validate` take (the plane prefixes its block's name).
 #[test]
 fn test_undefined_pool_member_is_refused_by_validate_in_1_5_5_words() {
     let yaml = r#"
 listen: "0.0.0.0:8080"
 providers: {}
-models: {}
 pools:
+  models: {}
   oracle-unused:
     members:
       - model: nope
 store:
   module: memory
 "#;
-    let cfg = resolve_yaml(yaml).expect(
-        "the resolver must not refuse a pool member nothing defines — the validator owns it",
-    );
-    let errs = validate(&cfg).expect_err("an undefined pool member must still refuse the config");
+    let errs = match resolve_yaml(yaml) {
+        Ok(cfg) => {
+            validate(&cfg).expect_err("an undefined pool member must still refuse the config")
+        }
+        Err(errs) => errs,
+    };
     assert!(
         errs.iter()
-            .any(|e| e == "pool 'oracle-unused' references unknown model 'nope'"),
+            .any(|e| e.contains("pool 'oracle-unused' references unknown model 'nope'")),
         "the 1.5.5 sentence must be the one the operator reads; got: {errs:?}"
     );
 }
@@ -3919,10 +3802,10 @@ listen: "0.0.0.0:8080"
 providers:
   acme:
     api_key: { module: acme-vault, settings: { path: "secret/data/acme#key" } }
-models:
-  claude:
-    provider: acme
 pools:
+  models:
+    claude:
+      provider: acme
   main:
     members:
       - model: claude
@@ -3956,22 +3839,21 @@ auth:
 providers:
   acme:
     api_key: { env: ACME_API_KEY }
-models:
-  claude:
-    provider: acme
-  haiku:
-    provider: acme
 pools:
+  models:
+    claude:
+      provider: acme
+    haiku:
+      provider: acme
   main:
     members:
       - model: claude
+  rate_card:
+    claude: { units: { input: 3, output: 15 } }
 groups:
   frozen:
     limits:
       - { requests: 0, per: minute }
-rate_card:
-  claude: { input_utok: 3.0, output_utok: 15.0 }
-per_request_fee: -5
 store:
   module: ""
 advanced:
@@ -3998,7 +3880,6 @@ advanced:
 
     assert!(joined.contains("groups.frozen"), "{joined}");
 
-    assert!(joined.contains("per_request_fee must be >= 0"), "{joined}");
     assert!(
         joined.contains("store.module must be non-empty"),
         "{joined}"
@@ -4007,19 +3888,27 @@ advanced:
         !joined.contains("advanced.rate_sweep_interval"),
         "the removed key is ignored, not refused: {joined}"
     );
+
+    // The fee is a whole number of minor units in the 1.6.0 block, so a negative one is refused
+    // where it is read, before any of the faults above can be judged.
+    let negative_fee = yaml.replace(
+        "  rate_card:\n",
+        "  fees:\n    per_request: -5\n  rate_card:\n",
+    );
+    let errs = resolve_yaml(&negative_fee).expect_err("a negative per_request fee is refused");
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("per_request") && e.contains("-5")),
+        "{errs:?}"
+    );
 }
 
 #[test]
 fn test_pool_gate_ref_rejects_a_tap() {
-    let mut cfg = hooks_test_cfg();
+    let mut cfg = hooks_doc(&["watcher"]).cfg();
     let mut tap = gate_hook("watcher-plugin", 150);
     tap.kind = config::HookKind::Tap;
     cfg.hooks.insert("watcher".to_string(), tap);
-    cfg.pools
-        .get_mut("p1")
-        .expect("hooks_test_cfg seeds pool p1")
-        .gates
-        .push("watcher".to_string());
     let errs = validate(&cfg).expect_err("a pool referencing a tap in gates: must be rejected");
     assert!(
         errs.iter()
@@ -4030,14 +3919,9 @@ fn test_pool_gate_ref_rejects_a_tap() {
 
 #[test]
 fn test_pool_gate_ref_accepts_a_real_gate() {
-    let mut cfg = hooks_test_cfg();
+    let mut cfg = hooks_doc(&["real-gate"]).cfg();
     cfg.hooks
         .insert("real-gate".to_string(), gate_hook("gate-plugin", 150));
-    cfg.pools
-        .get_mut("p1")
-        .expect("hooks_test_cfg seeds pool p1")
-        .gates
-        .push("real-gate".to_string());
     if let Err(errs) = validate(&cfg) {
         assert!(
             !errs.iter().any(|e| e.contains("must be a gate")),
@@ -4046,25 +3930,9 @@ fn test_pool_gate_ref_accepts_a_real_gate() {
     }
 }
 
-#[test]
-fn test_reasoning_effort_budgets_rejects_a_single_zero_field() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
-
-    cfg.limits.reasoning_effort_budgets = config::ReasoningEffortBudgets {
-        minimal: 1024,
-        low: 0,
-        medium: 4096,
-        high: 8192,
-    };
-    let errs = validate(&cfg).expect_err("a single zero budget field must be rejected");
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("reasoning_effort_budgets entries must be > 0")),
-        "expected the zero-entry error; got: {errs:?}"
-    );
-}
-
+/// A provider's probe durations are core's; a member's attempt cap is core's group grammar; a
+/// model's own attempt cap is the llm plane's (GAP, NEEDS 925: no plane-llm case holds the
+/// over-horizon refusal; this case holds it on the path boot and `--validate` take).
 #[test]
 fn test_validate_refuses_per_lane_durations_past_the_runtime_horizon() {
     let mut providers = HashMap::new();
@@ -4075,19 +3943,32 @@ fn test_validate_refuses_per_lane_durations_past_the_runtime_horizon() {
         timeout_secs: Some(1u64 << 63),
     });
     providers.insert("myprovider".to_string(), provider);
-    let mut models = HashMap::new();
-    let mut model = make_model("myprovider", 1);
-    model.attempt_timeout_ms = Some(u64::MAX);
-    models.insert("m".to_string(), model);
-    let mut member = make_member("m");
-    member.attempt_timeout_ms = Some(MAX_DURATION_MS + 1);
-    let mut pools = HashMap::new();
-    pools.insert("p".to_string(), make_pool(vec![member]));
-    let mut cfg = make_root_cfg(providers, models, pools);
-    let errs = validate(&cfg).expect_err("over-horizon per-lane durations must fail validation");
+    let mut cfg = make_root_cfg(providers);
+    let errs = validate(&cfg).expect_err("over-horizon probe durations must fail validation");
     for needle in [
         "health.interval_secs (946080001) exceeds",
         "health.timeout_secs (9223372036854775808) exceeds",
+    ] {
+        assert!(
+            errs.iter().any(|e| e.contains(needle)),
+            "expected a named refusal containing {needle:?}; got: {errs:?}"
+        );
+    }
+
+    let lanes = |model_ms: u64, member_ms: u64| {
+        let mut model = make_model("myprovider", 1);
+        model["attempt_timeout_ms"] = serde_json::json!(model_ms);
+        let mut member = make_member("m");
+        member["attempt_timeout_ms"] = serde_json::json!(member_ms);
+        Doc::new()
+            .provider("myprovider", proto_a(), "https://api.example.com")
+            .model("m", model)
+            .pool("p", make_pool(vec![member]))
+    };
+    let errs = lanes(u64::MAX, MAX_DURATION_MS + 1)
+        .refusals()
+        .expect_err("over-horizon per-lane durations must fail validation");
+    for needle in [
         "model 'm' has attempt_timeout_ms: 18446744073709551615, above the maximum",
         "member 'm' has attempt_timeout_ms: 946080000001, above the maximum",
     ] {
@@ -4103,12 +3984,16 @@ fn test_validate_refuses_per_lane_durations_past_the_runtime_horizon() {
         interval_secs: Some(MAX_DURATION_SECS),
         timeout_secs: Some(MAX_DURATION_SECS),
     });
-    cfg.models.get_mut("m").expect("model").attempt_timeout_ms = Some(MAX_DURATION_MS);
-    cfg.pools.get_mut("p").expect("pool").members[0].attempt_timeout_ms = Some(MAX_DURATION_MS);
     assert!(
         validate(&cfg).is_ok(),
         "the boundary values must not error: {:?}",
         validate(&cfg)
+    );
+    let boundary = lanes(MAX_DURATION_MS, MAX_DURATION_MS);
+    assert!(
+        boundary.refusals().is_ok(),
+        "the boundary values must not error: {:?}",
+        boundary.refusals()
     );
 }
 
@@ -4119,11 +4004,7 @@ fn an_empty_error_map_is_valid_and_an_unknown_class_word_is_not() {
         p.error_map = error_map;
         let mut providers = HashMap::new();
         providers.insert("p".to_string(), p);
-        let mut models = HashMap::new();
-        models.insert("m".to_string(), make_model("p", 10));
-        let mut pools = HashMap::new();
-        pools.insert("mypool".to_string(), make_pool(vec![make_member("m")]));
-        make_root_cfg(providers, models, pools)
+        make_root_cfg(providers)
     };
     assert!(
         validate(&cfg_with(HashMap::new())).is_ok(),
@@ -4151,7 +4032,7 @@ fn configured_provider_private_origins_do_not_emit_the_retired_global_allowlist_
             "local".to_string(),
             make_provider(proto_a(), base_url, "API_KEY"),
         );
-        let mut cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+        let mut cfg = make_root_cfg(providers);
         cfg.guard.block_private_addresses = true;
         let cap = WarnCapture::default();
         let subscriber = tracing_subscriber::registry().with(cap.clone());
@@ -4171,7 +4052,7 @@ fn configured_provider_private_origins_do_not_emit_the_retired_global_allowlist_
 fn base_url_verdict(base: &str) -> Result<(), Vec<String>> {
     let mut providers = HashMap::new();
     providers.insert("p".to_string(), make_provider(proto_b(), base, "API_KEY"));
-    validate(&make_root_cfg(providers, HashMap::new(), HashMap::new()))
+    validate(&make_root_cfg(providers))
 }
 
 #[test]
@@ -4220,10 +4101,7 @@ fn an_env_placeholder_base_url_skips_the_scheme_check_under_validate_only() {
     let with_unset = |base: &str| {
         let mut providers = HashMap::new();
         providers.insert("p".to_string(), make_provider(proto_b(), base, "API_KEY"));
-        validate_with_unset(
-            &make_root_cfg(providers, HashMap::new(), HashMap::new()),
-            &unset,
-        )
+        validate_with_unset(&make_root_cfg(providers), &unset)
     };
 
     assert!(
@@ -4314,11 +4192,7 @@ fn deferred_oauth_credential_does_not_hide_invalid_endpoint_settings() {
         let mut provider = make_provider(proto_b(), "https://api.example.com", MISSING);
         provider.auth = Some(busbar_contract::yaml::from_str(include_str!("../../../../busbar-kernel/src/config_validate/tests/fixtures/client_credentials_style.yaml")).unwrap());
         provider.token_url = token_url.map(str::to_owned);
-        let cfg = make_root_cfg(
-            HashMap::from([("deferred".into(), provider)]),
-            HashMap::new(),
-            HashMap::new(),
-        );
+        let cfg = make_root_cfg(HashMap::from([("deferred".into(), provider)]));
         let result = validate_with_unset(&cfg, &[MISSING.into()]);
         if let Some(expected) = expected {
             let errors =
@@ -4359,24 +4233,17 @@ fn source_role(role: &str, value: impl AsRef<str>) -> config::SecretRef {
 }
 
 /// A pool whose two members speak two shipped dialects: the semantic pass advises once per pass.
-fn heterogeneous_pool_cfg(extra_members: &[&str]) -> RootCfg {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "pa".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
-    providers.insert(
-        "pb".to_string(),
-        make_provider(proto_b(), "https://api-b.example.com", "API_KEY"),
-    );
-    let mut models = HashMap::new();
-    models.insert("ma".to_string(), make_model("pa", 10));
-    models.insert("mb".to_string(), make_model("pb", 10));
-    let mut members = vec![make_member("ma"), make_member("mb")];
-    members.extend(extra_members.iter().copied().map(make_member));
-    let mut pools = HashMap::new();
-    pools.insert("mixed".to_string(), make_pool(members));
-    make_root_cfg(providers, models, pools)
+fn heterogeneous_pool_cfg() -> RootCfg {
+    Doc::new()
+        .provider("pa", proto_a(), "https://api.example.com")
+        .provider("pb", proto_b(), "https://api-b.example.com")
+        .model("ma", make_model("pa", 10))
+        .model("mb", make_model("pb", 10))
+        .pool(
+            "mixed",
+            make_pool(vec![make_member("ma"), make_member("mb")]),
+        )
+        .cfg()
 }
 
 /// Runs `f` under a WARN capture and returns its result with the heterogeneous-pool lines.
@@ -4411,7 +4278,7 @@ fn boot_admission_check(cfg: &RootCfg) -> Result<(), Refusal> {
 
 #[test]
 fn boot_narration_is_once_and_admission_outside_boot_still_narrates() {
-    let cfg = heterogeneous_pool_cfg(&[]);
+    let cfg = heterogeneous_pool_cfg();
     assert!(
         validate(&cfg).is_ok(),
         "the heterogeneous fixture is a valid config: {:?}",
@@ -4441,12 +4308,14 @@ fn boot_narration_is_once_and_admission_outside_boot_still_narrates() {
     assert_eq!(judged, Ok(()), "a passing config passes the quiet judge");
     assert_eq!(lines, 0, "a passing gate prints nothing");
 
-    // ... and narrates once when it refuses, so the refusal keeps its advisories.
-    let refused_cfg = heterogeneous_pool_cfg(&["nope"]);
+    // ... and narrates once when it refuses, so the refusal keeps its advisories. The refusal is
+    // core's own (no `auth:` block): a member naming no model of the block no longer resolves.
+    let mut refused_cfg = heterogeneous_pool_cfg();
+    refused_cfg.auth = None;
     let (judged, lines) = heterogeneous_warnings(|| judge_quietly(&refused_cfg));
-    let errors = judged.expect_err("an unknown pool member is refused");
+    let errors = judged.expect_err("a config with no `auth:` block is refused");
     assert!(
-        errors.iter().any(|e| e.contains("unknown model 'nope'")),
+        errors.iter().any(|e| e.contains("no `auth:` block")),
         "the refusal is returned as data: {errors:?}"
     );
     assert_eq!(lines, 1, "a refusing gate advises exactly once");
@@ -4467,8 +4336,7 @@ fn fixture_plaintext() -> busbar_kernel::config::min3::InsecureTransport {
 
 /// A configuration read from `tail` (YAML) as an operator's config.yaml, resolved (#359 SEC-L1 fixtures).
 fn listener_doc(tail: &str) -> Result<RootCfg, Vec<String>> {
-    let text =
-        format!("providers: {{}}\nmodels: {{}}\nauth: {{ chain: [], admin_auth: [] }}\n{tail}");
+    let text = format!("providers: {{}}\nauth: {{ chain: [], admin_auth: [] }}\n{tail}");
     let deploy =
         busbar_kernel::config::deploy_from_yaml_str(&text, &crate::root::boot::axis_test_grammar())
             .map_err(|e| vec![e.to_string()])?;
@@ -4584,7 +4452,7 @@ fn a_listener_acceptance_is_file_only_and_an_overlay_tls_makes_it_inert() {
     );
 
     let text = format!(
-        "providers: {{}}\nmodels: {{}}\nauth: {{ chain: [], admin_auth: [] }}\n\
+        "providers: {{}}\nauth: {{ chain: [], admin_auth: [] }}\n\
          listen_insecure_transport: {{ accept: [plaintext], reason: \"until the cert lands\" }}\n\
          admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback only\" }}\n"
     );
@@ -4592,7 +4460,7 @@ fn a_listener_acceptance_is_file_only_and_an_overlay_tls_makes_it_inert() {
     let mut deploy =
         busbar_kernel::config::deploy_from_yaml_str(&text, &grammar).expect("the file reads");
     let with_tls = busbar_kernel::config::deploy_from_yaml_str(
-        &format!("providers: {{}}\nmodels: {{}}\ntls: {LISTENER_TLS}\n"),
+        &format!("providers: {{}}\ntls: {LISTENER_TLS}\n"),
         &grammar,
     )
     .expect("a TLS document reads");
@@ -4622,8 +4490,7 @@ fn a_listener_acceptance_is_file_only_and_an_overlay_tls_makes_it_inert() {
 /// `auth: { chain: [anonymous] }` serves callers with no credential, and it does so deliberately.
 #[test]
 fn a_config_without_an_auth_block_refuses_rather_than_booting_an_open_relay() {
-    let (providers, models, pools) = valid_maps();
-    let mut cfg = make_root_cfg(providers, models, pools);
+    let mut cfg = make_root_cfg(valid_providers());
     cfg.auth = None;
     let errors =
         validate(&cfg).expect_err("no `auth:` block must refuse, never boot an open relay (PRD-5)");
@@ -4635,20 +4502,22 @@ fn a_config_without_an_auth_block_refuses_rather_than_booting_an_open_relay() {
             && error.contains("no `auth:` block")
             && error.contains("chain: [keys]")
             && error.contains(busbar_kernel::config_validate::OPEN_RELAY_REMEDY)
-            && error.contains("add `auth: { chain: [anonymous] }` explicitly")
             && error.contains("or configure a chain")),
-        "the refusal is coded and gives the one-line remedy: the explicit, audited open relay or a \
+        "the refusal is coded and gives the one-line remedy: the explicit anonymous chain or a \
          configured chain: {errors:?}"
     );
 
-    cfg.auth = Some(config::AuthCfg::default_none());
+    cfg.auth = Some(make_auth_chain(
+        &["anonymous"],
+        busbar_kernel::auth::UpstreamCreds::Own,
+    ));
     let explicit = validate(&cfg);
     assert!(
         explicit
             .as_ref()
             .err()
             .is_none_or(|errors| !errors.iter().any(|error| error.contains(&code))),
-        "an explicit empty chain is the operator's deliberate open posture, not a refusal: \
-         {explicit:?}"
+        "an explicit `chain: [anonymous]` is the operator's deliberate open posture, not a no-auth \
+         refusal: {explicit:?}"
     );
 }
