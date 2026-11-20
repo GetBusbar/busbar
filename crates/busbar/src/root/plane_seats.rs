@@ -1289,15 +1289,25 @@ fn probe_targets(pool: &SeatPool) -> Vec<ProbeTarget> {
 }
 
 /// The breaker cell of each pool the seat walks: a catalog pool's configured block, a section pool's
-/// configured block, else the default cell.
+/// configured block, else the default cell. A plane stating `FB_TRIP_ONLY` in `facts` holds every one
+/// of them to refuse on a trip and nothing less (docs/circuit-breaker.md, "The breaker on the MCP and
+/// A2A planes"): a failure below the trip threshold benches no cell of its seat.
 fn breaker_policy(
     pool: &SeatPool,
     catalog: Option<&CatalogSeat>,
     sections: &BTreeMap<String, ConfiguredSectionPool>,
+    facts: u64,
 ) -> super::adapters::BreakerPolicy {
+    let trip_only = facts & busbar_plugin_abi::plane::FB_TRIP_ONLY != 0;
+    let cell = |configured: Option<&busbar_kernel::config::BreakerCfg>| {
+        let mut cfg = busbar_kernel::store::pool_breaker_cfg(configured);
+        if trip_only {
+            cfg.bench_below_trip_threshold = false;
+        }
+        cfg
+    };
     pool.pools.keys().fold(
-        super::adapters::BreakerPolicy::new()
-            .with_default_cell(busbar_kernel::store::pool_breaker_cfg(None)),
+        super::adapters::BreakerPolicy::new().with_default_cell(cell(None)),
         |policy, name| {
             let configured = catalog
                 .and_then(|catalog| catalog.pools.get(name.as_str()))
@@ -1307,10 +1317,7 @@ fn breaker_policy(
                         .get(name.as_str())
                         .and_then(|section| section.breaker.as_ref())
                 });
-            policy.with_pool(
-                name.as_str(),
-                busbar_kernel::store::pool_breaker_cfg(configured),
-            )
+            policy.with_pool(name.as_str(), cell(configured))
         },
     )
 }
@@ -1397,7 +1404,8 @@ fn breaker_routes(
 /// The seat's egress walk over `table`: its members' needs declared and their anchors sealed, then the walk,
 /// recording into the instance's `retained` breaker.
 /// `stated_ceiling_secs`: the session ceiling the seat's plane states (D_SESSION_CEILING_S, `0` = none),
-/// the same value the listener bounds the seat's upgraded sessions by.
+/// the same value the listener bounds the seat's upgraded sessions by. `facts`: the plane's describe fact bits
+/// (its breaker posture, [`breaker_policy`]).
 fn egress_of(
     instance: &str,
     owner: InstanceId,
@@ -1407,6 +1415,7 @@ fn egress_of(
     sections: &BTreeMap<String, ConfiguredSectionPool>,
     retained: &super::adapters::RetainedBreaker,
     stated_ceiling_secs: u64,
+    facts: u64,
 ) -> Result<busbar_kernel::plane_driver::Egress, String> {
     for member in &pool.members {
         table
@@ -1466,7 +1475,7 @@ fn egress_of(
         .flat_map(|walked| walked.members.iter())
         .map(|member| (member.destination, member.name.as_str().to_owned()))
         .collect();
-    let policy = breaker_policy(pool, catalog, sections);
+    let policy = breaker_policy(pool, catalog, sections, facts);
     let limits = busbar_kernel::config::limits::installed();
     let (hard_down_cooldown_secs, max_honored_retry_after_secs) = limits.as_ref().map_or(
         (
@@ -1781,6 +1790,7 @@ pub(crate) fn compose(
                 configured_sections,
                 retained,
                 busbar_kernel::plane_driver::port::session_ceiling_secs(port.as_ref()),
+                port.facts(),
             )?;
             let walk = PortEgress::new(
                 Arc::new(egress),

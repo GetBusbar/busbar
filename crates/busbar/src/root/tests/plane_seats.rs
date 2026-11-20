@@ -474,6 +474,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
         &BTreeMap::new(),
         &RetainedBreaker::new(),
         0,
+        0,
     )
     .unwrap();
     let held = egress
@@ -776,6 +777,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
         &BTreeMap::new(),
         &RetainedBreaker::new(),
         0,
+        0,
     )
     .expect("the egress composes");
     let declared = table.declared.lock().unwrap().clone();
@@ -860,6 +862,7 @@ fn the_configured_error_body_cap_reaches_both_egress_constructors() {
             &BTreeMap::new(),
             &RetainedBreaker::new(),
             0,
+            0,
         )
         .expect("the egress composes")
         .error_body_max
@@ -901,7 +904,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
     assert_ne!(direct, fast, "the direct route is no named pool");
     let mut pool = SeatPool::of("mcp", &upstreams()).unwrap();
     extend_catalog("mcp", &mut pool, &catalog).unwrap();
-    let policy = breaker_policy(&pool, Some(&catalog), &BTreeMap::new());
+    let policy = breaker_policy(&pool, Some(&catalog), &BTreeMap::new(), 0);
     assert_eq!(
         policy.for_pool(&direct),
         Some(&busbar_kernel::store::pool_breaker_cfg(None)),
@@ -924,6 +927,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
         Some(&catalog),
         &BTreeMap::new(),
         &RetainedBreaker::new(),
+        0,
         0,
     )
     .unwrap();
@@ -1752,7 +1756,7 @@ fn a_planes_pool_breaker_block_is_held_to_the_same_rule_and_carried() {
     // ... and reaches the pool's walk: its cell is the configured one, not the default.
     let mut seat = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &carried["mcp"]).expect("the pool walks");
-    let policy = breaker_policy(&seat, None, &carried["mcp"]);
+    let policy = breaker_policy(&seat, None, &carried["mcp"], 0);
     let configured = busbar_kernel::store::pool_breaker_cfg(Some(&block));
     assert_eq!(policy.for_pool("search"), Some(&configured));
     assert_ne!(configured, busbar_kernel::store::pool_breaker_cfg(None));
@@ -2069,7 +2073,7 @@ fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
     let read = read_pools("mcp", section).expect("the pools read");
     let mut seat = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &read["mcp"]).expect("the pools walk");
-    let policy = breaker_policy(&seat, None, &read["mcp"]);
+    let policy = breaker_policy(&seat, None, &read["mcp"], 0);
     let block = busbar_kernel::config::BreakerCfg {
         base_cooldown_secs: 30,
         max_cooldown_secs: 300,
@@ -2310,6 +2314,7 @@ mod breaker_across_applies {
             catalog,
             &BTreeMap::new(),
             retained,
+            0,
             0,
         )
         .expect("the generation's egress composes")
