@@ -45,24 +45,61 @@ fn mint_ceiling_of_named_pools_refuses_a_grant_of_another_kind() {
     );
     let roles = vec!["app-admin".to_string()];
     let pools = vec![ScopeRef::pool("fast")];
-    let other = MintRequest {
-        grants_other_kinds: true,
-        ..req(&roles, Some(&pools), DAY, true)
-    };
+    let with_other = vec![
+        ScopeRef::pool("fast"),
+        ScopeRef {
+            kind: "mcp_server".to_string(),
+            value: "fast".to_string(),
+        },
+    ];
     let err = policy
-        .check_mint(&other)
+        .check_mint(&req(&roles, Some(&with_other), DAY, true))
         .expect_err("another kind under a pool ceiling must be refused");
     assert!(err.contains("auth.policy.mint_ceilings"), "got: {err}");
+    assert!(err.contains("'mcp_server'"), "the refused kind is named: {err}");
     assert!(policy
         .check_mint(&req(&roles, Some(&pools), DAY, true))
         .is_ok());
     let unceilinged = vec!["someone-else".to_string()];
     assert!(policy
-        .check_mint(&MintRequest {
-            grants_other_kinds: true,
-            ..req(&unceilinged, Some(&pools), DAY, true)
-        })
+        .check_mint(&req(&unceilinged, Some(&with_other), DAY, true))
         .is_ok());
+}
+
+/// One grant grammar: the ceiling judges every scope by its own kind, so a value of another kind
+/// that happens to share a capped value's text is still refused, and the old side flag is not what
+/// refuses it (a request built without it is judged the same).
+#[test]
+fn mint_ceiling_judges_every_scope_by_its_kind() {
+    let policy = role_policy(
+        "app-admin",
+        RoleCeiling {
+            allowed_pools: Some(vec!["fast".to_string()]),
+            ..Default::default()
+        },
+        None,
+    );
+    let roles = vec!["app-admin".to_string()];
+    let agent = vec![ScopeRef {
+        kind: "agent".to_string(),
+        value: "fast".to_string(),
+    }];
+    let err = policy
+        .check_mint(&MintRequest::new(&roles, Some(&agent), DAY, true, None))
+        .expect_err("a kind the ceiling does not name is refused, whatever its value");
+    assert!(err.contains("'agent'"), "got: {err}");
+    assert!(err.contains("pool [fast]"), "the ceiling's caps are listed by kind: {err}");
+
+    let err = policy
+        .check_mint(&MintRequest::new(&roles, None, DAY, true, None))
+        .expect_err("every grant under a capped ceiling is an over-ask");
+    assert!(err.contains("allowed_<kind>s"), "got: {err}");
+
+    let bad = vec![ScopeRef::pool("slow")];
+    let err = policy
+        .check_mint(&MintRequest::new(&roles, Some(&bad), DAY, true, None))
+        .expect_err("a value outside the kind's cap is refused");
+    assert!(err.contains("pool 'slow'"), "the kind and value are named: {err}");
 }
 
 #[test]
