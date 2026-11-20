@@ -169,7 +169,7 @@ fn assert_closes_with_status(answer: &Answer, what: &str) {
 }
 
 #[test]
-fn a_grpc_call_whose_request_ends_in_trailers_is_answered_with_a_grpc_status() {
+fn e2e_a2a_grpc_trailers_call_whose_request_ends_in_trailers_is_answered_with_a_grpc_status() {
     let node = boot("a2a-grpc-trailers");
     let key = node.mint(&json!({ "name": "e2e-a2a-grpc" }));
 
@@ -185,7 +185,7 @@ fn a_grpc_call_whose_request_ends_in_trailers_is_answered_with_a_grpc_status() {
 }
 
 #[test]
-fn a_refused_grpc_call_still_closes_with_a_grpc_status_in_trailers() {
+fn e2e_a2a_grpc_trailers_refused_call_still_closes_with_a_grpc_status_in_trailers() {
     let node = boot("a2a-grpc-refusal");
     let key = node.mint(&json!({ "name": "e2e-a2a-grpc-refusal" }));
 
