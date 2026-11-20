@@ -34,30 +34,32 @@ fn fixture_dir(name: &str) -> PathBuf {
 fn write_configs(dir: &Path, data_port: u16, admin_port: u16) {
     std::fs::write(
         dir.join("providers.yaml"),
-        include_str!("fixtures/mock_provider.yaml"),
+        "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n",
     )
     .unwrap();
+    let digest = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:{data_port}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data_port}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test listener" }}
 admin_listen: "127.0.0.1:{admin_port}"
-store: {{module: memory}}
-admin_require_mtls: false
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test admin listener" }}
+store: {{ module: memory }}
 identity-providers:
-  admin-tokens:
-    module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+  admin-tokens: {{ module: admin-tokens, settings: {{ sha256: "{digest}" }} }}
 auth:
   chain: []
-  admin_auth:
-    - admin-tokens
+  admin_auth: [admin-tokens]
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
 models:
   test-model:
     provider: mock
+llm:
+  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 "#
         ),
     )
