@@ -76,7 +76,7 @@ pub struct PortRoutes {
 /// admin gate. Its one value is the config class's label (`"config"`): a plane may hold its own
 /// verb to the tighter config budget (a trust verb that reaches an operator-named endpoint and
 /// replaces the recorded observation), never loosen one. Absent: the path's class.
-pub const RATE_CLASS_EXTENSION: &str = "x-busbar-rate-class";
+const RATE_CLASS_EXTENSION: &str = "x-busbar-rate-class";
 
 /// One admin route's DECLARED mutation budget class, for the methods whose operation declares it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
