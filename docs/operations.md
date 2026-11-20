@@ -359,11 +359,19 @@ Three things are worth understanding before you scale out:
   store plugin genuinely shares keys and the token ledger across N nodes (but
   NOT the durable audit log - see below), and each node's write-behind flush ships
   ADDITIVE per-(model, tier) token deltas so the store converges on the true fleet
-  totals - but the budget hard
-  cap is still checked from each node's in-memory counters, so between flushes N nodes
-  splitting traffic can admit up to ~N times a configured cap. For a strict single
-  ceiling, run a single instance (scale vertically); the proxy path itself scales
-  horizontally without this caveat.
+  totals. Hard caps (`requests`, `tokens`, `budget`) hold across the **fleet** on any
+  store that is not `memory`: each node admits only against credit it has reserved from
+  the shared store, and the store hands out credit by an atomic conditional write that
+  never lets the fleet's reserved total pass the cap. So N nodes together admit no more
+  than one node would. A node reserves credit in small blocks (about 1/64 of the cap,
+  just what it needs near the cap) before admitting, so most admissions still never
+  touch the store. When a node's block runs out under a burst it answers 429 with
+  `Retry-After: 1` while it reserves more; once the fleet's credit is spent, every node
+  answers 429 until the window rolls. Tokens are still counted when the response lands,
+  so a `tokens` or `budget` cap can be overshot by the tokens of requests already in
+  flight, exactly as on one node. Credit a node reserved but did not spend is returned
+  at graceful shutdown. A node that crashes keeps its unspent credit until the window
+  rolls, so the fleet may admit slightly less than the cap, never more.
 - **The durable audit log takes exactly ONE writer.** Audit sequence numbers are
   allocated in-process, so two nodes sharing a store reach for the same numbers and
   overwrite each other's entries, breaking the hash chain the next boot verifies. A

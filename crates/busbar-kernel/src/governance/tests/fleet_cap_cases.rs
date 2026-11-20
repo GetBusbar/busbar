@@ -7,15 +7,20 @@
 
 use super::*;
 
-/// One node of the fleet: its own governance book over the shared store.
+/// One node of the fleet: its own governance book over the shared store, enforcing its caps
+/// across the fleet as the composition root switches on for a shared store.
 async fn node(store: &Arc<CoreStore>) -> GovState {
-    GovState::new_with_core(store.clone(), None, None)
+    let node = GovState::new_with_core(store.clone(), None, None)
         .await
-        .expect("native Store constructs")
+        .expect("native Store constructs");
+    node.enable_fleet_caps();
+    node
 }
 
-/// One admission on `node`, as a node's data path makes it.
+/// One admission on `node`, as a node's data path makes it: the fleet credit top-up
+/// (`RequestAllocation::prepare_fleet_caps`), then the synchronous admission.
 async fn admit_on(node: &GovState, cm: &CostModel, key: &VirtualKey, now: u64) -> bool {
+    node.prepare_fleet_caps(cm, key, "", now).await;
     node.try_admit(cm, key, "", now).is_ok()
 }
 

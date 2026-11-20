@@ -196,6 +196,7 @@ impl GovState {
             caches,
             concurrent: RwLock::default(),
             budget: Sharded::new(),
+            fleet: Default::default(),
             selected_rates: Arc::new(super::selected_resource::SelectedRates::new()),
             recovery_book: recovery::RecoveryBook::default(),
             correction_claims: claims::AsyncClaimSet::new(),
@@ -1435,6 +1436,31 @@ impl GovState {
                     super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
                 ));
             }
+            // FLEET-EXACT (BUDGET-FLEET-CAP): on a shared store this node also spends only the
+            // credit the fleet granted it. A lease short of fleet credit waits out the window; a
+            // lease this node has yet to top up is retried in a second.
+            if let Err(short) =
+                self.fleet
+                    .check(bucket, map.get(bucket.bucket_id), window, cost, fee)
+            {
+                drop(guards);
+                drop(grant);
+                return Err(crate::cold::governance::state::state_limit_blocked(
+                    bucket.group_name.expect("only group buckets carry caps"),
+                    short.metric,
+                    Some(bucket.window),
+                    bucket.scope,
+                    bucket
+                        .downgrade_to
+                        .filter(|_| short.metric == "budget" && short.exhausted),
+                    if short.exhausted {
+                        super::window_end(bucket.window, now)
+                            .map(|end| end.saturating_sub(now).max(1))
+                    } else {
+                        Some(1)
+                    },
+                ));
+            }
         }
 
         let era = crate::rate_apply::era_at(wall_ms());
@@ -1568,6 +1594,21 @@ impl GovState {
             };
             let window = budget_window(bucket.window, now);
             let cells = self.budget.read(bucket.bucket_id);
+            // FLEET-EXACT (BUDGET-FLEET-CAP): a child is refused once this node's fleet credit
+            // on the budget is spent, as one node refuses it once its own spend reaches the cap.
+            if self
+                .fleet
+                .budget_spent(bucket, cells.get(bucket.bucket_id), window, cost)
+            {
+                return Some(crate::cold::governance::state::state_limit_blocked(
+                    bucket.group_name.expect("only group buckets carry caps"),
+                    "budget",
+                    Some(bucket.window),
+                    bucket.scope,
+                    None,
+                    super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
+                ));
+            }
             let Some(cell) = cells
                 .get(bucket.bucket_id)
                 .filter(|cell| cell.window_start >= window)

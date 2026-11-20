@@ -2362,12 +2362,19 @@ async fn build_app_native(
 
         // The operator credential is the operator row's own instance (OPERATOR-FROM-ADMITTED-AUTH
         // §3.8): core holds no operator token digest.
+        // BUDGET-FLEET-CAP: a store that is not one process's own memory may be shared by
+        // several nodes, so its hard caps are enforced across the fleet.
+        let shared_store =
+            core.info().durability != busbar_contract::persistence::Durability::Ephemeral;
         match governance::GovState::new_with_core(core, None, signer).await {
             Ok(gs) => {
                 let gs = match rules.fee_debt_owner() {
                     Some(owner) => gs.with_fee_debt_owner(owner),
                     None => gs,
                 };
+                if shared_store {
+                    gs.enable_fleet_caps();
+                }
                 gs.install_transition_self_holds(transition_holds);
                 let gs = Arc::new(gs);
 

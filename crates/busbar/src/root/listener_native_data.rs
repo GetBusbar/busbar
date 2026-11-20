@@ -935,6 +935,8 @@ pub(super) async fn prepare_for(
     let mut allocation = NativeDataAllocation::register(authorized)
         .map_err(|_| InputError::Invalid)?
         .with_downgrades(billing.governance());
+    // BUDGET-FLEET-CAP: on a shared store, top up this node's fleet credit before admission.
+    allocation.prepare_fleet_caps().await;
     let classes = seat.driver.usage_classes();
     let fee_units = seat.driver.fee_units();
     let (native_node, unit, ordinary) = node
