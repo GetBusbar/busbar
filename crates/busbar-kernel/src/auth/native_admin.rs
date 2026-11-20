@@ -179,8 +179,18 @@ impl Pending {
         let lease = self
             .invocation
             .handle
-            .admit_current(&self.invocation.selected, self.invocation.id, |_| {
-                self.prepared.authorize(crate::store::now())
+            .admit_current(&self.invocation.selected, self.invocation.id, |app| {
+                let now = crate::store::now();
+                self.prepared.authorize(now)?;
+                // An admin key is re-judged as it stands now: revoked, held, expired, rotated,
+                // deleted or stripped of its `admin` grant since its token verified, it is refused.
+                match self.prepared.core_key() {
+                    None => Ok(()),
+                    Some(core) => match core.standing_in(app, now) {
+                        Ok(key) if key.admin.is_some() => Ok(()),
+                        _ => Err(busbar_plugin_abi::fail::refused::R_POLICY),
+                    },
+                }
             })
             .map_err(|_| AdminCompletionRefused::Unavailable)?;
         match self.prepared.claim_classified().await {
