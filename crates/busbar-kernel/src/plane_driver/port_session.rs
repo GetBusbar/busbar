@@ -1911,8 +1911,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         | Intent::Judge { .. }
                         | Intent::Handle { .. }
                 ) && !super::port_intents::verifies_destination(intent)
-                    && super::port_intents::caller_scoped_write(intent, &answer.lent)
-                        != Some(true)
+                    && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
             }) {
                 Some("the answer states an intent a DATA unit does not drive")
             } else {
