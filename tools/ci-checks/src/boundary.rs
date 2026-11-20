@@ -818,7 +818,12 @@ impl<'ast> Visit<'ast> for ArrivalBranches {
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
-        if node.path.segments.last().is_some_and(|s| s.ident == "matches") {
+        if node
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "matches")
+        {
             if let Ok(scrutinee) = node.parse_body_with(|input: ParseStream| {
                 let scrutinee: Expr = input.parse()?;
                 let _: TokenStream = input.parse()?;
@@ -925,7 +930,10 @@ pub(crate) fn core_file_findings(rel: &str, text: &str, vocab: &Vocab) -> Vec<St
                 "a second chain runner: ",
             );
         }
-        if !ARRIVAL_CODE.iter().any(|path| rel == *path || rel.starts_with(path)) {
+        if !ARRIVAL_CODE
+            .iter()
+            .any(|path| rel == *path || rel.starts_with(path))
+        {
             emit(
                 &mut findings,
                 rel,

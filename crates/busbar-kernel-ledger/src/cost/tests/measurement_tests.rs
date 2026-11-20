@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use crate::cost::{
-    measurement_lane, split_measurement_lane, Author, CardEntryDraft, ClassPrice, History,
+    measurement_lane, split_measurement_lane, Author, PriceEntryDraft, ClassPrice, History,
     LaneClass, RateCard,
 };
 
@@ -95,7 +95,7 @@ fn measurement_changes_preserve_stale_history_and_corrections() {
         .unwrap();
     assert_ne!(old.digest(), new.digest());
     let mut history = History::opening(old, 0);
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 10,
         effective_until: None,
         card: new,

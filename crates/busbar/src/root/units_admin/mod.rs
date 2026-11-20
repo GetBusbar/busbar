@@ -1357,7 +1357,7 @@ async fn amend_rate_history_effect(
         .await
         .map_err(|refused| match refused {
             crate::root::kernel::AmendRefused::NoHistory => GovernanceError::NotFound,
-            crate::root::kernel::AmendRefused::NoSoleCard => GovernanceError::Validation,
+            crate::root::kernel::AmendRefused::NoSolePriceTable => GovernanceError::Validation,
             crate::root::kernel::AmendRefused::CutsRow(boundary) => {
                 tracing::warn!(
                     boundary,

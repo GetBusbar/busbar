@@ -84,8 +84,8 @@ pub fn register_stores() {
         // WP3 step 2: the native secret images, through custody; their set is the images prepare's.
         secret_axis: Some(&crate::root::native_secrets::NATIVE),
 
-        rate_apply: Some(&crate::root::kernel::CardRepricer),
-        rate_epoch: Some(&crate::root::kernel::CardRepricer),
+        rate_apply: Some(&crate::root::kernel::PriceTableRepricer),
+        rate_epoch: Some(&crate::root::kernel::PriceTableRepricer),
         export_axis: Some(&crate::root::exports::EXPORTS),
         admission: Some(&crate::root::admission::ADMISSION),
         durable: Some(&crate::root::admission::DURABLE),

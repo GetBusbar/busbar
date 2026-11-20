@@ -42,7 +42,7 @@
 //!    cannot hold refuses, never pins. See [`Money::of_nanos`], [`Money::micros_i64`] and
 //!    [`Money::minor_i64`]. The divisor is [`NANOS_PER_CENT`] — THE ONE SCALE, and the only one there
 //!    is.
-//! 4. **Append-only.** A card is never replaced. A price change APPENDS a [`CardEntry`], and a
+//! 4. **Append-only.** A card is never replaced. A price change APPENDS a [`PriceEntry`], and a
 //!    posting prices at whatever [`HistoryView::card_at`] resolves for its own instant, so an edit
 //!    prices what happens after it rather than what happened before it. See [`History::append`].
 //! 5. **Tier.** One multiplier per chain, in basis points, applied once over the summed pre-tier
@@ -82,7 +82,7 @@ mod view;
 /// The exact count type the one function prices — re-exported so a caller driving a
 pub use busbar_contract::count::Count;
 pub use history::{
-    price_era, Author, CardEntry, CardEntryDraft, EntryId, EntryKey, History, HistorySeq,
+    price_era, Author, PriceEntry, PriceEntryDraft, EntryId, EntryKey, History, HistorySeq,
     HistoryView, RawRateEra, ENTRY_ID_LEN, ENTRY_KEY_LEN,
 };
 pub use posting::{

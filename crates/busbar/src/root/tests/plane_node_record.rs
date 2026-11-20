@@ -320,7 +320,7 @@ fn pinned(entries: Vec<(u64, Author)>) -> crate::root::kernel::PinnedHistory {
     let mut history = busbar_kernel_ledger::cost::History::new();
     let mut head = busbar_kernel_ledger::cost::HistorySeq::OPENING;
     for (effective_from, author) in entries {
-        head = history.append(busbar_kernel_ledger::cost::CardEntryDraft {
+        head = history.append(busbar_kernel_ledger::cost::PriceEntryDraft {
             effective_from,
             effective_until: None,
             card: crate::root::kernel::card_from_config(
