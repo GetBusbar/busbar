@@ -391,7 +391,18 @@ async fn a_held_unit_delete_preserves_signed_audit_and_detaches_the_money_driver
         busbar_kernel::teller::Kernel::new().durability_token(),
     );
     let (node_seq, audit) = evidence.find_audit(unit.unit, 7).await.unwrap().unwrap();
-    assert!(audit.key_id.is_some(), "the durable audit line is signed");
+    // SEALING-FIX §3.2: a production line is head-signed (the notary stamps the chain head it
+    // links into), never signed per line; its proof is its chained digest.
+    assert_eq!(
+        audit.record_version(),
+        Some(busbar_kernel_audit::RecordVersion::SignedHead),
+        "the durable audit line is a head-signed chain line"
+    );
+    assert_eq!(
+        busbar_kernel_audit::AuditChain::digest_of(&audit),
+        audit.hash,
+        "the durable audit line proves by its chained digest"
+    );
     let originals = fixture
         .seen
         .journal
@@ -406,6 +417,7 @@ async fn a_held_unit_delete_preserves_signed_audit_and_detaches_the_money_driver
     let flusher = money_driver(&fixture.seen.gov, &clock, &shutdown_tx);
     let (post, seen) = fixture.post(true, Some(flusher), &shutdown_tx, None);
     let drain = seen.drain(clock);
+    coordinate_test(&drain, &shutdown_tx);
     let mut finishing = std::pin::pin!(finish(post, &drain));
     super::tests::until_entered(finishing.as_mut(), &gate).await;
     let code = tokio::time::timeout(SHORT + SLACK, finishing)
