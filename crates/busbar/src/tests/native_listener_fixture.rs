@@ -761,23 +761,37 @@ const MODEL: &str = "fixture-model";
 /// The plane deployment's one pool, the anonymous caller's whole grant.
 const POOL: &str = "fixture";
 
-/// The card the plane deployment states: [`MODEL`] per token, every open class explicit 0, no
-/// flat fee.
+/// A test's card entry `units` (class -> rate) completed with every other open class the linked
+/// llm plane image declares (`D_USAGE_CLASS`), each at an explicit 0. A present card prices every
+/// class its plane declares or is refused at boot (fail closed, #42), so a test that bills only
+/// its own classes states the rest free through this call. The classes are read from the image,
+/// never listed here; a class the test priced keeps its rate.
+pub(crate) fn the_rest_free(units: serde_json::Value) -> serde_json::Value {
+    let serde_json::Value::Object(mut units) = units else {
+        panic!("a card entry's units are a mapping: {units}");
+    };
+    let planes = root::migrate::declared_units(None)
+        .expect("the linked plane images describe the classes they bill");
+    let llm = planes
+        .iter()
+        .find(|plane| plane.instance == LLM_INSTANCE)
+        .expect("the llm plane image is linked");
+    for class in llm.open_classes() {
+        units
+            .entry(class.to_owned())
+            .or_insert_with(|| serde_json::json!(0));
+    }
+    serde_json::Value::Object(units)
+}
+
+/// The card the plane deployment states: [`MODEL`] per token, every other declared class
+/// explicitly free ([`the_rest_free`]), no flat fee.
 fn plane_card() -> RateCard {
     RateCard {
         lanes: serde_json::json!({ MODEL: {
-            "units": {
+            "units": the_rest_free(serde_json::json!({
                 "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000,
-                "search_units": 0, "classifications": 0, "web_fetch_requests": 0,
-                "unitemized_tokens": 0, "images": 0, "audio_ms": 0,
-                "guardrail_automated_reasoning_policies": 0,
-                "guardrail_automated_reasoning_policy_units": 0,
-                "guardrail_content_policy_image_units": 0, "guardrail_content_policy_units": 0,
-                "guardrail_contextual_grounding_policy_units": 0,
-                "guardrail_sensitive_information_policy_free_units": 0,
-                "guardrail_sensitive_information_policy_units": 0,
-                "guardrail_topic_policy_units": 0, "guardrail_word_policy_units": 0,
-            },
+            })),
         } }),
         per_request_fee: 0,
     }
