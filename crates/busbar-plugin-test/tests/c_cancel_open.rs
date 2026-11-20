@@ -178,7 +178,6 @@ static SLOT: AtomicU32 = AtomicU32::new(u32::MAX);
 /// The thread running the watching test. The observer is process-wide, so it records only the blocks this
 /// thread's calls take and return: the pool is shared with every other test of the process, whose blocks are
 /// none of this test's property (this call's buffers are released, zeroed, the lease last).
-static DIAG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static OWNER:OnceLock<std::thread::ThreadId> = OnceLock::new();
 
 /// The pool observer: every block this test's thread takes and returns, in the fixture's trace, each return

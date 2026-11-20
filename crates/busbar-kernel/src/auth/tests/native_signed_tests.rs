@@ -377,9 +377,11 @@ fn the_one_401(refused: SignedRefused) {
     );
 }
 
-async fn refused(ingress: &NativeSignedIngress<Sender>, webhook: &Webhook) -> SignedRefused {
-    ingress
-        .admit(webhook)
+async fn refused(fixture: &Fixture, webhook: &Webhook) -> SignedRefused {
+    let request = fixture.request(webhook);
+    fixture
+        .ingress
+        .admit(&request)
         .await
         .expect_err("the request is refused")
 }
@@ -387,14 +389,18 @@ async fn refused(ingress: &NativeSignedIngress<Sender>, webhook: &Webhook) -> Si
 #[tokio::test]
 async fn a_valid_webhook_is_admitted_and_its_body_is_parsed_only_after_verification() {
     let ingress = ingress();
-    let received = webhook("msg_1", NOW - 5, BODY);
+    let received = ingress.request(&webhook("msg_1", NOW - 5, BODY));
     let parsed = AtomicUsize::new(0);
     let parse = |body: &[u8]| -> busbar_contract::json::Value {
         parsed.fetch_add(1, Ordering::SeqCst);
         busbar_contract::json::parse_value(body).expect("the sender's JSON")
     };
 
-    let verified = ingress.admit(&received).await.expect("a signed webhook");
+    let verified = ingress
+        .ingress
+        .admit(&received)
+        .await
+        .expect("a signed webhook");
     assert_eq!(
         parsed.load(Ordering::SeqCst),
         0,
