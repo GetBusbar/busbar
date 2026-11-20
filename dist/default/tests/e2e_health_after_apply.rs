@@ -392,10 +392,21 @@ fn e2e_health_after_apply_is_200_and_503_only_while_the_upstream_is_down() {
         OUTAGE_BODY,
         "the upstream is down after the apply",
     );
+    // No lane usable: readiness closes too (docs/operations.md: an upstream outage can make
+    // /readyz return 503 while the process is healthy).
+    probe_becomes(
+        data,
+        "/readyz",
+        503,
+        "not ready",
+        "the upstream is down: data readiness",
+    );
 
     // The upstream back: the next probe makes the lane usable again.
     let upstream = Upstream::start(port);
     healthz_becomes(data, 200, "ok", "the upstream is back after the apply");
+    probe_becomes(data, "/readyz", 200, "ok", "the upstream is back: data readiness");
+    probe_becomes(admin, "/readyz", 200, "ok", "the upstream is back: admin readiness");
 
     drop(node);
     drop(upstream);
