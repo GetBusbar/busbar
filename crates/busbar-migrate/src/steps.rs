@@ -193,6 +193,13 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
     };
     migrate_1_6::run(root, template.resolved(), work.facts, work.report)?;
     crate::moves::run(root, &work.facts.moves, work.report)?;
+    crate::body_cap::copy_body_cap(root, work.facts.moves.legacy.as_ref(), work.report)?;
+    crate::signed_routes::bind_signed_route(
+        root,
+        template.resolved(),
+        &work.facts.moves.signed_routes,
+        work.report,
+    )?;
     crate::secret_instances::name_modules(root, work.report)?;
     crate::admin_token::report_operator_tokens(
         template.resolved(),
@@ -223,6 +230,13 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         &mut work.marks,
     )?;
     crate::outbound_1_6::carry_plaintext_providers(
+        root,
+        template.resolved(),
+        &listed,
+        &work.facts.moves,
+        work.report,
+    );
+    crate::outbound_1_6::carry_plaintext_token_urls(
         root,
         template.resolved(),
         &listed,
