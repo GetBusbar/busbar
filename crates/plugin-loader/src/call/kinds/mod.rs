@@ -47,28 +47,6 @@ macro_rules! proxy {
 }
 pub(crate) use proxy;
 
-/// The future of one async method.
-pub trait Chained<'a>:
-    core::future::Future<
-        Output = Result<
-            busbar_plugin_abi::host_side::answer::OwnedAnswer,
-            busbar_plugin_abi::fail::CallError,
-        >,
-    > + Send
-    + 'a
-{
-}
-impl<'a, F> Chained<'a> for F where
-    F: core::future::Future<
-            Output = Result<
-                busbar_plugin_abi::host_side::answer::OwnedAnswer,
-                busbar_plugin_abi::fail::CallError,
-            >,
-        > + Send
-        + 'a
-{
-}
-
 /// The head records against the contract's method table (`LAYOUT.tsv`, column `head`): each number at
 /// its natural alignment from the start of the head, in the table's order. A record that drifts from
 /// the table is a call the plugin's generated reader faults on, so the drift is caught here, with no
@@ -232,7 +210,7 @@ mod layout_tests {
 #[cfg(test)]
 mod against_the_contract {
     use super::*;
-    use crate::call::frame::{Frame, Head, Mono};
+    use crate::call::frame::{Frame, Mono};
     use crate::call::Call;
     use busbar_plugin_abi::types::{Bytes, Pair, Slice, Str};
 
@@ -259,7 +237,7 @@ mod against_the_contract {
     }
 
     /// My frame against the contract's packer, at one clock reading.
-    fn check<H: Head, const T: usize, const B: usize>(
+    fn check<H: zerocopy::IntoBytes + zerocopy::Immutable, const T: usize, const B: usize>(
         frame: &Frame<'_, H, T, B>,
         theirs: impl FnOnce(u64, &mut dyn FnMut(&Call<'_>)),
     ) {
