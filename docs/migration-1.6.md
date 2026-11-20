@@ -231,10 +231,10 @@ The MCP plane refuses to boot behind it.
 
 ### Grants and hooks
 
-The migrator adds `auth.role_bindings.<provider>."*": {}` for non-key providers in `auth.chain`
-that lack that binding. This explicitly preserves access 1.5.5 admitted without a grant and
-prints a warning. Review and narrow it: the empty binding grants every pool without a group
-or budget. Keep any deliberately configured per-role restrictions.
+The migrator adds `auth.role_bindings.<provider>."*": { allowed_pools: ["*"] }` for non-key
+providers in `auth.chain` that lack that binding. This explicitly preserves access 1.5.5 admitted
+without a grant and prints a warning. Review and narrow it: the binding grants every pool without
+a group or budget (a binding that names no `allowed_*` reaches nothing). Keep any deliberately configured per-role restrictions.
 
 Key access is deny by default in 1.6.0: a key or binding reaches only the kinds it is granted, and one
 that states no `allowed_*` reaches nothing. 1.5.5 had only the model plane, so the upgrade gives every
