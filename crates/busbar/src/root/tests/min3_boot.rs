@@ -1044,7 +1044,15 @@ fn a_first_section_of_an_unloaded_plane_is_refused_whole_and_served_after_a_rest
     )
     .unwrap();
     let read = test_plugins::boot_with(&dir, &policy);
-    assert_eq!(read.loadable().len(), 1, "the dropped-in plane is admitted");
+    assert_eq!(
+        read.loadable().len(),
+        1,
+        "the dropped-in plane is admitted: {:?}",
+        read.skipped()
+            .iter()
+            .map(|s| (&s.file, &s.reason))
+            .collect::<Vec<_>>()
+    );
     let section = |items: &[busbar_kernel::config::grammar::Item]| {
         items
             .iter()
