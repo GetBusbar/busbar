@@ -75,12 +75,13 @@ async fn only_explicit_operator_device_clients_can_omit_redirects_and_use_device
         !cfg.clients[0].device_authorization,
         "no implicit permission upgrade"
     );
-    assert!(
-        crate::config::AsIdentity::from_cfg(&cfg, crate::testkit::PUBLIC_URL).is_err()
-    );
+    assert!(crate::config::AsIdentity::from_cfg(&cfg, crate::testkit::PUBLIC_URL).is_err());
     cfg.clients[0].device_authorization = true;
     let identity = crate::testkit::identity(&cfg);
-    assert_eq!(identity.device_authorization_path(), "/device_authorization");
+    assert_eq!(
+        identity.device_authorization_path(),
+        "/device_authorization"
+    );
     assert_eq!(identity.revocation_path(), "/revoke");
     let issuer = build_owner(identity).await.unwrap();
     let client = issuer

@@ -152,11 +152,14 @@ async fn a_whole_proof_for_this_request_is_proven() {
     // claimed `htu` is ignored (RFC 9449 s4.3 (9)).
     let relaxed = key.proof(
         "POST",
-        "HTTPS://GW.EXAMPLE.COM/mcp?cursor=1#top",
+        "HTTPS://GW.EXAMPLE.COM/resource/a?cursor=1#top",
         Some(&ath(&access)),
         now(),
     );
-    assert_eq!(judged(&plane, &access, &relaxed).await, ProofVerdict::Proven);
+    assert_eq!(
+        judged(&plane, &access, &relaxed).await,
+        ProofVerdict::Proven
+    );
 }
 
 #[tokio::test]
@@ -452,21 +455,39 @@ async fn a_token_its_issuer_no_longer_holds_is_refused_with_a_good_proof() {
 }
 
 #[tokio::test]
-async fn the_door_still_judges_a_proof_for_its_own_origin() {
+async fn the_judge_proves_a_bound_token_once_and_only_with_its_proof() {
     let plane = plane().await;
     let key = Key::new();
     let access = token(&plane, Some(&key)).await;
-    let good = key.proof(
-        "GET",
-        &format!("{ISSUER}/stats"),
-        Some(&ath(&access)),
-        now(),
-    );
-    assert!(plane.verify_dpop(at_door(&access, &good)).await);
-    assert!(
-        !plane.verify_dpop(at_door(&access, &good)).await,
+    let url = format!("{ISSUER}/stats");
+    let good = key.proof("GET", &url, Some(&ath(&access)), now());
+    assert!(matches!(
+        judged_whole(&plane, "GET", &url, &access, &good).await,
+        IssuerVerdict::Live(issued) if issued.bound && issued.audience == RESOURCE
+    ));
+    assert_eq!(
+        judged_whole(&plane, "GET", &url, &access, &good).await,
+        IssuerVerdict::Dead,
         "single use, as before"
     );
     let elsewhere = key.proof("GET", RESOURCE, Some(&ath(&access)), now());
-    assert!(!plane.verify_dpop(at_door(&access, &elsewhere)).await);
+    assert_eq!(
+        judged_whole(&plane, "GET", &url, &access, &elsewhere).await,
+        IssuerVerdict::Dead
+    );
+    let bearer = format!("Bearer {access}");
+    assert_eq!(
+        plane
+            .judge("GET", &url, &[("authorization", bearer.as_str())])
+            .await,
+        IssuerVerdict::Dead,
+        "a bound token presented as a bearer, with no proof, is dead"
+    );
+    let unbound = token(&plane, None).await;
+    let proof = key.proof("GET", &url, Some(&ath(&unbound)), now());
+    assert_eq!(
+        judged_whole(&plane, "GET", &url, &unbound, &proof).await,
+        IssuerVerdict::Dead,
+        "an unbound token under the DPoP scheme is dead"
+    );
 }

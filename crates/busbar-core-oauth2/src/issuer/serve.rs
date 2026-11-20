@@ -234,15 +234,13 @@ impl Issuer {
                     token,
                     proof,
                 };
-                let checked = self
-                    .proof_checks(at, now)
-                    .and_then(|proof| {
-                        if proof.jkt == **jkt {
-                            Ok(proof)
-                        } else {
-                            Err(ProofRefused::KeyBinding)
-                        }
-                    });
+                let checked = self.proof_checks(at, now).and_then(|proof| {
+                    if proof.jkt == **jkt {
+                        Ok(proof)
+                    } else {
+                        Err(ProofRefused::KeyBinding)
+                    }
+                });
                 let verdict = match checked {
                     Ok(proof) => self.claim(&proof).await,
                     Err(refused) => ProofVerdict::Refused(refused),

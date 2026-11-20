@@ -35,6 +35,18 @@ pub(crate) fn env_credential(plane: &str, carrier: &str) -> String {
     format!("BUSBAR_{}_{}_CREDENTIAL", word(plane), word(carrier))
 }
 
+/// The audience a line session is admitted under. A presented credential is bound to the stated
+/// resource, and with none stated it is refused (`None`): it cannot be shown to have been issued
+/// for this deployment. A session presenting no credential binds nothing and needs no audience
+/// (`""`): the configured chain alone judges it, so with no auth it runs anonymously.
+pub(crate) fn session_audience(audience: Option<&str>, presented: bool) -> Option<&str> {
+    match (audience, presented) {
+        (Some(resource), _) => Some(resource),
+        (None, false) => Some(""),
+        (None, true) => None,
+    }
+}
+
 pub(crate) async fn session(
     app: Arc<busbar_kernel::state::App>,
     plane: &str,
@@ -45,10 +57,10 @@ pub(crate) async fn session(
     let env = env_credential(plane, carrier);
     let presented = credential.is_some();
 
-    let Some(resource) = audience else {
+    let Some(resource) = session_audience(audience, presented) else {
         let refusal = format!(
-            "this deployment's `{plane}:` block states no canonical resource, so a {carrier} session \
-             has no audience to be bound to."
+            "the credential in {env} cannot be bound to this deployment: its `{plane}:` block states \
+             no canonical resource for a {carrier} session to be bound to."
         );
         return Err(refusal);
     };
