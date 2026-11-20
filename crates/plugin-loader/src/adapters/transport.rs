@@ -28,7 +28,7 @@ use busbar_plugin_abi::transport::{
 use busbar_plugin_abi::types::{Bytes, Status, Str};
 use busbar_plugin_abi::wire::{Breach, Wire};
 
-use crate::call::kinds::transport::{OnSession as _, Pieces, Proxy};
+use crate::call::kinds::transport::{self as session_calls, Pieces, Proxy};
 use crate::call::Mono;
 use crate::instance::ErrorBook;
 use busbar_ports::codec::transport::{decode_offer, encode_keying, encode_path, Offer};
@@ -250,7 +250,7 @@ impl TransportPort for TransportAdapter {
         bytes: &[u8],
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
-        self.call(s, Call::Ingest, sink, |s, out| s.ingest(out, NOW, bytes))
+        self.call(s, Call::Ingest, sink, |s, out| session_calls::ingest(s, out, NOW, bytes))
     }
 
     /// Every piece, E_REFUSE and E_CLOSE included, goes to the framer as handed (§8.7); the answer's shape for
@@ -302,7 +302,7 @@ impl TransportPort for TransportAdapter {
                 end: parts.end,
                 refuse: parts.refuse,
             };
-            s.emit(out, NOW, stream, pieces, arg, credit, parts)
+            session_calls::emit(s, out, NOW, stream, pieces, arg, credit, parts)
         })
     }
 
@@ -311,7 +311,7 @@ impl TransportPort for TransportAdapter {
         s: &mut TransportSession,
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
-        self.call(s, Call::Other, sink, |s, out| s.timer(out, NOW))
+        self.call(s, Call::Other, sink, |s, out| session_calls::timer(s, out, NOW))
     }
 
     fn datagram(
@@ -324,7 +324,7 @@ impl TransportPort for TransportAdapter {
     ) -> Result<(), PortError> {
         let flags = if secured { DG_SECURED } else { 0 };
         self.call(s, Call::Other, sink, |s, out| {
-            s.datagram(out, NOW, path, flags, bytes)
+            session_calls::datagram(s, out, NOW, path, flags, bytes)
         })
     }
 
@@ -340,7 +340,7 @@ impl TransportPort for TransportAdapter {
     ) -> Result<(), PortError> {
         let (code, arg) = event_arg(&ev).map_err(|_| too_big())?;
         self.call(s, Call::Other, sink, |s, out| {
-            s.event(out, NOW, code, arg.as_bytes())
+            session_calls::event(s, out, NOW, code, arg.as_bytes())
         })
     }
 }
