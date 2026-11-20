@@ -356,7 +356,7 @@ async fn seals_exactly_one_record() {
     let mode = Arc::new(std::sync::Mutex::new(Upstream::Answer));
     let (url, upstream_task) = upstream(Arc::clone(&mode)).await;
     let card = RateCard {
-        lanes: serde_json::json!({ MODEL: { "input_utok": 1, "output_utok": 1 } }),
+        lanes: serde_json::json!({ MODEL: { "units": { "input": 1, "output": 1, "cache_read": 0, "cache_write": 1 } } }),
         per_request_fee: PER_REQUEST_FEE,
     };
     with_native_fixture_serving(card, MODEL, &url, |fixture| async move {

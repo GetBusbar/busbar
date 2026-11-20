@@ -996,6 +996,9 @@ pub(super) async fn prepare_for(
             Some(pipe) => pipe.clone(),
             None => sink.clone(),
         };
+        // The walk's route step, kept only when the route headers are on (UD-34).
+        let seen = crate::root::port_mount::route_seen();
+        let client = crate::root::port_mount::seeing(client, seen.as_ref());
         let authority = pending.clone();
         let response_source = lease.storage().clone();
         let mut work = tokio::spawn(async move {
@@ -1130,6 +1133,7 @@ pub(super) async fn prepare_for(
         };
         // Whole, streamed or refused, the answer names its unit (an upstream's own id is replaced).
         crate::root::port_mount::stamp_request_id(response.headers_mut(), unit_id);
+        crate::root::port_mount::stamp_route(response.headers_mut(), route, seen.as_deref());
         if output_authority.is_none() && pending.execution().is_none() {
             return Err(InputError::Invalid);
         }

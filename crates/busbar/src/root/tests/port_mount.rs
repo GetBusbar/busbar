@@ -1339,12 +1339,23 @@ mod native_route_plan {
     /// wrote are no entry and select nothing.
     #[test]
     fn a_model_serving_sections_entries_are_its_models() {
+        use busbar_kernel::config::grammar::{Item, ItemKind, Standing};
         use busbar_kernel::config::{self, Grammar};
         use busbar_kernel::plane_driver::provider_catalog::ProviderPlane;
-        let grammar = Grammar::empty();
+        // ROOT-TERM-CUT: the models are the plane's own, written in its block at `/models/*`.
+        let grammar =
+            Grammar::new(Default::default(), Default::default(), Vec::new()).with_items(vec![
+                Item {
+                    kind: ItemKind::Section,
+                    name: "chat".to_owned(),
+                    module: "stub-chat".to_owned(),
+                    image: "linked".to_owned(),
+                    standing: Standing::Counts,
+                },
+            ]);
         let deploy = config::deploy_from_yaml_str(
-            "providers:\n  p: {api_key: none}\nmodels:\n  m: {provider: p, upstream_model: wire-m}\n  \
-             n: {provider: p, upstream_model: wire-n}\n",
+            "providers:\n  p: {api_key: none}\nchat:\n  models:\n    m: {provider: p, upstream_model: \
+             wire-m}\n    n: {provider: p, upstream_model: wire-n}\n",
             &grammar,
         )
         .unwrap();
@@ -1358,7 +1369,7 @@ mod native_route_plan {
             image: "actual-image".into(),
             dialects: ["wire".to_owned()].into(),
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
-            member_paths: Vec::new(),
+            member_paths: vec!["/models/*".to_owned()],
             group_paths: Vec::new(),
         }];
         let mut resolved = config::resolve_with_provider_planes(&deploy, &defs, &planes).unwrap();

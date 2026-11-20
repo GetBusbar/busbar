@@ -229,11 +229,6 @@ impl Slots {
         self.slots.is_empty()
     }
 
-    /// How many slots the head declares.
-    pub(crate) fn len(&self) -> usize {
-        self.slots.len()
-    }
-
     /// THE PLAINTEXT RULE, checked before the head is emitted and so before any byte of it exists
     /// outside the engine. `secured` = this connection runs connection security to the target (a
     /// tunnel's own TLS to the proxy does not count). `destination_accepts_plaintext` = the route's
