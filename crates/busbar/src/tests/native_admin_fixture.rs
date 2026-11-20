@@ -176,6 +176,10 @@ pub(crate) struct ServedAdmin {
 /// the node, the generation workers, the listeners and every boot owner.
 pub(crate) struct Kept {
     app: Arc<busbar_kernel::state::AppHandle>,
+    /// What every generation of this deployment resolves its configuration from.
+    resolution: Resolution,
+    /// The plugin policy the deployment's document states (what an apply of it reads).
+    plugins: busbar_kernel::config::PluginsCfg,
     book: Option<crate::root::durability::NodeBook>,
     node: Arc<crate::root::plane_node::Node>,
     workers: Arc<crate::root::min3_candidate::Workers>,
@@ -202,6 +206,53 @@ impl Kept {
     /// The App currently published.
     pub(crate) fn current(&self) -> Arc<busbar_kernel::state::App> {
         self.app.load()
+    }
+
+    /// Publish the served deployment's next generation with `edit` applied (a field a test varies:
+    /// its plugin directory, its plugin admission), on the same native listeners, and return it.
+    ///
+    /// The generation is the one an admin apply of the served documents builds: the boot's
+    /// document resolved again under the document's own plugin policy, built over the serving App
+    /// (`build_app_from_config` with it as prior) through the deployment's native candidate
+    /// factory, so it carries native owners of its own (its dormant workers, its listener slots,
+    /// its admin authority bound to its own reserved epoch), and published through the
+    /// configuration publication (`reload_rates_and_swap`), whose worker callback starts those
+    /// workers and retires the serving generation's. Never a clone of the serving App: a clone
+    /// carries the serving generation's native owners, whose workers its own publication already
+    /// started, and the publication callback refuses to start them twice.
+    pub(crate) async fn publish_variant(
+        &self,
+        edit: impl FnOnce(&mut busbar_kernel::state::App),
+    ) -> Arc<busbar_kernel::state::App> {
+        let current = self.app.load();
+        let (mut next, rotation, limits) = Box::pin(busbar_kernel::build_app_from_config(
+            self.resolution.resolve().0,
+            self.plugins.clone(),
+            current.overlay_path.clone(),
+            current.base_hook_names.clone(),
+            current.base_group_names.clone(),
+            (current.config_path.clone(), current.providers_path.clone()),
+            Some(&*current),
+            &current.root_rules,
+        ))
+        .await
+        .expect("build the variant generation through the native candidate factory");
+        assert!(
+            rotation.is_none(),
+            "a variant of the served documents prepares no credential rotation"
+        );
+        edit(&mut next);
+        let next = Arc::new(next);
+        self.app
+            .reload_rates_and_swap(
+                Arc::clone(&next),
+                || Ok(()),
+                limits,
+                "served admin fixture variant",
+            )
+            .await
+            .expect("publish the variant generation");
+        next
     }
 
     /// The money book the application Store bound before activation.
@@ -252,7 +303,8 @@ impl ServedAdmin {
 /// the App built over the Store, its money book bound unless the test binds its own): the
 /// caller may edit that App before [`Prepared::serve`] completes the boot and serves it.
 pub(crate) struct Prepared {
-    deploy: busbar_kernel::config::DeployCfg,
+    resolution: Resolution,
+    plugins: busbar_kernel::config::PluginsCfg,
     cfg: busbar_kernel::config::RootCfg,
     shared: Arc<busbar_plugin_loader::process::ProcessResources>,
     sources: Arc<crate::root::min3_boot::BootstrapSources>,
@@ -264,6 +316,34 @@ pub(crate) struct Prepared {
     /// The limits still to confirm: only when the test binds the rate-card history itself.
     limits: Option<busbar_kernel::InstalledLimits>,
     wrap_admin: Option<Box<dyn FnOnce(axum::Router) -> axum::Router>>,
+}
+
+/// The deployment's one document as boot read it, its provider catalog and the admitted planes'
+/// provider descriptions: the boot and every later generation resolve their configuration here.
+struct Resolution {
+    deploy: busbar_kernel::config::DeployCfg,
+    defs: std::collections::HashMap<String, busbar_kernel::config::ProviderDef>,
+    provider_planes: Vec<busbar_kernel::plane_driver::provider_catalog::ProviderPlane>,
+}
+
+impl Resolution {
+    fn resolve(
+        &self,
+    ) -> (
+        busbar_kernel::config::RootCfg,
+        busbar_kernel::plane_driver::provider_catalog::ProviderCatalogs,
+    ) {
+        let resolved = busbar_kernel::config::resolve_with_provider_planes(
+            &self.deploy,
+            &self.defs,
+            &self.provider_planes,
+        )
+        .expect("the served admin deployment resolves");
+        (
+            crate::root::test_plugins::plaintext_listeners(resolved.config),
+            resolved.catalogs,
+        )
+    }
 }
 
 /// The process's start stage over the staged `plugins` (the linked AND dropped-in images' words,
@@ -329,19 +409,14 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         None => busbar_kernel::config::providers::catalog_from_str("{}\n", &images.grammar)
             .expect("the empty provider catalog parses"),
     };
-    let provider_planes = crate::root::min3_provider_plan::descriptors(&images)
-        .expect("the admitted planes describe their providers");
-    // RootCfg is not Clone (3e5b860ca5): each owner takes its own resolution of the one document.
-    let resolve = || {
-        let resolved =
-            busbar_kernel::config::resolve_with_provider_planes(&deploy, &defs, &provider_planes)
-                .expect("the served admin deployment resolves");
-        (
-            crate::root::test_plugins::plaintext_listeners(resolved.config),
-            resolved.catalogs,
-        )
+    let resolution = Resolution {
+        deploy,
+        defs,
+        provider_planes: crate::root::min3_provider_plan::descriptors(&images)
+            .expect("the admitted planes describe their providers"),
     };
-    let (cfg, catalogs) = resolve();
+    // RootCfg is not Clone (3e5b860ca5): each owner takes its own resolution of the one document.
+    let (cfg, catalogs) = resolution.resolve();
     let module = cfg
         .store
         .as_ref()
@@ -403,9 +478,9 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     ));
     let (mut app, rotation, limits) =
         busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
-            cfg: resolve().0,
+            cfg: resolution.resolve().0,
             judged: None,
-            plugins_cfg: plugins,
+            plugins_cfg: plugins.clone(),
             overlay_path: overlay,
             base_hook_names,
             base_group_names,
@@ -441,7 +516,8 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     (
         app,
         Prepared {
-            deploy,
+            resolution,
+            plugins,
             cfg,
             shared,
             sources,
@@ -464,7 +540,7 @@ impl Prepared {
 
     /// The deployment document as boot read it.
     pub(crate) fn deploy(&self) -> &busbar_kernel::config::DeployCfg {
-        &self.deploy
+        &self.resolution.deploy
     }
 
     /// Serve the admin router wrapped by `wrap` (a layer a test observes its requests through).
@@ -481,7 +557,8 @@ impl Prepared {
     /// back, edited or not) in the production order and serve it on its native listeners.
     pub(crate) async fn serve(self, app: busbar_kernel::state::App) -> ServedAdmin {
         let Self {
-            deploy,
+            resolution,
+            plugins,
             cfg,
             shared,
             sources,
@@ -636,7 +713,7 @@ impl Prepared {
         let admin_router = busbar_kernel::router::build_admin_router_on_with_dispatch_layer(
             &handle,
             body_max,
-            deploy.telemetry.response_headers.server_timing,
+            resolution.deploy.telemetry.response_headers.server_timing,
             crate::root::listener::deferred_dispatch_layer,
         )
         .layer(axum::Extension(probes));
@@ -676,7 +753,7 @@ impl Prepared {
                     as crate::root::durability::notary::FloorHints
             });
             audit.start_notary(
-                deploy.audit.seal_every,
+                resolution.deploy.audit.seal_every,
                 busbar_kernel::governance::drain::DrainClock::new(
                     busbar_kernel::governance::drain::DRAIN_TIMEOUT,
                 ),
@@ -762,6 +839,8 @@ impl Prepared {
             handle: admin_task,
             kept: Kept {
                 app: handle,
+                resolution,
+                plugins,
                 book,
                 node,
                 workers,
