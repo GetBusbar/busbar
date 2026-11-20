@@ -226,6 +226,13 @@ crate::kind! {
         /// then the row's cells in source column order; core's migrate gives it meaning through the declared
         /// legacy map, never through a column order of its own.
             R0_ROW: u8 = 8;
+        /// 1.6 growth: the head of one legacy table, before its R0_ROWs. Key = [9] ‖ TEXT table id. Value cells, in
+        /// order: TEXT table id; INT role (the R0 tag the table's records held in 1.5.5: 1, 5 or 6); INT pk_cells (how
+        /// many key cells follow the table id in each R0_ROW key); then one TEXT per column, the 1.5.5 reference name,
+        /// in the exact order of the R0_ROW value cells. An R0_ROW key is [8] ‖ TEXT table id ‖ PK cells. A row with no
+        /// head, a head with a duplicate name or an unknown role, or a row whose cell count differs from its head is
+        /// refused BOUNDS and nothing is imported. SUMMARY counts per tag 1..=8; heads are not counted.
+            R0_HEAD: u8 = 9;
             M_READ: u64 = 1 << 0;
             M_SCAN: u64 = 1 << 1;
             M_COMMIT: u64 = 1 << 2;
