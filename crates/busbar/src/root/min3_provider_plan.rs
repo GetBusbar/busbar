@@ -280,7 +280,11 @@ pub(crate) fn capture(
         });
     }
     // A provider's acceptance is its connection's own (PV-2): the provider's data dials read it (its catalog
-    // route's `accept`) whether or not an outbound binding toward a token endpoint does too.
+    // route's `accept`) whether or not an outbound binding toward a token endpoint does too. It is never the
+    // acceptance of an identity-providers instance the provider's `auth` names.
+    identity_provider_acceptance_refusal(&cfg.min3.insecure_transport, &selections, &|name| {
+        cfg.identity_providers.contains_key(name)
+    })?;
     Ok(Plan {
         bindings,
         styles: admitted,
@@ -292,9 +296,39 @@ pub(crate) fn capture(
     })
 }
 
+/// BUSBAR-3163: `providers.<p>.insecure_transport` is refused when the provider's `auth` names an
+/// `identity-providers:` instance (`is_instance`; an authored instance wins over a style word of the same name).
+/// That instance dials the token endpoint and reads its own `insecure_transport`; the provider's would widen the
+/// provider's data dials instead of the endpoint the operator meant.
+fn identity_provider_acceptance_refusal(
+    accepted: &busbar_kernel::config::min3::InsecureTransportMap,
+    selections: &BTreeMap<String, ProviderAuthSelection>,
+    is_instance: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
+    for (provider, auth) in selections {
+        let ProviderAuthSelection::Instance(instance) = auth else {
+            continue;
+        };
+        let key: (Box<str>, Box<str>) = (
+            busbar_kernel::config::min3::PROVIDERS_SECTION.into(),
+            provider.as_str().into(),
+        );
+        if is_instance(instance) && accepted.contains_key(&key) {
+            return Err(format!(
+                "BUSBAR-3163: providers.{provider}.insecure_transport is set, but the provider's auth names the \
+                 identity-providers instance '{instance}', which dials the token endpoint and reads its own \
+                 acceptance. Remove providers.{provider}.insecure_transport and write \
+                 identity-providers.{instance}.insecure_transport instead"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The limits an implicit binding opens with, at boot and at `--validate` alike. No config block names an
-/// implicit binding: a catalog-styled `<p>-outbound` takes the provider's own `providers.<p>.insecure_transport`
-/// (loopback token endpoints only, judged at config load); every other one opens with verified TLS only.
+/// implicit binding: a catalog-styled `<p>-outbound` handed the provider's `token_url` takes the provider's own
+/// `providers.<p>.insecure_transport` (loopback token endpoints only, judged at config load); every other one,
+/// a `<p>-outbound` with no `token_url` included, opens with verified TLS only.
 pub(crate) fn implicit_limits(
     cfg: &RootCfg,
     implicit: &busbar_kernel::auth_bindings::ImplicitInstance,
