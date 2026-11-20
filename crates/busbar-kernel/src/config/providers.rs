@@ -158,7 +158,11 @@ pub struct HealthCfg {
 }
 
 /// Provider definition - vetted knowledge shipped in providers.yaml (no keys). Read by [`catalog`]:
-/// its typed keys ([`CATALOG_KEYS`]) here, every other key into [`Self::options`].
+/// its typed keys ([`CATALOG_KEYS`]) here, every other key into [`Self::options`]. The catalog reads the
+/// connection library's one grammar: the destination is `base_url` or `url` (its second spelling, read into
+/// [`Self::base_url`]), or a `command` (an option, so `base_url` is empty); `tls`, `command` and every other
+/// connection key a plane takes are options, judged by the plane that reaches the entry, so a plane that does not
+/// take one refuses it and none is ignored.
 #[derive(Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderDef {
@@ -225,6 +229,8 @@ struct ProviderDefCore {
     #[serde(skip)]
     authored: AuthoredProvider,
     protocol: String,
+    // Required unless the entry states `command`: judged once the whole entry is read (`missing_field`).
+    #[serde(default)]
     base_url: String,
     #[serde(default)]
     error_map: HashMap<String, String>,
@@ -278,6 +284,12 @@ pub struct ProviderDeploy {
     /// Optional active health-probe settings (see ProviderDef::health). Overrides the catalog's
     /// `health` when set; this is the block the shipped `config.yaml` documents under a provider.
     pub health: Option<HealthCfg>,
+    /// The operator's acceptance of plaintext for the provider's own token endpoint (`token_url`), as
+    /// written: the `insecure_transport` of the outbound auth binding core opens for the provider
+    /// (`<p>-outbound`, which no config block names), read by [`super::min3::parse_min3`] and keyed
+    /// (`providers`, `<p>`). Loopback only: refused unless the effective `token_url` is on a loopback
+    /// host (TRANSPORT-SECURITY-POLICY §4, docs/configuration.md "The plaintext rule").
+    pub insecure_transport: Option<busbar_contract::yaml::Value>,
     /// The provider's options: every key of the entry that is not one of
     /// the keys above, under its far end's own wire name (`OpenAI-Organization`, `api-version`,
     /// ...), carried unread into the plane's table. The plane that speaks the provider's dialect
@@ -306,6 +318,8 @@ impl ProviderDeploy {
             auth: &'a Option<ProviderAuth>,
             allow_metadata_hosts: &'a Option<Vec<String>>,
             health: &'a Option<HealthCfg>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            insecure_transport: Option<&'a busbar_contract::yaml::Value>,
         }
         View {
             api_key: self.api_key.authoring(seal),
@@ -320,6 +334,7 @@ impl ProviderDeploy {
             auth: &self.auth,
             allow_metadata_hosts: &self.allow_metadata_hosts,
             health: &self.health,
+            insecure_transport: self.insecure_transport.as_ref(),
         }
     }
 }
@@ -352,6 +367,8 @@ struct ProviderDeployCore {
     allow_metadata_hosts: Option<Vec<String>>,
     #[serde(default)]
     health: Option<HealthCfg>,
+    #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
+    insecure_transport: Option<busbar_contract::yaml::Value>,
     #[serde(skip)]
     options: ProviderTable,
 }
@@ -438,6 +455,11 @@ const NULLABLE_PROVIDER_KEYS: &[&str] = &[
 
 trait AuthoredEntry {
     fn note_authored(&mut self, authored: AuthoredProvider);
+    /// The typed field an entry must write and did not, judged once the whole entry is read, beside the
+    /// keys it carried as options. `None` when nothing is missing.
+    fn missing_field(&self, _options: &ProviderTable) -> Option<&'static str> {
+        None
+    }
 }
 impl AuthoredEntry for ProviderCfg {
     fn note_authored(&mut self, _authored: AuthoredProvider) {}
@@ -445,6 +467,13 @@ impl AuthoredEntry for ProviderCfg {
 impl AuthoredEntry for ProviderDef {
     fn note_authored(&mut self, authored: AuthoredProvider) {
         self.authored = authored;
+    }
+    /// A catalog entry states its one destination, as the connection library reads it: a URL (`base_url`, or
+    /// `url`, its second spelling) or a `command`. Stating neither is refused as 1.5.5 refused it, a missing
+    /// `base_url`.
+    fn missing_field(&self, options: &ProviderTable) -> Option<&'static str> {
+        (!self.authored.keys.contains(URL_ALIAS) && !options.contains_key(LIBRARY_COMMAND_KEY))
+            .then_some(URL_ALIAS)
     }
 }
 impl AuthoredEntry for ProviderDeploy {
@@ -539,6 +568,7 @@ pub const DEPLOY_KEYS: &[&str] = &[
     "auth",
     "allow_metadata_hosts",
     "health",
+    "insecure_transport",
 ];
 
 pub fn deployments<'de, D: serde::Deserializer<'de>>(
@@ -708,7 +738,7 @@ pub fn catalog_from_str(
 }
 
 macro_rules! provider_entry {
-    ($ty:ident, $core:ident, $keys:ident, $form:ident) => {
+    ($ty:ident, $core:ident, $keys:ident, $aliases:ident) => {
         impl<'de> Deserialize<'de> for $ty {
             fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
                 struct EntryVisitor;
@@ -727,12 +757,17 @@ macro_rules! provider_entry {
                             serde::de::value::MapAccessDeserializer::new(OptionsAside {
                                 inner: map,
                                 keys: $keys,
+                                aliases: $aliases,
+                                aliased: Vec::new(),
                                 options: &mut options,
                                 authored: &mut authored,
                                 current: None,
                             }),
                         )?;
                         entry.note_authored(authored);
+                        if let Some(field) = entry.missing_field(&options) {
+                            return Err(<A::Error as serde::de::Error>::missing_field(field));
+                        }
                         entry.options = options;
                         Ok(entry)
                     }
@@ -756,9 +791,17 @@ macro_rules! provider_entry {
     };
 }
 
-provider_entry!(ProviderCfg, ProviderCfgCore, ENTRY_KEYS, Entry);
-provider_entry!(ProviderDef, ProviderDefCore, CATALOG_KEYS, Catalog);
-provider_entry!(ProviderDeploy, ProviderDeployCore, DEPLOY_KEYS, Deployment);
+provider_entry!(ProviderCfg, ProviderCfgCore, ENTRY_KEYS, NO_ALIASES);
+provider_entry!(ProviderDef, ProviderDefCore, CATALOG_KEYS, CATALOG_ALIASES);
+provider_entry!(ProviderDeploy, ProviderDeployCore, DEPLOY_KEYS, NO_ALIASES);
+
+/// A form that reads every key under one spelling.
+const NO_ALIASES: &[(&str, &str)] = &[];
+
+/// The second spellings the catalog reads, each as (written, typed key): the connection library's one grammar
+/// (`url` is the destination, `base_url` its second spelling), so an entry written either way is one catalog
+/// entry. Writing both is refused.
+const CATALOG_ALIASES: &[(&str, &str)] = &[("url", URL_ALIAS)];
 
 const ENTRY_KEYS: &[&str] = &[
     "protocol",
@@ -778,6 +821,10 @@ const ENTRY_KEYS: &[&str] = &[
 struct OptionsAside<'a, A> {
     inner: A,
     keys: &'static [&'static str],
+    /// (written, typed key) second spellings: the written key is read as the typed one.
+    aliases: &'static [(&'static str, &'static str)],
+    /// The typed keys written under a second spelling, so writing both spellings is refused.
+    aliased: Vec<&'static str>,
     options: &'a mut ProviderTable,
     authored: &'a mut AuthoredProvider,
     current: Option<String>,
@@ -792,8 +839,27 @@ impl<'de, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de> for OptionsAsi
     ) -> Result<Option<K::Value>, A::Error> {
         use serde::de::{Error, IntoDeserializer};
         loop {
-            let Some(key) = self.inner.next_key::<String>()? else {
+            let Some(written) = self.inner.next_key::<String>()? else {
                 return Ok(None);
+            };
+            let key = match self.aliases.iter().find(|(alias, _)| *alias == written) {
+                Some((alias, typed)) => {
+                    if self.authored.keys.contains(*typed) {
+                        return Err(<A::Error as Error>::custom(two_spellings(alias, typed)));
+                    }
+                    self.aliased.push(*typed);
+                    (*typed).to_owned()
+                }
+                None => {
+                    if let Some((alias, typed)) = self
+                        .aliases
+                        .iter()
+                        .find(|(_, typed)| *typed == written && self.aliased.contains(typed))
+                    {
+                        return Err(<A::Error as Error>::custom(two_spellings(alias, typed)));
+                    }
+                    written
+                }
             };
             self.authored.keys.insert(key.clone());
             if self.keys.contains(&key.as_str()) {
@@ -832,6 +898,11 @@ impl<'de, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de> for OptionsAsi
             self.inner.next_value_seed(seed)
         }
     }
+}
+
+/// The refusal for an entry writing a key under both of its spellings: one destination, two answers.
+fn two_spellings(alias: &str, typed: &str) -> String {
+    format!("writes both `{alias}` and `{typed}`, two spellings of its one destination; keep one")
 }
 
 // Observe the outer optional field without rebuilding its value: YAML's typed errors,
@@ -1232,6 +1303,7 @@ impl std::fmt::Debug for ProviderDeploy {
             auth,
             allow_metadata_hosts,
             health,
+            insecure_transport,
             options,
             ..
         } = self;
@@ -1248,6 +1320,7 @@ impl std::fmt::Debug for ProviderDeploy {
             .field("auth", auth)
             .field("allow_metadata_hosts", allow_metadata_hosts)
             .field("health", health)
+            .field("insecure_transport", insecure_transport)
             .field("options", &options.keys().collect::<Vec<_>>())
             .finish()
     }
@@ -1383,7 +1456,7 @@ pub const LIBRARY_CORE_KEYS: &[&str] = &[
     LIBRARY_PROTOCOL_KEY,
     "url",
     "base_url",
-    "command",
+    LIBRARY_COMMAND_KEY,
     "auth",
     "tls",
     "allow_private",
@@ -1399,18 +1472,21 @@ pub const LIBRARY_REFERENCE_KEY: &str = "provider";
 /// The key naming the dialect an entry speaks, and so the plane that owns it.
 pub const LIBRARY_PROTOCOL_KEY: &str = "protocol";
 
+/// The key stating a connection's destination as a local command instead of a URL.
+pub const LIBRARY_COMMAND_KEY: &str = "command";
+
 /// The second spelling of `url` a library entry may use.
 const URL_ALIAS: &str = "base_url";
 
 /// The entry's credential: a secret reference core resolves and hands only to the outbound auth instance its
 /// `auth` binds (a style word resolved to the declaring auth image, D_OUTBOUND_STYLE, or a configured instance).
 /// Core's, never a plane's: the 1.5.5 entry format is unchanged (DESIGN-REVIEW E06-C1).
-pub const LIBRARY_CREDENTIAL_KEY: &str = "api_key";
+const LIBRARY_CREDENTIAL_KEY: &str = "api_key";
 
 /// The keys a providers catalog file (`providers.yaml`, or the file `providers_file:` names) never states: the
 /// credential and the operator's consent. They are written in the operator's own document only, so a catalog
 /// update can never bind a credential or consent to a destination by itself.
-pub const CATALOG_REFUSED_KEYS: &[&str] = &[
+const CATALOG_REFUSED_KEYS: &[&str] = &[
     LIBRARY_CREDENTIAL_KEY,
     "insecure_transport",
     "allow_private",
@@ -1799,7 +1875,7 @@ pub fn judge_library(
 /// The refusal for a catalog file stating `key` in entry `name`: the credential and the consent keys are the
 /// operator's document's alone. Names the file and the key, never the value.
 #[must_use]
-pub fn catalog_key_refusal(file: &str, name: &str, key: &str) -> String {
+fn catalog_key_refusal(file: &str, name: &str, key: &str) -> String {
     format!(
         "{file}: `{name}.{key}`: a providers catalog states endpoints only; `api_key`, `allow_private` and \
          `insecure_transport` are written under `providers.{name}` in config.yaml"
@@ -1951,7 +2027,7 @@ pub fn overlay_library(
 /// One entry: the operator's `over` laid on its shipped `base` key by key. The operator's key wins, an explicit
 /// `null` unsets the default, and two string-to-string maps merge member by member. Generic: no key is named.
 #[must_use]
-pub fn overlay_entry(
+fn overlay_entry(
     base: Option<&busbar_contract::json::Map>,
     over: &busbar_contract::json::Map,
 ) -> busbar_contract::json::Map {
