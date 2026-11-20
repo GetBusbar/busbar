@@ -131,7 +131,8 @@ fn a_1_5_5_config_with_no_auth_block_is_reported_and_left_unwritten() {
         assert_eq!(items.len(), 1, "{report:?}");
         assert!(
             items[0].contains("no `auth:` block")
-                && items[0].contains("add `auth: { chain: [] }` explicitly to run an open relay")
+                && items[0].contains(busbar_kernel::config_validate::OPEN_RELAY_REMEDY)
+                && items[0].contains("add `auth: { chain: [anonymous] }` explicitly")
                 && items[0].contains("or configure a chain")
                 && items[0].contains("chain: [keys]"),
             "the item gives the boot refusal's remedy: {}",
