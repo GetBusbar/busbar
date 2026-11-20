@@ -3135,6 +3135,119 @@ mod tests {
         assert_eq!(run(Call::Upstream, &r), Err(bad(t::ATTEMPT)));
     }
 
+    fn attempt_of(r: &mut Reply, verdict: u32, class: u32) {
+        let rec = p::AttemptRec {
+            verdict,
+            class,
+            retry_after_s: 0,
+        };
+        r.put_pod_tail(t::ATTEMPT, &rec, b"").unwrap();
+    }
+
+    /// Every item the sink saw under a declaration that names `want_keys` (D_WANT_KEY*), as labels.
+    fn run_wanting(
+        call: Call,
+        want_keys: &[Box<str>],
+        r: &Reply,
+    ) -> Result<Vec<String>, FaultReason> {
+        let mut seen = Vec::new();
+        decode_answer(
+            call,
+            true,
+            Declaration::legacy().with_wants(want_keys),
+            None,
+            None,
+            Records::new(r.as_bytes()),
+            &mut |o: PlaneOut<'_>| seen.push(label(&o)),
+        )?;
+        Ok(seen)
+    }
+
+    /// 1.6 growth (plane.rs FC_RETRY_ELSEWHERE, FC_MEMBER_DOWN): a plane answer may class its failure as
+    /// either; a class past the last one the contract names is still malformed.
+    #[test]
+    fn the_retry_elsewhere_and_member_down_classes_load_and_a_class_past_them_refuses() {
+        for class in [p::FC_RETRY_ELSEWHERE, p::FC_MEMBER_DOWN] {
+            let mut r = Reply::new();
+            attempt_of(&mut r, p::ATT_RETRY, class);
+            assert_eq!(
+                run(Call::Piece(p::FROM_UPSTREAM), &r).unwrap(),
+                ["attempt 2"],
+                "class {class}"
+            );
+        }
+        let mut r = Reply::new();
+        attempt_of(&mut r, p::ATT_RETRY, p::FC_MEMBER_DOWN + 1);
+        assert_eq!(
+            run(Call::Piece(p::FROM_UPSTREAM), &r),
+            Err(FaultReason::BadRecords(RecErr::Size))
+        );
+    }
+
+    /// 1.6 growth (plane.rs W_NEEDS): a need is FACT_TEXT `<want-key>=<decimal u64>` naming a capacity the
+    /// plane declared (D_WANT_KEY); it rides a FORWARD (the first need) or a `piece(FROM_UPSTREAM)` answer
+    /// whose ATTEMPT is FC_RETRY_ELSEWHERE (the raised need). Any other need is malformed or misplaced.
+    #[test]
+    fn a_need_names_a_declared_capacity_and_rides_a_forward_or_a_retry_elsewhere() {
+        let keys: [Box<str>; 1] = [Box::from("window")];
+        let forwarded = |need: &str| {
+            let mut r = Reply::new();
+            forward(&mut r);
+            r.put_fact_text(p::W_NEEDS, need).unwrap();
+            run_wanting(Call::Request, &keys, &r)
+        };
+        assert_eq!(
+            forwarded("window=900").unwrap(),
+            ["forward false", "want 0x107"]
+        );
+        let size = Err(FaultReason::BadRecords(RecErr::Size));
+        for bad in [
+            "other=900",
+            "window=",
+            "=900",
+            "window=9x",
+            "window=+9",
+            "window=-9",
+            "window=18446744073709551616",
+            "window",
+        ] {
+            assert_eq!(forwarded(bad), size, "{bad}");
+        }
+        let mut r = Reply::new();
+        forward(&mut r);
+        r.put_fact(p::W_NEEDS, 900).unwrap();
+        assert_eq!(
+            run_wanting(Call::Request, &keys, &r),
+            size,
+            "a need is text"
+        );
+
+        let raised = |class: u32| {
+            let mut r = Reply::new();
+            attempt_of(&mut r, p::ATT_RETRY, class);
+            r.put_fact_text(p::W_NEEDS, "window=4000").unwrap();
+            run_wanting(Call::Piece(p::FROM_UPSTREAM), &keys, &r)
+        };
+        assert_eq!(
+            raised(p::FC_RETRY_ELSEWHERE).unwrap(),
+            ["attempt 2", "want 0x107"]
+        );
+        assert_eq!(raised(p::FC_SERVER), Err(bad(g::FACT_TEXT)));
+        let mut r = Reply::new();
+        r.put_fact_text(p::W_NEEDS, "window=4000").unwrap();
+        attempt_of(&mut r, p::ATT_RETRY, p::FC_RETRY_ELSEWHERE);
+        assert!(
+            run_wanting(Call::Piece(p::FROM_UPSTREAM), &keys, &r).is_ok(),
+            "the need may come before its ATTEMPT"
+        );
+        let mut r = Reply::new();
+        r.put_fact_text(p::W_NEEDS, "window=4000").unwrap();
+        assert_eq!(
+            run_wanting(Call::Piece(p::FROM_CORE), &keys, &r),
+            Err(bad(g::FACT_TEXT))
+        );
+    }
+
     #[test]
     fn a_failure_text_is_scrubbed_and_only_failed_keeps_its_facts() {
         let scrub = Scrub::from_needles([b"s3cr3t-value".as_slice()]);
