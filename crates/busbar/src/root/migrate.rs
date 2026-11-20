@@ -948,6 +948,10 @@ mod tests;
 #[path = "tests/migrate_moves.rs"]
 mod migrate_moves;
 
+#[cfg(test)]
+#[path = "tests/migrate_plane_carry.rs"]
+mod migrate_plane_carry;
+
 /// Read before canonical instances open, so normalization never overwrites a later operator edit.
 pub(crate) fn normalization_source() -> Result<Option<(PathBuf, SecureString)>, String> {
     if !stamped() {
