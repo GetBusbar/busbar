@@ -127,11 +127,11 @@ impl IdentityProviderCfg {
         seal: &'a busbar_contract::caps::KernelSeal,
     ) -> impl Serialize + 'a {
         #[derive(Serialize)]
-        struct View<'a, F0: Serialize, F1: Serialize, F2: Serialize> {
+        struct View<'a, F0: Serialize, F2: Serialize> {
             module: &'a String,
             max_admin_scope: &'a Option<String>,
             token: F0,
-            browser_login: F1,
+            browser_login: Option<&'a BrowserLoginCfg>,
             settings: F2,
             #[serde(skip_serializing_if = "Option::is_none")]
             insecure_transport: Option<&'a busbar_contract::yaml::Value>,
