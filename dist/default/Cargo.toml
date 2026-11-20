@@ -668,7 +668,7 @@ busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory"
 busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "c510d8994f41417c55a7ce6bb259e7e35329eb9b" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
-busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "096aaef7b8cf901972041a410d2265ca6a05c736" }
+busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "67cc9adef1b770b67ead0d44fbd5f2f921367a25" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header.
 busbar-plane-a2a = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "5b3f6e091a11d8a6471b0a686be3d00374fb2115" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact.
