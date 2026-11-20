@@ -98,6 +98,15 @@ pub(crate) struct AdminReq {
 }
 
 impl CreateKeyReq {
+    /// Deny by default (ARCH-DECISIONS §7): a mint that states no `allowed_*` grant at all
+    /// (`plane_stated`: whether any other kind's member was given) holds none, so the key reaches
+    /// nothing until it is granted. It is stored scoped and empty, never unscoped.
+    fn deny_by_default(&mut self, plane_stated: bool) {
+        if self.allowed_pools.is_none() && !plane_stated {
+            self.allowed_pools = Some(Vec::new());
+        }
+    }
+
     /// Whether this mint asks for an issued credential beside the token.
     fn issues_credential(&self) -> bool {
         !self.issue.is_empty()
@@ -1145,11 +1154,7 @@ async fn create_key_owned(
         }
         req.allowed_pools = Some(Vec::new());
     }
-    // Deny by default (ARCH-DECISIONS §7): a mint that states no `allowed_*` grant holds none, so
-    // the key reaches nothing until it is granted. It is stored scoped and empty, never unscoped.
-    if req.allowed_pools.is_none() && plane_scopes.is_none() {
-        req.allowed_pools = Some(Vec::new());
-    }
+    req.deny_by_default(plane_scopes.is_some());
 
     if req.name.len() > MAX_KEY_NAME_LEN {
         return key_err(

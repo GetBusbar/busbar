@@ -49,7 +49,7 @@ pub enum DataRefused {
     Trailers,
     /// The key does not hold what the request selected (refusal row 10): 403.
     Scope,
-    /// An upgrade route's request does not ask to switch to websocket (§12.27 step 1): 400, to a
+    /// An upgrade route's request does not ask to switch protocols (§12.27 step 1): 400, to a
     /// verified caller.
     NotAnUpgrade,
     /// The listener has no transport that can carry the upgrade (§12.27 step 1): 501, to a verified
