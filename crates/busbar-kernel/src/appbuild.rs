@@ -24,8 +24,9 @@ pub const ENV_CONFIG: &str = "BUSBAR_CONFIG";
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/busbar/config.yaml";
 
-/// The explicit open posture (`auth: { chain: [anonymous] }`) boots bannered. A configuration with no `auth:`
-/// block never reaches here: validation refuses it (#358).
+/// The banner for a chain with no members. An empty chain is refused at load (`EMPTY_CHAIN_REFUSED`: the
+/// open form is `auth: { chain: [anonymous] }`), and a configuration with no `auth:` block is refused by
+/// validation (#358, `OPEN_RELAY_REMEDY`); neither boots.
 pub fn open_relay_banner(chain_empty: bool) -> Option<&'static str> {
     chain_empty.then_some(
         "auth is DISABLED (auth.chain is empty) — busbar is running as an OPEN RELAY; do not run this in production",

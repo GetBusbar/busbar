@@ -205,22 +205,6 @@ pub fn emit<'o>(
     call::on(&mut session.s, EMIT, at, &frame, &[], buf)
 }
 
-/// `emit` on caller-owned fixed storage: one call, no pool, no growth.
-#[allow(clippy::too_many_arguments)]
-pub fn emit_fixed<'o>(
-    session: &mut SessionHandle,
-    buf: &'o mut [u8],
-    at: Mono,
-    stream: u64,
-    pieces: u32,
-    arg: u32,
-    credit: u64,
-    parts: Pieces<'_>,
-) -> Result<(Answer<'o>, usize), CallError> {
-    let frame = emit_frame(stream, pieces, arg, credit, parts);
-    call::on_fixed(&mut session.s, EMIT, at, &frame, &[], buf)
-}
-
 pub fn timer<'o>(
     session: &mut SessionHandle,
     buf: &'o mut PooledOut,

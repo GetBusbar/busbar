@@ -423,13 +423,35 @@ fn judge_with_plugins(
             .as_deref()
             .and_then(|t| parse_policy_ttl("auth.policy.max_ttl", t, &mut errors));
         for (role, ceiling) in &policy.mint_ceilings {
-            if let Some(refusal) = ceiling.allowed_pools.as_deref().and_then(|list| {
-                grant_list_refusal(
-                    &format!("auth.policy.mint_ceilings.{role}.allowed_pools"),
-                    list,
-                )
-            }) {
-                errors.push(coded::config_auth_policy_invalid(refusal).into());
+            for field in ceiling.plane_grants.keys() {
+                if !plane_grant_declared(field) {
+                    errors.push(
+                        coded::config_auth_policy_invalid(format!(
+                            "auth.policy.mint_ceilings.{role}.{field} names no loaded plane's \
+                             grant: a plane grant is `allowed_<root term>`, the root term exactly \
+                             as the plane declares it; remove it, or install the plane it names"
+                        ))
+                        .into(),
+                    );
+                }
+            }
+            let lists = ceiling
+                .allowed_pools
+                .as_deref()
+                .map(|list| ("allowed_pools", list))
+                .into_iter()
+                .chain(
+                    ceiling
+                        .plane_grants
+                        .iter()
+                        .map(|(field, list)| (field.as_str(), list.as_slice())),
+                );
+            for (field, list) in lists {
+                if let Some(refusal) =
+                    grant_list_refusal(&format!("auth.policy.mint_ceilings.{role}.{field}"), list)
+                {
+                    errors.push(coded::config_auth_policy_invalid(refusal).into());
+                }
             }
             if let (Some(block), Some(modes)) = (&policy.binding_modes, &ceiling.binding_modes) {
                 for mode in modes.iter().filter(|m| !block.contains(m)) {
@@ -553,13 +575,7 @@ fn judge_with_plugins(
                 }
 
                 for field in binding.plane_grants.keys() {
-                    let declared =
-                        crate::governance::plane_grant_kinds(field).is_some_and(|kinds| {
-                            kinds
-                                .iter()
-                                .all(|kind| crate::governance::plane_declares_kind(kind))
-                        });
-                    if !declared {
+                    if !plane_grant_declared(field) {
                         errors.push(
                             coded::config_role_binding_invalid(format!(
                                 "role_bindings.{module}.{role}.{field} names no loaded plane's grant: \
@@ -1888,6 +1904,16 @@ impl MetadataPosture {
 /// The metadata denylist judged with no carve-out: `url`'s blocked host, if it names one.
 fn metadata_blocked(url: &str, blocked: &[String]) -> Option<String> {
     ssrf_blocked_host(url, &[], false, blocked)
+}
+
+/// Whether a plane grant field (`allowed_<root term>`, on a role binding or a mint ceiling) names a
+/// loaded plane's grant: the root term is declared and every kind it grants is a declared kind.
+fn plane_grant_declared(field: &str) -> bool {
+    crate::governance::plane_grant_kinds(field).is_some_and(|kinds| {
+        kinds
+            .iter()
+            .all(|kind| crate::governance::plane_declares_kind(kind))
+    })
 }
 
 /// GRANT-SCOPE (ARCH-DECISIONS 7, deny by default): an `allowed_<kind>s` list is absent or `[]` (none of the

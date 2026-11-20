@@ -275,11 +275,12 @@ pub fn plan(
 }
 
 /// Refuses a surface whose routes the router cannot all mount, so the mount never panics. The
-/// router (matchit) holds one path tree. Walking two patterns segment by segment, equal literals
-/// continue, and differing literals, or a literal beside a parameter or catch-all (a literal wins),
-/// diverge without conflict; two parameters of different names, a parameter beside a catch-all, or
-/// two catch-alls conflict. One pattern declared twice is a conflict only when the routes share a
-/// method (distinct methods merge on one path).
+/// router (matchit 0.8) holds one path tree and normalises parameter names before inserting. Walking
+/// two patterns segment by segment with their parameters normalised, equal segments continue, and
+/// differing literals, or a literal beside a parameter or catch-all (a literal wins), diverge without
+/// conflict; a parameter beside a catch-all, or two catch-alls, conflict. Two different patterns that
+/// normalise to one route (they differ only by a parameter's name) conflict. One pattern declared
+/// twice is a conflict only when the routes share a method (distinct methods merge on one path).
 fn refuse_conflicts<'a>(mounted: impl Iterator<Item = &'a Mounted>) -> Result<(), RouteRefused> {
     let seen: Vec<&Mounted> = mounted.collect();
     for (i, a) in seen.iter().enumerate() {
@@ -302,37 +303,56 @@ fn refuse_conflicts<'a>(mounted: impl Iterator<Item = &'a Mounted>) -> Result<()
 
 /// Whether two distinct route patterns collide in the router's path tree (see [`refuse_conflicts`]).
 fn patterns_conflict(a: &str, b: &str) -> bool {
-    enum Seg<'s> {
-        Literal(&'s str),
-        Param(&'s str),
+    enum Seg {
+        Literal(String),
+        Param,
         CatchAll,
     }
-    fn seg(s: &str) -> Seg<'_> {
+    /// One segment with every `{name}` inside it written `{}`, as the router keys it.
+    fn seg(s: &str) -> Seg {
         if s.starts_with("{*") && s.ends_with('}') {
-            Seg::CatchAll
-        } else if s.starts_with('{') && s.ends_with('}') {
-            Seg::Param(s)
+            return Seg::CatchAll;
+        }
+        let mut normal = String::with_capacity(s.len());
+        let mut rest = s;
+        while let Some(open) = rest.find('{') {
+            normal.push_str(&rest[..open]);
+            match rest[open..].find('}') {
+                Some(close) => {
+                    normal.push_str("{}");
+                    rest = &rest[open + close + 1..];
+                }
+                None => {
+                    rest = &rest[open..];
+                    break;
+                }
+            }
+        }
+        normal.push_str(rest);
+        if normal == "{}" {
+            Seg::Param
         } else {
-            Seg::Literal(s)
+            Seg::Literal(normal)
         }
     }
-    for (x, y) in a.split('/').zip(b.split('/')) {
-        match (seg(x), seg(y)) {
-            (Seg::Literal(p), Seg::Literal(q)) => {
-                if p != q {
-                    return false;
+    let (mut x, mut y) = (a.split('/'), b.split('/'));
+    loop {
+        match (x.next(), y.next()) {
+            (Some(p), Some(q)) => match (seg(p), seg(q)) {
+                (Seg::Literal(p), Seg::Literal(q)) => {
+                    if p != q {
+                        return false;
+                    }
                 }
-            }
-            (Seg::Literal(_), _) | (_, Seg::Literal(_)) => return false,
-            (Seg::Param(p), Seg::Param(q)) => {
-                if p != q {
-                    return true;
-                }
-            }
-            _ => return true,
+                (Seg::Literal(_), _) | (_, Seg::Literal(_)) => return false,
+                (Seg::Param, Seg::Param) => {}
+                _ => return true,
+            },
+            // One route once normalised: the two differ only by a parameter's name.
+            (None, None) => return true,
+            _ => return false,
         }
     }
-    false
 }
 
 /// The budget class each of `admin`'s operations declares in the plane's admin fragment `openapi`
