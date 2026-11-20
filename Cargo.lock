@@ -721,10 +721,13 @@ dependencies = [
  "base64 0.22.1",
  "busbar-crypto",
  "busbar-ffi",
+ "busbar-json",
  "busbar-secure",
  "crossbeam-queue",
  "hex",
+ "hyper",
  "percent-encoding",
+ "serde",
  "zerocopy",
  "zeroize",
 ]
