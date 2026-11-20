@@ -514,8 +514,8 @@ pub(crate) struct Configured {
     pub(crate) limits: busbar_plugin_abi::host_side::caller::InstanceLimits,
 }
 
-/// Process capacity and stable configured-instance accounts survive serving generations.
-/// A reopened native runtime ID does not create another capacity allowance.
+/// Process capacity, stable configured-instance accounts and each plane instance's breaker survive
+/// serving generations. A reopened native runtime ID does not create another capacity allowance.
 struct ChannelAccounts {
     process: busbar_kernel::channels::budget::ChannelBudget,
     instances: Mutex<
@@ -524,6 +524,9 @@ struct ChannelAccounts {
             busbar_kernel::channels::budget::InstanceBudget,
         >,
     >,
+    breakers: Mutex<
+        std::collections::BTreeMap<(String, String), Arc<super::adapters::RetainedBreaker>>,
+    >,
 }
 
 impl ChannelAccounts {
@@ -531,7 +534,37 @@ impl ChannelAccounts {
         Self {
             process: busbar_kernel::channels::budget::ChannelBudget::new(),
             instances: Mutex::default(),
+            breakers: Mutex::default(),
         }
+    }
+
+    /// Each configured plane instance's breaker, retained under the same (admitted image identity,
+    /// instance name) as its channel account, so learned health survives an apply
+    /// (docs/admin-api.md: "surviving lanes keep their learned health ... by identity").
+    fn breakers_for_instances(
+        &self,
+        registry: &MinRegistry,
+        configured: &[Configured],
+    ) -> Result<
+        std::collections::BTreeMap<String, Arc<super::adapters::RetainedBreaker>>,
+        String,
+    > {
+        let mut retained = self.breakers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut selected = std::collections::BTreeMap::new();
+        for instance in configured.iter().filter(|one| one.kind == KindCode::Plane) {
+            let identity = registry
+                .identity_of(&instance.identity)
+                .ok_or("breaker plane image is not admitted")?;
+            let breaker = Arc::clone(
+                retained
+                    .entry((identity, instance.name.clone()))
+                    .or_insert_with(|| Arc::new(super::adapters::RetainedBreaker::new())),
+            );
+            if selected.insert(instance.name.clone(), breaker).is_some() {
+                return Err("breaker repeats configured plane name".into());
+            }
+        }
+        Ok(selected)
     }
 
     fn for_instances(
@@ -1201,6 +1234,7 @@ impl Steps<'_> {
             upstreams: self.seat.upstreams.clone(),
             catalogs: self.seat.catalogs.clone(),
             channel_budgets: self.seat.channel_budgets.clone(),
+            breakers: self.seat.breakers.clone(),
             signals: Arc::clone(&self.seat.signals),
             secrets: Arc::new(SpawnCustody(prefix)),
             kernel: Arc::clone(&self.seat.kernel),
@@ -2224,6 +2258,7 @@ pub(super) async fn finish_with_store(
             .collect(),
         catalogs: Default::default(),
         channel_budgets: channel_accounts.for_instances(&built.registry, &instances)?,
+        breakers: channel_accounts.breakers_for_instances(&built.registry, &instances)?,
         signals: Arc::clone(&shared.signals),
         secrets: Arc::new(SpawnCustody(Arc::clone(&prefix))),
         kernel: Arc::new(Kernel::new()),
