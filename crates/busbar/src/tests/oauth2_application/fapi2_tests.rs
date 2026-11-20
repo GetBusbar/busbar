@@ -377,6 +377,9 @@ async fn serve(fapi2: bool) -> Subject {
         "public_url": origin,
         "oauth_as": json::to_value(&cfg.authoring(&busbar_kernel::seal::acquire()))
             .expect("the OAuth config serializes"),
+        // The protected resource the issuer issues for (its audience): an MCP plane instance at
+        // the issuer's origin. With no protected resource the issuer issues nothing.
+        "mcp": { "canonical_uri": origin },
         "providers": {},
         "store": { "module": store_module, "settings": store_settings },
         "plugins": crate::root::test_plugins::config_document(&trusted()),
