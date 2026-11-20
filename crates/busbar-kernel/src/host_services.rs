@@ -4323,7 +4323,8 @@ impl KernelServices {
             .lookup(caller.namespace(), key, (self.wall_ms)(), later)
     }
 
-    fn verify_store(&self, caller: &Caller, key: &[u8], entry: &[u8], ttl_ms: u64) -> Stored {
+    /// `verify.store`: store `entry` under `key` in `caller`'s verify cache for `ttl_ms`.
+    pub fn verify_store(&self, caller: &Caller, key: &[u8], entry: &[u8], ttl_ms: u64) -> Stored {
         if self.facts(caller).is_none() {
             return Stored::refused(NOT_ADMITTED);
         }
@@ -4331,7 +4332,8 @@ impl KernelServices {
             .store(caller.namespace(), key, entry, ttl_ms, (self.wall_ms)())
     }
 
-    fn content_scan(
+    /// `content.scan`: pass `content` through the gates the unit `unit` binds.
+    pub fn content_scan(
         &self,
         caller: &Caller,
         unit: Option<u64>,
@@ -4358,7 +4360,8 @@ impl KernelServices {
         Ran::Later
     }
 
-    fn hook_call(&self, caller: &Caller, unit: Option<u64>, ask: HookAsk, later: Later) -> Ran {
+    /// `hook.call`: run `ask` over the hook stage the unit `unit` binds.
+    pub fn hook_call(&self, caller: &Caller, unit: Option<u64>, ask: HookAsk, later: Later) -> Ran {
         let stage = match self.stage_of(caller, unit) {
             Ok(stage) => stage,
             Err(refused) => return Ran::Now(refused),
@@ -4385,7 +4388,8 @@ impl KernelServices {
         Ran::Later
     }
 
-    fn snapshot_read(&self, _caller: &Caller, scope: u32, later: Later) -> Ran {
+    /// `snapshot.read`: the host's metric families of `scope`.
+    pub fn snapshot_read(&self, _caller: &Caller, scope: u32, later: Later) -> Ran {
         // Capture the crossing's owned authorization before moving onto an async task.
         let read = crate::export::scrape::read(scope);
         let Some(pool) = self.pool() else {
@@ -4584,20 +4588,22 @@ mod host_stage_tests;
 #[path = "tests/host_chains_tests.rs"]
 mod chain_tests;
 
-/// Core-owned authority issuer for the loader's validated bindings. The root wires
-/// this provider; plugins cannot depend on the kernel or receive this value.
-pub fn caller_binding() -> Arc<dyn busbar_contract::services::CallerBinding> {
-    struct Binding;
-    impl busbar_contract::services::CallerBinding for Binding {
-        fn bind(
-            &self,
-            namespace: Arc<str>,
-            kind: busbar_contract::kinds::codes::KindCode,
-        ) -> Caller {
-            Caller::issue(&crate::seal::acquire(), namespace, kind)
-        }
+/// Core-owned authority issuer for the loader's validated bindings. Only the kernel makes one
+/// ([`caller_binding`]); plugins cannot depend on the kernel or receive this value, and it cannot
+/// manufacture a [`Caller`] without the concrete root seal.
+#[derive(Debug)]
+pub struct CallerBinding(());
+
+impl CallerBinding {
+    /// Called only after kind and descriptor validation. Each call issues a fresh incarnation.
+    pub fn bind(&self, namespace: Arc<str>, kind: busbar_contract::kinds::codes::KindCode) -> Caller {
+        Caller::issue(&crate::seal::acquire(), namespace, kind)
     }
-    Arc::new(Binding)
+}
+
+/// The kernel's caller issuer for the loader's validated bindings.
+pub fn caller_binding() -> CallerBinding {
+    CallerBinding(())
 }
 
 #[cfg(any(test, feature = "test-support"))]
