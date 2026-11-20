@@ -778,8 +778,21 @@ pub fn llm_with(
 /// The `hooks:` definition of the gate `gate`, decided by the far end at `target`. A gate that
 /// cannot be asked refuses (`on_error: reject`), so an unasked gate never passes for an allow.
 pub fn gate_hook(target: &Scripted) -> String {
+    gate_hook_granted(target, "    prompt: ro\n")
+}
+
+/// [`gate_hook`] granted no prompt (`prompt:` left at its default `no`): the gate of a route that
+/// carries no conversation, such as the realtime ticket mint. The streaming plane projects no
+/// content, and a gate granted the prompt where none is projected cannot be asked: core answers
+/// it as a failed required gate (503), never as the gate's own decision.
+pub fn unprompted_gate_hook(target: &Scripted) -> String {
+    gate_hook_granted(target, "")
+}
+
+/// The gate `gate` at `target` with `grants` (whole lines, indented four spaces).
+fn gate_hook_granted(target: &Scripted, grants: &str) -> String {
     format!(
-        "hooks:\n  gate:\n    module: webrequest\n    kind: gate\n    prompt: ro\n    \
+        "hooks:\n  gate:\n    module: webrequest\n    kind: gate\n{grants}    \
          timeout_ms: 2000\n    on_error: reject\n    settings: {{ url: \"{}\" }}\n    \
          insecure_transport: {{ accept: plaintext, reason: \"loopback test gate\" }}\n",
         target.url("/decide")
