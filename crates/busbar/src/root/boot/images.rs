@@ -638,7 +638,7 @@ pub(crate) fn publish_start() -> Result<(), String> {
 
 /// The recognizer's plane instance names and their section keys (each admitted plane's described
 /// root term, DESIGN-REFINE G2), and which instances serve HTTP routes on the data listener:
-/// oauth_as protects exactly those planes' audiences (WP1-GAP r3, section 2.3).
+/// the issuer of core credentials names exactly those planes' audiences (WP1-GAP r3, section 2.3).
 fn with_http_instances(
     grammar: Grammar,
     aliases: &[(String, String)],
@@ -689,10 +689,23 @@ fn with_http_instances(
                 .map(|identity| (identity.to_owned(), name.to_owned()))
         })
         .collect();
+    // Where each instance's registrations sit in its block (its describe's D_UPSTREAM_PATH, for a
+    // plane that states no dialect): the read takes core's words off them there.
+    let registrations: Vec<(String, Vec<String>)> = sections
+        .names()
+        .filter_map(|name| {
+            let described = images.described(sections.identity_of_section(name)?)?;
+            let paths: Vec<String> = described.registration_paths().map(str::to_owned).collect();
+            (!paths.is_empty()).then(|| (name.to_owned(), paths))
+        })
+        .collect();
     let grammar = name_sections(grammar, &by_identity, |identity| {
         proofs.get(identity).and_then(|proof| proof.digest)
     });
-    Ok(grammar.with_http_instances(serving).with_section_keys(keys))
+    Ok(grammar
+        .with_http_instances(serving)
+        .with_section_keys(keys)
+        .with_registration_paths(registrations))
 }
 
 /// The recognizer's strict-parse Section items are the planes' instance names. A plane the
