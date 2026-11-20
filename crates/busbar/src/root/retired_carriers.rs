@@ -161,7 +161,10 @@ mod tests {
             let notice = Retired(row).notice("x");
             assert!(notice.contains("accepted and ignored"), "{notice}");
             assert!(notice.contains(row.serves), "{notice}");
-            assert!(notice.starts_with(&format!("`{}` (x)", row.identity)), "{notice}");
+            assert!(
+                notice.starts_with(&format!("`{}` (x)", row.identity)),
+                "{notice}"
+            );
             for word in ["refus", "error", "fail", "must"] {
                 assert!(!notice.contains(word), "{word}: {notice}");
             }
