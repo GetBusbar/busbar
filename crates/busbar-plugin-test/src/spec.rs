@@ -174,7 +174,7 @@ pub fn text<'b>(name: &str, bytes: &'b [u8]) -> Result<&'b str, SpecError> {
 ///
 /// # Errors
 /// Empty words, or a document with no such line.
-pub fn named_line(name: &str, document: &str, words: &str) -> Result<usize, SpecError> {
+fn named_line(name: &str, document: &str, words: &str) -> Result<usize, SpecError> {
     let words = words.trim();
     if words.is_empty() {
         return Err(SpecError::new(format!(
@@ -570,12 +570,7 @@ impl Shape {
 ///
 /// # Errors
 /// A reader this harness does not have, or the reader's own refusal.
-pub fn read_shape(
-    reader: &str,
-    name: &str,
-    bytes: &[u8],
-    pointer: &str,
-) -> Result<Shape, SpecError> {
+fn read_shape(reader: &str, name: &str, bytes: &[u8], pointer: &str) -> Result<Shape, SpecError> {
     match reader {
         "schema" => schema(name, bytes, pointer).map(Shape::Schema),
         "members" => members(name, bytes, pointer).map(Shape::Members),
@@ -1311,7 +1306,7 @@ pub struct Table {
 /// The plane repository holding `dir`: the nearest directory above it whose `Cargo.toml` is a
 /// workspace's.
 #[must_use]
-pub fn plane_root(dir: &Path) -> Option<PathBuf> {
+fn plane_root(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
         .find(|d| {
             std::fs::read_to_string(d.join("Cargo.toml"))
