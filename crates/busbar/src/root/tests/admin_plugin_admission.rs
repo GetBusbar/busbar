@@ -880,6 +880,7 @@ async fn test_admin_v1_plugin_install_list_reload_remove() {
         v["name"], "acme-store-junk",
         "identity from the signed manifest"
     );
+    assert_install_shape(&v);
     assert!(dir.join(file).exists(), "tarball published to disk");
 
     let unauth = client
