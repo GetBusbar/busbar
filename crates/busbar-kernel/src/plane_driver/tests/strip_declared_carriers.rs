@@ -27,9 +27,15 @@ fn request() -> HttpIn {
             query: String::new(),
             headers: vec![
                 ("accept".to_owned(), b"application/json".to_vec()),
-                ("x-strip-declared-corp-key".to_owned(), b"corp-secret".to_vec()),
+                (
+                    "x-strip-declared-corp-key".to_owned(),
+                    b"corp-secret".to_vec(),
+                ),
                 ("Authorization".to_owned(), b"Bearer caller-secret".to_vec()),
-                ("Proxy-Authorization".to_owned(), b"Basic proxy-secret".to_vec()),
+                (
+                    "Proxy-Authorization".to_owned(),
+                    b"Basic proxy-secret".to_vec(),
+                ),
                 ("Cookie".to_owned(), b"session=caller-secret".to_vec()),
             ],
         },

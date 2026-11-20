@@ -205,7 +205,9 @@ pub fn retired_rows(manifest: &str) -> Vec<(String, Vec<String>, String)> {
             .find(|(named, _)| *named == identity)
             .map(|(_, serves)| serves.clone())
             .unwrap_or_else(|| {
-                panic!("Cargo.toml: retired plugin `{identity}` has no `[{RETIRED_NOTICE_TABLE}]` row")
+                panic!(
+                    "Cargo.toml: retired plugin `{identity}` has no `[{RETIRED_NOTICE_TABLE}]` row"
+                )
             });
         assert!(
             !serves.is_empty(),
