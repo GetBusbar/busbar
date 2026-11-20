@@ -381,6 +381,21 @@ impl<T> Items<T> {
     pub(crate) fn clear(&mut self) {
         self.values.clear();
     }
+
+    /// IDLE RELEASE: an emptied array and then its whole charge go; the next push makes one again.
+    /// An array that still holds items is never let go here: that is a [`Held`] and nothing changes.
+    pub(crate) fn release_idle(&mut self) -> Result<(), Held> {
+        if !self.values.is_empty() {
+            return Err(Held);
+        }
+        drop(std::mem::take(&mut self.values));
+        let all = self.credit.len();
+        if let Ok(freed) = self.credit.split(all) {
+            drop(freed);
+        }
+        Ok(())
+    }
+
     pub(crate) fn last_mut(&mut self) -> Option<&mut T> {
         self.values.last_mut()
     }
