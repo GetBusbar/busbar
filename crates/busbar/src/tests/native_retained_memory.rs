@@ -220,7 +220,7 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
         format!(
         "settled: {settled} in {:?}, installed {}, lacking [terminal, line, journal, checkpoint, \
          fee, notary, physical] {:?}, terminal {}, open {}, journal {}, unsettled {}, last flush \
-         error {flushed:?}, live tasks {}, upstream connections {} accepted, {} open, recovery held {recovery:?}, heap left by the checkpoint pass {by_flush} B, by the retirement pulse {by_drive} B",
+         error {flushed:?}, live tasks {}, upstream connections {} accepted, {} open, recovery held {recovery:?}, heap left by the checkpoint pass {by_flush} B, by the retirement pulse {by_drive} B, held {:?}",
         started.elapsed(),
         fixture.node.native_pending(),
         fixture.node.native_join_census(),
@@ -231,6 +231,7 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
         tokio::runtime::Handle::current().metrics().num_alive_tasks(),
         UPSTREAM_ACCEPTED.load(std::sync::atomic::Ordering::Relaxed),
         UPSTREAM_OPEN.load(std::sync::atomic::Ordering::Relaxed),
+        governance.retained_census(),
     );
     // The node's own pulses after the last settlement (audit queue, notary) run once more.
     tokio::time::sleep(Duration::from_millis(500)).await;

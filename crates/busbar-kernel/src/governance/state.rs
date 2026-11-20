@@ -757,6 +757,33 @@ impl GovState {
         self.pending_metering.totals()
     }
 
+    /// Test probe (RSS-PER-CALL): the budget cells and their per-cell rows, and the flights and
+    /// deletions in progress.
+    #[cfg(feature = "test-support")]
+    pub(super) fn money_census(&self) -> Vec<(&'static str, usize)> {
+        let (mut cells, mut models, mut rolled) = (0, 0, 0);
+        for index in 0..GOV_SHARDS {
+            let map = self.budget.shard_at(index).read();
+            cells += map.len();
+            for cell in map.values() {
+                models += cell.models.len();
+                rolled += cell.rolled.len() + cell.rolled_eras.len() + cell.flushing_windows.len();
+            }
+        }
+        vec![
+            ("gov.budget_cells", cells),
+            ("gov.budget_models", models),
+            ("gov.budget_rolled", rolled),
+            (
+                "gov.budget_flushes",
+                self.budget_flushes
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .len(),
+            ),
+        ]
+    }
+
     /// Inspect retained domain custody after request admission has stopped and
     /// the final drivers have returned. This is an owner-state observation, not
     /// a claim that a backend transaction or another process has quiesced.

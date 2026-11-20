@@ -162,6 +162,11 @@ pub struct UnitRemoval<'a> {
 /// The root implements this with kernel-owned named Store slots and journal evidence.
 #[async_trait::async_trait]
 pub trait UnitCheckpointSink: Send + Sync {
+    /// Test probe (RSS-PER-CALL): the size of each collection this sink keeps in RAM.
+    #[cfg(feature = "test-support")]
+    fn census(&self) -> Vec<(&'static str, usize)> {
+        Vec::new()
+    }
     async fn persist(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()>;
     async fn remove(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()>;
     async fn replay(&self) -> RecordStoreResult<Vec<UnitCheckpoint>>;
@@ -691,6 +696,19 @@ impl GovState {
     }
 
     /// `note_unit_audit` misses since boot.
+    /// Test probe (RSS-PER-CALL): the unit checkpoints in custody and the sink's own collections.
+    #[cfg(feature = "test-support")]
+    pub(super) fn unit_checkpoint_census(&self) -> Vec<(&'static str, usize)> {
+        let mut census = vec![(
+            "gov.unit_checkpoints",
+            self.unit_checkpoints.pending.lock().len(),
+        )];
+        if let Some(sink) = self.unit_checkpoints.sink.get() {
+            census.extend(sink.census());
+        }
+        census
+    }
+
     pub fn unit_audit_misses(&self) -> u64 {
         self.unit_checkpoints.pending.audit_misses()
     }
