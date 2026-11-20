@@ -74,6 +74,7 @@ fn issued(cert: &rcgen::Certificate, key: &KeyPair) -> Issued {
         der: cert.der().to_vec(),
         pem: cert.pem(),
         key_der: key.serialize_der(),
+        key_pem: key.serialize_pem(),
         pin_hex: hex(&busbar_contract::crypto::sha256(
             &key.subject_public_key_info(),
         )),
@@ -111,11 +112,43 @@ impl Pki {
     }
 }
 
-fn identity(leaf: &Issued) -> ClientIdentity {
-    ClientIdentity {
-        cert_chain: vec![leaf.der.clone()],
-        private_key: leaf.key_der.clone().into(),
-    }
+/// Where a registration's identity reference points (a source the custody below stands in for).
+const IDENTITY_PATH: &str = "/run/secrets/client.pem";
+/// The custody's own refusal text: a resolution that fails names it; the seat's refusal never does.
+const UNAVAILABLE: &str = "the source at /run/secrets/client.pem is unavailable";
+
+/// A registration's `tls.client_identity`: a secret reference to one PEM text, the chain and its key.
+fn identity_ref() -> Value {
+    json!({"module": "file", "settings": {"path": IDENTITY_PATH}})
+}
+
+/// A secret custody answering every reference with `leaf`'s PEM chain and key, or, with `None`, refusing in words
+/// that name the source.
+fn custody(leaf: Option<&Issued>) -> busbar_kernel::config::secret::SecretResolver {
+    let held = leaf.map(|leaf| format!("{}{}", leaf.pem, leaf.key_pem));
+    busbar_kernel::config::secret::SecretResolver::with_plugin(Box::new(
+        move |_: &str, _: &busbar_contract::plugin_settings::Settings| {
+            held.clone()
+                .map(|text| busbar_contract::Secret::new(text.into_bytes()))
+                .ok_or_else(|| UNAVAILABLE.to_owned())
+        },
+    ))
+}
+
+/// The registrations `members` of the plane instance split by core and composed with each `tls.client_identity`
+/// resolved through `custody`, as the root composes a seat over its secret custody.
+fn compose(
+    members: Value,
+    custody: &dyn busbar_contract::secret::SecretResolve,
+) -> Result<SeatPool, String> {
+    let split = busbar_kernel::upstreams::declared(
+        INSTANCE,
+        &json!({ "members": members }),
+        MEMBERS,
+        &busbar_kernel::plugin_config::upstream_anchor,
+    )
+    .map_err(|refused| refused.join("\n"))?;
+    SeatPool::presenting(INSTANCE, &split.definitions, custody)
 }
 
 /// What one connection to the mutual far end saw: whether its handshake completed, the client leaf presented in it,
