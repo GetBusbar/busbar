@@ -242,6 +242,7 @@ fn the_request_paths_spans_reach_the_collector_as_1_5_5_named_them() {
     let token = key(&node, "otlp-span-names");
     let authorization = bearer(&token);
     let rows = rows();
+    let mut answered = Vec::new();
     for row in &rows {
         let mut headers = vec![
             ("Authorization", authorization.as_str()),
@@ -249,7 +250,8 @@ fn the_request_paths_spans_reach_the_collector_as_1_5_5_named_them() {
         ];
         headers.extend(row.head.iter().copied());
         // Any answer: the request path's spans open and close whatever the upstream makes of it.
-        let _ = send(node.data, "POST", row.path, &headers, row.body.as_bytes());
+        let reply = send(node.data, "POST", row.path, &headers, row.body.as_bytes());
+        answered.push(format!("{} {}", row.path, reply.status));
     }
     let mut entries: Vec<&str> = rows.iter().filter_map(|r| r.entry).collect();
     entries.sort_unstable();
@@ -257,12 +259,17 @@ fn the_request_paths_spans_reach_the_collector_as_1_5_5_named_them() {
     assert!(!entries.is_empty(), "the fixture names an entry span");
     let named = |name: &str| rows.iter().filter(|r| r.entry == Some(name)).count();
     let with_ingress = rows.iter().filter(|r| r.ingress.is_some()).count();
-    let spans = wait_heard(&seen, &node, "every row's spans", |spans| {
-        entries
-            .iter()
-            .all(|e| spans.iter().filter(|s| s.name == *e).count() >= named(e))
-            && forwards(spans).len() >= with_ingress
-    });
+    let spans = wait_heard(
+        &seen,
+        &node,
+        &format!("every row's spans (answered {answered:?})"),
+        |spans| {
+            entries
+                .iter()
+                .all(|e| spans.iter().filter(|s| s.name == *e).count() >= named(e))
+                && forwards(spans).len() >= with_ingress
+        },
+    );
 
     for entry in &entries {
         let mut opened: Vec<Vec<(String, String)>> = spans
