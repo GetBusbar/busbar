@@ -24,11 +24,11 @@ use busbar_kernel::governance::GovCtx;
 pub(crate) type Seats = ConnectSeats<super::min3_boot::Records>;
 
 /// The boot's opened auth instances, by configured name: what a caller connection logs in through.
-pub(crate) fn auth_logins(auth: Arc<super::min3_auth::AuthSet>) -> ConnectLogins {
-    ConnectLogins::new(move |instance| {
-        auth.get(instance)
-            .map(|opened| Arc::clone(&opened.opened.port))
-    })
+pub(crate) fn auth_logins(auth: &super::min3_auth::AuthSet) -> ConnectLogins {
+    ConnectLogins::new(
+        auth.in_opened_order()
+            .map(|(name, opened)| (name, Arc::clone(&opened.opened.port))),
+    )
 }
 
 /// The lines [`mount_routes`] mounts, for the listener's route table.

@@ -54,7 +54,7 @@ pub(crate) fn awake(
 pub(crate) async fn generation(
     build: busbar_kernel::issuer::seam::IssuerBuild,
 ) -> busbar_kernel::issuer::seam::IssuerHandle {
-    let custody = std::sync::Arc::new(custody());
+    let custody: std::sync::Arc<crate::issuer::KeyCustody> = std::sync::Arc::new(custody());
     std::sync::Arc::new(
         crate::issuer::generation::<crate::NoConnections>(build, Some(custody)).await,
     )
