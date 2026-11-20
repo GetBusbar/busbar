@@ -2750,10 +2750,7 @@ fn a_seeded_history() -> crate::root::kernel::RootHistory {
     let history = crate::root::kernel::RootHistory::default();
     let opening = busbar_kernel_ledger::cost::RateCard::from_micro_rates(
         [(
-            busbar_kernel_ledger::cost::LaneClass::new(
-                "gpt",
-                busbar_contract::records::UNIT_INPUT,
-            ),
+            busbar_kernel_ledger::cost::LaneClass::new("gpt", busbar_contract::records::UNIT_INPUT),
             2.0,
         )],
         0,
@@ -3284,10 +3281,7 @@ async fn a_fee_or_plane_correction_moves_only_what_it_names() {
 fn a_card_at(micro_per_unit: f64, fee_minor: i64) -> busbar_kernel_ledger::cost::RateCard {
     busbar_kernel_ledger::cost::RateCard::from_micro_rates(
         [(
-            busbar_kernel_ledger::cost::LaneClass::new(
-                "gpt",
-                busbar_contract::records::UNIT_INPUT,
-            ),
+            busbar_kernel_ledger::cost::LaneClass::new("gpt", busbar_contract::records::UNIT_INPUT),
             micro_per_unit,
         )],
         fee_minor,
