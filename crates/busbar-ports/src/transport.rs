@@ -160,14 +160,17 @@ pub struct DeclaredScheme {
 }
 
 /// 1.6 growth: what one transport image declares about its wire, decoded and judged once at open
-/// (`codec::transport::decode_declares`): its schemes, upgrade words, whether it frames messages, and the head
-/// fields it owns on upgrade. Core builds its scheme and carrier tables from these, never from literals.
+/// (`codec::transport::decode_declares`): its schemes, upgrade words, whether it frames messages, the head
+/// fields it owns on upgrade, and whether it takes the idle notice. Core builds its scheme and carrier tables
+/// from these, never from literals.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TransportDeclares {
     pub schemes: Box<[DeclaredScheme]>,
     pub upgrade_words: Box<[Box<str>]>,
     pub messages: bool,
     pub owned_head: Box<[Box<str>]>,
+    /// The image stated D_IDLE: core may send it `emit(0, E_IDLE)`.
+    pub idle: bool,
 }
 
 pub trait TransportPort: Send + Sync + 'static {
@@ -186,6 +189,11 @@ pub trait TransportPort: Send + Sync + 'static {
     /// 1.6 growth: the image's D_OWNED_HEAD fields, lowercase.
     fn owned_head(&self) -> &[Box<str>] {
         &[]
+    }
+    /// 1.6 growth: the image declared D_IDLE (it takes the idle notice, `emit(0, E_IDLE)`); core sends the
+    /// notice to no other image.
+    fn idle_notice(&self) -> bool {
+        false
     }
     /// Round 9: the cached `offer` answer for `role` (ROLE_SERVER or ROLE_CLIENT; any other role, or a side the
     /// instance does not declare, is `&[]`). The connector's listener uses ROLE_SERVER for this instance's

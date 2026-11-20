@@ -42,11 +42,12 @@ pub fn decode_listener_slots<'a>(
     Ok(slots.into())
 }
 
-/// 1.6 growth (E01, DESIGN-REFINE R9): decode and judge the D_SCHEME, D_UPGRADE_WORD, D_MESSAGES and
-/// D_OWNED_HEAD items. Refused (DescribeInvalid at the caller): a port of 0, a scheme outside
+/// 1.6 growth (E01, DESIGN-REFINE R9): decode and judge the D_SCHEME, D_UPGRADE_WORD, D_MESSAGES,
+/// D_OWNED_HEAD and D_IDLE items. Refused (DescribeInvalid at the caller): a port of 0, a scheme outside
 /// `[a-z][a-z0-9+.-]{0,31}` or stated twice, unknown SCH_* flags, more than 8 schemes, more than 4 upgrade
 /// words, a word stated twice or not an HTTP token, more than one D_MESSAGES or one with a body, more than 16
-/// owned fields, a field stated twice or not lowercase `[a-z0-9-]{1,128}`.
+/// owned fields, a field stated twice or not lowercase `[a-z0-9-]{1,128}`, more than one D_IDLE or one with
+/// a body.
 pub fn decode_declares<'a>(
     items: impl IntoIterator<Item = (u16, &'a [u8])>,
 ) -> Result<crate::transport::TransportDeclares, RecErr> {
@@ -56,6 +57,7 @@ pub fn decode_declares<'a>(
     let mut words: Vec<Box<str>> = Vec::new();
     let mut owned: Vec<Box<str>> = Vec::new();
     let mut messages = false;
+    let mut idle = false;
     let bad = |ok: bool| if ok { Ok(()) } else { Err(RecErr::Size) };
     for (item, bytes) in items {
         match item {
@@ -110,6 +112,10 @@ pub fn decode_declares<'a>(
                     && !owned.iter().any(|f| f.as_ref() == field))?;
                 owned.push(field.into());
             }
+            tag::D_IDLE => {
+                bad(bytes.is_empty() && !idle)?;
+                idle = true;
+            }
             _ => {}
         }
     }
@@ -118,6 +124,7 @@ pub fn decode_declares<'a>(
         upgrade_words: words.into(),
         messages,
         owned_head: owned.into(),
+        idle,
     })
 }
 

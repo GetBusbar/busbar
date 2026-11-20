@@ -193,9 +193,22 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
             ("D_UPGRADE_WORD", t::D_UPGRADE_WORD, 0x0184),
             ("D_MESSAGES", t::D_MESSAGES, 0x0185),
             ("D_OWNED_HEAD", t::D_OWNED_HEAD, 0x0186),
+            ("D_IDLE", t::D_IDLE, 0x0187),
         ],
     );
     assert_eq!((transport::SCH_TLS, transport::SCH_DATAGRAM), (1, 2));
+    // The idle notice is a piece of its own, outside every other piece and flag.
+    assert_eq!(transport::E_IDLE, 256);
+    assert_eq!(
+        transport::E_IDLE
+            & (transport::E_TOGETHER
+                | transport::E_RESET
+                | transport::E_REFUSE
+                | transport::E_CLOSE
+                | transport::E_CONSUMED
+                | transport::E_REFUSE_HEAD_SENT),
+        0
+    );
 
     assert_eq!(store::R0_ROW, 8);
     assert_eq!(crate::need::op::APPEND, 10);
