@@ -4,11 +4,10 @@
 //! C-POOL-WARM (ABI-MIN3-INTERFACE §14): 1,000 sequential OPEN -> CLOSE(REUSABLE) on one dest: one DNS lookup, one
 //! guard check, one cert resolve.
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-
-#[test]
-#[ignore = "owner: W1-C1A; blocked (re-checked on dev 2026-11-16): a Guard::publish does not flush HostNeeds' NeedPool (busbar-core-connector need/key.rs has no flush and nothing ties the guard to the pool), so the flush-and-re-dial clause is red (a cert rotation re-dials: the digest is keyed by custody generation, need/certs.rs); the counting clauses run through HostNeeds::open/close and need a HostNeeds harness (custody, records, directory and binder doubles, a scripted NeedIo and Resolve) that busbar-core-connector does not have yet. The arm then moves into busbar-core-connector (not a dependency of this crate)"]
-fn reusable_opens_resolve_and_judge_once() {
-    todo!("owner: W1-C1A (C-POOL-WARM)")
-}
+//! Every arm runs in busbar-core-connector, beside `HostNeeds` and its harness (`need/tests/host.rs`: the
+//! kernel's real `Binder` with frozen CHECK endpoints, a counting resolver and custody, a scripted `NeedIo`).
+//! This crate has no `HostNeeds` and cannot build a `NeedOut`, and no production item is widened for a test
+//! (SDK-SAFE-TEST-HOST), so the arms moved there (WBS rule 10: the owner's crate):
+//!
+//! - `reusable_opens_resolve_and_judge_once`: `busbar_core_connector::need::need_host::reusable_opens_resolve_and_judge_once` (and a certificate
+//!   rotation or a guard publication re-dials once).

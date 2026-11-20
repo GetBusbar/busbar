@@ -3,11 +3,10 @@
 
 //! C-SCHEME (ABI-MIN3-INTERFACE §14): Plaintext `http://` FETCH by stated class (lib.rs:211-213).
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-
-#[test]
-#[ignore = "owner: W1-C1A; blocked (re-checked on dev 2026-11-16): HostNeeds::fetch (busbar-core-connector need.rs) gates plaintext only by transport_verdict over the caller's Accept and never applies the guard's scheme_admits(class, secure), which TRANSPORT-SECURITY-POLICY §1 keeps (both must admit), so a plaintext OPEN_WEB FETCH under accept: plaintext is admitted and the refusal clause is red (the admitted classes read as under accept: plaintext); the arm then moves into busbar-core-connector beside HostNeeds, with a HostNeeds harness (custody, records, directory and binder doubles, a scripted NeedIo and Resolve) that busbar-core-connector does not have yet"]
-fn plaintext_fetch_by_class() {
-    todo!("owner: W1-C1A (C-SCHEME)")
-}
+//! Every arm runs in busbar-core-connector, beside `HostNeeds` and its harness (`need/tests/host.rs`: the
+//! kernel's real `Binder` with frozen CHECK endpoints, a counting resolver and custody, a scripted `NeedIo`).
+//! This crate has no `HostNeeds` and cannot build a `NeedOut`, and no production item is widened for a test
+//! (SDK-SAFE-TEST-HOST), so the arms moved there (WBS rule 10: the owner's crate):
+//!
+//! - `plaintext_fetch_by_class`: `busbar_core_connector::need::need_host::plaintext_fetch_by_class` (refused in the open-web class even under
+//!   `accept: plaintext`, admitted in the others under it).
