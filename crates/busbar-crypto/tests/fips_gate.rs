@@ -8,9 +8,10 @@
 //! CRYPTO-SEAM style, in a scratch workspace under this target's tmp dir. The scratch manifest names
 //! the stub as the facade's `busbar-crypto-backend` by path: the swap a private build makes with
 //! `[patch]`, without the git source a `[patch]` must resolve (the build runs offline). Asserted:
-//! - the stub as written (`API = 3`, `EXTERNAL_PLUGINS = false`) builds;
-//! - the same stub keeping `API = 1`, or not defining `EXTERNAL_PLUGINS`, fails to compile at the
-//!   facade's contract block, so a backend that never heard of the gate cannot admit by omission;
+//! - the stub as written (`API = 4`, `EXTERNAL_PLUGINS = false`) builds;
+//! - the same stub keeping `API = 1`, 2 or 3 (3 still carried the DTLS provider), or not defining
+//!   `EXTERNAL_PLUGINS`, fails to compile at the facade's contract block, so a backend that never
+//!   heard of the gate cannot admit by omission;
 //! - the same stub not defining `VALIDATION` (feature `missing`) fails to compile with the error
 //!   located in src/contract.rs (DES crypto-seam r3 §3), and linked, the facade's
 //!   `validated_mode` is false because the stub states no validation (ADMIN-API-1.6-ONE-MODEL §10.1:
@@ -62,6 +63,7 @@ tls = []
 test-support = []
 api1 = ["busbar-crypto-backend/api1"]
 api2 = ["busbar-crypto-backend/api2"]
+api3 = ["busbar-crypto-backend/api3"]
 silent = ["busbar-crypto-backend/silent"]
 missing = ["busbar-crypto-backend/missing"]
 conformance = []
@@ -88,6 +90,7 @@ path = '{lib}'
 [features]
 api1 = []
 api2 = []
+api3 = []
 silent = []
 missing = []
 "#,
@@ -147,7 +150,7 @@ fn fails_in(o: &Output, file: &str, item: &str) -> bool {
 }
 
 /// The 1.6.0 contract's refusal of any other API (ADMIN-API-1.6-ONE-MODEL CA-17).
-const API_REFUSAL: &str = "busbar-crypto-backend API must be 3 (the 1.6.0 contract: VALIDATION and the checked operations); update the backend";
+const API_REFUSAL: &str = "busbar-crypto-backend API must be 4 (the 1.6.0 contract: VALIDATION and the checked operations, no DTLS provider); update the backend";
 
 #[test]
 fn c_fips_gate_and_fill_checked_on_a_stub_backend() {
@@ -156,7 +159,7 @@ fn c_fips_gate_and_fill_checked_on_a_stub_backend() {
     let control = cargo(&dir, &["check"], "");
     assert!(
         control.status.success(),
-        "the deny-list stub as written (API = 3, EXTERNAL_PLUGINS = false) must build:\n{}",
+        "the deny-list stub as written (API = 4, EXTERNAL_PLUGINS = false) must build:\n{}",
         shown(&control)
     );
 
@@ -172,6 +175,13 @@ fn c_fips_gate_and_fill_checked_on_a_stub_backend() {
         fails_with(&stale_api2, API_REFUSAL),
         "a backend that keeps API = 2 must fail to compile at the contract block:\n{}",
         shown(&stale_api2)
+    );
+
+    let stale_api3 = cargo(&dir, &["check", "--features", "api3"], "");
+    assert!(
+        fails_with(&stale_api3, API_REFUSAL),
+        "a backend that keeps API = 3 (the DTLS provider) must fail to compile at the contract block:\n{}",
+        shown(&stale_api3)
     );
 
     let silent = cargo(&dir, &["check", "--features", "silent"], "");
