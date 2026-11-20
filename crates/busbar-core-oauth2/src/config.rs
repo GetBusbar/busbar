@@ -5,31 +5,30 @@ use serde::{Deserialize, Serialize};
 
 use busbar_contract::SecretRef;
 
-/// `oauth_as:` — busbar as an OAuth 2.1 authorization server. ABSENT BY DEFAULT.
+/// `oauth_as:` — the OPTIONAL settings of core's issuer of OAuth grants. Every field is optional
+/// and has a safe default, so a deployment that writes no block at all gets the issuer with every
+/// default.
 ///
-/// Absent means absent: no server object, no store, no signing key, no sweeper, no route. See the
-/// module docs on [`super`] for what "costs nothing when off" is measured against.
+/// The issuer is always linked and always built; it does work only while its preconditions hold
+/// (`public_url`, the core store, a route that admits core-issued credentials). Its identity is the
+/// deployment's own `public_url`, never a value read from this block or from a request's `Host`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct OauthAsCfg {
-    /// RFC 8414 `issuer`: the canonical absolute URL that names THIS authorization server, and the
-    /// value every endpoint below is derived from.
-    ///
-    /// OPERATOR-CONFIGURED rather than derived from the request's `Host`, for the same reason a
-    /// protected resource's canonical URI is: an issuer a caller can choose by sending a header is not an identity.
-    /// It is also what RFC 9207 puts in the `iss` of every authorization response, so a client
-    /// comparing it byte-for-byte against what it discovered is doing the mix-up defence — which
-    /// only works if this value never moves.
-    pub issuer: String,
+    /// The 1.6-dev spelling of the issuer identity, accepted so a block written then loads
+    /// unchanged. The identity is `public_url`: a value here that names anything else leaves the
+    /// issuer serving nothing (with a boot line saying why) rather than changing an identity clients
+    /// already discovered.
+    #[serde(default)]
+    pub issuer: Option<String>,
 
     /// The ES256 signing key, as a base64 PKCS#8 v1 DER document.
     ///
-    /// ABSENT IS LEGAL AND IT IS THE DEVELOPMENT CASE: busbar generates an ephemeral key at boot and
-    /// says so at `warn`. That is deliberate, because the alternative — refusing to boot without a
-    /// key — makes trying this out a procurement exercise, and the failure it prevents is loud
-    /// anyway: an ephemeral key means every token this deployment issued stops verifying the moment
-    /// the process restarts. What must NOT happen is a DEFAULT key, which would be a published
-    /// private key that signs valid tokens for every deployment that never set this field.
+    /// ABSENT: the issuer generates one key, once, for the whole deployment, and keeps it in the
+    /// core store SEALED under core's at-rest key, so every node on that store signs with it and a
+    /// restart or a reload voids no token. With no at-rest key in core custody it generates none
+    /// and serves nothing. There is never a DEFAULT key: that would be a published private key that
+    /// signs valid tokens for every deployment that never set this field.
     #[serde(default)]
     pub signing_key: Option<SecretRef>,
 
