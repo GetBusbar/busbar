@@ -96,10 +96,17 @@ pub(crate) const LINE_OFFERED: busbar_contract::route::AuthPoints =
 /// The routes whose effective chain is not the data chain (§12.11), by plane instance and route id:
 /// `Some(chain)`, or `None` for a route that is not served (not mounted at all). Resolved once per
 /// candidate, kept by the listener plan's assembly only.
-pub(crate) type RouteChains = std::collections::BTreeMap<
-    String,
-    std::collections::BTreeMap<u32, Option<Vec<super::serve::ChainAuth>>>,
->;
+pub(crate) type RouteChains =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<u32, Option<OwnChain>>>;
+
+/// A route's own effective chain: its opened instances (the guest line's chain entries) and the
+/// built-in members it names (`keys`), which name no opened instance and so are never a guest
+/// line's entry, but are bound into the route's data chain exactly as the data chain's are.
+#[derive(Debug, Default)]
+pub(crate) struct OwnChain {
+    pub(crate) entries: Vec<super::serve::ChainAuth>,
+    pub(crate) built_in: Vec<String>,
+}
 
 /// The same native route table admitted by the driver seals physical listener claims. The
 /// route id is the renderer's native selector; native render has no legacy dialect number.
@@ -126,7 +133,7 @@ pub(crate) fn guest_lines(
                     // A route that is not served is not mounted (§12.11 as ruled).
                     let (chain, own_chain) = match own.and_then(|own| own.get(&route.route)) {
                         Some(None) => return None,
-                        Some(Some(own)) => (own.as_slice(), true),
+                        Some(Some(own)) => (own.entries.as_slice(), true),
                         None => (chain, false),
                     };
                     // A signed route's line names its own chain (the readers of its signature
