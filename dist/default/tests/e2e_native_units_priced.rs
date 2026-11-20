@@ -88,19 +88,31 @@ fn boot(dir: &Path, config: &str) -> common::chat_spend::Gateway {
     common::chat_spend::Gateway::spawn(dir, &path, &providers, data, admin, &[])
 }
 
-/// What every deployment here shares: loopback listeners accepted in the clear, the admin token
-/// login, a `keys` chain, the one keyless provider and its model, the plaintext loopback upstream
-/// accepted on the plane that serves it, and no flat fee.
+/// The 1.5.5 operator login: the token by reference (the first boot replaces it with its digest).
+const OPERATOR_1_5_5: &str = "identity-providers:
+  admin-tokens:
+    module: admin-tokens
+    token: { env: BUSBAR_ADMIN_TOKEN }
+";
+
+/// The current operator login: the digest of the token the gateway is started with.
+fn operator_current() -> String {
+    let digest = busbar_contract::redacted::sha256_hex(common::chat_spend::ADMIN_TOKEN.as_bytes());
+    format!(
+        "identity-providers:\n  admin-tokens:\n    module: admin-tokens\n    settings: {{ sha256: \
+         \"{digest}\" }}\n"
+    )
+}
+
+/// What every deployment here shares (beside its operator login): loopback listeners accepted in
+/// the clear, a `keys` chain, the one keyless provider and its model, the plaintext loopback
+/// upstream accepted on the plane that serves it, and no flat fee.
 const SHARED: &str = "listen: \"127.0.0.1:{data}\"
 admin_listen: \"127.0.0.1:{admin}\"
 listen_insecure_transport: { accept: [plaintext], reason: \"loopback test node\" }
 admin_listen_insecure_transport: { accept: [plaintext], reason: \"loopback test node\" }
 admin_require_mtls: false
 store: { module: memory }
-identity-providers:
-  admin-tokens:
-    module: admin-tokens
-    token: { env: BUSBAR_ADMIN_TOKEN }
 auth:
   chain: [keys]
   signing_key: { file: \"{signing}\" }
@@ -122,7 +134,7 @@ fn a_1_5_5_card_boots_migrated_and_bills_the_partitioned_cache_write_at_the_exac
     // A 1.5.5 document (no `config_version`): the card prices the four token tiers only, as every
     // 1.5.5 card did; 1.5.5 billed every other unit at nothing.
     let config = format!(
-        "{SHARED}rate_card:\n  test-model: {{ input_utok: {INPUT_UTOK}, output_utok: \
+        "{OPERATOR_1_5_5}{SHARED}rate_card:\n  test-model: {{ input_utok: {INPUT_UTOK}, output_utok: \
          {OUTPUT_UTOK}, cache_read_utok: {CACHE_READ_UTOK}, cache_write_utok: \
          {CACHE_WRITE_UTOK} }}\n"
     );
@@ -169,8 +181,9 @@ fn a_present_card_silent_on_a_declared_class_is_refused_at_boot() {
     // A current document whose card names the model's lane but prices none of the plane's open
     // classes: the TTL write units the plane declares are among them.
     let config = format!(
-        "config_version: 1\n{SHARED}rate_card:\n  test-model: {{ input_utok: {INPUT_UTOK}, \
-         output_utok: {OUTPUT_UTOK} }}\n"
+        "config_version: 1\n{operator}{SHARED}rate_card:\n  test-model: {{ input_utok: \
+         {INPUT_UTOK}, output_utok: {OUTPUT_UTOK} }}\n",
+        operator = operator_current()
     );
     let mut gateway = boot(&dir, &config);
     let log = gateway
