@@ -28,7 +28,7 @@ Busbar runs between applications and their configured upstream services. It auth
 
 ## Follow one request
 
-1. **Accept the protocol.** A listener and transport deliver the request to the matching plane: models, MCP tools, A2A agents, decisions, or streaming.
+1. **Accept the protocol.** A listener and transport deliver the request to the matching plane (the table below lists the planes this distribution ships).
 2. **Establish authority.** Authentication identifies the caller. Core applies the caller's grants, allowed destinations, and budget or rate limits.
 3. **Apply policy.** Configured hooks receive only their permitted view. Gates can refuse, restrict, order, or rewrite within their contract. Required gates can fail closed.
 4. **Choose and dispatch.** The plane supplies its eligible destinations. Routing and failure handling respect that plane's execution boundaries; accepted tool or agent work is not blindly replayed as though it were a model read.

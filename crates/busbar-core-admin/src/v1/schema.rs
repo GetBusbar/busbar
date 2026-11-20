@@ -93,9 +93,20 @@ pub struct KeyCredentialView {
     pub created_at: u64,
 }
 
-/// `POST /keys` (mint): the key metadata plus the ONCE-shown signed token, and (when an AWS SigV4
-/// credential was requested) the AccessKeyId + secret access key. The AWS fields are absent on a
-/// bearer-only mint.
+/// One credential a mint issued beside the token, of an issued kind an admitted auth plugin declares.
+#[derive(JsonSchema)]
+pub struct IssuedCredentialView {
+    /// The issued kind (the declaring auth plugin's `D_ISSUED_KIND`).
+    pub kind: String,
+    /// The credential's public id. Not secret.
+    pub public_id: String,
+    /// The credential's secret, shown exactly once.
+    #[schemars(with = "String")]
+    pub secret: busbar_contract::Secret<String>,
+}
+
+/// `POST /keys` (mint): the key metadata plus the ONCE-shown signed token, and (when the mint named
+/// `issue`) each issued credential. The issued fields are absent on a token-only mint.
 #[derive(JsonSchema)]
 pub struct CreatedKeyView {
     pub id: String,
@@ -136,10 +147,15 @@ pub struct CreatedKeyView {
     /// Whether this mint AUTO-PROVISIONED its bound group leaf (self-service); lets a portal
     /// distinguish "bound to an existing bucket" from "created your personal bucket + bound".
     pub group_provisioned: bool,
-    /// AWS AccessKeyId (present only when `issue_aws_credential` was set). Not secret.
+    /// The credentials issued beside the token when the mint named `issue`: one entry per issued
+    /// kind, its secret shown ONCE. Absent on a token-only mint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issued: Option<Vec<IssuedCredentialView>>,
+    /// 1.5.5 spelling of `issued[0].public_id`, present only when the mint used the 1.5.5 request
+    /// spelling. Not secret.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aws_access_key_id: Option<String>,
-    /// AWS SigV4 secret access key, shown once (present only with an AWS credential).
+    /// 1.5.5 spelling of `issued[0].secret`, shown once, present only beside `aws_access_key_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
     pub aws_secret_access_key: Option<busbar_contract::Secret<String>>,
