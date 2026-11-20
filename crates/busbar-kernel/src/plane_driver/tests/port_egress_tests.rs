@@ -1229,7 +1229,11 @@ mod staged_attempt_caps {
     /// and on its direct route alike; the caps that are configured are staged beside it.
     #[test]
     fn test_no_cap_anywhere_is_none() {
-        assert_eq!(staged("fast", "plain"), None, "no cap anywhere: none staged");
+        assert_eq!(
+            staged("fast", "plain"),
+            None,
+            "no cap anywhere: none staged"
+        );
         assert_eq!(staged("plain", "plain"), None, "nor on its direct route");
         assert_eq!(
             staged("fast", "patient"),
@@ -1337,7 +1341,13 @@ mod walked_breaker {
                 .outcomes_in_window(now, self.cfg.trip.window_s)
         }
 
-        fn state(&self, pool: &str, destination: DestinationId, now: u64, t: &Pass<Route>) -> LaneState {
+        fn state(
+            &self,
+            pool: &str,
+            destination: DestinationId,
+            now: u64,
+            t: &Pass<Route>,
+        ) -> LaneState {
             busbar_kernel_breaker::Breaker::state(&self.unit, pool, destination, now, t)
         }
     }
@@ -1374,7 +1384,13 @@ mod walked_breaker {
             }
         }
 
-        fn ready(&self, pool: &str, destination: DestinationId, now: u64, token: &Pass<Route>) -> bool {
+        fn ready(
+            &self,
+            pool: &str,
+            destination: DestinationId,
+            now: u64,
+            token: &Pass<Route>,
+        ) -> bool {
             matches!(self.state(pool, destination, now, token), LaneState::Ready)
         }
 
@@ -1402,10 +1418,12 @@ mod walked_breaker {
             } else {
                 Answer::Answered(status.fault)
             };
-            busbar_kernel_breaker::port::classify_upstream(busbar_kernel_breaker::port::UpstreamStatus {
-                retry_after: status.retry_after,
-                reading,
-            })
+            busbar_kernel_breaker::port::classify_upstream(
+                busbar_kernel_breaker::port::UpstreamStatus {
+                    retry_after: status.retry_after,
+                    reading,
+                },
+            )
         }
 
         fn observe(
@@ -1432,10 +1450,21 @@ mod walked_breaker {
             self.unit.suppressing(destination, now)
         }
 
-        fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>) {
+        fn probed(
+            &self,
+            destination: DestinationId,
+            outcome: Outcome,
+            now: u64,
+            token: &Pass<Route>,
+        ) {
             self.note("probed", Some(outcome), now);
-            self.unit
-                .probed(destination, outcome, &|_| Some(self.cfg.clone()), now, token);
+            self.unit.probed(
+                destination,
+                outcome,
+                &|_| Some(self.cfg.clone()),
+                now,
+                token,
+            );
         }
 
         fn release_probe(&self, pool: &str, destination: DestinationId, epoch: u64, now: u64) {
@@ -1649,7 +1678,9 @@ mod walked_breaker {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(w, o, now)| *w == "observe" && *o == Some(Outcome::HardDown) && *now == walk_secs),
+                .any(|(w, o, now)| *w == "observe"
+                    && *o == Some(Outcome::HardDown)
+                    && *now == walk_secs),
             "the walk recorded the 401 hard-down at its reading: {:?}",
             breaker.told.lock().unwrap()
         );
