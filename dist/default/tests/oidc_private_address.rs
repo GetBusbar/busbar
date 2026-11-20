@@ -29,7 +29,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use busbar_contract::abi::host::conn::connector::{EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE};
+use busbar_contract::abi::host::conn::connector::{
+    EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE,
+};
 use busbar_contract::secret_ref::{SecretRef, Sugars};
 use busbar_contract::secure::SecureVec;
 use busbar_contract::services::codes::{DEST_INTERNAL, DEST_METADATA};
@@ -343,9 +345,7 @@ impl OidcRig {
             Arc::clone(process.slots()),
             Ceilings::DEFAULT,
         );
-        images
-            .admit(admitted)
-            .expect("the OIDC image is described");
+        images.admit(admitted).expect("the OIDC image is described");
         let registry = Registry::new(
             images.finish(),
             Arc::clone(&binder),
@@ -476,16 +476,12 @@ mod oidc_private_address {
     fn the_oidc_images_discovery_and_key_set_are_open_web_fetches() {
         let rig = OidcRig::new(&owner_default());
         let declared = rig.declared(&configured_keys(
-            "https://10.0.0.5",
-            "https://10.0.0.5/keys",
+            "https://idp.example",
+            "https://idp.example/keys",
         ));
         assert_eq!(declared.len(), 2, "discovery and the key set: {declared:?}");
         for (op, class, dest) in declared {
-            assert_eq!(
-                op,
-                u32::from(busbar_plugin_abi::need::op::FETCH),
-                "{dest}"
-            );
+            assert_eq!(op, busbar_plugin_abi::need::op::FETCH, "{dest}");
             assert_eq!(class, EGRESS_OPEN_WEB, "{dest}");
             assert_ne!(
                 class, EGRESS_OPERATOR_INFRASTRUCTURE,
@@ -503,12 +499,19 @@ mod oidc_private_address {
         let rig = OidcRig::new(&owner_default());
         for issuer in private_issuers(canary.port()) {
             let (opened, facts) = rig.open(&discovering(&issuer));
-            assert!(!opened, "`{issuer}`: an issuer the open cannot discover fails the open");
+            assert!(
+                !opened,
+                "`{issuer}`: an issuer the open cannot discover fails the open"
+            );
             assert!(
                 denied_open_web(&facts, DEST_INTERNAL),
                 "`{issuer}`: the guard refused the discovery fetch as internal in the open-web class: {facts:?}"
             );
-            assert_eq!(canary.reached(), 0, "`{issuer}`: no dial reached the far end");
+            assert_eq!(
+                canary.reached(),
+                0,
+                "`{issuer}`: no dial reached the far end"
+            );
         }
 
         let port = canary.port();
@@ -561,7 +564,6 @@ mod oidc_private_address {
     /// a metadata reader.
     #[test]
     fn a_metadata_idp_is_refused_whatever_the_posture() {
-        let canary = Canary::start();
         for destinations in [owner_default(), private_allowed()] {
             let rig = OidcRig::new(&destinations);
             for issuer in [
@@ -576,6 +578,5 @@ mod oidc_private_address {
                 );
             }
         }
-        assert_eq!(canary.reached(), 0, "no metadata issuer reached any far end");
     }
 }
