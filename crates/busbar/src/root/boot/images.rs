@@ -118,6 +118,15 @@ impl FileImages {
                 .iter()
                 .filter(|(_, proof)| proof.digest.is_none())
                 .map(|(identity, _)| identity.as_str()),
+            self.proofs
+                .keys()
+                .filter(|identity| {
+                    self.images.described(identity).is_some_and(|described| {
+                        described.kind == busbar_plugin_abi::types::KindCode::Secret
+                            && described.schema.is_some()
+                    })
+                })
+                .map(String::as_str),
         );
     }
 

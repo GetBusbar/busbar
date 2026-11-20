@@ -30,6 +30,9 @@ struct Admitted {
     sources: BTreeMap<String, SecretSource>,
     /// The names and aliases of the linked (compiled-in) secret images.
     linked: BTreeSet<String>,
+    /// The names and aliases of the secret images that declare module-level settings (a describe
+    /// D_SCHEMA for their `secrets.<module>` block), linked and dropped-in alike.
+    settings: BTreeSet<String>,
 }
 
 /// The opened secret instances and the executor their synchronous readers dispatch onto.
@@ -52,17 +55,28 @@ pub(crate) static NATIVE: NativeSecrets = NativeSecrets {
 
 impl NativeSecrets {
     /// Publish the native secret grammar the images prepare judged. `linked` names the identities of the linked
-    /// images; every name a grammar source carries for one of them is linked.
-    pub(crate) fn publish_images<'a>(
+    /// images; every name a grammar source carries for one of them is linked. `settings` names the identities
+    /// whose image declares module-level settings (its D_SCHEMA), whatever its arrival.
+    pub(crate) fn publish_images<'a, 's>(
         &self,
         grammar: &busbar_kernel::config::Grammar,
         linked: impl Iterator<Item = &'a str>,
+        settings: impl Iterator<Item = &'s str>,
     ) {
-        let linked: BTreeSet<&str> = linked.collect();
-        let names = grammar
-            .secret_sources
-            .iter()
-            .filter(|(_, source)| linked.contains(source.identity.as_str()))
+        let names_of = |identities: BTreeSet<&str>| -> BTreeSet<String> {
+            grammar
+                .secret_sources
+                .iter()
+                .filter(|(_, source)| identities.contains(source.identity.as_str()))
+                .map(|(name, _)| name.clone())
+                .collect()
+        };
+        self.admitted.store(Some(Arc::new(Admitted {
+            sugars: grammar.sugars.clone(),
+            sources: grammar.secret_sources.clone(),
+            linked: names_of(linked.collect()),
+            settings: names_of(settings.collect()),
+        })));|(_, source)| linked.contains(source.identity.as_str()))
             .map(|(name, _)| name.clone())
             .collect();
         self.admitted.store(Some(Arc::new(Admitted {
@@ -135,6 +149,15 @@ impl SecretAxis for NativeSecrets {
             .load()
             .as_ref()
             .is_some_and(|admitted| admitted.linked.contains(module))
+    }
+
+    /// The admitted image's own describe answers (its D_SCHEMA), the same lookup for a linked and a
+    /// dropped-in image (R18).
+    fn declares_module_settings(&self, module: &str) -> bool {
+        self.admitted
+            .load()
+            .as_ref()
+            .is_some_and(|admitted| admitted.settings.contains(module))
     }
 
     /// A reference's settings against the image's reference schema (D_REF_SCHEMA), before anything resolves.
