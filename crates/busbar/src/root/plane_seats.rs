@@ -999,7 +999,47 @@ fn lifetime_budgets(
     Ok(budgets)
 }
 
-/// The seat's egress walk over `table`: its members' needs declared and their anchors sealed, then the walk.
+/// Each destination the seat walks, with the route its learned breaker health is kept under across
+/// applies: a model route by its walk pool and qualified member (its catalog association), a
+/// registration by its upstream's name, each with the endpoint it dials.
+fn breaker_routes(
+    pool: &SeatPool,
+    catalog: Option<&CatalogSeat>,
+) -> Vec<(
+    busbar_kernel_egress::ports::DestinationId,
+    super::adapters::RouteIdentity,
+)> {
+    let models: foldhash::HashMap<_, _> = catalog
+        .into_iter()
+        .flat_map(|catalog| catalog.sealed.associations.iter())
+        .map(|(pair, association)| (association.destination, pair))
+        .collect();
+    pool.members
+        .iter()
+        .map(|member| {
+            let route = pool.routes.get(&member.destination);
+            let base_url = route.map(|route| route.base_url.clone()).unwrap_or_default();
+            let identity = match models.get(&member.destination) {
+                Some((walk, qualified)) => super::adapters::RouteIdentity::Model {
+                    pool: walk.clone(),
+                    member: qualified.clone(),
+                    provider: route
+                        .map(|route| route.provider.as_str().to_owned())
+                        .unwrap_or_default(),
+                    base_url,
+                },
+                None => super::adapters::RouteIdentity::Registration {
+                    upstream: member.upstream.to_string(),
+                    base_url,
+                },
+            };
+            (member.destination, identity)
+        })
+        .collect()
+}
+
+/// The seat's egress walk over `table`: its members' needs declared and their anchors sealed, then the walk,
+/// recording into the instance's `retained` breaker.
 /// `stated_ceiling_secs`: the session ceiling the seat's plane states (D_SESSION_CEILING_S, `0` = none),
 /// the same value the listener bounds the seat's upgraded sessions by.
 fn egress_of(
@@ -1009,6 +1049,7 @@ fn egress_of(
     pool: &SeatPool,
     catalog: Option<&CatalogSeat>,
     sections: &BTreeMap<String, ConfiguredSectionPool>,
+    retained: &super::adapters::RetainedBreaker,
     stated_ceiling_secs: u64,
 ) -> Result<busbar_kernel::plane_driver::Egress, String> {
     for member in &pool.members {
@@ -1078,17 +1119,24 @@ fn egress_of(
         ),
         |l| (l.hard_down_cooldown_secs, l.max_honored_retry_after_secs),
     );
-    let unit = busbar_kernel_breaker::BreakerUnit::new()
-        .with_limits(hard_down_cooldown_secs, max_honored_retry_after_secs);
+    // The instance's retained breaker, never one of this generation's own: what the seat learned
+    // survives the apply on each route that survives it (docs/admin-api.md, "by identity").
+    let breaker = retained
+        .generation(
+            breaker_routes(pool, catalog),
+            policy,
+            (hard_down_cooldown_secs, max_honored_retry_after_secs),
+        )
+        .map_err(|why| format!("plane `{instance}`: {why}"))?;
     for (destination, budget) in lifetime_budgets(catalog)? {
-        unit.share_budget(destination, budget);
+        breaker
+            .share_budget(destination, budget)
+            .map_err(|why| format!("plane `{instance}`: {why}"))?;
     }
     Ok(busbar_kernel::plane_driver::Egress {
         caller: owner,
         conns: Arc::clone(&table.conns),
-        breaker: busbar_kernel::plane_driver::fixed_breaker(Arc::new(
-            super::adapters::BreakerAdapter::new(unit, policy),
-        )),
+        breaker: busbar_kernel::plane_driver::fixed_breaker(Arc::new(breaker)),
         capacity: Arc::new(super::egress_ports::MemberPermits {
             limits: catalog
                 .into_iter()
@@ -1290,6 +1338,9 @@ pub(crate) fn compose(
     let inventory_targets = Arc::clone(&targets);
     let (upstream, held, probes) = match &shared.table {
         Some(table) => {
+            let retained = shared.breakers.get(instance).ok_or_else(|| {
+                format!("plane {instance}: no retained breaker was supplied")
+            })?;
             let egress = egress_of(
                 instance,
                 owner,
@@ -1297,6 +1348,7 @@ pub(crate) fn compose(
                 &pool,
                 catalog.map(Arc::as_ref),
                 configured_sections,
+                retained,
                 busbar_kernel::plane_driver::port::session_ceiling_secs(port.as_ref()),
             )?;
             let walk = PortEgress::new(
