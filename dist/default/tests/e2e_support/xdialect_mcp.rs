@@ -50,7 +50,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{
+    self, json, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Value,
+};
 use busbar_plugin_test::spec;
 
 use super::{Deployment, Key, Node, WAIT};
