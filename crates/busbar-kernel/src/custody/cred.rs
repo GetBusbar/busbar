@@ -159,6 +159,8 @@ const SHARDS: usize = 16;
 const STOP_WINDOW: Duration = Duration::from_secs(300);
 const BUSY: &str = "outbound credential cache full for this binding";
 const MINT_TIMED_OUT: &str = "outbound credential mint timed out";
+/// A never-resolved key's definitive refusal, as every caller sees it (the source's own text stays in the plugin).
+const UNAVAILABLE: &str = "outbound credential unavailable: its source refused it";
 
 type Shared = Result<Arc<OutboundAnswer>, PortError>;
 type Window = dyn Fn(u32, &PortError) -> Retry + Send + Sync;
