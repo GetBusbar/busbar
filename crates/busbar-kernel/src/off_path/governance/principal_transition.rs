@@ -1855,7 +1855,7 @@ pub async fn apply(
         },
     ];
     predicates.push(Predicate {
-        schema: plan.specification.witness.schema.clone(),
+        schema: plan.specification.witness.schema.clone().into(),
         key: hex::decode(&plan.specification.witness.key_hex).map_err(|_| "invalid witness")?,
         expected: Expected::Bytes(
             hex::decode(&plan.specification.witness.value_hex).map_err(|_| "invalid witness")?,
