@@ -195,7 +195,6 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # The default plugins busbar pulls from their own repos at a PINNED rev (owner ruling, 1.6.0: one
 # repo per plugin). Each is a reviewed entry, one URL per plugin repo.
 allow-git = [
-    "https://github.com/MattJackson/aws-lc-sys",
     "https://github.com/GetBusbar/busbar-plane-llm",
     "https://github.com/GetBusbar/busbar-export-file",
     "https://github.com/GetBusbar/busbar-export-otlp",
@@ -234,9 +233,7 @@ allow-git = [
     "https://github.com/MattJackson/rustls",
     # tungstenite 893a21f1f98011a2665840231330c473836c9a0a (1014 fix plus streaming diagnostic formatting).
     "https://github.com/MattJackson/tungstenite-rs",
-    "https://github.com/MattJackson/jobserver-rs",
     "https://github.com/MattJackson/rust-stringprep",
-    "https://github.com/MattJackson/dunce",
     # YAML: busbar's opt-in serde_yaml-compatibility patches, offered upstream; exact revisions in
     # the root/dist [patch.crates-io] rows and locks.
     "https://github.com/MattJackson/serde-saphyr",
