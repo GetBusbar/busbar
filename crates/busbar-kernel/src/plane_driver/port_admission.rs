@@ -15,9 +15,9 @@ use super::request_admission::{
 use crate::host_services::InvocationContext;
 use crate::refusal::ClientRefusal;
 
-/// The refusal of a key that does not hold a grant of the pool or model the plane named: v1.5.5's
-/// 403 and its vendor-neutral text (ingress `pool_authorized`), which names neither the key nor
-/// the pool. Decided before any money, so nothing is charged.
+/// The refusal of a key that does not hold a grant of the resource the plane named (the member or
+/// member group of the route's walk): v1.5.5's 403 and its vendor-neutral text, which names neither
+/// the key nor the resource. Decided before any money, so nothing is charged.
 pub(crate) fn scope_refusal() -> ClientRefusal {
     ClientRefusal {
         status: 403,
