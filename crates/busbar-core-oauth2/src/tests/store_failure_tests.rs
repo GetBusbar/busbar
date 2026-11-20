@@ -16,7 +16,7 @@ async fn issuer_over(backend: &Arc<MemoryBackend>) -> crate::issuer::Issuer {
         identity,
         Some(crate::testkit::ADMIN_ORIGIN.to_string()),
         None,
-        Some(&custody as &dyn crate::issuer::KeyCustody),
+        Some(&custody),
         vec![crate::testkit::RESOURCE.to_string()],
         crate::cimd::unconnected(),
         Arc::new(crate::issuer::Carried::over(store).expect("the store opens")),

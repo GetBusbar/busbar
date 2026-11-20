@@ -253,6 +253,12 @@ impl Describe<'_> {
     pub fn dest_path(&mut self, pointer: &'static str) -> &mut Self {
         self.write(|w| w.put_text(crate::export::tag::D_DEST_PATH, pointer))
     }
+    /// 1.6 growth, export only: the config position where core writes the pull scopes its metric producers
+    /// declare (D_SCOPES_PATH, `[{"scope": n, "path": "/.."}]`); state no D_SCOPE with it. D_SCHEMA states
+    /// `{"type": "array", "items": {"type": "object"}}` there.
+    pub fn scopes_path(&mut self, pointer: &'static str) -> &mut Self {
+        self.write(|w| w.put_text(crate::export::tag::D_SCOPES_PATH, pointer))
+    }
     /// Round 13: a config position whose plain value the operator may write as a secret reference (D_REF_PATH);
     /// core hands the plugin the resolved plain string (§12.7). D_SCHEMA states the plain type there.
     pub fn ref_path(&mut self, pointer: &'static str) -> &mut Self {
