@@ -147,7 +147,7 @@ async fn a_whole_proof_for_this_request_is_proven() {
         "a token request that carried a proof mints a token bound to its key"
     );
     let proof = key.proof("POST", RESOURCE, Some(&ath(&access)), now());
-    assert_eq!(judged(&plane, &access, &proof).await, DpopVerdict::Proven);
+    assert_eq!(judged(&plane, &access, &proof).await, ProofVerdict::Proven);
     // RFC 3986 s6.2.2.1: scheme and host compare without case; a query or a fragment in the
     // claimed `htu` is ignored (RFC 9449 s4.3 (9)).
     let relaxed = key.proof(
@@ -156,7 +156,7 @@ async fn a_whole_proof_for_this_request_is_proven() {
         Some(&ath(&access)),
         now(),
     );
-    assert_eq!(judged(&plane, &access, &relaxed).await, DpopVerdict::Proven);
+    assert_eq!(judged(&plane, &access, &relaxed).await, ProofVerdict::Proven);
 }
 
 #[tokio::test]
@@ -165,10 +165,10 @@ async fn a_proof_is_spent_by_its_first_use() {
     let key = Key::new();
     let access = token(&plane, Some(&key)).await;
     let proof = key.proof("POST", RESOURCE, Some(&ath(&access)), now());
-    assert_eq!(judged(&plane, &access, &proof).await, DpopVerdict::Proven);
+    assert_eq!(judged(&plane, &access, &proof).await, ProofVerdict::Proven);
     assert_eq!(
         judged(&plane, &access, &proof).await,
-        refused(DpopRefused::Replayed),
+        refused(ProofRefused::Replayed),
         "the same jti under the same key is never proven twice"
     );
     // The door's judgement and the native path's spend one store: a proof proven by either is
@@ -185,7 +185,7 @@ async fn a_proof_is_spent_by_its_first_use() {
                 proof: &other,
             })
             .await,
-        refused(DpopRefused::Replayed)
+        refused(ProofRefused::Replayed)
     );
 }
 
@@ -198,7 +198,7 @@ async fn a_proof_for_another_method_is_refused() {
         let proof = key.proof(htm, RESOURCE, Some(&ath(&access)), now());
         assert_eq!(
             judged(&plane, &access, &proof).await,
-            refused(DpopRefused::Method),
+            refused(ProofRefused::Method),
             "htm {htm}: RFC 9110 s9.1 methods are case sensitive"
         );
     }
@@ -222,7 +222,7 @@ async fn a_proof_for_another_url_is_refused() {
         let proof = key.proof("POST", htu, Some(&ath(&access)), now());
         assert_eq!(
             judged(&plane, &access, &proof).await,
-            refused(DpopRefused::Uri),
+            refused(ProofRefused::Uri),
             "htu {htu}"
         );
     }
@@ -240,7 +240,7 @@ async fn a_proof_outside_the_iat_window_is_refused() {
         let proof = key.proof("POST", RESOURCE, Some(&ath(&access)), iat);
         assert_eq!(
             judged(&plane, &access, &proof).await,
-            refused(DpopRefused::Stale),
+            refused(ProofRefused::Stale),
             "iat {iat}"
         );
     }
@@ -250,13 +250,13 @@ async fn a_proof_outside_the_iat_window_is_refused() {
     );
     assert_eq!(
         judged(&plane, &access, &absent).await,
-        refused(DpopRefused::Stale)
+        refused(ProofRefused::Stale)
     );
     for iat in [now() - age + 30, now() + ahead - 30] {
         let proof = key.proof("POST", RESOURCE, Some(&ath(&access)), iat);
         assert_eq!(
             judged(&plane, &access, &proof).await,
-            DpopVerdict::Proven,
+            ProofVerdict::Proven,
             "iat {iat} is inside the window"
         );
     }
@@ -277,7 +277,7 @@ async fn a_proof_without_a_usable_jti_is_refused() {
         let proof = key.sign(&key.header(), &claims);
         assert_eq!(
             judged(&plane, &access, &proof).await,
-            refused(DpopRefused::Jti),
+            refused(ProofRefused::Jti),
             "jti {jti}: a proof that cannot be remembered can be sent again"
         );
     }
@@ -294,7 +294,7 @@ async fn a_proof_for_another_access_token_is_refused() {
         let proof = key.proof("POST", RESOURCE, claimed.as_deref(), now());
         assert_eq!(
             judged(&plane, &access, &proof).await,
-            refused(DpopRefused::AccessTokenHash),
+            refused(ProofRefused::AccessTokenHash),
             "ath {claimed:?}"
         );
     }
@@ -310,7 +310,7 @@ async fn a_proof_under_another_key_is_refused() {
     let proof = stranger.proof("POST", RESOURCE, Some(&ath(&access)), now());
     assert_eq!(
         judged(&plane, &access, &proof).await,
-        refused(DpopRefused::KeyBinding),
+        refused(ProofRefused::KeyBinding),
         "the proof key's thumbprint is not the token's cnf.jkt"
     );
     // The thief names the owner's key in the header and signs with its own.
@@ -322,7 +322,7 @@ async fn a_proof_under_another_key_is_refused() {
     );
     assert_eq!(
         judged(&plane, &access, &forged).await,
-        refused(DpopRefused::Signature)
+        refused(ProofRefused::Signature)
     );
 }
 
@@ -335,7 +335,7 @@ async fn an_unbound_token_is_never_proven() {
     let proof = key.proof("POST", RESOURCE, Some(&ath(&bearer)), now());
     assert_eq!(
         judged(&plane, &bearer, &proof).await,
-        refused(DpopRefused::KeyBinding),
+        refused(ProofRefused::KeyBinding),
         "a bearer token gains nothing from the DPoP scheme: it names no key to prove"
     );
 }
@@ -355,7 +355,7 @@ async fn a_symmetric_or_absent_algorithm_is_refused() {
         );
         assert_eq!(
             judged(&plane, &access, &proof).await,
-            refused(DpopRefused::Algorithm),
+            refused(ProofRefused::Algorithm),
             "alg {alg}: only ES256 and PS256 prove possession here"
         );
     }
@@ -369,7 +369,7 @@ async fn a_symmetric_or_absent_algorithm_is_refused() {
     );
     assert_eq!(
         judged(&plane, &access, &oct).await,
-        refused(DpopRefused::ProofKey)
+        refused(ProofRefused::ProofKey)
     );
 }
 
@@ -393,21 +393,21 @@ async fn a_jwt_that_is_not_a_proof_is_refused() {
         }
         assert_eq!(
             judged(&plane, &access, &key.sign(&header, &claims)).await,
-            refused(DpopRefused::NotAProof),
+            refused(ProofRefused::NotAProof),
             "typ {typ}"
         );
     }
     let no_key = key.sign(&json!({ "typ": "dpop+jwt", "alg": "ES256" }), &claims);
     assert_eq!(
         judged(&plane, &access, &no_key).await,
-        refused(DpopRefused::ProofKey)
+        refused(ProofRefused::ProofKey)
     );
     let long = "x".repeat(5000);
     for garbage in ["", "not-a-proof", "a.b.c", long.as_str(), access.as_str()] {
         assert!(
             matches!(
                 judged(&plane, &access, garbage).await,
-                DpopVerdict::Refused(_)
+                ProofVerdict::Refused(_)
             ),
             "{} bytes are not a proof",
             garbage.len()
@@ -429,7 +429,7 @@ async fn a_token_its_issuer_no_longer_holds_is_refused_with_a_good_proof() {
     let proof = key.proof("POST", RESOURCE, Some(&ath(&access)), now());
     assert_eq!(
         judged(&plane, &access, &proof).await,
-        refused(DpopRefused::NotHeld)
+        refused(ProofRefused::NotHeld)
     );
     // A refused presentation spends nothing: a proof is spent only by being proven.
     let held = token(&plane, Some(&key)).await;
@@ -443,9 +443,9 @@ async fn a_token_its_issuer_no_longer_holds_is_refused_with_a_good_proof() {
                 proof: &proof,
             })
             .await,
-        refused(DpopRefused::Uri)
+        refused(ProofRefused::Uri)
     );
-    assert_eq!(judged(&plane, &held, &proof).await, DpopVerdict::Proven);
+    assert_eq!(judged(&plane, &held, &proof).await, ProofVerdict::Proven);
 }
 
 #[tokio::test]
