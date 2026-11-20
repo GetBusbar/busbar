@@ -22,7 +22,10 @@
 //!
 //! A subject neither record names is refused: Verify fails closed. A sighting probe (`TGT_SIGHT`)
 //! to a counterparty the book holds but has not approved is let through: it fetches only the
-//! published document the operator approves from, and carries no caller's request.
+//! published document the operator approves from, and carries no caller's request. The same holds
+//! for the operator's own sighting fetch (W_SIGHT, walked only on an operator egress with
+//! `TGT_SIGHT` and plain HTTP exchanges, `port_egress`); an operator FORWARD without it is
+//! judged as any other walk and is never a sighting.
 //!
 //! Every refusal is `R_NOT_TRUSTED`, the same answer for every plane, and is audited
 //! [`AUDIT_DESTINATION_UNVERIFIED`].
