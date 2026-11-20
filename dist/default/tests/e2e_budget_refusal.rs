@@ -368,14 +368,30 @@ fn e2e_budget_refusal_a_concurrency_cap_refuses_before_dispatch_naming_its_bucke
     let first = in_flight.join().expect("the in-flight request");
     assert_eq!(first.status, 200, "the held request: {}", first.text());
 
-    // The gauge is released with the answer: the key's next request is served.
-    let next = post_json(node.data, "/v1/chat/completions", &key.token, &chat());
-    assert_eq!(
-        next.status,
-        200,
-        "after the in-flight request ended: {}",
-        next.text()
-    );
+    // The gauge is released once the answer's stream completes on the node, which may trail the
+    // caller's last byte: the key's next request is served within the wait, and every request
+    // refused meanwhile is the same 429 and reaches no provider. A gauge that is never released
+    // fails here.
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let next = post_json(node.data, "/v1/chat/completions", &key.token, &chat());
+        if next.status == 200 {
+            break;
+        }
+        assert_eq!(
+            next.status,
+            429,
+            "after the in-flight request ended: {}",
+            next.text()
+        );
+        assert_eq!(upstream.posts(), 1, "a refused request reached the provider");
+        assert!(
+            Instant::now() < deadline,
+            "the in-flight gauge was never released: {}",
+            next.text()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     assert_eq!(
         upstream.posts(),
         2,
