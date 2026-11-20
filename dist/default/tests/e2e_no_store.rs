@@ -104,6 +104,12 @@ fn a_config_that_names_no_store_validates_boots_and_answers_healthz() {
         !said.contains("store: in-memory"),
         "no hidden in-memory store is opened for a config that names none: {said}"
     );
+    // SEC-REVIEW-P2: a seat verify with no trust book approves every configured member; a
+    // store-less node binds its trust record to its process table and never serves without one.
+    assert!(
+        !said.contains("no durable trust decision record is attached"),
+        "a store-less node serves with a trust book: {said}"
+    );
     drop(node);
     let _ = std::fs::remove_dir_all(&dir);
 }
