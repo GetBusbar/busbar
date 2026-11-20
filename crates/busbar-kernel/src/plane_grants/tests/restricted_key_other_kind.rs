@@ -138,7 +138,7 @@ fn the_union_of_scoped_roles_is_per_kind() {
     ]);
     let joined = joined.expect("every role is scoped");
     assert!(well_formed(&joined), "a wildcard stands alone in the union");
-    let grants = Grants::stated(Some(&joined));
+    let grants = Grants::stated(Some(joined.as_slice()));
     assert!(grants.permits(YAK, "z"));
     assert!(!grants.permits(ZED, "y"));
     let none = union([Some(&[][..]), Some(zed_x.as_slice())]);
