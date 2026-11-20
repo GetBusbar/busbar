@@ -12,7 +12,6 @@ use crate::trust::{
     reverify::Policy,
     section::{DeclaredPin, TrustEntry},
 };
-use busbar_contract::services::HostServices;
 use busbar_contract::{
     persistence::*,
     services::{Caller, Later, Ran, Stored},

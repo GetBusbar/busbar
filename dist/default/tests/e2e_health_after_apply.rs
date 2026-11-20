@@ -178,6 +178,36 @@ fn deployment(dir: &Path, data: u16, admin: u16, upstream: &Upstream) -> (Value,
     (config, providers)
 }
 
+/// `document` as the plain block YAML an operator authors (a boot refuses a whole-document flow
+/// map, BUSBAR-9007): a map is a block, any other value its JSON text (a flow value YAML reads).
+fn block_yaml(document: &Value, indent: usize, out: &mut String) {
+    let Some(map) = document.as_object() else {
+        out.push_str(&document.to_string());
+        return;
+    };
+    for (key, value) in map.iter() {
+        out.push_str(&" ".repeat(indent));
+        out.push_str(key);
+        match value.as_object() {
+            Some(inner) if !inner.is_empty() => {
+                out.push_str(":\n");
+                block_yaml(value, indent + 2, out);
+            }
+            _ => {
+                out.push_str(": ");
+                out.push_str(&value.to_string());
+                out.push('\n');
+            }
+        }
+    }
+}
+
+fn write_yaml(path: &Path, document: &Value) {
+    let mut text = String::new();
+    block_yaml(document, 0, &mut text);
+    std::fs::write(path, text).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+}
+
 /// The fixture's own probe interval: what the provider's `health.interval_secs` says.
 fn probe_interval(config: &Value) -> Duration {
     Duration::from_secs(
