@@ -530,14 +530,14 @@ fn a_key_over_its_budget_is_refused_before_any_101_and_the_provider_is_never_dia
         .provider("rt", "openai", &format!("ws://127.0.0.1:{}", provider.port))
         .provider("mock", "openai", &chat.url(""))
         .staged_image("transport", WS_TRANSPORT_IMAGE)
-        .section(
+        .section(&format!(
             "pools:\n  models:\n    chat-model:\n      provider: mock\n    test-model:\n      \
              provider: rt\n  e2e:\n    members:\n      \
-             - { model: chat-model }\n  fees: { per_request: 100 }\n  rate_card:\n    \
-             chat-model: { units: { input: 0, output: 0, cache_read: 0, cache_write: 0 } }\n    \
-             test-model: { units: { input: 0, output: 0, cache_read: 0, cache_write: 0 } }\n\
-             groups:\n  tight:\n    limits:\n      - { budget: 100, per: total }\n",
-        )
+             - {{ model: chat-model }}\n  fees: {{ per_request: 100 }}\n  rate_card:\n{}{}\
+             groups:\n  tight:\n    limits:\n      - {{ budget: 100, per: total }}\n",
+            common::llm_card::lane("chat-model", 0, 0),
+            common::llm_card::lane("test-model", 0, 0)
+        ))
         .section(&streams_section(""))
         .boot();
     let spent = node.mint(&json!({ "name": "e2e-ws-spent", "group": "tight" }));

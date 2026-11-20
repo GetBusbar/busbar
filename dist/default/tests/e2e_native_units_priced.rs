@@ -150,6 +150,9 @@ fn e2e_native_units_priced_a_1_5_5_card_boots_migrated_and_bills_the_ttl_write_a
          {CACHE_WRITE_UTOK} }}\n"
     );
     let mut gateway = boot(&dir, &config);
+    // Any failure past the boot shows the node's log (the first boot upgrades and re-executes).
+    let log = gateway.log.clone();
+    let _dump = common::boot::DumpOnPanic(&log);
     gateway
         .ready()
         .unwrap_or_else(|log| panic!("the 1.5.5 card boots migrated; log:\n{log}"));
