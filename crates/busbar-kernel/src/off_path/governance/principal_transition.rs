@@ -2090,17 +2090,14 @@ pub fn requirements(
 pub fn requirements_of(
     providers: &crate::config::IdentityProviders,
     registry: &dyn busbar_contract::plugin_rows::PluginRows,
-    _native: &[NativeAuthImage],
+    native: &[NativeAuthImage],
 ) -> Result<Vec<Requirement>, String> {
     let mut requirements = Vec::new();
     for (provider, definition) in providers {
-        let Some(row) = registry.resolve(&definition.module) else {
+        let Some(image) = admitted_auth_image(&definition.module, registry, native) else {
             continue;
         };
-        if row.kind != "auth" {
-            continue;
-        }
-        let schema: serde_json::Value = match row.settings_schema.as_deref() {
+        let schema: serde_json::Value = match image.settings_schema.as_deref() {
             Some(text) => {
                 serde_json::from_str(text).map_err(|_| "invalid admitted auth settings schema")?
             }
