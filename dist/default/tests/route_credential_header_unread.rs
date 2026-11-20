@@ -72,7 +72,10 @@ admin_listen: "127.0.0.1:{admin}"
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test admin listener" }}
 store: {{ module: memory }}
 {operator}auth:
-  chain: []
+  chain: [anonymous]
+  role_bindings:
+    anonymous:
+      "*": {{ allowed_pools: ["*"] }}
 {admin_auth}"#,
             admin_auth = if operator.is_empty() {
                 ""
@@ -165,9 +168,9 @@ fn the_default_configuration_boots_with_the_unread_route_unmounted_and_says_so()
     );
 }
 
-/// The rule is general: with `auth.chain: []` nothing reads plane-llm's Bedrock route header
+/// The rule is general: with `auth.chain: [anonymous]` nothing reads plane-llm's Bedrock route header
 /// (`authorization`, SigV4), so that route is unmounted too and a data request to it gets the 401 every
-/// unknown route gets (v1.5.5's empty chain denied every data request).
+/// unknown route gets (an anonymous chain reads no credential header).
 #[test]
 fn every_route_whose_header_nothing_reads_is_unmounted_with_its_own_line() {
     let node = boot_default();

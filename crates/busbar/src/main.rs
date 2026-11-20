@@ -556,8 +556,14 @@ async fn run(
     file_images.publish_hooks();
     // ... and the scope kinds their plane routes state are what role bindings are judged against.
     file_images.publish_scope_kinds();
+    // The boot's document is typed under the read that holds these images, as every later read is
+    // (`ConfigRules`): a module word of any kind is then judged from the same admitted images, linked
+    // or dropped in alike (the export lookup among them).
+    let file_read = file_images
+        .prepared_read(&config::grammar::PhaseOneIn::of(&file_plugins))
+        .unwrap_or_else(|error| die(error.0));
     let loaded = raw
-        .typed(&file_images.grammar)
+        .typed_prepared(std::sync::Arc::new(file_read))
         .unwrap_or_else(|error| die(error));
     let LoadedConfig {
         deploy,

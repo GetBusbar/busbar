@@ -254,6 +254,20 @@ impl Node {
     }
 }
 
+/// A mint body granting every pool and every tool (keys are deny by default, docs/admin-api.md
+/// `POST /keys`), so the only thing a refusal below can turn on is the key's audience.
+fn spec(name: &str, audience: Option<String>) -> Value {
+    match audience {
+        None => json!({ "name": name, "allowed_pools": ["*"], "allowed_tools": ["*"] }),
+        Some(audience) => json!({
+            "name": name,
+            "allowed_pools": ["*"],
+            "allowed_tools": ["*"],
+            "audience": audience,
+        }),
+    }
+}
+
 fn workdir(tag: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -456,7 +470,7 @@ mod e2e_mcp_audience {
     #[test]
     fn a_key_minted_for_the_mcp_audience_is_admitted_at_mcp_and_served_a_tool_call() {
         let node = boot("mcp-right");
-        let token = node.mint(&json!({ "name": "e2e-mcp", "audience": node.audience() }));
+        let token = node.mint(&spec("e2e-mcp", Some(node.audience())));
 
         let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
         assert!(
@@ -521,7 +535,7 @@ mod e2e_mcp_audience {
     #[test]
     fn a_key_minted_for_no_audience_is_refused_at_mcp() {
         let node = boot("mcp-plain");
-        let token = node.mint(&json!({ "name": "e2e-plain" }));
+        let token = node.mint(&spec("e2e-plain", None));
 
         let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
 
@@ -532,10 +546,13 @@ mod e2e_mcp_audience {
     fn a_key_minted_for_another_resource_is_refused_at_mcp() {
         let node = boot("mcp-other");
         // Another resource of the same origin, one path segment away: equality, never a prefix.
-        let token = node.mint(&json!({
-            "name": "e2e-other",
-            "audience": format!("http://127.0.0.1:{}/mcp-staging", node.gateway.data),
-        }));
+        let token = node.mint(&spec(
+            "e2e-other",
+            Some(format!(
+                "http://127.0.0.1:{}/mcp-staging",
+                node.gateway.data
+            )),
+        ));
 
         let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
 

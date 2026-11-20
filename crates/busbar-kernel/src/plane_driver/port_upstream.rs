@@ -223,6 +223,12 @@ pub trait Members: Send {
     fn retry_after(&self) -> Option<u32> {
         None
     }
+    /// Once `next` answered `None`: why the walk's last attempt sent no request, a `FACT_UNSENT` value
+    /// (`busbar_plugin_abi::fail::unsent`), which the exhausted piece names to the plane. `None` = it left, or
+    /// the walk states none (the default).
+    fn unsent(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// The far end's reply to an exchange, whole.
