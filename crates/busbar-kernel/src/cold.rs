@@ -28,14 +28,32 @@ pub(crate) mod governance;
 pub(crate) mod host;
 // --- plane_driver::far_end ---
 
-/// `plane_driver::far_end`: a provider's credential refusal, keyed once, on its first refusal.
+/// `plane_driver::far_end`: whether `provider`'s credential refusal `err` is news worth a WARN
+/// (its first refusal, or a cause other than its last), keeping each provider's last cause. Reached
+/// only when a dial's credential is refused; a provider is keyed once, on its first refusal.
 #[cold]
-pub(crate) fn far_end_first_refusal(
-    last: &mut foldhash::HashMap<String, busbar_contract::conn::ConnError>,
+pub(crate) fn far_end_refusal_changed(
     provider: &str,
     err: busbar_contract::conn::ConnError,
-) {
-    last.insert(provider.to_owned(), err);
+) -> bool {
+    static LAST: std::sync::OnceLock<
+        std::sync::Mutex<foldhash::HashMap<String, busbar_contract::conn::ConnError>>,
+    > = std::sync::OnceLock::new();
+    let mut last = LAST
+        .get_or_init(std::sync::Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match last.get_mut(provider) {
+        Some(seen) if *seen == err => false,
+        Some(seen) => {
+            *seen = err;
+            true
+        }
+        None => {
+            last.insert(provider.to_owned(), err);
+            true
+        }
+    }
 }
 
 // --- plane_driver (door, registry, serve, dispatch, slots, needs, route_tables, timing, authenticated_route) ---

@@ -231,3 +231,54 @@ pub fn upstream_targets(
         Some(target)
     })
 }
+
+/// The operator egress's far end: off the request path, an admin route's FORWARD walked for an
+/// operator's admin action (`PortUpstream::operator_walk`), never a customer's request.
+impl crate::plane_driver::port_egress::PortEgress {
+    /// Whether `named` (an operator name) is a member of this instance's pool an operator may
+    /// reach: one that does not relay a caller's own credential. An operator egress has no caller,
+    /// and busbar never substitutes its own credential for one.
+    pub(crate) fn operator_reachable(&self, named: &str) -> bool {
+        self.egress.pools.get(self.pool.as_str()).is_some_and(|pool| {
+            pool.members.iter().any(|member| {
+                crate::plane_driver::port_egress::operator_name(member.name.as_bytes()) == named.as_bytes()
+                    && !member.passthrough
+                    && !matches!(
+                        self.egress
+                            .routes
+                            .get(&member.destination)
+                            .and_then(|route| route.auth.as_ref()),
+                        Some(crate::plane_driver::AuthBinding::Configured(binding)) if binding.passthrough
+                    )
+            })
+        })
+    }
+
+    /// The far end of an operator egress: this instance's pool narrowed to the one member `named`
+    /// when an operator may reach it ([`Self::operator_reachable`]), else to no member. It routes
+    /// under no unit, with no caller credential and no delegated authorization; the member's own
+    /// configured credential is presented and the dial is judged exactly as any other dial is.
+    pub(crate) fn operator_far_end(
+        &self,
+        named: &str,
+        wants: &crate::plane_driver::port_upstream::Wants,
+    ) -> crate::plane_driver::EgressFarEnd<'_> {
+        let reachable = !named.is_empty() && self.operator_reachable(named);
+        let mut route = crate::plane_driver::port_egress::route_of(
+            self.egress.pool_name(&self.pool),
+            busbar_contract::UnitKey::new(0),
+            self.accept,
+            wants,
+        );
+        route.affinity = None;
+        route.allowed_member = Some(named.to_owned());
+        // A present map denies every pool absent from it, on fallback and retry too: the walk
+        // reaches the named member of this instance's own pool, or nothing.
+        route.member_grants = Some(if reachable {
+            std::collections::BTreeMap::from([(self.pool.clone(), vec![named.to_owned()])])
+        } else {
+            std::collections::BTreeMap::new()
+        });
+        self.egress.unit(route)
+    }
+}
