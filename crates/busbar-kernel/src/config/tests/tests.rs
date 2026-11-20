@@ -110,7 +110,6 @@ pub(crate) fn base_deploy() -> DeployCfg {
         config_version: None,
         listen: DEFAULT_LISTEN_ADDR.into(),
         listen_explicit: false,
-        authored_routing: None,
         document_source_fingerprints: None,
         operator_overlay_names: Vec::new(),
         grammar: crate::config::GrammarField::bound(crate::config::Grammar::empty()),

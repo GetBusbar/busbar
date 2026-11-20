@@ -11,7 +11,6 @@ pub(crate) fn base_deploy() -> DeployCfg {
         config_version: None,
         listen: DEFAULT_LISTEN_ADDR.into(),
         listen_explicit: false,
-        authored_routing: None,
         document_source_fingerprints: None,
         operator_overlay_names: Vec::new(),
         grammar: busbar_kernel::config::GrammarField::bound(busbar_kernel::config::Grammar::empty()),
@@ -159,8 +158,7 @@ fn test_max_admin_scope_default_is_most_restrictive_except_the_operator_credenti
 fn test_dangling_identity_provider_reference_is_an_error() {
     crate::dist_root_install::install();
     let deploy: DeployCfg =
-        yaml::from_str("auth: { chain: [keys, ghost] }\nproviders: {}\n")
-            .expect("parses");
+        yaml::from_str("auth: { chain: [keys, ghost] }\nproviders: {}\n").expect("parses");
     let mut errors = Vec::new();
     let _ = busbar_kernel::config::resolve_auth(
         deploy.auth.as_ref().expect("auth block"),
