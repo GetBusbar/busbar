@@ -255,6 +255,8 @@ admin_listen: "127.0.0.1:{admin}"
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test admin listener" }}
 admin_require_mtls: false
 store: {{ module: memory }}
+outbound:
+  block_private_addresses: false
 public_url: "http://127.0.0.1:{data}"
 identity-providers:
   admin-tokens:
@@ -287,7 +289,6 @@ tools:
         token_endpoint: "https://as.example.test/token"
         scopes: ["tools"]
     core_upstream: true
-    allow_private: true
     verify_ttl: "0s"
     pin:
       mechanism: cert_spki
