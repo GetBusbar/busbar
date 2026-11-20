@@ -407,3 +407,76 @@ fn the_report_gives_the_remedy_for_each_plaintext_root_listener() {
     );
     assert!(lines.is_empty(), "{lines:?}");
 }
+
+/// The planned document of `source` (a 1.5.5 config.yaml), parsed, and the plan's report.
+fn planned_plaintext(source: &str) -> (busbar_contract::yaml::Value, Vec<String>) {
+    let scratch = Scratch::new();
+    let path = scratch.deployment(source);
+    let plan = plan(&Inputs::new(&path, &facts(), &accept)).expect("planned");
+    let doc = patch::document(plan.planned()).expect("the planned document parses");
+    (doc, plan.report().to_vec())
+}
+
+/// The BUSBAR-3172 report lines of a plan.
+fn plaintext_lines(report: &[String]) -> Vec<&String> {
+    report
+        .iter()
+        .filter(|line| line.starts_with("BUSBAR-3172: "))
+        .collect()
+}
+
+/// UD-22 (owner, 19 Nov 17:09): 1.5.5 served a network listener without TLS in plaintext. The upgrade WRITES
+/// that listener's acceptance, with the fixed reason that says the upgrade carried it from 1.5.5, and reports
+/// one BUSBAR-3172 warning per listener it wrote; the migrated file then boots. The default admin listener
+/// (127.0.0.1:8081) is loopback: nothing is written for it.
+#[test]
+fn a_1_5_5_network_plaintext_listener_gains_its_acceptance_and_a_warning() {
+    use busbar_contract::yaml::ValueExt as _;
+    let (doc, report) = planned_plaintext("listen: 0.0.0.0:8080\n");
+    let accepted = doc
+        .get("listen_insecure_transport")
+        .unwrap_or_else(|| panic!("the acceptance is written: {doc:?}"));
+    assert_eq!(
+        accepted
+            .get("accept")
+            .and_then(|accept| accept.as_sequence())
+            .map(|words| words.iter().filter_map(|w| w.as_str()).collect::<Vec<_>>()),
+        Some(vec!["plaintext"])
+    );
+    let reason = accepted
+        .get("reason")
+        .and_then(|reason| reason.as_str())
+        .unwrap_or_default();
+    assert!(
+        reason.contains("1.5.5") && reason.contains("upgrade"),
+        "{reason:?}"
+    );
+    assert!(
+        doc.get("admin_listen_insecure_transport").is_none(),
+        "the loopback admin listener gets nothing: {doc:?}"
+    );
+    let lines = plaintext_lines(&report);
+    assert_eq!(lines.len(), 1, "{report:?}");
+    assert!(
+        lines[0].starts_with(
+            "BUSBAR-3172: listen_insecure_transport was written by the migration"
+        ),
+        "{lines:?}"
+    );
+    assert!(lines[0].contains("`listen` 0.0.0.0:8080"), "{lines:?}");
+
+    // The migrated file boots: its acceptance resolves and no listener is refused.
+    let text = busbar_contract::yaml::to_string(&doc).expect("emit");
+    let deploy = busbar_kernel::config::deploy_from_yaml_str(
+        &text,
+        &busbar_kernel::config::Grammar::empty(),
+    )
+    .expect("the migrated document parses");
+    let cfg = busbar_kernel::config::resolve(&deploy, &std::collections::HashMap::new())
+        .expect("the migrated document resolves");
+    assert!(cfg.listener_acceptances.listen.is_some());
+    assert!(
+        busbar_kernel::config::listener_acceptance::refusals(&cfg).is_empty(),
+        "the migrated file boots"
+    );
+}
