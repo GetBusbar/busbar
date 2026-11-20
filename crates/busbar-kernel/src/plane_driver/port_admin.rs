@@ -138,29 +138,16 @@ pub struct AdminRequest {
     pub now_s: u64,
 }
 
-/// The head fields under which an admin credential travels: the bearer the operator chain judges,
-/// a proxy's own credential, the browser session of an admin login, and the 1.5 carrier that 1.6
-/// no longer reads but an old client may still send its admin secret in. A plane's admin route is
-/// never handed any of them. This is the floor: [`answer`] also strips every carrier the admin
-/// gate consumed ([`AdminRequest::consumed`]) before the head is copied for the plane.
-const ADMIN_CREDENTIAL_FIELDS: [&str; 4] = [
-    "authorization",
-    "proxy-authorization",
-    "cookie",
-    "x-admin-token",
-];
-
-/// The head fields a plane's admin route is handed: everything the request carried except the
-/// admin credential, in the order it arrived. The gate has judged the credential already and the
-/// plane is told only that the caller is the operator (`Credentials::operator`) and who the gate
-/// admitted ([`AdminRequest::principal`]); the secret itself
-/// never crosses to the plane (the data path's rule is `auth::native_data::withheld_carriers`).
+/// The head fields a plane's admin route is handed: everything the request carried except a
+/// client credential, in the order it arrived. The floor is the data path's one strip set
+/// ([`super::port::is_client_credential`]: core's own fields and every carrier an admitted auth
+/// instance declares); [`answer`] also strips every carrier the admin gate consumed
+/// ([`AdminRequest::consumed`]) before the head is copied for the plane. The gate has judged the
+/// credential already and the plane is told only that the caller is the operator
+/// (`Credentials::operator`) and who the gate admitted ([`AdminRequest::principal`]); the secret
+/// itself never crosses to the plane.
 pub(crate) fn plane_headers(mut headers: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
-    headers.retain(|(name, _)| {
-        !ADMIN_CREDENTIAL_FIELDS
-            .iter()
-            .any(|withheld| name.eq_ignore_ascii_case(withheld))
-    });
+    headers.retain(|(name, _)| !super::port::is_client_credential(name));
     headers
 }
 
