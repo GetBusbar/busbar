@@ -382,11 +382,13 @@ secrets:
 /// under its root term (`mcp` -> `tools:`, `a2a` -> `agents:`; DESIGN-REFINE G2).
 fn plane_deploy(yaml: &str, instances: &[&str]) -> crate::config::DeployCfg {
     use crate::config::grammar::{Item, ItemKind, Standing};
-    let term = |name: &str| match name {
-        "mcp" => "tools",
-        "a2a" => "agents",
-        other => other,
-    };
+    fn term(name: &str) -> &str {
+        match name {
+            "mcp" => "tools",
+            "a2a" => "agents",
+            other => other,
+        }
+    }
     let grammar = crate::config::Grammar::new(Default::default(), Default::default(), Vec::new())
         .with_items(
             instances
