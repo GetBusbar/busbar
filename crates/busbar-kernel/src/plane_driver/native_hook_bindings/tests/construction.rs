@@ -853,21 +853,14 @@ fn one_frozen_plan_opens_and_selects_each_pools_own_strategy_port() {
 
 fn captured_config() -> RootCfg {
     let deploy = crate::config::deploy_from_yaml_str(
-        "store: { module: memory }\n",
-        &crate::config::Grammar::empty(),
+        "store: { module: memory }\npools:\n  seat:\n    hooks: [guard]\n",
+        &crate::tests::pools_grammar(crate::tests::LLM),
     )
     .unwrap();
     let mut cfg = crate::config::resolve(&deploy, &Default::default()).unwrap();
     let mut hook = definition();
     hook.groups = vec!["team".into()];
     cfg.hooks.insert("guard".into(), hook);
-    cfg.pools.insert(
-        "seat".into(),
-        crate::config::PoolCfg {
-            gates: vec!["guard".into()],
-            ..Default::default()
-        },
-    );
     cfg.groups.insert(
         "child".into(),
         crate::config::groups::GroupCfg {
@@ -886,6 +879,7 @@ async fn owned_capture_survives_consumed_config_and_binds_only_late_candidate_se
     let mut cfg = captured_config();
     let inputs = transferable(Inputs::capture(&cfg, "seat".into(), Some("seat".into())).unwrap());
     cfg.hooks.get_mut("guard").unwrap().on_error = "first".into();
+    // ROOT-TERM-CUT: E07 P6 decides where Inputs::capture reads the pool's gates; this mutation must follow it.
     cfg.pools.get_mut("seat").unwrap().gates.clear();
     cfg.groups.get_mut("child").unwrap().parent = None;
     drop(cfg);
