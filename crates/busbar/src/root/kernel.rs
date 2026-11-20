@@ -543,15 +543,7 @@ pub(crate) fn card_from_config<'r>(
 ) -> busbar_kernel_ledger::cost::RateCard {
     let lanes = present.then(|| {
         rates.into_iter().map(|(lane, raw)| {
-            (
-                lane,
-                busbar_kernel_ledger::cost::TierRates {
-                    input: raw.input,
-                    output: raw.output,
-                    cache_read: raw.cache_read,
-                    cache_write: raw.cache_write,
-                },
-            )
+            (lane, raw.units())
         })
     });
 
@@ -698,12 +690,7 @@ pub(crate) fn register_classes(rates: &busbar_kernel::rate_apply::RawRates<'_>) 
 pub(crate) const CARD_APPLIED_TAG: &str = "busbar/rate-card-applied/v1";
 
 #[cfg(test)]
-const RESERVED_CLASSES: [&str; 4] = [
-    busbar_kernel_ledger::cost::CLASS_INPUT,
-    busbar_kernel_ledger::cost::CLASS_OUTPUT,
-    busbar_kernel_ledger::cost::CLASS_CACHE_READ,
-    busbar_kernel_ledger::cost::CLASS_CACHE_WRITE,
-];
+const RESERVED_CLASSES: [&str; 4] = busbar_contract::records::RESERVED_UNITS;
 
 #[cfg(test)]
 /// **ONE APPLIED CARD, IN INTEGERS** — what the card priced, read off the card the apply built, so a
@@ -784,7 +771,7 @@ impl CardForm {
     #[cfg(test)]
     #[must_use]
     pub fn card(&self) -> busbar_kernel_ledger::cost::RateCard {
-        use busbar_kernel_ledger::cost::{LaneClass, PlaneFees, RateCard, TierRates};
+        use busbar_kernel_ledger::cost::{LaneClass, PlaneFees, RateCard};
         let unpriced: std::collections::BTreeSet<&str> = self
             .cells
             .iter()
@@ -799,7 +786,12 @@ impl CardForm {
                     self.lanes
                         .iter()
                         .filter(|lane| kept(lane))
-                        .map(|lane| (lane.as_str(), TierRates::default())),
+                        .map(|lane| {
+                            (
+                                lane.as_str(),
+                                busbar_contract::billing::RawTierRates::default().units(),
+                            )
+                        }),
                 ),
                 figure(self.flat),
             )
@@ -895,12 +887,12 @@ pub(crate) fn cells_onto(
             continue;
         }
         match class.as_str() {
-            busbar_kernel_ledger::cost::CLASS_INPUT => entry.input_utok = micro_of(*nanos),
-            busbar_kernel_ledger::cost::CLASS_OUTPUT => entry.output_utok = micro_of(*nanos),
-            busbar_kernel_ledger::cost::CLASS_CACHE_READ => {
+            busbar_contract::records::UNIT_INPUT => entry.input_utok = micro_of(*nanos),
+            busbar_contract::records::UNIT_OUTPUT => entry.output_utok = micro_of(*nanos),
+            busbar_contract::records::UNIT_CACHE_READ => {
                 entry.cache_read_utok = micro_of(*nanos)
             }
-            busbar_kernel_ledger::cost::CLASS_CACHE_WRITE => {
+            busbar_contract::records::UNIT_CACHE_WRITE => {
                 entry.cache_write_utok = Some(micro_of(*nanos));
             }
             other => {

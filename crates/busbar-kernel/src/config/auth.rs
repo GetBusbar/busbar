@@ -144,10 +144,7 @@ impl IdentityProviderCfg {
             module: &self.module,
             max_admin_scope: &self.max_admin_scope,
             token: self.token.as_ref().map(|value| value.authoring(seal)),
-            browser_login: self
-                .browser_login
-                .as_ref()
-                .map(|value| value.authoring(seal)),
+            browser_login: self.browser_login.as_ref(),
             settings: self.settings.authoring(seal),
             insecure_transport: self.insecure_transport.as_ref(),
             provisioning: self.provisioning.as_ref(),

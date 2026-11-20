@@ -638,6 +638,31 @@ pub(crate) fn stdio_line_plane(
 fn configured(cfg: &RootCfg, planes: &[PlaneImage]) -> Result<Vec<Configured>, String> {
     use busbar_kernel::appbuild::{instance_limits, STORE_INSTANCE};
     let seal = busbar_kernel::seal::lend();
+    let mut out = configured_secrets(cfg)?;
+    let store = cfg
+        .store
+        .as_ref()
+        .ok_or_else(busbar_kernel::config::store_required)?;
+    let config = store
+        .settings
+        .encode()
+        .map_err(|error| format!("store: {error}"))?
+        .into_exposed(&seal);
+    out.push(Configured {
+        kind: KindCode::Store,
+        identity: store.module.clone(),
+        name: STORE_INSTANCE.to_owned(),
+        config,
+        limits: instance_limits(cfg, STORE_INSTANCE, STORE_INSTANCE),
+    });
+    configured_after_store(cfg, planes, out)
+}
+
+/// The configured and implicit (shorthand) secret instances, in the grammar's order: the first rows of
+/// [`configured`], and the instances `--validate` opens ([`validate_outbound_credentials`]).
+fn configured_secrets(cfg: &RootCfg) -> Result<Vec<Configured>, String> {
+    use busbar_kernel::appbuild::instance_limits;
+    let seal = busbar_kernel::seal::lend();
     let mut out = Vec::new();
     let grammar = cfg.grammar().map_err(|error| error.0)?;
     for (name, source) in &grammar.secret_instances {
