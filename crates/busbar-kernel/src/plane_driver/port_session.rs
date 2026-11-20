@@ -2111,7 +2111,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         Ok(answer.seal())
     }
 
-    fn validated_usage(&self, answer: &Answer) -> Result<SessionUsage, SessionError> {
+    /// The session's usage with this answer's USAGE kept, or the first refusal. A class the plane did
+    /// not declare is noted on the session's own usage (NEEDS 142), so its `Failed` end audits it once
+    /// (`usage_class_undeclared`); nothing of the refused answer is kept.
+    fn validated_usage(&mut self, answer: &Answer) -> Result<SessionUsage, SessionError> {
         let mut usage = self.usage.clone();
         for u in &answer.usage {
             let rec = UsageRec {
@@ -2119,9 +2122,12 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 scale: u.scale,
                 source: u.source,
             };
-            usage
-                .answer(&u.class, rec)
-                .map_err(|why| SessionError::Violation(Violation::Usage(why)))?;
+            if let Err(why) = usage.answer(&u.class, rec) {
+                if why == UsageInvalid::Class {
+                    self.usage.refuse_undeclared(&u.class);
+                }
+                return Err(SessionError::Violation(Violation::Usage(why)));
+            }
         }
         Ok(usage)
     }

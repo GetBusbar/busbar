@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use busbar_contract::json::{json, JsonValueTrait as _};
 use e2e_support::{
-    bearer, chat_answer, delivery, post_json, realtime, streams_section, Deployment, Key, Node,
+    bearer, chat_answer, delivery, post_json, realtime, realtime_section, Deployment, Key, Node,
     Scripted, CHAT, WAIT, WS_TRANSPORT_IMAGE,
 };
 use futures::{SinkExt, StreamExt};
@@ -212,8 +212,14 @@ fn runtime() -> tokio::runtime::Runtime {
         .expect("a runtime")
 }
 
+/// The fake provider is plaintext `ws://` on loopback: only the streaming plane's own audited
+/// acceptance admits that dial (configuration.md, "The plaintext rule"; no loopback exemption).
+const LOOPBACK: &str =
+    "  insecure_transport: { accept: plaintext, reason: \"loopback test provider\" }\n";
+
 /// The streaming plane over a provider at `ws://127.0.0.1:<port>`, on a listener that can carry
-/// an upgrade.
+/// an upgrade. Key access is deny by default: every key here is granted the session's model under
+/// the plane's one grant, `allowed_streams` (configuration.md); an ungranted key is refused 403.
 fn ws_deployment(tag: &str, provider: u16) -> Deployment {
     realtime(Deployment::new(tag), &format!("ws://127.0.0.1:{provider}"))
         .staged_image("transport", WS_TRANSPORT_IMAGE)
@@ -221,7 +227,7 @@ fn ws_deployment(tag: &str, provider: u16) -> Deployment {
 
 fn ws_node(tag: &str, provider: u16) -> Node {
     ws_deployment(tag, provider)
-        .section(&streams_section(""))
+        .section(&realtime_section(LOOPBACK))
         .boot()
 }
 
@@ -284,7 +290,7 @@ fn the_caller_is_answered_101_only_after_the_provider_accepts() {
     let runtime = runtime();
     let mut provider = runtime.block_on(WsProvider::start(true));
     let node = ws_node("ws-101", provider.port);
-    let key = node.mint(&json!({ "name": "e2e-ws" }));
+    let key = node.mint(&json!({ "name": "e2e-ws", "allowed_streams": ["test-model"] }));
 
     runtime.block_on(async {
         let mut caller = TcpStream::connect(("127.0.0.1", node.data))
@@ -345,7 +351,7 @@ fn a_text_frame_crosses_each_way_as_text() {
     let runtime = runtime();
     let mut provider = runtime.block_on(WsProvider::start(false));
     let node = ws_node("ws-text", provider.port);
-    let key = node.mint(&json!({ "name": "e2e-ws" }));
+    let key = node.mint(&json!({ "name": "e2e-ws", "allowed_streams": ["test-model"] }));
 
     runtime.block_on(async {
         let mut caller = open(&node, &key).await.expect("a 101");
@@ -394,7 +400,7 @@ fn a_binary_frame_crosses_each_way_as_binary_with_its_bytes() {
     let runtime = runtime();
     let mut provider = runtime.block_on(WsProvider::start(false));
     let node = ws_node("ws-binary", provider.port);
-    let key = node.mint(&json!({ "name": "e2e-ws" }));
+    let key = node.mint(&json!({ "name": "e2e-ws", "allowed_streams": ["test-model"] }));
 
     runtime.block_on(async {
         let mut caller = open(&node, &key).await.expect("a 101");
@@ -431,7 +437,7 @@ fn a_provider_that_closes_ends_the_callers_session_with_a_close_frame() {
     let runtime = runtime();
     let mut provider = runtime.block_on(WsProvider::start(false));
     let node = ws_node("ws-upstream-close", provider.port);
-    let key = node.mint(&json!({ "name": "e2e-ws" }));
+    let key = node.mint(&json!({ "name": "e2e-ws", "allowed_streams": ["test-model"] }));
 
     runtime.block_on(async {
         let mut caller = open(&node, &key).await.expect("a 101");
@@ -465,10 +471,12 @@ fn a_caller_that_drops_ends_the_providers_session_and_its_unit_settles() {
     let runtime = runtime();
     let mut provider = runtime.block_on(WsProvider::start(false));
     let node = ws_deployment("ws-caller-drop", provider.port)
-        .section(&streams_section(""))
+        .section(&realtime_section(LOOPBACK))
         .section("groups:\n  one-at-a-time:\n    limits:\n      - { concurrent: 1 }\n")
         .boot();
-    let key = node.mint(&json!({ "name": "e2e-ws", "group": "one-at-a-time" }));
+    let key = node.mint(
+        &json!({ "name": "e2e-ws", "group": "one-at-a-time", "allowed_streams": ["test-model"] }),
+    );
 
     let caller = runtime.block_on(async {
         let caller = open(&node, &key).await.expect("a 101");
@@ -509,7 +517,7 @@ fn a_caller_that_drops_ends_the_providers_session_and_its_unit_settles() {
 fn a_provider_that_cannot_be_dialled_is_an_http_error_and_never_a_101() {
     let runtime = runtime();
     let node = ws_node("ws-no-provider", e2e_support::closed_port());
-    let key = node.mint(&json!({ "name": "e2e-ws" }));
+    let key = node.mint(&json!({ "name": "e2e-ws", "allowed_streams": ["test-model"] }));
 
     let answered = runtime.block_on(async { open(&node, &key).await.err() });
 
@@ -525,23 +533,32 @@ fn a_key_over_its_budget_is_refused_before_any_101_and_the_provider_is_never_dia
     let runtime = runtime();
     let mut provider = runtime.block_on(WsProvider::start(false));
     let chat = Scripted::start(200, &chat_answer(1, 1));
-    // Every request costs its group 100 minor units, and the group `tight` may spend 100 in all.
-    let node = Deployment::new("ws-over-budget")
-        .provider("rt", "openai", &format!("ws://127.0.0.1:{}", provider.port))
-        .provider("mock", "openai", &chat.url(""))
-        .staged_image("transport", WS_TRANSPORT_IMAGE)
-        .section(&format!(
-            "pools:\n  models:\n    chat-model:\n      provider: mock\n    test-model:\n      \
-             provider: rt\n  e2e:\n    members:\n      \
-             - {{ model: chat-model }}\n  fees: {{ per_request: 100 }}\n  rate_card:\n{}{}\
-             groups:\n  tight:\n    limits:\n      - {{ budget: 100, per: total }}\n",
-            common::llm_card::lane("chat-model", 0, 0),
-            common::llm_card::lane("test-model", 0, 0)
-        ))
-        .section(&streams_section(""))
-        .boot();
-    let spent = node.mint(&json!({ "name": "e2e-ws-spent", "group": "tight" }));
-    let free = node.mint(&json!({ "name": "e2e-ws-free" }));
+    // Every chat request costs its group 100 minor units, and the group `tight` may spend 100 in
+    // all. The chat model is the llm plane's member (its `pools:` block); the session's model is
+    // the streaming plane's own (its `streams:` section, [`realtime_section`]). Both upstreams are
+    // plaintext loopback, so each plane states its own audited acceptance.
+    let node = realtime(
+        Deployment::new("ws-over-budget"),
+        &format!("ws://127.0.0.1:{}", provider.port),
+    )
+    .provider("mock", "openai", &chat.url(""))
+    .staged_image("transport", WS_TRANSPORT_IMAGE)
+    .section(&format!(
+        "pools:\n  models:\n    chat-model:\n      provider: mock\n  e2e:\n    members:\n      \
+         - {{ model: chat-model }}\n  fees: {{ per_request: 100 }}\n{LOOPBACK}  rate_card:\n{}\
+         groups:\n  tight:\n    limits:\n      - {{ budget: 100, per: total }}\n",
+        common::llm_card::lane("chat-model", 0, 0)
+    ))
+    .section(&realtime_section(LOOPBACK))
+    .boot();
+    // The spending key reaches the chat pool and the session's model; the free key the model only.
+    let spent = node.mint(&json!({
+        "name": "e2e-ws-spent",
+        "group": "tight",
+        "allowed_pools": ["e2e"],
+        "allowed_streams": ["test-model"]
+    }));
+    let free = node.mint(&json!({ "name": "e2e-ws-free", "allowed_streams": ["test-model"] }));
 
     // The key spends its group's budget on one chat request, and is then over it.
     let first = post_json(node.data, "/v1/chat/completions", &spent.token, CHAT);
@@ -588,8 +605,9 @@ fn revoked_session_ends() {
     let runtime = runtime();
     let mut provider = runtime.block_on(WsProvider::start(false));
     let node = ws_node("ws-revoked", provider.port);
-    let revoked = node.mint(&json!({ "name": "e2e-ws-revoked" }));
-    let kept = node.mint(&json!({ "name": "e2e-ws-kept" }));
+    let revoked =
+        node.mint(&json!({ "name": "e2e-ws-revoked", "allowed_streams": ["test-model"] }));
+    let kept = node.mint(&json!({ "name": "e2e-ws-kept", "allowed_streams": ["test-model"] }));
 
     let (mut cut, mut other) = runtime.block_on(async {
         let mut cut = open(&node, &revoked)
@@ -693,7 +711,9 @@ fn revoked_session_ends() {
         "the usage stated before the cut is billed: {record}"
     );
     assert_eq!(
-        record["usage"]["classes"]["per_session"], "1",
+        // The plane's per-session class is `session` (docs/voice.md billable classes).
+        record["usage"]["classes"]["session"],
+        "1",
         "the session fee of a session the far end answered is billed: {record}"
     );
     // The unrevoked session is still open: nothing of it has settled.
