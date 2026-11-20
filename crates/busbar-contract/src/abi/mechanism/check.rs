@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE SHARED ANSWER-VALIDATOR HELPERS: the one [`Fault`], the per-op [`OpContract`] and its [`contract!`] builder, and the
+//! THE SHARED ANSWER-VALIDATOR HELPERS: the one [`Fault`] and the field checks every kind's
+//! answer validator uses.
 
-use super::call::{AbiStr, Blob, DeadlineClass, OutHead, Outcome, RawOutcome};
+use super::call::{AbiStr, Blob, OutHead, Outcome, RawOutcome};
 use super::decl::abi_op;
 use super::door::{
-    MarkWord, Rewrite, Section, MARKS_KNOWN, MARK_WORD_HOOK, MARK_WORD_ISSUED_SECRET_ALPHABET,
-    REWRITE_ALIAS, REWRITE_SUGAR, REWRITE_SUGAR_ROLE, SECTION_CONSUMED, SECTION_DECLARING,
-    SECTION_REQUIRED, SECTION_SELECTS,
+    MarkWord, Section, MARKS_KNOWN, MARK_WORD_HOOK, MARK_WORD_ISSUED_SECRET_ALPHABET,
+    SECTION_CONSUMED, SECTION_DECLARING, SECTION_REQUIRED, SECTION_SELECTS,
 };
 use crate::abi::host::conn::connector::{
     Need, DIRECTION_INBOUND, DIRECTION_OUTBOUND, EGRESS_DEFAULT, EGRESS_LOOPBACK_ALLOWED,
@@ -345,42 +345,12 @@ pub fn served(
     )
 }
 
-/// An answer whose one blob `$out.$blob` is its material: [`blob`], then [`lease`]. The arms are
-/// `<op>.<blob>`, `<op>.<blob>.len`, `<op>.lease` and `<op>.lease_without_material`.
-macro_rules! leased_blob {
-    ($out:expr, $op:literal, $blob:ident) => {
-        $crate::abi::mechanism::check::blob(
-            &$out.$blob,
-            concat!($op, ".", stringify!($blob)),
-            concat!($op, ".", stringify!($blob), ".len"),
-        )
-        .and_then(|()| {
-            $crate::abi::mechanism::check::lease(
-                $out.head.outcome,
-                $out.head.lease,
-                $out.$blob.len > 0,
-                concat!($op, ".lease"),
-                concat!($op, ".lease_without_material"),
-            )
-        })
-    };
-}
-pub(crate) use leased_blob;
-
 /// A string that must be present: non-empty, and never counted with a NULL pointer.
 pub fn named(s: AbiStr, field: &'static str) -> Result<(), Fault> {
     if s.len == 0 {
         return Err(fault(Rule::Missing, field));
     }
     text(s, field)
-}
-
-/// A string that must be absent.
-pub const fn absent(s: AbiStr, field: &'static str) -> Result<(), Fault> {
-    if s.len != 0 {
-        return Err(fault(Rule::Contradiction, field));
-    }
-    Ok(())
 }
 
 /// The marks: only known flag bits; every word mark of a known class, and named.
@@ -394,24 +364,6 @@ abi_op! {
     fn check_mark_word(w: &MarkWord) as "mark_word", MARK_WORD_RULES for w: MarkWord {
         code(class, MARK_WORD_HOOK, MARK_WORD_ISSUED_SECRET_ALPHABET);
         named(word);
-    }
-}
-
-abi_op! {
-    /// One rewrite, as `check_rewrites` states.
-    fn check_rewrite(r: &Rewrite) as "rewrite", REWRITE_RULES for r: Rewrite {
-        code(class, REWRITE_ALIAS, REWRITE_SUGAR_ROLE);
-        named(from);
-        then rewrite_to(r);
-    }
-}
-
-/// A rewrite's `to`, by its class.
-fn rewrite_to(r: &Rewrite) -> Result<(), Fault> {
-    match r.class {
-        REWRITE_ALIAS => absent(r.to, "rewrite.to"),
-        REWRITE_SUGAR => Ok(()),
-        _ => named(r.to, "rewrite.to"),
     }
 }
 
@@ -520,52 +472,3 @@ fn header_names(
     }
     Ok(())
 }
-
-/// A `'static` Statement list as a slice, after [`listed`] and [`bounded`].
-///
-/// # Safety
-///
-/// A non-NULL `ptr` points at `len` live `'static` `T`s.
-unsafe fn list<'a, T>(ptr: *const T, len: usize, field: &'static str) -> Result<&'a [T], Fault> {
-    listed(ptr, len, field)?;
-    bounded(ptr, len, field)?;
-    if len == 0 {
-        return Ok(&[]);
-    }
-    // SAFETY: the caller's contract; `ptr` is non-NULL here.
-    Ok(unsafe { core::slice::from_raw_parts(ptr, len) })
-}
-
-/// One op's contract: where it runs, whether it may pend, its largest `in`/`out`, its deadline
-/// class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OpContract {
-    /// The slot index.
-    pub slot: u32,
-    /// `true` = on the request path; `false` = off-path.
-    pub request_path: bool,
-    /// `true` = the op may answer PENDING (on a real ticket).
-    pub may_pend: bool,
-    /// The largest `in` the host writes, in bytes.
-    pub max_in: usize,
-    /// The largest `out` the plugin writes, in bytes.
-    pub max_out: usize,
-    /// The deadline class the host stamps in `InHead::deadline_class`.
-    pub deadline: DeadlineClass,
-}
-
-/// `contract!(SLOT, request_path, may_pend, In, Out, Class)`: one [`OpContract`] for the calling
-/// kind's `slot::SLOT`, sized from its own `in`/`out` types.
-macro_rules! contract {
-    ($slot:ident, $rp:expr, $pend:expr, $in:ty, $out:ty, $class:ident) => {
-        $crate::abi::mechanism::check::OpContract {
-            slot: slot::$slot,
-            request_path: $rp,
-            may_pend: $pend,
-            max_in: ::core::mem::size_of::<$in>(),
-            max_out: ::core::mem::size_of::<$out>(),
-            deadline: $crate::abi::mechanism::call::DeadlineClass::$class,
-        }
-    };
-}
-pub(crate) use contract;

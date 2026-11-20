@@ -559,9 +559,13 @@ pub(crate) struct DeclaredPaths {
 /// walks (#108). `paths` holds each instance's declared paths; an instance absent from it declares
 /// none.
 ///
+/// Under the reserved `pools:` word (a plane that declares no group path) each pool is first judged
+/// by the section pools' own rules ([`reserved_pools_judged`]) and its `breaker:` block read there.
+///
 /// # Errors
 /// A group the reader refuses (a `members` that is no list, a member naming no entry, a tier that is
-/// no `u32`, one name at two group paths), naming the instance and where it was written.
+/// no `u32`, one name at two group paths), or a reserved-word pool the section pools' rules refuse,
+/// as BUSBAR-3127 naming the instance and where it was written.
 pub(crate) fn section_pools(
     sections: &BTreeMap<&'static str, busbar_contract::yaml::Value>,
     paths: &BTreeMap<String, DeclaredPaths>,
@@ -579,17 +583,25 @@ pub(crate) fn section_pools(
             let upstreams: Vec<&str> = declared
                 .map(|paths| paths.upstreams.iter().map(String::as_str).collect())
                 .unwrap_or_default();
+            // The reserved `pools:` word is core's, so there every pool is a section pool and is
+            // held to the section pools' rules; at a path the plane declares, the plane owns the
+            // rest of each group's entry.
+            let mut breakers = if groups.is_empty() {
+                reserved_pools_judged(instance, section)?
+            } else {
+                BTreeMap::new()
+            };
             let read = busbar_kernel::plane_driver::request_admission::declared_groups(
                 section, &groups, &upstreams,
             )
-            .map_err(|why| format!("{instance}: {why}"))?;
+            .map_err(|why| plane_pool_invalid(format!("{instance}: {why}")))?;
             let pools = read
                 .into_iter()
                 .map(|(name, group)| {
                     let configured = ConfiguredSectionPool {
                         pool: group.pool,
                         tiers: group.tiers,
-                        breaker: None,
+                        breaker: breakers.remove(&name),
                     };
                     (name, configured)
                 })
@@ -597,6 +609,145 @@ pub(crate) fn section_pools(
             Ok(((*instance).to_owned(), Arc::new(pools)))
         })
         .collect()
+}
+
+/// The fields a pool under a plane section's reserved `pools:` word honours. Any other refuses the
+/// boot: a field written and not honoured would change nothing while the operator believes it does
+/// (the 1.5.5 door refused them the same way).
+const SECTION_POOL_FIELDS: [&str; 4] = [
+    busbar_contract::section::POOL_MEMBERS_KEY,
+    super::door_steps::ON_EXHAUSTED_KEY,
+    busbar_contract::section::POOL_MEMBER_GRANTED_KEY,
+    SECTION_POOL_BREAKER_KEY,
+];
+
+/// The fewest members a failover pool has (CONFIG_PLANE_POOL_INVALID): one has nowhere to fail
+/// over to.
+const SECTION_POOL_MIN_MEMBERS: usize = 2;
+
+/// A plane section pool's refusal under its own code (BUSBAR-3127).
+fn plane_pool_invalid(detail: String) -> String {
+    busbar_kernel::diagnostics::coded::config_plane_pool_invalid(detail).to_string()
+}
+
+/// Each pool under `section`'s reserved `pools:` word held to the section pools' rules (the 1.5.5
+/// boot refusals, restored): `pools:` is a map of named pools, each a map that writes `members:`
+/// and only the fields a section pool honours, with at least two members, an `on_exhausted` that
+/// is exactly `{ fallback_pool: <name> }`, a boolean `member_granted` and a `breaker:` block held
+/// to the top-level pools' rule. Returns each pool's breaker block, by pool name. The members
+/// themselves are read (and a malformed one refused) by the one group reader.
+///
+/// # Errors
+/// The first pool those rules refuse, as BUSBAR-3127 naming where it was written; a breaker block
+/// in the top-level pools' own words and code.
+fn reserved_pools_judged(
+    instance: &str,
+    section: &busbar_contract::yaml::Value,
+) -> Result<BTreeMap<String, busbar_kernel::config::BreakerCfg>, String> {
+    use super::door_steps::{FALLBACK_POOL_KEY, ON_EXHAUSTED_KEY};
+    use busbar_contract::section::{POOL_MEMBERS_KEY, POOL_MEMBER_GRANTED_KEY, RESERVED_POOLS_KEY};
+    use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
+    let at = format!("{instance}: /{RESERVED_POOLS_KEY}");
+    let declared = match section
+        .as_mapping()
+        .and_then(|map| map.get_key(RESERVED_POOLS_KEY))
+    {
+        None | Some(Value::Null) => return Ok(BTreeMap::new()),
+        Some(Value::Map(declared)) => declared,
+        Some(_) => {
+            return Err(plane_pool_invalid(format!(
+                "{at}: must be a map of named pools (`<name>: {{ {POOL_MEMBERS_KEY}: [..] }}`)"
+            )))
+        }
+    };
+    let mut breakers = BTreeMap::new();
+    for (name, pool) in declared {
+        let Some(name) = name.as_str() else {
+            return Err(plane_pool_invalid(format!(
+                "{at}: a pool's name must be a string"
+            )));
+        };
+        // Where the one group reader says it is (an RFC 6901 token).
+        let here = format!("{at}/{}", name.replace('~', "~0").replace('/', "~1"));
+        let Some(fields) = pool.as_mapping() else {
+            return Err(plane_pool_invalid(format!(
+                "{here}: a pool must be a map (`{POOL_MEMBERS_KEY}: [..]`)"
+            )));
+        };
+        if let Some((field, _)) = fields.iter().find(|(field, _)| {
+            field
+                .as_str()
+                .is_none_or(|field| !SECTION_POOL_FIELDS.contains(&field))
+        }) {
+            return Err(plane_pool_invalid(format!(
+                "{here}: unknown field `{}`; a `{instance}:` pool honours only {}",
+                field.as_str().unwrap_or("<a key that is no string>"),
+                SECTION_POOL_FIELDS
+                    .map(|known| format!("`{known}`"))
+                    .join(", ")
+            )));
+        }
+        match pool.get(POOL_MEMBERS_KEY).map(Value::as_sequence) {
+            None => {
+                return Err(plane_pool_invalid(format!(
+                    "{here}: `{POOL_MEMBERS_KEY}:` is no list of member names"
+                )))
+            }
+            Some(Some(members)) if members.len() < SECTION_POOL_MIN_MEMBERS => {
+                return Err(plane_pool_invalid(format!(
+                    "{here}: a failover pool needs at least TWO members (it has {}). A pool with \
+                     one member has nowhere to fail over to, so it changes nothing; remove it or \
+                     add the second registration",
+                    members.len()
+                )))
+            }
+            // A `members` that is no list is the group reader's to refuse, in its words.
+            Some(_) => {}
+        }
+        if let Some(on) = pool.get(ON_EXHAUSTED_KEY) {
+            let fallback = on
+                .as_mapping()
+                .filter(|fields| fields.len() == 1)
+                .and_then(|_| on.get(FALLBACK_POOL_KEY))
+                .and_then(Value::as_str);
+            if fallback.is_none() {
+                return Err(plane_pool_invalid(format!(
+                    "{here}: `{ON_EXHAUSTED_KEY}` must be `{{ {FALLBACK_POOL_KEY}: <another pool \
+                     of {at}> }}`"
+                )));
+            }
+        }
+        if pool
+            .get(POOL_MEMBER_GRANTED_KEY)
+            .is_some_and(|written| written.as_bool().is_none())
+        {
+            return Err(plane_pool_invalid(format!(
+                "{here}: `{POOL_MEMBER_GRANTED_KEY}` must be true or false"
+            )));
+        }
+        if let Some(block) = pool.get(SECTION_POOL_BREAKER_KEY) {
+            breakers.insert(name.to_owned(), breaker_of(&here, block)?);
+        }
+    }
+    Ok(breakers)
+}
+
+/// A section pool's `breaker:` block, held to the top-level pools' rule in its own words and code.
+fn breaker_of(
+    here: &str,
+    block: &busbar_contract::yaml::Value,
+) -> Result<busbar_kernel::config::BreakerCfg, String> {
+    let breaker: busbar_kernel::config::BreakerCfg =
+        busbar_contract::yaml::from_value(block.clone()).map_err(|e| {
+            plane_pool_invalid(format!("{here}/{SECTION_POOL_BREAKER_KEY}: {e}"))
+        })?;
+    let mut refused = Vec::new();
+    busbar_kernel::config_validate::check_pool_breaker(here, &breaker, &mut refused);
+    if refused.is_empty() {
+        Ok(breaker)
+    } else {
+        Err(refused.join("\n"))
+    }
 }
 
 /// A section pool's core-owned `breaker:` block (the top-level pools' key), lifted off before the
