@@ -4,11 +4,12 @@
 //! MESSAGES ON A MESSAGE-FRAMING UPSTREAM: the write after the open, and the read's message ends.
 //!
 //! An HTTP exchange hands the connection its whole request at the open, so `Exchange::write`
-//! refuses any later bytes. A message-framing exchange is the opposite: its open is the handshake, and
+//! refuses any later bytes. A message-framing exchange is the opposite: its open is the upgrade, and
 //! everything after the 101 is messages, both ways, until one side closes. The states are
 //! `crate::outbound::upgraded::Upstream`; this file is where the exchange and the connection use them.
 //!
-//! DECLARED by `native_conns.rs`: `Exchange::ws` is set by `open_native` for a carrier whose transport declares message framing,
+//! DECLARED by `native_conns.rs`: `Exchange::upgraded` is set by `open_native` for a carrier whose transport
+//! declares message framing,
 //! `Exchange::write` and `Exchange::read` call the two functions below.
 
 use std::task::{Context, Poll};

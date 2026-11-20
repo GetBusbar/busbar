@@ -7,8 +7,8 @@
 //! Core owns the socket, the connection security and the judgement of the address; the framer turns core's
 //! request head and body into bytes and the far end's bytes back into streams. This file drives that:
 //!
-//! 1. [`locate`]: the destination URL by core's scheme table (`http` plain on 80, `https` secured on 443; `ws`
-//!    and `wss` name the WebSocket carrier; anything else is refused). No plugin is asked what a URL means.
+//! 1. [`locate`]: the destination URL by core's scheme table (a scheme, whether it is secured, its default port
+//!    and the carrier it means; anything else is refused).
 //! 2. [`NativeConnection::dial`]: a non-blocking connect to the address the caller judged (the name's other
 //!    admitted addresses tried in order on a refused connect), then the client TLS handshake where secured,
 //!    offering the instance's own `alpn(ROLE_CLIENT)` list and holding the far end to the destination's sealed
