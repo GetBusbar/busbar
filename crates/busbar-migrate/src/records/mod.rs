@@ -37,6 +37,15 @@ pub use evolve::{
 /// The most rows one page (one commit) carries.
 pub const PAGE: u32 = 4096;
 
+/// A generic legacy row (`busbar_plugin_abi::store::R0_ROW`): key = this tag, the TEXT table id, then the
+/// row's key cells; value = the table id, then the row's cells in its head's order.
+pub const ROW: u8 = 8;
+
+/// A legacy table's head (`busbar_plugin_abi::store::R0_HEAD`): key = this tag and the TEXT table id;
+/// value = the table id, the role (the 1.5.5 R0 tag its records held), the key-cell count, then one
+/// reference name per value cell. Heads are not counted in SUMMARY.
+pub const HEAD: u8 = 9;
+
 /// The SUMMARY row's key.
 pub const SUMMARY_KEY: &[u8] = &[table::SUMMARY];
 
@@ -162,6 +171,9 @@ pub struct UsageCell {
     pub head: Units,
     /// Per model, in the store's order.
     pub models: Vec<(String, Units)>,
+    /// Per model entry, in the same order: its counts by the plane's declared classes (scale 6), read from a
+    /// legacy row by name; empty for an entry read from the 1.5.5 fixed layout (its counts are in [`Units`]).
+    pub classes: Vec<Vec<(String, u64)>>,
 }
 
 /// One 1.5.5 metering row, converted.
@@ -181,6 +193,9 @@ pub struct Metering {
     pub pricing_version: String,
     /// The counters.
     pub units: Units,
+    /// The counts by the plane's declared classes (scale 6), read from a legacy row by name; empty for a row
+    /// read from the 1.5.5 fixed layout (its counts are in [`Units`]).
+    pub classes: Vec<(String, u64)>,
 }
 
 /// One 1.5.5 audit row, byte-exact.
@@ -249,6 +264,8 @@ pub struct Report {
     pub self_keys_unverified: u64,
     /// The store's digest of its 1.5.5 source.
     pub digest: Vec<u8>,
+    /// Legacy rows (`R0_ROW`) converted through their heads.
+    pub legacy_rows: u64,
 }
 
 /// An audit record the records step writes.

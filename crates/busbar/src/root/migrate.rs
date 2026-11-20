@@ -519,9 +519,9 @@ fn linked_plane_units() -> Result<Vec<busbar_kernel::config_validate::PlaneUnits
 pub(crate) fn declared_units(
     context: Option<&(dyn std::any::Any + Send + Sync)>,
 ) -> Result<Vec<busbar_kernel::config_validate::PlaneUnits>, String> {
-    match context.and_then(|context| {
-        context.downcast_ref::<crate::root::boot::images::FileImages>()
-    }) {
+    match context
+        .and_then(|context| context.downcast_ref::<crate::root::boot::images::FileImages>())
+    {
         Some(files) => Ok(plane_units(files)),
         None => linked_plane_units(),
     }

@@ -42,6 +42,10 @@ pub(crate) fn core_caller<'a>(who: &Caller<'a>, name: &'a str) -> Caller<'a> {
 #[path = "tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "tests/restricted_key_other_kind.rs"]
+mod restricted_key_other_kind;
+
 /// ENTITLE. The grant set of the verified principal (or ticket) is resolved once per request by the existing
 /// entitlement code (today's core principal grant resolver) and cached on the request; `check` is a lookup.
 pub trait Entitlements: Send + Sync + 'static {
