@@ -640,6 +640,7 @@ mod nest_custody {
             },
             post: Arc::new(crate::root::plane_node::NodeEndPost::new(node)),
             guests: Default::default(),
+            listings: Default::default(),
             frames: Mutex::default(),
         });
         *plane.snapshot.lock().unwrap() = Some(Arc::downgrade(&snapshot));
