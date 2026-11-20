@@ -231,7 +231,7 @@ pub fn group_entries<'b>(
         .iter()
         .filter_map(|pointer| pointer_parent(pointer))
         .collect();
-    let mut groups = BTreeMap::new();
+    let mut groups: Vec<(String, String, &'b Value)> = Vec::new();
     for parent in &parents {
         let Some(entries) = parent
             .iter()
