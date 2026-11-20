@@ -877,12 +877,7 @@ pub(crate) fn governed_key(
         &app.role_bindings,
         super::ChainVerdict::Identified {
             module: prepared.provider_text(),
-            principal: super::Principal {
-                id: identity.subject().to_owned(),
-                name: None,
-                roles: identity.groups().map(str::to_owned).collect(),
-                ttl_secs: identity.cache_s().map(u64::from),
-            },
+            principal: super::principal_of_identity(identity),
             resolved: None,
             signed_authority: None,
         },
@@ -914,24 +909,38 @@ pub(crate) fn instance_challenge(
         url.bytes()
             .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
     };
-    let mut written = text.to_owned();
-    if written.contains("{public_url}") || written.contains("{mount}") {
-        let base = public_url?.trim_end_matches('/');
-        let mount = match seat_url {
-            Some(seat) => seat.trim_end_matches('/').strip_prefix(base)?,
-            None => "",
-        };
-        if !quotable(base) || !quotable(mount) {
-            return None;
-        }
-        written = written
-            .replace("{public_url}", base)
-            .replace("{mount}", mount);
+    let header_value = |text: &str| {
+        text.bytes()
+            .all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic())
+    };
+    if !text.contains("{public_url}") && !text.contains("{mount}") {
+        return header_value(text).then(|| Box::<str>::from(text));
     }
-    written
-        .bytes()
-        .all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic())
-        .then(|| written.into_boxed_str())
+    let base = public_url?.trim_end_matches('/');
+    let mount = match seat_url {
+        Some(seat) => seat.trim_end_matches('/').strip_prefix(base)?,
+        None => "",
+    };
+    if !quotable(base) || !quotable(mount) {
+        return None;
+    }
+    // `{public_url}` first, then `{mount}` in what that wrote, each piece written in place.
+    let mut based = String::with_capacity(text.len() + base.len());
+    replace_into(&mut based, text, "{public_url}", base);
+    let mut written = String::with_capacity(based.len() + mount.len());
+    replace_into(&mut written, &based, "{mount}", mount);
+    header_value(&written).then(|| Box::<str>::from(written.as_str()))
+}
+
+/// `text` with every `from` (left to right, never overlapping) written as `to`, onto `out`.
+fn replace_into(out: &mut String, text: &str, from: &str, to: &str) {
+    let mut rest = text;
+    while let Some(at) = rest.find(from) {
+        out.push_str(&rest[..at]);
+        out.push_str(to);
+        rest = &rest[at + from.len()..];
+    }
+    out.push_str(rest);
 }
 
 /// The audience check of a plane bound to one (MCP's `canonical_uri`, RFC 8707), on the head and
@@ -1009,7 +1018,9 @@ pub fn withheld_carriers(chain: &NativeChain, cred_header: Option<&str>) -> Arc<
             .iter()
             .any(|known| known.eq_ignore_ascii_case(name))
         {
-            carriers.push(name.to_ascii_lowercase().into_boxed_str());
+            let mut lowered = Box::<str>::from(name);
+            lowered.make_ascii_lowercase();
+            carriers.push(lowered);
         }
     }
     carriers.into()

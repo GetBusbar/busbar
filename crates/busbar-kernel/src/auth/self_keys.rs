@@ -219,11 +219,8 @@ impl SelfGroupProvisioner for HandleProvisioner {
                 return Ok(txn.done(()));
             };
 
-            let persist = crate::governance::group_provision::persist_provisioned_group_async(
-                installed.clone(),
-                leaf,
-                actor.to_owned(),
-            );
+            let persist =
+                crate::cold::auth::keys::first_self_group_persist(&installed, leaf, actor);
             Ok(txn.commit_async(installed, persist, ()))
         })
         .await

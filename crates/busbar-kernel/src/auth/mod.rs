@@ -421,12 +421,15 @@ fn without_query_where(
     named: &dyn Fn(&str) -> bool,
 ) -> Option<axum::http::Uri> {
     let query = uri.query()?;
-    let kept = without_query_text_where(query, named)?;
-    // With no pair kept the path is parsed in place; only a kept query needs the joined text.
+    let mut kept = without_query_text_where(query, named)?;
+    // With no pair kept the path is parsed in place; only a kept query needs the joined text,
+    // written in front of the kept pairs in their own buffer.
     let path_and_query = if kept.is_empty() {
         uri.path().parse().ok()?
     } else {
-        format!("{}?{kept}", uri.path()).parse().ok()?
+        kept.insert(0, '?');
+        kept.insert_str(0, uri.path());
+        kept.parse().ok()?
     };
     let mut parts = uri.clone().into_parts();
     parts.path_and_query = Some(path_and_query);
@@ -1021,6 +1024,18 @@ pub(crate) fn principal_from_vkey(key: &crate::governance::VirtualKey) -> Princi
     }
 }
 
+/// The principal a verified identity is: its subject, its roles (the identity's groups) and the
+/// cache life it states. The one place an identity's names are copied into the principal the
+/// request carries on (`Principal` owns them).
+pub(crate) fn principal_of_identity(identity: &busbar_ports::auth::Identity) -> Principal {
+    Principal {
+        id: identity.subject().to_owned(),
+        name: None,
+        roles: identity.groups().map(str::to_owned).collect(),
+        ttl_secs: identity.cache_s().map(u64::from),
+    }
+}
+
 fn ingress_for_path(app: &crate::state::App, path: &str) -> crate::plane_driver::dispatch::Ingress {
     if crate::router::is_private_listener() {
         crate::plane_driver::dispatch::Ingress::Fallback(None)
@@ -1313,12 +1328,7 @@ async fn run_admin_chain(
                         .extend(identity.strip().map(|name| Strip::field(name.to_owned())));
                     let verdict = ChainVerdict::Identified {
                         module: admin_module(name),
-                        principal: Principal {
-                            id: identity.subject().to_owned(),
-                            name: None,
-                            roles: identity.groups().map(str::to_owned).collect(),
-                            ttl_secs: identity.cache_s().map(u64::from),
-                        },
+                        principal: principal_of_identity(identity),
                         resolved: None,
                         signed_authority: None,
                     };

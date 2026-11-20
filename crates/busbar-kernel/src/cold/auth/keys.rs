@@ -89,3 +89,19 @@ pub(crate) fn exchange_principal_held(module: &str) {
         crate::audit::auditlog::PLUGIN_REFUSAL_PRINCIPAL,
     );
 }
+
+/// `auth::self_keys`: the persist of a self-serve key's personal budget group, which a subject's
+/// first mint installs once (every later mint finds it installed and persists nothing). The leaf is
+/// handed in; the actor is named once here, for the persist that outlives the transaction.
+#[cold]
+pub(crate) fn first_self_group_persist(
+    installed: &std::sync::Arc<crate::state::App>,
+    leaf: String,
+    actor: &str,
+) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
+    crate::governance::group_provision::persist_provisioned_group_async(
+        std::sync::Arc::clone(installed),
+        leaf,
+        actor.to_owned(),
+    )
+}
