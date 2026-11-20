@@ -2470,12 +2470,15 @@ async fn build_app_native(
     let fallback = crate::plane_driver::dispatch::fallback_decl();
     let fallback_runtime_key = crate::state::runtime_slot_key(fallback.map_or("", |d| d.key));
 
+    // The issuer of core credentials, built from the accepted settings block. The build never
+    // fails for a missing precondition: the owner answers with a handle that serves nothing until
+    // public_url, a core store and a protected resource are all there.
     let oauth_as_plane = match cfg.oauth_as.as_ref() {
         None => None,
         Some(checked) => {
-            let seam = crate::oauth_as::seam::seam().ok_or_else(|| {
-                "oauth_as: configured, but the authorization-server plane (busbar-core-oauth2) is not \
-                 linked into this binary"
+            let seam = crate::issuer::seam::seam().ok_or_else(|| {
+                "oauth_as: configured, but this binary links no issuer of core credentials \
+                 (busbar-core-oauth2)"
                     .to_string()
             })?;
             let secrets = checked
@@ -2487,26 +2490,35 @@ async fn build_app_native(
                             reference,
                             &busbar_contract::config_time::ConfigScope::config_time(),
                         )
-                        .map(|value| (path.clone(), value.expose(&crate::seal::lend()).clone()))
+                        .map(|value| {
+                            (
+                                path.clone(),
+                                busbar_contract::secure::SecureString::from(
+                                    value.expose(&crate::seal::lend()).as_str(),
+                                ),
+                            )
+                        })
                         .map_err(|e| format!("{path}: {e}"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-
             let store = governance
                 .as_ref()
-                .ok_or_else(config::store_required)?
-                .core_store_handle()
+                .map(|gov| gov.core_store_handle())
+                .transpose()
                 .map_err(|error| format!("oauth_as store: {error}"))?;
+            let custody = governance.as_ref().and_then(|gov| gov.at_rest_keys());
             Some(
-                (seam.build)(
-                    checked.block.clone(),
+                (seam.build)(crate::issuer::seam::IssuerBuild {
+                    block: Some(checked.block.clone()),
                     secrets,
-                    protected_resources,
-                    prior.and_then(state::App::oauth_as_any).cloned(),
+                    public_url: cfg.public_url.clone(),
+                    resources: protected_resources,
+                    prior: prior.and_then(state::App::oauth_as_any).cloned(),
                     store,
-                    checked.admin_origin.clone(),
-                )
-                .await?,
+                    admin_origin: checked.admin_origin.clone(),
+                    custody,
+                })
+                .await,
             )
         }
     };

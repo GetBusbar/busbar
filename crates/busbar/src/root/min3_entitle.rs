@@ -14,10 +14,16 @@
 //! no grant list reaches nothing, `["*"]` alone reaches every item of its kind, and `*` beside names
 //! reaches nothing of that kind.
 //!
+//! A request admission admitted as a key carries that key to ENTITLE ([`Entitlements::check_admitted`]):
+//! a principal granted only through a role binding (an identity provider's, or `role_bindings.anonymous`)
+//! holds no registry key, so it is answered from the key admission synthesized for it, re-resolved
+//! through the same standing re-check (its own marker, the serving generation's role bindings).
+//!
 //! Every other answer is no: a grant that is not `<kind>:<name>`, a kind no loaded plane
-//! declares, identity records that state no subject, the anonymous
-//! principal, a principal the registry does not hold or that no longer stands, and an admin key
-//! (an admin credential carries no data-plane grant). Nothing here defaults to allow.
+//! declares, identity records that state no subject, an admitted key of another subject, the
+//! anonymous principal without the key its binding admitted it as, a principal the registry does
+//! not hold or that no longer stands, and an admin key (an admin credential carries no data-plane
+//! grant). Nothing here defaults to allow.
 
 use std::sync::Arc;
 
@@ -82,6 +88,42 @@ impl Entitlements for CoreGrants {
         // The one Approve judgement request admission walks by: deny by default, `["*"]` alone is
         // every item of its kind, and an admin credential holds no data-plane grant.
         self.standing_key(subject)
+            .is_some_and(|key| busbar_kernel::plane_grants::grant::entitles(&key, grant, declared))
+    }
+
+    /// ENTITLE for a request admission admitted as `admitted`: its registry key, a ticket's issuer
+    /// key, or the key a role binding grants the verified identity (`role_bindings.anonymous` for
+    /// the anonymous principal, which has no registry key). It is re-resolved through the same
+    /// standing re-check admission's key is (a registry key by its id, a role-bound key through the
+    /// serving generation's role bindings from its own marker), so a key or binding changed or
+    /// removed since admission is judged as it stands now, then judged by the same one rule.
+    /// Without an admitted key the answer is [`Self::check`]'s.
+    fn check_admitted(
+        &self,
+        who: &Caller<'_>,
+        identity: &[u8],
+        admitted: Option<&Arc<VirtualKey>>,
+        grant: &str,
+    ) -> bool {
+        let Some(admitted) = admitted else {
+            return self.check(who, identity, grant);
+        };
+        let Some((kind, name)) = grant.split_once(':') else {
+            return false;
+        };
+        if kind.is_empty() || name.is_empty() || !declared(kind) {
+            return false;
+        }
+        // The question is the request's principal's, and so is the key admission judged it by: a
+        // key of any other subject answers nothing.
+        let Some(subject) = subject_of(identity) else {
+            return false;
+        };
+        if admitted.id != subject {
+            return false;
+        }
+        (self.standing)(admitted, (self.clock)())
+            .filter(|key| key.id == subject)
             .is_some_and(|key| busbar_kernel::plane_grants::grant::entitles(&key, grant, declared))
     }
 }
