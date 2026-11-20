@@ -188,6 +188,10 @@ const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
 /// test thread's name, [`CHILD`] set), and here judges the child: it must exit successfully
 /// within [`CHILD_TIMEOUT`] and print [`WITNESS`]. Returns `true` in the child, which runs the
 /// fixture.
+///
+/// The child's output is read while it runs, on its own thread: a child whose log outgrows the
+/// pipe would otherwise block on its next write and be judged timed out, and a child that does
+/// time out is judged with everything it printed, so the step it stopped at is named.
 fn in_own_process() -> bool {
     if std::env::var_os(CHILD).is_some() {
         return true;
@@ -211,34 +215,40 @@ fn in_own_process() -> bool {
             .spawn()
             .expect("start the fixture test in its own process"),
     );
+    let mut stdout = child.0.stdout.take().expect("the fixture child's output");
+    // Ends when the child's end of the pipe closes: at its exit, or once it is killed.
+    let reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut output = Vec::new();
+        stdout
+            .read_to_end(&mut output)
+            .expect("read the fixture child's output");
+        String::from_utf8_lossy(&output).into_owned()
+    });
     let until = std::time::Instant::now() + CHILD_TIMEOUT;
-    loop {
+    let status = loop {
         if let Some(status) = child.0.try_wait().expect("poll the fixture child") {
-            use std::io::Read;
-            let mut output = String::new();
-            child
-                .0
-                .stdout
-                .take()
-                .expect("the fixture child's output")
-                .read_to_string(&mut output)
-                .expect("read the fixture child's output");
-            assert!(
-                status.success(),
-                "the fixture child failed: {status}: {output}"
-            );
-            assert!(
-                output.contains(WITNESS),
-                "the fixture child did not complete its exercise: {output}"
-            );
-            return false;
+            break Some(status);
         }
-        assert!(
-            std::time::Instant::now() < until,
-            "the fixture child timed out"
-        );
+        if std::time::Instant::now() >= until {
+            child.0.kill().expect("stop the timed-out fixture child");
+            child.0.wait().expect("reap the timed-out fixture child");
+            break None;
+        }
         std::thread::park_timeout(Duration::from_millis(5));
-    }
+    };
+    let output = reader.join().expect("the fixture child's output reader");
+    let status = status
+        .unwrap_or_else(|| panic!("the fixture child timed out after {CHILD_TIMEOUT:?}: {output}"));
+    assert!(
+        status.success(),
+        "the fixture child failed: {status}: {output}"
+    );
+    assert!(
+        output.contains(WITNESS),
+        "the fixture child did not complete its exercise: {output}"
+    );
+    false
 }
 
 /// Stage the application Store, boot the deployment in the production order, bind its money
