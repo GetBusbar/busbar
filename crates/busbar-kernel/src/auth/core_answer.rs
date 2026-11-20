@@ -170,10 +170,7 @@ pub fn answer(refusal: Refusal, row: &Row, text: &str, challenge: Option<&str>) 
     if row.challenge {
         fields.push((
             WWW_AUTHENTICATE.to_vec(),
-            challenge_value(
-                challenge.unwrap_or(GENERIC_CHALLENGE),
-                rejected(refusal) && false,
-            ),
+            challenge_value(challenge.unwrap_or(GENERIC_CHALLENGE), rejected(refusal)),
         ));
     }
     if let Some(seconds) = row.retry_after_s {
