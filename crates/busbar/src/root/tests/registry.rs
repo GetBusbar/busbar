@@ -422,7 +422,12 @@ fn two_planes_declaring_one_key_are_refused_at_boot() {
 #[test]
 fn a_transport_and_a_plane_may_share_a_key() {
     let rows = [plane_row(|| Arc::new(Plane("shared")))];
-    check(&rows, &|scheme| scheme == "shared").expect("a plane may share a transport's key");
+    // The transport keyed "shared" is served, and so are the transports core's own admin claims name
+    // (every check holds them); the plane's key equal to the transport's key is no duplicate.
+    let served = |scheme: &str| {
+        scheme == "shared" || core_claims().any(|core| core.claim.transport == scheme)
+    };
+    check(&rows, &served).expect("a plane may share a transport's key");
 }
 
 /// What the boot's own check reads as served (`check_or_exit`): a claim's transport word is served when the
