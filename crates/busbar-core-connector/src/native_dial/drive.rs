@@ -700,7 +700,7 @@ impl NativeConnection {
     }
 }
 
-/// MESSAGES ON A WEBSOCKET UPSTREAM (`native_conns/messages.rs` is the exchange's side).
+/// MESSAGES ON A MESSAGE-FRAMING UPSTREAM (`native_conns/messages.rs` is the exchange's side).
 impl NativeConnection {
     /// One piece of a message on `stream`: `emit(stream, E_BODY)` with the message's flags.
     /// Ready with the bytes taken (`0` while the stream is held or the socket queue is not

@@ -45,7 +45,7 @@ mod route;
 // Sending a request again, from the evidence of what was sent of it.
 #[path = "native_conns/again.rs"]
 mod again;
-// Messages on a WebSocket upstream.
+// Messages on a message-framing upstream.
 #[path = "native_conns/messages.rs"]
 mod messages;
 // Many requests on one connection, owned by one core.
@@ -207,12 +207,12 @@ pub(crate) struct Exchange {
     pub(crate) evidence: smallvec::SmallVec<[crate::outbound::redial::Recorded; 2]>,
     /// The final failure charges the provider's breaker.
     pub(crate) charge: bool,
-    /// A WebSocket upstream's states; `None` for an HTTP exchange.
-    pub(crate) ws: Option<crate::outbound::upgraded::Upstream>,
-    /// A WebSocket upstream only: the kind of the message the body piece last read belongs to
+    /// A message-framing upstream's states; `None` for an HTTP exchange.
+    pub(crate) upgraded: Option<crate::outbound::upgraded::Upstream>,
+    /// A message-framing upstream only: the kind of the message the body piece last read belongs to
     /// (`NativeConnection::message_text` at that read).
     pub(crate) last_text: Option<bool>,
-    /// A WebSocket upstream only: the code the far end reset the stream with, taken from the connection at
+    /// A message-framing upstream only: the code the far end reset the stream with, taken from the connection at
     /// the read that failed, before the connection is let go (`NativeConnection::close_code`).
     pub(crate) closed_with: Option<u32>,
 }
@@ -231,9 +231,9 @@ pub(crate) struct NativeHeld {
     /// The core whose idle set the connection goes back to: the core the open ran on, which dialled it or was lent
     /// it from its own set.
     pub(crate) core: usize,
-    /// The upstream is a WebSocket: a write after the open is a message.
+    /// The upstream frames messages: a write after the open is a message.
     messages: bool,
-    /// What the reads of a WebSocket upstream stated: the kind of the piece last read and the code the far
+    /// What the reads of a message-framing upstream stated: the kind of the piece last read and the code the far
     /// end closed with. Beside the slot, not in it, so the reader asks without waiting for a write that has
     /// the exchange out.
     said: messages::Said,
@@ -242,7 +242,7 @@ pub(crate) struct NativeHeld {
 impl NativeHeld {
     pub(crate) fn new(exchange: Exchange, core: usize) -> Self {
         Self {
-            messages: exchange.ws.is_some(),
+            messages: exchange.upgraded.is_some(),
             said: messages::Said::default(),
             slot: Mutex::new(Slot {
                 exchange: Some(exchange),
@@ -253,12 +253,12 @@ impl NativeHeld {
         }
     }
 
-    /// What the reads of a WebSocket upstream stated (nothing, for any other entry).
+    /// What the reads of a message-framing upstream stated (nothing, for any other entry).
     pub(crate) fn said(&self) -> &messages::Said {
         &self.said
     }
 
-    /// The upstream is a WebSocket: a write after the open is a message.
+    /// The upstream frames messages: a write after the open is a message.
     pub(crate) fn carries_messages(&self) -> bool {
         self.messages
     }
@@ -615,9 +615,9 @@ impl Exchange {
                 Poll::Pending
             }
             Poll::Ready(Err(failure)) => {
-                // A WebSocket upstream that closed with a code: the code is read off the stream now, while
+                // A message-framing upstream that closed with a code: the code is read off the stream now, while
                 // the connection still has it (the failure lets the connection go).
-                if self.ws.is_some() {
+                if self.upgraded.is_some() {
                     if let Some(code) = conn.close_code(stream) {
                         self.closed_with = Some(code);
                     }
@@ -625,12 +625,12 @@ impl Exchange {
                 self.attempt_ended(&failure)
             }
             Poll::Ready(Ok(piece)) => {
-                // A WebSocket upstream's body piece is of a message: its kind is the stream's statement
+                // A message-framing upstream's body piece is of a message: its kind is the stream's statement
                 // at this read.
-                if self.ws.is_some() && piece.kind == PieceKind::Body {
+                if self.upgraded.is_some() && piece.kind == PieceKind::Body {
                     self.last_text = conn.message_text(stream);
                 }
-                // A WebSocket upstream: the answer's head opens (or refuses) the session, its end closes it.
+                // A message-framing upstream: the answer's head opens (or refuses) the session, its end closes it.
                 self.message_read(&piece);
                 if piece.kind == PieceKind::Completion {
                     self.ended = true;
@@ -657,9 +657,9 @@ impl Exchange {
             Poll::Pending => Err(ConnError::Pending),
             Poll::Ready(Err(error)) => Err(error),
             Poll::Ready(Ok(_)) if bytes.is_empty() => Ok(0),
-            // A WebSocket upstream carries messages after its open (a binary piece that ends its message;
+            // A message-framing upstream carries messages after its open (a binary piece that ends its message;
             // the connection table's typed write is `Connector::write_native_message`).
-            Poll::Ready(Ok(_)) if self.ws.is_some() => {
+            Poll::Ready(Ok(_)) if self.upgraded.is_some() => {
                 self.write_message(cx, bytes, (false, true), storage)
             }
             Poll::Ready(Ok(_)) => Err(ConnError::Closed),
@@ -697,7 +697,7 @@ impl Exchange {
         let State::Dialled(mut conn) = state else {
             return Err(None);
         };
-        // A WebSocket connection is never kept (`conn.reusable()` answers no for its carrier).
+        // A message-framing connection is never kept (`conn.reusable()` answers no for its carrier).
         if let Some(key) = key.filter(|_| ended && failed.is_none() && conn.reusable()) {
             return Ok((key, conn));
         }
@@ -1137,7 +1137,7 @@ impl super::Connector {
                 sealed: None,
                 evidence: smallvec::SmallVec::new(),
                 charge: false,
-                ws: upgraded.then(crate::outbound::upgraded::Upstream::new),
+                upgraded: upgraded.then(crate::outbound::upgraded::Upstream::new),
                 last_text: None,
                 closed_with: None,
             };
@@ -1232,7 +1232,7 @@ impl super::Connector {
             return Err(ConnError::Pending);
         };
         let read = exchange.read(&mut Context::from_waker(waker), buf, storage);
-        // A WebSocket upstream: what this read stated is kept in the entry for the reader's next question
+        // A message-framing upstream: what this read stated is kept in the entry for the reader's next question
         // (the kind of the piece it was handed; the code the far end closed with).
         if native.carries_messages() {
             match &read {
@@ -1278,7 +1278,7 @@ impl super::Connector {
         wrote
     }
 
-    /// One message piece on a native entry whose upstream is a WebSocket (`text` = the message's kind on
+    /// One message piece on a native entry whose upstream frames messages (`text` = the message's kind on
     /// its first piece; `end` = this piece ends the message; an empty piece with `end` after a finished
     /// message is the engine's close).
     pub(crate) fn write_native_message(
@@ -1344,7 +1344,7 @@ impl super::Connector {
     }
 
     /// The kind of the message the body piece last read from a native entry belongs to
-    /// (`PollConns::message_text`); `None` for an entry whose upstream is not a WebSocket.
+    /// (`PollConns::message_text`); `None` for an entry whose upstream does not frame messages.
     pub(crate) fn native_message_text(native: &NativeHeld) -> Option<bool> {
         if !native.carries_messages() {
             return None;
@@ -1352,8 +1352,8 @@ impl super::Connector {
         native.said().text()
     }
 
-    /// The code a native entry's WebSocket upstream closed with (`PollConns::close_code`); `None` for an
-    /// entry whose upstream is not a WebSocket.
+    /// The code a native entry's message-framing upstream closed with (`PollConns::close_code`); `None` for an
+    /// entry whose upstream does not frame messages.
     pub(crate) fn native_close_code(native: &NativeHeld) -> Option<u32> {
         if !native.carries_messages() {
             return None;

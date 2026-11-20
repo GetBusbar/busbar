@@ -680,6 +680,12 @@ async fn answer(
         }
     }
 
+    // The id the unit's sealed record carries: the answer is stamped with it.
+    let unit_id = unit.as_ref().and_then(|unit| {
+        generation
+            .and_then(|routes| routes.post.node())
+            .and_then(|node| node.unit_id(unit.ctx.key))
+    });
     let settle = match (&unit, billing) {
         (Some(unit), Some(billing)) => Some(Settle {
             billing: billing.clone(),
@@ -849,6 +855,7 @@ async fn answer(
     };
     let wait = *retry_after.lock().unwrap_or_else(PoisonError::into_inner);
     retry_header(&mut response, wait);
+    stamp_request_id(response.headers_mut(), unit_id);
     response
 }
 

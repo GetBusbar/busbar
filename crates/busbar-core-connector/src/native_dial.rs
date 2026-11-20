@@ -383,7 +383,7 @@ impl Stream {
         }
     }
 
-    /// One STREAM_BODY for this stream's reader. `messages` = the stream carries messages (a WebSocket
+    /// One STREAM_BODY for this stream's reader. `messages` = the stream carries messages (a message-framing
     /// upstream): the piece ends its message only with `MSG_FIN`, and is of the kind its flags state. The
     /// transport states the kind on every fragment; a fragment that states none belongs to the message
     /// that is arriving, and outside a message it has no kind (it is never taken for text).

@@ -468,7 +468,12 @@ impl<'ast> Visit<'ast> for Branch<'_> {
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
-        if node.path.segments.last().is_some_and(|s| s.ident == "matches") {
+        if node
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "matches")
+        {
             let parsed = node.parse_body_with(|input: ParseStream| {
                 let _: Expr = input.parse()?;
                 input.parse::<Token![,]>()?;
@@ -504,9 +509,7 @@ fn in_s4_scope(rel: &str) -> bool {
         if *stem {
             rel.starts_with(path)
         } else {
-            rel == *path
-                || rel == format!("{path}.rs")
-                || rel.starts_with(&format!("{path}/"))
+            rel == *path || rel == format!("{path}.rs") || rel.starts_with(&format!("{path}/"))
         }
     })
 }
@@ -782,7 +785,13 @@ pub(crate) fn core_file_findings(rel: &str, text: &str, vocab: &Vocab) -> Vec<St
         .into_iter()
         .map(|(line, word)| (line, format!("`{word}`")))
         .collect();
-    emit(&mut findings, rel, concept, "S2 concept-words", "the plugin concept word ");
+    emit(
+        &mut findings,
+        rel,
+        concept,
+        "S2 concept-words",
+        "the plugin concept word ",
+    );
     if let Some(file) = file {
         emit(
             &mut findings,
@@ -883,7 +892,12 @@ struct LockPackage {
 }
 
 fn quoted(value: &str) -> String {
-    value.trim().trim_matches(',').trim().trim_matches('"').to_string()
+    value
+        .trim()
+        .trim_matches(',')
+        .trim()
+        .trim_matches('"')
+        .to_string()
 }
 
 fn parse_lock(text: &str) -> Vec<LockPackage> {
@@ -952,7 +966,9 @@ pub(crate) fn lock_findings(lock: &str, own_repo: &str) -> Vec<String> {
         if package.source.is_none() {
             for dep in &package.deps {
                 let engine = dep.starts_with("busbar-") || dep == "plugin-loader";
-                if engine && !own.contains(dep.as_str()) && !PLUGIN_ENGINE_DEPS.contains(&dep.as_str())
+                if engine
+                    && !own.contains(dep.as_str())
+                    && !PLUGIN_ENGINE_DEPS.contains(&dep.as_str())
                 {
                     findings.push(format!(
                         "{at}: {} depends on {dep}; a plugin's engine dependencies are {} (S9 plugin-deps)",
