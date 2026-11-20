@@ -93,32 +93,12 @@ impl Callsite for Site {
     }
 }
 
-/// One segment of a route pattern, as an entry span reads the arrival's path.
-pub(crate) enum Segment {
-    /// A literal segment: the router matched it; nothing is read.
-    Literal,
-    /// `prefix{name}suffix`: the text between the two fills field `field`.
-    Param {
-        prefix: Box<str>,
-        suffix: Box<str>,
-        field: usize,
-    },
-    /// `{*name}`, last: the rest of the path fills field `field`.
-    CatchAll { field: usize },
-}
-
-/// One route's entry span: its callsite and the pattern's segments.
-pub(crate) struct Entry {
-    pub(crate) site: &'static Site,
-    pub(crate) segments: Box<[Segment]>,
-}
-
 /// The spans one plane's driver opens, built when it binds (`off_path::plane_port`): its
 /// `forward` callsite, with a field per label fact the plane declared, and one entry callsite per
 /// route that states D_ROUTE_SPAN.
 pub(crate) struct Spans {
     pub(crate) forward: &'static Site,
-    pub(crate) entries: BTreeMap<u32, Entry>,
+    pub(crate) entries: BTreeMap<u32, &'static Site>,
 }
 
 impl Spans {
@@ -138,54 +118,18 @@ impl Spans {
         Span::new(meta, &fields.value_set_all(&values[..fields.len()]))
     }
 
-    /// The entry span `route` states, opened around its arrival on `path`: its fields are the
-    /// route pattern's placeholders, filled from the path the router matched. A route that states
-    /// none, or a span below the hot-path level, opens nothing and reads nothing.
-    pub(super) fn entry(&self, route: u32, path: &str) -> Span {
-        let Some(entry) = self.entries.get(&route) else {
+    /// The entry span `route` states, opened around its arrival: it carries no field (the fields
+    /// docs/observability.md documents for an entry span; a route's `{placeholder}` names are the
+    /// route's, never the span's). A route that states none, or a span below the hot-path level,
+    /// opens nothing.
+    pub(super) fn entry(&self, route: u32) -> Span {
+        let Some(site) = self.entries.get(&route) else {
             return Span::none();
         };
-        let Some(meta) = entry.site.enabled() else {
+        let Some(meta) = site.enabled() else {
             return Span::none();
         };
-        let mut texts: [Option<&str>; SPAN_FIELDS_MAX] = [None; SPAN_FIELDS_MAX];
-        let mut rest = Some(path.strip_prefix('/').unwrap_or(path));
-        for segment in entry.segments.iter() {
-            let Some(now) = rest else {
-                break;
-            };
-            let (part, tail) = match now.split_once('/') {
-                Some((part, tail)) => (part, Some(tail)),
-                None => (now, None),
-            };
-            match segment {
-                Segment::Literal => {}
-                Segment::Param {
-                    prefix,
-                    suffix,
-                    field,
-                } => {
-                    if let Some(at) = texts.get_mut(*field) {
-                        *at = part
-                            .strip_prefix(&**prefix)
-                            .and_then(|value| value.strip_suffix(&**suffix));
-                    }
-                }
-                Segment::CatchAll { field } => {
-                    if let Some(at) = texts.get_mut(*field) {
-                        *at = Some(now);
-                    }
-                    break;
-                }
-            }
-            rest = tail;
-        }
-        let fields = meta.fields();
-        let mut values: [Option<&dyn Value>; SPAN_FIELDS_MAX] = [None; SPAN_FIELDS_MAX];
-        for (value, text) in values.iter_mut().zip(&texts) {
-            *value = text.as_ref().map(|text| text as &dyn Value);
-        }
-        Span::new(meta, &fields.value_set_all(&values[..fields.len()]))
+        Span::new(meta, &meta.fields().value_set_all(&[]))
     }
 }
 
