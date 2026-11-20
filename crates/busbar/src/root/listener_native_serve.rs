@@ -181,9 +181,23 @@ struct Waiting {
     ready: Option<ReadyInput>,
 }
 
+/// The housekeeping tick's period now: `advanced.usage_flush_interval_ms`, bounded as the core
+/// flusher bounds it (`plane_node::Node::run_core_flusher`).
+fn housekeeping_every() -> std::time::Duration {
+    std::time::Duration::from_millis(
+        busbar_kernel::limits::usage_flush_interval_ms().clamp(1, 1_000),
+    )
+}
+
+/// The head whose turn it is, once its input is complete. The queue's array goes with its last
+/// entry: a connection between requests holds none.
 fn next_ready(waiting: &mut VecDeque<Waiting>) -> Option<ReadyInput> {
     if waiting.front().is_some_and(|entry| entry.ready.is_some()) {
-        waiting.pop_front().and_then(|entry| entry.ready)
+        let ready = waiting.pop_front().and_then(|entry| entry.ready);
+        if waiting.is_empty() {
+            *waiting = VecDeque::new();
+        }
+        ready
     } else {
         None
     }
