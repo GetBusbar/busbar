@@ -676,9 +676,17 @@ async fn a_first_mint_refused_definitively_reports_once_windows_and_flips_to_rev
                 code,
             );
         }
-        assert_eq!(endpoint.fetches(), 1, "inside the window nobody asks the source");
+        assert_eq!(
+            endpoint.fetches(),
+            1,
+            "inside the window nobody asks the source"
+        );
         assert_eq!(endpoint.minted(), 1);
-        assert_eq!(outcomes.seen().len(), 1, "one report per window, not per request");
+        assert_eq!(
+            outcomes.seen().len(),
+            1,
+            "one report per window, not per request"
+        );
 
         tokio::time::advance(Duration::from_secs(30)).await;
         unavailable(
