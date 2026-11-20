@@ -342,4 +342,53 @@ impl InvocationContext {
         );
         Ok(())
     }
+
+    /// The parent core binds to one call of hook `hook`, which holds the `child_dispatch` grant
+    /// `grant`, made for this unit (DESIGN-REFINE section 23, [`crate::hook_child::serving`]):
+    /// the unit, its depth, the principal and ancestry core recorded for it, the unit's one set
+    /// of hook children and their cancellation, and this unit's own nested dispatch. `None` for
+    /// a request that opens no unit, or a unit that has ended: its hook's CHILD step is DENIED.
+    pub(crate) fn hook_child_parent(
+        &self,
+        hook: &Arc<str>,
+        grant: &Arc<crate::hook_child::Grant>,
+    ) -> Option<Arc<crate::hook_child::ChildParent>> {
+        if self.opens_no_unit() || !self.is_live() {
+            return None;
+        }
+        let units = self.generation.core.units();
+        let (children, cancellation) = units.hook_children(self.unit, &self.record)?;
+        Some(Arc::new(crate::hook_child::ChildParent {
+            hook: Arc::clone(hook),
+            grant: Some(Arc::clone(grant)),
+            unit: self.unit,
+            depth: self.record.depth,
+            principal: self.record.principal.clone(),
+            ancestry: units.child_ancestry(self.unit),
+            cancellation,
+            children,
+            route: self.clone(),
+        }))
+    }
+
+    /// Run a hook's child, `nest` as the CHILD step built it, as this unit's own nested unit,
+    /// under the same conditions as any other ([`Self::nest`]): the unit is live, may take
+    /// effects, and is no descriptor-only DATA admission. The child's grant, deadline and
+    /// cancellation ride in `nest`. `done` is called exactly once with the child's reply.
+    pub fn nest_child(&self, nest: Nest, done: NestDone) {
+        if self.data_gate.is_some() || !self.is_live() || !self.effects_allowed() {
+            done(super::NestReply::Unserved(NEST_NO_UNIT));
+            return;
+        }
+        let retained = self.clone();
+        self.generation.core.dispatch_child(
+            self.clone(),
+            &self.generation.route,
+            nest,
+            Box::new(move |reply| {
+                let _context = retained;
+                done(reply);
+            }),
+        );
+    }
 }

@@ -71,9 +71,29 @@ struct UnitEntry {
     /// the gate spent admitting it, `Some(None)` a key; `None` never stated, or taken. The unit's
     /// end drops what was never taken.
     ticket: Option<Option<Vec<u8>>>,
+    /// The unit's hook children and the cancellation they run under (DESIGN-REFINE section 23):
+    /// made when a hook holding a `child_dispatch` grant is first called for the unit, cancelled
+    /// when the unit ends. `None` = no such hook was called.
+    hook_children: Option<HookChildren>,
 }
 
+/// One unit's hook children ([`UnitRecords::hook_children`]).
+pub(crate) type HookChildren = (
+    Arc<crate::hook_child::UnitChildren>,
+    Arc<crate::hook_child::Cancellation>,
+);
+
 impl UnitEntry {
+    /// The unit ended: a hook child still running for it is cancelled.
+    fn end(self) {
+        if let Some(phase) = self.admission_phase {
+            phase.end();
+        }
+        if let Some((_, cancellation)) = self.hook_children {
+            cancellation.cancel();
+        }
+    }
+
     fn generic_effects_allowed(&self) -> bool {
         self.data_gate.is_none() && self.effects_allowed()
     }
@@ -345,12 +365,26 @@ impl UnitRecords {
             .map(|e| e.child_ancestry.clone())
             .unwrap_or_default()
     }
+    /// The hook children of `unit` while `record` is its current record: the one slot set and
+    /// cancellation every hook call of the unit shares, made on the first ask. `None` when the
+    /// unit has ended or its number now holds another record.
+    pub(crate) fn hook_children(
+        &self,
+        unit: u64,
+        record: &Arc<UnitRecord>,
+    ) -> Option<HookChildren> {
+        let mut units = self.lock(unit);
+        let entry = units.get_mut(&unit)?;
+        if !Arc::ptr_eq(entry.record.as_ref()?, record) {
+            return None;
+        }
+        let (children, cancellation) = entry.hook_children.get_or_insert_with(Default::default);
+        Some((Arc::clone(children), Arc::clone(cancellation)))
+    }
     pub fn ended(&self, unit: u64) {
         let removed = self.lock(unit).remove(&unit);
         if let Some(entry) = removed {
-            if let Some(phase) = entry.admission_phase {
-                phase.end();
-            }
+            entry.end();
         }
     }
 
@@ -369,9 +403,7 @@ impl UnitRecords {
             }
         };
         if let Some(entry) = removed {
-            if let Some(phase) = entry.admission_phase {
-                phase.end();
-            }
+            entry.end();
         }
     }
 
