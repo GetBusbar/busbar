@@ -1201,9 +1201,21 @@ pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
 }
 
 /// Declare every credential carrier one admitted auth instance reads ([`declare_carriers`]), from what its image
-/// states: its `D_CRED_HEADER*` names.
+/// states: its `D_CRED_HEADER*` names and every `D_CARRIER` presented in a header, a `CF_PROOF` field included (a
+/// proof binds the caller's credential, so it is the caller's too). A `CF_COOKIE` carrier names a cookie inside
+/// `cookie`, which core always withholds. A `CF_QUERY` carrier is a query parameter, not a head field.
 pub fn declare_auth_carriers(port: &dyn busbar_ports::auth::AuthPort) {
-    declare_carriers(port.cred_headers().iter().map(|carrier| &**carrier));
+    let headers = port
+        .carriers()
+        .iter()
+        .filter(|carrier| carrier.place == busbar_ports::auth::CarrierPlace::Header)
+        .map(|carrier| &*carrier.field);
+    declare_carriers(
+        port.cred_headers()
+            .iter()
+            .map(|carrier| &**carrier)
+            .chain(headers),
+    );
 }
 
 /// Whether `name` is a head field a client's credential travels in: one of [`CLIENT_CREDENTIAL_FIELDS`] or a
