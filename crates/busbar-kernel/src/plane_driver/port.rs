@@ -1324,6 +1324,10 @@ pub struct ServeIn<'a> {
     /// The members of the route's walk kind a ROUTE_CATALOG route lists (the principal's granted view,
     /// `endpoints::catalog_names`); empty for any other route.
     pub models: Vec<String>,
+    /// The request's own deadline, whatever admitted it (LEDGER S-C7): a LOOKUP's wait and the walk end at it.
+    /// A DATA request's binding states one as well; the earlier of the two holds. `None`: the route layer
+    /// states none (the request's future is still dropped at whatever bounds it).
+    pub deadline: Option<std::time::Instant>,
 }
 
 /// How a request ended, for the route layer.
@@ -2072,6 +2076,7 @@ mod forward_span {
             carrier: None,
             intents: Arc::new(NoIntents),
             models: Vec::new(),
+            deadline: None,
         };
         let subscriber = tracing_subscriber::registry().with(seen.clone());
         tracing::subscriber::with_default(subscriber, || {

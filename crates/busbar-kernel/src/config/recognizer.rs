@@ -92,12 +92,7 @@ impl SectionNames {
             "`{key}` is not a core section and no admitted plane answers to it; plane sections \
              are: {names}"
         );
-        if let Some(term) = self
-            .0
-            .iter()
-            .find(|(term, instance)| **instance == key && **term != key)
-            .map(|(term, _)| *term)
-        {
+        if let Some(term) = self.key_of_instance(key) {
             sentence.push_str(&format!(
                 "; `{key}` is the instance name of the plane whose section is `{term}:`: write \
                  its block under `{term}:`"

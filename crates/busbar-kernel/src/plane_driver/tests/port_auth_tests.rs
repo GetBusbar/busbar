@@ -947,6 +947,7 @@ mod carriers {
             carrier: None,
             intents: Arc::new(NoIntents),
             models: vec!["m-a".to_owned(), "m-b".to_owned()],
+            deadline: None,
         }
     }
 

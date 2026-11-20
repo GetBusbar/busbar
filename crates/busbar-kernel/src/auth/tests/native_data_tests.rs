@@ -1862,6 +1862,46 @@ fn names(names: &[&str]) -> Vec<Box<str>> {
     names.iter().map(|name| Box::<str>::from(*name)).collect()
 }
 
+/// KR-B9 (E02): the `keys` member reads a key from the carriers the operator configured on its
+/// chain entry, and every scan of the head reads them too; the fields are withheld from the plane.
+/// Core keeps no vendor key field of its own: with no carriers configured only `authorization` is
+/// read, and a chain without `keys` reads no key field whatever is configured.
+#[test]
+fn the_keys_member_reads_the_configured_carriers_and_withholds_them() {
+    use crate::auth::native_chain::BuiltIn;
+    use crate::issued::KeyCarriers;
+    let keys = BuiltIn {
+        anonymous: false,
+        keys: true,
+    };
+    let default = NativeChain::data_with(7, Vec::new(), chain_owners(), keys).unwrap();
+    assert!(!default.reads_header("x-api-key"));
+    assert_eq!(
+        default.key_carriers().collect::<Vec<_>>(),
+        ["authorization"]
+    );
+
+    let configured = NativeChain::data_with(7, Vec::new(), chain_owners(), keys)
+        .unwrap()
+        .reading_keys_from(KeyCarriers::configured(&["authorization", "x-api-key"]).unwrap());
+    assert!(configured.reads_header("x-api-key"));
+    assert!(configured.reads_header("X-Api-Key"));
+    assert!(!configured.reads_header("x-goog-api-key"));
+    let withheld = super::withheld_carriers(&configured, None);
+    assert!(withheld.iter().any(|name| &**name == "x-api-key"));
+
+    let port = Arc::new(Port {
+        calls: AtomicUsize::new(0),
+        not_mine: false,
+        native: true,
+    });
+    let without_keys = NativeChain::data(7, vec![instance(42, port)], chain_owners())
+        .unwrap()
+        .reading_keys_from(KeyCarriers::configured(&["x-api-key"]).unwrap());
+    assert!(!without_keys.reads_header("x-api-key"));
+    assert_eq!(without_keys.key_carriers().count(), 0);
+}
+
 /// The built-in member `keys` (core's own token verifier) is a member only of a data chain that
 /// names it: the operator chain never has it, so a core-minted token is never judged on the
 /// admin listener.

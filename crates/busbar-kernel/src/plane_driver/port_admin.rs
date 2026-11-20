@@ -255,6 +255,7 @@ pub async fn answer(seats: &[PortSeat], request: AdminRequest) -> Option<AdminAn
         carrier: None,
         intents: std::sync::Arc::clone(&seat.intents),
         models: Vec::new(),
+        deadline: None,
     };
     Some(match Box::pin(seat.driver.serve(input)).await {
         Ok(Served::Refused(refused)) => joined(refused.items),

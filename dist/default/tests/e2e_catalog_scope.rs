@@ -48,8 +48,9 @@ fn rate_entry(model: &str) -> String {
     )
 }
 
-/// Two pools over one keyless loopback provider, each routing its own model; an open key and a
-/// key scoped to the granted pool, both minted by the operator through the admin API.
+/// Two pools over one keyless loopback provider, each routing its own model; an open key (granted
+/// every pool) and a key scoped to the granted pool, both minted by the operator through the
+/// admin API.
 fn scoped_node(tag: &str, upstream: &Scripted) -> (Node, Key, Key) {
     let node = Deployment::new(tag)
         .keyless_provider("mock", "openai", &upstream.url(""))
@@ -69,7 +70,9 @@ fn scoped_node(tag: &str, upstream: &Scripted) -> (Node, Key, Key) {
             rate_entry(WITHHELD_MODEL)
         ))
         .boot();
-    let open = node.mint(&json!({ "name": "catalog-open" }));
+    // Key access is deny by default: a mint that names no grant reaches nothing, so the open key
+    // is granted every pool (`["*"]`).
+    let open = node.mint(&json!({ "name": "catalog-open", "allowed_pools": ["*"] }));
     let scoped = node.mint(&json!({ "name": "catalog-scoped", "allowed_pools": [GRANTED_POOL] }));
     (node, open, scoped)
 }
@@ -270,6 +273,43 @@ mod e2e_catalog_scope {
             upstream.posts("chat/completions"),
             served,
             "no withheld name reached the far end"
+        );
+    }
+
+    #[test]
+    fn a_key_minted_with_no_grant_is_shown_nothing_on_any_catalog_route() {
+        let upstream = Scripted::start(200, &chat_answer(1, 1));
+        let (node, _, _) = scoped_node("catalog-ungranted", &upstream);
+        let ungranted = node.mint(&json!({ "name": "catalog-ungranted" }));
+
+        for path in ["/v1/models", "/v1beta/models"] {
+            let reply = list(&node, path, &ungranted.token);
+            for name in [GRANTED_POOL, GRANTED_MODEL, WITHHELD_POOL, WITHHELD_MODEL] {
+                assert!(
+                    !reply.text().contains(name),
+                    "a key with no grant is shown no `{name}` on {path}: {} {}",
+                    reply.status,
+                    reply.text()
+                );
+            }
+        }
+        assert!(
+            openai_ids(&listing(&node, "/v1/models", &ungranted.token)).is_empty(),
+            "a key with no grant lists nothing"
+        );
+        for name in [GRANTED_POOL, WITHHELD_POOL, WITHHELD_MODEL] {
+            let one = list(&node, &format!("/v1/models/{name}"), &ungranted.token);
+            assert_eq!(
+                one.status,
+                404,
+                "a key with no grant does not find /v1/models/{name}: {}",
+                one.text()
+            );
+        }
+        assert_eq!(
+            upstream.posts("chat/completions"),
+            0,
+            "listing dials no far end"
         );
     }
 

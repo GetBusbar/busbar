@@ -14,8 +14,8 @@ use crate::plane_driver::port::{
 use busbar_plugin_abi::fail::CallError;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_ports::auth::{
-    AuthIn, AuthPort, CarrierPlace, DeclaredCarrier, LoginAnswer, LoginIn, OutboundAnswer,
-    ServeIn, ServeOut, UpstreamIn, Verify,
+    AuthIn, AuthPort, CarrierPlace, DeclaredCarrier, LoginAnswer, LoginIn, OutboundAnswer, ServeIn,
+    ServeOut, UpstreamIn, Verify,
 };
 use busbar_ports::{CallCx, PortError};
 
@@ -174,7 +174,10 @@ fn strip_declared_carriers_withholds_every_header_carrier_an_admitted_image_stat
             query: String::new(),
             headers: vec![
                 ("accept".to_owned(), b"application/json".to_vec()),
-                ("x-strip-carrier-only-key".to_owned(), b"key-secret".to_vec()),
+                (
+                    "x-strip-carrier-only-key".to_owned(),
+                    b"key-secret".to_vec(),
+                ),
                 ("x-strip-carrier-only-proof".to_owned(), b"proof".to_vec()),
             ],
         },
