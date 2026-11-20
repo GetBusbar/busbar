@@ -892,9 +892,11 @@ pub(crate) fn start_scan() -> StartScan {
 
 /// Stage 2: the start installation, every duty the start scan had except one: it admits no
 /// dropped-in secret module onto the live axis (a read takes its grammar from phase 1; bootstrap
-/// admission puts the set on the axis).
+/// admission puts the set on the axis). `prepare_refused` is the start-stage image prepare's refusal: when
+/// the scan itself did not refuse, it is the start refusal, so nothing is admitted and every reader answers it.
 pub(crate) fn install_start(
     scan: StartScan,
+    prepare_refused: Option<String>,
 ) -> Option<&'static crate::root::loader::PluginRegistry> {
     let StartScan { plugins, scanned } = scan;
     if let Some(plugins) = &plugins {
@@ -904,6 +906,13 @@ pub(crate) fn install_start(
         let _ = START_REFUSAL.set(refusal);
         None
     });
+    let judged = match prepare_refused {
+        Some(refusal) => {
+            let _ = START_REFUSAL.set(refusal);
+            None
+        }
+        None => judged,
+    };
     let (registry, sugars) = match judged {
         Some(Judged { registry, sugars }) => {
             let _ = START_SKIPS.set(skip_lines(registry.skipped()));
@@ -922,7 +931,7 @@ pub(crate) fn install_start(
             registry.as_ref().map(owners_of).unwrap_or_default(),
             START_SKIPS.get().cloned().unwrap_or_default(),
         )),
-        (None, None) => linked_grammar().map_err(busbar_kernel::config::GrammarRefusal),
+        (None, None) => Ok(linked_grammar()),
     };
     let _ = START_JUDGED.set(StartJudged { grammar });
     let registry = registry?;
@@ -1099,13 +1108,9 @@ pub(crate) fn axis_test_grammar() -> busbar_kernel::config::Grammar {
 }
 
 /// The grammar of a read that loads no plugin: the linked secret rows' words alone.
-fn linked_grammar() -> Result<busbar_kernel::config::Grammar, String> {
+pub(crate) fn linked_grammar() -> busbar_kernel::config::Grammar {
     let sugars = crate::root::native_secrets::NATIVE.sugars();
-    Ok(busbar_kernel::config::Grammar::new(
-        sugars,
-        std::collections::BTreeMap::new(),
-        Vec::new(),
-    ))
+    busbar_kernel::config::Grammar::new(sugars, std::collections::BTreeMap::new(), Vec::new())
 }
 
 /// Every admitted module of `registry` by name: its version, where it comes from and its trust.

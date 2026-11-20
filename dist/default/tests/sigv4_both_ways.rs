@@ -24,7 +24,8 @@
 //!    (413), before any verdict, and nothing reaches the upstream: the body the kernel holds for the
 //!    `HeadBody` verify is bounded by the cap.
 //!
-//! And a second node whose `auth.chain` does NOT name `keys` (`chain: []`, admin on its token):
+//! And a second node whose `auth.chain` does NOT name `keys` (`chain: [anonymous]`, the 1.6 open
+//! relay; an empty chain is refused at load), admin on its token:
 //! `POST /keys {"issue_aws_credential": true}` still answers 1.5.5's 201 with the AccessKeyId and
 //! the secret access key beside the token. 1.5.5 minted the credential whatever
 //! the chain (v1.5.5 `crates/busbar/src/admin/mod.rs:919`, `:997-1000`, `:1103-1108`, `:1118`).
@@ -273,7 +274,7 @@ fn the_aws_credential_mints_when_the_chain_does_not_name_keys() {
     let upstream = Upstream::spawn();
     let data_port = common::boot::free_port();
     let admin_port = common::boot::free_port();
-    write_configs(&dir, data_port, admin_port, upstream.port, "[]");
+    write_configs(&dir, data_port, admin_port, upstream.port, "[anonymous]");
 
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
@@ -686,29 +687,23 @@ impl Node {
         }
     }
 
+    /// One AWS-credential mint. A mint is an admin mutation and every answered one is charged to
+    /// the operator's per-minute mutation budget, so only an unanswered request (the admin listener
+    /// not yet accepting) is retried: the first answer is the verdict, never a 429 earned by
+    /// re-asking.
     fn mint_aws_key(&self, admin_port: u16) -> json::Value {
-        let host = format!("127.0.0.1:{admin_port}");
-        let body = br#"{"name":"sigv4-both-ways","issue_aws_credential":true}"#;
-        let headers = vec![
-            ("authorization".to_string(), format!("Bearer {ADMIN_TOKEN}")),
-            ("content-type".to_string(), "application/json".to_string()),
-        ];
-        let deadline = Instant::now() + IO_TIMEOUT;
-        loop {
-            let r = send(admin_port, &host, "/api/v1/admin/keys", &headers, body);
-            if r.status == 201 || r.status == 200 {
-                return json::parse_value(&r.body).unwrap_or_else(|e| {
-                    self.fail(&format!("the mint answered non-JSON ({e}): {}", r.text))
-                });
-            }
-            if Instant::now() >= deadline {
-                self.fail(&format!(
-                    "the admin API did not mint an AWS key within {IO_TIMEOUT:?}; last answer {}:\n{}",
-                    r.status, r.text
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(200));
+        let r = self.mint(
+            admin_port,
+            br#"{"name":"sigv4-both-ways","issue_aws_credential":true}"#,
+        );
+        if r.status != 201 {
+            self.fail(&format!(
+                "the admin API must mint an AWS key (201), got {}:\n{}",
+                r.status, r.text
+            ));
         }
+        json::parse_value(&r.body)
+            .unwrap_or_else(|e| self.fail(&format!("the mint answered non-JSON ({e}): {}", r.text)))
     }
 }
 

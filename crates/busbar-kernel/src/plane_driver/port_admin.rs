@@ -12,6 +12,7 @@ use busbar_contract::route::{method_bit, path_matches, PATH_PATTERN};
 
 use super::port::{HttpHead, HttpIn, PortSeat, ServeIn, Served};
 use super::port_auth::{Credentials, Principal, Subject};
+use super::port_egress::{OperatorEgress, OperatorUpstream};
 use super::port_routes::Mounted;
 use super::port_session::ToClient;
 use super::HeadFields;
@@ -204,6 +205,21 @@ pub async fn answer(seats: &[PortSeat], request: AdminRequest) -> Option<AdminAn
         .iter()
         .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
         .collect();
+    // A FORWARD the admin route states is the operator's own egress (`OperatorUpstream`): walked
+    // only to the one member the plane names, under no unit, billed to no one, recorded under the
+    // instance and the admitted operator.
+    let upstream = seat.upstream.clone().map(|inner| {
+        std::sync::Arc::new(OperatorUpstream::new(
+            inner,
+            OperatorEgress {
+                instance: seat.instance.clone(),
+                principal: principal
+                    .0
+                    .as_ref()
+                    .map_or_else(String::new, |admitted| admitted.id.clone()),
+            },
+        )) as std::sync::Arc<dyn super::port_egress::PortUpstream>
+    });
     // The plane's admin route is served as the principal the admin gate admitted: the subject its
     // identity records and every audit row it states name.
     let principal = match principal.0 {
@@ -234,7 +250,7 @@ pub async fn answer(seats: &[PortSeat], request: AdminRequest) -> Option<AdminAn
         audience: "",
         now_s,
         unit: None,
-        upstream: None,
+        upstream,
         client: None,
         carrier: None,
         intents: std::sync::Arc::clone(&seat.intents),

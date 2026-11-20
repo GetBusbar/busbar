@@ -269,6 +269,7 @@ fn with_view<R>(case: &Case, f: impl FnOnce(&HookView<'_>) -> R) -> R {
         .collect();
     let view = HookView {
         signals: &signals,
+        fields: &[],
         candidates: &cands,
         budgets: &budgets,
         conversation: case.conversation.as_deref(),

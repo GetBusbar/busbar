@@ -6,7 +6,7 @@
 use busbar_plugin_abi::kinds::hook::hook::{
     self as abi, tag, BudgetRec, CostTermRec, Points, B_HAS_SPEND, COST_UNPRICED,
 };
-use busbar_plugin_abi::records::{tag as gtag, Full, RecErr, Records, Reply, Writer};
+use busbar_plugin_abi::records::{Full, RecErr, Records, Reply, Writer};
 
 use crate::hook::{BudgetIn, CandidateIn, CostTermIn, HookView};
 use crate::FactRef;
@@ -57,14 +57,39 @@ pub fn decode_words(describe: Records<'_>) -> Result<Vec<Box<str>>, RecErr> {
     Ok(words)
 }
 
+/// The content type of the conversation a view carries (`busbar_plugin_abi::vocab::conversation1`):
+/// the word a hook selects the CONTENT document by (S_CONTENT_TYPE).
+pub const CONVERSATION_TYPE: &str = "conversation1";
+
+/// A number's decimal text, written into `buf`.
+fn decimal(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut at = buf.len();
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            return &buf[at..];
+        }
+    }
+}
+
 /// The view core builds once per decision point: signals, candidates, and the optional parts.
-/// Order: FACT/FACT_TEXT, CANDIDATE*, BUDGET*, CONVERSATION, BODY, ID_*.
+/// Order: FACT/FACT_TEXT, P_FIELD*, CANDIDATE*, BUDGET*, S_CONTENT_TYPE + CONTENT, BODY, ID_*.
 pub fn encode_view(w: &mut impl Writer, v: &HookView<'_>) -> Result<(), Full> {
     for (key, fact) in v.signals {
         match *fact {
             FactRef::U(n) => w.put_fact(*key, n)?,
             FactRef::Text(s) => w.put_fact_text(*key, s)?,
         }
+    }
+    for (name, value) in v.fields {
+        let mut buf = [0u8; 20];
+        let text = match *value {
+            FactRef::U(n) => decimal(n, &mut buf),
+            FactRef::Text(s) => s.as_bytes(),
+        };
+        w.put_pair(tag::P_FIELD, name, text)?;
     }
     for c in v.candidates {
         candidate(w, c)?;
@@ -73,7 +98,8 @@ pub fn encode_view(w: &mut impl Writer, v: &HookView<'_>) -> Result<(), Full> {
         budget(w, b)?;
     }
     if let Some(c) = v.conversation {
-        w.put(gtag::CONVERSATION, c)?;
+        w.put_fact_text(abi::S_CONTENT_TYPE, CONVERSATION_TYPE)?;
+        w.put(tag::CONTENT, c)?;
     }
     if let Some(b) = v.body {
         w.put(tag::BODY, b)?;
@@ -302,8 +328,15 @@ mod tests {
             (abi::S_ATTEMPT, FactRef::U(2)),
             (abi::S_POOL, FactRef::Text("main")),
         ];
+        let fields = [
+            ("tool_count", FactRef::U(3)),
+            ("model", FactRef::Text("m-asked")),
+            ("zero", FactRef::U(0)),
+            ("most", FactRef::U(u64::MAX)),
+        ];
         let v = HookView {
             signals: &signals,
+            fields: &fields,
             candidates: &cands,
             budgets: &budgets,
             conversation: Some(b"{\"messages\":[]}"),
@@ -319,18 +352,34 @@ mod tests {
             [
                 gtag::FACT,
                 gtag::FACT_TEXT,
+                tag::P_FIELD,
+                tag::P_FIELD,
+                tag::P_FIELD,
+                tag::P_FIELD,
                 tag::CANDIDATE,
                 tag::CANDIDATE,
                 tag::BUDGET,
                 tag::BUDGET,
-                gtag::CONVERSATION,
+                gtag::FACT_TEXT,
+                tag::CONTENT,
                 tag::BODY
             ]
         );
         let all = Records::new(w.as_bytes())
             .map(|r| r.unwrap())
             .collect::<Vec<_>>();
-        let (rec0, tail0) = all[2].pod_tail::<CandidateRec>().unwrap();
+        // Each field is one pair, its number written as decimal text, in the order given.
+        let pairs: Vec<(&str, &[u8])> = all[2..6].iter().map(|r| r.pair().unwrap()).collect();
+        assert_eq!(
+            pairs,
+            [
+                ("tool_count", b"3".as_slice()),
+                ("model", b"m-asked".as_slice()),
+                ("zero", b"0".as_slice()),
+                ("most", b"18446744073709551615".as_slice()),
+            ]
+        );
+        let (rec0, tail0) = all[6].pod_tail::<CandidateRec>().unwrap();
         assert_eq!(rec0.index, 0);
         assert_eq!(rec0.flags, abi::C_HAS_LATENCY | abi::C_HAS_COST);
         assert_eq!(rec0.weight, 2);
@@ -362,11 +411,11 @@ mod tests {
         assert_eq!(t1.flags, abi::COST_UNPRICED);
         assert_eq!(c1, b"output");
         // A candidate with no tier has no C_TIER record.
-        let (_, tail1) = all[3].pod_tail::<CandidateRec>().unwrap();
+        let (_, tail1) = all[7].pod_tail::<CandidateRec>().unwrap();
         let t: Vec<u16> = recs(tail1).iter().map(|r| r.0).collect();
         assert_eq!(t, [tag::C_MODEL, tag::C_PROVIDER]);
         // Budgets.
-        let (b1, bt1) = all[4].pod_tail::<BudgetRec>().unwrap();
+        let (b1, bt1) = all[8].pod_tail::<BudgetRec>().unwrap();
         assert_eq!(
             (
                 b1.remaining_micros,
@@ -378,12 +427,37 @@ mod tests {
         );
         let t: Vec<u16> = recs(bt1).iter().map(|r| r.0).collect();
         assert_eq!(t, [tag::B_ID, tag::B_PERIOD, tag::B_GROUP]);
-        let (b2, bt2) = all[5].pod_tail::<BudgetRec>().unwrap();
+        let (b2, bt2) = all[9].pod_tail::<BudgetRec>().unwrap();
         assert_eq!((b2.spend_micros_at_current_rate, b2.flags), (0, 0));
         let t: Vec<u16> = recs(bt2).iter().map(|r| r.0).collect();
         assert_eq!(t, [tag::B_ID, tag::B_PERIOD, tag::B_POOL]);
-        assert_eq!(all[6].body, b"{\"messages\":[]}");
-        assert_eq!(all[7].body, b"raw");
+        // The conversation is the CONTENT document, its type stated just before it.
+        let (head, kind) = all[10]
+            .pod_tail::<busbar_plugin_abi::records::FactTextRec>()
+            .unwrap();
+        assert_eq!(
+            (head.key, kind),
+            (abi::S_CONTENT_TYPE, CONVERSATION_TYPE.as_bytes())
+        );
+        assert_eq!(all[11].body, b"{\"messages\":[]}");
+        assert_eq!(all[12].body, b"raw");
+    }
+
+    #[test]
+    fn a_view_with_no_conversation_states_no_content_type() {
+        let v = HookView {
+            signals: &[],
+            fields: &[("message_count", FactRef::U(1))],
+            candidates: &[],
+            budgets: &[],
+            conversation: None,
+            body: None,
+            identity: None,
+        };
+        let mut w = Reply::new();
+        encode_view(&mut w, &v).unwrap();
+        let order: Vec<u16> = recs(w.as_bytes()).iter().map(|r| r.0).collect();
+        assert_eq!(order, [tag::P_FIELD]);
     }
 
     #[test]
@@ -393,6 +467,7 @@ mod tests {
         ident.put_text(gtag::ID_GROUP, "staff").unwrap();
         let v = HookView {
             signals: &[],
+            fields: &[],
             candidates: &[],
             budgets: &[],
             conversation: None,
@@ -411,6 +486,7 @@ mod tests {
     fn an_empty_view_writes_nothing() {
         let v = HookView {
             signals: &[],
+            fields: &[],
             candidates: &[],
             budgets: &[],
             conversation: None,

@@ -24,7 +24,7 @@ const AGENT: &str = "conformance-agent";
 fn boot(tag: &str, agent_port: u16) -> Node {
     Deployment::new(tag)
         .section(&format!(
-            "a2a:\n  format: 2\n  agents:\n    {AGENT}:\n      \
+            "agents:\n  format: 2\n  agents:\n    {AGENT}:\n      \
              url: \"http://127.0.0.1:{agent_port}/a2a\"\n      pin: unpinned\n"
         ))
         .boot()

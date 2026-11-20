@@ -530,8 +530,8 @@ fn bind_ungoverned_principals(root: &mut Pairs, report: &mut Vec<String>) {
             "every principal it identifies"
         };
         report.push(format!(
-            "auth.role_bindings.{provider}.\"{role}\": added a binding `{POOL_GRANT}: [\"{EVERY}\"]` \
-             (every pool, no group, no budget). 1.5.5 admitted {who} with no grant; 1.6.0 refuses \
+            "auth.role_bindings.{provider}.\"{role}\": added a binding granting every pool (no \
+             group, no budget). 1.5.5 admitted {who} with no grant; 1.6.0 refuses \
              such a principal (401) unless a binding grants it, and a binding that names no grant \
              reaches nothing, so this binding keeps 1.5.5's access"
         ));

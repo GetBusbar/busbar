@@ -331,7 +331,7 @@ pub mod route1 {
         caller_class: u32,
         has: Has,
     ) -> Result<(), WriteFault> {
-        use crate::plane::{tag, RouteCallerRec, CALLER_HOLDER, CALLER_SIGNED};
+        use crate::plane::{CALLER_HOLDER, CALLER_SIGNED, RouteCallerRec, tag};
         if !(CALLER_HOLDER..=CALLER_SIGNED).contains(&caller_class) {
             return Err(WriteFault::Caller);
         }
@@ -339,8 +339,15 @@ pub mod route1 {
             auth: caller_mask(caller_class, route.flags),
             ..*route
         };
-        check(&judged, Some(admission), Has { walk_kind: !walk_kind.is_empty(), ..has })
-            .map_err(WriteFault::Rule)?;
+        check(
+            &judged,
+            Some(admission),
+            Has {
+                walk_kind: !walk_kind.is_empty(),
+                ..has
+            },
+        )
+        .map_err(WriteFault::Rule)?;
         if path.is_empty() {
             return Err(WriteFault::Rule(RouteFault::Field("path")));
         }
@@ -350,7 +357,8 @@ pub mod route1 {
             class: caller_class,
         };
         let full = |_| WriteFault::Full;
-        out.put_pod_tail(tag::D_ROUTE, &declared, path.as_bytes()).map_err(full)?;
+        out.put_pod_tail(tag::D_ROUTE, &declared, path.as_bytes())
+            .map_err(full)?;
         out.put_pod_tail(tag::D_ROUTE_ADMISSION, admission, walk_kind.as_bytes())
             .map_err(full)?;
         out.put_pod(tag::D_ROUTE_CALLER, &caller).map_err(full)

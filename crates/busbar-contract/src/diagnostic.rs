@@ -202,18 +202,6 @@ pub const USAGE_TAP_DECODE_FAILED: Diagnostic = Diagnostic {
 /// spells the host, the path or the version.
 pub const ERROR_DOCS_BASE: &str = "https://getbusbar.com/docs/1.6/errors/";
 
-/// The major.minor the docs base links (`"1.6"`), read out of [`ERROR_DOCS_BASE`] so the two can
-/// never disagree. The page generator files pages under this version.
-#[must_use]
-pub fn error_docs_version() -> &'static str {
-    ERROR_DOCS_BASE
-        .trim_end_matches('/')
-        .trim_end_matches("/errors")
-        .rsplit('/')
-        .next()
-        .unwrap_or_default()
-}
-
 /// `Display`s as the code's docs page, e.g. `https://getbusbar.com/docs/1.6/errors/BUSBAR-3101`.
 /// Zero-allocation; built only from [`ERROR_DOCS_BASE`] and the code.
 #[derive(Debug, Clone, Copy)]

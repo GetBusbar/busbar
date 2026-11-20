@@ -14,9 +14,14 @@ use crate::{CallCx, FactRef, PortError};
 /// the attempt has a model; neither on a request-stage call. No field is added: both ride `signals`.
 pub struct HookView<'a> {
     pub signals: &'a [(u32, FactRef<'a>)],
+    /// The request projection's fields (P_FIELD*, pair shape), name → value, in this order; a number
+    /// is written as its decimal text. Only what the call is granted.
+    pub fields: &'a [(&'a str, FactRef<'a>)],
     pub candidates: &'a [CandidateIn<'a>],
     /// Round 6: the budget buckets that apply to this request (BUDGET*).
     pub budgets: &'a [BudgetIn<'a>],
+    /// The plane's dialect-neutral conversation (`busbar_plugin_abi::vocab::conversation1`), handed
+    /// to the hook as CONTENT with FACT_TEXT(S_CONTENT_TYPE) = [`crate::codec::hook::CONVERSATION_TYPE`].
     pub conversation: Option<&'a [u8]>,
     pub body: Option<&'a [u8]>,
     pub identity: Option<&'a [u8]>,

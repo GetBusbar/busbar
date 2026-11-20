@@ -24,9 +24,25 @@
 //! reload added, so the documents scanned are the ones holding the credential at open and after a
 //! refresh.
 //!
-//! What a plane is handed at open and refresh (its settings and owned sections) needs a recording
-//! plane image, which this distribution does not have yet. That half is a NEEDS row
-//! (SEC-INTERP-REF).
+//! WHAT A PLANE IS HANDED (RECORDING-PLANE). The recording plane image
+//! (`crates/busbar-plugin-test/tests/fixtures/recording_plane.rs`, staged signed as any dropped-in
+//! plane) writes down the exact settings core hands each of its opens: at boot and at every reload
+//! (a reload opens the plane again: the refresh). It declares two secret positions
+//! (`/vault/token`, `/vault/api_key`: D_SECRET_PATH) and one reference-capable plain position
+//! (`/declared_ref`: D_REF_PATH), nothing else.
+//!
+//! - A credential written as its reference at a declared secret position reaches the plane, at
+//!   open and at refresh, as its opaque handle `{"$secret": n}`; so does one written as an
+//!   interpolation `${VAR}` there (core binds the fill to its reference, never the value).
+//! - A reference at the one declared plain position reaches the plane resolved (the contract's
+//!   D_REF_PATH), and that resolved value appears nowhere else in what the plane is handed.
+//! - A credential interpolated, or written as a reference, at a position the plane did not
+//!   declare never reaches it: the plane is never opened with that document.
+//! - None of the planted values appears in the admin configuration reads or the node's debug log.
+//!
+//! Not vacuous: the interpolated non-credential values (`endpoint`, `args`) reach the plane filled,
+//! so the variables were read; the declared reference reaches it resolved, so the recorder sees a
+//! resolution where one is declared; every recorded open names its own phase.
 
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
@@ -46,6 +62,22 @@ const KEY_VAR: &str = "BUSBAR_SEC_INTERP_REF_PROVIDER_KEY";
 
 /// Long and unlike anything else in the run, so a match is the secret and not chance.
 const SECRET: &str = "sk-interp-ref-PLAINTEXT-5c1e9a07b3d24f68e0a1";
+
+/// The variable a reference at the plane's declared plain position names, and its value: set on
+/// the node's process only. It may reach the plane at that one position and nowhere else.
+const REF_VAR: &str = "BUSBAR_SEC_INTERP_REF_DECLARED_REF";
+const RESOLVED: &str = "declared-ref-RESOLVED-7f3b0c91e2d84a56b0c3";
+
+/// A variable holding no secret, interpolated into non-credential positions of the plane's block.
+const HOST_VAR: &str = "BUSBAR_SEC_INTERP_REF_HOST";
+const HOST: &str = "upstream.invalid";
+
+/// The variable a runner names the recording plane image by (`scripts/test-libs.sh`
+/// `test_recording_plane`).
+const RECORDING_PLANE_IMAGE: &str = "BUSBAR_TEST_PLANE_RECORDING_CDYLIB";
+
+/// The recording plane's root term (its block's key and its instance name).
+const RECORDING: &str = "recording";
 
 /// The documented inline-literal refusal (CHANGELOG 1.6.0), the part that never varies.
 const INLINE_LITERAL: &str = "a secret value must be a REFERENCE, never an inline literal";
@@ -75,12 +107,17 @@ enum Written {
     Reference,
 }
 
-/// Every form the planted value could leak in.
-fn planted_forms() -> [String; 3] {
+/// Every form the planted values could leak in: the credential, and the value of the reference at
+/// the plane's declared plain position (which only the plane may be handed, there).
+fn planted_forms() -> [String; 6] {
+    let b64 = base64::engine::general_purpose::STANDARD;
     [
         SECRET.to_owned(),
         hex::encode(SECRET.as_bytes()),
-        base64::engine::general_purpose::STANDARD.encode(SECRET.as_bytes()),
+        b64.encode(SECRET.as_bytes()),
+        RESOLVED.to_owned(),
+        hex::encode(RESOLVED.as_bytes()),
+        b64.encode(RESOLVED.as_bytes()),
     ]
 }
 
@@ -88,7 +125,7 @@ fn assert_no_secret(surface: &str, text: &str) {
     for form in planted_forms() {
         assert!(
             !text.contains(&form),
-            "the provider credential's bytes appear in {surface}"
+            "a planted secret's bytes appear in {surface}"
         );
     }
 }
@@ -186,23 +223,159 @@ models:
         std::fs::write(self.config(), text).expect("write config.yaml");
     }
 
-    /// Start the real binary on this deployment, the secret in its own environment only.
+    /// Start the real binary on this deployment, the secrets in its own environment only.
     fn spawn(&self) -> common::boot::Reap {
         let log = std::fs::File::create(self.log()).expect("the node's log");
-        common::boot::Reap(
-            Command::new(common::boot::exe())
-                .env("BUSBAR_CONFIG", self.config())
-                .env_remove("BUSBAR_PROVIDERS")
-                .env(KEY_VAR, SECRET)
-                .env_remove("RUST_LOG")
-                .arg("--log")
-                .arg("debug")
-                .stdin(Stdio::null())
-                .stdout(log.try_clone().expect("the node's log, twice"))
-                .stderr(log)
-                .spawn()
-                .expect("spawn busbar"),
+        let mut command = Command::new(common::boot::exe());
+        command
+            .env("BUSBAR_CONFIG", self.config())
+            .env_remove("BUSBAR_PROVIDERS")
+            .env(KEY_VAR, SECRET)
+            .env(REF_VAR, RESOLVED)
+            .env(HOST_VAR, HOST)
+            .env_remove("RUST_LOG")
+            .arg("--log")
+            .arg("debug")
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().expect("the node's log, twice"))
+            .stderr(log);
+        if self.dir.join("plugins").is_dir() {
+            // The staged archive is signed with the harness key (`stage_recording_plane`).
+            command.env(
+                common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
+                common::credentials::harness_release_key_hex(),
+            );
+        }
+        common::boot::Reap(command.spawn().expect("spawn busbar"))
+    }
+
+    /// Where the recording plane writes each open down.
+    fn captured(&self) -> PathBuf {
+        self.dir.join("captured")
+    }
+
+    /// Drop the recording plane image in as a signed archive under the fixture publisher, as any
+    /// dropped-in plane arrives, and return the `plugins:` line that admits it. The image is
+    /// required: without it nothing a plane is handed can be read, so the proof cannot pass.
+    fn stage_recording_plane(&self) -> String {
+        let library = PathBuf::from(std::env::var_os(RECORDING_PLANE_IMAGE).unwrap_or_else(|| {
+            panic!(
+                "{RECORDING_PLANE_IMAGE} names the recording plane image (scripts/test-libs.sh \
+                 test_recording_plane); it is unset, so what core hands a plane cannot be read"
+            )
+        }));
+        assert!(
+            library.is_absolute() && library.is_file(),
+            "{RECORDING_PLANE_IMAGE} names an existing absolute image: {}",
+            library.display()
+        );
+        let plugins = self.dir.join("plugins");
+        std::fs::create_dir_all(&plugins).expect("the plugins directory");
+        std::fs::create_dir_all(self.captured()).expect("the capture directory");
+        let manifest = common::plugins::native_manifest(
+            "plane",
+            &library,
+            common::plugins::FIXTURE_PUBLISHER,
+        );
+        assert_eq!(
+            manifest.alias, RECORDING,
+            "the recording plane's instance name is its root term"
+        );
+        let name = manifest.name.clone();
+        let image = std::fs::read(&library).expect("the image reads");
+        let archive = common::plugins::signed(
+            &common::credentials::harness_release_key(),
+            manifest,
+            &image,
+        );
+        std::fs::write(plugins.join(format!("{name}.tar.gz")), archive)
+            .expect("stage the signed archive");
+        format!(
+            "plugins: {}\n",
+            common::plugins::trusted_config_document(&plugins)
         )
+    }
+
+    /// Write `config.yaml` for a recording node: the staged plane admitted by `plugins`, no
+    /// provider, and the plane's block for `phase` with `extra` added.
+    fn write_recording(&self, plugins: &str, phase: &str, extra: Extra) {
+        let declared_interpolated = match extra {
+            Extra::DeclaredInterpolated => format!("    api_key: \"${{{KEY_VAR}}}\"\n"),
+            _ => String::new(),
+        };
+        let undeclared = match extra {
+            Extra::UndeclaredInterpolated => format!(
+                "  reg1:\n    token: \"${{{KEY_VAR}}}\"\n    env:\n      WHOLE: \"${{{KEY_VAR}}}\"\n      \
+                 PART: \"Bearer ${{{KEY_VAR}}}\"\n"
+            ),
+            Extra::UndeclaredReference => format!("  stray:\n    api_key: {{ env: {KEY_VAR} }}\n"),
+            _ => String::new(),
+        };
+        let text = format!(
+            r#"config_version: 1
+listen: "127.0.0.1:{data}"
+admin_listen: "127.0.0.1:{admin}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_require_mtls: false
+store: {{module: memory}}
+public_url: "http://127.0.0.1:{data}"
+{plugins}identity-providers:
+  admin-tokens:
+    module: admin-tokens
+    settings: {{ sha256: "{sha}" }}
+auth:
+  chain: [keys]
+  signing_key: {{ file: "{signing}" }}
+  admin_auth: [admin-tokens]
+providers: {{}}
+{RECORDING}:
+  capture_to: "{captured}"
+  phase: {phase}
+  vault:
+    token: {{ env: {KEY_VAR} }}
+{declared_interpolated}  declared_ref: {{ env: {REF_VAR} }}
+  endpoint: "http://${{{HOST_VAR}}}/v1"
+  args: ["--flag", "${{{HOST_VAR}}}"]
+{undeclared}"#,
+            data = self.data,
+            admin = self.admin,
+            sha = common::plugins::sha256(ADMIN_TOKEN.as_bytes()),
+            signing = self.signing.display(),
+            captured = self.captured().display(),
+        );
+        assert!(
+            !text.contains(SECRET) && !text.contains(RESOLVED) && !text.contains(HOST),
+            "the deployment never writes a planted value"
+        );
+        std::fs::write(self.config(), text).expect("write config.yaml");
+    }
+
+    /// Every settings document the plane recorded for `phase`, one per open, as handed.
+    fn handed(&self, phase: &str) -> Vec<String> {
+        std::fs::read_to_string(self.captured().join(format!("{phase}.open")))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Every record the plane wrote, of every phase: (file name, contents).
+    fn every_record(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = std::fs::read_dir(self.captured())
+            .map(|dir| {
+                dir.flatten()
+                    .map(|entry| {
+                        (
+                            entry.file_name().to_string_lossy().into_owned(),
+                            std::fs::read_to_string(entry.path()).unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        out
     }
 
     fn read_log(&self) -> String {

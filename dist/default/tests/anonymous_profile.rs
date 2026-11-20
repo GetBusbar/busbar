@@ -269,7 +269,7 @@ fn mcp_sections(data: u16, upstream: &Upstream) -> String {
         )
     };
     format!(
-        "mcp:\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\ntools:\n{}{}",
+        "tools:\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n{}{}",
         registration("probe"),
         registration("other")
     )
