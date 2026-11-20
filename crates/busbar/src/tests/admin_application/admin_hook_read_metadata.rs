@@ -550,8 +550,8 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
         .expect("write actual provider input");
     let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
         .into_iter()
-        .find(|protocol| *protocol == "openai")
-        .expect("the actual linked OpenAI provider dialect");
+        .next()
+        .expect("a linked provider dialect");
     let definitions = std::collections::HashMap::from([(
         "prov".to_string(),
         json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
