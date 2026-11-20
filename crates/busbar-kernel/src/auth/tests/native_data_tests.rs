@@ -1806,10 +1806,20 @@ fn a_key_without_a_grant_of_the_named_pool_or_model_is_answered_v155s_403() {
         refusal.text,
         "Your API key does not have permission to access this resource."
     );
-    assert!(matches!(
-        forward_refused(AdmissionError::Route),
-        SessionError::NotDriven
-    ));
+    // A name no route serves is v1.5.5's 404 not found (reason no_destination), never a 502.
+    let SessionError::AdmissionRefused(refusal) = forward_refused(AdmissionError::Route) else {
+        panic!("an unknown route is answered")
+    };
+    assert_eq!(refusal.status, 404);
+    assert_eq!(refusal.code, busbar_plugin_abi::fail::refused::R_NOT_FOUND);
+    assert_eq!(
+        refusal.text,
+        crate::auth::admission_table::TEXT_NO_ROUTE
+    );
+    // A request that is genuinely not driven (stale, out of phase) stays NotDriven.
+    for error in [AdmissionError::Stale, AdmissionError::Phase] {
+        assert!(matches!(forward_refused(error), SessionError::NotDriven));
+    }
 }
 
 #[tokio::test]
