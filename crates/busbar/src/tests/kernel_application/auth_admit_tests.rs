@@ -40,7 +40,6 @@ async fn deployment(
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "auth": auth(&directory),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
