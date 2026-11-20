@@ -47,6 +47,7 @@ pub(crate) struct AdminServing {
     base_group_names: HashSet<String>,
     config_paths: (Option<PathBuf>, Option<PathBuf>),
     providers: Option<std::collections::HashMap<String, busbar_kernel::config::ProviderDef>>,
+    book: bool,
     edits: Vec<Edit>,
 }
 
@@ -66,6 +67,7 @@ impl AdminServing {
             base_group_names: HashSet::new(),
             config_paths: (None, None),
             providers: None,
+            book: true,
             edits: Vec::new(),
         }
     }
@@ -99,6 +101,15 @@ impl AdminServing {
         providers: Option<PathBuf>,
     ) -> Self {
         self.config_paths = (config, providers);
+        self
+    }
+
+    /// Bind no money book: the test binds the rate-card history (`ROOT_CARD`) itself, before
+    /// [`Prepared::serve`] confirms the limits. The node then posts to no book and the admin
+    /// router mounts no node routes.
+    #[must_use]
+    pub(crate) fn without_book(mut self) -> Self {
+        self.book = false;
         self
     }
 
@@ -164,7 +175,7 @@ pub(crate) struct ServedAdmin {
 /// the node, the generation workers, the listeners and every boot owner.
 pub(crate) struct Kept {
     app: Arc<busbar_kernel::state::AppHandle>,
-    book: crate::root::durability::NodeBook,
+    book: Option<crate::root::durability::NodeBook>,
     node: Arc<crate::root::plane_node::Node>,
     workers: Arc<crate::root::min3_candidate::Workers>,
     _owners: Vec<Box<dyn std::any::Any>>,
@@ -194,7 +205,9 @@ impl Kept {
 
     /// The money book the application Store bound before activation.
     pub(crate) fn book(&self) -> &crate::root::durability::NodeBook {
-        &self.book
+        self.book
+            .as_ref()
+            .expect("the served deployment bound its money book")
     }
 
     /// The node the listeners post every unit to.
@@ -235,8 +248,8 @@ impl ServedAdmin {
 }
 
 /// The deployment booted up to its built boot App (its Store admitted, every instance prepared,
-/// the App built over the Store, its money book bound and its limits confirmed): the caller may
-/// edit that App before [`Prepared::serve`] completes the boot and serves it.
+/// the App built over the Store, its money book bound unless the test binds its own): the
+/// caller may edit that App before [`Prepared::serve`] completes the boot and serves it.
 pub(crate) struct Prepared {
     deploy: busbar_kernel::config::DeployCfg,
     cfg: busbar_kernel::config::RootCfg,
@@ -246,7 +259,8 @@ pub(crate) struct Prepared {
     startup: busbar_kernel::persistence::startup::Startup,
     core: Arc<busbar_kernel::persistence::facade::CoreStore>,
     rules: Arc<crate::root::door_steps::Rules>,
-    book: crate::root::durability::NodeBook,
+    book: Option<crate::root::durability::NodeBook>,
+    limits: busbar_kernel::InstalledLimits,
     wrap_admin: Option<Box<dyn FnOnce(axum::Router) -> axum::Router>>,
 }
 
@@ -267,6 +281,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         base_group_names,
         config_paths,
         providers,
+        book,
         edits,
     } = serving;
     // The document states the very plugin policy its Store is admitted under, so the grammar
@@ -363,13 +378,15 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         "an initial boot prepares no credential rotation"
     );
     limits.stage_boot();
-    let book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the application Store binds the money book before activation");
-    limits
-        .keep()
-        .await
-        .expect("confirm the deployment's limits");
+    let book = if book {
+        Some(
+            crate::root::boot::book(&app, &module)
+                .await
+                .expect("the application Store binds the money book before activation"),
+        )
+    } else {
+        None
+    };
     for edit in edits {
         edit(&mut app);
     }
@@ -385,6 +402,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             core,
             rules,
             book,
+            limits,
             wrap_admin: None,
         },
     )
@@ -414,8 +432,15 @@ impl Prepared {
             core,
             rules,
             book,
+            limits,
             wrap_admin,
         } = self;
+        // The limits are confirmed once the rate-card history is bound (by the book, or by the
+        // test that binds its own), as at boot.
+        limits
+            .keep()
+            .await
+            .expect("confirm the deployment's limits");
         // Startup restoration on the exact App that serves, as the boot completes it.
         let app = Arc::new(app);
         busbar_kernel::admin::seam::record_boot(&app);
@@ -429,17 +454,19 @@ impl Prepared {
         let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
         let node = Arc::new(crate::root::plane_node::Node::new());
         node.rebind_terminal_storage(&budget);
-        node.bind_book(Arc::clone(&book.durability));
-        node.bind_native_notary()
-            .expect("bind the native audit notary to the money book");
-        node.bind_response_intents(
-            &core,
-            book.response_intents
-                .as_ref()
-                .expect("the money book's response-intent signer")
-                .clone(),
-        )
-        .expect("bind the same Store, journal and incarnation");
+        if let Some(book) = &book {
+            node.bind_book(Arc::clone(&book.durability));
+            node.bind_native_notary()
+                .expect("bind the native audit notary to the money book");
+            node.bind_response_intents(
+                &core,
+                book.response_intents
+                    .as_ref()
+                    .expect("the money book's response-intent signer")
+                    .clone(),
+            )
+            .expect("bind the same Store, journal and incarnation");
+        }
         let flusher = tokio::spawn(Arc::clone(&node).run_core_flusher());
 
         let services = crate::root::serve::compose(
@@ -540,9 +567,9 @@ impl Prepared {
         );
         let export_generation = reservation.commit();
         services.prepare_workers(&mut workers);
-        let probes = Arc::new(busbar_kernel::endpoints::ProbeState::new(Some(
-            book.runtime_journal.clone(),
-        )));
+        let probes = Arc::new(busbar_kernel::endpoints::ProbeState::new(
+            book.as_ref().map(|book| book.runtime_journal.clone()),
+        ));
         assert!(
             handle.set_probes(Arc::clone(&probes)).is_ok(),
             "the readiness probes bind once"
@@ -558,17 +585,21 @@ impl Prepared {
         let workers = crate::root::min3_candidate::Workers::start(&handle.load(), workers)
             .expect("start the native generation's workers");
         workers.bind(&handle);
-        let admin_router = crate::root::units_admin::mount_node(
-            admin_router,
-            body_max,
-            &handle,
-            Arc::clone(&core),
-            &book,
-            None,
-            admin_trust_decide,
-            crate::root::adapters::BreakerPolicy::new(),
-        )
-        .expect("admit the admin node routes over the Store");
+        // The node routes mount over the money book, as at boot (none without one).
+        let admin_router = match &book {
+            Some(book) => crate::root::units_admin::mount_node(
+                admin_router,
+                body_max,
+                &handle,
+                Arc::clone(&core),
+                book,
+                None,
+                admin_trust_decide,
+                crate::root::adapters::BreakerPolicy::new(),
+            )
+            .expect("admit the admin node routes over the Store"),
+            None => admin_router,
+        };
         let admin_router = match wrap_admin {
             Some(wrap) => wrap(admin_router),
             None => admin_router,
@@ -576,7 +607,10 @@ impl Prepared {
 
         // After `Ready`, as at boot: the planes start and the audit notary signs the money book.
         busbar_kernel::boot::start_planes(&handle).expect("start the deployment's planes");
-        if let Some(audit) = &book.audit {
+        if let Some((audit, book)) = book
+            .as_ref()
+            .and_then(|book| Some((book.audit.as_ref()?, book)))
+        {
             let governance = handle.load().governance.clone();
             let floor = governance.as_ref().map(|gov| {
                 let gov = Arc::downgrade(gov);
