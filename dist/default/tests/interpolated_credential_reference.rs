@@ -130,13 +130,13 @@ fn wait_for(budget: Duration, mut done: impl FnMut() -> bool) -> bool {
 fn read_config_surfaces(admin: u16, when: &str, names: &[&str]) {
     for path in CONFIG_READS {
         let (status, body) = common::chat_spend::http(admin, "GET", path, Some(ADMIN_TOKEN), None);
-        assert!(
-            status != 0,
-            "{when}: the admin listener answered {path}"
-        );
+        assert!(status != 0, "{when}: the admin listener answered {path}");
         assert_no_secret(&format!("GET {path} {when} ({status})"), &body);
         if path == "/api/v1/admin/config" {
-            assert_eq!(status, 200, "{when}: the configuration read is served: {body}");
+            assert_eq!(
+                status, 200,
+                "{when}: the configuration read is served: {body}"
+            );
             for name in names {
                 assert!(
                     body.contains(name),
@@ -149,8 +149,8 @@ fn read_config_surfaces(admin: u16, when: &str, names: &[&str]) {
 }
 
 #[test]
-fn an_interpolated_provider_credential_is_held_as_its_reference_at_open_and_reload_never_its_bytes(
-) {
+fn an_interpolated_provider_credential_is_held_as_its_reference_at_open_and_reload_never_its_bytes()
+{
     let dir = fixture_dir();
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
     let signing = common::chat_spend::signing_key(&dir);
@@ -164,10 +164,12 @@ fn an_interpolated_provider_credential_is_held_as_its_reference_at_open_and_relo
     )
     .expect("write providers.yaml");
     let config = dir.join("config.yaml");
-    std::fs::write(&config, config_yaml(data, admin, &signing, &[MODEL])).expect("write config.yaml");
+    std::fs::write(&config, config_yaml(data, admin, &signing, &[MODEL]))
+        .expect("write config.yaml");
     let config_text = std::fs::read_to_string(&config).expect("config.yaml reads");
     assert!(
-        config_text.contains(&format!("api_key: \"${{{KEY_VAR}}}\"")) && !config_text.contains(SECRET),
+        config_text.contains(&format!("api_key: \"${{{KEY_VAR}}}\""))
+            && !config_text.contains(SECRET),
         "the deployment writes the credential only as its interpolation"
     );
 
@@ -176,7 +178,7 @@ fn an_interpolated_provider_credential_is_held_as_its_reference_at_open_and_relo
     let mut node = common::boot::Reap(
         Command::new(common::boot::exe())
             .env("BUSBAR_CONFIG", &config)
-            .env("BUSBAR_PROVIDERS", dir.join("providers.yaml"))
+            .env_remove("BUSBAR_PROVIDERS")
             .env(KEY_VAR, SECRET)
             .env("RUST_LOG", "debug")
             .stdin(Stdio::null())
@@ -214,12 +216,19 @@ fn an_interpolated_provider_credential_is_held_as_its_reference_at_open_and_relo
         Some(ADMIN_TOKEN),
         None,
     );
-    assert_no_secret(&format!("POST /api/v1/admin/config/reload ({status})"), &body);
+    assert_no_secret(
+        &format!("POST /api/v1/admin/config/reload ({status})"),
+        &body,
+    );
     assert!(
         status < 300,
         "the changed configuration reloads: {status} {body}"
     );
-    read_config_surfaces(admin, "after the reload", &[PROVIDER, MODEL, RELOADED_MODEL]);
+    read_config_surfaces(
+        admin,
+        "after the reload",
+        &[PROVIDER, MODEL, RELOADED_MODEL],
+    );
 
     let _ = Command::new("kill")
         .arg("-TERM")
