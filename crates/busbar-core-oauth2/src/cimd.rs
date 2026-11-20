@@ -627,7 +627,7 @@ impl CimdStore {
         fetcher: Arc<dyn CimdFetch>,
         provisioned: Vec<Client>,
     ) -> Self {
-        let carried = crate::plane::Carried::over(crate::testkit::memory_store().await)
+        let carried = crate::issuer::Carried::over(crate::testkit::memory_store().await)
             .expect("the in-memory store opens the oauth-as scope");
         Self::over(carried.records(), ceiling, fetcher, provisioned)
     }

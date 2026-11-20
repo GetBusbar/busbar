@@ -763,7 +763,13 @@ fn x_admin_token_is_withheld_from_the_far_end() {
         br#"{"name":"retired-header-caller"}"#,
     );
     assert!(status < 300, "the operator mints a key: {status} {minted}");
-    let minted: serde_json::Value = serde_json::from_str(&minted).expect("the minted key parses");
+    // The answer may be chunked: the JSON object is the span from its first `{` to its last `}`.
+    let object = minted
+        .find('{')
+        .zip(minted.rfind('}'))
+        .map_or("", |(open, close)| &minted[open..=close]);
+    let minted: serde_json::Value = serde_json::from_str(object)
+        .unwrap_or_else(|e| panic!("the minted key parses: {e}: {minted}"));
     let key = minted["token"]
         .as_str()
         .expect("a minted key states its token")

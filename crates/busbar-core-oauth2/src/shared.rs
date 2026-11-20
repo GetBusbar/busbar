@@ -32,7 +32,7 @@ pub(crate) const INDEX_GRACE_SECS: u64 = 600;
 pub(crate) const SWAP_ATTEMPTS: u32 = 64;
 
 // Preserve the OAuth logical-cell admission boundary that preceded the native
-// port. This is a domain budget, independent of plane and generic Store bounds.
+// port. This is a domain budget, independent of generic Store bounds.
 const MAX_LOGICAL_CELL_BYTES: usize = 16 * 1024 * 1024;
 
 /// A conditional request as this adapter builds it: the store's own predicate and mutation
@@ -56,7 +56,7 @@ pub(crate) fn kind(name: &str) -> String {
 }
 
 /// The stored name of index `ix` (`tok`, `rt`, `code`, `par`, `dev`, `cons`, `fam`): `ix.` and
-/// its name, from the fixed set the plane registers (plane.rs), so no text is made per call.
+/// its name, from the fixed set the issuer registers (issuer.rs), so no text is made per call.
 fn ix_name(ix: &str) -> &'static str {
     match ix {
         "tok" => "ix.tok",
