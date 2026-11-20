@@ -212,10 +212,10 @@ async fn the_fapi2_posture_adds_exactly_the_par_endpoint() {
 #[tokio::test]
 async fn the_mounted_surface_and_the_app_state_cannot_disagree() {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let app = application(Some(&cfg()), None).await;
+    let app = application(Some(deployed(&cfg())), None).await;
     assert!(app.oauth_as_any().is_some(), "configured, so present");
     let served = served_paths(&app);
-    for path in inventory(&AsIdentity::from_cfg(&cfg()).expect("valid configured identity")) {
+    for path in inventory(&identity(&cfg())) {
         assert!(
             served.contains(&path),
             "`{path}` is derived from the configured identity, so the actual product router \
@@ -249,7 +249,7 @@ async fn the_admin_listener_declares_exactly_the_operator_approval_pages() {
     .collect();
     assert_eq!(operator, expected);
     for (path, _, auth) in
-        busbar_kernel::base_data_core_lines(&*application(Some(&cfg()), None).await)
+        busbar_kernel::base_data_core_lines(&*application(Some(deployed(&cfg())), None).await)
     {
         assert!(
             auth != RouteAuth::Admin && !path.starts_with("/oauth/"),
