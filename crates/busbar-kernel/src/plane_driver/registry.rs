@@ -51,14 +51,13 @@ pub fn published_keys_for(
     decls: &[&'static PlaneDecl],
     publish: impl Fn(&str, &str) -> Option<PublishedKey>,
 ) -> std::collections::BTreeMap<&'static str, PublishedKey> {
-    decls
-        .iter()
-        .filter_map(|d| {
-            let domain = d.signing_domain?;
-            let prefix = d.signing_kid_prefix?;
-            Some((d.key, publish(domain, prefix)?))
-        })
-        .collect()
+    let mut keys = std::collections::BTreeMap::new();
+    keys.extend(decls.iter().filter_map(|d| {
+        let domain = d.signing_domain?;
+        let prefix = d.signing_kid_prefix?;
+        Some((d.key, publish(domain, prefix)?))
+    }));
+    keys
 }
 
 impl PlaneBootCtx for BootCtx {
@@ -134,26 +133,23 @@ fn leaked(text: &str) -> &'static str {
 #[must_use]
 pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
     let noun = leaked(plane.kinds.first().copied().unwrap_or(plane.section));
-    let fee_units: &'static [&'static str] = [PER_REQUEST, PER_SESSION]
-        .into_iter()
-        .filter(|unit| plane.classes.iter().any(|(class, _)| class == unit))
-        .collect::<Vec<_>>()
-        .leak();
-    let billable_classes: &'static [BillableClass] = plane
-        .classes
-        .iter()
-        .map(|(class, family)| BillableClass {
-            class: leaked(class),
-            family: leaked(family),
-        })
-        .collect::<Vec<_>>()
-        .leak();
-    let scope_kinds: &'static [&'static str] = plane
-        .kinds
-        .iter()
-        .map(|kind| leaked(kind))
-        .collect::<Vec<_>>()
-        .leak();
+    // The row's lists are made once, each leaked as the row's own (`Vec::leak` keeps the buffer).
+    let mut fee_units = Vec::with_capacity(2);
+    fee_units.extend(
+        [PER_REQUEST, PER_SESSION]
+            .into_iter()
+            .filter(|unit| plane.classes.iter().any(|(class, _)| class == unit)),
+    );
+    let fee_units: &'static [&'static str] = fee_units.leak();
+    let mut billable_classes = Vec::with_capacity(plane.classes.len());
+    billable_classes.extend(plane.classes.iter().map(|(class, family)| BillableClass {
+        class: leaked(class),
+        family: leaked(family),
+    }));
+    let billable_classes: &'static [BillableClass] = billable_classes.leak();
+    let mut scope_kinds = Vec::with_capacity(plane.kinds.len());
+    scope_kinds.extend(plane.kinds.iter().map(|kind| leaked(kind)));
+    let scope_kinds: &'static [&'static str] = scope_kinds.leak();
     let declaration = PlaneDeclaration {
         key: leaked(plane.instance),
         fallback: plane.legacy,
@@ -215,11 +211,10 @@ fn described_plane_decls() -> &'static [&'static PlaneDecl] {
 /// changes nothing. Two planes declaring themselves the fallback are refused, never picked: the
 /// unqualified 1.5.5 lanes belong to exactly one plane.
 pub fn install_described_planes(decls: Vec<&'static PlaneDecl>) -> Result<(), String> {
-    let fallbacks: Vec<&str> = decls.iter().filter(|d| d.fallback).map(|d| d.key).collect();
-    if let [first, second, ..] = fallbacks.as_slice() {
-        return Err(format!(
-            "CONFIG: two admitted planes declare the 1.5.5 count columns (`{first}` and \
-             `{second}`); the unqualified 1.5.5 lanes can belong to only one"
+    let mut fallbacks = decls.iter().filter(|d| d.fallback).map(|d| d.key);
+    if let (Some(first), Some(second)) = (fallbacks.next(), fallbacks.next()) {
+        return Err(crate::cold::plane_driver::two_fallback_planes(
+            first, second,
         ));
     }
     if DESCRIBED.set(decls.leak()).is_err() {
