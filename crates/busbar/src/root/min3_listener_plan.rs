@@ -368,6 +368,31 @@ pub(crate) fn unserved_line(instance: &str, route: u32, header: &str) -> String 
     )
 }
 
+/// D6, security: a route whose plane states caller class CALLER_SIGNED (D_ROUTE_CALLER) is served only once
+/// the operator's `<term>.routes.<id>.auth_instances` binds it. The loader hands such a route the principal
+/// mask (its bound instances yield the principal), so without this rule a data-chain credential would admit
+/// a caller to a route only a signed sender may reach. An unbound signed route is never mounted: the one
+/// boot line, and a request to it is answered as a request to no route.
+pub(crate) fn signed_unbound(
+    caller: Option<u32>,
+    instance: &str,
+    route: u32,
+    explicit: &busbar_kernel::config::min3::RouteAuthInstances,
+) -> bool {
+    caller == Some(busbar_plugin_abi::plane::CALLER_SIGNED)
+        && !explicit
+            .get(&(Box::from(instance), route))
+            .is_some_and(|names| !names.is_empty())
+}
+
+/// The one line logged, at boot and on every apply, for a signed route no configuration binds.
+pub(crate) fn signed_unbound_line(instance: &str, route: u32, pattern: &str) -> String {
+    format!(
+        "route '{instance}/{route}' ({pattern}) is not served: a signed route is served only once \
+         `routes.{route}.auth_instances` in its plane's section binds it to its auth instances"
+    )
+}
+
 /// The one line logged, at boot and on every apply, for a route no native path can admit.
 pub(crate) fn unadmitted_line(instance: &str, route: u32, pattern: &str, why: &str) -> String {
     format!("route '{instance}/{route}' ({pattern}) is not served: {why}")
@@ -419,7 +444,18 @@ fn route_chains(
                 use busbar_kernel::auth::route_record::Who;
                 route.record.who.has(Who::TICKET) && !route.record.who.has(Who::PRINCIPAL)
             };
-            let unserved = if matches!(own, Some(None)) && !ticket_alone {
+            let unserved = if signed_unbound(
+                seat.driver.port().route_caller(route.route),
+                &seat.instance,
+                route.route,
+                &config.route_auth_instances,
+            ) {
+                Some(signed_unbound_line(
+                    &seat.instance,
+                    route.route,
+                    &route.pattern,
+                ))
+            } else if matches!(own, Some(None)) && !ticket_alone {
                 let header = route.cred_header.as_deref().unwrap_or_default();
                 Some(unserved_line(&seat.instance, route.route, header))
             } else if super::min3_physical::is_signed_route(route) {

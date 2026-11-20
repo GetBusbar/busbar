@@ -1907,6 +1907,14 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         PlaneAdapter::route_challenge(self, route)
     }
 
+    fn route_caller(&self, route: u32) -> Option<u32> {
+        self.describe
+            .route_callers
+            .iter()
+            .find(|(declared, _)| *declared == route)
+            .map(|(_, class)| *class)
+    }
+
     fn dialects(&self) -> &[Box<str>] {
         &self.describe.dialects
     }
