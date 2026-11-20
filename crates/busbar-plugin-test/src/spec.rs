@@ -177,7 +177,9 @@ pub fn text<'b>(name: &str, bytes: &'b [u8]) -> Result<&'b str, SpecError> {
 pub fn named_line(name: &str, document: &str, words: &str) -> Result<usize, SpecError> {
     let words = words.trim();
     if words.is_empty() {
-        return Err(SpecError::new(format!("{name}: a named line names no words")));
+        return Err(SpecError::new(format!(
+            "{name}: a named line names no words"
+        )));
     }
     document
         .lines()
@@ -252,9 +254,8 @@ fn uri_fragment(at: &str) -> String {
 pub fn schema(name: &str, bytes: &[u8], pointer: &str) -> Result<SchemaShape, SpecError> {
     let document = tree(name, bytes)?;
     let at = fragment(pointer)?;
-    let target = json::pointer(&document, &at[1..]).ok_or_else(|| {
-        SpecError::new(format!("{name}: the pointer `{pointer}` names nothing"))
-    })?;
+    let target = json::pointer(&document, &at[1..])
+        .ok_or_else(|| SpecError::new(format!("{name}: the pointer `{pointer}` names nothing")))?;
     if !(target.is_object() || target.as_bool().is_some()) {
         return Err(SpecError::new(format!(
             "{name}: `{pointer}` names a member that is not a schema"
@@ -276,7 +277,9 @@ pub fn schema(name: &str, bytes: &[u8], pointer: &str) -> Result<SchemaShape, Sp
     };
     if at != "#" || draft.is_some() {
         let object = root.as_object_mut().ok_or_else(|| {
-            SpecError::new(format!("{name}: a document entered at a pointer is an object"))
+            SpecError::new(format!(
+                "{name}: a document entered at a pointer is an object"
+            ))
         })?;
         if let Some(draft) = draft {
             object.insert("$schema", Value::from(draft));
@@ -287,7 +290,10 @@ pub fn schema(name: &str, bytes: &[u8], pointer: &str) -> Result<SchemaShape, Sp
     }
     let compiled = json::to_vec(&root).map_err(|error| SpecError::new(error.to_string()))?;
     let check = SchemaCheck::new(&compiled).map_err(|error| {
-        SpecError::new(format!("{name}#{}: not a schema the validator compiles: {error}", &at[1..]))
+        SpecError::new(format!(
+            "{name}#{}: not a schema the validator compiles: {error}",
+            &at[1..]
+        ))
     })?;
     Ok(SchemaShape {
         label: format!("{name}{at}"),
@@ -315,7 +321,11 @@ fn nullable_as_type(value: &mut Value) {
             return;
         }
         object.remove(&"nullable");
-        match object.get(&"type").and_then(|t| t.as_str()).map(str::to_owned) {
+        match object
+            .get(&"type")
+            .and_then(|t| t.as_str())
+            .map(str::to_owned)
+        {
             Some(kind) => {
                 object.insert(
                     "type",
@@ -560,7 +570,12 @@ impl Shape {
 ///
 /// # Errors
 /// A reader this harness does not have, or the reader's own refusal.
-pub fn read_shape(reader: &str, name: &str, bytes: &[u8], pointer: &str) -> Result<Shape, SpecError> {
+pub fn read_shape(
+    reader: &str,
+    name: &str,
+    bytes: &[u8],
+    pointer: &str,
+) -> Result<Shape, SpecError> {
     match reader {
         "schema" => schema(name, bytes, pointer).map(Shape::Schema),
         "members" => members(name, bytes, pointer).map(Shape::Members),
@@ -699,7 +714,9 @@ fn document_path(file: &str, line: usize, value: &str) -> Result<String, SpecErr
 /// kind, a wildcard, a document path that leaves `vendor_spec/`, or a digest that is not one.
 pub fn shape_rows(text: &str) -> Result<Vec<ShapeRow>, SpecError> {
     const FILE: &str = "shapes.tsv";
-    let header = ["dialect", "op", "kind", "document", "sha256", "reader", "pointer"];
+    let header = [
+        "dialect", "op", "kind", "document", "sha256", "reader", "pointer",
+    ];
     let mut rows = Vec::new();
     for (line, c) in tsv_rows(FILE, text, &header)? {
         let kind = MessageKind::parse(c[2]).ok_or_else(|| {
@@ -719,7 +736,11 @@ pub fn shape_rows(text: &str) -> Result<Vec<ShapeRow>, SpecError> {
             sha256,
             reader: c[5].to_owned(),
             // `-` is the document's root.
-            pointer: if c[6] == "-" { String::new() } else { c[6].to_owned() },
+            pointer: if c[6] == "-" {
+                String::new()
+            } else {
+                c[6].to_owned()
+            },
         });
     }
     Ok(rows)
@@ -1049,12 +1070,14 @@ fn pointer_ok(value: &str) -> bool {
 fn units_of(name: &str, what: &str, value: &Value) -> Result<BTreeMap<String, u64>, SpecError> {
     let mut units = BTreeMap::new();
     let Some(object) = value.as_object() else {
-        return Err(SpecError::new(format!("{name}: `{what}` is an object of counts")));
+        return Err(SpecError::new(format!(
+            "{name}: `{what}` is an object of counts"
+        )));
     };
     for (class, count) in object.iter() {
-        let count = count.as_u64().ok_or_else(|| {
-            SpecError::new(format!("{name}: `{what}.{class}` is a whole count"))
-        })?;
+        let count = count
+            .as_u64()
+            .ok_or_else(|| SpecError::new(format!("{name}: `{what}.{class}` is a whole count")))?;
         units.insert(class.to_owned(), count);
     }
     Ok(units)
@@ -1068,7 +1091,11 @@ fn string_member(name: &str, value: &Value, member: &str) -> Result<String, Spec
         .ok_or_else(|| SpecError::new(format!("{name}: `{member}` is a non-empty string")))
 }
 
-fn dialect_map(name: &str, value: &Value, member: &str) -> Result<BTreeMap<String, Value>, SpecError> {
+fn dialect_map(
+    name: &str,
+    value: &Value,
+    member: &str,
+) -> Result<BTreeMap<String, Value>, SpecError> {
     let object = value[member]
         .as_object()
         .filter(|o| !o.is_empty())
@@ -1311,7 +1338,10 @@ impl Table {
         let vendor_spec = dir.parent().ok_or_else(|| {
             SpecError::new(format!("{} has no vendor_spec/ above it", dir.display()))
         })?;
-        let shapes = Shapes::load(vendor_spec, &shape_rows(&read_text(&dir.join("shapes.tsv"))?)?)?;
+        let shapes = Shapes::load(
+            vendor_spec,
+            &shape_rows(&read_text(&dir.join("shapes.tsv"))?)?,
+        )?;
         let deploy = read_text(&dir.join("deploy.yaml"))?;
         let root = plane_root(dir);
         let mut cases: BTreeMap<String, Case> = BTreeMap::new();
@@ -1398,7 +1428,8 @@ mod tests {
         "components":{"schemas":{"A":{"type":"object","required":["n"],
         "properties":{"n":{"type":"string","nullable":true}}}}}}"##;
 
-    const PROSE: &str = "# Messages\n\n### Start message\n\n| Property | Description |\n| --- | --- |\n\
+    const PROSE: &str =
+        "# Messages\n\n### Start message\n\n| Property | Description |\n| --- | --- |\n\
         | `event` | The event |\n| `start` | Its start |\n| `start.streamSid` | The stream |\n\
         | `start.customParameters` | Free |\n\n### Media\n\n* `payload`\n  * Type: string\n";
 
@@ -1413,7 +1444,10 @@ mod tests {
         let mut other = SCHEMA.as_bytes().to_vec();
         other.push(b' ');
         let refused = verify_digest("s.json", &other, &digest).expect_err("another document");
-        assert!(refused.why().contains("is not the pinned document"), "{refused}");
+        assert!(
+            refused.why().contains("is not the pinned document"),
+            "{refused}"
+        );
         assert!(verify_digest("s.json", SCHEMA.as_bytes(), "ABC").is_err());
     }
 
@@ -1444,13 +1478,16 @@ mod tests {
             "Start message; start.customParameters=*",
         )
         .expect("the section");
-        let ok = tree_of(r#"{"event":"start","start":{"streamSid":"s","customParameters":{"a":1}}}"#);
+        let ok =
+            tree_of(r#"{"event":"start","start":{"streamSid":"s","customParameters":{"a":1}}}"#);
         assert!(start.check(&ok).is_ok(), "{:?}", start.check(&ok));
         let extra = tree_of(r#"{"event":"start","start":{"callSid":"c"}}"#);
         let why = start.check(&extra).expect_err("undocumented");
         assert!(why.contains("start.callSid"), "{why}");
         let linked = members("t.md", PROSE.as_bytes(), "Start message; start=Media").expect("link");
-        assert!(linked.check(&tree_of(r#"{"start":{"payload":"x"}}"#)).is_ok());
+        assert!(linked
+            .check(&tree_of(r#"{"start":{"payload":"x"}}"#))
+            .is_ok());
         let refused = members("t.md", PROSE.as_bytes(), "Stop message").expect_err("no section");
         assert!(refused.why().contains("no section"), "{refused}");
         assert!(members("t.md", PROSE.as_bytes(), "Start message; nolink").is_err());
@@ -1492,7 +1529,10 @@ mod tests {
             "{head}a\tb\tchat\twhole\tc1\tserved\t-\t-\na\tb\tchat\twhole\tc1\tserved\t-\t-\n"
         ))
         .is_err());
-        assert!(cells(&format!("{head}a\tb\tchat\twhole\tc1\trefused\t200 x y\t-\n")).is_err());
+        assert!(cells(&format!(
+            "{head}a\tb\tchat\twhole\tc1\trefused\t200 x y\t-\n"
+        ))
+        .is_err());
         assert!(cells(&format!("{head}a\tb\tchat\tlive\tc1\tserved\t-\t-\n")).is_err());
         assert!(cells("a\tb\n").is_err());
     }
@@ -1501,11 +1541,18 @@ mod tests {
     fn shapes_reader_refuses_a_path_out_of_vendor_spec_and_an_unknown_kind() {
         let head = "dialect\top\tkind\tdocument\tsha256\treader\tpointer\n";
         let digest = "0".repeat(64);
-        assert!(shape_rows(&format!("{head}a\tchat\trequest\td.json\t{digest}\tschema\t-\n")).is_ok());
-        assert!(
-            shape_rows(&format!("{head}a\tchat\trequest\t../d.json\t{digest}\tschema\t-\n")).is_err()
-        );
-        assert!(shape_rows(&format!("{head}a\tchat\tframe\td.json\t{digest}\tschema\t-\n")).is_err());
+        assert!(shape_rows(&format!(
+            "{head}a\tchat\trequest\td.json\t{digest}\tschema\t-\n"
+        ))
+        .is_ok());
+        assert!(shape_rows(&format!(
+            "{head}a\tchat\trequest\t../d.json\t{digest}\tschema\t-\n"
+        ))
+        .is_err());
+        assert!(shape_rows(&format!(
+            "{head}a\tchat\tframe\td.json\t{digest}\tschema\t-\n"
+        ))
+        .is_err());
         assert!(shape_rows(&format!("{head}a\tchat\trequest\td.json\tbad\tschema\t-\n")).is_err());
     }
 
@@ -1517,8 +1564,12 @@ mod tests {
         let read = case("c1.json", good.as_bytes()).expect("the case");
         assert_eq!(read.units_for("b").get("request_bytes"), Some(&10));
         assert!(read.byte_classes().contains("request_bytes"));
-        assert!(case("c2.json", good.as_bytes()).is_err(), "the id is the file's");
-        let no_facts = r#"{"id":"c1","op":"chat","caller":{"a":{}},"upstream":{"b":{}},"units":{}}"#;
+        assert!(
+            case("c2.json", good.as_bytes()).is_err(),
+            "the id is the file's"
+        );
+        let no_facts =
+            r#"{"id":"c1","op":"chat","caller":{"a":{}},"upstream":{"b":{}},"units":{}}"#;
         assert!(case("c1.json", no_facts.as_bytes()).is_err());
         let route_without_value = r#"{"id":"c1","op":"chat","caller":{"a":{}},"upstream":{"b":{}},
             "facts":[{"id":"s","on":"request","at":{"b":"@route"}}],"units":{}}"#;

@@ -25,8 +25,8 @@ use busbar_contract::json::{self, Value};
 use busbar_plugin_test::spec::{self, Cell, Expect, MessageKind, Mode, Shapes};
 use e2e_support::xdialect::{
     self, answer_valid, bill_holds, billing_identity, caller_request_valid, cell_line, crc32,
-    ends_failed, ends_whole, semantics, stream_holds, AnswerExpect, Answered, Cut, Exchange,
-    Fault, Frame, Framing, Messages, Rule, StreamExpect,
+    ends_failed, ends_whole, semantics, stream_holds, AnswerExpect, Answered, Cut, Exchange, Fault,
+    Frame, Framing, Messages, Rule, StreamExpect,
 };
 
 #[cfg(linked_section_pools)]
@@ -135,13 +135,19 @@ fn shapes() -> Shapes {
             "{dialect}\tchat\t{kind}\tselftest.json\t{digest}\tschema\t#/$defs/{def}\n"
         ));
     }
-    let shapes = Shapes::load(&dir, &spec::shape_rows(&rows).expect("the self-test's rows"))
-        .expect("the self-test's shapes");
+    let shapes = Shapes::load(
+        &dir,
+        &spec::shape_rows(&rows).expect("the self-test's rows"),
+    )
+    .expect("the self-test's shapes");
     // A document that is not the pinned one is refused before any shape is read from it.
     std::fs::write(dir.join("selftest.json"), format!("{SHAPES_DOC} ")).expect("rewrite it");
     let refused = Shapes::load(&dir, &spec::shape_rows(&rows).expect("the rows"))
         .expect_err("a document whose digest changed");
-    assert!(refused.why().contains("is not the pinned document"), "{refused}");
+    assert!(
+        refused.why().contains("is not the pinned document"),
+        "{refused}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
     shapes
 }
@@ -208,22 +214,41 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
     );
     reported(&cell, &silent, 4, &["temperature", "silent drop"]);
     // A documented drop the unit did not audit is a fault too.
-    reported(&cell, &exchange(&carried, &[]), 4, &["temperature", "audit row"]);
+    reported(
+        &cell,
+        &exchange(&carried, &[]),
+        4,
+        &["temperature", "audit row"],
+    );
 
     // 2. An invented member: beta was sent a `seed` nothing in the caller's request or the
     //    configuration explains.
-    let invented = exchange(&tree(r#"{"body":{"input":"hi","model":"m-beta","seed":7}}"#), &audit);
+    let invented = exchange(
+        &tree(r#"{"body":{"input":"hi","model":"m-beta","seed":7}}"#),
+        &audit,
+    );
     reported(&cell, &invented, 4, &["/body/seed", "invented"]);
 
     // 3. A bill that differs between two pairs of one case (a byte class may differ by upstream,
     //    and only by upstream).
     let bill = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
-        pairs.iter().map(|(c, n)| ((*c).to_owned(), (*n).to_owned())).collect()
+        pairs
+            .iter()
+            .map(|(c, n)| ((*c).to_owned(), (*n).to_owned()))
+            .collect()
     };
     let gamma = cell("gamma");
     let bills = vec![
-        (cell.label(), "beta".to_owned(), bill(&[("input", "2"), ("output", "1"), ("request_bytes", "40")])),
-        (gamma.label(), "beta".to_owned(), bill(&[("input", "2"), ("output", "3"), ("request_bytes", "40")])),
+        (
+            cell.label(),
+            "beta".to_owned(),
+            bill(&[("input", "2"), ("output", "1"), ("request_bytes", "40")]),
+        ),
+        (
+            gamma.label(),
+            "beta".to_owned(),
+            bill(&[("input", "2"), ("output", "3"), ("request_bytes", "40")]),
+        ),
     ];
     let differs = billing_identity(&planted, &bills);
     println!("XDIALECT selftest billing {differs:?}");
@@ -231,13 +256,33 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
     assert_eq!(differs[0].0, gamma.label(), "{differs:?}");
     assert!(differs[0].1.contains("output"), "{differs:?}");
     let by_upstream = vec![
-        (cell.label(), "beta".to_owned(), bill(&[("input", "2"), ("output", "1"), ("request_bytes", "40")])),
-        (gamma.label(), "gamma".to_owned(), bill(&[("input", "2"), ("output", "1"), ("request_bytes", "52")])),
+        (
+            cell.label(),
+            "beta".to_owned(),
+            bill(&[("input", "2"), ("output", "1"), ("request_bytes", "40")]),
+        ),
+        (
+            gamma.label(),
+            "gamma".to_owned(),
+            bill(&[("input", "2"), ("output", "1"), ("request_bytes", "52")]),
+        ),
     ];
-    assert!(billing_identity(&planted, &by_upstream).is_empty(), "a byte class differs by upstream");
-    let sealed = tree(r#"{"usage":{"classes":{"input":"2","output":"3","request_bytes":"40"},"fee_count":0}}"#);
-    reported(&gamma, &bill_holds(&cell, &planted, std::slice::from_ref(&sealed)), 6, &["output"]);
-    let right = tree(r#"{"usage":{"classes":{"input":"2","output":"1","request_bytes":"40"},"fee_count":0}}"#);
+    assert!(
+        billing_identity(&planted, &by_upstream).is_empty(),
+        "a byte class differs by upstream"
+    );
+    let sealed = tree(
+        r#"{"usage":{"classes":{"input":"2","output":"3","request_bytes":"40"},"fee_count":0}}"#,
+    );
+    reported(
+        &gamma,
+        &bill_holds(&cell, &planted, std::slice::from_ref(&sealed)),
+        6,
+        &["output"],
+    );
+    let right = tree(
+        r#"{"usage":{"classes":{"input":"2","output":"1","request_bytes":"40"},"fee_count":0}}"#,
+    );
     assert!(bill_holds(&cell, &planted, std::slice::from_ref(&right)).is_empty());
 
     // 4. An answer the caller's document refuses: alpha's `text` is a string.
@@ -269,7 +314,12 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
             },
         )
     };
-    reported(&cell, &check(&[tree(r#"{"text":5}"#)]), 3, &["alpha's documented answer"]);
+    reported(
+        &cell,
+        &check(&[tree(r#"{"text":5}"#)]),
+        3,
+        &["alpha's documented answer"],
+    );
     assert!(check(&[tree(r#"{"text":"ok"}"#)]).is_empty());
 
     // And a far end failing mid-stream whose caller's stream reads as a whole one.
@@ -281,9 +331,18 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
     };
     let whole: Vec<u8> = Framing::Sse
         .encode(&[
-            Frame { name: None, data: br#"{"t":"o"}"#.to_vec() },
-            Frame { name: None, data: br#"{"t":"k"}"#.to_vec() },
-            Frame { name: None, data: b"[DONE]".to_vec() },
+            Frame {
+                name: None,
+                data: br#"{"t":"o"}"#.to_vec(),
+            },
+            Frame {
+                name: None,
+                data: br#"{"t":"k"}"#.to_vec(),
+            },
+            Frame {
+                name: None,
+                data: b"[DONE]".to_vec(),
+            },
         ])
         .concat();
     let streamed = Answered {
@@ -293,8 +352,18 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
         ..Answered::default()
     };
     assert!(stream_holds(false, &sse, &streamed, "ok", Some("ok")).is_empty());
-    reported(&cell, &stream_holds(true, &sse, &streamed, "ok", None), 5, &["whole stream"]);
-    reported(&cell, &stream_holds(false, &sse, &streamed, "ok", Some("okay")), 5, &["whole row"]);
+    reported(
+        &cell,
+        &stream_holds(true, &sse, &streamed, "ok", None),
+        5,
+        &["whole stream"],
+    );
+    reported(
+        &cell,
+        &stream_holds(false, &sse, &streamed, "ok", Some("okay")),
+        5,
+        &["whole row"],
+    );
 }
 
 #[test]
@@ -323,10 +392,20 @@ fn e2e_xdialect_selftest_framings_round_trip_and_see_a_cut() {
         assert_eq!(decoded.frames, frames, "{} round-trips", framing.word());
         assert_eq!(decoded.cut, None, "{} whole", framing.word());
         for cut in Cut::ALL {
-            assert_eq!(cut.writes(&pieces).concat(), bytes, "{}: {}", framing.word(), cut.word());
+            assert_eq!(
+                cut.writes(&pieces).concat(),
+                bytes,
+                "{}: {}",
+                framing.word(),
+                cut.word()
+            );
         }
         let short = framing.decode(&bytes[..bytes.len() - 1]);
-        assert!(short.cut.is_some(), "{} sees a stream cut one byte short", framing.word());
+        assert!(
+            short.cut.is_some(),
+            "{} sees a stream cut one byte short",
+            framing.word()
+        );
         assert!(
             !ends_whole(&Rule::Close, true, &short),
             "{}: a cut stream never ends whole",
@@ -334,12 +413,17 @@ fn e2e_xdialect_selftest_framings_round_trip_and_see_a_cut() {
         );
         assert!(ends_failed(&Rule::Cut, true, &short), "{}", framing.word());
     }
-    let mut corrupt = Framing::AwsEventStream.encode(&[named(Some("chunk"), b"{}")]).concat();
+    let mut corrupt = Framing::AwsEventStream
+        .encode(&[named(Some("chunk"), b"{}")])
+        .concat();
     let last = corrupt.len() - 1;
     corrupt[last] ^= 1;
     let refused = Framing::AwsEventStream.decode(&corrupt);
     assert!(
-        refused.cut.as_deref().is_some_and(|why| why.contains("CRC")),
+        refused
+            .cut
+            .as_deref()
+            .is_some_and(|why| why.contains("CRC")),
         "a message whose CRC is wrong is no event: {refused:?}"
     );
     let done = Framing::Sse.decode(
@@ -348,5 +432,8 @@ fn e2e_xdialect_selftest_framings_round_trip_and_see_a_cut() {
             .concat(),
     );
     assert!(ends_whole(&Rule::Data("[DONE]".to_owned()), true, &done));
-    assert!(!ends_whole(&Rule::Data("[DONE]".to_owned()), false, &done), "an unterminated answer");
+    assert!(
+        !ends_whole(&Rule::Data("[DONE]".to_owned()), false, &done),
+        "an unterminated answer"
+    );
 }

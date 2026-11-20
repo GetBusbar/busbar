@@ -789,7 +789,11 @@ pub type WsSession = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
 /// Open a WebSocket on the node's data listener at `target` with these headers. `Err(status)` is
 /// the HTTP answer given instead of a 101; `Err(0)` an upgrade answered by neither within [`WAIT`].
-pub async fn ws_open(port: u16, target: &str, headers: &[(String, String)]) -> Result<WsSession, u16> {
+pub async fn ws_open(
+    port: u16,
+    target: &str,
+    headers: &[(String, String)],
+) -> Result<WsSession, u16> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
     use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
     let Ok(tcp) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
@@ -862,7 +866,10 @@ pub async fn grpc_call(
         .map_err(|error| format!("open the call: {error}"))?;
     for (at, message) in messages.iter().enumerate() {
         stream
-            .send_data(bytes::Bytes::from(message.clone()), at + 1 == messages.len())
+            .send_data(
+                bytes::Bytes::from(message.clone()),
+                at + 1 == messages.len(),
+            )
             .map_err(|error| format!("send message {at}: {error}"))?;
     }
     let response = tokio::time::timeout(WAIT, response)
@@ -958,7 +965,9 @@ pub fn sigv4_headers(
     let scope = format!("{datestamp}/{region}/{service}/aws4_request");
     let string_to_sign = format!(
         "AWS4-HMAC-SHA256\n{amzdate}\n{scope}\n{}",
-        hex::encode(busbar_contract::crypto::sha256(canonical_request.as_bytes()))
+        hex::encode(busbar_contract::crypto::sha256(
+            canonical_request.as_bytes()
+        ))
     );
     let hmac = |key: &[u8], msg: &[u8]| {
         busbar_contract::crypto::hmac_sha256(key, msg)
@@ -988,7 +997,9 @@ fn aws_encode(text: &str, path: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for &b in text.as_bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             b'/' if path => out.push('/'),
             _ => out.push_str(&format!("%{b:02X}")),
         }

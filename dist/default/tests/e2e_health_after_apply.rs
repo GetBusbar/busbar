@@ -430,3 +430,116 @@ fn e2e_health_after_apply_is_200_and_503_only_while_the_upstream_is_down() {
     drop(upstream);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A node serving only the decisions plane (no `llm` block, no root model): one decisions model
+/// over a keyed provider on a reachable loopback upstream, no `health:` block (so never probed),
+/// and no data request at all. Its seat's breaker suppresses nothing, so the node is healthy and
+/// ready (NEEDS 893: it answered 503 "no usable lanes" for the whole boot). Health is judged from
+/// every plane's seat alike, never from LLM lanes (ONE-PATH).
+#[cfg(linked_section_decisions)]
+#[test]
+fn e2e_health_of_a_decisions_only_node_is_200_while_its_seat_is_usable() {
+    let upstream = Upstream::start(0);
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-e2e-health-decisions-only-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("the deployment's directory");
+    let (data, admin, decisions) = (
+        common::boot::free_port(),
+        common::boot::free_port(),
+        common::boot::free_port(),
+    );
+    let signing = common::chat_spend::signing_key(&dir);
+    let config = json!({
+        "config_version": 1,
+        "listen": format!("127.0.0.1:{data}"),
+        "admin_listen": format!("127.0.0.1:{admin}"),
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "loopback test node" },
+        "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "loopback test node" },
+        "admin_require_mtls": false,
+        "store": { "module": "memory" },
+        "public_url": format!("http://127.0.0.1:{data}"),
+        "identity-providers": {
+            "admin-tokens": { "module": "admin-tokens", "settings": { "sha256": ADMIN_TOKEN_SHA256 } }
+        },
+        "auth": {
+            "chain": ["keys"],
+            "signing_key": { "file": signing.display().to_string() },
+            "admin_auth": ["admin-tokens"]
+        },
+        "providers": {
+            "relay": { "api_key": { "env": "RELAY_KEY" }, "auth": "bearer" }
+        },
+        "decisions": {
+            "ingress": { "listen": format!("127.0.0.1:{decisions}") },
+            "insecure_transport": { "accept": "plaintext", "reason": "loopback scripted upstream" },
+            "catalog": {
+                "jev-1": {
+                    "description": "Busbar health test fixture (not a provider model)",
+                    "release_date": "2026-11-09"
+                }
+            },
+            "models": { "jev-1": { "provider": "relay" } },
+            "rate_card": {
+                "jev-1": {
+                    "units": { "decision": 1, "request": 0, "input_tokens": 0, "output_tokens": 0 }
+                }
+            }
+        }
+    });
+    let providers = json!({
+        "relay": { "protocol": "jev", "base_url": upstream.base_url() }
+    });
+    write_yaml(&dir.join("config.yaml"), &config);
+    write_yaml(&dir.join("providers.yaml"), &providers);
+
+    let log = dir.join("node.log");
+    let out = std::fs::File::create(&log).expect("the node's log");
+    let mut node = Node {
+        child: Command::new(common::boot::exe())
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env_remove("BUSBAR_PROVIDERS")
+            .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
+            .env("RELAY_KEY", "k")
+            .env("RUST_LOG", "info")
+            .stdin(Stdio::null())
+            .stdout(out.try_clone().expect("the node's log, twice"))
+            .stderr(out)
+            .spawn()
+            .expect("spawn busbar"),
+        log: log.clone(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !common::boot::log_shows_data_and_admin_listening(
+        &std::fs::read_to_string(&log).unwrap_or_default(),
+    ) {
+        assert!(
+            node.child.try_wait().expect("try_wait").is_none(),
+            "busbar exited before serving"
+        );
+        assert!(Instant::now() < deadline, "busbar never listened");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    healthz_becomes(
+        data,
+        200,
+        "ok",
+        "a decisions-only node whose seat is usable, with no data request",
+    );
+    assert_ready_on_both(
+        data,
+        admin,
+        200,
+        "ok",
+        "a decisions-only node whose seat is usable",
+    );
+
+    drop(node);
+    drop(upstream);
+    let _ = std::fs::remove_dir_all(&dir);
+}
