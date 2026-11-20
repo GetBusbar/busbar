@@ -29,10 +29,14 @@
 //!
 //! 1. **A throttle.** Registration is bounded by the node's registration budget
 //!    (`issuer::Registrations`), carried from one config generation to the next, so a reload hands
-//!    no caller a fresh budget: at most 60 registrations ADMITTED a minute per process (the
-//!    library's derivation is at its `rate_limit` module). A registration refused, or a body that
-//!    does not parse, spends none of it, so one caller's refusals cannot close registration for
-//!    everyone. `oauth-as`'s shipped `FixedWindowRateLimiter`, carried the same way, bounds the
+//!    no caller a fresh budget. The budget is PER SOURCE (#359 SEC-L7): at most 10 registrations
+//!    ADMITTED a minute from one client address (an IPv4 address, an IPv6 /48, resolved under
+//!    `client_address` as the login limiter resolves it), so one anonymous caller spending its
+//!    share cannot close registration for anyone else. Callers busbar cannot tell apart (no peer,
+//!    or a proxy forwarding for others while `client_address.trusted_proxies` is unset) share one
+//!    budget of 60 a minute (the library's derivation is at its `rate_limit` module), and one
+//!    window tracks at most 4096 sources. A registration refused, or a body that does not parse,
+//!    spends none of it, so one caller's refusals cannot close registration for everyone. `oauth-as`'s shipped `FixedWindowRateLimiter`, carried the same way, bounds the
 //!    authorization endpoint and client authentication at the token endpoint.
 //! 2. **Reclamation.** A self-registered client that has held nothing (no code, token, refresh
 //!    token, pushed request, device grant or consent) for [`REGISTERED_CLIENT_IDLE`] is deleted by
@@ -66,12 +70,72 @@ impl RegistrationPolicy for OpenRegistration {
         {
             return RegistrationDecision::Deny;
         }
+        // The redirect URIs a client ID metadata document may name are the ones a self-registered
+        // client may: https, http only to a loopback address, or a reverse-domain private scheme
+        // (RFC 8252 s7.1), never with userinfo. One rule for both ways a client comes to exist.
+        if !attempt
+            .metadata
+            .redirect_uris
+            .iter()
+            .all(|uri| crate::cimd::is_safe_redirect_scheme(uri))
+        {
+            return RegistrationDecision::Deny;
+        }
         RegistrationDecision::Allow
     }
 }
 
+/// Whether `name` reads as the deployment's own on a consent screen: the UTS #39 skeleton of its
+/// NFKC form contains the skeleton of "busbar", case aside. NFKD (NFKC, then NFD, as the skeleton
+/// begins) folds fullwidth and compatibility forms; [`crate::confusables`] maps each Cyrillic,
+/// Greek or other look-alike of a letter to the letter. Stricter than the skeleton in two ways, both
+/// aimed at a name that reads the same: combining marks are dropped (`büsbar`), and so are the
+/// default-ignorable characters that draw nothing (`bus<U+200B>bar`).
 pub(super) fn name_impersonates_the_deployment(name: &str) -> bool {
-    name.to_ascii_lowercase().contains("busbar")
+    use unicode_normalization::char::is_combining_mark;
+    use unicode_normalization::UnicodeNormalization as _;
+    let mut skeleton = String::with_capacity(name.len());
+    for c in name.nfkd() {
+        if let Some(prototype) = crate::confusables::prototype(c) {
+            skeleton.push_str(prototype);
+            continue;
+        }
+        if is_combining_mark(c) || draws_nothing(c) {
+            continue;
+        }
+        for lower in c.to_lowercase() {
+            match crate::confusables::prototype(lower) {
+                Some(prototype) => skeleton.push_str(prototype),
+                None => skeleton.push(lower),
+            }
+        }
+    }
+    skeleton.contains("busbar")
+}
+
+/// Unicode's Default_Ignorable_Code_Point characters (DerivedCoreProperties.txt): rendered as
+/// nothing, so a name reads the same with or without them.
+fn draws_nothing(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
 }
 
 pub(crate) fn registration_config(

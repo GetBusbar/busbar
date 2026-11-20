@@ -28,6 +28,7 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing = { workspace = true }
 serde = { workspace = true }
 zeroize = { workspace = true }
+unicode-normalization = { workspace = true }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
