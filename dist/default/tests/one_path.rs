@@ -606,7 +606,8 @@ fn tool_digest(name: &str, description: &str, schema: &Value) -> String {
 const FULL_BINDING: &str =
     "{ allowed_pools: [e2e, good, moved], allowed_agents: [conformance-agent, good, moved], allowed_mcp_servers: [probe, good, moved] }";
 
-/// The node every non-Verify case boots: one MCP registration `probe` (plaintext-free TLS far end).
+/// The node every case but Verify boots: the base provider, and one MCP registration `probe` at a
+/// TLS far end that presents the identity written with it.
 fn standard(tag: &str, base: &Scripted, binding: &str) -> (Node, TlsServer) {
     let ca = Ca::new();
     let leaf = Leaf::new();
@@ -849,7 +850,9 @@ fn admit_audit_same_row_every_plane() {
             let pairs = record["usage"].as_array().cloned().unwrap_or_default();
             let unit_count = |u: &Value| {
                 u.as_object().is_some_and(|m| {
-                    m.len() == 2 && m["unit"].is_string() && m["count"].is_u64()
+                    m.len() == 2
+                        && m.get("unit").is_some_and(Value::is_string)
+                        && m.get("count").is_some_and(Value::is_u64)
                 })
             };
             if record["usage"].as_array().is_none() || !pairs.iter().all(unit_count) {
