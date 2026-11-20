@@ -154,6 +154,70 @@ fn omit_optional_nulls(value: &mut Value, schema: &Value) {
     }
 }
 
+/// One plane's own provider-backed members and groups (ROOT-TERM-CUT G4): the entries at its
+/// declared member paths, each read with core's member grammar ([`ModelCfg`]), the groups at its
+/// declared group paths, each read with core's group grammar ([`PoolCfg`]), and its block's
+/// all-group `upstream_credentials` default. They are served by that plane alone.
+#[derive(Default)]
+struct Own {
+    models: BTreeMap<String, ModelCfg>,
+    pools: BTreeMap<String, PoolCfg>,
+    credentials: Option<busbar_contract::config::UpstreamCreds>,
+}
+
+/// [`Own`] of `plane`, read from its block in `deploy` (its instance's section). A plane that
+/// declares no member path keeps no member of its own. Every refusal names where it is written.
+fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<String>> {
+    use crate::plane_driver::request_admission::{group_entries, member_entries};
+    use busbar_contract::yaml::ValueExt as _;
+    let mut own = Own::default();
+    if plane.member_paths.is_empty() {
+        return Ok(own);
+    }
+    let Some(block) = deploy.instance_sections.get(plane.instance.as_str()) else {
+        return Ok(own);
+    };
+    let instance = &plane.instance;
+    let member_paths: Vec<&str> = plane.member_paths.iter().map(String::as_str).collect();
+    let group_paths: Vec<&str> = plane.group_paths.iter().map(String::as_str).collect();
+    let mut errors = Vec::new();
+    for (name, at, entry) in member_entries(block, &member_paths).map_err(|why| vec![format!("{instance}{why}")])? {
+        match busbar_contract::yaml::from_value::<ModelCfg>(entry.clone()) {
+            Ok(model) => {
+                own.models.insert(name, model);
+            }
+            Err(why) => errors.push(format!("{instance}{at}: {why}")),
+        }
+    }
+    for (name, at, entry) in group_entries(block, &group_paths, &member_paths)
+        .map_err(|why| vec![format!("{instance}: {why}")])?
+    {
+        match busbar_contract::yaml::from_value::<PoolCfg>(entry.clone()) {
+            Ok(pool) => {
+                own.pools.insert(name, pool);
+            }
+            Err(why) => errors.push(format!("{instance}{at}: {why}")),
+        }
+    }
+    if let Some(value) = block
+        .get(busbar_contract::section::UPSTREAM_CREDENTIALS_KEY)
+        .filter(|value| !value.is_null())
+    {
+        match busbar_contract::yaml::from_value(value.clone()) {
+            Ok(credentials) => own.credentials = Some(credentials),
+            Err(why) => errors.push(format!(
+                "{instance}/{}: {why}",
+                busbar_contract::section::UPSTREAM_CREDENTIALS_KEY
+            )),
+        }
+    }
+    if errors.is_empty() {
+        Ok(own)
+    } else {
+        Err(errors)
+    }
+}
+
 /// Resolve real models/pools and validate only the reached images' merged projections.
 pub fn resolve(
     deploy: &DeployCfg,
