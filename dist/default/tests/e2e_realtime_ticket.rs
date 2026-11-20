@@ -45,7 +45,9 @@ fn boot(tag: &str, provider: &Scripted) -> Node {
 
 /// Mint a ticket as a new key's holder.
 fn mint_ticket(node: &Node) -> String {
-    let key = node.mint(&json!({ "name": "e2e-ticket" }));
+    // Key access is deny by default: the mint's ENTITLE asks `streams:test-model`, the grant the
+    // key holds under `allowed_streams` (configuration.md).
+    let key = node.mint(&json!({ "name": "e2e-ticket", "allowed_streams": ["test-model"] }));
     let minted = post_json(
         node.data,
         "/v1/realtime/client_secrets",

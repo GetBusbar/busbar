@@ -2004,9 +2004,7 @@ pub(crate) async fn rollback_config(
 pub(crate) async fn put_auth(
     State(handle): State<Arc<AppHandle>>,
     axum::Extension(principal): axum::Extension<busbar_kernel::auth::AuthPrincipal>,
-    execution: Option<
-        axum::Extension<Arc<busbar_kernel::auth::native_admin::ExecutionAdmission>>,
-    >,
+    execution: Option<axum::Extension<Arc<busbar_kernel::auth::native_admin::ExecutionAdmission>>>,
     headers: busbar_kernel::inbound::http_projection::AdminHeaders,
     body: axum::body::Bytes,
 ) -> Response {

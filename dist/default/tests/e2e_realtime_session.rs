@@ -283,7 +283,9 @@ fn e2e_realtime_session_carries_one_text_turn_through_the_binary() {
     let runtime = runtime();
     let mut provider = runtime.block_on(Provider::start(steps.clone()));
     let node = boot("realtime-session", provider.port);
-    let key = node.mint(&json!({ "name": "e2e-realtime" }));
+    // Key access is deny by default: the key is granted the session's model under the streaming
+    // plane's one grant, `allowed_streams` (configuration.md); an ungranted key is refused 403.
+    let key = node.mint(&json!({ "name": "e2e-realtime", "allowed_streams": ["test-model"] }));
 
     runtime.block_on(async {
         let mut caller = match open(&node, &key).await {

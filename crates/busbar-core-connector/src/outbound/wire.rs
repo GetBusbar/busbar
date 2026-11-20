@@ -1170,6 +1170,41 @@ mod tests {
         );
     }
 
+    /// A kept connection carries request after request: the delivery entry of each one goes when
+    /// the engine is done with its stream and its verdict is final, so the ledger holds only what
+    /// is in flight (no growth per request, no longer search per request).
+    #[test]
+    fn a_kept_connection_holds_no_delivery_entry_for_a_finished_request() {
+        let mut conn = Conn::new();
+        conn.answer(&begin(false)).unwrap();
+        for stream in 1..=64 {
+            conn.wire.offer(Slots::default());
+            conn.answer(&head(stream, 0)).unwrap();
+            conn.wire.emitting_end(stream);
+            conn.answer(&end(stream)).unwrap();
+            let queued = conn.out.len();
+            let _ = conn.socket_takes(queued);
+            assert_eq!(conn.wire.state_of(stream), State::Whole);
+            let _ = conn.wire.over(stream, false);
+            assert_eq!(conn.wire.ledger.open_streams(), 0, "request {stream}");
+        }
+    }
+
+    /// A stream the engine left before its verdict was final keeps its entry (a late part of it is
+    /// still judged) until the verdict freezes; then it goes.
+    #[test]
+    fn a_left_streams_entry_goes_once_its_verdict_is_final() {
+        let mut conn = Conn::new();
+        conn.answer(&begin(true)).unwrap();
+        conn.wire.offer(Slots::default());
+        conn.answer(&head(1, 0)).unwrap();
+        conn.wire.stopping(1, Reason::Cancelled);
+        let _ = conn.wire.over(1, false);
+        assert_eq!(conn.wire.ledger.open_streams(), 1, "not final yet");
+        conn.wire.failed(Reason::CallerGone);
+        assert_eq!(conn.wire.ledger.open_streams(), 0, "final: released");
+    }
+
     // ---- hand-over on UPGRADE: the adopting session's SESSION -----------------------------------
 
     const SWITCHING: &[u8] = b"HTTP/1.1 101 Switching Protocols\r\n\r\n";
