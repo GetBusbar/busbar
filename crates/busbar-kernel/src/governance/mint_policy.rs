@@ -23,48 +23,45 @@ pub const DEFAULT_KEY_TTL_SECS: u64 = 90 * 86_400;
 /// One role's RESOLVED mint ceiling (`auth.policy.mint_ceilings.<role>`), durations pre-parsed at
 /// boot. All fields optional; a `None` is "no restriction from this role for that dimension".
 ///
-/// The grant cap is kind-generic: a ceiling that caps grants allows only the scope kinds it names
-/// (`allowed_<kind>s`, over the kinds the loaded planes declare) and, under each, only the listed
-/// values; a kind it does not name is refused. Read through [`RoleCeiling::caps`].
+/// The grant cap is kind-generic: a ceiling that caps grants allows only the scope kinds its grant
+/// fields grant (each `allowed_<root term>`, named only by `plane_grants::grant`, granting every
+/// kind that plane declares) and, under each, only the listed values; a kind it does not grant is
+/// refused. Read through [`RoleCeiling::caps`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RoleCeiling {
     /// Longest TTL (secs) this role may mint. `None` = no per-role TTL cap (block cap still applies).
     pub max_ttl_secs: Option<u64>,
-    /// The ceiling's `allowed_pools` grant, its one named `allowed_<kind>s` field, read as the
-    /// `allowed_<kind>s` cap of the kind its wire field carries (`scope_kinds`), like every other
-    /// kind: 3-state (`None` = this field caps nothing / `Some([])` = none / `Some(list)`).
-    pub allowed_pools: Option<Vec<String>>,
+    /// The ceiling's grant fields, each `allowed_<root term>` with the values it allows. A field
+    /// absent caps nothing through it; a field present (`[]` = none, a list = those) makes the
+    /// ceiling cap grants, so a field naming no loaded plane allows no kind (fail closed).
+    pub grants: std::collections::BTreeMap<String, Vec<String>>,
     /// Binding modes (wire spellings) this role may mint. `None` = no per-role mode restriction.
     pub binding_modes: Option<Vec<String>>,
 }
 
-/// The wire field of the ceiling's one named grant ([`RoleCeiling::allowed_pools`]); its kind is the
-/// one the `allowed_<kind>s` convention reads from it, never a kind core names itself.
-const NAMED_GRANT_FIELD: &str = "allowed_pools";
-
 impl RoleCeiling {
-    /// Each scope kind this ceiling caps, with the values it allows under that kind. Empty = the
-    /// ceiling caps no grant.
+    /// Each scope kind this ceiling caps, with the values it allows under that kind: every kind each
+    /// of its grant fields grants. Empty = the ceiling allows no kind.
     fn caps(&self) -> impl Iterator<Item = (String, &[String])> {
-        self.allowed_pools
-            .as_deref()
-            .into_iter()
-            .filter_map(|list| {
-                busbar_contract::records::scope_kinds::kind_for_wire_field(NAMED_GRANT_FIELD)
-                    .map(|kind| (kind, list))
-            })
+        self.grants.iter().flat_map(|(field, list)| {
+            crate::plane_grants::grant::grant_kinds(field)
+                .unwrap_or_default()
+                .iter()
+                .map(move |kind| ((*kind).to_owned(), list.as_slice()))
+        })
     }
 
-    /// The values this ceiling allows under `kind`, or `None` when it does not name the kind.
+    /// The values this ceiling allows under `kind` (through the grant field that names `kind`), or
+    /// `None` when it does not grant the kind.
     fn cap(&self, kind: &str) -> Option<&[String]> {
-        self.caps()
-            .find(|(capped, _)| capped == kind)
-            .map(|(_, list)| list)
+        crate::plane_grants::grant::grant_field(kind)
+            .and_then(|field| self.grants.get(&field))
+            .map(Vec::as_slice)
     }
 
-    /// Whether this ceiling caps grants at all.
+    /// Whether this ceiling caps grants at all: it states any grant field.
     fn caps_grants(&self) -> bool {
-        self.caps().next().is_some()
+        !self.grants.is_empty()
     }
 }
 
@@ -79,33 +76,6 @@ fn cap_allows(list: &[String], value: &str) -> bool {
     match list {
         [only] if only == GRANT_ALL => true,
         _ => value != GRANT_ALL && list.iter().any(|a| a == value),
-    }
-}
-
-/// The old two-part form of a mint's requested scopes (the scopes, and the unread
-/// `grants_other_kinds`). Deleted once its callers build the request with [`MintRequest::new`],
-/// which takes the scopes as they are.
-pub fn requested_grant(
-    scopes: Option<&[busbar_contract::records::ScopeRef]>,
-) -> (Option<RequestedPools<'_>>, bool) {
-    let Some(list) = scopes else {
-        return (None, false);
-    };
-    (
-        Some(RequestedPools(list)),
-        list.iter().any(|s| s.kind != "pool"),
-    )
-}
-
-/// A mint's requested scopes, borrowed; [`MintPolicy::check_mint`] judges each under its kind.
-#[derive(Debug, Clone, Copy)]
-pub struct RequestedPools<'a>(&'a [busbar_contract::records::ScopeRef]);
-
-impl std::ops::Deref for RequestedPools<'_> {
-    type Target = [busbar_contract::records::ScopeRef];
-
-    fn deref(&self) -> &Self::Target {
-        self.0
     }
 }
 
@@ -134,14 +104,10 @@ pub struct MintRequest<'a> {
 
     /// The requested scopes, every kind, each judged under its own kind's ceiling. `None` = an
     /// unbounded grant (every item of every kind), the form a caller still holding the old
-    /// "omitted = all" grant model hands in. Access is deny by default (an absent `allowed_<kind>s`
+    /// "omitted = all" grant model hands in. Access is deny by default (an absent grant field
     /// reaches nothing), so a grant core builds never is `None`; a `None` is refused under any
     /// grant-capped ceiling, fail closed.
-    pub requested_pools: Option<&'a [busbar_contract::records::ScopeRef]>,
-
-    /// Not read: whether another kind is granted is judged from `requested_pools` itself, per kind.
-    /// Kept only until its two setters build the request with [`MintRequest::new`].
-    pub grants_other_kinds: bool,
+    pub requested_scopes: Option<&'a [busbar_contract::records::ScopeRef]>,
 
     pub requested_ttl_secs: u64,
 
@@ -164,8 +130,7 @@ impl<'a> MintRequest<'a> {
     ) -> Self {
         Self {
             roles,
-            requested_pools: requested_scopes,
-            grants_other_kinds: false,
+            requested_scopes,
             requested_ttl_secs,
             explicit_ttl,
             requested_mode,
@@ -301,7 +266,7 @@ impl MintPolicy {
         // must name its scopes, each of a kind some held ceiling names, with a value one of them
         // lists under that kind.
         if any_held && self.held(req.roles).all(RoleCeiling::caps_grants) {
-            let Some(requested) = req.requested_pools else {
+            let Some(requested) = req.requested_scopes else {
                 return Err(
                     crate::cold::governance::runtime::mint_policy_all_grants_refusal(
                         &self.union(req.roles, Pick::Grants),

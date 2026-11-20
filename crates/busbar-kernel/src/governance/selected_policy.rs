@@ -34,7 +34,7 @@ pub enum SelectedTargetKind {
 pub struct SelectedTargetConfig<'a> {
     pub instance: &'a str,
     pub kind: SelectedTargetKind,
-    pub pool: &'a str,
+    pub walk: &'a str,
     pub member: &'a str,
     pub resource: Option<&'a str>,
     pub attempt_accounting: bool,
@@ -263,13 +263,13 @@ impl SelectedPolicy {
                 || target
                     .resource
                     .is_some_and(|resource| !valid_selected_identifier(resource))
-                || target.pool.is_empty()
+                || target.walk.is_empty()
                 || target.member.is_empty()
             {
                 errors.push("selected target contains an invalid configured identity".into());
                 continue;
             }
-            let key = (target.instance, target.kind, target.pool, target.member);
+            let key = (target.instance, target.kind, target.walk, target.member);
             let value = (target.resource, target.attempt_accounting);
             if actual.insert(key, value).is_some_and(|old| old != value) {
                 errors.push("one actual selected target has conflicting resource metadata".into());
@@ -440,7 +440,7 @@ fn check_current_target(
     let target = seat
         .upstream
         .as_ref()
-        .and_then(|upstream| upstream.target(&original.pool, &original.qualified_member))
+        .and_then(|upstream| upstream.target(original.walked(), &original.qualified_member))
         .ok_or(StalePolicyTarget)?;
     if target.identity != original.identity
         || target.resource != original.resource
