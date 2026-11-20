@@ -34,7 +34,8 @@ mod e2e_support;
 use std::time::{Duration, Instant};
 
 use e2e_support::{
-    bearer, chat_answer, post_json, send, Deployment, Key, Node, Scripted, ADMIN_TOKEN, WAIT,
+    bearer, chat_answer, closed_port, post_json, send, Deployment, Key, Node, Scripted,
+    ADMIN_TOKEN, WAIT,
 };
 
 /// The fixture's own `advanced.usage_flush_interval_ms`: the unit checkpoint flusher's tick.
@@ -43,8 +44,16 @@ const FLUSH_MS: u64 = 100;
 const UNRESOLVED: &str = "remains unresolved";
 /// The pool a served call names, over the keyless provider.
 const SERVED: &str = "served";
-/// The pool no upstream can take: its only provider is keyed, over plaintext.
+/// The pool no upstream can take: its only provider is keyed, in clear, on a host that is not
+/// loopback.
 const LOCKED: &str = "locked";
+
+/// A keyed provider's base URL in clear on a host that is not loopback: TEST-NET-1 (RFC 5737, never
+/// routed). The dial carrying its credential is refused before any connection (BUSBAR-3146), so no
+/// member takes a call and nothing is ever sent.
+fn unreachable_in_clear() -> String {
+    format!("http://192.0.2.1:{}", closed_port())
+}
 /// What the scripted provider reports for every call.
 const PROMPT_TOKENS: u64 = 3;
 const COMPLETION_TOKENS: u64 = 2;
@@ -179,8 +188,9 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
     let node = Deployment::new("checkpoint-settles")
         .keyless_provider("open", "openai", &upstream.url(""))
-        // Keyed, over plaintext: its credential is never presented, so no member can take a call.
-        .provider("shut", "openai", &upstream.url(""))
+        // Keyed, in clear, not loopback: its credential is never presented, so no member can take
+        // a call. Anthropic's dialect states its own default credential style.
+        .provider("shut", "anthropic", &unreachable_in_clear())
         .section("models:\n  served-model:\n    provider: open\n  locked-model:\n    provider: shut\n")
         .section(&format!(
             "pools:\n  {SERVED}:\n    members:\n      - {{ model: served-model }}\n  \
@@ -357,16 +367,17 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
     settles(&node, "the run", first);
 }
 
-/// The inbound table's own node, as its v1.5.5 half boots it: one keyed Anthropic provider over
-/// plaintext (its credential is never presented), the model `test-model` and the pool `pool-a`, no
-/// rate card. Its no-upstream rows on the named pool path (V75) and the catch-all (V77) are each
-/// admitted and answered 503; each unit seals its one record and its checkpoint is never left
-/// unresolved. (The ad-hoc path, V76, ends its unit on the same path.)
+/// The inbound table's node shape (one keyed Anthropic provider, the model `test-model`, the pool
+/// `pool-a`, no rate card) with its provider where no upstream can take a call: in clear on a host
+/// that is not loopback, so its credential is never presented (the table's own loopback provider
+/// is now dialled under its plaintext acceptance and answers). Its rows on the named pool path
+/// (V75) and the catch-all (V77) are each admitted and answered 503; each unit seals its one record
+/// and its checkpoint is never left unresolved. (The ad-hoc path, V76, ends its unit on the same
+/// path.)
 #[test]
 fn e2e_checkpoint_settles_the_inbound_tables_no_upstream_rows() {
-    let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
     let node = Deployment::new("checkpoint-settles-table")
-        .provider("mock", "anthropic", &upstream.url(""))
+        .provider("mock", "anthropic", &unreachable_in_clear())
         .section("models:\n  test-model:\n    provider: mock\n")
         .section("pools:\n  pool-a:\n    members:\n      - { model: test-model }\n")
         .section(
@@ -390,10 +401,12 @@ fn e2e_checkpoint_settles_the_inbound_tables_no_upstream_rows() {
         let class = format!("{row} {path} (503)");
         settles(&node, &class, at);
         sealed(&node, &key, sealed_so_far + 1, &class);
+        let records = node.records_of(&key);
+        assert!(
+            records
+                .iter()
+                .all(|record| record["usage"]["fee_count"] == 0),
+            "{class}: nothing billed: {records:?}"
+        );
     }
-    assert_eq!(
-        upstream.posts("messages") + upstream.posts("chat/completions"),
-        0,
-        "no upstream was dialled"
-    );
 }
