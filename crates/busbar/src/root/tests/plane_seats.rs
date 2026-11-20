@@ -1277,3 +1277,257 @@ async fn a_stdio_child_s_whole_process_tree_stops_with_its_generation() {
         "a process the child started outlived its generation"
     );
 }
+
+// ---- Plane section pools: the boot refusals (P095-40; cut-root/TESTS.tsv rows 155-162, 171). ----
+
+/// The boot's read of one plane section's `pools:` (`section_pools`, which `min3_boot` runs before any
+/// plane opens), the section written as YAML.
+fn read_pools(instance: &'static str, section: &str) -> Result<SectionPoolsByInstance, String> {
+    let value: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str(section).expect("the section parses");
+    section_pools(&BTreeMap::from([(instance, value)]))
+}
+
+/// A second plane's registration table (`a2a`), so a pool can try to straddle two planes.
+fn other_plane() -> Arc<ConfiguredUpstreams> {
+    let section = json!({"planner": {"url": "https://planner.example/card"}});
+    Arc::new(
+        ConfiguredUpstreams::from_config(
+            section.as_object().expect("a map"),
+            &BTreeMap::new(),
+            &busbar_kernel::plugin_config::upstream_anchor,
+        )
+        .expect("the upstreams type"),
+    )
+}
+
+/// Composes the `mcp` seat (registrations `alpha`, `beta` and the command `files`) beside the `a2a`
+/// plane, with `pools` as the `mcp:` section's pools; the connection table it declared on comes back.
+fn compose_with_pools(pools: &str) -> (Result<SeatWiring, String>, Arc<Table>) {
+    let table = Arc::new(Table::default());
+    let mut shared = shared(Some(ConnTable {
+        declared: table.clone(),
+        conns: table.clone(),
+    }));
+    shared.upstreams.insert("a2a".into(), other_plane());
+    shared.section_pools = read_pools("mcp", pools).expect("the pools block reads");
+    let composed = compose(
+        &shared,
+        "mcp",
+        Accept::default(),
+        &who(7),
+        caller(),
+        Arc::new(Quiet),
+        &PortRoutes::default(),
+    );
+    (composed, table)
+}
+
+#[test]
+fn a_failover_pool_needs_two_members() {
+    let refused = read_pools("mcp", "pools:\n  search:\n    members: [alpha]\n")
+        .expect_err("a one-member pool refuses the boot");
+    assert!(refused.starts_with("BUSBAR-3127: "), "{refused}");
+    assert!(
+        refused.contains("mcp.pools.search: a failover pool needs at least TWO members (it has 1)"),
+        "{refused}"
+    );
+    let none = read_pools("mcp", "pools:\n  search:\n    members: []\n")
+        .expect_err("an empty pool refuses the boot");
+    assert!(
+        none.starts_with("BUSBAR-3127: ") && none.contains("(it has 0)"),
+        "{none}"
+    );
+    let read = read_pools("mcp", "pools:\n  search:\n    members: [alpha, beta]\n")
+        .expect("a two-member pool reads");
+    assert_eq!(read["mcp"]["search"].pool.members, ["alpha", "beta"]);
+}
+
+#[test]
+fn a_malformed_pools_block_under_any_plane_section_is_refused() {
+    for instance in ["mcp", "a2a"] {
+        for (pools, said) in [
+            ("[a, b]", format!("{instance}.pools: must be a map of named pools")),
+            (
+                "{ p: { members: not-a-list } }",
+                format!("{instance}.pools.p: `members` must be a list"),
+            ),
+            (
+                "{ p: { members: [{ tier: 1 }, b] } }",
+                format!("{instance}.pools.p: member 0 names no entry"),
+            ),
+            (
+                "{ p: { members: [a, b], unknown_knob: 1 } }",
+                format!("{instance}.pools.p: unknown field `unknown_knob`"),
+            ),
+            ("{ p: [a, b] }", format!("{instance}.pools.p: a pool must be a map")),
+            (
+                "{ p: { members: [a, b], member_granted: maybe } }",
+                format!("{instance}.pools.p: `member_granted` must be true or false"),
+            ),
+        ] {
+            let refused = read_pools(instance, &format!("pools: {pools}\n"))
+                .expect_err("a malformed pools block refuses the boot");
+            assert!(
+                refused.starts_with("BUSBAR-3127: ") && refused.contains(&said),
+                "`{instance}.pools: {pools}` is refused naming where it was written ({said}): {refused}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_planes_pool_breaker_block_is_held_to_the_same_rule_and_carried() {
+    let pools = |base: u64| {
+        read_pools(
+            "mcp",
+            &format!(
+                "pools:\n  search:\n    members: [alpha, beta]\n    breaker: {{ base_cooldown_secs: \
+                 {base}, max_cooldown_secs: 300 }}\n"
+            ),
+        )
+    };
+    let refused = pools(0).expect_err("a zero cooldown refuses the boot");
+    assert!(
+        refused.contains(
+            "pool 'mcp.pools.search' breaker base_cooldown_secs must be >= 1 (got 0); a zero \
+             cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
+        ),
+        "the top-level pools' rule, in its own words: {refused}"
+    );
+    let unknown = read_pools(
+        "mcp",
+        "pools:\n  search:\n    members: [alpha, beta]\n    breaker: { cooldown: 5 }\n",
+    )
+    .expect_err("a breaker field the rule does not know refuses the boot");
+    assert!(
+        unknown.contains("mcp.pools.search.breaker") && unknown.contains("cooldown"),
+        "{unknown}"
+    );
+
+    let carried = pools(30).expect("a sound block reads");
+    let block = carried["mcp"]["search"]
+        .breaker
+        .clone()
+        .expect("the block goes with the pool");
+    assert_eq!(
+        (block.base_cooldown_secs, block.max_cooldown_secs),
+        (30, 300)
+    );
+    // ... and reaches the pool's walk: its cell is the configured one, not the default.
+    let mut seat = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
+    extend_sections("mcp", &mut seat, &carried["mcp"]).expect("the pool walks");
+    let policy = breaker_policy(&seat, None, &carried["mcp"]);
+    let configured = busbar_kernel::store::pool_breaker_cfg(Some(&block));
+    assert_eq!(policy.for_pool("search"), Some(&configured));
+    assert_ne!(configured, busbar_kernel::store::pool_breaker_cfg(None));
+}
+
+#[tokio::test]
+async fn a_pool_may_not_straddle_two_planes() {
+    let (composed, table) = compose_with_pools("pools:\n  mixed:\n    members: [alpha, planner]\n");
+    let Err(refused) = composed else {
+        panic!("a pool naming another plane's registration must refuse the boot");
+    };
+    assert!(
+        refused.starts_with("BUSBAR-3127: ")
+            && refused.contains(
+                "mcp.pools.mixed: member `planner` is a registration of the `a2a:` section; a \
+                 pool may not straddle two planes"
+            ),
+        "{refused}"
+    );
+    assert!(
+        table.declared.lock().unwrap().is_empty(),
+        "refused before any connection is declared"
+    );
+}
+
+#[tokio::test]
+async fn a_pool_named_like_a_registration_of_its_plane_is_refused() {
+    for (name, members) in [("alpha", "[beta, files]"), ("files", "[alpha, beta]")] {
+        let (composed, table) =
+            compose_with_pools(&format!("pools:\n  {name}:\n    members: {members}\n"));
+        let Err(refused) = composed else {
+            panic!("a pool named like its plane's registration `{name}` must refuse the boot");
+        };
+        assert!(
+            refused.starts_with("BUSBAR-3127: ")
+                && refused.contains(&format!(
+                    "mcp.pools.{name}: `{name}` is also the name of a `mcp:` registration"
+                )),
+            "{refused}"
+        );
+        assert!(table.declared.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_tool_pool_member_that_names_no_server_is_refused() {
+    let (composed, table) = compose_with_pools("pools:\n  search:\n    members: [alpha, ghost]\n");
+    let Err(refused) = composed else {
+        panic!("a member naming no registration must refuse the boot");
+    };
+    assert!(
+        refused.starts_with("BUSBAR-3127: ")
+            && refused.contains("mcp.pools.search: member `ghost` names no registration of the `mcp:` section"),
+        "{refused}"
+    );
+    assert!(table.declared.lock().unwrap().is_empty());
+
+    // A member that is a registration of the section composes, a command registration included (it is
+    // reached by registration selection, never walked).
+    let (composed, _) = compose_with_pools("pools:\n  search:\n    members: [alpha, files]\n");
+    assert!(composed.is_ok(), "{:?}", composed.err());
+}
+
+#[test]
+fn a_plane_pool_refuses_each_field_its_plane_does_not_honour() {
+    for instance in ["mcp", "a2a"] {
+        let pool = |extra: &str| {
+            read_pools(
+                instance,
+                &format!(
+                    "pools:\n  p:\n    members: [m1, m2]\n{extra}  q:\n    members: [m2, m1]\n"
+                ),
+            )
+        };
+        let honoured = pool(
+            "    on_exhausted: { fallback_pool: q }\n    member_granted: true\n    breaker: {}\n",
+        )
+        .unwrap_or_else(|e| panic!("every honoured field reads for `{instance}`: {e}"));
+        let p = &honoured[instance]["p"];
+        assert_eq!(p.pool.fallback.as_deref(), Some("q"));
+        assert!(p.pool.member_granted);
+        assert!(p.breaker.is_some());
+        for (extra, named) in [
+            ("    hooks: [audit]\n", "hooks"),
+            ("    failover: { max_hops: 2 }\n", "failover"),
+            ("    affinity: { mode: session }\n", "affinity"),
+            (
+                "    upstream_credentials: passthrough\n",
+                "upstream_credentials",
+            ),
+            ("    weights: { x: 3 }\n", "weights"),
+            ("    tier: large\n", "tier"),
+            ("    attempt_timeout_ms: 500\n", "attempt_timeout_ms"),
+            ("    repeatable: [read]\n", "repeatable"),
+        ] {
+            let refused = pool(extra).expect_err("a field no section pool honours refuses");
+            assert!(
+                refused.starts_with("BUSBAR-3127: ")
+                    && refused.contains(&format!("{instance}.pools.p: unknown field `{named}`")),
+                "a `{instance}` pool must refuse `{named}:`, naming it: {refused}"
+            );
+        }
+        // `on_exhausted` is honoured only as a fallback pool: any other spelling would be ignored.
+        for written in ["reject", "least_bad", "{ queue: { max_ms: 5 } }"] {
+            let refused = pool(&format!("    on_exhausted: {written}\n"))
+                .expect_err("an on_exhausted the section pool does not honour refuses");
+            assert!(
+                refused.contains(&format!("{instance}.pools.p: `on_exhausted` must be")),
+                "{refused}"
+            );
+        }
+    }
+}
