@@ -331,11 +331,11 @@
         ],
         "type": "object"
       },
-      "AgentApproveReq": {
-        "description": "`POST /agents/{name}/approve`: the card fingerprint the operator reviewed.",
+      "MemberApproveReq": {
+        "description": "`POST /{term}/{name}/approve`: the item fingerprint the operator reviewed.",
         "properties": {
           "fingerprint": {
-            "description": "The fingerprint `POST /agents/{name}/connect` reported: 64 lowercase hex digits.",
+            "description": "The fingerprint the member's sighting reported: 64 lowercase hex digits.",
             "pattern": "^[0-9a-f]{64}$",
             "type": "string"
           }
@@ -345,19 +345,19 @@
         ],
         "type": "object"
       },
-      "AgentApproveView": {
-        "description": "`POST /agents/{name}/approve`'s answer: the agent's card, approved.",
+      "MemberApproveView": {
+        "description": "`POST /{term}/{name}/approve`'s answer: the member's item, approved.",
         "properties": {
-          "agent": {
-            "description": "The agent, as its registration names it.",
+          "member": {
+            "description": "The member, as its registration names it.",
             "type": "string"
           },
           "fingerprint": {
-            "description": "The fingerprint the card is approved at.",
+            "description": "The fingerprint the item is approved at.",
             "type": "string"
           },
           "key": {
-            "description": "The card's trust key, `<instance>/<agent>/card`, as `GET /trust` lists it.",
+            "description": "The item's trust key, `<instance>/<member>/<item>`, as `GET /trust` lists it.",
             "type": "string"
           },
           "state": {
@@ -370,7 +370,7 @@
           }
         },
         "required": [
-          "agent",
+          "member",
           "key",
           "fingerprint",
           "state"
@@ -3257,8 +3257,8 @@
         ],
         "type": "object"
       },
-      "CoreView_trust_decisions": {
-        "description": "One `decisions` row: a kept ruling, a kernel demotion, or a kept quarantine.",
+      "CoreView_trust_rulings": {
+        "description": "One `rulings` row: a kept ruling, a kernel demotion, or a kept quarantine.",
         "properties": {
           "approved": {
             "type": [
@@ -12832,13 +12832,22 @@
         "x-busbar-verb": "put_admin_auth"
       }
     },
-    "/api/v1/admin/agents/{name}/approve": {
+    "/api/v1/admin/{term}/{name}/approve": {
       "post": {
-        "description": "The operator's second act on an agent: `POST /agents/{name}/connect` fetches the card, records the sighting and reports its fingerprint, and approves nothing; this approves the agent's card trust key `<instance>/<agent>/card` at that fingerprint, the same decision `POST /trust/approve` makes. The fingerprint must equal the card's current sighting: a card that changed since `connect` is 409 `reviewed_digest_stale`, and nothing changes. A card never sighted is 404 `unknown_resource`; an agent name two plane instances register is 409 `state_conflict` (approve its key through `POST /trust/approve`). The decision is kept durably before the answer; every attempt is audited once, as `trust_approve` naming the key when the trust book decided, else as `agent_approve`. `Idempotency-Key` makes the request replayable exactly as on `POST /trust/approve`, and `x-busbar-trust-effect` classifies every answer: `applied`, `not_applied` or `unknown`.",
-        "operationId": "PostAgentsNameApprove",
+        "description": "Addressed by the root config term a running plane declares (`{term}`) and the member's name. The plane's own sighting of the member records the item it offers and reports its fingerprint, and approves nothing; this approves that item's trust key `<instance>/<name>/<item>` at that fingerprint, the same decision `POST /trust/approve` makes. The fingerprint must equal the item's current sighting: an item that changed since it was reviewed is 409 `reviewed_digest_stale`, and nothing changes. A member with no sighted item under the term is 404 `unknown_resource`; a name that names more than one sighted item key (two instances of the plane, or two items) is 409 `state_conflict` (approve the key through `POST /trust/approve`). The decision is kept durably before the answer; every attempt is audited once, as `trust_approve` naming the key when the trust book decided, else as `member_approve`. `Idempotency-Key` makes the request replayable exactly as on `POST /trust/approve`, and `x-busbar-trust-effect` classifies every answer: `applied`, `not_applied` or `unknown`.",
+        "operationId": "PostTermNameApprove",
         "parameters": [
           {
-            "description": "The agent, as its registration names it",
+            "description": "The root config term of a running plane, as it declares it",
+            "in": "path",
+            "name": "term",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The member, as its registration names it",
             "in": "path",
             "name": "name",
             "required": true,
@@ -12863,7 +12872,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AgentApproveReq"
+                "$ref": "#/components/schemas/MemberApproveReq"
               }
             }
           },
@@ -12874,11 +12883,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AgentApproveView"
+                  "$ref": "#/components/schemas/MemberApproveView"
                 }
               }
             },
-            "description": "The agent's card, approved",
+            "description": "The member's item, approved",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -13106,7 +13115,7 @@
                 }
               }
             },
-            "description": "`conflict`: `reviewed_digest_stale` (the card changed since `connect`), `decision_in_progress`, `action_in_flight`, `state_conflict` (two plane instances register the name, the card has no authenticity root, or its last sighting failed verification), `outcome_not_applied`, `idempotency_mismatch` or `idempotency_in_flight`",
+            "description": "`conflict`: `reviewed_digest_stale` (the item changed since it was reviewed), `decision_in_progress`, `action_in_flight`, `state_conflict` (the name names more than one sighted item key, the item has no authenticity root, or its last sighting failed verification), `outcome_not_applied`, `idempotency_mismatch` or `idempotency_in_flight`",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -13335,10 +13344,10 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Approve a registered A2A agent's card at the fingerprint `connect` reported",
+        "summary": "Approve the item a plane sighted at one of its members, at the reviewed fingerprint",
         "x-busbar-required-scope": "full",
         "x-busbar-since": "1.6.0",
-        "x-busbar-verb": "agent_approve"
+        "x-busbar-verb": "member_approve"
       }
     },
     "/api/v1/admin/audit": {
@@ -44440,7 +44449,7 @@
       },
       {
         "bound": true,
-        "name": "agent_approve",
+        "name": "member_approve",
         "scope": "full"
       },
       {
@@ -47913,7 +47922,7 @@
                       "get_trust",
                       "trust_approve",
                       "trust_revoke",
-                      "agent_approve",
+                      "member_approve",
                       "get_ledger_totals",
                       "get_ledger_checkpoints",
                       "get_ledger_reconciliation",
