@@ -673,3 +673,7 @@ mod key_handoff_tests {
 #[cfg(test)]
 #[path = "tests/format_admission.rs"]
 mod format_admission;
+
+#[cfg(test)]
+#[path = "tests/migrate_records_classes.rs"]
+mod migrate_records_classes;
