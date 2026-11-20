@@ -6,17 +6,17 @@
 //! The entry is core config: an operator writes it, and a 1.5.x plane's `migrate` hands its members over as
 //! CORE_CFG(UPSTREAM) fragments in the same grammar (§12.10). The `auth` and `upstream_credentials` keys are the
 //! config grammar's ([`UpstreamCfg`], W1-K7); this module types the rest and applies the rules that moved to core
-//! with the stdio command (plane-mcp tools_config.rs `validate_endpoint`/`validate_local_program`):
+//! with the stdio command (formerly a plane's own endpoint and local-program checks):
 //!
 //! ```yaml
 //! upstreams:
 //!   <name>:
-//!     url: https://agent.example/a2a          # a network upstream, or
+//!     url: https://upstream.example/api        # a network upstream, or
 //!     command:                                # a stdio upstream core spawns
-//!       argv: [/opt/mcp/server, --flag]       # argv[0] absolute, never resolved through PATH
+//!       argv: [/opt/upstream/server, --flag]       # argv[0] absolute, never resolved through PATH
 //!       env: {API_KEY: <secret ref>}          # resolved through custody at spawn
-//!       cwd: /srv/mcp                         # absolute; absent = inherit busbar's
-//!       pin: {mechanism: local_program, key: /opt/mcp/server}   # or {mechanism: unpinned}; absent = unpinned
+//!       cwd: /srv/upstream                    # absolute; absent = inherit busbar's
+//!       pin: {mechanism: local_program, key: /opt/upstream/server}   # or {mechanism: unpinned}; absent = unpinned
 //!       idle_s: 300
 //!     tls:                                    # network upstreams over https:// only
 //!       pin_spki: [sha256:<64 hex>]           # any match passes
@@ -260,7 +260,7 @@ fn is_plain_http(url: &str) -> bool {
 }
 
 /// The schemes an upstream's `url:` may name: HTTP, and the WebSocket far end of an upgraded session (a
-/// Realtime provider), each plain or over TLS. Which transport carries each is core's scheme table
+/// streaming session), each plain or over TLS. Which transport carries each is core's scheme table
 /// (`native_dial::locate`), and a scheme whose carrier the deployment does not supply is refused there.
 const URL_SCHEMES: [&str; 4] = ["https", "http", "wss", "ws"];
 
@@ -450,7 +450,7 @@ fn command(at: &str, value: &Value, refused: &mut Vec<String>) -> Option<StdioCo
     })
 }
 
-/// `command.pin`: absent or `unpinned` = no approval claim; `local_program` = today's plane-mcp rules, enforced by
+/// `command.pin`: absent or `unpinned` = no approval claim; `local_program` = the local-program rules, enforced by
 /// core (tools_config.rs `validate_local_program`): `key` is exactly `argv[0]` and `cwd` is explicit and absolute.
 fn pin(
     at: &str,
@@ -605,7 +605,7 @@ fn spki_digest(text: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// The stdio refusals (§12.18, round 21: today's plane-mcp texts, now core's): a pipe has no header block, no
+/// The stdio refusals (§12.18, round 21: core's texts): a pipe has no header block, no
 /// handshake and no network hop, so `auth`, `upstream_credentials` and `tls` have nothing to act on.
 fn stdio_refusals(
     at: &str,
