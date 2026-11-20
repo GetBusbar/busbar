@@ -29,7 +29,6 @@
 use std::sync::Arc;
 
 use busbar_plugin_abi::auth::FB_NEEDS_BODY;
-use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_ports::CallCx;
 
 use super::admission_table::{Admission, BodyRead, Facts, Verified, VerifyBy};
@@ -343,57 +342,52 @@ impl ChainSignature {
     }
 }
 
-/// A chain's verified identity, as a signature.
+/// A chain's verified identity, as a signature its verifier accepted, before its replay claim.
 struct ChainSigned(Arc<PreparedNativeIdentity>);
 
-impl Signed for ChainSigned {
+impl ChainSigned {
+    /// Who the sender is recorded as.
     fn subject(&self) -> &str {
         self.0.identity().subject()
     }
 
+    /// The verifier bound this signature to a replay claim.
     fn replay_bound(&self) -> bool {
         self.0.identity().replay().is_some()
     }
 
-    fn claim(&self) -> BoxFut<'_, Claim> {
-        Box::pin(async move {
-            match self.0.claim_classified().await {
-                NativeReplayClaim::Claimed => Claim::Won,
-                NativeReplayClaim::Duplicate => Claim::Replay,
-                NativeReplayClaim::Unknown(_) => Claim::Unknown,
-                // An answer whose claim and cutoff disagree is not a verified signature.
-                NativeReplayClaim::Inconsistent => Claim::Replay,
-            }
-        })
+    /// Claim it. Called once.
+    async fn claim(&self) -> Claim {
+        match self.0.claim_classified().await {
+            NativeReplayClaim::Claimed => Claim::Won,
+            NativeReplayClaim::Duplicate => Claim::Replay,
+            NativeReplayClaim::Unknown(_) => Claim::Unknown,
+            // An answer whose claim and cutoff disagree is not a verified signature.
+            NativeReplayClaim::Inconsistent => Claim::Replay,
+        }
     }
 }
 
-impl SignatureVerifier<ChainRequest> for ChainSignature {
-    fn verify<'a>(
-        &'a self,
-        request: &'a ChainRequest,
-    ) -> BoxFut<'a, Result<Judged<'a>, VerifierDown>> {
-        Box::pin(async move {
-            match self
-                .chain
-                .prepare_snapshot(request.cx, Arc::clone(&request.snapshot))
-                .await
-            {
-                Err(_) => Err(VerifierDown),
-                Ok(NativePreparedAnswer::NotMine) => Ok(Judged::NotSigned),
-                Ok(NativePreparedAnswer::Rejected | NativePreparedAnswer::Held) => {
-                    Ok(Judged::Rejected)
+impl ChainSignature {
+    /// What the chain makes of `request`'s signature.
+    async fn verify(&self, request: &ChainRequest) -> Result<Judged, VerifierDown> {
+        match self
+            .chain
+            .prepare_snapshot(request.cx, Arc::clone(&request.snapshot))
+            .await
+        {
+            Err(_) => Err(VerifierDown),
+            Ok(NativePreparedAnswer::NotMine) => Ok(Judged::NotSigned),
+            Ok(NativePreparedAnswer::Rejected | NativePreparedAnswer::Held) => Ok(Judged::Rejected),
+            Ok(NativePreparedAnswer::Identity(prepared)) => {
+                // `bind` refused a chain that admits anonymous; an identity no instance
+                // verified is still never a signature.
+                if prepared.is_anonymous() {
+                    return Ok(Judged::Rejected);
                 }
-                Ok(NativePreparedAnswer::Identity(prepared)) => {
-                    // `bind` refused a chain that admits anonymous; an identity no instance
-                    // verified is still never a signature.
-                    if prepared.is_anonymous() {
-                        return Ok(Judged::Rejected);
-                    }
-                    Ok(Judged::Verified(Box::new(ChainSigned(prepared))))
-                }
+                Ok(Judged::Verified(ChainSigned(prepared)))
             }
-        })
+        }
     }
 }
 
