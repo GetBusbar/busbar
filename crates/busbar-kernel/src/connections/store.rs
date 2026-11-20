@@ -150,6 +150,23 @@ fn subject_scope(subject: &str) -> Scope {
     }
 }
 
+/// One field of a raw query, decoded; the first when it repeats.
+fn query_field(query: &str, name: &str) -> Option<String> {
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
+}
+
+/// A browser request's one reading of the node's monotonic clock and the deadline set from it (the browser
+/// request has none of core's).
+fn browser_deadline() -> (u64, Instant) {
+    let mono_ns = crate::store::monotonic_ns();
+    (
+        mono_ns,
+        busbar_contract::mono_instant::instant_at(mono_ns) + CALLBACK_DEADLINE,
+    )
+}
+
 /// A caller for a namespace core addresses by name alone (the callback has no plane chain).
 fn named_caller<'a>(plugin: &'a str, name: &'a str, deadline: Instant) -> Caller<'a> {
     Caller {

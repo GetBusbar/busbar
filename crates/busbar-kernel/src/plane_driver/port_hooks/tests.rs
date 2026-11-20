@@ -192,7 +192,9 @@ fn projection() -> Projection {
             busbar_plugin_abi::fail::fact::PJ_END_USER,
             FactVal::Text("private-user".into()),
         )],
+        fields: Vec::new(),
         conversation: Some(Arc::new(b"generic-conversation".to_vec().into())),
+        content_type: None,
         expects: Vec::new(),
     }
 }
@@ -396,6 +398,45 @@ fn rewrites_drop_stale_shape_and_overlay_only_actual_plane_facts() {
     projected.shape();
     assert!(projected.conversation.is_none());
     assert!(!projected.facts.iter().any(|(key, _)| *key == PJ_END_USER));
+}
+
+/// E01 phase 2 item 5 (ARCH-E13): the plane's PROJECT_FIELDs are kept by the names it declared (a
+/// later statement of a name replaces the earlier one) and its CONTENT with its declared type; the
+/// shaped projection keeps neither the content nor the plane's `end_user`.
+#[test]
+fn a_plane_stated_projection_is_kept_by_name_and_type_and_shaped_off_with_the_end_user() {
+    let mut answer = Answer::default();
+    answer.fields = vec![
+        ("turns".into(), "1".into()),
+        (FIELD_END_USER.into(), "someone".into()),
+    ];
+    answer.content = Some(("chat1".into(), b"doc".to_vec().into()));
+    let mut projected = Projection::default();
+    projected.absorb(&answer);
+    let mut again = Answer::default();
+    again.fields = vec![("turns".into(), "2".into())];
+    projected.absorb(&again);
+    assert_eq!(
+        projected.fields,
+        vec![
+            (
+                Box::<str>::from(FIELD_END_USER),
+                Box::<str>::from("someone")
+            ),
+            (Box::<str>::from("turns"), Box::<str>::from("2")),
+        ]
+    );
+    assert_eq!(projected.content_type.as_deref(), Some("chat1"));
+    assert_eq!(
+        projected.conversation.as_deref().map(|bytes| &**bytes),
+        Some(&b"doc"[..])
+    );
+    projected.shape();
+    assert!(!projected
+        .fields
+        .iter()
+        .any(|(name, _)| &**name == FIELD_END_USER));
+    assert!(projected.conversation.is_none() && projected.content_type.is_none());
 }
 
 #[test]

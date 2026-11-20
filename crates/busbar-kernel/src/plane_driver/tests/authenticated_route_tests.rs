@@ -915,7 +915,12 @@ impl Calls for Opener {
         Ok(())
     }
 
-    fn rewrite(&self, _: &mut (), _: &[u8], _: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
+    fn rewrite(
+        &self,
+        _: &mut (),
+        _: &[u8],
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
         Ok(())
     }
 
@@ -949,7 +954,11 @@ impl Calls for Opener {
 }
 
 /// One session of `plane` for `request` on a route that binds no hook.
-async fn open(plane: &Opener, request: &mut Request, resolver: &Resolver<'_>) -> Result<Ran, SessionError> {
+async fn open(
+    plane: &Opener,
+    request: &mut Request,
+    resolver: &Resolver<'_>,
+) -> Result<Ran, SessionError> {
     let effects = Admitting(&request.pending);
     let refusals = CoreRefusals::new();
     let mut far = Dials::default();
