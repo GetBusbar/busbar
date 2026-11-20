@@ -543,7 +543,6 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -551,6 +550,11 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
     let oidc_path = common::plugins::token_verifier_cdylib_path().expect("actual OIDC library");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
     common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    // The start stage over the staged images (the dropped-in OIDC image answers its module word),
+    // then the operator's binding, as `main` runs them before any configuration is read.
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
@@ -698,12 +702,21 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     let oidc_path = common::plugins::token_verifier_cdylib_path().expect("actual OIDC library");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
     common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    // 1.6 has no admin API without a credential (BUSBAR-3115, ADMIN-API-1.6-ONE-MODEL §8.1.1): a
+    // deployment with no operator row is refused at build. "Without operator" is the deployment
+    // that writes no `auth.admin_auth`: the operator row is present only as the default admin
+    // chain's credential, and it is named nowhere on the data chain.
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let operator_secret = directory.join("operator-token");
+    std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
-        "identity-providers": serde_json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}}),
+        "identity-providers": serde_json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}, (operator):{"module":operator,"settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) }}}),
         "auth": { "chain": ["ordinary-oidc"], "signing_key": {"file": signing},
             "role_bindings": {"ordinary-oidc":{"bound":{}}} },
         "pools": { "fees": { "per_request": 1 } },
