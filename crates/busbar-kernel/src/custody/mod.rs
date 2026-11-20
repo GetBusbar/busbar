@@ -182,22 +182,22 @@ pub struct CredKey {
     pub scope: [u8; 32], /* SHA-256 of O_SCOPE, zero = none or a binding without STYLE_SCOPE */
     pub caller: [u8; 32], /* SHA-256 of ID_SUBJECT for a caller-mode binding (STYLE_CALLER), zero = none */
 }
-/// Round 23 (185, 235): the outbound-mint decisions auth-oauth made for itself (single-flight cells and parked
+/// Round 23 (185, 235): the outbound-mint decisions no auth plugin makes for itself (single-flight cells and parked
 /// tickets, refresh skew, the mint-rate floor, the post-failure window, the scope-cell cap, the mint deadline)
 /// are core's, here, and nowhere else. Config `auth.outbound.*`, core vocabulary, read once at load (K2 parses it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CredPolicy {
-    /// Refresh-ahead margin (`refresh_ahead_s`, default 300 = today's REFRESH_SKEW_SECS, 0..=3600). Sent to the
+    /// Refresh-ahead margin (`refresh_ahead_s`, default 300, 0..=3600). Sent to the
     /// plugin as FACT(F_MIN_VALID_S) on every outbound call (§8.3).
     pub refresh_ahead_s: u32,
     /// Least time between two mint starts for one key (`min_mint_interval_s`, default 5, 1..=60).
     pub min_mint_interval_s: u32,
     /// The mint call's own deadline (`mint_deadline_s`, default 30, 1..=120), independent of any one request.
     pub mint_deadline_s: u32,
-    /// Most keys one auth instance holds (`max_keys_per_instance`, default 256 = today's MAX_SCOPE_CELLS).
+    /// Most keys one auth instance holds (`max_keys_per_instance`, default 256).
     pub max_keys_per_instance: u32,
     /// Round 24: the longest core holds one minted value, whatever lifetime its issuer stated (`max_hold_s`,
-    /// default 86,400 = today's MAX_REFRESH_SECS, auth-oauth mint/mod.rs:46-48, applied at :278; 60..=604,800),
+    /// default 86,400, 60..=604,800),
     /// so a revoked token is not presented for the process's life.
     pub max_hold_s: u32,
 }

@@ -6,8 +6,8 @@
 //! A door-era auth row stated the operator credential in its Statement (`operator_principal`); a MIN-3 auth image
 //! states it in its describe answer (`auth::FB_OPERATOR`). The start stage's image prepare publishes one claim per
 //! admitted auth image that sets the bit, and every judgement of the operator (process start, `--validate`, the
-//! restart check) reads them beside the door rows' claims. Without this the linked `admin-tokens` image, once it
-//! moved to MIN-3 (bd0105a0e9), was no operator, so `admin_auth: [admin-tokens]` had none (D-OPERATOR).
+//! restart check) reads them beside the door rows' claims. Without this a linked operator auth image, once it
+//! moved to MIN-3 (bd0105a0e9), was no operator, so an `admin_auth` chain naming it had none (D-OPERATOR).
 //!
 //! The MIN-3 auth describe carries no principal item, so a native operator claim carries core's operator principal,
 //! [`NATIVE_OPERATOR_PRINCIPAL`]: the id the first-party operator image answers as its `ID_SUBJECT` and the one
@@ -18,7 +18,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwapOption;
 use busbar_contract::auth_calls::{OperatorClaim, OperatorClaims};
 
-/// The principal a native operator claim carries (the door-era admin-tokens row's stated `operator_principal`).
+/// The principal a native operator claim carries (the door-era operator auth row's stated `operator_principal`).
 pub(crate) const NATIVE_OPERATOR_PRINCIPAL: &str = "admin";
 
 /// The published native operator claims: one per process ([`NATIVE`]).

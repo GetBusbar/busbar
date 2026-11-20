@@ -1285,7 +1285,7 @@ async fn run(
         core: root::min3_listener_plan::core_lines(&app, &served).into(),
     };
     // THE ADMIN PLANE'S ORDER (deletion plan E5): the auth instances opened in `min3_boot::finish`
-    // (admin-tokens among them), the admin chain installed above (`min3_admin_auth::install`), and
+    // (the operator auth instances among them), the admin chain installed above (`min3_admin_auth::install`), and
     // only now the listener slots assembled over that chain. Nothing binds until the end of `run`.
     let slots = listener_plan
         .assemble(&app, &served, &owners)

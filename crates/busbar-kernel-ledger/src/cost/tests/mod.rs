@@ -35,6 +35,27 @@ pub(crate) const OUTPUT: &str = "output";
 pub(crate) const CACHE_READ: &str = "cache_read";
 pub(crate) const CACHE_WRITE: &str = "cache_write";
 
+/// One lane's configured units for the four classes the older release priced, in nano-units per
+/// unit: the lane form [`RateCard::from_config`] takes, with every one of the four named.
+pub(crate) fn units4(
+    input: Option<u64>,
+    output: Option<u64>,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+) -> Vec<(&'static str, Option<u64>)> {
+    vec![
+        (INPUT, input),
+        (OUTPUT, output),
+        (CACHE_READ, cache_read),
+        (CACHE_WRITE, cache_write),
+    ]
+}
+
+/// [`units4`] with every class configured at zero.
+pub(crate) fn zero4() -> Vec<(&'static str, Option<u64>)> {
+    units4(Some(0), Some(0), Some(0), Some(0))
+}
+
 /// The plain line form the read-time derivation takes.
 pub(crate) fn lines(entries: &[(&'static str, u64)]) -> Vec<UsageLine> {
     entries

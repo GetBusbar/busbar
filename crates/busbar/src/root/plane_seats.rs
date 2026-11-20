@@ -533,6 +533,9 @@ pub(crate) type SectionPoolsByInstance =
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConfiguredSectionPool {
     pub(crate) pool: SectionPool,
+    /// Each member's core-owned tier, in `pool.members`' order ([`pool_members`]): the walk offers
+    /// the lowest tier first, so a pool that writes no tier is walked in its declared order.
+    pub(crate) tiers: Vec<u32>,
     pub(crate) breaker: Option<busbar_kernel::config::BreakerCfg>,
 }
 
@@ -575,8 +578,7 @@ fn pools_of(
         let Some(name) = name.as_str() else {
             continue;
         };
-        let members =
-            pool_members(pool).map_err(|e| format!("{instance}: pool '{name}': {e}"))?;
+        let members = pool_members(pool).map_err(|e| format!("{instance}: pool '{name}': {e}"))?;
         let fallback = pool
             .get(super::door_steps::ON_EXHAUSTED_KEY)
             .and_then(|on| on.get(super::door_steps::FALLBACK_POOL_KEY))
@@ -724,6 +726,11 @@ fn extend_sections(
         .collect())
 }
 
+/// A section pool's listed member reads as the same registration target as on the seat's own
+/// registration walk. An unlisted pair is left to `registrations` (which refuses it).
+fn section_targets(
+    instance: &str,
+    registrations: Targets,
     sections: Arc<BTreeMap<String, SectionPool>>,
 ) -> Targets {
     let instance = instance.to_owned();
@@ -1100,8 +1107,8 @@ pub(crate) fn compose(
     let sections = Arc::new(extend_sections(instance, &mut pool, configured_sections)?);
     // No kind is inferred, from the instance, the image or the seat carrying a catalog: the plane
     // states it. The kind this seat's walk judges a key under is the walk kind its routes' records
-    // state (llm `pool`: a key's `allowed_pools` is judged as 1.5.5 judged it, a restricted key
-    // reaches its pools only; MCP `mcp_server`; A2A `agent`). A seat none of whose routes walks
+    // state: a key's `allowed_<kind>s` grant is judged for that plane-declared kind, and a
+    // restricted key reaches only the members it names. A seat none of whose routes walks
     // states no kind, and only an unrestricted key passes a walk it should never start.
     let stated = routes
         .data
