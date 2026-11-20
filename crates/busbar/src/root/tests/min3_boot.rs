@@ -1325,3 +1325,82 @@ fn a_credential_filled_in_a_keyed_section_reaches_its_plane_as_a_handle_never_it
     assert_eq!(handed("mcp")["docs"]["token"], handle);
     assert_eq!(handed("mcp")["docs"]["url"], "https://tools.example/mcp");
 }
+
+/// C-DEPLOYMENT-ID (ABI-MIN3-INTERFACE §14 round 28) (a), over the boot's own bootstrap stage
+/// (`prepare_bootstrap`: the configured linked store opened by the registry walk, its id kept through
+/// `deployment_read`): before the walk no id is published, so a 2a or 2b open reads None; after it the id
+/// every 2c instance reads (`Host::deployment`) is the `busbar.deployment.v1`/`id` row the store keeps, and a
+/// second keep over that store answers the same row. The order half (2a/2b see None, the re-check and 2c see
+/// the read id) is the walk's, busbar-plugin-test c_deployment_id.rs `the_2a_and_2b_recheck_sees_the_id_before_any_2c_open`.
+/// The published id is process-wide and keep-once, so the arm runs in a fresh process of this binary.
+#[tokio::test(flavor = "multi_thread")]
+async fn step_2b_reads_none_and_2c_reads_the_stored_id() {
+    use busbar_plugin_abi::host_side::host_vt::vt;
+    const CHILD: &str = "BUSBAR_C_DEPLOYMENT_ID_A_CHILD";
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::step_2b_reads_none_and_2c_reads_the_stored_id");
+    let witness = format!("deployment id arm entered: {test}");
+    if std::env::var(CHILD).ok().as_deref() != Some(test.as_str()) {
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture", "--test-threads=1"])
+            .env(CHILD, &test)
+            .kill_on_drop(true)
+            .output()
+            .await
+            .expect("the arm's own process starts");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains(&witness),
+            "{stdout}\n{stderr}"
+        );
+        return;
+    }
+    println!("{witness}");
+
+    let module = crate::root::test_plugins::linked_store_module();
+    let deploy = busbar_kernel::config::deploy_from_deserializer(
+        serde_json::json!({
+            "providers": {}, "auth": {"chain": []},
+            "store": {"module": module},
+            "advanced": {}
+        }),
+        &crate::root::boot::axis_test_grammar(),
+    )
+    .expect("the store-only document parses");
+    let cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the store-only document resolves");
+    let process = fixture::resources().expect("the test process resources");
+    let images = super::super::boot::images::fixture(process, &PluginsCfg::default())
+        .expect("the linked images");
+    assert_eq!(vt::deployment().0, [0; 16], "no id before the walk");
+    let (_ready, startup) = prepare_bootstrap(
+        tokio::runtime::Handle::current(),
+        process,
+        images,
+        &cfg,
+        Guard::from_config(&cfg.destinations()).expect("the guard"),
+        false,
+    )
+    .await
+    .expect("the bootstrap stage walks")
+    .expect("the configured store is a MIN-3 image");
+    let published = vt::deployment().0;
+    assert_ne!(
+        published, [0; 16],
+        "the walk publishes the id before any 2c open"
+    );
+    let core = startup
+        .store()
+        .expect("the walk admitted the configured store");
+    let kept = BootIdentity::new(core)
+        .expect("the boot identity over the admitted store")
+        .keep_deployment_id()
+        .await
+        .expect("the store keeps the id");
+    assert_eq!(
+        deployment_bytes(&kept),
+        Ok(published),
+        "a 2c instance reads exactly the id the store keeps"
+    );
+}
