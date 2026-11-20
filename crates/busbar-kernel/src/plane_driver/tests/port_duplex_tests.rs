@@ -1023,6 +1023,64 @@ fn a_dialed_session_writes_an_empty_frame_that_states_no_route() {
     );
 }
 
+/// PROOF-093-F:124 (cut-root/TESTS.tsv:393, owed by P095): a reply whose taker is bounded (a nested
+/// child's reply, `NEST_REPLY_MAX`: `root/native_nests.rs` `Reply` takes nothing past its bound,
+/// proven by root `tests/native_nests.rs` `reply_bound_covers_headers_and_body_and_cannot_recover_after_overflow`)
+/// stops its producer at that bound: once the taker refuses a piece, the engine asks the far end for
+/// nothing more and feeds the plane nothing more, so the rest of the reply is never read, let alone
+/// collected whole.
+#[test]
+fn a_nested_declared_length_reply_stops_its_producer_at_the_existing_bound() {
+    let ran = Session::new(
+        Vec::new(),
+        vec![
+            vec![It::Respond(200), It::Header("content-length", b"5")],
+            vec![It::Msg(BINARY, b"1")],
+            vec![It::Msg(BINARY, b"2")],
+            vec![It::Msg(BINARY, b"3")],
+            vec![It::Msg(BINARY, b"4")],
+            vec![It::Msg(BINARY, b"5")],
+            vec![It::End],
+        ],
+    )
+    .run_with(
+        // A reply taker that holds the head and one piece (its bound), and refuses the next.
+        |side| {
+            side.upgrade = false;
+            side.takes = Some(2);
+        },
+        |wire| {
+            *wire.chunks.lock().unwrap() = (1..=5_u8).map(|n| vec![b'0' + n]).collect();
+        },
+    );
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        ran.wire.reads.load(Ordering::SeqCst),
+        2,
+        "the far end is asked for the piece that met the bound and for nothing after it"
+    );
+    assert_eq!(
+        ran.wire.chunks.lock().unwrap().len(),
+        3,
+        "the rest of the declared reply is never read"
+    );
+    assert_eq!(
+        ran.plane
+            .handed()
+            .iter()
+            .filter(|piece| piece.0 == FROM_UPSTREAM)
+            .map(|piece| piece.2)
+            .collect::<Vec<_>>(),
+        [P_HEAD, P_BODY, P_BODY],
+        "the plane (the producer) is fed nothing past the piece its taker refused"
+    );
+    assert_eq!(
+        client_view(&ran.side_items),
+        ["head 200".to_owned(), format!("msg {BINARY} 1")],
+        "the taker holds only what fit its bound"
+    );
+}
+
 #[test]
 fn a_request_that_is_not_an_upgrade_is_never_relayed() {
     // The same plane and far end, on a client side that takes no messages (any request but an upgrade).
