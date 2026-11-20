@@ -1355,7 +1355,7 @@ trust:
     billing:                              # the upstream the section configures
       root: { mechanism: jws_issuer_key, key: "MCowBQYDK2VwAyEA..." }   # Ed25519 SubjectPublicKeyInfo, standard base64
       # fingerprint: <64 lowercase hex>   # optional: an approved document digest
-      # items: { card: { digest: <64 lowercase hex> } }   # optional: approved item digests
+      # items: ...                        # optional: approved item digests, in the shape the plane documents
 ```
 
 Each entry is `{root: {mechanism, key}, fingerprint?, items?}`. A key that is not an admitted plane's
