@@ -315,6 +315,12 @@ struct Request {
     _lease: NativeInvocationAdmission,
 }
 
+/// The grant of every pool: key access is deny by default (ARCH-DECISIONS 7), so a key that
+/// states no list reaches no walk.
+fn every_pool() -> Option<Vec<ScopeRef>> {
+    Some(vec![ScopeRef::pool(crate::plane_grants::grant::ALL_ITEMS)])
+}
+
 fn key(id: &str, allowed_scopes: Option<Vec<ScopeRef>>) -> VirtualKey {
     VirtualKey {
         id: id.into(),
@@ -432,7 +438,7 @@ async fn authenticated_route_preserves_request_and_runs_normal_verification() {
     let plane = Interactions::default();
     let host = alices_record();
     let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
-    let mut request = request(51, key("alice", None));
+    let mut request = request(51, key("alice", every_pool()));
     let mut far = Dials::default();
     let result = serve(&plane, &mut request, &resolver, &mut far).await;
     assert!(
@@ -652,7 +658,7 @@ async fn authenticated_route_anonymous_caller_scoped_lookup_is_refused_and_a_ver
         None,
         "the anonymous principal has no scope"
     );
-    let mut request_anonymous = request(60, key(anonymous, None));
+    let mut request_anonymous = request(60, key(anonymous, every_pool()));
     let mut far = Dials::default();
     let result = serve(&plane, &mut request_anonymous, &unscoped, &mut far).await;
     assert!(result.is_err(), "{result:?}");
@@ -662,7 +668,7 @@ async fn authenticated_route_anonymous_caller_scoped_lookup_is_refused_and_a_ver
     let plane = Interactions::default();
     let alice = Resolver::new(&host, None).with_principal("alice", &[]);
     assert_eq!(alice.subject(), Some(subject_scope("alice")));
-    let mut request_alice = request(61, key("alice", None));
+    let mut request_alice = request(61, key("alice", every_pool()));
     let result = serve(&plane, &mut request_alice, &alice, &mut far).await;
     assert!(
         matches!(&result, Err(SessionError::AdmissionRefused(refusal)) if refusal.status == 402),
@@ -689,7 +695,7 @@ async fn authenticated_route_anonymous_caller_reads_its_own_handles_record() {
         ..Records::default()
     };
     let resolver = Resolver::new(&host, None).with_principal(anonymous, &[]);
-    let mut request = request(62, key(anonymous, None));
+    let mut request = request(62, key(anonymous, every_pool()));
     let mut far = Dials::default();
     let result = serve(&plane, &mut request, &resolver, &mut far).await;
     assert!(
@@ -759,7 +765,7 @@ async fn authenticated_route_a_verified_callers_handle_leaves_her_scope_her_own(
     };
     let host = alices_record();
     let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
-    let mut request = request(64, key("alice", None));
+    let mut request = request(64, key("alice", every_pool()));
     let mut far = Dials::default();
     let result = serve(&plane, &mut request, &resolver, &mut far).await;
     assert!(
