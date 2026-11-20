@@ -132,12 +132,26 @@ pub trait ClockWork: Send + Sync {
     fn beat(&self, now: std::time::SystemTime) -> Option<ClockJob>;
 }
 
+/// Every owner's clock work, held weakly: work its owner lets go of leaves on the next beat.
+static CLOCK_WORK: std::sync::Mutex<Vec<std::sync::Weak<dyn ClockWork>>> =
+    std::sync::Mutex::new(Vec::new());
+
 pub fn on_clock(work: std::sync::Weak<dyn ClockWork>) {
-    crate::oauth_as::seam::hold_clock_work(work);
+    let mut held = CLOCK_WORK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    held.retain(|w| w.strong_count() > 0);
+    held.push(work);
 }
 
 pub fn beat(now: std::time::SystemTime) -> Vec<ClockJob> {
-    let live = crate::oauth_as::seam::clock_work();
+    let live: Vec<std::sync::Arc<dyn ClockWork>> = {
+        let mut held = CLOCK_WORK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.retain(|w| w.strong_count() > 0);
+        held.iter().filter_map(std::sync::Weak::upgrade).collect()
+    };
     live.iter().filter_map(|w| w.beat(now)).collect()
 }
 
