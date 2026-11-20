@@ -2196,6 +2196,18 @@ fn validate_and_boot_refuse_an_off_curve_publisher_key() {
 /// `private_key` is not a key and `pair.txt` a well-formed `client_id:client_secret` pair.
 #[cfg(linked_section_pools)]
 fn validate_lane(tag: &str, api_key: &str, style: &str, extra: &str) -> (i32, String) {
+    let dir = lane_fixture(tag, api_key, style, extra, "");
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = format!("stdout={stdout} stderr={stderr}");
+    assert_no_lane_credential(&out);
+    (code, out)
+}
+
+/// The lane's fixture directory: `stamp` is written first (`config_version: 1\n` makes a stamped 1.6 boot, which
+/// converts nothing; empty = a 1.5.5 document).
+#[cfg(linked_section_pools)]
+fn lane_fixture(tag: &str, api_key: &str, style: &str, extra: &str, stamp: &str) -> PathBuf {
     let dir = fixture_dir(tag);
     // `error_map` is required on a written catalog entry (the llm plane's D_PROVIDER_SCHEMA).
     std::fs::write(
@@ -2217,7 +2229,7 @@ fn validate_lane(tag: &str, api_key: &str, style: &str, extra: &str) -> (i32, St
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            "listen: \"127.0.0.1:0\"\nadmin_listen: \"127.0.0.1:0\"\n\
+            "{stamp}listen: \"127.0.0.1:0\"\nadmin_listen: \"127.0.0.1:0\"\n\
              listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
              admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
              auth: {{ chain: [] }}\nstore: {{module: memory}}\nproviders:\n  mock:\n    \
