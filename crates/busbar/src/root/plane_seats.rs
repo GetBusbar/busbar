@@ -763,11 +763,18 @@ fn extend_sections(
                     "{instance}{}{member}",
                     busbar_kernel::governance::PLANE_LANE_SEP
                 );
-                Some(busbar_kernel_egress::Member::new(
-                    walked.destination,
-                    lane,
-                    1,
-                ))
+                let mut walked = busbar_kernel_egress::Member::new(walked.destination, lane, 1);
+                // The member's configured tier, read off its declared position.
+                walked.tier = sections.get(name.as_str()).map_or(0, |declared| {
+                    declared
+                        .pool
+                        .members
+                        .iter()
+                        .position(|listed| listed == member)
+                        .and_then(|at| declared.tiers.get(at).copied())
+                        .unwrap_or(0)
+                });
+                Some(walked)
             })
             .collect();
         let mut pool = busbar_kernel_egress::Pool::new(name, members);
