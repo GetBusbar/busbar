@@ -296,3 +296,7 @@ async fn exchange<P: Reply>(
 #[cfg(test)]
 #[path = "../tests/need_exchange_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/fetch_carried.rs"]
+mod carried_tests;

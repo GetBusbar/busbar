@@ -1536,6 +1536,20 @@ impl NativeConnection {
         take_from(one, buf)
     }
 
+    /// The test's framer in place of the session `begin` makes, its statement acted on as `begin_session`
+    /// acts on `begin`'s (a FETCH carried by a test-double transport).
+    #[cfg(test)]
+    pub(crate) fn framed_by(
+        &mut self,
+        answer: fn(
+            crate::framed_stream::session::Call<'_>,
+            &mut dyn FnMut(busbar_ports::transport::TransportOut<'_>),
+        ),
+    ) -> Result<(), NativeFailure> {
+        self.session = Some(TransportConn::lean(answer, false, Instant::now()));
+        self.apply_last().map(|_| ())
+    }
+
     /// `stream`'s [`Stream::last_text`]: the kind of the message its body piece last handed up belongs to.
     /// `None` on a byte stream, before any body piece, and for a stream the connection no longer has.
     pub(crate) fn message_text(&self, stream: u64) -> Option<bool> {
