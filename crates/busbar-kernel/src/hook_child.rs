@@ -92,7 +92,7 @@ pub fn check_grant(hook: &str, grant: &Grant, planes: &dyn ServingPlanes) -> Res
             grant.plane
         ));
     };
-    if !members.iter().any(|m| *m == grant.target_binding) {
+    if !members.contains(&grant.target_binding) {
         return Err(format!(
             "{at}.target_binding `{}` is no member the route `{} {}` can reach",
             grant.target_binding, grant.operation, grant.target

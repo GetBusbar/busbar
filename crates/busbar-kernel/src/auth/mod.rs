@@ -1228,7 +1228,8 @@ async fn run_admin_chain(
                 carried.denial = Some(reason);
                 return (ChainVerdict::Denied, None);
             }
-            KeysAdmin::Identified(verdict, core) => {
+            KeysAdmin::Identified(identified) => {
+                let (verdict, core) = *identified;
                 if admin_sender_constraint::downgraded(app, crate::config::KEYS_MODULE, headers) {
                     return (ChainVerdict::Denied, None);
                 }
@@ -1384,7 +1385,7 @@ pub(crate) enum KeysAdmin {
     Refused(&'static str),
     /// A live key holding an `admin` grant: identified as `key:<id>`, the key riding along, with
     /// the verified token's evidence a native admin request is prepared from.
-    Identified(ChainVerdict, native_keys::CoreKey),
+    Identified(Box<(ChainVerdict, native_keys::CoreKey)>),
 }
 
 async fn external_admin_module(
