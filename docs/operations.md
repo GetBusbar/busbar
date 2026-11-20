@@ -141,13 +141,13 @@ the timing feature). Launch variables 1.5.5 read are converted at start, each na
 **Worker threads.** The request path is CPU-bound (parse, translate, serialize), so throughput
 scales with data-plane workers. On unix each worker is a **pinned single-threaded runtime with its
 own `SO_REUSEPORT` listener** on the data port, and the kernel spreads accepted connections across
-them; the admin plane and background tasks run on a separate control-runtime thread. The count is
-read once at start: `BUSBAR_WORKER_THREADS`, else
-[`advanced.worker_threads`](configuration.md#advancedworker_threads), else `TOKIO_WORKER_THREADS`,
-else **one worker per CPU core the process may use** (`available_parallelism`, which follows the
-process's CPU affinity and cpuset and, on Linux, the container's CPU limit). Each worker carries a
+them; the admin plane and background tasks run on a separate control-runtime thread. The count is not
+a setting: Busbar runs **one worker per CPU core the process may use** (`available_parallelism`,
+which follows the process's CPU affinity and cpuset and, on Linux, the container's CPU limit).
+`advanced.worker_threads`, `BUSBAR_WORKER_THREADS` and `TOKIO_WORKER_THREADS` are ignored with one
+warning ([BUSBAR-3029](diagnostics.md)). Each worker carries a
 thread stack and, on glibc, its own malloc arena, so idle memory grows slowly with the count; for a
-footprint-sensitive sidecar give the container a CPU limit of 1 or 2, or set the count. The workers
+footprint-sensitive sidecar give the container a CPU limit of 1 or 2. The workers
 are threads named `busbar-core-0` … `busbar-core-N-1`, and `ss -tlnp` shows N listen sockets on the
 data port.
 
