@@ -1336,8 +1336,9 @@ fn pool_member_map_without_a_name_is_refused() {
     );
 
     // The kernel's own read of a pool member holds the same: a mapping with no `model` is no member.
-    let member = busbar_contract::yaml::from_str::<busbar_kernel::config::PoolMember>("weight: 3\n")
-        .expect_err("a member mapping with no `model` is refused");
+    let member =
+        busbar_contract::yaml::from_str::<busbar_kernel::config::PoolMember>("weight: 3\n")
+            .expect_err("a member mapping with no `model` is refused");
     assert!(member.to_string().contains("model"), "{member}");
 
     let read = read_pools(

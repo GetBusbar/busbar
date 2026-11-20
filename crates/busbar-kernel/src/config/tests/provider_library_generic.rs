@@ -266,7 +266,10 @@ fn v155_entry_loads_unchanged() {
         text(&c, "core", "url").as_deref(),
         Some("https://vertex.example/v1")
     );
-    let credential = c.credential.as_ref().expect("api_key is the binding's credential");
+    let credential = c
+        .credential
+        .as_ref()
+        .expect("api_key is the binding's credential");
     assert_eq!(
         credential.get("env").and_then(|v| v.as_str()),
         Some("SA_KEY")
@@ -277,7 +280,10 @@ fn v155_entry_loads_unchanged() {
         Some("svc@example")
     );
     for key in ["api_key", "subject", "auth", "base_url"] {
-        assert!(c.plane.get(&key).is_none(), "`{key}` never reaches the plane");
+        assert!(
+            c.plane.get(&key).is_none(),
+            "`{key}` never reaches the plane"
+        );
     }
     assert_eq!(text(&c, "plane", "protocol").as_deref(), Some("gemini"));
 

@@ -17,8 +17,9 @@
 //!   block (it absorbs busbar-contract's `plane_agnostic_auth`, whose plane words S2 now covers everywhere);
 //! - S5 abi-kind-neutral: the plane kind's ABI items carry no authn word outside the `retired {}` list;
 //! - S6 one-authn-impl: a chain runner (`run_chain*`) is called only from `busbar-kernel/src/auth/native_*`.
-//! - S11 one-arrival: outside the loader's image-arrival code (archive fetch, unpacking, signature check), no
-//!   branch (`if`, `while`, `match` and its guards, `matches!`) reads whether a plugin was linked or dropped in
+//! - S11 one-arrival: outside the loader's image-arrival code (admission and image identity, archive fetch,
+//!   unpacking, signature check), no branch (`if`/`while` conditions incl. `let` patterns, `match` scrutinee,
+//!   arms and guards, `matches!`) reads whether a plugin was linked or dropped in
 //!   (owner, ONE-PATH.md: "core <> 7 kinds <> drop in or compiled in (same thing)").
 //!
 //! Over a plugin repository (`plugin-boundary <repo-dir>`, run from the plugin's CI):
@@ -755,9 +756,11 @@ impl<'ast> Visit<'ast> for ChainCalls {
 
 /// The words of an image's arrival (owner, ONE-PATH.md: "drop in or compiled in (same thing)").
 const ARRIVAL_WORDS: [&str; 5] = ["linked", "dropped_in", "drop_in", "dropin", "compiled_in"];
-/// The loader's image-arrival code (archive fetch, unpacking and signature check): the only place that may
+/// The loader's image-arrival code (admission and image identity: `admit.rs` with `Signer`/`Image`; archive fetch,
+/// unpacking and signature check): the only place that may
 /// tell a linked image from a dropped-in one. A path, or a directory prefix ending in `/`.
-const ARRIVAL_CODE: [&str; 5] = [
+const ARRIVAL_CODE: [&str; 6] = [
+    "crates/plugin-loader/src/admit.rs",
     "crates/plugin-loader/src/fetch.rs",
     "crates/plugin-loader/src/tarball.rs",
     "crates/plugin-loader/src/verification.rs",
@@ -772,9 +775,9 @@ struct ArrivalBranches {
 
 impl ArrivalBranches {
     /// A branch whose condition reads an arrival word (an identifier, a field, a method or a literal).
-    fn condition(&mut self, expr: &Expr, site: &str) {
+    fn condition(&mut self, tokens: TokenStream, site: &str) {
         let mut text = Vec::new();
-        live_tokens(expr.to_token_stream(), &mut text);
+        live_tokens(tokens, &mut text);
         for (line, token) in text {
             for word in listed_in(&words_of(&token), &self.words) {
                 self.hits
@@ -798,20 +801,21 @@ impl<'ast> Visit<'ast> for ArrivalBranches {
     }
 
     fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
-        self.condition(&node.cond, "an `if`");
+        self.condition(node.cond.to_token_stream(), "an `if`");
         visit::visit_expr_if(self, node);
     }
 
     fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
-        self.condition(&node.cond, "a `while`");
+        self.condition(node.cond.to_token_stream(), "a `while`");
         visit::visit_expr_while(self, node);
     }
 
     fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
-        self.condition(&node.expr, "a `match`");
+        self.condition(node.expr.to_token_stream(), "a `match`");
         for arm in &node.arms {
+            self.condition(arm.pat.to_token_stream(), "a match arm");
             if let Some((_, guard)) = &arm.guard {
-                self.condition(guard, "a match guard");
+                self.condition(guard.to_token_stream(), "a match guard");
             }
         }
         visit::visit_expr_match(self, node);
@@ -824,13 +828,7 @@ impl<'ast> Visit<'ast> for ArrivalBranches {
             .last()
             .is_some_and(|s| s.ident == "matches")
         {
-            if let Ok(scrutinee) = node.parse_body_with(|input: ParseStream| {
-                let scrutinee: Expr = input.parse()?;
-                let _: TokenStream = input.parse()?;
-                Ok(scrutinee)
-            }) {
-                self.condition(&scrutinee, "`matches!`");
-            }
+            self.condition(node.tokens.clone(), "`matches!`");
         }
         visit::visit_macro(self, node);
     }

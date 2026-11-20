@@ -198,7 +198,12 @@ fn walk_one(far: Scripted, deadline: Option<std::time::Instant>) -> Vec<u8> {
     while let Some(member) = finish(members.next(&Wants::default())) {
         match finish(send.open(&member, exchange())) {
             Ok(mut open) => {
-                caller.extend(read_out(&mut open.rest).unwrap_or_default());
+                // What reached the caller before a cut stays delivered.
+                while let Ok(Some(chunk)) = finish(open.rest.next()) {
+                    if let Chunk::Body(bytes) = chunk {
+                        caller.extend_from_slice(&bytes);
+                    }
+                }
                 return caller;
             }
             Err(SendFailed) => continue,

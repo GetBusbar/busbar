@@ -8,11 +8,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use super::fleet::vocabulary_findings;
 use super::boundary::{
     declares_fs_need, listed_in, lock_findings, normalize, scan_core, scan_plugin_repo, words_of,
     Vocab,
 };
+use super::fleet::vocabulary_findings;
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core-scan")
@@ -134,10 +134,25 @@ fn core_scan_a_vocabulary_word_is_claimed_once_and_never_core_s() {
 
 #[test]
 fn core_scan_the_real_registry_declares_a_clean_vocabulary() {
-    let yaml = std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
-    assert!(vocabulary_findings(&yaml).is_empty(), "{:#?}", vocabulary_findings(&yaml));
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    assert!(
+        vocabulary_findings(&yaml).is_empty(),
+        "{:#?}",
+        vocabulary_findings(&yaml)
+    );
     let vocab = Vocab::new(&yaml, "");
-    for word in ["llm", "mcp", "a2a", "streams", "decisions", "pools", "tools", "agents", "sigv4"] {
+    for word in [
+        "llm",
+        "mcp",
+        "a2a",
+        "streams",
+        "decisions",
+        "pools",
+        "tools",
+        "agents",
+        "sigv4",
+    ] {
         assert!(vocab.concept.contains_key(word), "{word}");
     }
 }
@@ -264,14 +279,17 @@ fn core_scan_s6_finds_a_second_chain_runner() {
 
 #[test]
 fn core_scan_s11_finds_core_branching_on_a_linked_image() {
-    let found = core("s11_branch_on_linked", "bad");
+    let found = core("s11_branch_on_arrival", "bad");
     assert_eq!(
         at(&found, "(S11 one-arrival)"),
-        ["crates/busbar-kernel/src/admission.rs:5"],
+        [
+            "crates/busbar/src/root/native_operator.rs:6",
+            "crates/busbar-kernel/src/admission.rs:5"
+        ],
         "{found:#?}"
     );
     // The twin asks the same question inside the loader's signature check, and counts dropped rows.
-    clean(&core("s11_branch_on_linked", "good"));
+    clean(&core("s11_branch_on_arrival", "good"));
 }
 
 #[test]
