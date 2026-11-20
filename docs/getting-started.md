@@ -56,7 +56,7 @@ container images. On ARM Linux there are two builds; the table in
 
 ## Next steps
 
-- [Configuration](configuration.md) and [config at a glance](config-at-a-glance.md).
+- [Configuration](configuration.md) and [config at a glance](https://getbusbar.com/docs/config-at-a-glance/).
 - [Architecture](architecture.md): how a request flows through Busbar.
 - [Operations](operations.md): listeners, TLS, health, shutdown and backup.
 - [Verify a release](verify.md) before you run it in production.

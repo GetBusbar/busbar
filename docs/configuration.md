@@ -62,7 +62,6 @@ Both files support `${VAR}` environment interpolation before YAML is parsed. A m
   - [`outbound.tls`](#advancedtls)
   - [`providers_file`](#providers_file)
   - [`log`](#log)
-- [Migrating a 1.4.x config](#migrating-a-14x-config)
 - [Reserved names](#reserved-names)
 - [Minimal working example](#minimal-working-example)
 - [Full annotated example](#full-annotated-example)
@@ -412,7 +411,7 @@ Certs/keys are loaded once at startup; any missing or unparseable file is a fata
 startup error naming the file. ALPN offers `h2, http/1.1`: a client that offers h2 speaks
 HTTP/2, one that offers only http/1.1 is served HTTP/1.1. Rotate certs by replacing
 the files and restarting. Full operational guide:
-[`operations.md`](operations.md#inbound-tls--mutual-tls-mtls).
+[Inbound TLS and mutual TLS](tls.md).
 
 ### Listeners without TLS
 
@@ -2252,21 +2251,6 @@ log: info,busbar::request=debug
 
 ---
 
-## Migrating a 1.4.x config
-
-The config format is an operator artifact outside the SemVer freeze; it changed shape in 1.5.0
-WITH tooling:
-
-1. Upgrade to 1.5.5 first, then start 1.6.0 on the result: the first boot mechanically converts every
-   deterministic change and reports where a human must decide. The loudest warning: every `allowed_pools: []` occurrence, whose meaning FLIPPED
-   (it used to mean all pools, it now means NO pools).
-2. Review the TODO/WARNING items, then `busbar --validate` the result.
-3. Re-mint every virtual key (`POST /api/v1/admin/keys`): 1.4.x bearer secrets and static
-   `client_tokens` no longer authenticate. Keys are signed tokens that expire (default 90
-   days).
-
-Booting a 1.x config directly REFUSES with a named error that says to go through 1.5.5 first; nothing from
-1.x can boot-and-silently-flip semantics.
 ## Fixed engine resource budgets
 
 These limits are engine constants, not configuration keys. All framed listeners

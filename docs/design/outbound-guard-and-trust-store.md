@@ -3,7 +3,7 @@
 > **HISTORICAL DESIGN RECORD (2026-11-12). This is not the shipped contract.** It is kept as the
 > record of how the outbound destination guard and the TLS trust store were designed. Where it
 > differs from busbar 1.6.0, 1.6.0 wins: the shipped configuration surface and error codes are in
-> [the configuration reference](../config-at-a-glance.md) and [the diagnostics catalog](../diagnostics.md).
+> [the configuration reference](../configuration.md) and [the diagnostics catalog](../diagnostics.md).
 > In particular: the `plaintext: true` destination row is deleted (transport security is
 > `insecure_transport`); there is no `busbar --migrate-config` (the first-boot migration is described
 > in [the migration guide](../migration-1.6.md)); `advanced.allow_destinations` is being replaced by a
