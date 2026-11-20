@@ -107,10 +107,9 @@ impl Drop for Upstream {
 /// The rate card entry pricing [`MODEL`] per token, every declared class at the figure 1.5.5
 /// billed it at (`common::llm_card`).
 fn rate_card() -> Value {
-    let units = busbar_contract::json::parse_value(
-        common::llm_card::units_json(2000, 8000).as_bytes(),
-    )
-    .expect("the card's units are JSON");
+    let units =
+        busbar_contract::json::parse_value(common::llm_card::units_json(2000, 8000).as_bytes())
+            .expect("the card's units are JSON");
     json!({ MODEL: { "units": units } })
 }
 
