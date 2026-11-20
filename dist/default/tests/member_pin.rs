@@ -285,11 +285,7 @@ struct Seat {
 
 /// The registrations `members` (name -> registration) of one plane instance, owned by `owner`, composed with their
 /// identities resolved through `custody`; each member's anchors are sealed exactly as the seat composed them.
-fn seat(
-    owner: u64,
-    members: Value,
-    custody: &dyn busbar_contract::secret::SecretResolve,
-) -> Seat {
+fn seat(owner: u64, members: Value, custody: &dyn busbar_contract::secret::SecretResolve) -> Seat {
     let pool = compose(members, custody).expect("the seat composes");
     let harness = Harness::admit_linked(&busbar_transport_http::PLUGIN, FakeNeeds::new())
         .expect("the linked http image admits");
@@ -410,7 +406,8 @@ fn url(addr: SocketAddr) -> String {
     format!("https://{addr}/agent")
 }
 
-/// LEDGER S-R6: two pinned, rooted members at one mutual-TLS far end. The member holding a client identity presents
+/// LEDGER S-R6: two pinned, rooted members at one mutual-TLS far end. The member whose registration names a client
+/// identity (resolved through custody when the seat composes) presents
 /// exactly that certificate, and its request is served; the member holding none presents none (never its
 /// neighbour's), the far end refuses it at the handshake, and no request byte reaches it.
 #[test]
@@ -500,27 +497,56 @@ fn a_member_pin_naming_another_key_refuses_the_far_end_even_with_a_client_identi
     );
 }
 
-/// A registration naming a `tls.client_identity` is refused whole when the seat composes, naming the member and the
-/// key: the seat never composes a member whose configured identity it would not present (never silently dropped).
+/// A pinned registration naming a `tls.client_identity` composes with exactly that identity in its route's anchors,
+/// beside its pin and its root (never silently dropped); the same registration whose reference custody cannot
+/// resolve is refused whole when the seat composes, naming the member and the key, never the reference's source nor
+/// custody's own text.
 #[test]
-fn a_member_pin_registration_naming_a_client_identity_is_refused_whole_never_dropped() {
+fn a_member_pin_registration_carries_its_client_identity_and_one_custody_cannot_resolve_is_refused_whole(
+) {
     let pki = Pki::new("Member Root");
     let leaf = pki.leaf("member.example", "member leaf");
-    let split = busbar_kernel::upstreams::declared(
-        INSTANCE,
-        &json!({"members": {"member": {"url": "https://member.example/", "tls": {
-            "trust": pki.ca.pem.as_str(),
-            "pin_spki": [leaf.pin_hex.as_str()],
-            "client_identity": {"module": "file", "settings": {"path": "/run/secrets/client.pem"}},
-        }}}}),
-        MEMBERS,
-        &busbar_kernel::plugin_config::upstream_anchor,
-    )
-    .expect("the registration is admitted: its identity is a secret reference");
-    let why = SeatPool::of(INSTANCE, &split.definitions)
+    let clients = Pki::new("Client Root");
+    let client = clients.leaf("busbar.client", "busbar client");
+    let members = json!({"member": {"url": "https://member.example/", "tls": {
+        "trust": pki.ca.pem.as_str(),
+        "pin_spki": [leaf.pin_hex.as_str()],
+        "client_identity": identity_ref(),
+    }}});
+
+    let pool = compose(members.clone(), &custody(Some(&client))).expect("the seat composes");
+    let anchors = &pool
+        .routes
+        .values()
+        .next()
+        .expect("the registration's route")
+        .anchors;
+    let presented = anchors
+        .client_identity
+        .as_ref()
+        .expect("the registration's identity is carried to its route");
+    assert_eq!(
+        presented.cert_chain,
+        vec![client.der.clone()],
+        "exactly the registration's own certificate chain"
+    );
+    assert!(
+        anchors.key_pin.is_some(),
+        "the pin is kept beside the identity"
+    );
+    assert_eq!(
+        anchors.extra_anchors,
+        vec![pki.ca.der.clone()],
+        "the member root is kept beside the identity"
+    );
+
+    let why = compose(members, &custody(None))
         .err()
-        .expect("a member whose identity the seat cannot present is refused");
-    assert!(why.contains("upstreams.member"), "{why}");
-    assert!(why.contains("tls.client_identity"), "{why}");
-    assert!(!why.contains("/run/secrets/client.pem"), "{why}");
+        .expect("a member whose identity cannot be resolved is refused");
+    assert!(
+        why.contains("upstreams.member.tls.client_identity"),
+        "{why}"
+    );
+    assert!(!why.contains(IDENTITY_PATH), "{why}");
+    assert!(!why.contains(UNAVAILABLE), "{why}");
 }
