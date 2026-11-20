@@ -156,3 +156,195 @@ impl RequestRoutes {
         }
     }
 }
+
+/// A group's `on_exhausted:` setting and, inside it, the group it falls back to: core's group
+/// settings (`docs/configuration.md` "Reserved settings Busbar owns").
+const ON_EXHAUSTED_KEY: &str = "on_exhausted";
+const FALLBACK_KEY: &str = "fallback_pool";
+
+/// One member group as the operator wrote it where its plane declares its groups: what its walk
+/// and its request admission read ([`SectionPool`]) and each member's core-owned tier, in
+/// `pool.members`' order (the walk offers the lowest tier first; a group that writes no tier is
+/// walked in its written order).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeclaredGroup {
+    pub pool: SectionPool,
+    pub tiers: Vec<u32>,
+}
+
+/// THE ONE READER of a plane's member groups (ONE-PATH step 5, every plane alike; D_GROUP_PATH).
+/// `block` is the plane's whole root block, `group_paths` its D_GROUP_PATH pointers and
+/// `upstream_paths` its D_UPSTREAM_PATH pointers (RFC 6901, each ending in its only `*`). A plane
+/// that declares no group path keeps its groups under the block's reserved `pools:` word.
+///
+/// At each path, an entry that writes `members` is a group; any other entry is the plane's own
+/// setting, as is the key leading to the plane's registrations and, at the block's top level, each
+/// of core's reserved words. Core holds no key the plane chose: the plane said where its groups sit.
+///
+/// # Errors
+/// A pointer that is not `*`-final, a name two group paths both hold, a `members` that is no list,
+/// a member naming no entry, or a tier that is no `u32`: each refused naming where it is written
+/// (skipping it would load a group whose walk reaches less than the operator wrote).
+pub fn declared_groups(
+    block: &busbar_contract::yaml::Value,
+    group_paths: &[&str],
+    upstream_paths: &[&str],
+) -> Result<BTreeMap<String, DeclaredGroup>, String> {
+    use busbar_contract::section::{PLANE_RESERVED_WORDS, POOL_MEMBERS_KEY, RESERVED_POOLS_KEY};
+    use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
+    let parents = if group_paths.is_empty() {
+        vec![vec![RESERVED_POOLS_KEY.to_owned()]]
+    } else {
+        group_paths
+            .iter()
+            .map(|pointer| {
+                pointer_parent(pointer).ok_or_else(|| {
+                    format!("group path `{pointer}` is no RFC 6901 pointer ending in its only `*`")
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let registrations: Vec<Vec<String>> = upstream_paths
+        .iter()
+        .filter_map(|pointer| pointer_parent(pointer))
+        .collect();
+    let mut groups = BTreeMap::new();
+    for parent in &parents {
+        let Some(entries) = parent
+            .iter()
+            .try_fold(block, |node, token| node.as_mapping()?.get_key(token.as_str()))
+            .and_then(Value::as_mapping)
+        else {
+            continue;
+        };
+        // The key below this path that leads to the plane's registrations is no group.
+        let leads_to_registrations = |name: &str| {
+            registrations.iter().any(|registration| {
+                registration.len() > parent.len()
+                    && registration.starts_with(parent)
+                    && registration[parent.len()] == name
+            })
+        };
+        for (name, entry) in entries {
+            let Some(name) = name.as_str() else {
+                continue;
+            };
+            if (parent.is_empty() && PLANE_RESERVED_WORDS.contains(&name))
+                || leads_to_registrations(name)
+                || entry.get(POOL_MEMBERS_KEY).is_none()
+            {
+                continue;
+            }
+            let at = format!("{}/{}", pointer_text(parent), escaped(name));
+            let group = declared_group(entry).map_err(|why| format!("{at}: {why}"))?;
+            if groups.insert(name.to_owned(), group).is_some() {
+                return Err(format!(
+                    "{at}: group `{name}` is held by two of the plane's group paths"
+                ));
+            }
+        }
+    }
+    Ok(groups)
+}
+
+/// One group's members (a name, or `{name, tier}`; a 1.5.5 entry's `{model, ..}` names its entry
+/// the same way), its fallback, whether it is member-granted and its members' tiers.
+fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup, String> {
+    use busbar_contract::section::{
+        POOL_MEMBERS_KEY, POOL_MEMBER_GRANTED_KEY, POOL_MEMBER_MODEL_KEY, POOL_MEMBER_NAME_KEY,
+        POOL_MEMBER_TIER_KEY,
+    };
+    use busbar_contract::yaml::{Value, ValueExt as _};
+    let list = entry
+        .get(POOL_MEMBERS_KEY)
+        .and_then(Value::as_sequence)
+        .ok_or_else(|| format!("`{POOL_MEMBERS_KEY}:` is no list of member names"))?;
+    let mut members = Vec::with_capacity(list.len());
+    let mut written = Vec::with_capacity(list.len());
+    for (at, member) in list.iter().enumerate() {
+        if let Some(name) = member.as_str() {
+            members.push(name.to_owned());
+            written.push(None);
+            continue;
+        }
+        let name = member
+            .get(POOL_MEMBER_NAME_KEY)
+            .or_else(|| member.get(POOL_MEMBER_MODEL_KEY))
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                format!("member {at} names no entry (expected `{POOL_MEMBER_NAME_KEY}`)")
+            })?;
+        let tier = match member.get(POOL_MEMBER_TIER_KEY) {
+            None => None,
+            Some(tier) => Some(
+                tier.as_u64()
+                    .and_then(|tier| u32::try_from(tier).ok())
+                    .ok_or_else(|| {
+                        format!(
+                            "member `{name}` has `{POOL_MEMBER_TIER_KEY}: {tier:?}`, which is no \
+                             unsigned integer that fits u32"
+                        )
+                    })?,
+            ),
+        };
+        members.push(name.to_owned());
+        written.push(tier);
+    }
+    // As written when any member writes a tier (one that writes none is at tier 0), else the
+    // written order: a group that states no tier is walked first member first.
+    let tiers = if written.iter().any(Option::is_some) {
+        written.into_iter().map(|tier| tier.unwrap_or(0)).collect()
+    } else {
+        (0..).zip(&written).map(|(at, _)| at).collect()
+    };
+    let fallback = entry
+        .get(ON_EXHAUSTED_KEY)
+        .and_then(|on| on.get(FALLBACK_KEY))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let member_granted = entry
+        .get(POOL_MEMBER_GRANTED_KEY)
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Ok(DeclaredGroup {
+        pool: SectionPool {
+            members,
+            fallback,
+            member_granted,
+        },
+        tiers,
+    })
+}
+
+/// The decoded tokens above a pointer's final `*` (RFC 6901: `~0` is `~`, `~1` is `/`), or `None`
+/// when it is no pointer ending in its only `*`.
+fn pointer_parent(pointer: &str) -> Option<Vec<String>> {
+    let mut tokens = pointer
+        .strip_prefix('/')?
+        .split('/')
+        .map(|token| {
+            let mut decoded = String::with_capacity(token.len());
+            let mut chars = token.chars();
+            while let Some(c) = chars.next() {
+                decoded.push(match c {
+                    '~' => match chars.next()? {
+                        '0' => '~',
+                        '1' => '/',
+                        _ => return None,
+                    },
+                    c => c,
+                });
+            }
+            Some(decoded)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (tokens.pop()? == "*" && !tokens.iter().any(|token| token == "*")).then_some(tokens)
+}
+
+fn escaped(token: &str) -> String {
+    token.replace('~', "~0").replace('/', "~1")
+}
+
+fn pointer_text(tokens: &[String]) -> String {
+    tokens.iter().map(|token| format!("/{}", escaped(token))).collect()
+}
