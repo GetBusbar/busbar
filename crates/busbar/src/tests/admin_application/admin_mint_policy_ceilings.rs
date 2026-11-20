@@ -2,8 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_contract::json::{self, JsonValueTrait as _};
-use std::collections::HashSet;
-use std::sync::Arc;
 
 use busbar_kernel::governance::GovState;
 
@@ -77,54 +75,16 @@ async fn proof_role_binding_mode_ceiling_bounds_a_delegated_admin() {
     });
     document["auth"]["policy"] =
         json::json!({"mint_ceilings":{"app-admin":{"binding_modes":allowed_modes}}});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
-    )
-    .await
-    .expect("the actual Store opens the configuration authority");
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("this independent actual Store binds its rate history and usage recovery");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let gov = app.governance.as_ref().expect("actual governance").clone();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
@@ -218,54 +178,16 @@ async fn proof_role_binding_mode_ceiling_bounds_a_delegated_admin_allowed() {
     });
     document["auth"]["policy"] =
         json::json!({"mint_ceilings":{"app-admin":{"binding_modes":allowed_modes}}});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
-    )
-    .await
-    .expect("the actual Store opens the configuration authority");
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("this independent actual Store binds its rate history and usage recovery");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let gov = app.governance.as_ref().expect("actual governance").clone();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
@@ -337,54 +259,16 @@ async fn proof_max_ttl_ceiling_refuses_overask_and_clamps_default() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["auth"]["policy"] = json::json!({"max_ttl":"24h"});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("this independent actual Store binds its rate history and usage recovery");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let gov = app.governance.as_ref().expect("actual governance").clone();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
@@ -449,54 +333,16 @@ async fn proof_max_ttl_ceiling_refuses_overask_and_clamps_default_default_clampe
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["auth"]["policy"] = json::json!({"max_ttl":"24h"});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("this independent actual Store binds its rate history and usage recovery");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let gov = app.governance.as_ref().expect("actual governance").clone();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
@@ -590,54 +436,16 @@ async fn proof_role_mint_ceiling_bounds_a_delegated_admin() {
         "test-scope-module": { "app-admin": { "admin_scope": "full" } },
     });
     document["auth"]["policy"] = json::json!({"mint_ceilings":{"app-admin":{"max_ttl":format!("{ROLE_TTL}s"),"allowed_pools":["pool-ok"]}}});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
-    )
-    .await
-    .expect("the actual Store opens the configuration authority");
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("this independent actual Store binds its rate history and usage recovery");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let gov = app.governance.as_ref().expect("actual governance").clone();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
@@ -734,54 +542,16 @@ async fn proof_role_mint_ceiling_bounds_a_delegated_admin_over_ttl() {
         "test-scope-module": { "app-admin": { "admin_scope": "full" } },
     });
     document["auth"]["policy"] = json::json!({"mint_ceilings":{"app-admin":{"max_ttl":format!("{ROLE_TTL}s"),"allowed_pools":["pool-ok"]}}});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
-    )
-    .await
-    .expect("the actual Store opens the configuration authority");
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("this independent actual Store binds its rate history and usage recovery");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let gov = app.governance.as_ref().expect("actual governance").clone();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
@@ -878,54 +648,16 @@ async fn proof_role_mint_ceiling_bounds_a_delegated_admin_allowed() {
         "test-scope-module": { "app-admin": { "admin_scope": "full" } },
     });
     document["auth"]["policy"] = json::json!({"mint_ceilings":{"app-admin":{"max_ttl":format!("{ROLE_TTL}s"),"allowed_pools":["pool-ok"]}}});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
-    )
-    .await
-    .expect("the actual Store opens the configuration authority");
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("this independent actual Store binds its rate history and usage recovery");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let gov = app.governance.as_ref().expect("actual governance").clone();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/admin/keys"))

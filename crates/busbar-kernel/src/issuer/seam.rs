@@ -35,6 +35,9 @@ pub struct IssuerBuild {
     /// The admin listener's origin ([`admin_origin`]), or why core cannot know it. The owner decides
     /// what an unknown origin means for the flows that need an approval page.
     pub admin_origin: Result<String, String>,
+    /// Core's at-rest keys, when it holds them (derived from `auth.signing_key`): the owner seals
+    /// any key it generates under them before it keeps it. Absent: nothing generated is kept.
+    pub custody: Option<Arc<crate::governance::at_rest::AtRestKeys>>,
 }
 
 type IssuerBuildFn = fn(IssuerBuild) -> Pin<Box<dyn Future<Output = IssuerHandle> + Send>>;

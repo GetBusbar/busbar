@@ -521,6 +521,18 @@ pub trait IntentHost: Send + Sync {
     fn entitle(&self, _identity: &[u8], _grant: &str) -> bool {
         false
     }
+    /// ENTITLE for a principal request admission admitted as the governed key `admitted` (a role-bound principal's
+    /// synthesized key, a registry key, a ticket's issuer key); `None`: the request was not admitted as a key. The
+    /// default asks [`IntentHost::entitle`] alone, so it never answers yes where `entitle` says no.
+    fn entitle_admitted(
+        &self,
+        identity: &[u8],
+        admitted: Option<&Arc<busbar_contract::records::VirtualKey>>,
+        grant: &str,
+    ) -> bool {
+        let _ = admitted;
+        self.entitle(identity, grant)
+    }
     /// JUDGE: the `DEST_*` verdict for `dest` (the answer the plane renders in its own protocol). The default is
     /// the fail-closed `DEST_INTERNAL`.
     fn judge<'a>(&'a self, _dest: &'a str, _class: u32, _flags: u32) -> BoxFut<'a, u32> {
@@ -686,6 +698,9 @@ pub struct Resolver<'h> {
     subject: Option<[u8; 32]>,
     channels: Option<&'h dyn ChannelHost>,
     principal: Option<Principal<'h>>,
+    /// The governed key request admission admitted the principal as, when it was admitted as one: what ENTITLE
+    /// judges a role-bound principal (which holds no registry key) by.
+    admitted: Option<&'h Arc<busbar_contract::records::VirtualKey>>,
     route: u32,
     pending: Option<&'h super::port_admission::Pending>,
     deadline: Option<Instant>,
@@ -735,6 +750,7 @@ impl<'h> Resolver<'h> {
             subject,
             channels: None,
             principal: None,
+            admitted: None,
             route: 0,
             pending: None,
             deadline: None,
@@ -826,6 +842,17 @@ impl<'h> Resolver<'h> {
     #[must_use]
     pub fn with_deadline(mut self, deadline: Option<Instant>) -> Self {
         self.deadline = deadline;
+        self
+    }
+
+    /// The governed key request admission admitted the request's principal as (`None`: not admitted as a key).
+    /// ENTITLE answers from it as it stands now ([`IntentHost::entitle_admitted`]).
+    #[must_use]
+    pub fn with_admitted_key(
+        mut self,
+        admitted: Option<&'h Arc<busbar_contract::records::VirtualKey>>,
+    ) -> Self {
+        self.admitted = admitted;
         self
     }
 
@@ -1180,9 +1207,10 @@ impl<'h> Resolver<'h> {
             let Intent::Entitle { check, grant } = intent else {
                 continue;
             };
-            let granted = self
-                .principal
-                .is_some_and(|p| self.host.entitle(p.identity, lent.text(*grant)));
+            let granted = self.principal.is_some_and(|p| {
+                self.host
+                    .entitle_admitted(p.identity, self.admitted, lent.text(*grant))
+            });
             let put =
                 encode_entitle_answers(reply.get_or_insert_with(Reply::new), &[(*check, granted)]);
             debug_assert!(put.is_ok(), "ENTITLE_ANS records fit a Reply");
@@ -1454,7 +1482,14 @@ impl<'h> Resolver<'h> {
             };
             let resource = lent.text(*resource);
             let granted = match self.principal {
-                Some(p) if !self.anonymous && self.host.entitle(p.identity, resource) => Some(p),
+                Some(p)
+                    if !self.anonymous
+                        && self
+                            .host
+                            .entitle_admitted(p.identity, self.admitted, resource) =>
+                {
+                    Some(p)
+                }
                 _ => None,
             };
             let issued = match granted {
@@ -2234,6 +2269,18 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             .entitlements
             .as_ref()
             .is_some_and(|e| e.check(&self.who.caller(), identity, grant))
+    }
+
+    fn entitle_admitted(
+        &self,
+        identity: &[u8],
+        admitted: Option<&Arc<busbar_contract::records::VirtualKey>>,
+        grant: &str,
+    ) -> bool {
+        self.services
+            .entitlements
+            .as_ref()
+            .is_some_and(|e| e.check_admitted(&self.who.caller(), identity, admitted, grant))
     }
 
     fn judge<'a>(&'a self, dest: &'a str, class: u32, flags: u32) -> BoxFut<'a, u32> {

@@ -289,12 +289,8 @@ pub(crate) struct Booted {
     pub(crate) config_version: u64,
     pub(crate) seats: Vec<PortSeat>,
     pub(crate) core: Arc<CoreSecrets>,
-    /// The secret kind the boot opened its secret instances into (webhook secrets resolve through it).
-    pub(crate) secrets: Arc<BootSecrets>,
     pub(crate) resolver: Arc<busbar_kernel::config::secret::SecretResolver>,
     pub(crate) deployment: [u8; 16],
-    /// The records the signed-ingress replay claims are written through.
-    records: Records,
     /// Durable WORK of every seat: what the recovery scheduler scans ([`recover_ports`]).
     work: Arc<StoreWork>,
 }
@@ -2441,10 +2437,11 @@ pub(super) async fn finish_with_store(
         holds,
         refresh,
     } = super::provisioning::prepare(Arc::clone(&core), Arc::new(LogEvents), provisioning).await?;
-    let push = Arc::new(StorePushQueue::new(
-        Arc::clone(&core),
-        Arc::new(RetryPolicyImpl::default()),
-    ));
+    // A push that names an operator CA (`PUSH_TRUST`) is resolved through the binder its instance was bound by.
+    let push = Arc::new(
+        StorePushQueue::new(Arc::clone(&core), Arc::new(RetryPolicyImpl::default()))
+            .with_binder(Arc::clone(&built.binder)),
+    );
     let shared = Arc::new(Shared::new(
         records.clone(),
         push,
@@ -2940,7 +2937,6 @@ pub(super) async fn finish_with_store(
             .collect(),
         images: images.transport_images(),
     };
-    let secrets = steps.prefix();
     let core = core_secrets;
     let seats = steps
         .seats
@@ -2985,10 +2981,8 @@ pub(super) async fn finish_with_store(
         config_version: environment.app.config_version,
         seats,
         core,
-        secrets,
         deployment: walked.deployment,
         work: Arc::clone(&shared.work),
-        records,
     });
     // Retain dormant maintenance until root has published the serving routes.
     let mut workers = super::boot::workers::PreparedWorkers::new();
@@ -2997,7 +2991,19 @@ pub(super) async fn finish_with_store(
         workers.push(probe);
     }
     let queue: Arc<StorePushQueue> = shared.push.clone();
+    // PUSH-DELIVERY: one delivery worker per seat, woken by its own enqueues, over core's one guarded fetch.
+    let fetch: Arc<dyn busbar_kernel::plane_driver::port_fetch::PlaneFetch> =
+        Arc::new(super::push_fetch::ConnectorPlaneFetch::root());
+    let push_policy: Arc<dyn busbar_kernel::retry::RetryPolicy> =
+        Arc::new(RetryPolicyImpl::default());
     for seat in ticking {
+        workers.push(busbar_kernel::push::worker::run(
+            Arc::clone(&queue),
+            seat.who.clone(),
+            busbar_kernel::push::ConnectorPushSink::new(Arc::clone(&fetch)),
+            Arc::clone(&push_policy),
+            Some(Arc::clone(&seat.driver)),
+        ));
         let queue = Arc::clone(&queue);
         workers.push(async move { seat.tick_task(queue).await });
     }

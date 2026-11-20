@@ -52,6 +52,21 @@ mod restricted_key_other_kind;
 /// entitlement code (today's core principal grant resolver) and cached on the request; `check` is a lookup.
 pub trait Entitlements: Send + Sync + 'static {
     fn check(&self, who: &Caller<'_>, identity: &[u8], grant: &str) -> bool;
+
+    /// ENTITLE for a request whose admission judged its principal as the governed key `admitted` (a registry key,
+    /// a ticket's issuer key, or the key a role binding grants the verified identity): the answer is that key's
+    /// grant as it stands now, by the rule admission judged it. `None`: the request was not admitted as a key, and
+    /// the answer is [`Entitlements::check`]'s. The default asks `check` alone: it never widens what `check` says.
+    fn check_admitted(
+        &self,
+        who: &Caller<'_>,
+        identity: &[u8],
+        admitted: Option<&std::sync::Arc<busbar_contract::records::VirtualKey>>,
+        grant: &str,
+    ) -> bool {
+        let _ = admitted;
+        self.check(who, identity, grant)
+    }
 }
 /// MINT and AUTH_TICKET routes. A ticket is sealed with a core key (AEAD_SEAL through busbar-crypto, key in
 /// custody, shared by every replica), binds (plane plugin, plane instance **name**, ticket id, subject, scope,

@@ -28,6 +28,7 @@ pub mod port_intents;
 pub mod port_money;
 pub mod port_observations;
 pub mod port_probes;
+pub mod port_push_outcome;
 pub mod port_routes;
 pub mod port_serve;
 pub mod port_services;
@@ -61,8 +62,6 @@ use busbar_contract::plane::codes::{class_of, RefusalClass};
 
 pub use answer::PlaneAnswer;
 pub use cancel::{CancelBill, Checkpoint, MoneySeam, OpenUnitEvidence};
-#[cfg(test)]
-pub(crate) use far_end::tests::lent_on_egress;
 pub use far_end::{
     fixed_breaker, AuthBinding, BreakerSource, ConfiguredAuthBinding, Egress, EgressFarEnd,
     MemberFacts, MemberRoute, MemberSignals, MemberStanding, ResponseKeep, Ride, UnitRoute,

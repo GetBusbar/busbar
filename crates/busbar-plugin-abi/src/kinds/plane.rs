@@ -165,9 +165,9 @@ crate::kind! {
             pub key_len: u32,
             pub ttl_s: u64,
         }
-        /// Tail = nested: H_METHOD, PUSH_URL, PAIR*, BODY. Core delivers it (egress, retry, backoff,
-        /// durable queue) until `ttl_s` passes; the plane never learns the outcome except via LOOKUP of its
-        /// own records.
+        /// Tail = nested: H_METHOD, PUSH_URL, PUSH_TRUST?, PUSH_REF?, PAIR*, BODY. Core delivers it (egress, retry,
+        /// backoff, durable queue) until `ttl_s` passes, audits its outcome, and hands the outcome back with
+        /// admin(ADMIN_PUSH_OUTCOME) when the push stated PUSH_REF.
         pub struct PushRec {
             pub ttl_s: u64,
         }
@@ -585,6 +585,10 @@ crate::kind! {
             /// the push is queued, and the delivery then trusts ONLY that CA's roots, never the public roots beside
             /// it. Absent = the public roots. A handle the instance's settings do not hold queues nothing.
             PUSH_TRUST = 0x0166;
+            /// PUSH-CORE, additive: nested in PUSH only, at most once. TEXT, 1..=128 bytes: the plane's own reference
+            /// for this delivery (A2A: busbar's task id). Core audits the delivery's outcome under it and hands the
+            /// outcome back with admin(ADMIN_PUSH_OUTCOME). Absent = the plane is told nothing.
+            PUSH_REF = 0x0167;
             /// per-session timer (keepalives, protocol timeouts).
             WAKE_AT = 0x0113;
             /// `render` inputs: REFUSAL (RefusalRec + text) and CAT_MODEL* (text, model names core shows).
@@ -1172,6 +1176,17 @@ crate::kind! {
             ADMIN_HYDRATE: u32 = 2;
             ADMIN_TICK: u32 = 3;
             ADMIN_CARRIER_END: u32 = 4;
+            /// PUSH-CORE: a queued PUSH that stated PUSH_REF has left core's queue. Arg: U32Rec(one PUSH_DELIVERED..PUSH_EXPIRED), then
+            /// TEXT(the PUSH_REF). The plane answers nothing; a plane that does not take it is never asked again for
+            /// that delivery (the outcome is audited by core either way).
+            ADMIN_PUSH_OUTCOME: u32 = 5;
+            /// ADMIN_PUSH_OUTCOME outcomes. DELIVERED: a 2xx. REFUSED: the receiver answered a non-retryable status
+            /// or the destination was refused; never retried. FAILED: the last allowed attempt failed. EXPIRED: the
+            /// push's ttl passed before it was delivered. A future outcome is a new number, never a reuse.
+            PUSH_DELIVERED: u32 = 1;
+            PUSH_REFUSED: u32 = 2;
+            PUSH_FAILED: u32 = 3;
+            PUSH_EXPIRED: u32 = 4;
             M_REQUEST: u64 = 1 << 0;
             M_UPSTREAM: u64 = 1 << 1;
             M_PIECE: u64 = 1 << 2;

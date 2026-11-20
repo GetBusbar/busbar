@@ -9,8 +9,8 @@
 use super::*;
 use busbar_contract::stage_probe::{Derive, Scope};
 
-/// Drive the two-point signed-reader chain to a claimed request and read it the way the data
-/// plane and the operator adapter do.
+/// Drive the two-point signed-reader chain to a claimed request and read it the way the operator
+/// adapter does (a plane line is admitted by the native data chain, never from this claim).
 async fn claimed_and_read(k: &Kit, seen: &Arc<Mutex<Vec<Seen>>>) -> Answer {
     let answer = two_points(k, seen).await;
     if answer.flow == FLOW_CONTINUE {
@@ -22,7 +22,6 @@ async fn claimed_and_read(k: &Kit, seen: &Arc<Mutex<Vec<Seen>>>) -> Answer {
         let request = k.inbound.claim_request(OWNER, 1, 1, &head).unwrap();
         let _ = request.plane_admission();
         let _ = request.effect_context();
-        let _ = crate::auth::admitted_context(&request).await;
         let _ = request.plane_admission();
     }
     answer
@@ -297,8 +296,7 @@ async fn served_from_fresh_heads(k: &Kit) {
         FLOW_CONTINUE
     );
     let claimed = signed_head().stripped_for_test(&answer.strips).unwrap();
-    let request = k.inbound.claim_request(OWNER, 1, 1, &claimed).unwrap();
-    let _ = crate::auth::admitted_context(&request).await;
+    let _claimed = k.inbound.claim_request(OWNER, 1, 1, &claimed).unwrap();
 }
 
 #[tokio::test]
