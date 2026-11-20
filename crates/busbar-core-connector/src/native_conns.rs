@@ -442,7 +442,7 @@ pub(crate) fn dial_at(
                 &located.authority,
                 Some(egress_class),
                 "plaintext",
-                Some((owner.0, 0)),
+                None,
                 &mut None,
             );
             *why = Some(NeedRefusal::Policy(super::refusal_text::PLAINTEXT));
@@ -565,6 +565,10 @@ impl Exchange {
         }
         let mut why = None;
         let dialled = match (via, proxy) {
+            // A credential in clear never goes through the operator's proxy: a proxied dial is never loopback.
+            (Some(_), Some(_)) if dial.credential_in_clear.is_some() => {
+                Err(proxied_credential_refused(&dial, &mut why))
+            }
             // Through the proxy: the two judgements, the tunnel's target, the plaintext rule on the
             // target's own address. A refused target never reaches the proxy.
             (Some(via), Some(proxy)) => {
