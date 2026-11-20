@@ -862,7 +862,7 @@ mod dpop_at_every_site {
         let issuer = crate::issuer::issuer_seam_tests::owner();
         let mut f = fixture_with(true, None, |app| {
             app.public_url = Some(PUBLIC_URL.into());
-            app.oauth_as = Some(issuer);
+            app.issuer = Some(issuer);
         });
         let port = Arc::new(AnyPath {
             calls: AtomicUsize::new(0),

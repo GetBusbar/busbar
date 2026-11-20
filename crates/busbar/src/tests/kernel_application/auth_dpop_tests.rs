@@ -131,7 +131,7 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
     ));
     let app = Arc::new(app);
     assert!(
-        app.oauth_as.is_none(),
+        app.issuer.is_none(),
         "precondition: no actual authorization server is configured"
     );
     (
@@ -457,14 +457,14 @@ async fn without_an_authorization_server_a_dpop_bound_token_is_never_exchanged()
 async fn a_dpop_bound_line_session_credential_is_refused_and_explained() {
     let (app, _auth) = no_authorization_server("session").await;
     let mut with_as = (*app).clone();
-    with_as.oauth_as = Some(Arc::new(()));
+    with_as.issuer = Some(Arc::new(()));
     let env = crate::root::serve::lines::env_credential("mcp", "stdio");
     let bound = bound_token(serde_json::json!(
         "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"
     ));
     let unbound = common::credentials::token_for("alice", &["eng"], AUDIENCE);
     for app in [app, Arc::new(with_as)] {
-        let configured = app.oauth_as.is_some();
+        let configured = app.issuer.is_some();
         let (buf, guard) = capture();
         let refused = crate::root::serve::lines::session(
             app.clone(),

@@ -1753,9 +1753,13 @@ fn provider_credentials_resolve(
     Ok(())
 }
 
-/// The issuer of core credentials for one generation, built from the accepted settings block.
-/// The build never fails for a missing precondition: the owner answers with a handle that serves
-/// nothing until public_url, a core store and a protected resource are all there.
+/// The issuer of core credentials for one generation, built on EVERY boot and reload (OAUTH-CORE
+/// section 2: always present, no enable switch), with the accepted `oauth_as:` settings block when
+/// the operator wrote one and with none otherwise. The build never fails for a missing
+/// precondition: the owner answers with a handle that serves nothing until public_url, a core store
+/// and a protected resource are all there. `None` only when this build links no owner (the
+/// composition root always installs one); a block no owner accepted was refused by `resolve`, and
+/// is refused here too, never ignored.
 pub(crate) async fn build_issuer(
     block: Option<&config::CheckedIssuance>,
     resolve_secret: impl Fn(
@@ -1767,16 +1771,16 @@ pub(crate) async fn build_issuer(
     prior: Option<crate::issuer::seam::IssuerHandle>,
     governance: Option<&governance::GovState>,
 ) -> Result<Option<crate::issuer::seam::IssuerHandle>, String> {
-    let Some(checked) = block else {
-        return Ok(None);
+    let Some(seam) = crate::issuer::seam::seam() else {
+        return match block {
+            None => Ok(None),
+            Some(_) => {
+                Err("oauth_as: no issuer of core credentials accepted this block".to_owned())
+            }
+        };
     };
-    let seam = crate::issuer::seam::seam().ok_or_else(|| {
-        "oauth_as: configured, but this binary links no issuer of core credentials \
-         (busbar-core-oauth2)"
-            .to_string()
-    })?;
-    let secrets = checked
-        .secret_refs
+    let secrets = block
+        .map_or(&[][..], |checked| checked.secret_refs.as_slice())
         .iter()
         .map(|(path, reference)| {
             resolve_secret(reference)
@@ -1787,11 +1791,11 @@ pub(crate) async fn build_issuer(
     let store = governance
         .map(|gov| gov.core_store_handle())
         .transpose()
-        .map_err(|error| format!("oauth_as store: {error}"))?;
+        .map_err(|error| format!("core issuer store: {error}"))?;
     let custody = governance.and_then(|gov| gov.at_rest_keys());
     Ok(Some(
         (seam.build)(crate::issuer::seam::IssuerBuild {
-            block: Some(checked.block.clone()),
+            block: block.map(|checked| checked.block.clone()),
             secrets,
             public_url,
             resources,
@@ -2522,10 +2526,8 @@ async fn build_app_native(
     let fallback = crate::plane_driver::dispatch::fallback_decl();
     let fallback_runtime_key = crate::state::runtime_slot_key(fallback.map_or("", |d| d.key));
 
-    // The issuer of core credentials, built from the accepted settings block. The build never
-    // fails for a missing precondition: the owner answers with a handle that serves nothing until
-    // public_url, a core store and a protected resource are all there.
-    let oauth_as_plane = build_issuer(
+    // The issuer of core credentials, built on every boot and reload, block or none.
+    let issuer = build_issuer(
         cfg.oauth_as.as_ref(),
         |reference| {
             secret_resolver
@@ -2542,7 +2544,7 @@ async fn build_app_native(
         cfg.public_url.clone(),
         crate::issuer::seam::admin_origin(&cfg.admin_listen, cfg.admin_tls.is_some()),
         protected_resources,
-        prior.and_then(state::App::oauth_as_any).cloned(),
+        prior.and_then(state::App::issuer).cloned(),
         governance.as_deref(),
     )
     .await?;
@@ -2619,8 +2621,6 @@ async fn build_app_native(
             auth_mw.keys_in_chain,
         )?
     });
-
-    let oauth_as = oauth_as_plane.clone();
 
     let demotion_record = prior.map_or_else(
         || Arc::new(crate::trust::demotion::DemotionRecord::new()),
@@ -2720,7 +2720,7 @@ async fn build_app_native(
             public_url,
             planes,
             plane_slots,
-            oauth_as,
+            issuer,
             demotion_record,
             amendments,
             auth_scope_caps,
