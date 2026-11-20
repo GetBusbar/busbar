@@ -65,9 +65,9 @@ impl RoleCeiling {
     }
 }
 
-/// Split a mint's requested scopes into the pool grant check_mint reads and whether any scope of
-/// another kind is granted. The pools are borrowed straight from `scopes` (the `kind == "pool"`
-/// entries); `None` = no explicit scopes, i.e. ALL pools.
+/// The old two-part form of a mint's requested scopes (the scopes, and the unread
+/// `grants_other_kinds`). Deleted once its callers build the request with [`MintRequest::new`],
+/// which takes the scopes as they are.
 pub fn requested_grant(
     scopes: Option<&[busbar_contract::records::ScopeRef]>,
 ) -> (Option<RequestedPools<'_>>, bool) {
@@ -80,7 +80,7 @@ pub fn requested_grant(
     )
 }
 
-/// A mint's requested scopes, borrowed; [`MintPolicy::check_mint`] reads the `kind == "pool"` entries.
+/// A mint's requested scopes, borrowed; [`MintPolicy::check_mint`] judges each under its kind.
 #[derive(Debug, Clone, Copy)]
 pub struct RequestedPools<'a>(&'a [busbar_contract::records::ScopeRef]);
 

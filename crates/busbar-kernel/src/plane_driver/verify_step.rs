@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! ONE-PATH step 2, VERIFY: the destination a request is routed to is verified against what the
+//! operator approved, for every plane alike (ARCH-PLAN D0, E11). Core runs it on every routed
+//! destination; a plane neither opts in nor out, and core never asks which plane it is.
+//!
+//! The approval record is keyed by (plane instance, subject); the subject is the plane-defined
+//! destination name, opaque to core beyond equality. Two records approve a destination:
+//! - THE TRUST BOOK (`trust::book`), for a destination whose plane declares trust keys: a sighted
+//!   document the operator approved, whole or by item. When the book holds the subject, the book
+//!   decides: a configured registration never outranks the operator's distrust.
+//! - CORE CONFIG: a destination the operator wrote (`upstreams.<name>`, a providers-library
+//!   entry or an inline registration) is operator-approved with origin config. Its identity, the
+//!   host and the TLS anchor written with it (`tls.pin_spki`, `tls.trust`), is checked by the
+//!   connector at dial, before any request byte (a mismatch is `R_NOT_TRUSTED`, audited
+//!   `upstream_pin_mismatch`).
+//!
+//! A subject neither record names is refused: Verify fails closed. A sighting probe (`TGT_SIGHT`)
+//! to a counterparty the book holds but has not approved is let through: it fetches only the
+//! published document the operator approves from, and carries no caller's request.
+//!
+//! Every refusal is `R_NOT_TRUSTED`, the same answer for every plane, and is audited
+//! [`AUDIT_DESTINATION_UNVERIFIED`].
+
+use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+use busbar_plugin_abi::plane::TGT_SIGHT;
+
+use crate::trust::book::{Distrust, TrustBook};
+use crate::trust::plane_book::TrustAudit;
+use crate::upstreams::Upstreams;
+
+/// Audit action: a routed destination was not verified; the detail is [`Unverified::word`].
+pub const AUDIT_DESTINATION_UNVERIFIED: &str = "destination_unverified";
+
+/// Which approval verified a destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// The trust book: the operator approved the destination, whole or by item.
+    Approved,
+    /// Core config: the operator wrote the destination; the connector checks its identity at dial.
+    Config,
+    /// A sighting probe to a counterparty the book holds but has not approved.
+    Sighting,
+}
+
+/// Why a routed destination was not verified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unverified {
+    /// No approval record names the destination.
+    Unregistered,
+    /// The trust book refuses it.
+    Distrusted(Distrust),
+}
+
+impl Unverified {
+    /// The refusal every plane answers alike.
+    #[must_use]
+    pub const fn code(self) -> u32 {
+        R_NOT_TRUSTED
+    }
+
+    /// The audit detail.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Unregistered => "unregistered",
+            Self::Distrusted(Distrust::Unknown) => "unknown",
+            Self::Distrusted(Distrust::Unsighted) => "unsighted",
+            Self::Distrusted(Distrust::Quarantined) => "quarantined",
+            Self::Distrusted(Distrust::NotApproved) => "not_approved",
+            Self::Distrusted(Distrust::Changed) => "changed",
+            Self::Distrusted(Distrust::UnknownItem) => "unknown_item",
+        }
+    }
+}
+
+/// THE VERIFY STEP for one routed destination: `subject` of plane instance `plane`, attempted with
+/// the target's TGT_* `flags`. `Ok` names the approval that verified it; a refusal is audited.
+pub fn verify(
+    book: &TrustBook,
+    upstreams: &dyn Upstreams,
+    audit: &TrustAudit,
+    plane: &str,
+    subject: &str,
+    flags: u32,
+) -> Result<Origin, Unverified> {
+    let verdict = match book.verify_destination(plane, subject) {
+        Ok(()) => Ok(Origin::Approved),
+        Err(Distrust::Unknown) if upstreams.get(subject).is_some() => Ok(Origin::Config),
+        Err(Distrust::Unknown) => Err(Unverified::Unregistered),
+        Err(_) if flags & TGT_SIGHT != 0 => Ok(Origin::Sighting),
+        Err(why) => Err(Unverified::Distrusted(why)),
+    };
+    if let Err(why) = verdict {
+        audit.record(AUDIT_DESTINATION_UNVERIFIED, plane, subject, why.word());
+    }
+    verdict
+}
+
+#[cfg(test)]
+#[path = "tests/verify_step_tests.rs"]
+mod tests;
