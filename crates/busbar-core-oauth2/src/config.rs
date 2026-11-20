@@ -576,8 +576,9 @@ pub(crate) fn settings_of(
 ) -> Result<OauthAsCfg, String> {
     match block {
         None => Ok(OauthAsCfg::default()),
-        Some(block) => busbar_contract::yaml::from_value(block.clone())
-            .map_err(|e| format!("oauth_as: {e}")),
+        Some(block) => {
+            busbar_contract::yaml::from_value(block.clone()).map_err(|e| format!("oauth_as: {e}"))
+        }
     }
 }
 

@@ -35,8 +35,10 @@ pub(crate) fn awake(
 ) -> busbar_kernel::issuer::seam::IssuerBuild {
     busbar_kernel::issuer::seam::IssuerBuild {
         block: block.map(|cfg| {
-            busbar_contract::yaml::to_value(cfg.authoring(&busbar_kernel::test_hooks::tokens::seal()))
-                .expect("the owner config serializes")
+            busbar_contract::yaml::to_value(
+                cfg.authoring(&busbar_kernel::test_hooks::tokens::seal()),
+            )
+            .expect("the owner config serializes")
         }),
         secrets: Vec::new(),
         public_url: Some(PUBLIC_URL.to_string()),
@@ -52,7 +54,9 @@ pub(crate) async fn generation(
     build: busbar_kernel::issuer::seam::IssuerBuild,
 ) -> busbar_kernel::issuer::seam::IssuerHandle {
     let custody: std::sync::Arc<dyn crate::issuer::KeyCustody> = std::sync::Arc::new(custody());
-    std::sync::Arc::new(crate::issuer::generation::<crate::NoConnections>(build, Some(custody)).await)
+    std::sync::Arc::new(
+        crate::issuer::generation::<crate::NoConnections>(build, Some(custody)).await,
+    )
 }
 
 /// The public client [`code_token`] obtains its tokens as.
@@ -177,7 +181,6 @@ impl Serving {
         )
         .await
     }
-
 }
 
 impl std::ops::Deref for Serving {

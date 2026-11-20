@@ -74,7 +74,10 @@ fn a_written_issuer_must_be_public_url() {
             .issuer(),
         PUBLIC_URL
     );
-    for moved in ["https://other.example.com", "https://gw.example.com/tenant1"] {
+    for moved in [
+        "https://other.example.com",
+        "https://gw.example.com/tenant1",
+    ] {
         assert_eq!(
             under(&legacy(moved), PUBLIC_URL),
             Err(AsCfgError::IssuerDiffers(
@@ -100,8 +103,7 @@ fn a_default_grant_entry_that_is_not_a_scope_token_is_refused_at_boot() {
 
 #[test]
 fn the_fapi2_posture_is_off_unless_the_block_names_it() {
-    let written: OauthAsCfg =
-        json::from_value(&json::json!({})).expect("an empty block parses");
+    let written: OauthAsCfg = json::from_value(&json::json!({})).expect("an empty block parses");
     assert!(!written.fapi2, "an unnamed `fapi2` must parse as off");
     let id = under(&written, PUBLIC_URL).expect("valid");
     assert!(
@@ -269,8 +271,7 @@ fn an_invalid_block_is_refused_by_check_with_this_crates_text() {
         refused,
         AsCfgError::ScopeNotAToken("not a token".into()).to_string()
     );
-    let refused =
-        check(json::json!({ "access_token_ttl_secs": 0 })).expect_err("a zero lifetime");
+    let refused = check(json::json!({ "access_token_ttl_secs": 0 })).expect_err("a zero lifetime");
     assert!(refused.contains("access_token_ttl_secs"), "{refused}");
 }
 

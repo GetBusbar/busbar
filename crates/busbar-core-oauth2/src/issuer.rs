@@ -326,10 +326,8 @@ impl Issuer {
         let origin = identity.origin();
         config.authorization_endpoint = Some(format!("{origin}{}", identity.authorize_path()));
         config.token_endpoint = Some(format!("{origin}{}", identity.token_path()));
-        config.device_authorization_endpoint = Some(format!(
-            "{origin}{}",
-            identity.device_authorization_path()
-        ));
+        config.device_authorization_endpoint =
+            Some(format!("{origin}{}", identity.device_authorization_path()));
         config.revocation_endpoint = Some(format!("{origin}{}", identity.revocation_path()));
         config.jwks_uri = Some(identity.jwks_uri());
         config.registration = Some(super::policy::registration_config(&identity));
