@@ -30,8 +30,6 @@ impl LoginMethods {
     ) -> Result<Self, String> {
         if let Some((name, mc)) = cfg.methods.iter().next() {
             crate::auth::instances::provider_settings(
-                cfg,
-                name,
                 &mc.module,
                 &mc.settings,
                 registry,
