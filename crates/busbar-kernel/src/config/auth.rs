@@ -900,3 +900,7 @@ pub fn default_admin_auth() -> Vec<AuthChainEntry> {
         .map(AuthChainEntry::bare)
         .collect()
 }
+
+#[cfg(test)]
+#[path = "tests/no_core_oauth_root.rs"]
+mod no_core_oauth_root;
