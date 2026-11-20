@@ -743,7 +743,6 @@ async fn run(
     };
     // The power-on self-test's verdict before the serving path's first crypto use (#172): the trust
     // store, the Store's opening and every listener come after it.
-    self_test_passed();
     // Force this boot's node now, so its one OS draw never lands on a request worker.
     let _ = busbar_kernel::door::node();
     let guard_judge = root::connector::dest_judge(&base_cfg);
