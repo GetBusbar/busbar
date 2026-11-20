@@ -50,6 +50,7 @@ Both files support `${VAR}` environment interpolation before YAML is parsed. A m
   - [Virtual keys and enforcement](#virtual-keys-and-enforcement)
   - [`plugins`](#plugins)
   - [`secrets`](#secrets)
+  - [`trust`](#trust)
   - [`security`](#security)
   - [`advanced`](#advanced)
   - [`client_address`](#client_address)
@@ -1333,6 +1334,36 @@ plugins:
 ### `secrets`
 
 Module-level `open()` configuration for `kind: secret` plugins, keyed by module name or alias: `secrets.<module>.settings` is delivered to the plugin's `open()` (any secret-reference value in it, such as `token: { env: VAULT_TOKEN }` where an admitted secret module declares the `env` shorthand, is resolved through that module before it crosses the ABI). Absent, every secret plugin opens with `{}`. A secret module linked into the build takes no module-level config and must not appear here. The entry rejects unknown keys. See [plugins.md](plugins.md) for the Vault example.
+
+### `trust`
+
+Core's approvals of plane counterparties: the operator's out-of-band authenticity root and approved
+digests of each upstream a plane section configures. Public material only, never a secret reference.
+Keyed by the plane's section key (its root term, e.g. `agents`), never by its instance name, then by
+the upstream as that section names it:
+
+```yaml
+agents:
+  format: 2
+  agents:
+    billing:
+      url: https://billing.vendor.example/a2a
+      pin: jws_issuer_key                 # the mechanism word; the key lives under trust
+
+trust:
+  agents:                                 # the plane section key
+    billing:                              # the upstream the section configures
+      root: { mechanism: jws_issuer_key, key: "MCowBQYDK2VwAyEA..." }   # Ed25519 SubjectPublicKeyInfo, standard base64
+      # fingerprint: <64 lowercase hex>   # optional: an approved document digest
+      # items: { card: { digest: <64 lowercase hex> } }   # optional: approved item digests
+```
+
+Each entry is `{root: {mechanism, key}, fingerprint?, items?}`. A key that is not an admitted plane's
+section key is refused (the refusal names `trust.<section key>` when you wrote the instance name), and
+so is an upstream the section does not configure. A 1.5.5 configuration that carried an inline
+`pin: {mechanism, key}` is moved here by the upgrade; a current configuration states the pin
+mechanism in the section and the key here. The plane reads the approval through core's trust book
+at admit; core alone approves (see the plane's own documentation for its approval route).
 
 ### `security`
 

@@ -413,6 +413,67 @@ mod pin_tests {
     }
 }
 
+#[cfg(test)]
+mod start_reuse_tests {
+    use super::*;
+    use busbar_kernel::config::grammar::Fetch;
+    use busbar_kernel::config::PluginsCfg;
+
+    #[test]
+    fn only_a_read_of_no_directory_can_reuse_the_start_stage_images() {
+        let off = PluginsCfg {
+            enabled: false,
+            ..Default::default()
+        };
+        assert!(scans_no_directory(&PhaseOneIn::of(&off)));
+        let on = PluginsCfg {
+            enabled: true,
+            ..off.clone()
+        };
+        assert!(!scans_no_directory(&PhaseOneIn::of(&on)));
+        let pins: BTreeMap<String, String> = [("busbar-x".into(), "1.0.0".into())].into();
+        let pinned = PhaseOneIn {
+            pins: &pins,
+            ..PhaseOneIn::of(&off)
+        };
+        assert!(!scans_no_directory(&pinned));
+        let reload = PhaseOneIn {
+            fetch: Fetch::Reload,
+            ..PhaseOneIn::of(&off)
+        };
+        assert!(!scans_no_directory(&reload));
+        let elsewhere = PhaseOneIn {
+            dir: std::path::Path::new("/elsewhere"),
+            ..PhaseOneIn::of(&off)
+        };
+        assert!(!scans_no_directory(&elsewhere));
+    }
+
+    #[test]
+    fn the_boot_takes_the_start_stage_images_once() {
+        let process = process().expect("the process's plugin resources");
+        let off = PluginsCfg {
+            enabled: false,
+            ..Default::default()
+        };
+        let start = fixture(&process, &off).expect("the linked images admit");
+        let aliases = start.aliases.clone();
+        *START_PREPARED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((off.clone(), start));
+        let boot = prepare_boot(&process, &PhaseOneIn::of(&off))
+            .unwrap_or_else(|refusal| panic!("{}", refusal.0));
+        assert_eq!(boot.aliases, aliases);
+        assert!(
+            START_PREPARED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none(),
+            "the start stage's images answer one read only"
+        );
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/read_inventory.rs"]
 mod read_inventory_tests;
@@ -547,7 +608,8 @@ pub(crate) fn publish_start() -> Result<(), String> {
     if scans_no_directory(&PhaseOneIn::of(&plugins)) {
         *START_PREPARED
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((plugins.clone(), prepared.clone()));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((plugins.clone(), prepared.clone()));
     }
     prepared.publish_secrets();
     prepared.publish_hooks();
