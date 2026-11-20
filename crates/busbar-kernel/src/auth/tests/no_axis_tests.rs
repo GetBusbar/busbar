@@ -240,6 +240,55 @@ fn an_admin_module_a_native_image_answers_opens_no_door_instance() {
     }
 }
 
+/// NATIVE-AUTH-BOOT: an `auth.chain` module a native (MIN-3) auth image answers (a SigV4 verifier,
+/// say) opens nothing in the door chain: the root builds the native data chain over the image's
+/// opened instance (`root::min3_auth`), so the kernel's build does not refuse it.
+#[test]
+fn a_chain_module_a_native_image_answers_opens_no_door_instance() {
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        native_auth: Some(|module| module == "native-op"),
+        ..Default::default()
+    });
+    let mut entry = AuthChainEntry::bare("native-op");
+    entry.name = "aws".into();
+    let chain = match AuthMiddleware::new(&chain_of(vec![entry]), &registry(), &secrets()) {
+        Ok(chain) => chain,
+        Err(refusal) => panic!(
+            "a natively answered chain module opens no door instance, yet the build refused: \
+             {refusal}"
+        ),
+    };
+    assert!(chain.chain.is_empty());
+}
+
+/// A data chain that names only a native auth image's position holds no verifier of its own, so
+/// it is never an open relay: only the native data chain admits a credential for that position,
+/// and this chain, asked on its own, admits nothing.
+#[test]
+fn a_chain_naming_only_a_native_image_is_never_open() {
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        native_auth: Some(|module| module == "native-op"),
+        ..Default::default()
+    });
+    let mut entry = AuthChainEntry::bare("native-op");
+    entry.name = "aws".into();
+    let chain = AuthMiddleware::new(&chain_of(vec![entry]), &registry(), &secrets())
+        .expect("a natively answered chain module builds");
+    assert!(
+        !chain.is_open(),
+        "a chain naming a native verifier is not an open relay"
+    );
+    for candidate in [None, Some("any-credential")] {
+        assert!(
+            matches!(
+                chain.run_chain(candidate),
+                crate::auth::ChainVerdict::Denied
+            ),
+            "the chain admits nothing for a native position on its own ({candidate:?})"
+        );
+    }
+}
+
 #[test]
 fn a_login_method_no_axis_answers_is_refused() {
     let Err(refusal) = login(&method_of(None)) else {

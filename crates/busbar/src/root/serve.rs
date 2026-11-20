@@ -172,6 +172,8 @@ pub(crate) struct Served {
 pub(crate) struct DataRoutes {
     pub(crate) snapshot: Arc<DispatchSnapshot>,
     pub(crate) generation: Option<Arc<busbar_kernel::host_services::ServingGeneration>>,
+    /// The generation's nest table: what a nested request, a hook's CHILD included, is routed by.
+    pub(crate) native: Arc<native_nests::NativeNests>,
 }
 
 impl std::ops::Deref for DataRoutes {
