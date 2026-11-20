@@ -76,7 +76,7 @@ use crate::outbound::tunnel::{Dialling, Step};
 use crate::outbound::wire::Wire;
 
 /// One socket read. A stack buffer, wiped after each read: it never outlives the call.
-const READ_CHUNK: usize = 16 * 1024;
+pub(crate) const READ_CHUNK: usize = 16 * 1024;
 
 /// The status numbering a native HTTP head is stated in (the far end's `WireStatus` namespace, as the HTTP
 /// transport stated it on the old path, so the breaker's records keep their keys across the switch).
@@ -1534,6 +1534,16 @@ impl NativeConnection {
     fn take_piece(&mut self, stream: u64, buf: &mut [u8]) -> Option<Result<Piece, NativeFailure>> {
         let one = self.streams.iter_mut().find(|one| one.id == stream)?;
         take_from(one, buf)
+    }
+
+    /// The length of the field block of `stream`'s head, when the head is its next waiting piece: what a reader
+    /// that takes the head whole sizes its buffer by (a FETCH, which holds the head to its own cap).
+    pub(crate) fn waiting_head_len(&self, stream: u64) -> Option<usize> {
+        let one = self.streams.iter().find(|one| one.id == stream)?;
+        match one.inbox.front()? {
+            Inbound::Head { block, .. } => Some(block.len()),
+            _ => None,
+        }
     }
 
     /// The test's framer in place of the session `begin` makes, its statement acted on as `begin_session`
