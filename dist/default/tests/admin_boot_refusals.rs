@@ -323,6 +323,7 @@ fn admin_boot_refusals_blank_admin_token_refuses_to_start() {
             idps: "",
             auth: OPERATOR_ADMIN,
             env,
+            far_end: None,
         }
         .refused(what);
         assert!(
@@ -338,6 +339,7 @@ fn admin_boot_refusals_blank_admin_token_refuses_to_start() {
         idps: "",
         auth: OPERATOR_ADMIN,
         env: &digest,
+        far_end: None,
     }
     .serving("blank-control");
     drop(node);
@@ -367,6 +369,7 @@ fn admin_boot_refusals_an_unregistered_auth_module_is_refused_with_the_1_5_5_byt
         idps: unregistered,
         auth: OPERATOR_ADMIN,
         env: &digest,
+        far_end: None,
     }
     .refused("an identity provider naming an unregistered auth module");
     assert_eq!(
@@ -389,6 +392,7 @@ fn admin_boot_refusals_an_unregistered_auth_module_is_refused_with_the_1_5_5_byt
         idps: "",
         auth: OPERATOR_ADMIN,
         env: &digest,
+        far_end: None,
     }
     .serving("unregistered-control");
     drop(node);
@@ -414,6 +418,7 @@ fn admin_boot_refusals_an_empty_admin_chain_admits_no_one() {
             idps: "",
             auth,
             env: &digest,
+            far_end: None,
         }
         .refused(what);
         assert!(
@@ -429,6 +434,7 @@ fn admin_boot_refusals_an_empty_admin_chain_admits_no_one() {
         idps: "",
         auth: OPERATOR_ADMIN,
         env: &digest,
+        far_end: None,
     }
     .serving("empty-chain-control");
     let write = format!(r#"{{"name":"{PROBE_KEY}"}}"#);

@@ -197,7 +197,7 @@ pub fn console_filter(
     };
     let raw = raw.map(str::trim).unwrap_or_default();
     if raw.is_empty() {
-        return Ok(Targets::new().with_default(LevelFilter::INFO));
+        return Ok(info_filter());
     }
     let mut default: Option<LevelFilter> = None;
     let mut targets = Targets::new();
