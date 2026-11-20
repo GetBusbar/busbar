@@ -4,7 +4,6 @@
 use crate::root::test_plugins as plugins;
 use base64::Engine as _;
 use busbar_contract::json::{self, JsonValueTrait};
-use std::sync::Arc;
 
 fn trust_document(config: &busbar_kernel::config::PluginsCfg) -> serde_json::Value {
     let publishers: Vec<_> = config.trust.publishers.iter().map(|publisher| {
@@ -55,7 +54,9 @@ async fn rollback_refuses_the_anchor_below_its_operator_bootstrap_floor_before_a
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
         "models": {},
@@ -66,36 +67,14 @@ async fn rollback_refuses_the_anchor_below_its_operator_bootstrap_floor_before_a
         "advanced": {  },
     });
     document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document.clone(),
-        &crate::root::boot::axis_test_grammar(),
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document.clone(),
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay(),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual application Store binds history before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let target_name = module.clone();
     let target_version = module_version.clone();
     let major: u64 = target_version.split('.').next().unwrap().parse().unwrap();
@@ -157,14 +136,8 @@ async fn rollback_refuses_the_anchor_below_its_operator_bootstrap_floor_before_a
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(calls)
         .expect("the actual Store opens its overlay");
     app.overlay_path = Some(overlay.clone());
-    let app = Arc::new(app);
-    busbar_kernel::boot::hydrate_all(&app)
-        .await
-        .expect("the actual root hydrates before admin rollback");
-    let router = busbar_kernel::build_router(app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, server, _book) = served.into_parts();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
@@ -234,8 +207,6 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
     }
     for anchor_target in [case.as_deref() == Some("anchor")] {
         crate::dist_root_install::install();
-        // Bind the linked operator: the deployment's identity-providers key is the bound provider.
-        crate::root::test_plugins::bind_operator();
         let library_path = std::path::PathBuf::from(
             std::env::var_os("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN")
                 .expect("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN names the actual built store"),
@@ -270,7 +241,9 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
         let signing_key = directory.join("signing-key");
         std::fs::write(&operator_token, "admintok").unwrap();
         std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-        let operator = busbar_kernel::config::operator_provider();
+        let operator = crate::distribution::rig::native_admin::bind_operator(
+            &crate::root::test_plugins::trusted_config(&directory),
+        );
         let mut document = serde_json::json!({
             "providers": {},
             "models": {},
@@ -281,36 +254,14 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
             "advanced": {  },
         });
         document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-        let deploy = busbar_kernel::config::deploy_from_deserializer(
-            document.clone(),
-            &crate::root::boot::axis_test_grammar(),
+        let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+            crate::distribution::rig::native_admin::AdminServing::new(
+                document.clone(),
+                crate::root::test_plugins::trusted_config(&directory),
+            )
+            .without_overlay(),
         )
-        .expect("the product deployment parses");
-        let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-            .expect("the product deployment resolves");
-        let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-        let rules = Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>;
-        let (mut app, rotate, limits) = crate::root::real_store::build_app(
-            crate::root::test_plugins::plaintext_listeners(config),
-            plugin_config,
-            None,
-            Default::default(),
-            Default::default(),
-            (None, None),
-            None,
-            &rules,
-        )
-        .await
-        .expect("the actual product builds the swap deployment");
-        limits.stage_boot();
-        let _book = crate::root::boot::book(&app, &module)
-            .await
-            .expect("the actual application Store binds history before activation");
-        limits.keep().await.expect("the product limits commit");
-        if let Some(rotate) = rotate {
-            rotate.await;
-        }
+        .await;
         let (target_name, target_version, library, manifest) = if anchor_target {
             (module.clone(), module_version.clone(), library, manifest)
         } else {
@@ -400,14 +351,8 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
         busbar_kernel::config::overlay::try_persist_plugin_versions_async(Some(&overlay), &prior)
             .await
             .expect("the prior pin persists in the real Store");
-        let app = Arc::new(app);
-        busbar_kernel::boot::hydrate_all(&app)
-            .await
-            .expect("the actual root hydrates before admin rollback");
-        let router = busbar_kernel::build_router(app);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let served = prepared.serve(app).await;
+        let (addr, server, _book) = served.into_parts();
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
             .build()
@@ -473,7 +418,9 @@ async fn an_upload_cannot_replace_the_anchor_with_a_target_only_the_running_pin_
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
         "models": {},
@@ -484,36 +431,14 @@ async fn an_upload_cannot_replace_the_anchor_with_a_target_only_the_running_pin_
         "advanced": {  },
     });
     document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document.clone(),
-        &crate::root::boot::axis_test_grammar(),
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document.clone(),
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay(),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual application Store binds history before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let target_name = module.clone();
     let target_version = module_version.clone();
     let major: u64 = target_version.split('.').next().unwrap().parse().unwrap();
@@ -581,14 +506,8 @@ async fn an_upload_cannot_replace_the_anchor_with_a_target_only_the_running_pin_
         "the attempted replacement differs from the installed signed archive"
     );
     std::fs::write(directory.join("target.tar.gz"), &original).unwrap();
-    let app = Arc::new(app);
-    busbar_kernel::boot::hydrate_all(&app)
-        .await
-        .expect("the actual root hydrates before admin rollback");
-    let router = busbar_kernel::build_router(app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, server, _book) = served.into_parts();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
