@@ -34,7 +34,7 @@ async fn test_admin_v1_all_reads_require_admin_token() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     let (addr, handle, _book) =
-        crate::distribution::rig::actual_root_unhydrated(document, &directory, &module).await;
+        crate::distribution::rig::actual_root(document, &directory, &module).await;
     let client = reqwest::Client::new();
     let document: json::Value =
         json::parse_value(busbar_core_admin::v1::json::openapi_document().as_bytes())
