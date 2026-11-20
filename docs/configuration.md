@@ -178,6 +178,13 @@ pools:
   over the exact body received. A missing or wrong signature, a body changed after signing, or a
   message delivered a second time (each message id is admitted once) gets the one `401`, and the
   plane is not called. Whether a signed route opens a unit is the route's own stated admission; a delivery route that states none is never billed.
+- **A route that states its caller's credential header and has no entry here** (plane-llm's Bedrock
+  routes state `authorization`, where SigV4 arrives) is judged by every configured auth instance that
+  reads that header (never one opened only for `auth.admin_auth`), and by the built-in `keys` where
+  `auth.chain` names it: `keys` reads a Busbar key from `authorization` as a Bearer (or from the
+  carriers its chain entry names). So `auth.chain: [keys, aws]` admits a SigV4-signed request and a
+  Bearer key alike on the Bedrock routes; a credential no member accepts is refused. With no member
+  reading the header the route is not mounted. A signed-ingress route never takes `keys` this way.
 - Each name must be an instance defined under `identity-providers:`; an empty list, an unknown name
   or a route id the plane instance does not serve refuses the configuration, naming the route.
 
