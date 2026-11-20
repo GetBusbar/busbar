@@ -102,7 +102,11 @@ fn a_single_member_walk_needs_the_members_own_grant() {
 #[test]
 fn a_narrowed_key_loses_a_single_member_walk_on_the_current_check() {
     let routes = section_routes("pool");
-    let receipt = forwarded(&routes, 221, pool_scoped("member", &["m1"]), "m1").unwrap();
+    let (ctx, _lease) = context_with_key(221, pool_scoped("member", &["m1"]));
+    let request_walk = RequestWalk::new(&ctx).unwrap();
+    let receipt = allocation(ctx)
+        .forward(&routes, &request_walk, Some("m1"))
+        .unwrap();
     let walk = receipt.walk_key().unwrap().to_owned();
     let admitted = admitted(receipt);
     let m1 = format!("seat{PLANE_LANE_SEP}m1");
