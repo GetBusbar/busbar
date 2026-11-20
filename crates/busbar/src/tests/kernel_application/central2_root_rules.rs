@@ -26,7 +26,7 @@ async fn boot_builds_a_pool_of_nine_unbounded_lanes_without_overflowing_its_bann
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let dialect = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let dialect = crate::dist_root_install::provider_dialects()
         .into_iter()
         .next()
         .expect("the actual distribution declares a provider dialect");

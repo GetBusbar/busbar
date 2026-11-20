@@ -213,13 +213,16 @@ fn pool_member_map_without_a_name_is_refused() {
     let read = |section: &str| {
         let value: busbar_contract::yaml::Value =
             busbar_contract::yaml::from_str(section).expect("the section parses");
-        crate::root::plane_seats::section_pools(&std::collections::BTreeMap::from([("llm", value)]))
+        crate::root::plane_seats::section_pools(
+            &std::collections::BTreeMap::from([("llm", value)]),
+            &std::collections::BTreeMap::new(),
+        )
     };
     let refused = read("models:\n  m: {}\npools:\n  p:\n    members: [{model: m}, {weight: 3}]\n")
         .expect_err("a member that names no entry refuses the load instead of vanishing");
     assert!(
-        refused.contains("pool 'p'") || refused.contains("pools.p"),
-        "the refusal names the pool: {refused}"
+        refused.contains("/pools/p"),
+        "the refusal names the pool where it is written: {refused}"
     );
     assert!(
         refused.contains("member 1 names no entry"),
@@ -232,7 +235,8 @@ fn pool_member_map_without_a_name_is_refused() {
             .expect_err("a member mapping with no `model` is refused");
     assert!(member.to_string().contains("model"), "{member}");
 
-    let named = read("models:\n  m: {}\n  n: {}\npools:\n  p:\n    members: [{model: m}, {model: n}]\n")
-        .expect("named members read");
+    let named =
+        read("models:\n  m: {}\n  n: {}\npools:\n  p:\n    members: [{model: m}, {model: n}]\n")
+            .expect("named members read");
     assert!(named["llm"].contains_key("p"), "the named pool is read");
 }
