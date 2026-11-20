@@ -42,6 +42,9 @@ enum Script {
     /// the transport's fault reading of it); a success then completes, any other status then FAILS
     /// the stream, as such a transport reports a non-success end.
     Ended(u32, WireStatusClass, Option<WireFault>, Vec<&'static [u8]>),
+    /// An answer of this status, with this fault reading, whose head carries these field lines
+    /// (`name: value\r\n` each) and no body.
+    Headed(u32, Option<WireFault>, &'static [u8]),
     Silent,
     Refused,
     /// The open answers this error, after the dial was asked for.
@@ -238,6 +241,16 @@ impl Conns for Table {
                 }
                 (pieces, bytes)
             }
+            Script::Headed(status, fault, fields) => (
+                VecDeque::from([
+                    Piece {
+                        fault,
+                        ..piece(PieceKind::Fields, fields.len(), Some((status, None)))
+                    },
+                    piece(PieceKind::Completion, 0, None),
+                ]),
+                VecDeque::from([fields.to_vec(), Vec::new()]),
+            ),
             Script::Broken(status, chunks) => {
                 self.broken.lock().unwrap().insert(id);
                 let mut pieces = VecDeque::new();

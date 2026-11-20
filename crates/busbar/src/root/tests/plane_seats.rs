@@ -2137,7 +2137,10 @@ mod breaker_across_applies {
             first.pools[fast.as_str()].members[0].destination,
             second.pools[fast.as_str()].members[0].destination,
         );
-        assert_ne!(model, moved, "the reorder moves the model route's destination");
+        assert_ne!(
+            model, moved,
+            "the reorder moves the model route's destination"
+        );
         let one = generation(&first, Some(&before));
         let _ = (one.breaker)().observe(&fast, model, Outcome::HardDown, at, &token);
         let two = generation(&second, Some(&after));
@@ -2191,7 +2194,10 @@ mod breaker_across_applies {
             name.as_str(),
             first.pools[direct.as_str()].members[0].name.as_str()
         );
-        assert_ne!(lane, moved, "the apply moves the walked route's destination");
+        assert_ne!(
+            lane, moved,
+            "the apply moves the walked route's destination"
+        );
 
         assert!(!far.send(&token, failing_request()).await, "the dial fails");
         drop(far);
