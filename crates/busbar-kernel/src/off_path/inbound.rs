@@ -10,11 +10,16 @@
 use std::sync::{Arc, PoisonError};
 
 use busbar_contract::kept::Text;
+use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::route::{AuthPoint, POINT_HEAD_BODY};
+use busbar_contract::services::Caller;
+use busbar_ports::transport::TransportPort;
 use foldhash::HashMap;
 
-use crate::guest::LineAuth;
+use crate::guest::{Claimant, GuestList, Line, LineAuth};
+use crate::inbound::native::{BindError, NativeTarget, PhysicalPlan, RouteBinding, RouteTarget};
 use crate::inbound::{is_line_id, Inbound, LineSpec, Listener, Table, IDS_REFUSED};
+use crate::plane_driver::port_routes::Mounted;
 
 impl Listener {
     /// The lines as the transport is lent them, listed when the listener is published.
@@ -120,4 +125,81 @@ fn ordered(names: &[String]) -> Arc<[Text]> {
         .chain(names.iter().filter(|n| *n == keys).take(1))
         .map(|n| Text::from(Arc::<str>::from(n.as_str())))
         .collect()
+}
+
+// --- native physical plans: built once per listener generation by the root's assembly ---
+
+impl RouteBinding {
+    /// A plane route's binding, sealed when the root assembles a listener generation's physical
+    /// plan (`busbar::root::min3_physical`), never per request.
+    pub fn plane(
+        line: Line,
+        caller: Caller,
+        mounted: Mounted,
+        auth_instances: Vec<Box<str>>,
+    ) -> Result<Self, BindError> {
+        if caller.kind() != KindCode::Plane
+            || !matches!(&line.claimant, Claimant::Plane(name) if name.as_str() == caller.namespace().as_ref())
+            || line.route.rung != mounted.route
+            || line.route.path != mounted.pattern.as_ref()
+            || line.route.methods != mounted.methods
+        {
+            return Err(BindError::Routes);
+        }
+        Ok(Self {
+            line,
+            target: RouteTarget::Plane(NativeTarget {
+                caller,
+                mounted,
+                auth_instances: auth_instances.into_boxed_slice(),
+            }),
+        })
+    }
+}
+
+impl PhysicalPlan {
+    /// A listener generation's physical plan, built once by the root's assembly
+    /// (`busbar::root::min3_physical`), never per request.
+    pub fn new(
+        slot: Box<str>,
+        transport: Arc<dyn TransportPort>,
+        guests: GuestList,
+        routes: Vec<RouteBinding>,
+    ) -> Result<Self, BindError> {
+        if slot.is_empty() {
+            return Err(BindError::Slot);
+        }
+        if routes.len() != guests.lines().len() {
+            return Err(BindError::Routes);
+        }
+        // Match complete sealed lines, including predicates, auth and upgrades. Every
+        // sealed line has exactly one binding; no partial candidate is published.
+        let mut ordered = Vec::with_capacity(routes.len());
+        let mut remaining: Vec<_> = routes.into_iter().map(Some).collect();
+        for line in guests.lines() {
+            let mut matches = remaining.iter().enumerate().filter_map(|(at, route)| {
+                route
+                    .as_ref()
+                    .filter(|route| &route.line == line)
+                    .map(|_| at)
+            });
+            let at = matches.next().ok_or(BindError::Routes)?;
+            if matches.next().is_some() {
+                return Err(BindError::Routes);
+            }
+            ordered.push(Arc::new(
+                remaining
+                    .get_mut(at)
+                    .and_then(Option::take)
+                    .ok_or(BindError::Routes)?,
+            ));
+        }
+        Ok(Self {
+            slot,
+            transport,
+            guests,
+            routes: ordered.into_boxed_slice(),
+            unrouted: None,
+        })
+    }
 }
