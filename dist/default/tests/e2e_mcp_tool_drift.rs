@@ -274,6 +274,7 @@ fn mcp_section(upstream: &Upstream, digest: &str, description: &str) -> String {
         trust: {ca_pem}
         pin_spki: ["{pin}"]
       core_upstream: true
+      allow_private: true
       verify_ttl: "0s"
       pin:
         mechanism: cert_spki
