@@ -8,8 +8,8 @@
 //! plane declares the kind it checks in its describe (`D_CHECKED_KIND`), and core declares it
 //! before it judges role bindings, so:
 //!
-//! 1. a configuration whose role binding grants `allowed_mcp_tools` validates and boots;
-//! 2. a key granted tool A (`allowed_mcp_tools: [probe_ping]`) is served A and refused tool B of
+//! 1. a configuration whose role binding grants a tool in `allowed_tools` validates and boots;
+//! 2. a key granted tool A (`allowed_tools: [probe, probe_ping]`) is served A and refused tool B of
 //!    the same server, which never reaches the upstream;
 //! 3. a kind no loaded plane states or checks is still refused, in the configuration and at mint.
 //!
@@ -39,7 +39,7 @@ const DESCRIPTION: &str = "Returns the label it was given.";
 /// The binding every test configuration carries: the documented per-tool grant.
 /// The operator's admin token (its SHA-256 is the admin-tokens settings).
 const ADMIN_TOKEN: &str = "role-binding-plane-scope-admin-token";
-const BINDING: &str = "{ allowed_mcp_servers: [probe], allowed_mcp_tools: [probe_ping] }";
+const BINDING: &str = "{ allowed_tools: [probe, probe_ping] }";
 
 fn canonical(value: &Value) -> String {
     if let Some(map) = value.as_object() {
@@ -369,7 +369,7 @@ async fn boot(tag: &str, upstream: &Upstream) -> Node {
     loop {
         if let Some(status) = node.child.try_wait().unwrap() {
             panic!(
-                "a configuration granting allowed_mcp_tools did not boot ({status}):\n{}",
+                "a configuration granting a tool in allowed_tools did not boot ({status}):\n{}",
                 node.log()
             );
         }
@@ -416,8 +416,7 @@ async fn mint_tool_key(node: &Node) -> String {
         node,
         &json!({
             "name": "toolkind",
-            "allowed_mcp_servers": [SERVER],
-            "allowed_mcp_tools": [format!("{SERVER}_{GRANTED}")],
+            "allowed_tools": [SERVER.to_owned(), format!("{SERVER}_{GRANTED}")],
         }),
     )
     .await;
@@ -467,7 +466,7 @@ async fn call(node: &Node, bearer: &str, tool: &str) -> (u16, String) {
 #[tokio::test(flavor = "multi_thread")]
 async fn role_binding_plane_scope_a_key_granted_one_tool_is_refused_another() {
     let upstream = Upstream::start();
-    // (1) The configuration grants `allowed_mcp_tools` in a role binding, and boots.
+    // (1) The configuration grants a tool in `allowed_tools` in a role binding, and boots.
     let node = boot("served", &upstream).await;
     let bearer = mint_tool_key(&node).await;
 
@@ -550,7 +549,7 @@ fn role_binding_plane_scope_an_unknown_kind_is_still_refused_by_validation() {
     // A kind no loaded plane states or checks is refused, naming the field.
     let (code, text) = validate(
         "undeclared",
-        "{ allowed_mcp_servers: [probe], allowed_toolkind_frobs: [x] }",
+        "{ allowed_tools: [probe], allowed_toolkind_frobs: [x] }",
     );
     assert_ne!(
         code,

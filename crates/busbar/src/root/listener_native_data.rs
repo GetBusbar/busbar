@@ -175,9 +175,7 @@ impl DataSettlement {
         let sealed = delivery.reader().record().and_then(|record| {
             busbar_kernel_audit::DeliveryFacts::new(record.state, record.reason, record.body_bytes)
         });
-        let first_write = self
-            .first_write
-            .load(std::sync::atomic::Ordering::Acquire);
+        let first_write = self.first_write.load(std::sync::atomic::Ordering::Acquire);
         let answered = crate::root::plane_node::Measured::of(
             self.status,
             self.arrived_ns,
@@ -362,9 +360,10 @@ impl http_body::Body for DataBody {
                     self.trailer_credit = item.trailers;
                 }
                 // The first body write: one reading, kept once (a later write never moves it).
-                if let Some(first) = self.first_write.take_if(|_| {
-                    item.frame.data_ref().is_some_and(|bytes| !bytes.is_empty())
-                }) {
+                if let Some(first) = self
+                    .first_write
+                    .take_if(|_| item.frame.data_ref().is_some_and(|bytes| !bytes.is_empty()))
+                {
                     first.store(
                         busbar_kernel::store::monotonic_ns(),
                         std::sync::atomic::Ordering::Release,

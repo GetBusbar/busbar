@@ -31,6 +31,7 @@ impl busbar_contract::export_calls::ExportAxis for AcceptsEveryExporter {
         _: &str,
         _: &str,
         _: &busbar_contract::plugin_settings::ResolvedSettings,
+        _: Option<&(dyn std::any::Any + Send + Sync)>,
     ) -> Option<busbar_contract::export_calls::Probed> {
         // No stream declaration: the module carries what the release produces. An empty
         // declaration would be a module that carries nothing, refused since S2-CA-C3.

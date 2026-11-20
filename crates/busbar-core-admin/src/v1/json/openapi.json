@@ -47968,7 +47968,7 @@
         "RoleBinding": {
           "additionalProperties": false,
           "patternProperties": {
-            "^allowed_(?!pools$)[\\s\\S]+s$": {
+            "^allowed_(?!pools$)[\\s\\S]+$": {
               "items": {
                 "type": "string"
               },
@@ -48117,7 +48117,7 @@
           },
           "type": "object",
           "x-busbar-runtime-validation": [
-            "plane grant kinds must be declared by an installed plane",
+            "plane grant root terms must be declared by an installed plane",
             "verb names must exist in the closed admin table",
             "group and pool references"
           ]

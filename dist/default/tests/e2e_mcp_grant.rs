@@ -41,9 +41,9 @@ const ABSENT: &str = "nope";
 const DESCRIPTION: &str = "Returns the label it was given.";
 /// The operator's admin token (its SHA-256 is the admin-tokens settings).
 const ADMIN_TOKEN: &str = "e2e-mcp-grant-admin-token";
-/// The keys' role binding: the server and both of its tools. Each key narrows it at mint.
-const BINDING: &str =
-    "{ allowed_mcp_servers: [probe], allowed_mcp_tools: [probe_ping, probe_pong] }";
+/// The keys' role binding: the server and both of its tools, in the tool plane's one grant
+/// `allowed_tools`. Each key narrows it at mint.
+const BINDING: &str = "{ allowed_tools: [probe, probe_ping, probe_pong] }";
 
 fn published(tool: &str) -> String {
     format!("{SERVER}_{tool}")
@@ -412,8 +412,7 @@ async fn mint(node: &Node, name: &str, tools: &[&str]) -> String {
         .bearer_auth(ADMIN_TOKEN)
         .json(&json!({
             "name": name,
-            "allowed_mcp_servers": [SERVER],
-            "allowed_mcp_tools": tools,
+            "allowed_tools": [vec![SERVER.to_owned()], tools].concat(),
         }))
         .send()
         .await

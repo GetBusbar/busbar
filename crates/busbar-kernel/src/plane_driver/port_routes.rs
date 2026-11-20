@@ -66,6 +66,26 @@ pub struct PortRoutes {
     pub recovery: Vec<Mounted>,
     /// The OpenAPI fragment of the admin routes.
     pub admin_openapi: Option<String>,
+    /// The mutation budget class each admin route declares, read once from the fragment
+    /// ([`RATE_CLASS_EXTENSION`]); a route with none spends its path's class.
+    pub admin_rates: Vec<AdminRate>,
+}
+
+/// THE OpenAPI EXTENSION a plane writes on an operation of one of its admin routes, in its
+/// D_ADMIN_OPENAPI fragment, to declare the mutation budget class that operation spends at core's
+/// admin gate. Its one value is the config class's label (`"config"`): a plane may hold its own
+/// verb to the tighter config budget (a trust verb that reaches an operator-named endpoint and
+/// replaces the recorded observation), never loosen one. Absent: the path's class.
+pub const RATE_CLASS_EXTENSION: &str = "x-busbar-rate-class";
+
+/// One admin route's DECLARED mutation budget class, for the methods whose operation declares it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdminRate {
+    /// The D_ROUTE id.
+    pub route: u32,
+    /// The method bits whose operation declares [`Self::class`].
+    pub methods: u32,
+    pub class: crate::ratelimit::MutationClass,
 }
 
 /// Why a plane's routes cannot be mounted.
@@ -87,6 +107,9 @@ pub enum RouteRefused {
     Resources { route: u32 },
     /// ROUTE_ADMIN routes and no D_ADMIN_OPENAPI.
     AdminWithoutOpenapi,
+    /// A [`RATE_CLASS_EXTENSION`] declaration core cannot apply: on an operation no admin route of
+    /// the plane serves, on a read, or naming a class other than config.
+    AdminRate { pattern: Box<str> },
     /// More than one ROUTE_LINE route.
     TwoLines,
 }
@@ -108,6 +131,11 @@ impl std::fmt::Display for RouteRefused {
                 write!(f, "route {route} has invalid resource admission metadata")
             }
             Self::AdminWithoutOpenapi => f.write_str("admin routes without an OpenAPI fragment"),
+            Self::AdminRate { pattern } => write!(
+                f,
+                "admin path {pattern} declares {RATE_CLASS_EXTENSION} where core cannot apply it: \
+                 only `config`, on a mutating operation of one of the plane's admin routes"
+            ),
             Self::TwoLines => f.write_str("more than one line route"),
         }
     }
@@ -231,9 +259,62 @@ pub fn plan(
     if any_admin && admin_openapi.is_none() {
         return Err(RouteRefused::AdminWithoutOpenapi);
     }
+    table.admin_rates = declared_rates(&table.admin, admin_openapi)?;
     declare_stated_kinds(&table);
     declare_checked_kinds(port.checked_kinds());
     Ok(table)
+}
+
+/// The budget class each of `admin`'s operations declares in the plane's admin fragment `openapi`
+/// (a JSON object keyed by admin path pattern, each a path item keyed by lowercase method). Every
+/// [`RATE_CLASS_EXTENSION`] the fragment states must be core's to apply: `"config"`, on a mutating
+/// method of an admin route whose pattern is that key; any other refuses the plane, so a
+/// declaration never silently fails to hold a verb to its budget. A fragment that is not a JSON
+/// object declares nothing.
+fn declared_rates(
+    admin: &[Mounted],
+    openapi: Option<&str>,
+) -> Result<Vec<AdminRate>, RouteRefused> {
+    use crate::ratelimit::MutationClass;
+    use busbar_contract::route::method_bit;
+    let mutating = ["POST", "PUT", "PATCH", "DELETE"]
+        .into_iter()
+        .fold(0, |bits, verb| bits | method_bit(verb));
+    let fragment = openapi.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    let mut rates: Vec<AdminRate> = Vec::new();
+    let Some(paths) = fragment.as_ref().and_then(serde_json::Value::as_object) else {
+        return Ok(rates);
+    };
+    for (pattern, item) in paths {
+        let Some(item) = item.as_object() else {
+            continue;
+        };
+        for (op, operation) in item {
+            let Some(declared) = operation.get(RATE_CLASS_EXTENSION) else {
+                continue;
+            };
+            let refused = || RouteRefused::AdminRate {
+                pattern: pattern.as_str().into(),
+            };
+            let bit = method_bit(&op.to_ascii_uppercase());
+            if bit & mutating == 0 || declared.as_str() != Some(MutationClass::Config.label()) {
+                return Err(refused());
+            }
+            let route = admin
+                .iter()
+                .find(|m| &*m.pattern == pattern.as_str() && m.methods & bit != 0)
+                .ok_or_else(refused)?;
+            match rates.iter_mut().find(|rate| rate.route == route.route) {
+                Some(rate) => rate.methods |= bit,
+                None => rates.push(AdminRate {
+                    route: route.route,
+                    methods: bit,
+                    class: MutationClass::Config,
+                }),
+            }
+        }
+    }
+    Ok(rates)
 }
 
 /// The scope kinds the records of every plane mounted in this process state (their walk kind and
@@ -281,11 +362,16 @@ fn declare_kind_names<'a>(names: impl Iterator<Item = &'a str>) {
 /// Add the kinds a loaded plane image's describe states, before any instance opens: each route's
 /// record built from its `D_ROUTE` and `D_ROUTE_ADMISSION` (and `D_ROUTE_RESOURCES`) exactly as
 /// [`plan`] builds it at mount, and the kinds it checks grants under that no route states
-/// (`D_CHECKED_KIND`, `checked`), so the configuration's `role_bindings.*.allowed_<kind>s` are
+/// (`D_CHECKED_KIND`, `checked`), so the configuration's `role_bindings.*.allowed_<root term>` are
 /// judged against the kinds the loaded planes will state, on the first boot as on every later one.
 /// A describe with a route that states no admission, or whose admission builds no record, declares
 /// nothing, its checked kinds included (as a refused plane declares nothing at mount).
+///
+/// `root_term` is the describe's `D_ROOT_TERM`: the plane's grant is named `allowed_<root term>`
+/// and grants every kind declared here, its routes' kinds first
+/// ([`crate::plane_grants::grant::declare_root_term`]). A describe without one names no grant.
 pub fn declare_described_kinds(
+    root_term: Option<&str>,
     routes: &[RouteInfo],
     admissions: &[wire::AdmissionItem<'_>],
     checked: &[Box<str>],
@@ -309,6 +395,15 @@ pub fn declare_described_kinds(
     }
     declare_kinds(records.iter());
     declare_checked_kinds(checked);
+    if let Some(term) = root_term {
+        crate::plane_grants::grant::declare_root_term(
+            term,
+            records
+                .iter()
+                .flat_map(|record| record.scope.kinds())
+                .chain(checked.iter().map(|kind| &**kind)),
+        );
+    }
 }
 
 /// Whether a mounted route's record states `kind`.

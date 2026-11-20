@@ -99,7 +99,7 @@ fn mint_ceiling_judges_every_scope_by_its_kind() {
     let err = policy
         .check_mint(&MintRequest::new(&roles, None, DAY, true, None))
         .expect_err("every grant under a capped ceiling is an over-ask");
-    assert!(err.contains("allowed_<kind>s"), "got: {err}");
+    assert!(err.contains("allowed_<root term>"), "got: {err}");
 
     let bad = vec![ScopeRef::pool("slow")];
     let err = policy
