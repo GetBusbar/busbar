@@ -26,6 +26,8 @@ fn configured_resource(resource: Option<&str>) -> (RootCfg, CatalogPlan) {
         image: "actual-image".into(),
         dialects: ["wire".to_owned()].into(),
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
+        member_paths: Vec::new(),
+        group_paths: Vec::new(),
     }];
     let mut result = config::resolve_with_provider_planes(&deploy, &defs, &planes).unwrap();
     let plan = result.catalogs.remove("chat").unwrap();

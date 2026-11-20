@@ -104,6 +104,8 @@ fn provider_plane() -> busbar_kernel::plane_driver::provider_catalog::ProviderPl
         image: "admitted-plane".into(),
         dialects: ["proto-a".into()].into(),
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
+        member_paths: Vec::new(),
+        group_paths: Vec::new(),
     }
 }
 

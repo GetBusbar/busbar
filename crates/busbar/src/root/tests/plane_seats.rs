@@ -342,6 +342,8 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
             image: "admitted-kind-fixture".into(),
             dialects: ["wire".to_owned()].into(),
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
+            member_paths: Vec::new(),
+            group_paths: Vec::new(),
         }],
     )
     .unwrap();
@@ -1945,6 +1947,8 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
                 image: "busbar-plane-llm".into(),
                 dialects: ["dialect-a".to_owned()].into(),
                 schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+                member_paths: Vec::new(),
+                group_paths: Vec::new(),
             },
         ],
     )

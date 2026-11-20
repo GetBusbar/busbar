@@ -1613,6 +1613,8 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
                 image: "image".into(),
                 dialects: ["wire".into()].into(),
                 schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+                member_paths: Vec::new(),
+                group_paths: Vec::new(),
             }],
         )
         .unwrap();
