@@ -279,12 +279,6 @@ pub fn grant_field(kind: &str) -> Option<String> {
     grant_field_in(declared_planes(), kind)
 }
 
-/// [`grant_kind_in`] over the loaded planes.
-#[must_use]
-pub fn grant_kind(field: &str) -> Option<&'static str> {
-    grant_kind_in(declared_planes(), field)
-}
-
 /// [`grant_kinds_in`] over the loaded planes: the one place a grant field is read back.
 #[must_use]
 pub fn grant_kinds(field: &str) -> Option<&'static [&'static str]> {
