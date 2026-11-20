@@ -27,7 +27,7 @@ pub(crate) struct RevocationSync {
     runtime: Option<tokio::runtime::Handle>,
     native: NativeRefresh,
 
-    set: RwLock<HashSet<String>>,
+    pub(crate) set: RwLock<HashSet<String>>,
 
     synced_at: AtomicU64,
 
@@ -45,7 +45,7 @@ pub(crate) struct RevocationSync {
     /// that subject's key row ends when the row no longer stands for the row the request was
     /// admitted on ([`RevocationSync::cut_lapsed`]). An entry lives as long as the
     /// [`RevocationWatch`] that made it.
-    watchers: Mutex<Watchers>,
+    pub(crate) watchers: Mutex<Watchers>,
     next_watch: AtomicU64,
 }
 
@@ -100,7 +100,7 @@ pub struct RevocationCut {
 }
 
 impl RevocationCut {
-    fn fire(&self, subject: &str, why: CutReason) {
+    pub(crate) fn fire(&self, subject: &str, why: CutReason) {
         if self.revoked.set((subject.into(), why)).is_ok() {
             // A permit is stored when nobody waits yet: the supervisor's next wait returns.
             self.fired.notify_one();
@@ -281,26 +281,6 @@ impl RevocationSync {
             .contains(sub)
     }
 
-    /// Every revocation this node learns enters here: its own revoke or delete, and a peer's,
-    /// read by the re-sync. The set is written first and released; then every live connection
-    /// watching `sub` is cut. The work is the subject's own watchers, nothing else.
-    pub(crate) fn insert(&self, sub: &str) {
-        {
-            let mut set = self.set.write().unwrap_or_else(|e| e.into_inner());
-            crate::off_path::governance::state::revocation_insert(&mut set, sub);
-        }
-        let watching = self
-            .watchers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(sub);
-        for (cut, _) in watching.into_iter().flat_map(|listed| listed.into_values()) {
-            if let Some(cut) = cut.upgrade() {
-                cut.fire(sub, CutReason::Revoked);
-            }
-        }
-    }
-
     /// The cache's row for `sub` as it stands now, and whether `sub` is a stored key row at all
     /// (a row, or the tombstone of one, holds a revision): a subject a role binding resolved is
     /// no stored row, and only its revocation cuts it. Read with no other lock held.
@@ -345,17 +325,6 @@ impl RevocationSync {
         }
         if !standing {
             watchers.remove(sub);
-        }
-    }
-
-    /// [`Self::cut_lapsed`] for every subject a live request watches: after the re-sync swapped
-    /// in the store's rows, any of which a peer may have disabled, rotated or deleted.
-    pub(crate) fn cut_all_lapsed(&self) {
-        let watched = crate::off_path::governance::state::revocation_watched(
-            &self.watchers.lock().unwrap_or_else(|e| e.into_inner()),
-        );
-        for sub in &watched {
-            self.cut_lapsed(sub);
         }
     }
 
@@ -458,7 +427,7 @@ impl RevocationSync {
         {
             handle.spawn(async move {
                 let source = &flight.0.native;
-                let result = super::state::identity_runtime::reload_native(
+                let result = crate::off_path::governance::state::reload_native(
                     &source.core,
                     &source.caches,
                     &source.order,

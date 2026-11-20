@@ -1230,7 +1230,8 @@ impl<'a> Scratch<'a> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         if buf.len() != READ_BYTES {
-            buf = vec![0u8; READ_BYTES];
+            buf.clear();
+            buf.resize(READ_BYTES, 0);
         }
         Scratch { buf, home }
     }
@@ -1278,18 +1279,8 @@ fn fail_over() -> FarPiece {
 /// once per (provider, cause) change, never per request (a refusal repeats on every request until
 /// the configuration changes). The upstream is named by its scheme and host only.
 fn warn_credential_refused(provider: &str, base_url: &str, err: ConnError) {
-    static LAST: std::sync::OnceLock<Mutex<foldhash::HashMap<String, ConnError>>> =
-        std::sync::OnceLock::new();
-    {
-        let mut last = LAST
-            .get_or_init(Mutex::default)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match last.get_mut(provider) {
-            Some(seen) if *seen == err => return,
-            Some(seen) => *seen = err,
-            None => crate::cold::far_end_first_refusal(&mut last, provider, err),
-        }
+    if !crate::cold::far_end_refusal_changed(provider, err) {
+        return;
     }
     if err == ConnError::AuthRefused {
         let (scheme, rest) = base_url.split_once("://").unwrap_or(("", base_url));

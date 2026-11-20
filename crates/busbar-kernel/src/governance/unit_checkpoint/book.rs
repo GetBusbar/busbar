@@ -20,7 +20,7 @@ type Id = [u8; 16];
 type TargetIndex = BTreeMap<Box<str>, BTreeMap<u64, NonZeroUsize>>;
 
 #[derive(Default)]
-pub(super) struct PendingBook {
+pub(crate) struct PendingBook {
     /// The one map lock, as before.
     inner: Mutex<Inner>,
     /// Read by admission without `inner`.
@@ -33,8 +33,8 @@ pub(super) struct PendingBook {
 }
 
 #[derive(Default)]
-pub(super) struct Inner {
-    entries: Counted<BTreeMap<Id, Pending>>,
+pub(crate) struct Inner {
+    pub(crate) entries: Counted<BTreeMap<Id, Pending>>,
     /// `(unit, id)` for every entry. Same lock as `entries`.
     by_unit: Counted<BTreeSet<(u64, Id)>>,
     /// The audit line `node_seq` of every entry that carries one, with its count. Same lock as `entries`;
@@ -71,7 +71,7 @@ struct RecoveredTargets {
     index: RwLock<Counted<TargetIndex>>,
 }
 
-pub(super) struct Pending {
+pub(crate) struct Pending {
     snapshot: UnitCheckpoint,
     persisted: Option<u64>,
     recovered: bool,
@@ -113,7 +113,7 @@ impl Pending {
 
     /// A unit replayed at boot, or one whose hot accounting failed: its targets refuse admission
     /// until its durable custody settles.
-    pub(super) fn recovered(snapshot: UnitCheckpoint, persisted: Option<u64>) -> Self {
+    pub(crate) fn recovered(snapshot: UnitCheckpoint, persisted: Option<u64>) -> Self {
         Self::new(snapshot, persisted, true)
     }
 
@@ -145,7 +145,7 @@ impl Pending {
         entry
     }
 
-    pub(super) fn is_memory_selected(&self) -> bool {
+    pub(crate) fn is_memory_selected(&self) -> bool {
         self.memory_selected
     }
 
@@ -163,11 +163,11 @@ impl Pending {
         self
     }
 
-    pub(super) fn snapshot(&self) -> &UnitCheckpoint {
+    pub(crate) fn snapshot(&self) -> &UnitCheckpoint {
         &self.snapshot
     }
 
-    pub(super) fn persisted(&self) -> Option<u64> {
+    pub(crate) fn persisted(&self) -> Option<u64> {
         self.persisted
     }
 
@@ -242,7 +242,7 @@ impl RecoveredTargets {
 
 impl PendingBook {
     /// The only way to reach the map and its unit index.
-    pub(super) fn lock(&self) -> PendingGuard<'_> {
+    pub(crate) fn lock(&self) -> PendingGuard<'_> {
         PendingGuard {
             inner: self.inner.lock().unwrap_or_else(|p| p.into_inner()),
             blocked: &self.blocked,
@@ -342,8 +342,8 @@ impl PendingBook {
     }
 }
 
-pub(super) struct PendingGuard<'a> {
-    inner: MutexGuard<'a, Inner>,
+pub(crate) struct PendingGuard<'a> {
+    pub(crate) inner: MutexGuard<'a, Inner>,
     blocked: &'a RecoveredTargets,
     audit_misses: &'a AtomicU64,
     terminal: &'a AtomicU64,
@@ -367,7 +367,7 @@ impl PendingGuard<'_> {
         self.inner.audit_seqs.keys().next().copied()
     }
 
-    pub(super) fn insert(&mut self, id: Id, entry: Pending) -> Option<Pending> {
+    pub(crate) fn insert(&mut self, id: Id, entry: Pending) -> Option<Pending> {
         // Index the new entry before unindexing the one it replaces, so a target that stays
         // recovered never reads as unblocked in between.
         if entry.recovered {
@@ -393,7 +393,7 @@ impl PendingGuard<'_> {
         old
     }
 
-    pub(super) fn remove(&mut self, id: &Id) -> Option<Pending> {
+    pub(crate) fn remove(&mut self, id: &Id) -> Option<Pending> {
         let old = self.inner.entries.remove(id)?;
         self.inner.forget_audit_seq(old.audit_seq());
         if old.snapshot.ended {
@@ -406,7 +406,7 @@ impl PendingGuard<'_> {
         Some(old)
     }
 
-    pub(super) fn edit(&mut self, id: &Id) -> Option<PendingEdit<'_>> {
+    pub(crate) fn edit(&mut self, id: &Id) -> Option<PendingEdit<'_>> {
         let inner = &mut *self.inner;
         let entry = inner.entries.get_mut(id)?;
         Some(PendingEdit {
@@ -473,36 +473,8 @@ impl PendingGuard<'_> {
         )
     }
 
-    pub(super) fn memory_order(&self) -> Vec<Id> {
-        let mut order = Vec::new();
-        order.extend(
-            self.inner
-                .entries
-                .iter()
-                .filter(|(_, entry)| entry.memory_selected && entry.snapshot.ended)
-                .map(|(id, _)| *id),
-        );
-        order
-    }
-
-    /// Every entry's custody facts at exit: id, ended, persisted revision, staged revision,
-    /// principal and group. A cold walk: a non-retired exit only.
-    pub(super) fn custody_states(&self) -> Vec<UnitCustody> {
-        crate::off_path::governance::runtime::unit_checkpoint_book_map(
-            self.inner.entries.iter(),
-            |(id, e): (&Id, &Pending)| UnitCustody {
-                id: *id,
-                ended: e.snapshot.ended,
-                persisted: e.persisted,
-                revision: e.snapshot.revision,
-                principal: e.snapshot.principal.clone(),
-                group: e.snapshot.group.clone(),
-            },
-        )
-    }
-
     /// Whether every entry satisfies `f`. A cold walk: boot only.
-    pub(super) fn all(&self, f: impl FnMut(&Pending) -> bool) -> bool {
+    pub(crate) fn all(&self, f: impl FnMut(&Pending) -> bool) -> bool {
         crate::off_path::governance::runtime::unit_checkpoint_book_all(
             self.inner.entries.values(),
             f,
@@ -510,7 +482,7 @@ impl PendingGuard<'_> {
     }
 }
 
-pub(super) struct PendingEdit<'a> {
+pub(crate) struct PendingEdit<'a> {
     id: Id,
     entry: &'a mut Pending,
     by_unit: &'a mut Counted<BTreeSet<(u64, Id)>>,
@@ -634,7 +606,7 @@ impl PendingEdit<'_> {
         self.entry.ordinary_signal.as_ref()
     }
 
-    pub(super) fn confirm_ordinary(
+    pub(crate) fn confirm_ordinary(
         &mut self,
         flushed: &UnitCheckpoint,
         original: Option<&Arc<super::ordinary_completion::OrdinarySignal>>,
@@ -663,7 +635,7 @@ impl PendingEdit<'_> {
         self.entry.snapshot.revision = revision;
     }
 
-    pub(super) fn set_persisted(&mut self, revision: u64) {
+    pub(crate) fn set_persisted(&mut self, revision: u64) {
         self.entry.persisted = Some(revision);
     }
 }

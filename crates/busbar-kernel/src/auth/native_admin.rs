@@ -12,6 +12,7 @@ use busbar_ports::{CallCx, PortError};
 
 use super::native_chain::NativeChain;
 use crate::inbound::request_snapshot::ChargedRequestSnapshot;
+use crate::off_path::auth::chain::admitted_verdict;
 use crate::state::{AdmissionLease, App, AppHandle, InvocationId};
 
 /// The configured native admin positions: one verification chain per name, and the names left unset.
@@ -332,37 +333,6 @@ impl ExecutionAdmission {
         };
         snapshot_matches_http(prepared.request(), method, target, headers, body)
     }
-}
-
-/// The verdict an admitted native identity stands for, and the scope cap of its position: an
-/// admin key is its key (its `admin` grant is its door, uncapped by any module); any other
-/// identity is its provider's principal under that provider's cap.
-fn admitted_verdict(
-    app: &App,
-    prepared: &PreparedIdentity,
-) -> (super::ChainVerdict, Option<busbar_contract::authz::Scope>) {
-    if let Some(core) = prepared.core_key() {
-        let key = Arc::clone(core.key());
-        return (
-            super::ChainVerdict::Identified {
-                module: busbar_contract::kept::Text::fixed(crate::config::KEYS_MODULE),
-                principal: super::admin_key_principal(&key),
-                resolved: Some(key),
-                signed_authority: None,
-            },
-            None,
-        );
-    }
-    let identity = prepared.identity();
-    (
-        super::ChainVerdict::Identified {
-            module: prepared.provider_text(),
-            principal: super::principal_of_identity(identity),
-            resolved: None,
-            signed_authority: None,
-        },
-        super::module_admin_scope_cap(app, prepared.provider()),
-    )
 }
 
 /// Validate an HTTP projection without allocating an ABI Pair view or losing empty-query presence.

@@ -22,7 +22,11 @@ use crate::plane_driver::HeadFields;
 /// The challenge of a 401 on a route that declares none, and on no route.
 pub const GENERIC_CHALLENGE: &str = "Bearer";
 
-const CONTENT_TYPE: &[u8] = b"content-type";
+pub(crate) const CONTENT_TYPE: &[u8] = b"content-type";
+pub(crate) const JSON: &[u8] = b"application/json";
+pub(crate) const WWW_AUTHENTICATE: &[u8] = b"www-authenticate";
+pub(crate) const RETRY_AFTER: &[u8] = b"retry-after";
+pub(crate) const ALLOW: &[u8] = b"allow";
 
 /// A status, its head fields and its body, ready to be written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,7 +128,7 @@ pub fn allow_value(methods: u32) -> Vec<u8> {
 
 /// Whether `refusal` answers a credential that was presented and rejected (RFC 6750 §3.1
 /// `invalid_token`), as opposed to a request that presented none (no `error` at all).
-const fn rejected(refusal: Refusal) -> bool {
+pub(crate) const fn rejected(refusal: Refusal) -> bool {
     matches!(
         refusal,
         Refusal::Unverified { presented: true } | Refusal::DigestMismatch
@@ -133,22 +137,10 @@ const fn rejected(refusal: Refusal) -> bool {
 
 /// Core's answer to `refusal`. `text`: the row's own text when it has one, else the text built
 /// where the row was decided (the group and window of a limit). `challenge`: the route's declared
-/// challenge; used only by a row that sends one. The head fields are written out of line
-/// (`cold::auth::answer`), with the `WWW-Authenticate` value of a 401: the declared challenge
-/// (core's generic one where the route declares none), `error="invalid_token"` first on a Bearer
-/// challenge to a presented and rejected credential.
+/// challenge; used only by a row that sends one. Written out of line: an answer is only ever a
+/// refusal (`cold::auth::answer`).
 pub fn answer(refusal: Refusal, row: &Row, text: &str, challenge: Option<&str>) -> CoreAnswer {
-    let fields = crate::cold::auth::answer::refusal_fields(
-        row,
-        challenge.unwrap_or(GENERIC_CHALLENGE),
-        rejected(refusal),
-        row.allow.map(allow_value),
-    );
-    CoreAnswer {
-        status: row.status,
-        fields,
-        body: body(word(refusal), row.text.unwrap_or(text)),
-    }
+    crate::cold::auth::answer::core_answer(refusal, row, text, challenge)
 }
 
 /// The one answer to a caller that is not verified. `presented` changes what core records and,
