@@ -1306,3 +1306,335 @@ async fn refused_anonymous_is_counted_once_by_the_listener_on_its_core() {
         "a refusal with no identity is a count, not a record line"
     );
 }
+
+/// Core's JSON refusal body, spelled out: `{"error":{"code":"<code>","message":"<message>"}}`.
+fn core_body(code: &str, message: &str) -> Vec<u8> {
+    format!("{{\"error\":{{\"code\":\"{code}\",\"message\":\"{message}\"}}}}").into_bytes()
+}
+
+fn field(name: &str, value: &[u8]) -> (String, Vec<u8>) {
+    (name.to_owned(), value.to_vec())
+}
+
+impl Rig {
+    /// One physical arrival with `method` and an empty body.
+    fn arrive_method(
+        &self,
+        stream: u64,
+        method: &str,
+        path: &str,
+        fields: Vec<(String, Vec<u8>)>,
+    ) -> (CompletingPhysicalRequest, StreamOwner) {
+        let arrival = Arrival::at(
+            busbar_kernel::store::monotonic_ns(),
+            Duration::from_secs(30),
+        )
+        .expect("the arrival's deadline");
+        let mut head = Head::default();
+        head.method = method.into();
+        head.target = path.into();
+        head.fields = fields;
+        let (request, owner) = self
+            .connection
+            .head(
+                stream,
+                head,
+                self.budget
+                    .try_enter(AdmissionClass::Data)
+                    .expect("the request is admitted to the process"),
+                Some(arrival),
+            )
+            .expect("the head is bound to its route");
+        let credit = request
+            .binding()
+            .request()
+            .try_reserve(0)
+            .expect("the empty body is charged");
+        let request = request
+            .finish_input(SecureVec::new(), credit)
+            .expect("the body is retained")
+            .begin_completion()
+            .expect("the request completes its input");
+        (request, owner)
+    }
+
+    /// The listener's answer to a request no route matched (no path, or no method of its path).
+    async fn unrouted_as(
+        &self,
+        stream: u64,
+        method: &str,
+        path: &str,
+        fields: Vec<(String, Vec<u8>)>,
+    ) -> Answer {
+        let (request, _owner) = self.arrive_method(stream, method, path, fields);
+        assert!(
+            matches!(request.binding().route().target(), RouteTarget::Unrouted),
+            "{method} {path}: bound to no route"
+        );
+        let slot = slot_of(&request);
+        let Ok((response, _refusal)) = super::unrouted::prepare(request, Some(slot)).await else {
+            panic!("{method} {path}: an unrouted request is answered")
+        };
+        Answer::of(response).await
+    }
+
+    /// A request whose body went over the cap, answered as `dispatch::input_refused` answers a
+    /// principal route's: its chain judges the head; a denial is that denial, and a verified
+    /// caller's preparation is refused with the input's row.
+    async fn over_cap(
+        &self,
+        stream: u64,
+        path: &str,
+        fields: Vec<(String, Vec<u8>)>,
+    ) -> (
+        DataRefused,
+        axum::response::Response,
+        busbar_kernel::inbound::native::PhysicalRefusal,
+        Arc<busbar_kernel::inbound::native::RequestBinding>,
+        StreamOwner,
+    ) {
+        use busbar_kernel::auth::admission_table::Refusal;
+        let (mut request, owner) = self.arrive(stream, path, fields);
+        let binding = request.binding().clone();
+        let route = slot_of(&request)
+            .data_for(&binding)
+            .expect("the route has its data completion");
+        let preparation = request.begin_data_preparation().expect("the latch");
+        let failed = match route
+            .prepare(
+                preparation,
+                CallCx {
+                    deadline: binding.deadline().expect("deadline"),
+                    request_id: binding.invocation().request_id().get(),
+                    stack: Default::default(),
+                    mono_ns: binding.mono_ns().expect("reading"),
+                },
+            )
+            .await
+        {
+            Ok(pending) => pending.refuse_input(Refusal::BodyTooLarge),
+            Err(failed) => failed,
+        };
+        let reason = failed.reason();
+        let seat = self.seat_of(&request).clone();
+        let Ok((response, refusal)) = super::data::refuse_prepared(request, failed, &route, &seat)
+        else {
+            panic!("{path}: an over-cap request has its answer")
+        };
+        (reason, response, refusal, binding, owner)
+    }
+}
+
+/// Delivers one refusal through the listener's delivery exactly as `dispatch` does and returns
+/// the counts the connection's core then holds, as (listener, step, reason, status, count), and
+/// the number of record lines it holds.
+async fn delivered_counts(
+    response: axum::response::Response,
+    refusal: busbar_kernel::inbound::native::PhysicalRefusal,
+    owner: StreamOwner,
+) -> (
+    Vec<(
+        Box<str>,
+        busbar_contract::caps::StepName,
+        busbar_contract::caps::ReasonCode,
+        u16,
+        u64,
+    )>,
+    usize,
+) {
+    use busbar_core_connector::framed_stream::session::{Feed, RegisterResponse};
+    use busbar_plugin_abi::transport::{E_END, E_HEAD};
+
+    let (_store, service, mut ledger, cores) =
+        crate::root::durability::response_intent_tests::rig().await;
+    let core = cores.core();
+    let connection = service
+        .connection(Arc::clone(&core))
+        .expect("the connection's response identities");
+    let (registrations, mut registered) = tokio::sync::mpsc::channel::<RegisterResponse>(1);
+    let (feeds, mut fed) = tokio::sync::mpsc::channel::<Feed>(1);
+    let carrier = tokio::spawn(async move {
+        let RegisterResponse { key, admitted } = registered
+            .recv()
+            .await
+            .expect("the refusal registers its response");
+        assert!(admitted.send(ledger.admit(key)).is_ok());
+        let mut feed = fed.recv().await.expect("the refusal is fed to the carrier");
+        let mut pieces = Vec::new();
+        while let Some(piece) = feed.pieces.recv().await {
+            pieces.push(piece.piece);
+        }
+        drop(ledger);
+        pieces
+    });
+    let node = crate::root::plane_node::Node::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let Ok(registered) = super::delivery::RegisteredResponse::register(
+        &connection,
+        &registrations,
+        super::delivery::ResponseAuthority::Refused(refusal),
+        Arc::new(owner),
+        deadline,
+        &node,
+    )
+    .await
+    else {
+        panic!("the refusal registers with the listener's delivery")
+    };
+    assert!(
+        core.refusals_held().is_empty(),
+        "nothing is counted before the answer is delivered"
+    );
+    let completed = registered.send_http(response, &feeds).await;
+    assert!(completed.result.is_ok(), "the refusal is delivered whole");
+    let pieces = carrier.await.expect("the carrier ends");
+    assert_eq!(pieces.first(), Some(&E_HEAD));
+    assert_eq!(pieces.last(), Some(&E_END));
+    let counts = core
+        .refusals_held()
+        .into_iter()
+        .map(|count| {
+            (
+                count.listener.clone(),
+                count.step,
+                count.reason,
+                count.status,
+                count.count,
+            )
+        })
+        .collect();
+    (counts, core.records().held())
+}
+
+/// OWED-095 G:132 (SECURITY-OWED row 31). The native listener's refusals answer core's exact
+/// bytes: 405 with `Allow` (and 404) only to a verified caller, the one 401 to anyone else; 413
+/// for a verified caller's body over the cap, the one 401 for an unverified one; and on the
+/// audience-bound plane the 401 carries its protected-resource metadata challenge, the same bytes
+/// with or without a credential. A refused request is retired at its refusal (its binding is
+/// never live again) and its delivery writes exactly one count to the real sink, the
+/// connection's core, and no record line.
+#[tokio::test]
+async fn actual_inbound_refusals_preserve_builder_bytes_unit_retirement_and_real_sink_events() {
+    use busbar_contract::caps::{ReasonCode, StepName};
+    use busbar_kernel::auth::admission_table::{
+        TEXT_NO_ROUTE, TEXT_TOO_LARGE, TEXT_UNVERIFIED, TEXT_WRONG_METHOD,
+    };
+
+    let rig = Rig::new().await;
+    let (_, token) = rig.mint("refusal-bytes").await;
+    let json = || field("content-type", b"application/json");
+    let one_401 = Answer {
+        status: 401,
+        headers: vec![json(), field("www-authenticate", b"Bearer")],
+        body: core_body("authentication_required", TEXT_UNVERIFIED),
+    };
+
+    // 405: the path is mounted for POST only. A verified caller is told, with `Allow`.
+    assert_eq!(
+        rig.unrouted_as(1, "GET", KEYED, bearer(&token)).await,
+        Answer {
+            status: 405,
+            headers: vec![json(), field("allow", b"POST")],
+            body: core_body("method_not_allowed", TEXT_WRONG_METHOD),
+        },
+        "a verified caller's wrong method: core's 405 bytes"
+    );
+    assert_eq!(rig.unrouted_as(3, "GET", KEYED, Vec::new()).await, one_401);
+    assert_eq!(
+        rig.unrouted_as(5, "GET", KEYED, bearer("bbk_not-a-key"))
+            .await,
+        one_401,
+        "an unverified caller learns nothing of the route's methods"
+    );
+    // 404: the same rule for a path no route has.
+    assert_eq!(
+        rig.unrouted_as(7, "POST", UNROUTED, bearer(&token)).await,
+        Answer {
+            status: 404,
+            headers: vec![json()],
+            body: core_body("not_found", TEXT_NO_ROUTE),
+        }
+    );
+    assert_eq!(
+        rig.unrouted_as(9, "POST", UNROUTED, Vec::new()).await,
+        one_401
+    );
+
+    // 413: a verified caller's body over the cap; the route's plane cannot render the record, so
+    // core's plain rendering of the row is what is written.
+    let (reason, response, refusal, binding, _owner) =
+        rig.over_cap(11, KEYED, bearer(&token)).await;
+    assert_eq!(reason, DataRefused::TooLarge);
+    assert!(
+        binding.check_live().is_err(),
+        "the refused request is retired at its refusal"
+    );
+    assert_eq!(
+        refusal.counted(),
+        Some((StepName::Decode, ReasonCode::BodyTooLarge))
+    );
+    assert_eq!(refusal.unit(), None, "no unit was opened for it");
+    assert_eq!(
+        Answer::of(response).await,
+        Answer {
+            status: 413,
+            headers: vec![field("content-type", b"text/plain; charset=utf-8")],
+            body: TEXT_TOO_LARGE.as_bytes().to_vec(),
+        }
+    );
+    drop(refusal);
+    let (reason, response, _refusal, _binding, _owner) = rig.over_cap(13, KEYED, Vec::new()).await;
+    assert_eq!(reason, DataRefused::Credential);
+    assert_eq!(
+        Answer::of(response).await,
+        one_401,
+        "an unverified caller's oversized body is the one 401, not 413"
+    );
+
+    // Protected-resource metadata: the audience-bound plane's 401, the same bytes whatever is
+    // presented.
+    let metadata_401 = Answer {
+        status: 401,
+        headers: vec![
+            json(),
+            field(
+                "www-authenticate",
+                format!(
+                    "Bearer resource_metadata=\"{PUBLIC_URL}/.well-known/oauth-protected-resource/aud\""
+                )
+                .as_bytes(),
+            ),
+        ],
+        body: core_body("authentication_required", TEXT_UNVERIFIED),
+    };
+    for (stream, fields) in [
+        (15, Vec::new()),
+        (17, bearer("bbk_not-a-key")),
+        (19, bearer(&token)),
+    ] {
+        assert_eq!(
+            rig.unverified(stream, AUDIENCE_PATH, fields).await,
+            metadata_401
+        );
+    }
+    let (reason, response, _refusal, _binding, _owner) =
+        rig.over_cap(21, AUDIENCE_PATH, Vec::new()).await;
+    assert_eq!(reason, DataRefused::Credential);
+    assert_eq!(Answer::of(response).await, metadata_401);
+
+    // The real sink: one delivered refusal is one count on the connection's core, and the
+    // retired request writes nothing more.
+    let (_, response, refusal, binding, owner) = rig.over_cap(23, KEYED, bearer(&token)).await;
+    let listener: Box<str> = binding.slot().into();
+    let (counts, records) = delivered_counts(response, refusal, owner).await;
+    assert_eq!(
+        counts,
+        vec![(listener, StepName::Decode, ReasonCode::BodyTooLarge, 413, 1)],
+        "one count for the one refusal, on the listener it arrived on"
+    );
+    assert_eq!(records, 0, "a refusal with no unit is a count, not a line");
+    assert!(
+        binding.check_live().is_err(),
+        "the delivered refusal's request stays retired"
+    );
+}

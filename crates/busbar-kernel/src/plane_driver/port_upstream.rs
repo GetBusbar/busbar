@@ -223,9 +223,9 @@ pub trait Members: Send {
     fn retry_after(&self) -> Option<u32> {
         None
     }
-    /// Once `next` answered `None`: why the walk's last attempt sent no request, a `FACT_UNSENT` value
-    /// (`busbar_plugin_abi::fail::unsent`), which the exhausted piece names to the plane. `None` = it left, or
-    /// the walk states none (the default).
+    /// Once `next` answered `None` and no attempt of the walk sent a request: why the last did not, a
+    /// `FACT_UNSENT` value (`busbar_plugin_abi::fail::unsent`), which the exhausted piece names to the plane.
+    /// `None` = an attempt left, or the walk states none (the default).
     fn unsent(&self) -> Option<u32> {
         None
     }
@@ -273,7 +273,7 @@ pub trait UpChunks: Send {
                             flags: busbar_plugin_abi::plane::MSG_BINARY
                                 | busbar_plugin_abi::plane::MSG_FIN,
                             bytes,
-                        }))
+                        }));
                     }
                     Some(Chunk::Trailers(_)) => {}
                     None => return Ok(None),

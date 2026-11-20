@@ -75,7 +75,61 @@ test_libs() { # test_libs [name...]: the named libraries, or every row of the ta
     if [ "$want" != "  " ] && [ "${want#* "$name" }" = "$want" ]; then continue; fi
     test_lib "$name" "$variable" "$repo" || { echo "test-libs: $name ($variable) NOT provisioned"; failed=1; }
   done <<<"$TEST_LIBS_TABLE"
+  # The native-listener fixture is staged from the sqlite row: with every row, or when named.
+  if [ "$want" = "  " ] || [ "${want#* native-listener-fixture }" != "$want" ]; then
+    test_native_listener_fixture || { echo "test-libs: native-listener-fixture (BUSBAR_NATIVE_LISTENER_FIXTURE) NOT provisioned"; failed=1; }
+  fi
   return "$failed"
+}
+
+# The runner-supplied native-listener fixture (crates/busbar/src/tests/native_listener.rs reads
+# BUSBAR_NATIVE_LISTENER_FIXTURE): one directory holding
+#   plugins/            the application Store image (the sqlite row, BUSBAR_TEST_SQLITE_CDYLIB) packed with this
+#                       tree's busbar-plugin-pack and signed with the loader's TEST seed (the same 0x5a seed as below)
+#                       under the fixture publisher, exactly as root/tests/test_plugins.rs `trusted_config` trusts it;
+#   config.yaml         that Store (its stamped name, settings db_path beside plugins/), the same plugin policy the
+#                       Store is admitted under (BUSBAR-3170), the data listener on loopback at the default port; no
+#                       plane, auth or provisioning consumer (the test refuses one);
+#   transport-identity  the image this distribution assigns the http carrier (dist/default/Cargo.toml
+#                       [package.metadata.busbar.carriers]).
+# Remade on every call (a fresh Store file). Test-key signed: an actual test fixture, never shipping evidence.
+TEST_FIXTURE_PUBLISHER=distribution-fixture
+test_native_listener_fixture() {
+  local root pins out dir repo alias store archive der public sha identity
+  root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
+  pins=$root/scripts/ci-product-pins.json
+  store=${BUSBAR_TEST_SQLITE_CDYLIB:-}
+  test -n "$store" && test -f "$store" || { echo "test-libs: the native-listener fixture needs the sqlite row (BUSBAR_TEST_SQLITE_CDYLIB)"; return 1; }
+  repo=busbar-store-sqlite
+  alias=$(jq -er --arg repo "$repo" '[.products[] | select(.repo == $repo)] | select(length == 1) | .[0].alias' "$pins") || { echo "test-libs: $repo states no alias in the product vector"; return 1; }
+  identity=$(awk '/^\[/ { on = ($0 == "[package.metadata.busbar.carriers]") } on && $1 == "http" && $2 == "=" { gsub(/"/, "", $3); print $3; exit }' "$root/dist/default/Cargo.toml")
+  test -n "$identity" || { echo "test-libs: dist/default assigns no image to the http carrier"; return 1; }
+  out=${TEST_LIBS_OUT:-$root/target/test-libs}/native-listener-fixture
+  dir=$out/fixture
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-loader --features pack --bin busbar-plugin-pack --target-dir "$out" || return 1
+  mkdir -p "$dir/plugins" || return 1
+  rm -f "$dir"/plugins/*.tar.gz "$dir/config.yaml" "$dir/transport-identity" "$dir"/application.sqlite* || return 1
+  archive=$dir/plugins/$repo.tar.gz
+  BUSBAR_SIGN_KEY=$TEST_REF_PLANE_SEED "$out/debug/busbar-plugin-pack" pack --lib "$store" \
+    --name "$repo" --alias "$alias" --kind store --publisher "$TEST_FIXTURE_PUBLISHER" --out "$archive" || return 1
+  # the seed's ed25519 public half (PKCS#8 wrapping of the 32-byte seed), as the trust block names it
+  der=302e020100300506032b657004220420$TEST_REF_PLANE_SEED
+  public=$(printf "$(printf '%s' "$der" | sed 's/../\\x&/g')" | openssl pkey -inform DER -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')
+  [ "${#public}" = 64 ] || { echo "test-libs: the fixture key's public half could not be derived"; return 1; }
+  sha=$(sha256sum "$archive" | cut -d' ' -f1)
+  jq -n --arg store "$repo" --arg db "$dir/application.sqlite" --arg plugins "$dir/plugins" --arg publisher "$TEST_FIXTURE_PUBLISHER" \
+    --arg key "$public" --arg url "https://distribution-fixtures.example/$repo.tar.gz" --arg sha "$sha" \
+    '{auth: {chain: []},
+      store: {module: $store, settings: {db_path: $db}},
+      listen: "127.0.0.1:8080",
+      plugins: {enabled: true, dir: $plugins,
+        trust: {publishers: [{name: $publisher, plugins: [$store], keys: [{public_key: $key, revoked: false}]}], allow_untrusted: false},
+        fetch: [{url: $url, sha256: $sha}]}}' > "$dir/config.yaml" || return 1
+  printf '%s\n' "$identity" > "$dir/transport-identity" || return 1
+  export BUSBAR_NATIVE_LISTENER_FIXTURE=$dir
+  mkdir -p "$root/ci-reports/house"
+  sha256sum "$archive" > "$root/ci-reports/house/native-listener-fixture.sha256"
+  echo "test-libs: BUSBAR_NATIVE_LISTENER_FIXTURE=$dir ($repo as $alias, http carrier $identity; test-key signed; not shipping evidence)"
 }
 
 # The SDK test kit's reference plane image (DESIGN-REFINE §18; crates/busbar-plugin-test/tests/fixtures/ref_plane.rs),

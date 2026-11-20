@@ -899,11 +899,8 @@ async fn exhausted<K: Calls + ?Sized>(
     let refusal = drive.refusals.for_core(req.route, code);
     let before = ran.client.len();
     let mut arg = Reply::new();
-    let encoded = encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text).and_then(|()| {
-        unsent.map_or(Ok(()), |class| {
-            arg.put_fact(FACT_UNSENT, u64::from(class))
-        })
-    });
+    let encoded = encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text)
+        .and_then(|()| unsent.map_or(Ok(()), |class| arg.put_fact(FACT_UNSENT, u64::from(class))));
     if encoded.is_err() {
         ran.client.extend(plain_refusal(&refusal));
         stamp_retry_after(&mut ran.client[before..], wait);

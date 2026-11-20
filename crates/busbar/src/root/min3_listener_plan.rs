@@ -11,6 +11,7 @@ use busbar_contract::route::AuthPoints;
 use busbar_contract::route::{RouteAuth, RouteMethod};
 use busbar_kernel::auth::native_data::NativeDataRoute;
 use busbar_kernel::auth::native_upgrade::NativeUpgradeRoute;
+use busbar_kernel::plugin_routes::RouteKind;
 use busbar_kernel::state::App;
 
 use super::boot::ListenerNeeds;
@@ -102,15 +103,24 @@ impl NativeListenerPlan {
             let slot = if name == "admin_listen" {
                 assemble_admin_slot(app, name, supplier.port.clone())?
             } else {
-                if app
-                    .plugin_routes
-                    .descriptors()
-                    .iter()
-                    .any(|route| route.auth != RouteAuth::Admin)
-                {
-                    return Err(
-                        "native plugin Need routes have no complete physical producer".into(),
-                    );
+                // The export kind's public routes are served here as keyed core lines
+                // (`core_lines`); an export instance's own routes are never mounted on the data
+                // listener; another kind's data route has no producer and refuses the candidate.
+                for route in app.plugin_routes.descriptors() {
+                    if route.auth == RouteAuth::Admin {
+                        continue;
+                    }
+                    if route.kind != RouteKind::Export {
+                        return Err(
+                            "native plugin Need routes have no complete physical producer".into(),
+                        );
+                    }
+                    if !super::min3_physical::is_public_export(&route) {
+                        tracing::warn!(
+                            "{}",
+                            unpublic_export_line(route.source_instance, route.path)
+                        );
+                    }
                 }
                 let core = core_lines(app, served);
                 if owners.core.as_ref() != core.as_slice() {
@@ -210,7 +220,17 @@ pub(crate) fn core_lines(app: &App, served: &Served) -> Vec<(String, RouteMethod
     if let Some(native) = &served.native {
         core.extend(super::provisioning::route_lines(&native.provisioning));
     }
+    core.extend(super::min3_physical::data_export_lines(app));
     core
+}
+
+/// The one line logged, at boot and on every apply, for an export instance's own route: it is not
+/// public, so the data listener does not mount it.
+pub(crate) fn unpublic_export_line(instance: &str, path: &str) -> String {
+    format!(
+        "export route '{instance}' {path} is not served on the data listener: only an export \
+         instance's public routes are"
+    )
 }
 
 /// The configured data chain's entries (its opened instances) and the built-in members it names.

@@ -4,35 +4,35 @@
     {
       "repo": "busbar-auth-admin-tokens",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens",
-      "commit": "cdb3f7bbbe7a9a4640e65684358f4947f80ad6ff",
+      "commit": "3dc8c0273635da919d556c7be620b563e07c71ff",
       "package": "busbar-auth-admin-tokens-plugin",
       "kind": "auth",
       "alias": "admin-tokens",
       "image": "libbusbar_auth_admin_tokens_plugin.so",
       "declares": "auth-admin-tokens/declares.json",
-      "lock_sha256": "56e1a980a3fa60bb7e0137bd10d585d817c8a212341f91498577b85e781b1f44"
+      "lock_sha256": "fd779dccee0af1b2eaa5558a62bf8953ababaa14bebb9088e82c8e6896d3e42b"
     },
     {
       "repo": "busbar-auth-header",
       "url": "https://github.com/GetBusbar/busbar-auth-header",
-      "commit": "696b40232ab175b04a962967e81489df6ace172a",
+      "commit": "3b86ef1718ea3ef25c7032b343ca2b7ecf3355c1",
       "package": "busbar-auth-header-plugin",
       "kind": "auth",
       "alias": "header",
       "image": "libbusbar_auth_header_plugin.so",
       "declares": "auth-header/declares.json",
-      "lock_sha256": "7ac8673b41d5ae8846e0e61bb3b1a8282a5ada9b7c5eec9b00de13a84842e2e8"
+      "lock_sha256": "b39d54e9eb97f15330c7daf0ca90e5bd95bda2640331f179bddaf20460795b86"
     },
     {
       "repo": "busbar-auth-ldap",
       "url": "https://github.com/GetBusbar/busbar-auth-ldap",
-      "commit": "91d3a3bb4ad7032499c411192e4ffaacd0fbbf2e",
+      "commit": "388f213b933dc616595941d0120f8b56d53b6977",
       "package": "busbar-auth-ldap-plugin",
       "kind": "auth",
       "alias": "ldap",
       "image": "libbusbar_auth_ldap_plugin.so",
       "declares": "auth-ldap/declares.json",
-      "lock_sha256": "1222cbbe76ba7cc417ccf4fb0388d229df3c0ba1120c1effc98b5d08bc4451cf",
+      "lock_sha256": "d6e4ae6405d06f5be1ab2ee8e861c478ebd537d2a568786d6aaf31aedc5050c6",
       "former_names": [
         "busbar-auth-ldap-plugin"
       ]
@@ -40,13 +40,13 @@
     {
       "repo": "busbar-auth-sigv4",
       "url": "https://github.com/GetBusbar/busbar-auth-sigv4",
-      "commit": "c2a5841eaae296aadfd2f7bc377b80f7755b892b",
+      "commit": "5f628445b886962a02d4159f27ea0393b6e7473b",
       "package": "busbar-auth-sigv4-plugin",
       "kind": "auth",
       "alias": "sigv4",
       "image": "libbusbar_auth_sigv4_plugin.so",
       "declares": "auth-sigv4/declares.json",
-      "lock_sha256": "bf5858257960fe683b1bed5b36fc935aba8a96bff6ed9110d3d41af3a4aed7ce"
+      "lock_sha256": "df4e7feb3dbc273e9e66f2f1f7fe5eff1d0f0552b8d0c1b6f750ae19df69c869"
     },
     {
       "repo": "busbar-auth-webhook-signature",
@@ -197,13 +197,13 @@
     {
       "repo": "busbar-auth-github",
       "url": "https://github.com/GetBusbar/busbar-auth-github",
-      "commit": "295463e06f45543040d5ccd7c03d882c670741d5",
+      "commit": "103bce3cf72f418bfdf76b1f9037aa3e9dae0a7b",
       "package": "busbar-auth-github-plugin",
       "kind": "auth",
       "alias": "github",
       "image": "libbusbar_auth_github_plugin.so",
       "declares": "auth-github/declares.json",
-      "lock_sha256": "4f81f8ca8768af93f169cf4dca190119093ef8b67ee8fe90084c8c5f015db6c0",
+      "lock_sha256": "001ebc465f3fc61154a816022412e25082f2142f8677154ddb722edc176f3237",
       "former_names": [
         "busbar-auth-github-plugin"
       ]

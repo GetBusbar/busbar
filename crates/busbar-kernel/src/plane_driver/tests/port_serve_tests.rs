@@ -357,6 +357,8 @@ struct Walk {
     failed: usize,
     /// The Retry-After the walk states once it is exhausted.
     wait: Option<u32>,
+    /// Why the walk sent nothing (a `FACT_UNSENT` value), once it is exhausted.
+    unsent: Option<u32>,
     /// The walk an admitted request resolves against (the egress walk's own, made for its unit).
     request: Option<crate::plane_driver::request_admission::RequestWalk>,
 }
@@ -384,6 +386,9 @@ impl Members for Walk {
     }
     fn retry_after(&self) -> Option<u32> {
         self.wait
+    }
+    fn unsent(&self) -> Option<u32> {
+        self.unsent
     }
 }
 
@@ -704,6 +709,59 @@ fn an_exhausted_walk_tells_the_plane_and_serves_what_it_renders_else_cores_refus
         "core's own refusal: {items:?}"
     );
     assert_eq!(items.last().map(String::as_str), Some("end"));
+}
+
+/// PROOF-093-C row 154 (the piece half of far_end_tests'
+/// `a_walk_that_exhausted_with_nothing_sent_names_why_on_its_refused_piece`): the P_EXHAUSTED piece is the
+/// REFUSAL and, when the walk states why nothing was sent, one FACT(FACT_UNSENT) naming that class after it;
+/// a walk that states none hands the REFUSAL alone. The client's answer is the same either way.
+#[test]
+fn an_exhausted_piece_names_why_nothing_was_sent() {
+    use busbar_plugin_abi::fail::fact::FACT_UNSENT;
+    use busbar_plugin_abi::fail::unsent::UN_AUTH_FAILED;
+    use busbar_plugin_abi::records::{FactRec, Records};
+    let piece = |unsent: Option<u32>| {
+        let plane = Plane {
+            request: vec![It::Forward],
+            ..Plane::default()
+        };
+        let mut walk = Walk {
+            unsent,
+            ..Walk::default()
+        };
+        let ran = run(&plane, Some(&mut walk), &Log::default()).unwrap();
+        assert!(ran.exhausted);
+        let log = plane.piece_log.lock().unwrap().clone();
+        assert_eq!((log[0].0, log[0].2), (FROM_CORE, P_EXHAUSTED));
+        let records: Vec<(u16, Vec<u8>)> = Records::new(&log[0].3)
+            .map(|rec| {
+                let rec = rec.expect("a well-framed piece");
+                (rec.tag, rec.body.to_vec())
+            })
+            .collect();
+        (records, statuses(&ran.client))
+    };
+    let (named, named_client) = piece(Some(UN_AUTH_FAILED));
+    let (plain, plain_client) = piece(None);
+    assert_eq!(plain.len(), 1, "no class stated: the REFUSAL alone");
+    assert_eq!(plain[0].0, busbar_plugin_abi::plane::tag::REFUSAL);
+    assert_eq!(named.len(), 2, "{named:?}");
+    assert_eq!(named[0], plain[0], "the REFUSAL is unchanged");
+    assert_eq!(named[1].0, busbar_plugin_abi::records::tag::FACT);
+    let fact = busbar_plugin_abi::records::Rec {
+        tag: named[1].0,
+        body: &named[1].1,
+    }
+    .pod::<FactRec>()
+    .expect("FactRec");
+    assert_eq!(
+        (fact.key, fact.value),
+        (FACT_UNSENT, u64::from(UN_AUTH_FAILED))
+    );
+    assert_eq!(
+        named_client, plain_client,
+        "the client's answer is the same"
+    );
 }
 
 #[test]

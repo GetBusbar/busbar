@@ -146,14 +146,58 @@ impl WalkBinding {
             Self::Registration { pool, .. } => (pool, ""),
             Self::NamedPool { name, .. } => (name, name),
             Self::DirectModel { name } => ("", name),
+            Self::Walk { key, .. } => (key, ""),
         }
     }
 
     fn pool(&self) -> Option<&crate::config::PoolCfg> {
         match self {
             Self::Registration { config, .. } | Self::NamedPool { config, .. } => Some(config),
+            Self::Walk { config, .. } => config.as_ref(),
             Self::DirectModel { .. } => None,
         }
+    }
+
+    /// The operator name this walk's counters carry.
+    fn label(&self) -> &str {
+        match self {
+            Self::Walk { label, .. } => label,
+            _ => self.scope().0,
+        }
+    }
+
+    /// Whether this walk runs the configured pool `name`'s own attachments.
+    fn walks_pool(&self, name: &str) -> bool {
+        match self {
+            Self::Registration { pool, .. } => pool == name,
+            Self::NamedPool { name: pool, .. } => pool == name,
+            Self::Walk {
+                label,
+                config: Some(_),
+                ..
+            } => label == name,
+            Self::Walk { config: None, .. } | Self::DirectModel { .. } => false,
+        }
+    }
+
+    /// Every walk of one seat's provider catalog, keyed as its egress walks them.
+    fn catalog(plan: &crate::plane_driver::provider_catalog::CatalogPlan) -> Vec<Self> {
+        use crate::plane_driver::provider_catalog::RouteKind;
+        plan.pools()
+            .iter()
+            .map(|(key, pool)| match &pool.kind {
+                RouteKind::NamedPool(name) => Self::Walk {
+                    key: key.clone(),
+                    label: name.clone(),
+                    config: Some(pool.config.clone()),
+                },
+                RouteKind::DirectModel(name) => Self::Walk {
+                    key: key.clone(),
+                    label: name.clone(),
+                    config: None,
+                },
+            })
+            .collect()
     }
 }
 
@@ -221,8 +265,14 @@ impl WalkPlan {
         let mut walks: BTreeMap<String, BTreeMap<String, PoolTable>> = BTreeMap::new();
         for walk in &self.walks {
             let (pool, container) = walk.scope();
-            let table = PoolTable::build(&calls, pool, walk.pool(), default, [&global, &section])
-                .map_err(|why| {
+            let table = PoolTable::build(
+                &calls,
+                walk.label(),
+                walk.pool(),
+                default,
+                [&global, &section],
+            )
+            .map_err(|why| {
                 format!("native hook walk pool `{pool}` container `{container}`: {why}")
             })?;
             walks
@@ -246,7 +296,31 @@ impl WalkPlan {
 }
 
 impl Inputs {
+    /// The seat `section`'s inputs over the walks its egress runs: the registration `pool` named
+    /// like the seat and every pool and direct model of the seat's own provider catalog (the one
+    /// this candidate configuration resolved, retained by its read), each walked under the key its
+    /// far end reports for a unit's scope.
     pub fn capture(cfg: &RootCfg, section: String, pool: Option<String>) -> Result<Self, String> {
+        let catalog = cfg
+            .grammar
+            .provider_catalogs()
+            .and_then(|catalogs| catalogs.get(section.as_str()));
+        Self::capture_walking(cfg, section, pool, catalog)
+    }
+
+    /// [`Self::capture`] over an explicit provider `catalog` for the seat (`None`: the seat walks
+    /// no catalog pool).
+    pub fn capture_walking(
+        cfg: &RootCfg,
+        section: String,
+        pool: Option<String>,
+        catalog: Option<&crate::plane_driver::provider_catalog::CatalogPlan>,
+    ) -> Result<Self, String> {
+        if catalog.is_some_and(|plan| plan.instance != section) {
+            return Err(format!(
+                "native seat `{section}` was handed another plane instance's catalog"
+            ));
+        }
         if section.is_empty() || pool.as_ref().is_some_and(String::is_empty) {
             return Err(
                 "native hook seat requires nonempty configured section and pool names".into(),
@@ -276,6 +350,7 @@ impl Inputs {
                 config: cfg.pools.get(pool).cloned().unwrap_or_default(),
             })
             .into_iter()
+            .chain(catalog.map(WalkBinding::catalog).unwrap_or_default())
             .collect();
         Ok(Self {
             section,
@@ -284,6 +359,11 @@ impl Inputs {
             hooks: cfg.hooks.clone(),
             groups: cfg.groups.clone(),
         })
+    }
+
+    /// Whether this seat walks the configured pool `name` with that pool's own attachments.
+    pub fn walks_pool(&self, name: &str) -> bool {
+        self.plan.walks.iter().any(|walk| walk.walks_pool(name))
     }
 
     pub fn bind(

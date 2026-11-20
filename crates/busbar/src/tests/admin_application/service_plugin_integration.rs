@@ -226,6 +226,8 @@ async fn install_answers_the_admissions_refusals_in_their_classes() {
 #[tokio::test]
 async fn install_catalog_remove_roundtrip() {
     crate::dist_root_install::install();
+    // Bind the linked operator: the deployment's identity-providers key is the bound provider.
+    crate::root::test_plugins::bind_operator();
     let library_path = crate::root::test_plugins::application_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
@@ -513,6 +515,8 @@ async fn remove_filesystem_failure_is_internal_error() {
 #[tokio::test]
 async fn catalog_repeat_gets_reuse_the_cached_scan() {
     crate::dist_root_install::install();
+    // Bind the linked operator: the deployment's identity-providers key is the bound provider.
+    crate::root::test_plugins::bind_operator();
     let library_path = crate::root::test_plugins::application_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
@@ -2148,6 +2152,8 @@ async fn rollback_reads_the_target_and_merges_pins() {
 #[tokio::test]
 async fn install_filesystem_failures_are_internal_errors() {
     crate::dist_root_install::install();
+    // Bind the linked operator: the deployment's identity-providers key is the bound provider.
+    crate::root::test_plugins::bind_operator();
     let library_path = crate::root::test_plugins::application_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
