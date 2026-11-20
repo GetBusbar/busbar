@@ -809,6 +809,36 @@ pub(crate) fn declared_planes(
     Ok(declarations)
 }
 
+/// Each plane instance's declared group and registration paths (D_GROUP_PATH, D_UPSTREAM_PATH), read
+/// off its admitted image's description: where the one group reader finds the instance's member
+/// groups ([`super::plane_seats::section_pools`]).
+///
+/// # Errors
+/// A plane instance whose image has no admitted description.
+pub(crate) fn declared_paths(
+    registry: &MinRegistry,
+    instances: &[Configured],
+) -> Result<std::collections::BTreeMap<String, super::plane_seats::DeclaredPaths>, String> {
+    use busbar_plugin_abi::plane::tag::{D_GROUP_PATH, D_UPSTREAM_PATH};
+    instances
+        .iter()
+        .filter(|one| matches!(one.kind, KindCode::Plane))
+        .map(|instance| {
+            let described = registry.described(&instance.identity).ok_or_else(|| {
+                format!("{}: the plane image has not been admitted", instance.name)
+            })?;
+            let paths = super::plane_seats::DeclaredPaths {
+                groups: described.paths(D_GROUP_PATH).map(str::to_owned).collect(),
+                upstreams: described
+                    .paths(D_UPSTREAM_PATH)
+                    .map(str::to_owned)
+                    .collect(),
+            };
+            Ok((instance.name.clone(), paths))
+        })
+        .collect()
+}
+
 /// The registry over the production Need handlers, every image added, the binder told the shorthands and the
 /// schemas, custody attached to the binder and the registry's scrub sets, and the kernel's sides installed.
 /// `store` carries what the deployment step fills.
@@ -2044,6 +2074,10 @@ fn prepare_serving_owned(
         .collect::<Result<Vec<_>, String>>()?;
     let provisioning = super::provisioning::specifications(&cfg.min3, &auth)
         .map_err(|refusals| refusals.join("\n"))?;
+    let section_pools = super::plane_seats::section_pools(
+        &cfg.instance_sections(),
+        &declared_paths(&registry, &instances)?,
+    )?;
     let built = Built {
         registry,
         sugars,
@@ -2083,7 +2117,7 @@ fn prepare_serving_owned(
         public_url: cfg.public_url.clone(),
         converting,
         normalization_source,
-        section_pools: super::plane_seats::section_pools(&cfg.instance_sections())?,
+        section_pools,
         audiences: plane_audiences(&cfg.instance_sections())?,
         _bootstrap_registry: Arc::clone(&sources.registry),
     })

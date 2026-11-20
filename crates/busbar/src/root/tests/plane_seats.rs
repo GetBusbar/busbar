@@ -1437,7 +1437,7 @@ async fn a_stdio_child_s_whole_process_tree_stops_with_its_generation() {
 fn read_pools(instance: &'static str, section: &str) -> Result<SectionPoolsByInstance, String> {
     let value: busbar_contract::yaml::Value =
         busbar_contract::yaml::from_str(section).expect("the section parses");
-    section_pools(&BTreeMap::from([(instance, value)]))
+    section_pools(&BTreeMap::from([(instance, value)]), &BTreeMap::new())
 }
 
 /// A second plane's registration table (`a2a`), so a pool can try to straddle two planes.
@@ -1733,20 +1733,23 @@ fn canonical_cross_plane_config_preserves_each_resolved_pool() {
     let section = |text: &str| -> busbar_contract::yaml::Value {
         busbar_contract::yaml::from_str(text).expect("the section parses")
     };
-    let read = section_pools(&BTreeMap::from([
-        (
-            "tools",
-            section(
-                "pools:\n  search:\n    members: [search-us, search-eu]\n    on_exhausted: { \
+    let read = section_pools(
+        &BTreeMap::from([
+            (
+                "tools",
+                section(
+                    "pools:\n  search:\n    members: [search-us, search-eu]\n    on_exhausted: { \
                  fallback_pool: backup }\n    member_granted: true\n  backup:\n    members: \
                  [search-eu, search-us]\n",
+                ),
             ),
-        ),
-        (
-            "agents",
-            section("pools:\n  planner:\n    members: [planner-eu, planner-us]\n"),
-        ),
-    ]))
+            (
+                "agents",
+                section("pools:\n  planner:\n    members: [planner-eu, planner-us]\n"),
+            ),
+        ]),
+        &BTreeMap::new(),
+    )
     .expect("both sections' pools read");
     assert_eq!(read.len(), 2, "each plane's pools under its own section");
     assert_eq!(read["tools"].len(), 2);
@@ -1843,8 +1846,8 @@ fn a_member_with_a_bad_tier_is_refused_at_the_section_build() {
         .err()
         .unwrap_or_else(|| panic!("{what}: a member written {member} built"));
         assert!(
-            (refused.contains("mcp.pools.u") || refused.contains("pool 'u'"))
-                && refused.contains("member 'a'")
+            refused.contains("mcp: /pools/u")
+                && refused.contains("member `a`")
                 && refused.contains("tier"),
             "{what}: the refusal names the pool, the member and its tier: {refused}"
         );
@@ -1967,6 +1970,53 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
         Some(2),
         "exactly the two pools: {pools:?}"
     );
+}
+
+/// THE ONE GROUP READER (D_GROUP_PATH, ROOT-TERM-CUT): a plane that declares where its member groups
+/// sit has them read there, past its registrations and core's reserved words, never under a `pools:`
+/// key of its own; a plane that declares no group path keeps its groups under the reserved `pools:`.
+#[test]
+fn a_plane_declaring_its_group_path_has_its_groups_read_there() {
+    let block: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(
+        "models:\n  m1: { provider: p }\n  m2: { provider: p }\nlimits:\n  default_max_tokens: 8\n\
+         hooks: [h]\nsmart:\n  members: [{name: m2, tier: 1}, m1]\n  on_exhausted: { fallback_pool: \
+         plain }\nplain:\n  members: [m1, m2]\n",
+    )
+    .expect("the block parses");
+    let declared = DeclaredPaths {
+        groups: vec!["/*".into()],
+        upstreams: vec!["/models/*".into()],
+    };
+    let read = section_pools(
+        &BTreeMap::from([("llm", block.clone())]),
+        &BTreeMap::from([("llm".to_owned(), declared)]),
+    )
+    .expect("the declared groups read");
+    let groups = &read["llm"];
+    assert_eq!(
+        groups.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["plain", "smart"],
+        "exactly the two groups: not the registrations, the plane's limits or core's words"
+    );
+    assert_eq!(
+        groups["smart"].pool,
+        SectionPool {
+            members: vec!["m2".into(), "m1".into()],
+            fallback: Some("plain".into()),
+            member_granted: false,
+        }
+    );
+    assert_eq!(groups["smart"].tiers, [1, 0]);
+    assert_eq!(
+        groups["plain"].tiers,
+        [0, 1],
+        "no tier written: declared order"
+    );
+
+    // The same block under a plane that declares no group path: its groups sit under `pools:` only.
+    let undeclared = section_pools(&BTreeMap::from([("llm", block)]), &BTreeMap::new())
+        .expect("the reserved word reads");
+    assert!(undeclared["llm"].is_empty(), "{undeclared:?}");
 }
 
 /// The registration table a plane section of `section` declares.

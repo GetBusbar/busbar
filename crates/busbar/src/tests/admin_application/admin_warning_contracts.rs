@@ -69,7 +69,7 @@ async fn test_create_key_unconfigured_allowed_pool_is_nonfatal_and_quiet() {
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-key")
         .expect("write normal provider credential input");
-    let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI provider");
