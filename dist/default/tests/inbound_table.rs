@@ -556,8 +556,10 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
         Some(&mcp_audience),
     );
     let mut failures: Vec<String> = Vec::new();
-    // The one unverified answer: every 401 with no declared challenge has these exact bytes.
-    let mut unverified: Option<(Vec<u8>, Option<String>, Option<String>)> = None;
+    // The one unverified answer: every 401 with no declared challenge has these exact bytes, one
+    // set for a caller that presented no credential and one for a caller whose presented
+    // credential was rejected (RFC 6750 §3.1: only the challenge's `error` tells them apart).
+    let mut unverified: [Option<(Vec<u8>, Option<String>, Option<String>)>; 2] = [None, None];
     let rows = rows();
     assert!(rows.len() >= 40, "routes.tsv lost rows: {}", rows.len());
     for row in &rows {
@@ -594,8 +596,9 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
                     got.challenge.clone(),
                     got.content_type.clone(),
                 );
-                match &unverified {
-                    None => unverified = Some(this),
+                let presented = usize::from(token.is_some());
+                match &unverified[presented] {
+                    None => unverified[presented] = Some(this),
                     Some(first) if *first == this => {}
                     Some(_) => failures.push(format!(
                         "{} {} {} [{}]: its 401 is not the one unverified answer",
@@ -605,13 +608,20 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
             }
         }
     }
-    let (body, challenge, content_type) = unverified.expect("the table has unverified cells");
-    assert_eq!(content_type.as_deref(), Some("application/json"));
-    assert_eq!(challenge.as_deref(), Some("Bearer"));
-    assert_eq!(
-        body,
-        br#"{"error":{"code":"authentication_required","message":"authentication required"}}"#
-    );
+    let [Some(absent), Some(rejected)] = unverified else {
+        panic!("the table has unverified cells with and without a presented credential")
+    };
+    for ((body, challenge, content_type), expected) in [
+        (absent, "Bearer"),
+        (rejected, "Bearer error=\"invalid_token\""),
+    ] {
+        assert_eq!(content_type.as_deref(), Some("application/json"));
+        assert_eq!(challenge.as_deref(), Some(expected));
+        assert_eq!(
+            body,
+            br#"{"error":{"code":"authentication_required","message":"authentication required"}}"#
+        );
+    }
     // No route is left unserved for a reason that is the engine's: the only lines permitted
     // name the operator's configuration (a ticket or signature verifier this fixture has none of).
     let log = read_to_string(&booted.log);
