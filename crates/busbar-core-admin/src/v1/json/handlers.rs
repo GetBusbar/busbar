@@ -2027,7 +2027,7 @@ pub(crate) async fn put_auth(
     // version, so the guard's verdict is about the configuration it changes.
     let judged = handle.load();
     let survives = req.admin_auth.is_empty() || {
-        let mut candidate = App::clone(&judged);
+        let mut candidate = busbar_kernel::state::App::clone(&judged);
         candidate.admin_chain = req.admin_auth.clone();
         busbar_kernel::auth::dry_run_admin_scope_for(
             &candidate,
