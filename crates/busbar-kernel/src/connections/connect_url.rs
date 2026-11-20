@@ -177,13 +177,16 @@ impl Minted {
     }
 }
 
+/// One seat: the plugin its plane instance runs, and that instance's connections.
+type Seat<R> = (Box<str>, Arc<StoreConnections<R>>);
+
 /// Every plane instance's caller connections, by instance name: what core's browser routes ([`CONNECT_PATH`]
 /// and each upstream's `connect_callback` path) answer through. Every seat's connections share one records store
 /// and one at-rest key, so any of them takes a row; the plane instance the row names (and its plugin, so a row
 /// from an instance since reconfigured to another plugin is not completed) is the one that begins or completes
 /// the login over its own upstream table.
 pub struct ConnectSeats<R> {
-    seats: BTreeMap<Box<str>, (Box<str>, Arc<StoreConnections<R>>)>,
+    seats: BTreeMap<Box<str>, Seat<R>>,
     /// Every configured upstream's `connect_callback` path, once each: the paths core mounts the callback on.
     callbacks: BTreeSet<Box<str>>,
 }

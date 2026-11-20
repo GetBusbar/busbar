@@ -168,6 +168,7 @@ impl<'h> Presented<'h> {
     }
 
     /// Whether any carrier line holds a core-signed token.
+    #[cfg(test)]
     pub(crate) fn core_presented(&self) -> bool {
         self.core_lines != 0
     }

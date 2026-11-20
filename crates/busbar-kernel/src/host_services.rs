@@ -955,10 +955,12 @@ impl GrantedCounterparty {
 
 /// Held only while core serves an authorized private administrative write. Neither
 /// a plugin's kind nor its request bytes can create this authority.
+#[cfg(test)]
 pub(crate) struct TrustDecisionGrant<'a> {
     services: &'a KernelServices,
     key: TrustDecisionKey,
 }
+#[cfg(test)]
 impl Drop for TrustDecisionGrant<'_> {
     fn drop(&mut self) {
         self.services
@@ -1377,6 +1379,7 @@ impl KernelServices {
 
     /// Only the core's gated admin dispatcher lends this scoped authority. It is
     /// bound to the opened caller, live ticket and configured counterparty.
+    #[cfg(test)]
     pub(crate) fn grant_trust_decision(
         &self,
         caller: &Caller,

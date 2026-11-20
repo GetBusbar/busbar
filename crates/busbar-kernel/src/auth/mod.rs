@@ -1236,7 +1236,7 @@ async fn run_admin_chain(
                 // key's, verified by core alone (no instance is ever handed a core-signed token).
                 if let (Some(native), Some(invocation)) = (app.native_admin.as_ref(), invocation) {
                     let request = std::sync::Arc::clone(&invocation.request);
-                    match native.keys_identity(invocation.cx, request, core) {
+                    match native.keys_identity(invocation.cx, request, *core) {
                         Some(prepared) => carried.native = Some(prepared),
                         None => {
                             carried.no_verdict = true;
@@ -1384,7 +1384,7 @@ pub(crate) enum KeysAdmin {
     Refused(&'static str),
     /// A live key holding an `admin` grant: identified as `key:<id>`, the key riding along, with
     /// the verified token's evidence a native admin request is prepared from.
-    Identified(ChainVerdict, native_keys::CoreKey),
+    Identified(ChainVerdict, Box<native_keys::CoreKey>),
 }
 
 async fn external_admin_module(
