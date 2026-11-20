@@ -31,10 +31,10 @@ pub mod socket;
 pub mod spawn_env;
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::off_path::conns::test_support;
-// Loopback stand-ins for the far side of a dial: a scripted HTTP/1.1 provider and a CONNECT proxy.
+// Loopback stand-ins for the far side of a dial: a scripted HTTP/1.1 provider and a CONNECT proxy,
+// declared beside the test kit off the request-path tree.
 #[cfg(any(test, feature = "test-support"))]
-#[path = "test_support_far_ends.rs"]
-pub mod test_support_far_ends;
+pub use crate::off_path::conns::test_support_far_ends;
 pub mod tls;
 
 use foldhash::{HashMap, HashMapExt as _, HashSet, HashSetExt as _};

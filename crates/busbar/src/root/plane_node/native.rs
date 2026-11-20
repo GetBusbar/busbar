@@ -108,26 +108,6 @@ impl NativeNodeHandle {
 }
 
 impl Node {
-    /// Bind one native serving generation's money seam for the exit walk. Called where the
-    /// generation is composed, before any of its units opens. Binding the same seam again is a
-    /// no-op; seams already destroyed are dropped here, so the list is as long as the generations
-    /// that still hold a unit.
-    pub(crate) fn bind_native_money(&self, money: &Arc<busbar_kernel::plane_driver::PlaneMoney>) {
-        let mut held = self
-            .native_money
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        held.retain(|seen| seen.strong_count() != 0);
-        if !held
-            .iter()
-            .any(|seen| std::ptr::eq(seen.as_ptr(), Arc::as_ptr(money)))
-        {
-            held.push(Arc::downgrade(money));
-        }
-    }
-}
-
-impl Node {
     pub(crate) fn native_pending(&self) -> usize {
         self.lost
             .lock()
