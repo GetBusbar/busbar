@@ -776,11 +776,6 @@ impl DeliveryLedger {
         self.owed.pop()
     }
 
-    /// How much of `stream`'s answer the operating system accepted, as it stands.
-    pub(crate) fn state_of(&self, stream: u64) -> Sent {
-        self.wire.state_of(stream)
-    }
-
     /// The connection is gone (failed, closed, dropped): every answer still open has its verdict
     /// frozen as the socket's progress stands and handed to its owner; nothing is held after it.
     pub(crate) fn gone(&mut self, reason: Reason) {
