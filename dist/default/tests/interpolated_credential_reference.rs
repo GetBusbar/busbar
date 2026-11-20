@@ -313,8 +313,11 @@ fn an_interpolated_credential_is_refused_at_reload_and_a_referenced_one_never_su
         if let Some(status) = node.try_wait().expect("try_wait") {
             panic!("busbar exited before serving ({status:?})");
         }
+        // At debug every data worker logs its own "busbar listening", so the log alone does not
+        // show the admin listener: wait until it accepts as well.
         common::boot::log_shows_data_and_admin_listening(&fixture.read_log())
             && common::boot::healthz_answers(fixture.data)
+            && std::net::TcpStream::connect(("127.0.0.1", fixture.admin)).is_ok()
     });
     assert!(
         served,

@@ -37,7 +37,7 @@
 mod common;
 mod e2e_support;
 
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use busbar_plugin_loader::sign::{seal_test_artifact, Manifest, FIRST_PARTY_PUBLISHER};
 use common::plugins;
 use e2e_support::{
@@ -258,14 +258,11 @@ fn c26_a_network_exposed_admin_listen_without_admin_tls_client_ca_refuses_to_boo
         "admin_listen on 0.0.0.0 without admin_tls.client_ca",
         start(&dir, &exposed, "node"),
     );
+    let names_the_bind = format!("admin_listen '0.0.0.0:{admin}' is network-exposed");
     contains_all(
         "C26",
         &log,
-        &[
-            "BUSBAR-3130",
-            &format!("admin_listen '0.0.0.0:{admin}' is network-exposed"),
-            "admin_tls.client_ca",
-        ],
+        &["BUSBAR-3130", names_the_bind.as_str(), "admin_tls.client_ca"],
     );
     assert!(
         nothing_listens(admin) && nothing_listens(data),
@@ -711,11 +708,8 @@ fn c24_a_signed_archive_with_one_byte_changed_lists_tampered_and_is_not_loaded()
         "a boot naming the tampered archive's module",
         start(&dir, &tampered, "node"),
     );
-    contains_all(
-        "C24 tampered",
-        &log,
-        &[&format!("\"{file}\" (kind auth) was not admitted: tampered")],
-    );
+    let not_admitted = format!("\"{file}\" (kind auth) was not admitted: tampered");
+    contains_all("C24 tampered", &log, &[not_admitted.as_str()]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -771,13 +765,9 @@ fn c24_an_image_below_plugins_min_versions_is_refused() {
         "a boot naming an image below plugins.min_versions",
         start(&dir, &below, "node"),
     );
-    contains_all(
-        "C24 min_versions",
-        &log,
-        &[&format!(
-            "\"{file}\" (kind auth) was not admitted: below its version floor (anti-downgrade)"
-        )],
-    );
+    let not_admitted =
+        format!("\"{file}\" (kind auth) was not admitted: below its version floor (anti-downgrade)");
+    contains_all("C24 min_versions", &log, &[not_admitted.as_str()]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -786,11 +776,13 @@ const HIGH_WATER: &str = "c24-high-water-auth";
 /// A start over the durable Store staged in `dir`, with whatever `dir/plugins` holds pinned.
 fn start_on_store(dir: &Path, name: &str) -> Start {
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
-    let signing = dir.join("signing.key");
-    if !signing.exists() {
-        std::fs::rename(common::chat_spend::signing_key(dir), &signing)
-            .expect("keep the signing key");
-    }
+    // One signing key for every start on this Store: a restart keeps the key it minted under.
+    let kept = dir.join("signing.key");
+    let signing = if kept.exists() {
+        kept
+    } else {
+        common::chat_spend::signing_key(dir)
+    };
     let store = common::fresh_namespace::selection(dir).expect("the staged Store selection");
     let config = config(
         dir,
@@ -835,13 +827,11 @@ fn c24_after_a_newer_first_party_image_was_admitted_the_older_one_is_refused_at_
         "the older first-party image at the next start",
         start_on_store(&dir, "older"),
     );
+    let below = format!("the first-party plugin `{HIGH_WATER}` 1.0.0 is below 1.0.1");
     contains_all(
         "C24 high-water",
         &log,
-        &[
-            &format!("the first-party plugin `{HIGH_WATER}` 1.0.0 is below 1.0.1"),
-            "plugins/rollback",
-        ],
+        &[below.as_str(), "plugins/rollback"],
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
