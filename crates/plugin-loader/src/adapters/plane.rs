@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 pub mod protected_reply;
 
-use crate::call::kinds::plane::{OnSession as _, Proxy};
+use crate::call::kinds::plane::{self as session_calls, Proxy};
 use crate::call::Mono;
 use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
 use busbar_plugin_abi::fail::refused::R_INVALID;
@@ -2091,7 +2091,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             ))));
         }
         sync_out(max_out, |out| {
-            let answer = s.upstream(out, NOW, &view).map_err(PortError::Call)?;
+            let answer = session_calls::upstream(s, out, NOW, &view).map_err(PortError::Call)?;
             self.finish(Call::Upstream, &answer, sink, selected, None)
         })
     }
@@ -2118,7 +2118,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         }
         let view = target(tgt);
         sync_out(max_out, |out| {
-            let answer = s.channel(out, NOW, &view).map_err(PortError::Call)?;
+            let answer = session_calls::channel(s, out, NOW, &view).map_err(PortError::Call)?;
             self.finish(Call::Channel, &answer, sink, None, None)
         })
     }
@@ -2196,7 +2196,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
         sync_out(max_out, |out| {
-            let answer = s.rewrite(out, NOW, conversation).map_err(PortError::Call)?;
+            let answer = session_calls::rewrite(s, out, NOW, conversation).map_err(PortError::Call)?;
             self.finish(Call::Rewrite, &answer, sink, None, None)
         })
     }
@@ -2204,7 +2204,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     fn end(&self, s: PlaneSession, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
         let max_out = self.live()?;
         sync_out(max_out, |out| {
-            let answer = s.end(out, NOW).map_err(PortError::Call)?;
+            let answer = session_calls::end(s, out, NOW).map_err(PortError::Call)?;
             self.finish(Call::End, &answer, sink, None, None)
         })
     }
