@@ -18,11 +18,9 @@
 use std::collections::HashMap;
 
 use crate::memio::records::{
-    self, Bad, END_FAILED, END_FLUSH, END_SHUTDOWN, RecordPut, SessionRec, WIRE_CONTROL,
-    WIRE_PAYLOAD, WireEnd, WirePart, WireSealed, piece,
+    self, Answer, Bad, END_FAILED, END_FLUSH, END_NO_BODY, END_SHUTDOWN, Rec, RecordPut,
+    SessionRec, WIRE_CONTROL, WIRE_PAYLOAD, WireEnd, WirePart, WireSealed, piece,
 };
-#[cfg(test)]
-use crate::memio::records::{Answer, END_NO_BODY, Rec};
 
 /// A rule of the output model a transport's answer broke: FAULT BadRecords in the engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +50,6 @@ pub enum Breach {
 /// The retired plain write of transport 1.
 const RETIRED_WRITE: u16 = 0x0100;
 
-#[cfg(test)]
 #[derive(Default)]
 struct Open {
     /// The engine's END or REFUSE piece was emitted.
@@ -68,7 +65,6 @@ struct Open {
     covered: u32,
 }
 
-#[cfg(test)]
 impl Open {
     fn slots_covered(&self) -> bool {
         self.slot == self.slots.len()
@@ -88,10 +84,9 @@ pub struct Ending {
     pub payload: u64,
 }
 
-#[cfg(test)]
 /// The host side: checks every answer of one transport session against the output model.
 #[derive(Default)]
-struct Checker {
+pub struct Checker {
     open: HashMap<u64, Open>,
     ended: Vec<Ending>,
     shutdown: bool,
@@ -103,15 +98,21 @@ struct Checker {
     control_zero: u64,
 }
 
-#[cfg(test)]
 impl Checker {
     /// A checker for a session about to begin.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// A session begun with CONN_UPGRADED: stream 1 is open from `begin`.
+    pub fn upgraded() -> Self {
+        let mut c = Self::default();
+        c.open.insert(1, Open::default());
+        c
+    }
+
     /// The engine emitted a HEAD on `stream` declaring sealed slots of these lengths, in order.
-    fn emitted_head(&mut self, stream: u64, sealed: &[u32]) {
+    pub fn emitted_head(&mut self, stream: u64, sealed: &[u32]) {
         if let Some(s) = self.open.get_mut(&stream) {
             s.slots = sealed.to_vec();
         }
@@ -125,9 +126,17 @@ impl Checker {
     }
 
     /// The engine emitted END on `stream`.
-    fn emitted_end(&mut self, stream: u64) {
+    pub fn emitted_end(&mut self, stream: u64) {
         if let Some(s) = self.open.get_mut(&stream) {
             s.engine_ended = true;
+        }
+    }
+
+    /// The engine emitted REFUSE on `stream`.
+    pub fn emitted_refuse(&mut self, stream: u64) {
+        if let Some(s) = self.open.get_mut(&stream) {
+            s.engine_ended = true;
+            s.refused = true;
         }
     }
 
@@ -153,6 +162,41 @@ impl Checker {
             self.record(rec.map_err(Breach::L1)?)?;
         }
         Ok(())
+    }
+
+    /// Reads the answer to an `emit(0, HEAD ..)` on a dial. The stream it opens is not known before the
+    /// answer, so what the engine emitted with the head (the sealed slots it declared, `body` bytes, its
+    /// END) is counted for the stream at its STREAM_OPENED, ahead of the parts that follow it. Returns the
+    /// stream; `None` when the session answered STREAM_BUSY (and then nothing else: anything else is L2).
+    pub fn opening(
+        &mut self,
+        answer: &[u8],
+        sealed: &[u32],
+        body: usize,
+        end: bool,
+    ) -> Result<Option<u64>, Breach> {
+        let mut opened = None;
+        let mut busy = false;
+        for rec in Answer::new(answer) {
+            let rec = rec.map_err(Breach::L1)?;
+            if busy {
+                return Err(Breach::L2);
+            }
+            match rec {
+                Rec::Busy if opened.is_none() => busy = true,
+                Rec::Opened(stream) if opened.is_none() => {
+                    self.record(rec)?;
+                    self.emitted_head(stream, sealed);
+                    self.emitted_body(stream, body);
+                    if end {
+                        self.emitted_end(stream);
+                    }
+                    opened = Some(stream);
+                }
+                other => self.record(other)?,
+            }
+        }
+        Ok(opened)
     }
 
     fn record(&mut self, rec: Rec<'_>) -> Result<(), Breach> {
@@ -271,6 +315,16 @@ impl Checker {
     /// The streams still open.
     pub fn open(&self) -> usize {
         self.open.len()
+    }
+
+    /// The SESSION record `begin` answered.
+    pub fn session(&self) -> Option<SessionRec> {
+        self.session
+    }
+
+    /// Bytes written on stream 0.
+    pub fn connection_bytes(&self) -> u64 {
+        self.control_zero
     }
 }
 

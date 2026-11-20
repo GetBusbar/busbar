@@ -174,7 +174,7 @@ pub fn text<'b>(name: &str, bytes: &'b [u8]) -> Result<&'b str, SpecError> {
 ///
 /// # Errors
 /// Empty words, or a document with no such line.
-fn named_line(name: &str, document: &str, words: &str) -> Result<usize, SpecError> {
+pub fn named_line(name: &str, document: &str, words: &str) -> Result<usize, SpecError> {
     let words = words.trim();
     if words.is_empty() {
         return Err(SpecError::new(format!(
@@ -1306,7 +1306,7 @@ pub struct Table {
 /// The plane repository holding `dir`: the nearest directory above it whose `Cargo.toml` is a
 /// workspace's.
 #[must_use]
-fn plane_root(dir: &Path) -> Option<PathBuf> {
+pub fn plane_root(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
         .find(|d| {
             std::fs::read_to_string(d.join("Cargo.toml"))
