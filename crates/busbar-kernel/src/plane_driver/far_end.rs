@@ -2693,10 +2693,9 @@ impl EgressFarEnd<'_> {
                     }
                     live
                 };
+                // The answer goes to the plane, whose finding is the probe's one verdict.
                 if let Some(live) = live {
                     let mut retirement = Retirement { owner: self, live };
-                    self.breaker()
-                        .probed(destination, Outcome::Success, now, token);
                     retirement.live.probe = None;
                     retirement.finish();
                 }
