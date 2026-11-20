@@ -5,8 +5,9 @@
 //! whose body core writes and for any row a plane could not render. The 401 is the one answer an
 //! unverified caller receives on every route and on none: the same status, the same body bytes,
 //! and a `WWW-Authenticate` header (HTTP requires one on a 401). Only that header's text can
-//! differ, and only where a route's record declares the challenge its protocol's specification
-//! requires.
+//! differ: where a route's record declares the challenge its protocol's specification requires,
+//! and, on a Bearer challenge, by RFC 6750 §3.1's `error="invalid_token"` when a credential was
+//! presented and rejected (never which check rejected it).
 
 use busbar_contract::route::{
     METHOD_DELETE, METHOD_GET, METHOD_HEAD, METHOD_PATCH, METHOD_POST, METHOD_PUT,
@@ -185,8 +186,8 @@ pub fn answer(refusal: Refusal, row: &Row, text: &str, challenge: Option<&str>) 
     }
 }
 
-/// The one answer to a caller that is not verified. `presented` changes what core records, never
-/// a byte of the answer.
+/// The one answer to a caller that is not verified. `presented` changes what core records and,
+/// on a Bearer challenge, adds RFC 6750's `error="invalid_token"`; never the status or the body.
 pub fn unverified(presented: bool, challenge: Option<&str>) -> CoreAnswer {
     let refusal = Refusal::Unverified { presented };
     answer(refusal, &refusal.row(false), TEXT_UNVERIFIED, challenge)

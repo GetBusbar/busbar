@@ -405,9 +405,9 @@ fn route_audience(doc: &Yaml, id: u64) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The MCP plane's refusal of a caller it did not verify: the one answer with the plane's own
-/// challenge, and exactly what a caller with no credential at all is told, so the refusal says
-/// nothing about why.
+/// The MCP plane's refusal of a presented credential it did not verify: the one answer with the
+/// plane's own challenge, and what a caller with no credential at all is told save RFC 6750
+/// §3.1's `error="invalid_token"` in the challenge, so the refusal says nothing about why.
 fn assert_refused_at_mcp(node: &Node, reply: &Reply, what: &str) {
     assert!(
         reply.is_the_unverified_answer(),
@@ -428,13 +428,22 @@ fn assert_refused_at_mcp(node: &Node, reply: &Reply, what: &str) {
         INITIALIZE,
     );
     assert_eq!(
-        (reply.status, &reply.body, reply.header("www-authenticate")),
-        (
-            nobody.status,
-            &nobody.body,
-            nobody.header("www-authenticate")
-        ),
+        (reply.status, &reply.body),
+        (nobody.status, &nobody.body),
         "{what} is told something a caller with no credential is not"
+    );
+    let unchallenged = nobody.header("www-authenticate").unwrap_or_default();
+    assert!(
+        !unchallenged.contains("error="),
+        "a caller with no credential is told no error, got {unchallenged:?}"
+    );
+    assert_eq!(
+        Some(challenge),
+        unchallenged
+            .strip_prefix("Bearer ")
+            .map(|params| format!("Bearer error=\"invalid_token\", {params}"))
+            .as_deref(),
+        "{what}: the plane's challenge and that the presented token was rejected"
     );
     assert_eq!(reply.header_names(), nobody.header_names(), "{what}");
 }
@@ -572,7 +581,11 @@ mod e2e_mcp_audience {
             reply.status,
             reply.text()
         );
-        assert_eq!(reply.header("www-authenticate"), Some("Bearer"));
+        assert_eq!(
+            reply.header("www-authenticate"),
+            Some("Bearer error=\"invalid_token\""),
+            "RFC 6750 §3.1: a presented token that is rejected"
+        );
         assert_eq!(
             node.chat.posts("chat/completions"),
             0,

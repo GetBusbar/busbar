@@ -134,22 +134,21 @@ fn a_delivery_whose_body_is_not_the_one_signed_is_refused() {
         reply.status,
         reply.text()
     );
-    // It is told what a sender with no signature at all is told, and nothing about why.
+    // It is told what a sender with no signature at all is told, and nothing about why, save
+    // RFC 6750 §3.1's `invalid_token`: a credential was presented and rejected.
     let unsigned = deliver(&node, &[], &modified);
     assert_eq!(
-        (
-            reply.status,
-            &reply.body,
-            reply.header("www-authenticate"),
-            reply.header_names()
-        ),
-        (
-            unsigned.status,
-            &unsigned.body,
-            unsigned.header("www-authenticate"),
-            unsigned.header_names()
-        ),
+        (reply.status, &reply.body, reply.header_names()),
+        (unsigned.status, &unsigned.body, unsigned.header_names()),
         "a bad signature is told something no signature is not"
+    );
+    assert_eq!(
+        (
+            reply.header("www-authenticate"),
+            unsigned.header("www-authenticate")
+        ),
+        (Some("Bearer error=\"invalid_token\""), Some("Bearer")),
+        "the challenge says only whether a credential was presented and rejected"
     );
     // The same node admits the same sender when the body is the one it signed.
     let honest = deliver(&node, &signature_headers("msg_e2e_honest", EVENT), EVENT);
