@@ -19,7 +19,7 @@ mod e2e_support;
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
-    abstain, chat_answer, gate_hook, llm, post_json, realtime, realtime_section, reject,
+    abstain, chat_answer, llm, post_json, realtime, realtime_section, reject, unprompted_gate_hook,
     Deployment, Scripted, CHAT, WEBREQUEST_HOOK_IMAGE,
 };
 
@@ -106,7 +106,7 @@ fn a_refusing_gate_answers_an_unbilled_route_before_anything_is_minted() {
         &format!("http://127.0.0.1:{}", e2e_support::closed_port()),
     )
     .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
-    .section(&gate_hook(&gate))
+    .section(&unprompted_gate_hook(&gate))
     .section(&realtime_section("  hooks: [gate]\n"))
     .boot();
     let key = node.mint(&json!({ "name": "e2e-gate-unbilled" }));
@@ -165,7 +165,7 @@ fn unbilled_hook_refusal_is_audited() {
         &format!("http://127.0.0.1:{}", e2e_support::closed_port()),
     )
     .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
-    .section(&gate_hook(&gate))
+    .section(&unprompted_gate_hook(&gate))
     .section(&realtime_section("  hooks: [gate]\n"))
     .boot();
     let key = node.mint(&json!({ "name": "e2e-gate-unbilled-audit" }));
