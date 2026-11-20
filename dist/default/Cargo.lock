@@ -356,7 +356,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oauth"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth?rev=1a85a2e926c764378bf485916c8becf4e74532fe#1a85a2e926c764378bf485916c8becf4e74532fe"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth?rev=89aabbb5c8PLACEHOLDER#89aabbb5c8PLACEHOLDER"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
