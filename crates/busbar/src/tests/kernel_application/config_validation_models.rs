@@ -364,11 +364,11 @@ fn test_validate_conflicting_context_max_across_pools() {
     let build = |ca: Option<usize>, cb: Option<usize>| -> Vec<String> {
         let mut a = make_member("m");
         if let Some(window) = ca {
-            a["context_max"] = serde_json::json!(window);
+            a["context_max"] = window.into();
         }
         let mut b = make_member("m");
         if let Some(window) = cb {
-            b["context_max"] = serde_json::json!(window);
+            b["context_max"] = window.into();
         }
         Doc::new()
             .provider("p", proto_b(), "https://api.example.com")
