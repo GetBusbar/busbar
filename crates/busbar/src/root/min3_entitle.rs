@@ -11,8 +11,8 @@
 //! admitted is judged as it is now and never as it was. The answer is the key's own grant of the
 //! scope under the one rule admission walks by ([`VirtualKey::scope_allowed`]).
 //!
-//! Every other answer is no: a grant that is not `<kind>:<name>`, a kind that is neither core's
-//! pool kind nor one a loaded plane declares, identity records that state no subject, the anonymous
+//! Every other answer is no: a grant that is not `<kind>:<name>`, a kind no loaded plane
+//! declares, identity records that state no subject, the anonymous
 //! principal, a principal the registry does not hold or that no longer stands, and an admin key
 //! (an admin credential carries no data-plane grant). Nothing here defaults to allow.
 
@@ -81,11 +81,11 @@ impl Entitlements for CoreGrants {
     }
 }
 
-/// Whether `kind` is a scope kind a grant can name: core's pool kind, or one a loaded plane
-/// declares (a route-stated kind or a `D_CHECKED_KIND`).
+/// Whether `kind` is a scope kind a grant can name: one a loaded plane declares, as a kind its
+/// routes state (a walk or selected kind) or a `D_CHECKED_KIND`. Core owns no kind of its own.
 fn declared(kind: &str) -> bool {
-    kind == busbar_kernel::auth::route_record::KIND_POOL
-        || busbar_kernel::governance::plane_declares_kind(kind)
+    busbar_kernel::plane_driver::registry::scope_kind_index(kind).is_some()
+        || busbar_kernel::plane_driver::port_routes::kind_stated(kind)
 }
 
 /// The subject of identity records: their first record, an ID_SUBJECT with text. Records that
