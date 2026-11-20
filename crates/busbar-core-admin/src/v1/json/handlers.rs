@@ -1312,14 +1312,16 @@ pub(crate) async fn delete_group(
         }
 
         let snapshot = current.clone();
+        let origin = format!("group.delete by {actor}");
         Ok(txn.store_write_async(async move {
             let bound = crate::v1::service::count_keys_bound_to(&snapshot, &txn_name).await?;
-            let installed = Arc::new(build_without_group(&snapshot, &txn_name, bound)?);
-
-            let p = installed.clone();
-            Ok(Outcome::commit_async(
-                installed.clone(),
-                async move {
+            let groups = build_without_group(&snapshot, &txn_name, bound)?.groups_registry;
+            Ok(group_generation(
+                snapshot,
+                groups,
+                "group.delete",
+                origin,
+                move |p| async move {
                     busbar_kernel::config::overlay::persist_groups_async(
                         p.overlay_path.as_deref(),
                         &p.groups_registry,
@@ -1335,7 +1337,7 @@ pub(crate) async fn delete_group(
                         )
                     })
                 },
-                installed,
+                |installed| installed,
             ))
         }))
     })
