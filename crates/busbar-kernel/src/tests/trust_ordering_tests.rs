@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_contract::services::HostServices;
 #[path = "trust_native.rs"]
 pub(super) mod native;
 use crate::{

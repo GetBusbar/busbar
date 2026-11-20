@@ -134,8 +134,8 @@ fn rate_card() -> Value {
 }
 
 /// The deployment (`config.yaml`) and its provider library (`providers.yaml`): one keyed provider
-/// on the loopback upstream, actively probed, one priced model, one pool over it. JSON is YAML, so
-/// the files the node boots from are the very documents the operator applies.
+/// on the loopback upstream, actively probed, one priced model, one pool over it. The files the
+/// node boots from are written from the very documents the operator applies.
 fn deployment(dir: &Path, data: u16, admin: u16, upstream: &Upstream) -> (Value, Value) {
     let signing = common::chat_spend::signing_key(dir);
     let config = json!({
@@ -172,9 +172,8 @@ fn deployment(dir: &Path, data: u16, admin: u16, upstream: &Upstream) -> (Value,
     let providers = json!({
         "mock": { "protocol": "openai", "base_url": upstream.base_url(), "error_map": {} }
     });
-    std::fs::write(dir.join("config.yaml"), config.to_string()).expect("write config.yaml");
-    std::fs::write(dir.join("providers.yaml"), providers.to_string())
-        .expect("write providers.yaml");
+    write_yaml(&dir.join("config.yaml"), &config);
+    write_yaml(&dir.join("providers.yaml"), &providers);
     (config, providers)
 }
 

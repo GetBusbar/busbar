@@ -6,7 +6,6 @@ use crate::{
     host_services::{TrustRefused, POOL_REFUSED},
     trust::book::{Distrust, Ruling},
 };
-use busbar_contract::services::HostServices;
 use busbar_contract::{
     abi::{host::service as svc, mechanism::call::Outcome},
     services::Ran,
