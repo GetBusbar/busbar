@@ -446,7 +446,7 @@ async fn timing_sealed_before_post() {
 async fn a_unit_that_wrote_nothing_has_no_ttft() {
     let rig = Rig::new(None).await;
     let key = rig.open(1);
-    rig.answered(key, 200, None, 9_000_000);
+    rig.answered(key, 200, None, 9_000_000, 0);
     let record = rig.seal(key, Outcome::Completed).await;
     assert_eq!(record.unit.status, 200);
     assert_eq!(record.unit.ttft_us, 0, "no body was written");
@@ -457,5 +457,51 @@ async fn a_unit_that_wrote_nothing_has_no_ttft() {
     assert_eq!(
         record.unit.attempts_total, 0,
         "a unit that dialled nothing made no attempt"
+    );
+}
+
+/// AUDIT-STATUS (`docs/audit-link-v1.md`: "`attempts_total` counts every attempt"): a served
+/// unit whose walk reported two dials that no journal tap saw seals both, the first moved on and
+/// the last answered; a unit whose dials the tap saw is never counted twice.
+#[tokio::test]
+async fn a_served_unit_seals_the_dials_its_walk_reported() {
+    use busbar_kernel_egress::ports::{Dispatched, Journal};
+    let rig = Rig::new(None).await;
+    let key = rig.open(1);
+    rig.answered(key, 200, Some(1_000_000), 2_000_000, 2);
+    let record = rig.seal(key, Outcome::Completed).await;
+    assert_eq!(record.unit.status, 200, "the status the caller was answered");
+    assert_eq!(record.unit.attempts_total, 2, "two dials, two attempts");
+    let kinds: Vec<_> = record
+        .unit
+        .attempts
+        .iter()
+        .flatten()
+        .map(|attempt| attempt.outcome)
+        .collect();
+    assert_eq!(
+        kinds,
+        [AttemptOutcome::Failover, AttemptOutcome::Ok],
+        "the first moved on, the last answered"
+    );
+
+    let seen = rig.open(2);
+    assert_eq!(
+        rig.post.dispatched(&Dispatched {
+            leg: 0,
+            attempt: 1,
+            pool: Text::EMPTY,
+            destination: busbar_contract::DestinationId::new(0),
+            lane: Some(LaneId::new(DESTINATION)),
+            unit: seen,
+        }),
+        Ok(()),
+        "the open unit takes its dispatch facts"
+    );
+    rig.answered(seen, 200, Some(1_000_000), 2_000_000, 1);
+    let record = rig.seal(seen, Outcome::Completed).await;
+    assert_eq!(
+        record.unit.attempts_total, 1,
+        "the dial the tap saw is the one the walk reported"
     );
 }
