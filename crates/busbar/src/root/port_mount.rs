@@ -530,6 +530,19 @@ pub(crate) fn blocked_client(
     )
 }
 
+/// THE UNIT ID IS THE REQUEST ID (ADMIN-API-1.6 §3.4 C5): a data-plane answer, whole, streamed or
+/// refused, carries `x-request-id` = the node-qualified id its unit's sealed record carries
+/// (`Node::unit_id`), one value: an `x-request-id` a plane forwarded from its upstream is replaced,
+/// never kept beside it. A request that opened no unit (`None`) is stamped with nothing.
+pub(crate) fn stamp_request_id(headers: &mut HeaderMap, unit: Option<busbar_kernel_audit::UnitId>) {
+    let Some(unit) = unit else {
+        return;
+    };
+    if let Ok(value) = HeaderValue::from_str(&unit.to_string()) {
+        headers.insert(HeaderName::from_static("x-request-id"), value);
+    }
+}
+
 fn retry_header(response: &mut PlaneResponse, retry_after: Option<u64>) {
     if let Some(seconds) = retry_after {
         if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
