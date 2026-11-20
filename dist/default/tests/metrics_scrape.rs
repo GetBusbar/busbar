@@ -46,15 +46,14 @@ fn scrape(port: u16, path: &str, credential: Option<&str>) -> Reply {
 /// a leak, while any leaked sample line still is.
 fn has_samples(reply: &Reply) -> bool {
     reply.text().lines().any(|line| {
-        let mut chars = line.chars();
-        let starts_name = chars
+        let starts_name = line
+            .chars()
             .next()
             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == ':');
         let after =
             line.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == ':');
-        starts_name
-            && (after.starts_with('{')
-                || after.starts_with(|c: char| c == ' ' || c == '\t') && !after.trim().is_empty())
+        let valued = after.starts_with([' ', '\t']) && !after.trim().is_empty();
+        starts_name && (after.starts_with('{') || valued)
     })
 }
 
