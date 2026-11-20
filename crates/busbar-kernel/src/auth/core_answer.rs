@@ -4,7 +4,9 @@
 //! Core's own answer to a refusal: one shape, written by core, for every row of the refusal table
 //! whose body core writes and for any row a plane could not render. The 401 is the one answer an
 //! unverified caller receives on every route and on none: the same status, the same body bytes,
-//! and a `WWW-Authenticate` header (HTTP requires one on a 401). Only that header's text can
+//! and a `WWW-Authenticate` header (HTTP requires one on a 401). A route whose plane declares it
+//! renders every refusal there (D_REFUSAL_ENVELOPE) has the body in its dialect ([`in_dialect`]),
+//! still one body for every unverified caller of that route. Only that header's text can
 //! differ: where a route's record declares the challenge its protocol's specification requires,
 //! and, on a Bearer challenge, by RFC 6750 §3.1's `error="invalid_token"` when a credential was
 //! presented and rejected (never which check rejected it).
