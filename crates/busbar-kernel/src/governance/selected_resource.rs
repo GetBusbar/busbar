@@ -320,15 +320,15 @@ impl SelectedRates {
         self: &Arc<Self>,
         resolved: &ResolvedSelectedRules,
         prepared: PreparedRateAttempt,
-    ) -> Result<RateReservation, RateRejected> {
+    ) -> Result<RateReservation, Box<RateRejected>> {
         if resolved.key_id() != prepared.key_id()
             || resolved.instance() != prepared.instance()
             || resolved.resource() != prepared.resource()
         {
-            return Err(RateRejected {
+            return Err(Box::new(RateRejected {
                 reason: RateRefusal::bare(RateRefusalKind::InvalidBinding),
                 prepared,
-            });
+            }));
         }
         let result = Self::terms(resolved).and_then(|terms| {
             self.sweep_next();
@@ -336,7 +336,7 @@ impl SelectedRates {
         });
         match result {
             Ok(hold) => Ok(RateReservation { hold, prepared }),
-            Err(reason) => Err(RateRejected { reason, prepared }),
+            Err(reason) => Err(Box::new(RateRejected { reason, prepared })),
         }
     }
 
@@ -798,11 +798,11 @@ impl RateReservation {
         prepared
     }
 
-    pub(crate) fn try_commit(self) -> Result<CommittedRate, RateRejected> {
+    pub(crate) fn try_commit(self) -> Result<CommittedRate, Box<RateRejected>> {
         let Self { mut hold, prepared } = self;
         match hold.commit() {
             Ok(()) => Ok(CommittedRate { hold, prepared }),
-            Err(reason) => Err(RateRejected { reason, prepared }),
+            Err(reason) => Err(Box::new(RateRejected { reason, prepared })),
         }
     }
 }
