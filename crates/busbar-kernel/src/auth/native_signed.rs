@@ -4,12 +4,11 @@
 //! The signed-ingress verifier of the native path: steps 4 and 2 of a route whose admission is
 //! [`Admission::SignedIngress`] (`VerifyBy::Signature`, `BodyAt::BoundedBeforeVerify`).
 //!
-//! A provider's webhook presents no caller credential. Its sender signs the request, body
-//! included, and the route's verifier is the auth instance that reads the signature's header
-//! (`busbar-auth-webhook-signature`: HMAC-SHA256 over `id.timestamp.body`, MACed in its parts
-//! where the bytes lie, compared in constant time, the timestamp held inside its tolerance, the
-//! secret a reference resolved by the secret kind at `open`). This module is what core adds around
-//! that verifier, and what makes the class safe to mount:
+//! A signed sender presents no caller credential. It signs the request, body included, and the
+//! route's verifier is the auth instance that reads the route's signature (how it MACs, compares
+//! and bounds the timestamp, and which secret it resolves through the secret kind at `open`, are
+//! the instance's own). This module is what core adds around that verifier, and what makes the
+//! class safe to mount:
 //!
 //! 1. **Bounded before verified.** The route's verifier states the most body bytes its signature
 //!    covers; a verifier that states none, or that does not cover the body at all, verifies no
