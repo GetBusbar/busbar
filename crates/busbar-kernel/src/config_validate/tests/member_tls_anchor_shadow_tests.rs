@@ -170,6 +170,15 @@ fn an_owned_anchor_the_boot_would_refuse_is_refused_by_the_same_rule() {
 /// binding named as the operator principal is refused by name; any other role name is not.
 #[test]
 fn a_role_shadowing_the_operator_principal_is_refused() {
+    // The operator binding is process-global and the first one stands: this test runs with it as its own.
+    super::own_process::own_process(
+        module_path!(),
+        "a_role_shadowing_the_operator_principal_is_refused",
+        role_shadowing_walk,
+    );
+}
+
+fn role_shadowing_walk() {
     use crate::config::{AuthCfg, AuthChainEntry, RoleBindingCfg, KEYS_MODULE};
     crate::test_hooks::operator::bind();
     let principal = crate::config::operator_principal_id();
