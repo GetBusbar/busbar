@@ -10,9 +10,10 @@
 //! custody once, hashes and stores. Unbind drops the instance's entries.
 
 use std::collections::HashMap;
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use busbar_contract::digest::sha256;
+use busbar_contract::secure::SecureVec;
 use busbar_kernel::custody::{CustodyDenied, SecretCustody};
 use busbar_plugin_abi::host_side::caller::Caller;
 use busbar_plugin_abi::host_side::needs::NeedErr;
@@ -67,8 +68,9 @@ impl CertDigests {
             .map(|(_, d)| *d)
     }
 
-    /// The SHA-256 of the certificate the secret `handle` holds for `who`. A cache hit resolves
-    /// nothing and registers nothing.
+    /// The SHA-256 of the certificate the secret `handle` holds for `who`, and the value when this call had
+    /// to resolve it (a miss), so a caller that dials next uses it instead of resolving again. A cache hit
+    /// resolves nothing and registers nothing.
     ///
     /// # Errors
     /// Custody's refusal, mapped to a fixed status.
@@ -77,9 +79,9 @@ impl CertDigests {
         custody: &C,
         who: &Caller<'_>,
         handle: u32,
-    ) -> Result<[u8; 32], NeedErr> {
+    ) -> Result<([u8; 32], Option<Arc<SecureVec>>), NeedErr> {
         if let Some(d) = self.cached(who.instance, handle, custody.generation(who, handle)) {
-            return Ok(d);
+            return Ok((d, None));
         }
         let value = custody.resolve(who, handle).await.map_err(custody_err)?;
         let digest = sha256(&value);
@@ -92,7 +94,7 @@ impl CertDigests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert((who.instance, handle), (generation, digest));
         }
-        Ok(digest)
+        Ok((digest, Some(value)))
     }
 
     /// The instance is unbound: drop its entries.
