@@ -5,109 +5,105 @@ use busbar_contract::json::{self, JsonValueMutTrait as _, JsonValueTrait as _};
 
 use crate::config::{AsCfgError, AsIdentity, OauthAsCfg, StaticClientCfg};
 
-fn cfg(issuer: &str) -> OauthAsCfg {
-    OauthAsCfg {
-        issuer: issuer.to_string(),
-        signing_key: None,
-        key_id: None,
-        default_grant: Vec::new(),
-        access_token_ttl_secs: None,
-        refresh_token_ttl_secs: None,
-        fapi2: false,
-        clients: Vec::new(),
+const PUBLIC_URL: &str = "https://gw.example.com";
+
+/// The identity a block validates to under `public_url`.
+fn under(cfg: &OauthAsCfg, public_url: &str) -> Result<AsIdentity, AsCfgError> {
+    AsIdentity::from_cfg(cfg, public_url)
+}
+
+fn defaults() -> OauthAsCfg {
+    OauthAsCfg::default()
+}
+
+#[test]
+fn every_path_is_fixed_under_public_url() {
+    let id = under(&defaults(), PUBLIC_URL).expect("valid");
+    assert_eq!(id.issuer(), PUBLIC_URL, "the identity is public_url");
+    assert_eq!(id.origin(), PUBLIC_URL);
+    assert_eq!(
+        id.metadata_path(),
+        "/.well-known/oauth-authorization-server",
+        "RFC 8414 section 3: an issuer with no path serves the bare well-known document"
+    );
+    assert_eq!(id.authorize_path(), "/authorize");
+    assert_eq!(id.token_path(), "/token");
+    assert_eq!(id.register_path(), "/register");
+    assert_eq!(id.par_path(), "/par");
+    assert_eq!(id.par_endpoint(), "https://gw.example.com/par");
+    assert_eq!(id.jwks_uri(), "https://gw.example.com/jwks");
+    assert_eq!(
+        under(&defaults(), "https://gw.example.com/")
+            .expect("a trailing slash names the same origin")
+            .issuer(),
+        PUBLIC_URL,
+        "one spelling of the identity"
+    );
+}
+
+#[test]
+fn a_public_url_that_is_not_an_origin_names_no_issuer() {
+    for bad in [
+        "gw.example.com",
+        "",
+        "https://gw.example.com/tenant1",
+        "https://gw.example.com?x=1",
+        "https://gw.example.com#f",
+        "https://as.example\\@evil.example",
+        "https://\\@evil.example/as",
+    ] {
+        assert!(
+            matches!(
+                under(&defaults(), bad),
+                Err(AsCfgError::PublicUrlNotAnOrigin(_))
+            ),
+            "`{bad}` was accepted as the issuer's identity"
+        );
     }
 }
 
 #[test]
-fn the_authorization_server_metadata_path_inserts_the_issuer_path_after_the_well_known_segment() {
-    let id = AsIdentity::from_cfg(&cfg("https://gw.example.com/tenant1")).expect("valid");
+fn a_written_issuer_must_be_public_url() {
+    let legacy = |issuer: &str| OauthAsCfg {
+        issuer: Some(issuer.to_string()),
+        ..defaults()
+    };
     assert_eq!(
-        id.metadata_path(),
-        "/.well-known/oauth-authorization-server/tenant1",
-        "RFC 8414 section 3.1: the well-known segment comes BEFORE the issuer's path"
+        under(&legacy(PUBLIC_URL), PUBLIC_URL)
+            .expect("the 1.6-dev block loads unchanged")
+            .issuer(),
+        PUBLIC_URL
     );
-    assert_eq!(id.authorize_path(), "/tenant1/authorize");
-    assert_eq!(id.token_path(), "/tenant1/token");
-    assert_eq!(id.jwks_uri(), "https://gw.example.com/tenant1/jwks");
-}
-
-#[test]
-fn an_issuer_with_no_path_serves_the_bare_well_known_document() {
-    let id = AsIdentity::from_cfg(&cfg("https://gw.example.com")).expect("valid");
-    assert_eq!(
-        id.metadata_path(),
-        "/.well-known/oauth-authorization-server"
-    );
-    assert_eq!(id.authorize_path(), "/authorize");
-}
-
-#[test]
-fn an_issuer_with_a_trailing_slash_is_refused_at_boot() {
-    assert!(matches!(
-        AsIdentity::from_cfg(&cfg("https://gw.example.com/")),
-        Err(AsCfgError::IssuerHasTrailingSlash(_))
-    ));
-}
-
-#[test]
-fn an_issuer_that_is_not_an_absolute_url_is_refused_at_boot() {
-    assert!(matches!(
-        AsIdentity::from_cfg(&cfg("gw.example.com")),
-        Err(AsCfgError::IssuerNotAbsolute(_))
-    ));
-    assert!(matches!(
-        AsIdentity::from_cfg(&cfg("")),
-        Err(AsCfgError::MissingIssuer)
-    ));
-}
-
-#[test]
-fn an_issuer_with_a_query_or_fragment_is_refused_at_boot() {
-    for bad in ["https://gw.example.com?x=1", "https://gw.example.com#f"] {
-        assert!(
-            matches!(
-                AsIdentity::from_cfg(&cfg(bad)),
-                Err(AsCfgError::IssuerHasQueryOrFragment(_))
-            ),
-            "`{bad}` was accepted as an issuer"
+    for moved in ["https://other.example.com", "https://gw.example.com/tenant1"] {
+        assert_eq!(
+            under(&legacy(moved), PUBLIC_URL),
+            Err(AsCfgError::IssuerDiffers(
+                moved.to_string(),
+                PUBLIC_URL.to_string()
+            )),
+            "an identity is never changed silently"
         );
     }
 }
 
 #[test]
 fn a_default_grant_entry_that_is_not_a_scope_token_is_refused_at_boot() {
-    let mut c = cfg("https://gw.example.com");
-    c.default_grant = vec!["tools:read".into(), "not a token".into()];
+    let c = OauthAsCfg {
+        default_grant: vec!["tools:read".into(), "not a token".into()],
+        ..defaults()
+    };
     assert!(matches!(
-        AsIdentity::from_cfg(&c),
+        under(&c, PUBLIC_URL),
         Err(AsCfgError::ScopeNotAToken(_))
     ));
 }
 
 #[test]
-fn the_registration_path_is_always_derived() {
-    assert_eq!(
-        AsIdentity::from_cfg(&cfg("https://gw.example.com"))
-            .expect("valid")
-            .register_path(),
-        "/register"
-    );
-    assert_eq!(
-        AsIdentity::from_cfg(&cfg("https://gw.example.com/tenant1"))
-            .expect("valid")
-            .register_path(),
-        "/tenant1/register",
-        "a tenant-prefixed issuer keeps its registration endpoint under the prefix"
-    );
-}
-
-#[test]
 fn the_fapi2_posture_is_off_unless_the_block_names_it() {
     let written: OauthAsCfg =
-        json::from_value(&json::json!({ "issuer": "https://gw.example.com" }))
-            .expect("a block naming only the issuer parses");
+        json::from_value(&json::json!({})).expect("an empty block parses");
     assert!(!written.fapi2, "an unnamed `fapi2` must parse as off");
-    let id = AsIdentity::from_cfg(&written).expect("valid");
+    let id = under(&written, PUBLIC_URL).expect("valid");
     assert!(
         !id.fapi2(),
         "the plain block must validate to the plain posture"
@@ -116,21 +112,9 @@ fn the_fapi2_posture_is_off_unless_the_block_names_it() {
 
 #[test]
 fn fapi2_true_turns_the_posture_on() {
-    let written: OauthAsCfg = json::from_value(&json::json!({
-        "issuer": "https://gw.example.com",
-        "fapi2": true,
-    }))
-    .expect("a block naming fapi2 parses");
-    assert!(AsIdentity::from_cfg(&written).expect("valid").fapi2());
-}
-
-#[test]
-fn the_par_endpoint_is_derived_under_the_issuer() {
-    let id = AsIdentity::from_cfg(&cfg("https://gw.example.com/tenant1")).expect("valid");
-    assert_eq!(id.par_path(), "/tenant1/par");
-    assert_eq!(id.par_endpoint(), "https://gw.example.com/tenant1/par");
-    let root = AsIdentity::from_cfg(&cfg("https://gw.example.com")).expect("valid");
-    assert_eq!(root.par_path(), "/par");
+    let written: OauthAsCfg =
+        json::from_value(&json::json!({ "fapi2": true })).expect("a block naming fapi2 parses");
+    assert!(under(&written, PUBLIC_URL).expect("valid").fapi2());
 }
 
 fn public_jwk() -> json::Value {
