@@ -3,6 +3,10 @@
 
 use super::*;
 
+use std::collections::HashMap;
+
+use busbar_kernel_ledger::cost::PLANE_LANE_SEP;
+
 use crate::config;
 
 fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
@@ -36,7 +40,6 @@ fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
             .into_iter()
             .map(|(name, p)| (name, p.into()))
             .collect(),
-        upstream_credentials: crate::auth::UpstreamCreds::Own,
         hooks: HashMap::new(),
         // No operator row is bound in these tests, so the default chain would be refused
         // (OPERATOR-FROM-ADMITTED-AUTH R19); with no `auth:` block no rule judges the empty chain.

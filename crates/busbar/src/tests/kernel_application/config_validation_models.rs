@@ -41,7 +41,7 @@ fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
             .into_iter()
             .map(|(name, p)| (name, p.into()))
             .collect(),
-        upstream_credentials: busbar_kernel::auth::UpstreamCreds::Own,
+        rate_card: None,
         hooks: HashMap::new(),
         admin_auth: config::default_admin_auth_names(),
         groups: std::collections::BTreeMap::new(),
