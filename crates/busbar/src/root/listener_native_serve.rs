@@ -254,9 +254,9 @@ async fn supervise(
             .connection(core)
             .map_err(InputError::FinalIntent)?,
     );
-    let (mut registrations, registered) = mpsc::channel(1);
-    let (mut feeds, fed) = mpsc::channel(1);
-    let (inbound, mut inputs) = mpsc::channel(1);
+    // The lanes to the session are made at its first stream item and let go when it goes idle
+    // (`session::lanes`): an accepted connection reserves no channel block.
+    let (mut lanes, session_lanes) = session::lanes();
     let (close, closed) = oneshot::channel();
     let mut close = Some(close);
     let driver = session::drive(
@@ -265,9 +265,7 @@ async fn supervise(
         progress,
         Wiring {
             delivery,
-            registrations: registered,
-            feeds: fed,
-            inbound,
+            lanes: session_lanes,
             close: closed,
             write_timeout: native.limits.write_timeout,
             drain_grace: native.limits.drain_grace,
