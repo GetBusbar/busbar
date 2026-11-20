@@ -558,7 +558,7 @@ pub fn contested_kind<'a>(claims: &[KindClaim<'a>]) -> Option<(&'a str, &'a str,
                 continue;
             }
             for kind in first.kinds {
-                if second.kinds.iter().any(|other| other == kind) {
+                if &**kind != "pool" && second.kinds.iter().any(|other| other == kind) {
                     return Some((&**kind, first.image, second.image));
                 }
             }
