@@ -506,6 +506,12 @@ pub(crate) fn revocation_insert(set: &mut foldhash::HashSet<String>, sub: &str) 
     set.insert(sub.to_owned());
 }
 
+/// `revocation`: the subjects live requests watch, read once per re-sync (once a window, after the
+/// store's rows were swapped in), each then judged for a lapse with the list released.
+pub(crate) fn revocation_watched<V>(watchers: &foldhash::HashMap<Box<str>, V>) -> Vec<Box<str>> {
+    watchers.keys().cloned().collect()
+}
+
 /// `money_view`: the period a usage view's memo entry is priced for.
 pub(crate) fn money_view_period(period: &str) -> String {
     period.to_owned()

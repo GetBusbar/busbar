@@ -82,8 +82,9 @@ impl AuthMiddleware {
         Self::build_on(cfg, registry.as_ref(), secret_resolver)
     }
 
-    /// The data chain: `keys` is judged by the chain itself; any other module is refused once its
-    /// settings resolve (no `kind: auth` plugin answers it).
+    /// The data chain: `keys` is judged by the chain itself; `anonymous` and a module a native auth
+    /// image answers open nothing here; any other module is refused once its settings resolve (no
+    /// `kind: auth` plugin answers it).
     pub fn build_on(
         cfg: &AuthCfg,
         registry: &dyn busbar_contract::plugin_rows::PluginRows,
@@ -101,6 +102,9 @@ impl AuthMiddleware {
                 // The built-in member `anonymous` opens no plugin and reads no credential: the
                 // native data chain admits it (`NativeChain::data_with`) under its binding.
                 crate::auth::native_chain::ANONYMOUS => {}
+                // A native (MIN-3) auth image's data chain is the root's native one (min3_auth), built over its
+                // opened instance; the door axis does not answer it, so it opens nothing here.
+                other if crate::preflight::native_auth_answers(other) => {}
                 other => {
                     instances::provider_settings(
                         other,

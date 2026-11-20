@@ -114,6 +114,10 @@ impl GovState {
     /// revisions survive eviction, and older same-key deltas cannot resurrect it.
     pub(crate) fn publish_identity(&self, commit: IdentityCommit) {
         let now = crate::store::now();
+        // The subjects whose key rows this commit publishes: once the cache holds them, the live
+        // connections admitted on a row that no longer stands are cut (disabled, rotated,
+        // deleted), as a revocation cuts them.
+        let published: Vec<String> = commit.keys.iter().map(|key| key.id.clone()).collect();
         self.refresh_order.patch(|| {
             let mut cache = self.caches_write();
             cache.revision = cache.revision.max(commit.revision);
@@ -165,6 +169,10 @@ impl GovState {
                 }
             }
         });
+        // The cache is written and released: the cut reads the published rows, then the lists.
+        for subject in &published {
+            self.denylist.cut_lapsed(subject);
+        }
     }
     pub async fn mint_signed_async(
         &self,
@@ -440,6 +448,8 @@ impl GovState {
                 |(owner, _)| owner.id != id,
             );
         });
+        // The key is gone from the cache: a live connection admitted on it is cut.
+        self.denylist.cut_lapsed(id);
         // Pending money custody was settled before the confirmed tombstone.
         // Only the local memo/cell is retired; historical ledgers stay durable.
         let mut cells = self.budget.write(id);
@@ -634,6 +644,10 @@ pub(crate) async fn reload_native(
                     denylist.insert(&subject);
                 }
                 *current = fresh;
+                drop(current);
+                // The store's rows are in the cache and it is released: a live connection
+                // admitted on a row a peer disabled, rotated or deleted is cut.
+                denylist.cut_all_lapsed();
                 return Ok(());
             }
             CacheTurn::Stale => return Ok(()),

@@ -8,9 +8,8 @@
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use busbar_plugin_abi::host_side::caller::CallStack;
 use busbar_plugin_loader::refusal::RefusalCode;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
@@ -20,10 +19,8 @@ use crate::min3_second::{self as fx, ALIAS, ALIAS_WORDS};
 
 fn cx(id: u64) -> CallCx {
     CallCx {
-        deadline: Instant::now() + Duration::from_secs(10),
         request_id: id,
-        stack: CallStack::default(),
-        mono_ns: 0,
+        ..busbar_plugin_test::call_cx(Duration::from_secs(10))
     }
 }
 

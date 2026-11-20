@@ -80,7 +80,7 @@ impl<T> Owned<T> {
 
 use busbar_plugin_abi::plane::{
     UsageRec, ATT_DECLINE, ATT_OK, ATT_RELAY, ATT_RETRY, AUDIT_APPLIED, AUDIT_DEGRADED,
-    AUDIT_REJECTED, FROM_CORE, FROM_UPSTREAM, JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE,
+    AUDIT_REJECTED, FROM_CORE, FROM_UPSTREAM, JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, W_NEEDS,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, PlanePort, PlaneSession, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
@@ -905,7 +905,10 @@ impl Answer {
                 });
             }
             PlaneOut::Want(key, value) => {
-                if !matches!(origin, Origin::Request | Origin::Piece(FROM_CORE)) {
+                // The one want an upstream reply's answer may state is W_NEEDS: the need an
+                // FC_RETRY_ELSEWHERE failure raises for the later members (kept with its facts).
+                let raised = key == W_NEEDS && origin == Origin::Piece(FROM_UPSTREAM);
+                if !raised && !matches!(origin, Origin::Request | Origin::Piece(FROM_CORE)) {
                     return Err(Violation::ForwardOutOfPlace(origin));
                 }
                 let value = fact_val(value);
@@ -1447,6 +1450,8 @@ pub struct Task<'k, K: Calls + ?Sized> {
     /// What the resolver reads from the host for this session's intents (a LOOKUP's hits, a TRUST_STATE's
     /// items, a TRUST_VERIFY's named member), reused intent to intent; empty until the first such intent.
     pub(super) reads: super::port_intents::Reads,
+    /// The request answer's label facts, until the session's [`super::port_serve::Ran`] takes them.
+    labels: super::port_serve::Labels,
 }
 
 impl<'k, K: Calls + ?Sized> Task<'k, K> {
@@ -1553,6 +1558,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             .map_err(SessionError::Port)?;
         // The request answer's label facts, onto the session's `forward` span.
         super::timing::record_labels(calls.fact_keys(), &answer.facts);
+        // The same facts, kept for the unit's records (`port_serve::Ran::labels`).
+        let labels = super::port_serve::labels_of(calls.fact_keys(), &answer.facts);
         let mut task = Self {
             command_called: false,
             active_attempt: None,
@@ -1570,6 +1577,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             reads: super::port_intents::Reads::default(),
+            labels,
         };
         let answer = task.checked(answer)?;
         buffered.release();
@@ -1611,10 +1619,16 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             reads: super::port_intents::Reads::default(),
+            labels: super::port_serve::Labels::new(),
         };
         let answer = task.checked(answer)?;
         buffered.release();
         Ok((task, answer))
+    }
+
+    /// The request answer's label facts, taken once by the session's [`super::port_serve::Ran`].
+    pub(crate) fn take_labels(&mut self) -> super::port_serve::Labels {
+        std::mem::take(&mut self.labels)
     }
 
     /// The admitted generation remains owned through asynchronous and detached work.
@@ -1927,10 +1941,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 Some("the answer EMITs to a carrier")
             } else if !answer.ex_msgs.is_empty() {
                 Some("the answer writes messages to another exchange")
-            } else if answer.detach.is_some() {
-                Some("the answer DETACHes the session")
-            } else if !messages && answer.wake_at.is_some() {
-                Some("the answer asks a WAKE_AT")
+            // DETACH and WAKE_AT are driven for a DATA unit: a held stream (the MCP 2024-11-05
+            // HTTP+SSE GET) outlives its response under the unit's own admitted generation, is
+            // registered under the verified subject (`PortCarrier::register`), and is woken by the
+            // carrier's pump; the admission lease stays owned through it (`Self::invocation`).
             } else if !messages
                 && answer
                     .client

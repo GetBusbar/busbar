@@ -730,11 +730,17 @@ struct PhysicalBody {
     credit: ByteCredit,
 }
 impl RequestBinding {
-    /// Tie this admitted request to the revocation of `subject`, the governed key its credential
-    /// earned or the issuer key of the ticket (grant) that admitted it: while the request is live,
-    /// a revocation of that key, here or on a peer, fires its connection's cut. Called once the
-    /// request is admitted; a request already cancelled is not watched.
-    pub(crate) fn watch_revocation(&self, subject: &str) {
+    /// Tie this admitted request to the standing of `key`, the governed key its credential earned
+    /// or the issuer key of the ticket (grant) that admitted it: while the request is live, a
+    /// revocation of that key, or its row published disabled, rotated or deleted, here or on a
+    /// peer, fires its connection's cut, as does `until` (the admitted standing's expiry, Unix
+    /// seconds) passing. Called once the request is admitted; a request already cancelled is not
+    /// watched.
+    pub(crate) fn watch_revocation(
+        &self,
+        key: &Arc<busbar_contract::records::VirtualKey>,
+        until: Option<u64>,
+    ) {
         let Some(governance) = self.app.governance.as_deref() else {
             return;
         };
@@ -752,7 +758,7 @@ impl RequestBinding {
         {
             return;
         }
-        *held = Some(governance.watch_revocation(subject, &self.revocation));
+        *held = Some(governance.watch_revocation(key, until, &self.revocation));
     }
 
     /// This request's own retained prepared generation, bound to its own handle: the one router a
@@ -1164,7 +1170,8 @@ impl CompletingPhysicalRequest {
             }
             *phase = Phase::Admitted;
         }
-        self.binding.watch_revocation(&authorization.key().id);
+        self.binding
+            .watch_revocation(authorization.key(), authorization.standing_until());
         self.cancel_on_drop = false;
         Ok(AuthorizedPhysicalData {
             authorization,

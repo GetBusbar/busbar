@@ -13,7 +13,7 @@ use busbar_contract::route::{method_bit, PATH_EXACT, PATH_PATTERN};
 use busbar_kernel::guest::{Claimant, GuestList, Line, LineAuth, Route};
 use busbar_kernel::plane_driver::port_routes::PortRoutes;
 
-use crate::root::serve::native_nests::NativeNests;
+use crate::root::serve::native_nests::{GrantSeat, NativeNests};
 use crate::root::serve::{DataRoutes, DispatchSnapshot, GenerationNests};
 
 impl DataRoutes {
@@ -42,7 +42,7 @@ impl DataRoutes {
                         kernel,
                         Arc::new(GenerationNests {
                             routes: Arc::clone(&snapshot),
-                            native,
+                            native: Arc::clone(&native),
                             runtime,
                             detached: busbar_kernel::detached::worker_detached(),
                         }),
@@ -55,7 +55,29 @@ impl DataRoutes {
         Ok(Arc::new(Self {
             snapshot,
             generation,
+            native,
         }))
+    }
+
+    /// Refuse this generation when a hook's `child_dispatch` grant (`hooks.<name>.child_dispatch`)
+    /// names what its serving planes do not serve ([`NativeNests::admit_child_grants`]). A seat's
+    /// plane is the root term its section is written under, by the start grammar.
+    pub(crate) fn admit_child_grants(
+        &self,
+        hooks: &busbar_kernel::config::hooks::HookRegistry,
+    ) -> Result<(), String> {
+        let grammar = crate::root::boot::images::start_images_grammar();
+        let seats: Vec<GrantSeat<'_>> = (self.served.ports.iter())
+            .map(|seat| GrantSeat {
+                term: grammar.map_or(seat.instance.as_str(), |grammar| {
+                    grammar.section_key_of(&seat.instance)
+                }),
+                walk: seat.upstream.as_deref(),
+            })
+            .collect();
+        let grants = (hooks.iter())
+            .filter_map(|(name, hook)| Some((name.as_str(), hook.child_dispatch.as_ref()?)));
+        self.native.admit_child_grants(grants, &seats)
     }
 }
 
