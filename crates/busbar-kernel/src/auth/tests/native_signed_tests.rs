@@ -521,7 +521,7 @@ async fn a_body_over_the_bound_is_refused_before_any_verifier_runs() {
     );
     // Exactly the bound is read and judged.
     let full = vec![b'a'; usize::try_from(BOUND).unwrap()];
-    assert!(ingress.admit(&webhook("msg_2", NOW, &full)).await.is_ok());
+    assert!(ingress.admits(&webhook("msg_2", NOW, &full)).await);
 }
 
 #[tokio::test]
