@@ -917,7 +917,9 @@ pub fn lift_registration_hooks(
             };
             let mut ok = true;
             for name in &names {
-                if let Err(why) = super::plane_sections::refuse_cross_plane_reference(&at, name, sections) {
+                if let Err(why) =
+                    super::plane_sections::refuse_cross_plane_reference(&at, name, sections)
+                {
                     refused.push(why);
                     ok = false;
                 }
