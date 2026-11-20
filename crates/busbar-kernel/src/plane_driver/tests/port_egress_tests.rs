@@ -176,7 +176,8 @@ fn target_lookup_preserves_the_selected_member_qualification() {
     let targets = |pool: &str, name: &str| {
         (pool == "pool" && name == "seat\u{1f}model").then(MemberTarget::bare)
     };
-    let walk = EgressWalk::new(&make, &tok, &targets);
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &tok, &targets, &verify);
     let got = finish(walk.members().next(&Wants::default()));
     assert!(
         got.is_some(),
@@ -212,7 +213,8 @@ fn the_same_member_in_two_pools_uses_each_pools_resolved_target() {
         target.resource = Some(format!("{pool}-resource").into());
         Some(target)
     };
-    let walk = EgressWalk::new(&make, &tok, &targets);
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &tok, &targets, &verify);
     for pool in ["fast", "careful"] {
         let picked = finish(walk.members().next(&Wants::default())).unwrap();
         assert_eq!(&*picked.pool, pool);
@@ -239,7 +241,8 @@ fn a_pick_becomes_a_candidate_named_as_the_operator_and_stated_as_its_target() {
         made.fetch_add(1, Ordering::Relaxed);
         cell.lock().unwrap().take().unwrap()
     };
-    let walk = EgressWalk::new(&make, &tok, &target_for);
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
     let got = finish(members.next(&Wants::default())).unwrap();
     assert_eq!(&*got.upstream, "a");
@@ -264,7 +267,8 @@ fn the_far_end_is_built_from_the_wants_the_plane_forwarded_with() {
         *seen.lock().unwrap() = Some(w.clone());
         Fake::default()
     };
-    let walk = EgressWalk::new(&make, &tok, &target_for);
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let wants = Wants {
         stream: true,
         upstream: Some("pinned".into()),
@@ -284,7 +288,8 @@ fn a_member_the_plane_has_no_upstream_for_is_passed_over() {
     let cell = Mutex::new(Some(fake));
     let make =
         |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
-    let walk = EgressWalk::new(&make, &tok, &target_for);
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let got = finish(walk.members().next(&Wants::default())).unwrap();
     assert_eq!(&*got.upstream, "b");
 }
@@ -298,7 +303,8 @@ fn with_walk<R>(
     let cell = Mutex::new(Some(fake));
     let make =
         |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
-    let walk = EgressWalk::new(&make, &tok, &target_for);
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
     let _ = finish(members.next(&Wants::default()));
     body(members, walk.sender())
@@ -314,7 +320,8 @@ fn judged_of(fake: Fake, run: impl FnOnce(&mut WalkMembers<'_, '_, Fake>)) -> Ve
     let cell = Mutex::new(Some(picking(fake)));
     let make =
         |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
-    let walk = EgressWalk::new(&make, &tok, &target_for);
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
     let _ = finish(members.next(&Wants::default()));
     run(&mut members);
@@ -703,7 +710,8 @@ fn the_plane_s_wait_rides_with_its_verdict_into_the_breaker() {
     let cell = Mutex::new(Some(picking(fake)));
     let make =
         |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
-    let walk = EgressWalk::new(&make, &tok, &target_for);
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
     let _ = finish(members.next(&Wants::default()));
     members.failed(
@@ -764,7 +772,8 @@ fn an_exhausted_walk_whose_last_member_refused_its_credential_states_no_wait() {
         let cell = Mutex::new(Some(Refused(fake, refused)));
         let make =
             |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
-        let walk = EgressWalk::new(&make, &tok, &target_for);
+        let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+        let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
         let mut members = walk.members();
         assert!(finish(members.next(&Wants::default())).is_none());
         assert_eq!(members.retry_after(), want, "credential refused: {refused}");
@@ -783,7 +792,8 @@ fn an_exhausted_walk_keeps_the_wait_it_stated_for_the_client() {
     let cell = Mutex::new(Some(fake));
     let make =
         |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
-    let walk = EgressWalk::new(&make, &tok, &target_for);
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
     assert_eq!(
         members.retry_after(),
