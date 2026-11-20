@@ -2247,6 +2247,68 @@ pub async fn verify_core_key(
     ))
 }
 
+/// The data chain's judgement of a head no route carries (BA-F-9, the head-only judgement): a
+/// line session's credential and the token exchange's are judged here, by the same steps a
+/// plane's principal route runs before its key policy ([`NativeDataRoute::prepare`]): the sender
+/// constraint (a DPoP presentation is proven only at `proof_url`, the URL the head was received
+/// at; with none, as on a line session, every sender-constrained presentation is refused), the
+/// audience the head is bound to, core's own verifier for a core-signed token, the authorization
+/// server's standing of its own token, then the chain's instances and their verdict facts. Nothing
+/// is lent to any plane and nothing is claimed: the caller decides what the identity earns and
+/// wins its replay claim ([`PreparedNativeIdentity::claim_classified`]) as the last step of its
+/// own admission.
+pub async fn judge_head(
+    app: &App,
+    chain: &Arc<NativeChain>,
+    snapshot: Arc<crate::inbound::request_snapshot::ChargedRequestSnapshot>,
+    audience: Option<&str>,
+    proof_url: Option<&str>,
+    cx: CallCx,
+) -> Result<Arc<PreparedNativeIdentity>, DataRefused> {
+    if !chain.is_data()
+        || app.config_generation.load(Ordering::Acquire) != chain.epoch()
+        || Instant::now() >= cx.deadline
+    {
+        return Err(DataRefused::Binding);
+    }
+    let snapshot =
+        judge_sender(app, snapshot, chain, None, proof_url, chain.admits_keys()).await?;
+    if let Some(audience) = audience {
+        refuse_foreign_audience(&snapshot, chain, audience)?;
+    }
+    let now_s = snapshot.now_s();
+    if let Some(core) = super::native_keys::judge(
+        &snapshot,
+        chain,
+        None,
+        app.governance.as_deref(),
+        audience,
+        now_s,
+    )? {
+        return Ok(chain.core_identity(cx, snapshot, core));
+    }
+    if let Some(audience) = audience {
+        super::native_keys::as_standing(app, &snapshot, chain, audience).await?;
+    }
+    let NativePreparedAnswer::Identity(prepared) = chain
+        .prepare_snapshot(cx, snapshot)
+        .await
+        .map_err(|_| DataRefused::Unavailable)?
+    else {
+        return Err(DataRefused::Credential);
+    };
+    let identity = prepared.identity();
+    let facts = super::verdict_facts::VerdictFacts {
+        audience: identity.audience(),
+        bound: identity.bound(),
+        live_until_s: identity.live_until_s(),
+    };
+    let judged_audience = audience.filter(|_| facts.audience.is_some());
+    super::verdict_facts::judge(&facts, judged_audience, now_s)
+        .map_err(|_| DataRefused::Credential)?;
+    Ok(prepared)
+}
+
 #[cfg(test)]
 #[path = "tests/native_data_tests.rs"]
 mod tests;

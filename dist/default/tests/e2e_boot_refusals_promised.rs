@@ -409,8 +409,7 @@ fn config_mutations(
                     "prompt": "ro",
                     "timeout_ms": 2000,
                     "on_error": "reject",
-                    "settings": { "url": gate.url("/decide") },
-                    "insecure_transport": { "accept": "plaintext", "reason": "loopback test gate" }
+                    "settings": { "url": gate.url("/decide") }
                 }
             }),
         ),
