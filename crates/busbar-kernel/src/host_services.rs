@@ -1541,7 +1541,9 @@ impl KernelServices {
         self
     }
 
-    pub(crate) fn native_first_start(&self) -> Option<Arc<crate::persistence::first_start::FirstStart>> {
+    pub(crate) fn native_first_start(
+        &self,
+    ) -> Option<Arc<crate::persistence::first_start::FirstStart>> {
         self.persistence
             .as_ref()
             .and_then(|store| store.first_start())
