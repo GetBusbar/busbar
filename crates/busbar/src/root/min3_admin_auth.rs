@@ -55,8 +55,12 @@ pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(
             Arc::new(auth.operator_chain(app, epoch, &[name.as_str()])?),
         );
     }
+    // The built-in `keys` position is judged by core alone; an admin key it admits is prepared on
+    // a chain with no instance. Always installed: whether `keys` judges a request is the live
+    // `admin_chain`'s to say (`PUT /admin-auth` may add it without a rebuild).
+    let keys = Arc::new(auth.operator_chain(app, epoch, &[])?);
     app.native_admin = Some(Arc::new(
-        busbar_kernel::auth::native_admin::NativeAdmin::new(chains, unset),
+        busbar_kernel::auth::native_admin::NativeAdmin::new(chains, unset).with_keys(keys),
     ));
     Ok(())
 }
