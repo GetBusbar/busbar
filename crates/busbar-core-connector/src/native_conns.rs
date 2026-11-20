@@ -422,6 +422,7 @@ pub(crate) fn dial_at(
         egress_class,
         plain,
         within,
+        credential_in_clear,
     } = dial;
     if !class_admits(egress_class, located.secure, plain, &within, addr) {
         crate::conns::egress_audit::dial_refused(
@@ -433,6 +434,21 @@ pub(crate) fn dial_at(
         );
         *why = Some(NeedRefusal::Policy(super::refusal_text::PLAINTEXT));
         return Err(ConnError::Refused);
+    }
+    // A credential in clear: every located address, the fall-backs included, before any is dropped or dialled.
+    if let Some(owner) = credential_in_clear {
+        if !loopback_clear(addr, &also) {
+            crate::conns::egress_audit::dial_refused(
+                &located.authority,
+                Some(egress_class),
+                "plaintext",
+                Some((owner.0, 0)),
+                &mut None,
+            );
+            *why = Some(NeedRefusal::Policy(super::refusal_text::PLAINTEXT));
+            return Err(ConnError::AuthRefused);
+        }
+        credential_in_clear_audited(owner, &located.authority, addr);
     }
     // The other addresses are tried only where the same rule admits them.
     let mut also = also;
