@@ -172,6 +172,7 @@ impl FileImages {
                 })
                 .collect();
             busbar_kernel::plane_driver::port_routes::declare_described_kinds(
+                describe.root_term.as_deref(),
                 &describe.routes,
                 &admissions,
                 &describe.checked_kinds,
