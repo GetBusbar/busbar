@@ -52,5 +52,5 @@ pub(crate) mod redial;
 pub(crate) mod retry_after;
 pub(crate) mod seal;
 pub(crate) mod tunnel;
-pub(crate) mod wire;
 pub(crate) mod upgraded;
+pub(crate) mod wire;
