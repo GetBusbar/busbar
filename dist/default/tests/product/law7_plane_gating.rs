@@ -122,7 +122,7 @@ async fn boot_hooks_run(sections: &[&'static str]) -> (usize, usize) {
     );
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "auth": {"chain": []},
             "store": {"module": module, "settings": settings},
             "advanced": {}
@@ -292,7 +292,7 @@ async fn only_a_configured_plane_builds_its_slot() {
         );
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             serde_json::json!({
-                "providers": {}, "models": {},
+                "providers": {},
                 "auth": {"chain": []},
                 "store": {"module": module, "settings": settings},
                 "advanced": {}
