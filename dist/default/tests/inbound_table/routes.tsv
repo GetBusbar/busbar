@@ -125,5 +125,25 @@ V73	GET /v1/models	data	GET /v1/models	-	answers	data-plane route
 V74	GET /v1beta/models	data	GET /v1beta/models	-	answers	data-plane route
 V75	POST /{name}/v1/messages	data	POST /pool-a/v1/messages	anthropic-chat	answers	named pool path
 V76	POST /{provider}/{model}/v1/messages	data	POST /mock/test-model/v1/messages	anthropic-chat	answers	ad-hoc path
-V77	ANY catch-all	data	POST /v1/chat/completions	openai-chat	answers	the protocol dispatch fallback serves every protocol path
+V77	POST /v1/chat/completions	data	POST /v1/chat/completions	openai-chat	answers	OpenAI chat (v1.5.5 catch-all; plane-llm id::CHAT)
 V78	PLUGIN-DECLARED routes	data	GET /metrics	-	answers	the exporter plugin route
+V79	POST /v1/responses	data	POST /v1/responses	openai-responses	answers	OpenAI Responses (v1.5.5 catch-all; plane-llm id::RESPONSES)
+V80	POST /v1/messages	data	POST /v1/messages	anthropic-chat	answers	Anthropic Messages at the root (v1.5.5 catch-all; plane-llm id::MESSAGES)
+V81	POST /v1/embeddings	data	POST /v1/embeddings	openai-embeddings	answers	OpenAI embeddings (v1.5.5 catch-all; plane-llm id::EMBEDDINGS)
+V82	POST /v1/moderations	data	POST /v1/moderations	openai-moderation	answers	OpenAI moderations (v1.5.5 catch-all; plane-llm id::MODERATIONS)
+V83	POST /v1/images/generations	data	POST /v1/images/generations	openai-image	answers	OpenAI image generation (v1.5.5 catch-all; plane-llm id::IMAGES)
+V84	POST /v1/audio/transcriptions	data	POST /v1/audio/transcriptions	multipart-audio	answers	OpenAI transcription (v1.5.5 catch-all; plane-llm id::TRANSCRIPTIONS)
+V85	POST /v1/audio/translations	data	POST /v1/audio/translations	multipart-audio	answers	OpenAI translation (v1.5.5 catch-all; plane-llm id::TRANSLATIONS)
+V86	POST /v1/audio/speech	data	POST /v1/audio/speech	openai-speech	answers	OpenAI speech (v1.5.5 catch-all; plane-llm id::SPEECH)
+V87	POST /v2/chat	data	POST /v2/chat	cohere-chat	answers	Cohere v2 chat (v1.5.5 catch-all; plane-llm id::COHERE)
+V88	POST /v2/embed	data	POST /v2/embed	cohere-embed	answers	Cohere v2 embed (v1.5.5 catch-all; plane-llm id::COHERE_EMBED)
+V89	POST /v2/rerank	data	POST /v2/rerank	cohere-rerank	answers	Cohere v2 rerank (v1.5.5 catch-all; plane-llm id::COHERE_RERANK)
+V90	POST /v1beta/models/{model}:generateContent	data	POST /v1beta/models/test-model:generateContent	gemini-chat	answers	Gemini generateContent (v1.5.5 catch-all; plane-llm id::GEMINI_BETA)
+V91	POST /v1beta/models/{model}:streamGenerateContent	data	POST /v1beta/models/test-model:streamGenerateContent	gemini-chat	answers	Gemini streamGenerateContent (v1.5.5 catch-all; plane-llm id::GEMINI_BETA)
+V92	POST /v1beta/models/{model}:embedContent	data	POST /v1beta/models/test-model:embedContent	gemini-embed	answers	Gemini embedContent (v1.5.5 catch-all; plane-llm id::GEMINI_BETA)
+V93	POST /v1beta/models/{model}:batchEmbedContents	data	POST /v1beta/models/test-model:batchEmbedContents	gemini-batch-embed	answers	Gemini batchEmbedContents (v1.5.5 catch-all; plane-llm id::GEMINI_BETA)
+V94	POST /v1beta/models/{model}:predict	data	POST /v1beta/models/test-model:predict	gemini-predict	answers	Gemini Imagen predict (v1.5.5 catch-all; plane-llm id::GEMINI_BETA)
+V95	POST /v1/models/{model}:generateContent	data	POST /v1/models/test-model:generateContent	gemini-chat	answers	Gemini stable v1 generateContent (v1.5.5 catch-all; plane-llm id::GEMINI_STABLE)
+V96	POST /model/{model}/converse	data	POST /model/test-model/converse	bedrock-converse	answers	Bedrock Converse (v1.5.5 catch-all; plane-llm id::BEDROCK)
+V97	POST /model/{model}/converse-stream	data	POST /model/test-model/converse-stream	bedrock-converse	answers	Bedrock ConverseStream (v1.5.5 catch-all; plane-llm id::BEDROCK)
+V98	POST /model/{model}/invoke	data	POST /model/test-model/invoke	bedrock-invoke	answers	Bedrock InvokeModel (v1.5.5 catch-all; plane-llm id::BEDROCK)
