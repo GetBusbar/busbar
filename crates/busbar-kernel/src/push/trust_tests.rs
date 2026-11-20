@@ -28,13 +28,13 @@ fn ca() -> (String, Vec<u8>) {
     (cert.pem(), cert.der().to_vec())
 }
 
-/// Instance 9's settings with `pem` bound at the CA position: `{"$trust": 1}` is what the plane reads.
+/// Instance 9's settings (the `agents:` section's bag) with `pem` bound at `/push/ca`: the plane reads `{"$trust": 1}`.
 fn bound(pem: &str) -> Binder {
     let binder = Binder::new(Arc::new(Sugars::default()), Vec::new());
     let settings =
-        busbar_contract::json::to_vec(&json!({"agents": {"push": {"ca": pem}}})).unwrap();
+        busbar_contract::json::to_vec(&json!({"format": 2, "push": {"ca": pem}})).unwrap();
     binder
-        .bind(9, &settings, &[], &["/agents/push/ca"], &[], &[])
+        .bind(9, &settings, &[], &["/push/ca"], &[], &[])
         .expect("the CA binds");
     binder
 }
