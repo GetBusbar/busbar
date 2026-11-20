@@ -93,6 +93,7 @@ pub struct Bindings {
 /// Opened ports and candidate services are supplied only at the later binding step.
 pub struct Inputs {
     pub(crate) section: String,
+    /// The registration pool named like the seat (`SeatScope::pool`).
     pub(crate) pool: Option<String>,
     pub(crate) plan: WalkPlan,
     pub(crate) hooks: HookRegistry,
@@ -125,7 +126,9 @@ impl Bindings {
         if !input.container.is_empty() {
             return Err("native hook container has no configured authority");
         }
-        if !input.pool.is_empty() && self.scope.pool.as_deref() != Some(input.pool) {
+        // A walked pool selects only its own frozen walk (its own gates and policy beside the
+        // global and section ones); a pool the seat's tables do not hold refuses, never unscoped.
+        if !input.pool.is_empty() && !self.selections.walks.contains_key(input.pool) {
             return Err("native hook pool is outside the configured walk");
         }
         // The checked invocation supplies the exact admitted key used by native billing.
