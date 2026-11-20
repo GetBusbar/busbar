@@ -18,9 +18,7 @@ busbar-plugin-abi = { path = "../busbar-plugin-abi", default-features = false }
 serde = { workspace = true }
 hex = { workspace = true }
 time = { workspace = true, features = ["macros", "parsing"] }
-olpc-cjson = { workspace = true }
 # Existing release-document canonical formatter, not a second JSON parser.
-sonic-rs = { workspace = true }
 tar = { workspace = true }
 flate2 = { workspace = true }
 
