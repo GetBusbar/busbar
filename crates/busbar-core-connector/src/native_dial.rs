@@ -883,7 +883,9 @@ impl NativeConnection {
                 Ok(true) => continue,
                 Ok(false) => {}
             }
-            if self.take_piece_ready(stream) {
+            // This drive may have met the connection's failure (a secured carrier cut with no
+            // close_notify): its cause is the answer, as at the top of the loop.
+            if self.take_piece_ready(stream) || self.cause.is_some() {
                 continue;
             }
             if self.eof || self.phase == Phase::Closed {

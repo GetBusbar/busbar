@@ -539,6 +539,7 @@ dependencies = [
  "rustls-pki-types",
  "syn 2.0.117",
  "tracing",
+ "x509-cert",
  "zeroize",
 ]
 
@@ -1552,7 +1553,7 @@ dependencies = [
 [[package]]
 name = "hyper"
 version = "1.12.0"
-source = "git+https://github.com/MattJackson/hyper?rev=ba66651802c4aa70a709cfde732600e4f9bd488e#ba66651802c4aa70a709cfde732600e4f9bd488e"
+source = "git+https://github.com/MattJackson/hyper?rev=9847bcc20dd22134cbc288d783ed4844b57a2078#9847bcc20dd22134cbc288d783ed4844b57a2078"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -1568,6 +1569,7 @@ dependencies = [
  "smallvec",
  "tokio",
  "want",
+ "zeroize",
 ]
 
 [[package]]
