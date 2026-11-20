@@ -1031,6 +1031,62 @@ pub(crate) async fn build_with_registry(
     Ok((next, rotate, limits))
 }
 
+/// A group change's candidate (admin group create, replace, patch and delete; mint
+/// auto-provisioning): the candidate group tree over the current disk documents and Store overlay,
+/// read, resolved, built and judged exactly as a reload is. `groups` is the whole tree the change
+/// leaves, already judged by [`build_with_group`] / [`build_without_group`]. Never a clone of the
+/// serving App: a clone carries the serving generation's native owners (its workers already
+/// running, its auth chains bound to the serving epoch), which no publication may reuse.
+pub(crate) async fn build_with_groups(
+    current: &App,
+    groups: std::collections::BTreeMap<String, busbar_kernel::config::GroupCfg>,
+    operation: &'static str,
+) -> Result<
+    (
+        App,
+        Option<busbar_kernel::GovCredentialRotation>,
+        busbar_kernel::InstalledLimits,
+    ),
+    AdminError,
+> {
+    let (Some(config_path), Some(_)) =
+        (current.config_path.clone(), current.providers_path.as_ref())
+    else {
+        return Err(AdminError::Validation(
+            "this busbar was started without config files (ephemeral mode); a group change has \
+             no disk base to build its configuration generation on"
+                .into(),
+        ));
+    };
+    let mut loaded =
+        read_disk_generation(current, &config_path, overlay_anchor(current), operation).await?;
+    let mut cfg = loaded.disk_candidate().map_err(AdminError::Validation)?;
+    let base_hook_names = loaded.resource_ownership.hook_names().clone();
+    let base_group_names = loaded.resource_ownership.group_names().clone();
+    if let Some(doc) = loaded.overlay_doc.take() {
+        busbar_kernel::config::overlay::merge_into(&mut cfg, doc);
+    }
+    cfg.groups = groups;
+    let (mut next, rotate, limits) = Box::pin(busbar_kernel::build_app_from_config(
+        cfg,
+        loaded.deploy.plugins.clone(),
+        loaded.overlay_path,
+        base_hook_names,
+        base_group_names,
+        (Some(config_path), Some(loaded.providers_path)),
+        Some(current),
+        &current.root_rules,
+    ))
+    .await
+    .map_err(AdminError::Validation)?;
+    busbar_kernel::config::readback::ConfiguredView::capture_documents(
+        &mut next,
+        &loaded.deploy,
+        &loaded.defs,
+    );
+    Ok((next, rotate, limits))
+}
+
 const MAX_INSPECT_SCHEMA_JSON_BYTES: usize = 256 * 1024;
 
 const MAX_INSPECT_SCHEMA_JSON_DEPTH: u32 = 64;
