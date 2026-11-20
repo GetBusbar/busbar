@@ -141,11 +141,13 @@ pub(super) fn schema_document() -> Value {
         "admin_scope":scope,"verbs":{"anyOf":[{"const":"*"},{"type":"array","items":{"enum":verb_names}},{"type":"null"}],
             "x-busbar-runtime-validation":"Names must be declared by this build's admin verb table."}
     }));
-    // The owner accepts any nonempty kind between allowed_ and s, except pool (owned above).
-    // Dot matches line terminators too: the owning parser uses string prefix/suffix, not ASCII IDs.
-    binding["patternProperties"] = json!({"^allowed_(?!pools$)[\\s\\S]+s$":strings()});
+    // A plane grant is `allowed_<root term>`: the owner accepts any nonempty root term after
+    // allowed_, except pools (owned above), and never appends an s; whether a loaded plane declares
+    // the term is runtime validation's. Dot matches line terminators too: the owning parser uses a
+    // string prefix, not ASCII IDs.
+    binding["patternProperties"] = json!({"^allowed_(?!pools$)[\\s\\S]+$":strings()});
     binding["x-busbar-runtime-validation"] = json!([
-        "plane grant kinds must be declared by an installed plane",
+        "plane grant root terms must be declared by an installed plane",
         "verb names must exist in the closed admin table",
         "group and pool references"
     ]);

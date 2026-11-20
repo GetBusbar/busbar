@@ -1831,3 +1831,65 @@ fn rate_limit_doc_table_matches_classifier() {
          served config-class mutation: {missing_from_code:?}"
     );
 }
+
+/// APPROVE-RATE (P095-42 E:150), security: `POST /agents/{name}/approve` is a trust verb, and
+/// docs/admin-api.md holds it to the config budget (10/min), not the 6x-looser CRUD one. On the
+/// served actual root, one principal's approves in one window are admitted up to the config budget
+/// (each answered by the route itself, refused or not: failed attempts spend too) and the next is
+/// shed `429 rate_limited` before the route runs; the CRUD budget of the same principal in the same
+/// window was never spent by them, so a CRUD mutation is still admitted.
+#[tokio::test]
+async fn agent_approve_is_held_at_the_config_budget() {
+    use busbar_kernel::ratelimit::{MutationClass, MUTATION_RATE_WINDOW_SECS};
+    const CHILD: &str = "BUSBAR_APPROVE_RATE_CONFIG_BUDGET";
+    const WITNESS: &str = "APPROVE-RATE config budget completed";
+    isolated!(CHILD, WITNESS);
+    let s = serve("approve-rate-config-budget", Shape::default()).await;
+    let budget = MutationClass::Config.limit();
+    // The budget is per fixed window: start the run where every request below lands in one
+    // window (a local root answers the eleven in well under the margin left).
+    let into = busbar_kernel::store::now() % MUTATION_RATE_WINDOW_SECS;
+    if into + 20 > MUTATION_RATE_WINDOW_SECS {
+        tokio::time::sleep(std::time::Duration::from_secs(
+            MUTATION_RATE_WINDOW_SECS - into + 1,
+        ))
+        .await;
+    }
+    let window = busbar_kernel::store::now() / MUTATION_RATE_WINDOW_SECS;
+    let body = format!(r#"{{"fingerprint":"{}"}}"#, "a".repeat(64));
+    for attempt in 1..=budget {
+        let answer = s
+            .call("POST", "/agents/billing/approve", None, Some(&body))
+            .await;
+        assert_ne!(
+            answer.status, 429,
+            "approve {attempt} of a {budget}/min budget was shed: {}",
+            answer.text
+        );
+    }
+    let over = s
+        .call("POST", "/agents/billing/approve", None, Some(&body))
+        .await;
+    let crud = s.call("POST", "/keys", None, Some(r#"{"name":"after-approves"}"#)).await;
+    assert_eq!(
+        busbar_kernel::store::now() / MUTATION_RATE_WINDOW_SECS,
+        window,
+        "the run stayed inside one budget window"
+    );
+    assert_eq!(
+        (over.status, over.code()),
+        (429, Some("rate_limited")),
+        "approve {} in one window must be shed by the {budget}/min config budget: {}",
+        budget + 1,
+        over.text
+    );
+    assert!(
+        (200..300).contains(&crud.status),
+        "the approves spent the config budget, not CRUD: a CRUD mutation in the same window is \
+         admitted: {} {}",
+        crud.status,
+        crud.text
+    );
+    s.finish();
+    println!("{WITNESS}");
+}
