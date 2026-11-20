@@ -425,55 +425,82 @@ fn http_in(ctx: &mut PlaneReqCtx) -> HttpIn {
     )
 }
 
-/// The client's end of a streamed reply (`ClientSink`): the plane's first head decides the response, every later
-/// body or message item feeds its body as it is written. Trailers and the end mark carry nothing on HTTP/1.
+/// The client's end of a streamed reply: the plane's first head decides the response, every later body or
+/// message item feeds its body as it is written. Trailers and the end mark carry nothing on HTTP/1.
+///
+/// The body is a window of one (P-05, #392): a one-slot channel whose room the session's own task polls for
+/// (`poll_reserve`), so at most one item the client has not read is held here; past it the session's write is
+/// `Pending` until the response body took that item, and the items not yet taken stay the session's. Nothing
+/// blocks a worker thread, and a client that stops reading cannot make core retain an upstream's whole stream.
 struct Pipe {
-    head: Mutex<Option<oneshot::Sender<(u16, HeadFields)>>>,
-    body: mpsc::UnboundedSender<Bytes>,
-}
-
-impl ClientSink for Pipe {
-    /// The body channel has no bound here, so items are taken at once and nothing waits.
-    fn poll_items(
-        &self,
-        _cx: &mut std::task::Context<'_>,
-        items: &mut Vec<ToClient>,
-    ) -> std::task::Poll<bool> {
-        std::task::Poll::Ready(self.items(std::mem::take(items)))
-    }
+    head: Option<oneshot::Sender<(u16, HeadFields)>>,
+    body: Option<tokio_util::sync::PollSender<Bytes>>,
 }
 
 impl Pipe {
-    fn items(&self, items: Vec<ToClient>) -> bool {
-        for item in items {
-            match item {
+    /// Takes `items` from the front as the body has room ([`ClientSink::poll_items`]). A body item before the
+    /// head has no response to carry it, and a client that went away (its head or body dropped) wants nothing
+    /// more: both are `Ready(false)`.
+    fn poll_items(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        items: &mut Vec<ToClient>,
+    ) -> std::task::Poll<bool> {
+        use std::task::Poll;
+        while let Some(next) = items.first() {
+            let carries = matches!(
+                next,
+                ToClient::Body(bytes) | ToClient::Msg { bytes, .. } if !bytes.is_empty()
+            );
+            if carries {
+                if self.head.is_some() {
+                    self.body = None;
+                    return Poll::Ready(false);
+                }
+                let Some(body) = self.body.as_mut() else {
+                    return Poll::Ready(false);
+                };
+                match body.poll_reserve(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Err(_)) => {
+                        self.body = None;
+                        return Poll::Ready(false);
+                    }
+                    Poll::Ready(Ok(())) => {}
+                }
+            }
+            match items.remove(0) {
                 ToClient::Head { status, fields } => {
-                    let sender = self
-                        .head
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take();
-                    if let Some(sender) = sender {
+                    if let Some(sender) = self.head.take() {
                         if sender.send((status, fields)).is_err() {
-                            return false;
+                            self.body = None;
+                            return Poll::Ready(false);
                         }
                     }
                 }
                 ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => {
-                    if !bytes.is_empty() && self.body.send(Bytes::from(bytes)).is_err() {
-                        return false;
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    let sent = self
+                        .body
+                        .as_mut()
+                        .is_some_and(|body| body.send_item(Bytes::from(bytes)).is_ok());
+                    if !sent {
+                        self.body = None;
+                        return Poll::Ready(false);
                     }
                 }
                 ToClient::Trailers(_) | ToClient::End => {}
             }
         }
-        true
+        Poll::Ready(true)
     }
 }
 
 /// The response body of a streamed reply: what the plane writes, as it writes it, until the session ends (its
-/// sink drops) or the client goes away (this body drops, and the next item stops the session's reading).
-struct PipeBody(mpsc::UnboundedReceiver<Bytes>);
+/// sink drops) or the client goes away (this body drops, and the session's next write is told to stop).
+struct PipeBody(mpsc::Receiver<Bytes>);
 
 impl http_body::Body for PipeBody {
     type Data = Bytes;
@@ -755,16 +782,10 @@ struct Counted {
 impl ClientSink for Counted {
     fn poll_items(
         &self,
-        _cx: &mut std::task::Context<'_>,
+        cx: &mut std::task::Context<'_>,
         items: &mut Vec<ToClient>,
     ) -> std::task::Poll<bool> {
-        std::task::Poll::Ready(self.items(std::mem::take(items)))
-    }
-}
-
-impl Counted {
-    fn items(&self, items: Vec<ToClient>) -> bool {
-        for item in &items {
+        for item in &*items {
             if let ToClient::Head { status, .. } = item {
                 let _ =
                     self.status
@@ -773,26 +794,27 @@ impl Counted {
         }
         let ended = items.iter().any(|item| matches!(item, ToClient::End));
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(pipe) = inner.as_ref() else {
-            return true;
+        let Some(pipe) = inner.as_mut() else {
+            items.clear();
+            return std::task::Poll::Ready(true);
         };
-        let open = pipe.items(items);
+        let taken = std::task::ready!(pipe.poll_items(cx, items));
         if ended {
             *inner = None;
         }
-        open
+        std::task::Poll::Ready(taken)
     }
 }
 
 /// The two ends of a streamed reply: the sink the session writes to (its head status kept in `status`), the head
-/// the response begins with, and the body that follows it.
+/// the response begins with, and the body that follows it, joined by the body's one slot.
 fn streamed(status: Arc<AtomicU16>) -> (Counted, oneshot::Receiver<(u16, HeadFields)>, PipeBody) {
     let (head_tx, head_rx) = oneshot::channel();
-    let (body_tx, body_rx) = mpsc::unbounded_channel();
+    let (body_tx, body_rx) = mpsc::channel(1);
     let sink = Counted {
         inner: Mutex::new(Some(Pipe {
-            head: Mutex::new(Some(head_tx)),
-            body: body_tx,
+            head: Some(head_tx),
+            body: Some(tokio_util::sync::PollSender::new(body_tx)),
         })),
         status,
     };
@@ -1007,7 +1029,7 @@ async fn answer(
             Err(_) => finished(session.await),
         },
         done = &mut session => match head_rx.try_recv() {
-            // It wrote its head and ended before this call looked: the whole body is queued.
+            // It wrote its head and ended before this call looked: what is left of its body is in the slot.
             Ok((status, fields)) => with_head(status, fields, Body::new(body_rx)),
             Err(_) => finished(done),
         },
