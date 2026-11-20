@@ -758,6 +758,9 @@ struct Seen {
     selected: bool,
     prepared: bool,
     channel: bool,
+    /// The record before this one opened an upstream exchange (UP_CARRIER, UP_NEW) on CARRIER_DEFAULT: the one
+    /// place its T_PROTOCOL may stand.
+    protocol_slot: bool,
 }
 
 /// A misplaced record: FAULT BadRecords naming the tag.
@@ -879,6 +882,9 @@ fn walk(
 fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
     let tag = rec.tag;
     let bad = Err(misplaced(tag));
+    // T_PROTOCOL stands right after the UP_CARRIER or UP_NEW that opened its exchange on CARRIER_DEFAULT, once
+    // (E01-NAMES: the carrier is then CARRIER_DEFAULT; the word, not a number, names the transport).
+    let protocol_slot = core::mem::take(&mut s.protocol_slot);
     if call == Call::Channel {
         match tag {
             t::CHANNEL if !core::mem::replace(&mut s.channel, true) => {}
@@ -921,6 +927,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::RESPOND | t::BODY | t::MSG | t::END | t::TRAILERS => flow,
         t::FORWARD | t::EXPECT => call == Call::Request || call == Call::Piece(p::FROM_CORE),
         t::UP_CARRIER => upstream,
+        t::T_PROTOCOL => protocol_slot,
         t::RESOURCE_ECHO => {
             call == Call::Upstream && !core::mem::replace(&mut s.resource_echo, true)
         }
@@ -980,9 +987,15 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::UP_NEW => {
             s.head = true;
             s.up = true;
+            s.protocol_slot = rec.pod::<p::UpNew>().map_err(fault)?.carrier == p::CARRIER_DEFAULT;
+        }
+        t::UP_CARRIER => {
+            s.up = true;
+            s.protocol_slot =
+                rec.pod::<p::UpCarrier>().map_err(fault)?.carrier == p::CARRIER_DEFAULT;
         }
         t::RESOURCE_ECHO
-        | t::UP_CARRIER
+        | t::T_PROTOCOL
         | g::H_METHOD
         | g::H_PATH
         | t::UP_SCOPE
@@ -1088,6 +1101,18 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 carrier: c.carrier,
                 outbound: c.outbound,
             }
+        }
+        t::T_PROTOCOL => {
+            // `[a-z][a-z0-9.+-]{0,31}` (E01-NAMES).
+            let word = rec.text()?;
+            let b = word.as_bytes();
+            check(
+                (1..=32).contains(&b.len())
+                    && b[0].is_ascii_lowercase()
+                    && b.iter()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b".+-".contains(c)),
+            )?;
+            PlaneOut::UpProtocol(word)
         }
         g::H_METHOD => PlaneOut::UpMethod(rec.text()?),
         g::H_PATH => PlaneOut::UpPath(rec.text()?),

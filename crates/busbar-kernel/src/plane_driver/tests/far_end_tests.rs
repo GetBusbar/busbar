@@ -5476,8 +5476,16 @@ fn test_base_url_is_a_prefix_the_plane_appends_its_v1_path_to() {
         out
     };
     for (base, target, want) in [
-        ("http://h", "/v1/chat/completions", "http://h/v1/chat/completions"),
-        ("http://h/", "/v1/chat/completions", "http://h/v1/chat/completions"),
+        (
+            "http://h",
+            "/v1/chat/completions",
+            "http://h/v1/chat/completions",
+        ),
+        (
+            "http://h/",
+            "/v1/chat/completions",
+            "http://h/v1/chat/completions",
+        ),
         (
             "http://h/prefix",
             "/v1/chat/completions",
