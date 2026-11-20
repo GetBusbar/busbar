@@ -829,9 +829,9 @@ fn judge_with_plugins(
                         errors.push(
                             coded::config_role_binding_invalid(format!(
                                 "role_bindings.{module}.{role} names no scope, which would grant \
-                                 a caller with no credential every pool and every plane; name \
-                                 what it may reach (`allowed_pools: [...]`, or the plane's \
-                                 `allowed_<kind>s: [...]`; `[]` for none)"
+                                 a caller with no credential everything every plane serves; name \
+                                 what it may reach (`allowed_<kind>s: [...]` for a kind an \
+                                 installed plane declares; `[]` for none)"
                             ))
                             .into(),
                         );
@@ -994,21 +994,6 @@ fn judge_with_plugins(
     }
 
     if let Some(auth) = &cfg.auth {
-        for entry in &auth.chain {
-            let name = entry.module.as_str();
-            if name == "tokens" || name == "static-tokens" {
-                errors.push(
-                    coded::config_auth_chain_invalid(format!(
-                        "auth.chain names '{name}': the static-token allowlist module was REMOVED \
-                     in 1.5.0. Data-plane auth is `keys` (busbar-signed keys, minted via \
-                     POST /api/v1/admin/keys) and IdP auth plugins - write:\n\n    auth:\n      \
-                     chain:\n        - keys\n"
-                    ))
-                    .into(),
-                );
-            }
-        }
-
         let verifies_signed_keys = auth
             .chain
             .iter()
