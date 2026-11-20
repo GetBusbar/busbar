@@ -5,7 +5,7 @@
 //! judged by the plane's own check. Core reads nothing inside it, so a dangling member reference in
 //! the block is refused in the plane's words, never in core's.
 
-use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
+use busbar_contract::yaml::{Value, ValueExt as _};
 
 use super::validate;
 
