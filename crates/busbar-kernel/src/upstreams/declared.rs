@@ -13,7 +13,9 @@ use crate::auth_bindings::{bind_upstreams_for, ImplicitInstance, OperatorAuth, U
 use crate::config::min3::{parse_upstream_entry, UpstreamAuthForm, UpstreamCfg};
 use crate::plugin_config::TrustAnchor;
 
+/// The core-owned keys of a registration: the library reference (ARCH-PLAN D2a) and the connection fields.
 const CORE_KEYS: &[&str] = &[
+    crate::config::providers::LIBRARY_REFERENCE_KEY,
     "url",
     "command",
     "tls",
@@ -31,6 +33,9 @@ pub struct Declared {
     pub origins: BTreeMap<Box<str>, String>,
     pub parsed: BTreeMap<Box<str>, UpstreamCfg>,
     retained: BTreeMap<String, Map>,
+    /// The library entry's plane keys added to each registration's visible copy (path -> keys): the plane reads
+    /// them, but the document keeps the reference, so they are taken out again on reattach.
+    lent: BTreeMap<String, Vec<String>>,
     pointers: Vec<String>,
     instance: String,
 }
@@ -136,6 +141,9 @@ impl Declared {
                 ));
                 continue;
             };
+            for key in self.lent.get(path).into_iter().flatten() {
+                member.remove(&key.as_str());
+            }
             for (key, value) in core {
                 member.insert(key, value.clone());
             }
