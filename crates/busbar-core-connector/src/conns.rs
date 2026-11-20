@@ -245,7 +245,7 @@ impl DialJudge for LiteralsOnly {
 }
 
 /// THE SCHEME RULE OF A NEED'S EGRESS CLASS (`abi::host::conn::connector`, `EGRESS_*`), held
-fn scheme_admits(egress_class: u32, secure: bool) -> bool {
+pub(crate) fn scheme_admits(egress_class: u32, secure: bool) -> bool {
     egress_class != EGRESS_OPEN_WEB || secure
 }
 

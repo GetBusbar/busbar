@@ -513,8 +513,9 @@ where
         Ok((Some(anchor), digest))
     }
 
-    /// The client certificate a Need binds, its digest (no resolve on a cache hit), and, when the
-    /// caller needs the value to dial, the value.
+    /// The client certificate a Need binds, its digest (no resolve on a cache hit), and the value
+    /// when the caller needs it to dial or the digest had to resolve it anyway. The certificate is
+    /// resolved at most once per call.
     async fn cert(
         &self,
         cx: &Caller<'_>,
@@ -524,16 +525,16 @@ where
         let Some(handle) = handle else {
             return Ok((None, [0; 32]));
         };
-        let digest = self.certs.digest(&self.custody, cx, handle).await?;
-        let value = if want_value {
-            Some(
+        let (digest, resolved) = self.certs.digest(&self.custody, cx, handle).await?;
+        let value = match resolved {
+            Some(value) => Some(value),
+            None if want_value => Some(
                 self.custody
                     .resolve(cx, handle)
                     .await
                     .map_err(custody_err)?,
-            )
-        } else {
-            None
+            ),
+            None => None,
         };
         Ok((value, digest))
     }
@@ -653,14 +654,20 @@ where
             return;
         };
         // Reuse only if REUSABLE, healthy, upgraded when it was to be, and under the cap, under the
-        // conn's current key. An un-upgraded TLS_INBAND conn is dropped, with no exception.
-        if reusable && !held.inband_pending && self.io.healthy(&held.conn) {
+        // conn's current key. An un-upgraded TLS_INBAND conn is dropped, with no exception, and so is
+        // one judged before the guard's last publication.
+        if reusable
+            && !held.inband_pending
+            && held.judged_under == crate::guard::generation()
+            && self.io.healthy(&held.conn)
+        {
             let _ = self.pool.put(
                 held.key,
                 Pooled {
                     id: held.pooled,
                     conn: held.conn,
                     alpn: held.alpn,
+                    judged_under: held.judged_under,
                 },
             );
         }
@@ -836,6 +843,17 @@ where
             return Err(NeedErr::Invalid);
         }
         let p = parts(&n.tls);
+        // Unix rules (1) to (3), before anything else: a malformed path or a TLS mode on a unix dest
+        // is INVALID (the Need is malformed), not the DENIED the CHECK authority below would answer.
+        let unix = if names_unix(n.dest) {
+            let path = unix_rules(n.dest, &n.tls, n.egress);
+            if path == Err(NeedErr::Denied) {
+                self.audit_refused(cx, n.dest, n.egress, "unix-class");
+            }
+            Some(path?)
+        } else {
+            None
+        };
         let checked = self.network(
             cx,
             busbar_plugin_abi::need::op::OPEN,
@@ -844,16 +862,6 @@ where
             n.dest,
         )?;
         let class = checked.class();
-        // Unix rules (1) to (3), before anything is looked up.
-        let unix = if names_unix(n.dest) {
-            let path = unix_rules(n.dest, &n.tls, class);
-            if path == Err(NeedErr::Denied) {
-                self.audit_refused(cx, n.dest, n.egress, "unix-class");
-            }
-            Some(path?)
-        } else {
-            None
-        };
         // The transport gate, before the pool lookup and before any DNS.
         let admit = match admit_open(cx.limits.accept, p.bits, n.dest) {
             Ok(a) => a,
@@ -862,6 +870,12 @@ where
                 return Err(e);
             }
         };
+        // The class's scheme rule (TRANSPORT-SECURITY-POLICY §1): the open web is reached secured
+        // only, whatever the instance accepts; both the rule and the acceptance must admit.
+        if !crate::conns::scheme_admits(class, p.bits != TLS_NONE) {
+            self.audit_refused(cx, n.dest, n.egress, "plaintext-class");
+            return Err(NeedErr::Denied);
+        }
         self.admitted
             .count(cx.kind.word(), cx.instance, cx.name, admit);
         let dest = normalise(&checked.endpoint.dest)?;
@@ -883,7 +897,9 @@ where
             )?;
         let inband = p.bits == TLS_INBAND;
         let (trust, trust_digest) = self.trust(cx, class, p.trust)?;
-        let (_, cert_digest) = self
+        // The value is kept when the digest had to resolve it: a pool miss dials with it rather than
+        // resolving the certificate a second time (C-POOL-WARM: one resolve).
+        let (resolved_cert, cert_digest) = self
             .io
             .timeout(
                 deadline.saturating_duration_since(Instant::now()),
@@ -916,8 +932,11 @@ where
             cert: cert_digest,
             waived,
         };
+        // A conn judged before the guard's last publication is never lent again: it is dropped here,
+        // and the miss dials (and judges) afresh under the lists in force.
+        let generation = crate::guard::generation();
         while let Some(hit) = self.pool.take(&key) {
-            if !self.io.healthy(&hit.conn) {
+            if hit.judged_under != generation || !self.io.healthy(&hit.conn) {
                 continue;
             }
             let mut flags = open_flag::REUSED;
@@ -930,6 +949,7 @@ where
                 pooled: hit.id,
                 alpn: hit.alpn.clone(),
                 inband_pending: false,
+                judged_under: hit.judged_under,
             };
             let id = self.hold(cx, held)?;
             return Ok(Opened {
@@ -978,7 +998,10 @@ where
                         )
                     }
                 };
-                let (cert, _) = self.cert(cx, p.cert, true).await?;
+                let cert = match resolved_cert {
+                    Some(value) => Some(value),
+                    None => self.cert(cx, p.cert, true).await?.0,
+                };
                 if !checked.lease.live() {
                     return Err(NeedErr::Denied);
                 }
@@ -1013,6 +1036,7 @@ where
             pooled,
             alpn: dialled.alpn.clone(),
             inband_pending: inband,
+            judged_under: generation,
         };
         let id = self.hold(cx, held)?;
         let flags = if dialled.resumed {
@@ -1165,6 +1189,11 @@ where
         };
         let checked = self.network(cx, busbar_plugin_abi::need::op::FETCH, tls, n.egress, n.url)?;
         let class = checked.class();
+        // The class's scheme rule, as for an OPEN: an `http://` FETCH never reaches the open web.
+        if !crate::conns::scheme_admits(class, tls != TLS_NONE) {
+            self.audit_refused(cx, &checked.endpoint.dest, n.egress, "plaintext-class");
+            return Err(NeedErr::Denied);
+        }
         let deadline = Instant::now()
             + self.budget(cx, dial_policy(class).io_timeout, cx.limits.timeout_ms)?;
         let (trust, _) = self.trust(cx, class, n.trust)?;
