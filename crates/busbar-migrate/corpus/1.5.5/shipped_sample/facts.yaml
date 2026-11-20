@@ -1,0 +1,4 @@
+# v1.5.5 shipped this file as config.yaml, with its providers.yaml.
+operator_modules: [admin-tokens]
+env:
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
