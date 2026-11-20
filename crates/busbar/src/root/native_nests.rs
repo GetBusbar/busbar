@@ -145,6 +145,14 @@ impl NativeNests {
             Err(_) => return NestReply::Unserved(PARENT_ADMISSION),
         };
         let id = unit.ctx.key;
+        // The bound child's one unit is capped before anything is walked; a cap that cannot be
+        // set serves nothing and its unit is settled unspent.
+        if let Some((_, ceiling)) = &bound {
+            if billing.limit_spend(id, *ceiling).is_err() {
+                billing.settle(id, end_of(503, false));
+                return NestReply::Unserved(CONSTRAINTS_UNAVAILABLE);
+            }
+        }
         let reply = Arc::new(Reply {
             state: Mutex::new(ReplyState::default()),
             bound: NEST_REPLY_MAX,
@@ -211,7 +219,10 @@ impl NativeNests {
                 audience: seat.audience.as_deref().unwrap_or_default(),
                 now_s: busbar_kernel::store::now(),
                 unit: Some(unit),
-                upstream: seat.upstream.clone(),
+                upstream: match &bound {
+                    Some((walk, _)) => Some(Arc::clone(walk)),
+                    None => seat.upstream.clone(),
+                },
                 client: Some(Arc::clone(&reply) as Arc<dyn ClientSink>),
                 carrier: seat.carrier.clone(),
                 intents: Arc::clone(&seat.intents),
