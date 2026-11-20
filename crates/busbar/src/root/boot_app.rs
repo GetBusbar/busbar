@@ -841,3 +841,40 @@ async fn validate(candidate: &mut ReadyCandidate) -> Result<Readiness, Validatio
         authority,
     })
 }
+
+#[cfg(test)]
+mod awaiting_restart_tests {
+    use super::BootedPlanes;
+    use std::collections::BTreeSet;
+
+    const DECLS: [(&str, bool); 3] = [("pools", true), ("tools", false), ("agents", false)];
+
+    fn written(sections: &[&'static str]) -> BTreeSet<&'static str> {
+        sections.iter().copied().collect()
+    }
+
+    /// RELOAD-FIRST-SECTION: the first section of a plane the boot did not open is awaiting a restart.
+    #[test]
+    fn a_config_apply_writing_the_first_section_of_an_unopened_plane_awaits_restart() {
+        let booted = BootedPlanes::default();
+        assert!(booted
+            .awaiting(&written(&["pools"]), DECLS.iter().copied())
+            .is_empty());
+        assert_eq!(
+            booted.awaiting(&written(&["pools", "tools"]), DECLS.iter().copied()),
+            vec!["tools"]
+        );
+    }
+
+    /// A plane the boot opened serves under its image and is not awaiting; a fallback plane is always open.
+    #[test]
+    fn a_plane_the_boot_opened_is_not_awaiting_restart() {
+        let booted = BootedPlanes::default();
+        assert!(booted
+            .awaiting(&written(&["tools"]), DECLS.iter().copied())
+            .is_empty());
+        assert!(booted
+            .awaiting(&written(&["tools", "pools"]), DECLS.iter().copied())
+            .is_empty());
+    }
+}
