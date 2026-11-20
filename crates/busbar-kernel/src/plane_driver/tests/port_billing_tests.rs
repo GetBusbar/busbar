@@ -768,7 +768,7 @@ mod routed {
         assert!(
             matches!(
                 blocked,
-                LimitBlocked::Limit { metric: "budget", pool: Some(pool), .. } if pool == "third"
+                LimitBlocked::Limit { metric: "budget", scope: Some(pool), .. } if pool == "third"
             ),
             "the chain walked first -> second -> third before the revisit guard: {blocked:?}"
         );
@@ -810,7 +810,7 @@ mod routed {
         assert!(
             matches!(
                 budget_refusal(&c),
-                LimitBlocked::Limit { metric: "budget", pool: Some(pool), .. } if pool == "frontier"
+                LimitBlocked::Limit { metric: "budget", scope: Some(pool), .. } if pool == "frontier"
             ),
             "the plain budget refusal, not a leaked pool"
         );
@@ -850,7 +850,7 @@ mod routed {
         );
         assert!(matches!(
             budget_refusal(&c),
-            LimitBlocked::Limit { metric: "budget", pool: Some(pool), .. } if pool == "frontier"
+            LimitBlocked::Limit { metric: "budget", scope: Some(pool), .. } if pool == "frontier"
         ));
         assert_eq!(b.money.open_units(), 2, "the refused unit opens no money");
         assert_eq!(
@@ -889,7 +889,7 @@ mod routed {
         assert!(
             matches!(
                 budget_refusal(&spent),
-                LimitBlocked::Limit { metric: "budget", pool: Some(pool), .. } if pool == "value"
+                LimitBlocked::Limit { metric: "budget", scope: Some(pool), .. } if pool == "value"
             ),
             "the downgrade pool's own cap refuses once spent"
         );

@@ -11,6 +11,9 @@ pub mod pkce;
 mod store;
 
 pub use callback::CallbackAnswer;
+pub use store::connect_url::{
+    connect_required, ConnectSeats, VisitAnswer, CONNECT_PATH, CONNECT_URL_MAX,
+};
 pub use store::{settle_outbound, ConnectLogins, StoreConnections, LOGIN_TTL_S};
 
 pub mod grant;
