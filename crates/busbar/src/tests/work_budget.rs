@@ -27,7 +27,9 @@
 
 use super::*;
 
-use crate::native_listener_fixture::{with_native_fixture_serving, NativeFixture, RateCard};
+use crate::native_listener_fixture::{
+    the_rest_free, with_native_fixture_serving, NativeFixture, RateCard, SERVING_POOL,
+};
 use busbar_contract::work_count::Tally;
 
 const BUDGET: &str = include_str!("../../../../perf/work-budget.toml");
@@ -67,7 +69,8 @@ enum Fixture {
 impl Fixture {
     fn body(self) -> serde_json::Value {
         serde_json::json!({
-            "model": MODEL,
+            // A request names the fixture's pool, as callers address the gateway.
+            "model": SERVING_POOL,
             "stream": self == Fixture::StreamedOk,
             "messages": [{"role": "user", "content": "hi"}],
         })
@@ -279,7 +282,7 @@ async fn measure(fixture: &NativeFixture, shape: Fixture) -> Tally {
         let stats = crate::GLOBAL.stats();
         stats.allocations as u64 + stats.reallocations as u64
     });
-    let key = fixture.mint("work-budget").await;
+    let key = fixture.mint("work-budget", &[SERVING_POOL]).await;
     let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
     let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
     let client = reqwest::Client::new();
@@ -344,7 +347,10 @@ fn gate(section: &str, shape: Fixture, measured: Tally) {
 /// The card both requests are priced by: [`MODEL`] per token and a flat fee per request.
 fn card() -> RateCard {
     RateCard {
-        lanes: serde_json::json!({ MODEL: { "units": { "input": 1, "output": 1, "cache_read": 0, "cache_write": 1 } } }),
+        // A present card prices every class the plane declares: the rest explicitly free.
+        lanes: busbar_contract::json::json!({ MODEL: { "units": the_rest_free(busbar_contract::json::json!({
+            "input": 1, "output": 1, "cache_read": 0, "cache_write": 1
+        })) } }),
         per_request_fee: PER_REQUEST_FEE,
     }
 }

@@ -94,7 +94,7 @@ type IssuerJudgeFn = for<'a> fn(
 /// What the owner of core-issued credentials gives core, once, at the composition root.
 pub struct IssuerSeam {
     /// The owner's raw user-input schema for its optional settings block.
-    pub input_schema: fn() -> serde_json::Value,
+    pub input_schema: fn() -> busbar_contract::json::Value,
 
     /// Accept or refuse the optional settings block, listing the secret references it holds.
     pub check: IssuerCheckFn,
@@ -132,7 +132,7 @@ pub fn seam() -> Option<&'static IssuerSeam> {
 }
 
 /// The installed owner's raw user-input grammar, absent when this build links no owner.
-pub fn input_schema() -> Option<serde_json::Value> {
+pub fn input_schema() -> Option<busbar_contract::json::Value> {
     SEAM.get().map(|owner| (owner.input_schema)())
 }
 
@@ -142,6 +142,25 @@ pub fn mount(router: CoreRouter) -> CoreRouter {
         Some(seam) => (seam.mount)(router),
         None => router,
     }
+}
+
+/// The exact paths the installed owner's public routes take on the data listener, read from what
+/// [`IssuerSeam::mount`] actually mounts (so the reservation can never disagree with the mount).
+/// Every one is core's on every boot, dormant or serving: a plane route on one of them is refused
+/// (`plane_driver::port_routes::plan`), whatever its method. Empty when this build links no owner.
+pub fn public_paths() -> Vec<String> {
+    let Some(seam) = SEAM.get() else {
+        return Vec::new();
+    };
+    let (_, table) = (seam.mount)(CoreRouter::new()).into_parts();
+    let mut paths: Vec<String> = table
+        .routes()
+        .iter()
+        .map(|route| route.path.clone())
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 /// Mount the operator approval pages on an ADMIN router, when this build links an owner.
