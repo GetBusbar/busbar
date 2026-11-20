@@ -498,25 +498,6 @@ pub fn linked() -> Result<Arc<dyn PluginRows>, String> {
 /// boot maps them to `die`, the apply endpoints to `invalid_request` — an invalid apply changes
 /// nothing.
 ///
-/// The refusal for identity providers whose `module:` is not a built-in while `plugins.enabled` is
-/// false (BOOT-133). `refs` are `(provider name, module)`; `dir` is `plugins.dir`. The one text,
-/// shared by the preflight and by the boot's auth image check.
-#[must_use]
-pub fn identity_providers_need_plugins(refs: &[(&str, &str)], dir: &str) -> String {
-    let human = refs
-        .iter()
-        .map(|(n, m)| format!("identity-providers.{n} (module '{m}')"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "{human} require(s) the plugin subsystem, but plugins.enabled is false (the default). With \
-         plugins off, a provider's `module:` must be one of the built-ins: {}. Set \
-         plugins.enabled: true and place the signed `kind: auth` plugin tarball(s) in the \
-         plugins directory ('{dir}'), or name a built-in.",
-        config::builtin_identity_providers().join(" | "),
-    )
-}
-
 /// PLUGIN PRE-FLIGHT — the ONE pipeline shared byte-for-byte by BOOT (`build_app_from_config`),
 /// config APPLY/RELOAD, and `busbar --validate`, so the pre-flight gate can never drift from real
 /// boot behavior. Fail-closed at every step:
