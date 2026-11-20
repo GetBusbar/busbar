@@ -207,7 +207,7 @@ impl ServedAdmin {
 /// Boot `serving` in the production order and serve it on its native listeners.
 pub(crate) async fn serve(serving: AdminServing) -> ServedAdmin {
     let AdminServing {
-        document,
+        mut document,
         plugins,
         overlay,
         base_hook_names,
@@ -215,6 +215,11 @@ pub(crate) async fn serve(serving: AdminServing) -> ServedAdmin {
         config_paths,
         edits,
     } = serving;
+    // The document states the very plugin policy its Store is admitted under, so the grammar
+    // admission gives at open is the one the document was read under (BUSBAR-3170).
+    if document["plugins"].is_null() {
+        document["plugins"] = crate::root::test_plugins::config_document(&plugins);
+    }
     crate::dist_root_install::install();
     busbar_core_admin::install();
     // The operator credential's binding, installed as the production boot installs it.
