@@ -740,8 +740,8 @@ for graceful degradation.
 Data-plane callers authenticate with **signed, expiring virtual keys** (the built-in `keys`
 verifier in `auth.chain`). Keys are managed over the admin API on the separate `admin_listen`,
 guarded by `auth.admin_auth` (the operator credential of the configured auth module, sent as
-`Authorization: Bearer <admin_token>` or `X-Admin-Token: <admin_token>`, or an IdP role with
-`admin_scope`).
+`Authorization: Bearer <admin_token>`, or an IdP role with `admin_scope`; the 1.5 `X-Admin-Token`
+header is no longer accepted).
 
 **No default admin credential ships.** Busbar has no built-in or fallback admin token. The `admin-tokens` module is configured with the SHA-256 digest of a token the operator generates, and refuses to open on a malformed digest or the digest of an empty token. The host only ever sees the digest, so it cannot measure the token's length: generate the token from at least 32 random bytes (see the [admin-tokens README](https://github.com/GetBusbar/busbar-auth-admin-tokens#config)) and keep it in an operator secret store.
 
