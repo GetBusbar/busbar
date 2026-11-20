@@ -2279,7 +2279,15 @@ fn test_resolve_builds_registry_from_named_defs() {
     assert_eq!(pool("a").gates, ["pii-eng"]);
     assert_eq!(pool("a").policy, PoolPolicy::Cheapest);
     assert_eq!(pool("b").gates, ["pii-all"]);
-    assert_eq!(cfg.global_hooks, ["audit"]);
+    // The block's `hooks:` is the llm plane's section hooks, kept exactly as written; core's
+    // every-walk attach is the admin overlay's alone (ARCH-E07 ruling).
+    assert_eq!(
+        busbar_contract::yaml::ValueExt::get(&cfg.instance_sections()[crate::tests::LLM], "hooks")
+            .cloned()
+            .map(|listed| busbar_contract::yaml::from_value::<Vec<String>>(listed).unwrap()),
+        Some(vec!["audit".to_string()])
+    );
+    assert!(cfg.global_hooks.is_empty());
 }
 
 #[test]
