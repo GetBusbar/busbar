@@ -893,6 +893,16 @@ crate::kind! {
             /// with no name: a counted unit, judged by grant, rate limits and audit, never priced, never
             /// refused for a budget and settled at exactly nothing. A describe written without it loads.
             D_ROUTE_CHARGES = 0x01AD;
+            /// 1.6 growth (D6), describe, additive, at most once: the plane's mount, the path below core's
+            /// `public_url` at which this plane instance is one protected resource. TEXT, 2..=128 bytes: `/`
+            /// then one or more `/`-separated segments of RFC 3986 unreserved characters
+            /// (`[A-Za-z0-9._~-]`), none empty, `.` or `..`, no trailing `/`. Core binds every route of the
+            /// instance to the RFC 8707 resource indicator `<public_url><mount>` unless the operator wrote
+            /// the instance's audience, and writes the mount for `{mount}` in a bound auth instance's
+            /// D_CHALLENGE. With no `public_url` configured no resource can be named, and a route that
+            /// reads a caller's credential is not mounted: it is never served unbound. Absent: the plane
+            /// states no resource. A describe written without it still loads.
+            D_MOUNT = 0x01AD;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.

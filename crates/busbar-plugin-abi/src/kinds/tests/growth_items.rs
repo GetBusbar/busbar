@@ -266,6 +266,17 @@ fn plane_route_charges() {
     assert_ne!(p::D_ROUTE_CHARGES, p::D_RETAIN_MAX);
 }
 
+/// D6: the plane's mount, the path of the one protected resource it is, the next free number after
+/// D_RETAIN_MAX.
+#[test]
+fn plane_mount() {
+    use plane::tag as p;
+    assert_eq!(p::D_MOUNT, 0x01AD);
+    assert!(is_describe(p::D_MOUNT) && p::LIST.contains(&p::D_MOUNT));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_MOUNT));
+    assert_ne!(p::D_MOUNT, p::D_RETAIN_MAX);
+}
+
 /// DESIGN-REVIEW E01-C11: the member-group position, beside D_UPSTREAM_PATH in the wide describe range.
 #[test]
 fn group_path() {
