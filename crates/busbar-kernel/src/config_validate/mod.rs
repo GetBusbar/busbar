@@ -1938,6 +1938,10 @@ mod tests;
 mod store_required_tests;
 
 #[cfg(test)]
+#[path = "tests/literal_store.rs"]
+mod literal_store;
+
+#[cfg(test)]
 #[path = "tests/core_reads_no_plane_block.rs"]
 mod core_reads_no_plane_block;
 
