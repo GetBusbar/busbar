@@ -10,10 +10,11 @@ listen: "0.0.0.0:8080"
 providers:
   acme:
     api_key: { env: ACME_KEY }
-models:
-  widget:
-    provider: acme
-    max_concurrent: 10
+pools:
+  models:
+    widget:
+      provider: acme
+      max_concurrent: 10
 limits:
   upstream_request_timeout_secs: 42
   max_inbound_concurrent: 256
