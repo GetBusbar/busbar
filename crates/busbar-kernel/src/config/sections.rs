@@ -471,12 +471,12 @@ impl Default for AdvancedCfg {
 /// exists, so nothing the engine owns bounds the count any lower.
 pub const MAX_WORKER_THREADS: usize = u16::MAX as usize;
 
-/// THE DATA-PLANE WORKER COUNT, the one place it is decided: one worker per CPU core this process
-/// may use. `std::thread::available_parallelism` reads the process's CPU affinity and, on Linux,
-/// the cgroup v1/v2 CPU quota, so a container gets its CPU limit and a pinned process its cpuset.
+/// The default data-plane worker count: one worker per CPU core this process may use.
+/// `std::thread::available_parallelism` reads the process's CPU affinity and, on Linux, the
+/// cgroup v1/v2 CPU quota, so a container gets its CPU limit and a pinned process its cpuset.
 /// Where the operating system cannot say, one worker. Never more than the runtime can run
-/// ([`MAX_WORKER_THREADS`]). No setting chooses it: an operator who wants fewer workers sets the
-/// CPU limit or affinity the platform already provides.
+/// ([`MAX_WORKER_THREADS`]). A launch variable or `advanced.worker_threads` overrides it
+/// ([`resolve_data_workers`]).
 #[must_use]
 pub fn data_workers() -> usize {
     std::thread::available_parallelism()
@@ -484,10 +484,126 @@ pub fn data_workers() -> usize {
         .min(MAX_WORKER_THREADS)
 }
 
+/// The launch variable that wins over `advanced.worker_threads` (1.5.5's order).
+pub const WORKER_THREADS_ENV: &str = "BUSBAR_WORKER_THREADS";
+/// Tokio's own launch variable, which `advanced.worker_threads` wins over (1.5.5's order).
+pub const TOKIO_WORKER_THREADS_ENV: &str = "TOKIO_WORKER_THREADS";
+
+/// What chose the data-plane worker count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkersFrom {
+    /// A launch variable ([`WORKER_THREADS_ENV`] or [`TOKIO_WORKER_THREADS_ENV`]).
+    Variable(&'static str),
+    /// `advanced.worker_threads`.
+    Setting,
+    /// The cores this process may use ([`data_workers`]).
+    Available,
+}
+
+impl std::fmt::Display for WorkersFrom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Variable(name) => f.write_str(name),
+            Self::Setting => f.write_str("advanced.worker_threads"),
+            Self::Available => f.write_str("the CPU cores this process may use"),
+        }
+    }
+}
+
+/// The data-plane worker count decided at start, what chose it, and one line for each launch
+/// variable that was set but could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataWorkers {
+    pub count: usize,
+    pub from: WorkersFrom,
+    pub notes: Vec<String>,
+}
+
+/// THE DATA-PLANE WORKER COUNT, the one place it is decided, read once at start in 1.5.5's order:
+/// [`WORKER_THREADS_ENV`] when it is a positive integer, else `advanced.worker_threads`, else
+/// [`TOKIO_WORKER_THREADS_ENV`] when it is a positive integer, else `available` (the cores this
+/// process may use, [`data_workers`]). A variable that is set but is not a positive integer is
+/// said (never echoing its value) and the next source decides, as 1.5.5 did. Every source is held
+/// to [`MAX_WORKER_THREADS`].
+#[must_use]
+pub fn resolve_data_workers(
+    configured: Option<std::num::NonZeroUsize>,
+    variable: impl Fn(&str) -> Option<std::ffi::OsString>,
+    available: usize,
+) -> DataWorkers {
+    let mut notes = Vec::new();
+    let mut read = |name: &'static str| {
+        let value = variable(name)?;
+        let parsed = value
+            .to_str()
+            .and_then(|v| v.trim().parse::<std::num::NonZeroUsize>().ok());
+        if parsed.is_none() {
+            notes.push(format!(
+                "{name} is set but is not a positive integer (at least one); it is ignored"
+            ));
+        }
+        parsed
+    };
+    let (count, from) = if let Some(n) = read(WORKER_THREADS_ENV) {
+        (n.get(), WorkersFrom::Variable(WORKER_THREADS_ENV))
+    } else if let Some(n) = configured {
+        (n.get(), WorkersFrom::Setting)
+    } else if let Some(n) = read(TOKIO_WORKER_THREADS_ENV) {
+        (n.get(), WorkersFrom::Variable(TOKIO_WORKER_THREADS_ENV))
+    } else {
+        (available, WorkersFrom::Available)
+    };
+    DataWorkers {
+        count: count.clamp(1, MAX_WORKER_THREADS),
+        from,
+        notes,
+    }
+}
+
+/// `advanced.worker_threads`: a positive integer, else refused naming the key. `null` is absent.
+fn deserialize_worker_threads<'de, D>(d: D) -> Result<Option<std::num::NonZeroUsize>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Count;
+    const EXPECTED: &str = "advanced.worker_threads as a positive integer (at least 1)";
+    impl<'de> serde::de::Visitor<'de> for Count {
+        type Value = Option<std::num::NonZeroUsize>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(EXPECTED)
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D2: serde::Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+            d.deserialize_any(self)
+        }
+        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            usize::try_from(v)
+                .ok()
+                .and_then(std::num::NonZeroUsize::new)
+                .map(Some)
+                .ok_or_else(|| {
+                    E::invalid_value(serde::de::Unexpected::Unsigned(v), &EXPECTED)
+                })
+        }
+        fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            match u64::try_from(v) {
+                Ok(v) => self.visit_u64(v),
+                Err(_) => Err(E::invalid_value(serde::de::Unexpected::Signed(v), &EXPECTED)),
+            }
+        }
+    }
+    d.deserialize_option(Count)
+}
+
 /// The `advanced` keys that are no longer settings, each with what the engine does instead: the
 /// one place that is worded. An old configuration carrying one still loads (the configuration
 /// file, a settings patch, a document edit), and `config::resolve` says this line once per key.
-pub const REMOVED_ADVANCED: [(&str, &str); 3] = [
+pub const REMOVED_ADVANCED: [(&str, &str); 2] = [
     (
         "allow_destinations",
         "a private address is reached only by a registration that sets its own allow_private, \
@@ -497,11 +613,6 @@ pub const REMOVED_ADVANCED: [(&str, &str); 3] = [
         "rate_sweep_interval",
         "the budget tables are swept on the usage writer's tick (advanced.usage_flush_interval_ms), \
          releasing every entry that holds nothing unwritten and whose window has passed",
-    ),
-    (
-        "worker_threads",
-        "the engine runs one data worker per CPU core it may use (its CPU affinity and container \
-         CPU limit); to run fewer, lower the CPU limit",
     ),
 ];
 
@@ -523,13 +634,11 @@ impl AdvancedCfg {
         let Self {
             allow_destinations,
             rate_sweep_interval,
-            worker_threads,
             ..
         } = self;
         [
             ("allow_destinations", allow_destinations.is_some()),
             ("rate_sweep_interval", rate_sweep_interval.is_some()),
-            ("worker_threads", worker_threads.is_some()),
         ]
         .into_iter()
         .filter_map(|(key, carried)| carried.then_some(key))
