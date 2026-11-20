@@ -44,6 +44,42 @@ pub(crate) fn services_caller_binding(
     }
 }
 
+// --- host_records: first-sight paths of crate::host_records ---
+
+/// `host_records::PendingRecords::enqueue`: a key's first unacknowledged write, keyed once (a
+/// later write to the same key replaces its queued bytes in place).
+#[cold]
+pub(crate) fn records_first_queued(
+    keys: &mut std::collections::BTreeMap<Vec<u8>, crate::host_records::Queued>,
+    key: &[u8],
+    queued: crate::host_records::Queued,
+) {
+    keys.insert(key.to_vec(), queued);
+}
+
+// --- export::delivery: first-sight paths of crate::export::delivery ---
+
+/// `export::delivery::count_custody`: the first custody answer of `level` an instance's `stream`
+/// counts registers its counter, and the handle is kept once the process recorder is installed.
+#[cold]
+pub(crate) fn export_custody_first(instance: &str, stream: &'static str, level: &'static str) {
+    let counter = metrics::counter!(
+        crate::export::delivery::EXPORT_CUSTODY_TOTAL,
+        "instance" => instance.to_owned(),
+        "stream" => stream,
+        "level" => level
+    );
+    counter.increment(1);
+    if crate::snapshot::recorder_installed() {
+        crate::export::delivery::CUSTODY_COUNTERS
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(Box::from(instance))
+            .or_default()
+            .insert((stream, level), counter);
+    }
+}
+
 // --- inbound: refusal text and refusal copies of crate::inbound ---
 
 /// A refused request's target (`path?query`), rendered once into its refusal.
