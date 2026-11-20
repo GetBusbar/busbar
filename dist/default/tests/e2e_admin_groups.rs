@@ -132,7 +132,12 @@ fn an_operator_creates_replaces_patches_and_deletes_a_group() {
         deleted.text()
     );
     let gone = node.operator("GET", "/api/v1/admin/groups/team-b", None);
-    assert_eq!(gone.status, 404, "the deleted group is gone: {}", gone.text());
+    assert_eq!(
+        gone.status,
+        404,
+        "the deleted group is gone: {}",
+        gone.text()
+    );
     assert_operator_served(&node, "after the group changes");
     assert_no_panic(&node, "after the group changes");
 }

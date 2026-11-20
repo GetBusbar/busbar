@@ -7,7 +7,7 @@
 //! URL ([`connect_required`]), and the plane only renders it.
 //!
 //! - **Mint** ([`StoreConnections::connect_url`]): `<public_url>/auth/connect?id=<id>`, `id` = 24 random bytes,
-//!   base64url. The id names one sealed, single-use row in a core-only namespace, TTL [`LOGIN_TTL_S`], holding
+//!   base64url. The id names one sealed, single-use row in a core-only namespace, TTL `LOGIN_TTL_S`, holding
 //!   the plane plugin, the plane instance name, the subject and the upstream; the URL carries none of them. No
 //!   URL for the anonymous subject, without `public_url`, or for an upstream that takes no caller connection.
 //! - **Visit** ([`StoreConnections::visit`]): [`CONNECT_PATH`] is a core keyed route on the data listener, so
@@ -51,6 +51,15 @@ pub enum VisitAnswer {
 
 fn url_binding(id: &str) -> Option<Vec<u8>> {
     framed(&[URL_NAME.as_bytes(), id.as_bytes()])
+}
+
+/// Every field as UTF-8 text, or `None`.
+fn texts<const N: usize>(fields: [Vec<u8>; N]) -> Option<[String; N]> {
+    let mut out: [String; N] = std::array::from_fn(|_| String::new());
+    for (slot, field) in out.iter_mut().zip(fields) {
+        *slot = String::from_utf8(field).ok()?;
+    }
+    Some(out)
 }
 
 /// A subject a connection can belong to: verified and not the one every open-chain caller shares.
@@ -107,9 +116,7 @@ impl<R: PluginRecords> StoreConnections<R> {
         let Some(plain) = self.take_sealed(URL_NAME, &id, &binding, deadline).await else {
             return VisitAnswer::SecurityCheck;
         };
-        let Some([plugin, name, subject, upstream]) = unframed::<4>(plain.as_slice())
-            .and_then(|fields| fields.map(String::from_utf8).into_iter().collect::<Result<Vec<_>, _>>().ok())
-            .and_then(|fields| <[String; 4]>::try_from(fields).ok())
+        let Some([plugin, name, subject, upstream]) = unframed::<4>(plain.as_slice()).and_then(texts)
         else {
             return VisitAnswer::SecurityCheck;
         };

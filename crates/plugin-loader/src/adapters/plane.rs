@@ -838,7 +838,11 @@ fn walk(
             return Err(misplaced(rec.tag));
         }
         place(call, &mut s, &rec)?;
-        let out = item(&rec).map_err(fault)?;
+        let out = match rec.tag {
+            t::PROJECT_FIELD => project_field(&rec, declaration).map_err(fault)?,
+            t::CONTENT => content(&rec, declaration).map_err(fault)?,
+            _ => item(&rec).map_err(fault)?,
+        };
         if call == Call::Channel
             && matches!(&out, PlaneOut::Channel { carrier, .. } if *carrier != p::CARRIER_STDIO)
         {
@@ -923,7 +927,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::H_METHOD | g::H_PATH | t::UP_SCOPE => s.head && (upstream || flow),
         g::PAIR => upstream || flow,
         t::UP_BODY | t::UP_MSG | t::UP_END | t::UP_NEW | t::EX_MSG | t::UP_CUT => upstream || flow,
-        g::CONVERSATION => call == Call::Request,
+        g::CONVERSATION | t::PROJECT_FIELD | t::CONTENT => call == Call::Request,
         t::ATTEMPT => call == Call::Upstream || call == Call::Piece(p::FROM_UPSTREAM),
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::MINT | t::SIGN | t::CONNECT | t::TRUST => flow,
@@ -1361,6 +1365,33 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         tag => return Err(RecErr::Unknown(tag)),
+    })
+}
+
+/// The most bytes one PROJECT_FIELD value holds (busbar-plugin-abi plane `PROJECT_FIELD`: ≤ 1,024).
+const MAX_PROJECT_VALUE: usize = 1024;
+
+/// The most bytes one CONTENT document holds (busbar-plugin-abi plane `CONTENT`: ≤ 4 MiB).
+const MAX_CONTENT: usize = 4 * 1024 * 1024;
+
+/// PROJECT_FIELD (1.6 growth): a name the plane declared (D_PROJECT_KEY) and its text value. A name it did not
+/// declare is a fault, never handed on.
+fn project_field<'o>(rec: &Rec<'o>, declaration: Declaration<'_>) -> Result<PlaneOut<'o>, RecErr> {
+    let (key, value) = rec.pair()?;
+    check(declaration.is_project_key(key) && value.len() <= MAX_PROJECT_VALUE)?;
+    Ok(PlaneOut::ProjectField(key, utf8(value)?))
+}
+
+/// CONTENT (1.6 growth): the plane's content document, of the type it declared (D_CONTENT_TYPE). A plane that
+/// declared no content type states no CONTENT.
+fn content<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<PlaneOut<'o>, RecErr> {
+    let content_type = declaration
+        .content_type()
+        .ok_or(RecErr::Unknown(t::CONTENT))?;
+    check(rec.body.len() <= MAX_CONTENT)?;
+    Ok(PlaneOut::Content {
+        content_type,
+        bytes: rec.body,
     })
 }
 
@@ -1864,6 +1895,12 @@ impl<N: Needs> PlaneAdapter<N> {
             &self.describe.usage_classes,
             &self.describe.attempt_classes,
         )
+        .map(|declaration| {
+            declaration.with_projection(
+                &self.describe.project_keys,
+                self.describe.content_type.as_deref(),
+            )
+        })
         .map_err(|r| PortError::Call(CallError::Fault(fault(r))))
     }
 
@@ -2412,6 +2449,70 @@ mod tests {
             &mut |_| panic!("partial delivery")
         )
         .is_err());
+    }
+
+    /// E01 phase 2 item 5 (ARCH-E13 consumer): a `request` answer's PROJECT_FIELD and CONTENT reach core by
+    /// the names and the content type the plane declared; anything it did not declare is a fault, delivered
+    /// to nobody.
+    #[test]
+    fn a_request_answer_hands_on_declared_project_fields_and_the_declared_content() {
+        let keys: Vec<Box<str>> = vec!["model".into(), "message_count".into()];
+        let bare = Declaration::new(0, &[], &[]).unwrap();
+        let declaration = bare.with_projection(&keys, Some("chat1"));
+        fn decode(
+            declaration: Declaration<'_>,
+            call: Call,
+            out: &Reply,
+        ) -> Result<Vec<String>, FaultReason> {
+            let mut got = Vec::new();
+            let decoded = decode_answer(
+                call,
+                false,
+                declaration,
+                None,
+                None,
+                Records::new(out.as_bytes()),
+                &mut |item| {
+                    got.push(match item {
+                        PlaneOut::ProjectField(key, value) => format!("field {key}={value}"),
+                        PlaneOut::Content {
+                            content_type,
+                            bytes,
+                        } => format!("content {content_type} {}", bytes.len()),
+                        _ => "other".to_owned(),
+                    });
+                },
+            );
+            decoded.map(|()| got)
+        }
+
+        let mut out = Reply::new();
+        out.put_pair(t::PROJECT_FIELD, "model", b"m-1").unwrap();
+        out.put_pair(t::PROJECT_FIELD, "message_count", b"7").unwrap();
+        out.put(t::CONTENT, b"{\"messages\":[]}").unwrap();
+        assert_eq!(
+            decode(declaration, Call::Request, &out).unwrap(),
+            ["field model=m-1", "field message_count=7", "content chat1 15"]
+        );
+        // Only in a `request` answer.
+        assert!(decode(declaration, Call::Upstream, &out).is_err());
+        // A plane that declared no projection states none of it.
+        assert!(decode(bare, Call::Request, &out).is_err());
+
+        let mut undeclared = Reply::new();
+        undeclared
+            .put_pair(t::PROJECT_FIELD, "end_user", b"someone")
+            .unwrap();
+        assert!(decode(declaration, Call::Request, &undeclared).is_err());
+
+        let mut long = Reply::new();
+        long.put_pair(t::PROJECT_FIELD, "model", &[b'm'; MAX_PROJECT_VALUE + 1])
+            .unwrap();
+        assert!(decode(declaration, Call::Request, &long).is_err());
+
+        let mut untyped = Reply::new();
+        untyped.put(t::CONTENT, b"{}").unwrap();
+        assert!(decode(declaration.with_projection(&keys, None), Call::Request, &untyped).is_err());
     }
 
     fn route(r: &mut Reply, route: u32, methods: u32, flags: u32, auth: u32, pattern: &str) {

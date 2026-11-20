@@ -304,9 +304,11 @@ impl busbar_kernel::appbuild::RootRules for Rules {
             if generation.native.config_version != app.config_version
                 || !generation.has_prepared_workers()
             {
-                return Err("this change was not built as a fresh configuration generation: \
+                return Err(
+                    "this change was not built as a fresh configuration generation: \
                             native candidate has no complete generation with dormant workers"
-                    .into());
+                        .into(),
+                );
             }
         }
         Ok(())
