@@ -71,7 +71,6 @@ async fn setup() -> Subject {
     let origin = format!("https://{}", listener.local_addr().unwrap());
     let key = Key::new();
     let config = OauthAsCfg {
-        issuer: origin.clone(),
         default_grant: vec!["read".into()],
         clients: vec![StaticClientCfg {
             device_authorization: true,
@@ -83,7 +82,11 @@ async fn setup() -> Subject {
         }],
         ..Default::default()
     };
-    let app = application_with_resource_auth_at(Some(&config), true, &admin_listen).await;
+    let deployment = super::AsDeployment {
+        public_url: &origin,
+        block: &config,
+    };
+    let app = application_with_resource_auth_at(Some(deployment), true, &admin_listen).await;
     super::serve_split(Arc::clone(&app), listener, admin_listener, true);
     Subject {
         origin,

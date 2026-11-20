@@ -29,11 +29,14 @@ async fn serve_with_scopes(scopes: &[&str]) -> (String, Arc<busbar_kernel::state
     let (admin_listener, admin_listen) = super::bind_admin().await;
     let origin = format!("https://{}", listener.local_addr().unwrap());
     let config = OauthAsCfg {
-        issuer: origin.clone(),
         default_grant: scopes.iter().map(|scope| (*scope).into()).collect(),
         ..Default::default()
     };
-    let app = application_with_resource_auth_at(Some(&config), true, &admin_listen).await;
+    let deployment = super::AsDeployment {
+        public_url: &origin,
+        block: &config,
+    };
+    let app = application_with_resource_auth_at(Some(deployment), true, &admin_listen).await;
     super::serve_split(Arc::clone(&app), listener, admin_listener, true);
     (origin, app)
 }

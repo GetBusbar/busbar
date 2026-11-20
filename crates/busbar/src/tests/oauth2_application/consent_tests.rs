@@ -34,12 +34,12 @@ pub(super) async fn serve_at(
     let (admin_listener, admin_listen) = super::bind_admin().await;
     let origin = format!("http://{}", listener.local_addr().expect("address"));
     let oauth = OauthAsCfg {
-        issuer: origin.clone(),
         default_grant: scopes.iter().map(|scope| (*scope).into()).collect(),
         ..Default::default()
     };
     let mut document = serde_json::json!({
         "providers": {}, "models": {},
+        "public_url": origin,
         "oauth_as": oauth.authoring(&busbar_kernel::seal::acquire()),
         "auth": {"chain":[],"admin_auth":[]},
         "admin_listen": admin_listen,

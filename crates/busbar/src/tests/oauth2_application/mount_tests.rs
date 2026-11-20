@@ -37,13 +37,14 @@
 
 use busbar_core_oauth2::config::{AsIdentity, OauthAsCfg};
 
-use super::application;
+use super::{application, AsDeployment};
 
+/// The deployment's `public_url`: the issuer's only identity.
 const ISSUER: &str = "https://as.example.com";
 
 fn cfg() -> OauthAsCfg {
     OauthAsCfg {
-        issuer: ISSUER.to_string(),
+        issuer: None,
         signing_key: None,
         key_id: None,
         default_grant: Vec::new(),
@@ -54,22 +55,25 @@ fn cfg() -> OauthAsCfg {
     }
 }
 
+/// `block` deployed under [`ISSUER`].
+fn deployed(block: &OauthAsCfg) -> AsDeployment<'_> {
+    AsDeployment {
+        public_url: ISSUER,
+        block,
+    }
+}
+
+/// The identity `block` validates to under [`ISSUER`].
+fn identity(block: &OauthAsCfg) -> AsIdentity {
+    AsIdentity::from_cfg(block, ISSUER).expect("valid")
+}
+
 fn inventory(id: &AsIdentity) -> Vec<String> {
+    // Every path is fixed now (read through the identity's accessors); the exhaustive destructure
+    // stays so a field added to the identity is a COMPILE error here until this file has decided
+    // whether it names a mounted route.
     let AsIdentity {
-        metadata_path,
-        authorize_path,
-        token_path,
-        device_authorization_path,
-        revocation_path,
-        jwks_path,
-
-        register_path,
-
-        par_path,
-
         issuer: _,
-
-        issuer_path: _,
         default_grant: _,
         access_token_ttl: _,
         refresh_token_ttl: _,
@@ -82,16 +86,16 @@ fn inventory(id: &AsIdentity) -> Vec<String> {
     } = id;
 
     let mut paths = vec![
-        metadata_path.clone(),
-        authorize_path.clone(),
-        token_path.clone(),
-        device_authorization_path.clone(),
-        revocation_path.clone(),
-        jwks_path.clone(),
-        register_path.clone(),
+        id.metadata_path().to_string(),
+        id.authorize_path().to_string(),
+        id.token_path().to_string(),
+        id.device_authorization_path().to_string(),
+        id.revocation_path().to_string(),
+        id.jwks_path().to_string(),
+        id.register_path().to_string(),
     ];
     if *fapi2 {
-        paths.push(par_path.clone());
+        paths.push(id.par_path().to_string());
     }
     paths
 }
