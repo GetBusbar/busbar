@@ -99,7 +99,7 @@ impl std::fmt::Display for RefusalText<'_> {
                 "You have exceeded your current quota (group '{group}' budget per {}{} \
                      exhausted). Please check your plan and billing details.",
                 window.unwrap_or("total"),
-                PoolScope(limit_pool),
+                LimitScope(limit_pool),
             ),
             LimitBlocked::Limit {
                 group,
@@ -112,7 +112,7 @@ impl std::fmt::Display for RefusalText<'_> {
                 "Rate limit exceeded (group '{group}': {metric} per {}{}). Please retry \
                      after the indicated time.",
                 window.unwrap_or("total"),
-                PoolScope(limit_pool),
+                LimitScope(limit_pool),
             ),
             LimitBlocked::Disabled(group) => write!(
                 f,
