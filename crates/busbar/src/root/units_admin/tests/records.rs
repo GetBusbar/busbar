@@ -397,9 +397,9 @@ fn card(output: f64) -> busbar_kernel_ledger::cost::RateCard {
 #[test]
 fn records_price_through_amendments_and_voids() {
     use busbar_core_admin::v1::records::UnitRecord;
-    use busbar_kernel_ledger::cost::{Author, CardEntryDraft, History};
+    use busbar_kernel_ledger::cost::{Author, PriceEntryDraft, History};
     let mut history = History::new();
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 0,
         effective_until: None,
         card: card(1.0),
@@ -442,7 +442,7 @@ fn records_price_through_amendments_and_voids() {
     assert_eq!(before.priced_by, Some(original.hex()));
     assert!(spend(&before) > 0.0);
 
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: arrived / 86_400_000 * 86_400_000,
         effective_until: None,
         card: card(2.0),

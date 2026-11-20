@@ -9,7 +9,7 @@ use crate::config::groups::LimitMetric;
 
 pub use busbar_kernel_ledger::cost::{
     budget_remaining, measurement_lane, plane_fee_lane, price_era, price_ledger, Author,
-    CardEntryDraft, EntryId, EntryKey, History, HistorySeq, HistoryView, LedgerEntry, MeteredRow,
+    PriceEntryDraft, EntryId, EntryKey, History, HistorySeq, HistoryView, LedgerEntry, MeteredRow,
     Money, MoneyError, PlaneFees, RateCard, RawRateEra, Tally, PER_SESSION, PLANE_LANE_SEP,
     STANDARD_TIER_BP,
 };

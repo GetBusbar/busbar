@@ -69,7 +69,7 @@ struct PendingVoid {
     plan: tokio::sync::Mutex<Option<PricePlan>>,
 }
 
-pub struct CardStore {
+pub struct PriceTableStore {
     store: Arc<CoreStore>,
     node: u64,
     incarnation: [u8; 8],
@@ -81,14 +81,14 @@ pub struct CardStore {
     loaded: AtomicBool,
     background: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
-impl std::fmt::Debug for CardStore {
+impl std::fmt::Debug for PriceTableStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CardStore")
+        f.debug_struct("PriceTableStore")
             .field("node", &self.node)
             .finish_non_exhaustive()
     }
 }
-impl Drop for CardStore {
+impl Drop for PriceTableStore {
     fn drop(&mut self) {
         if let Some(task) = self.background.get_mut().take() {
             task.abort();
@@ -125,7 +125,7 @@ impl Pending {
 }
 
 pub struct PreparedCard {
-    book: Arc<CardStore>,
+    book: Arc<PriceTableStore>,
     key: Option<EntryKey>,
     owns_lease: bool,
 }
@@ -214,7 +214,7 @@ impl ConfirmedCard {
         key
     }
 }
-impl CardStore {
+impl PriceTableStore {
     pub fn new(
         store: Arc<CoreStore>,
         node: u64,

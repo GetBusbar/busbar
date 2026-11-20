@@ -6,7 +6,7 @@
 use busbar_contract::count::Count;
 
 use crate::cost::{
-    price_exact, price_in_view, price_ledger, Author, CardEntryDraft, History, LaneClass,
+    price_exact, price_in_view, price_ledger, Author, PriceEntryDraft, History, LaneClass,
     LedgerEntry, Money, MoneyError, RateCard,
 };
 
@@ -40,7 +40,7 @@ fn card_b() -> RateCard {
 /// **THE KNOWN CARD HISTORY**: card A from zero, card B appended from instant 1,000,000.
 fn known_history() -> History {
     let mut history = History::opening(card_a(), 0);
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 1_000_000,
         effective_until: None,
         card: card_b(),
@@ -145,7 +145,7 @@ fn pricing_flat_at_the_newest_card_is_a_different_and_wrong_figure() {
 fn a_back_dated_correction_reprices_exactly_its_window_and_nothing_outside_it() {
     let mut history = known_history();
 
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 400_000,
         effective_until: Some(600_000),
         card: RateCard::from_micro_rates(
@@ -226,7 +226,7 @@ fn no_card_at_all_is_billing_off_and_the_flat_fee_still_posts() {
 #[test]
 fn a_hole_in_the_history_refuses_rather_than_costing_nothing() {
     let mut history = History::new();
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 1_000,
         effective_until: None,
         card: card_a(),

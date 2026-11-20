@@ -1487,7 +1487,7 @@ fn status_phase(bytes: &[u8]) -> String {
         .expect("native price status phase")
         .to_owned()
 }
-fn live_price(book: &crate::root::card_history::CardStore) -> LivePrice {
+fn live_price(book: &crate::root::card_history::PriceTableStore) -> LivePrice {
     LivePrice {
         fee: book.in_force().expect("actual active card").per_request_fee,
         epoch: book

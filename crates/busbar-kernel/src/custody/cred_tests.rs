@@ -596,3 +596,249 @@ fn the_policy_ranges_are_core_text_refusals() {
         assert!(bad.checked().is_err(), "{bad:?}");
     }
 }
+
+/// Every outcome the cache hands to the key's binding.
+#[derive(Default)]
+struct Outcomes(Mutex<Vec<CredOutcome>>);
+
+impl CredObserver for Outcomes {
+    fn observe(&self, outcome: CredOutcome, _: Instant, _: &crate::refresh::Throttle) {
+        self.0.lock().expect("outcomes").push(outcome);
+    }
+}
+
+impl Outcomes {
+    fn seen(&self) -> Vec<CredOutcome> {
+        self.0.lock().expect("outcomes").clone()
+    }
+}
+
+/// Register an observer for `key(_)`'s binding (auth instance 7, upstream 1).
+fn observed(fx: &Fixture) -> Arc<Outcomes> {
+    let outcomes = Arc::new(Outcomes::default());
+    let weak: Weak<dyn CredObserver> = Arc::downgrade(&outcomes) as Weak<dyn CredObserver>;
+    fx.cache.observe(7, 1, weak);
+    outcomes
+}
+
+/// The caller's answer: a refusal with `code` and core's text, never the source's.
+fn unavailable(answer: Result<Arc<OutboundAnswer>, PortError>, code: u32) {
+    match answer {
+        Err(PortError::Refused {
+            code: seen, text, ..
+        }) => {
+            assert_eq!(seen, code);
+            assert!(
+                !text.contains(SOURCE_TEXT) && !text.contains("kv/prod"),
+                "the caller's answer names the source's text: {text}"
+            );
+        }
+        Err(other) => panic!("a definitive refusal, not {other:?}"),
+        Ok(_) => panic!("nothing was ever held: nothing is presented"),
+    }
+}
+
+/// A first mint refused definitively (P1 W2): BUSBAR-8026 once, the window keeps every request off the source,
+/// and the same answer on the next read is the revocation rule's 8027 state, reported once.
+#[tokio::test(start_paused = true)]
+async fn a_first_mint_refused_definitively_reports_once_windows_and_flips_to_revoked() {
+    for code in [R_NOT_FOUND, R_DENIED] {
+        let fx = Fixture::new(CredPolicy::DEFAULT);
+        let outcomes = observed(&fx);
+        let endpoint = Endpoint::new(&[Reply::Refuse(code)], Duration::ZERO);
+        let detached = Arc::new(AtomicUsize::new(0));
+        let detach = detacher(&endpoint, &detached);
+        unavailable(
+            settled(
+                fx.cache
+                    .get(key(1), false, now(), minter(&endpoint), &detach),
+            )
+            .await,
+            code,
+        );
+        assert_eq!(
+            outcomes.seen(),
+            vec![CredOutcome::Failed {
+                streak: 1,
+                code,
+                retry_in: Duration::from_secs(30),
+                expires_in: None,
+            }],
+            "the first definitive answer is reported once, naming the code"
+        );
+        assert_eq!(fx.audits(CredEvent::Backoff), 1);
+        for _ in 0..100 {
+            unavailable(
+                ready(
+                    fx.cache
+                        .get(key(1), false, now(), minter(&endpoint), &detach),
+                ),
+                code,
+            );
+        }
+        assert_eq!(endpoint.fetches(), 1, "inside the window nobody asks the source");
+        assert_eq!(endpoint.minted(), 1);
+        assert_eq!(outcomes.seen().len(), 1, "one report per window, not per request");
+
+        tokio::time::advance(Duration::from_secs(30)).await;
+        unavailable(
+            settled(
+                fx.cache
+                    .get(key(1), false, now(), minter(&endpoint), &detach),
+            )
+            .await,
+            code,
+        );
+        assert_eq!(endpoint.fetches(), 2);
+        assert_eq!(
+            outcomes.seen().last(),
+            Some(&CredOutcome::Revoked { code }),
+            "the second consecutive definitive answer is 8027"
+        );
+        unavailable(
+            ready(
+                fx.cache
+                    .get(key(1), false, now(), minter(&endpoint), &detach),
+            ),
+            code,
+        );
+        assert_eq!(endpoint.fetches(), 2, "the window opened again");
+
+        tokio::time::advance(Duration::from_secs(60)).await;
+        unavailable(
+            settled(
+                fx.cache
+                    .get(key(1), false, now(), minter(&endpoint), &detach),
+            )
+            .await,
+            code,
+        );
+        assert_eq!(endpoint.fetches(), 3);
+        assert_eq!(
+            outcomes.seen().len(),
+            2,
+            "the 8027 state is reported once: {:?}",
+            outcomes.seen()
+        );
+        assert_eq!(detached.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// A different definitive answer is confirmed afresh (8026 again, not 8027); the first success recovers.
+#[tokio::test(start_paused = true)]
+async fn a_first_mint_answered_differently_is_confirmed_afresh_and_a_success_recovers() {
+    let fx = Fixture::new(CredPolicy::DEFAULT);
+    let outcomes = observed(&fx);
+    let endpoint = Endpoint::new(
+        &[
+            Reply::Refuse(R_NOT_FOUND),
+            Reply::Refuse(R_DENIED),
+            Reply::Token("tok-1", 600),
+        ],
+        Duration::ZERO,
+    );
+    let detached = Arc::new(AtomicUsize::new(0));
+    let detach = detacher(&endpoint, &detached);
+    unavailable(
+        settled(
+            fx.cache
+                .get(key(1), false, now(), minter(&endpoint), &detach),
+        )
+        .await,
+        R_NOT_FOUND,
+    );
+    tokio::time::advance(Duration::from_secs(30)).await;
+    unavailable(
+        settled(
+            fx.cache
+                .get(key(1), false, now(), minter(&endpoint), &detach),
+        )
+        .await,
+        R_DENIED,
+    );
+    tokio::time::advance(Duration::from_secs(60)).await;
+    let ok = settled(
+        fx.cache
+            .get(key(1), false, now(), minter(&endpoint), &detach),
+    )
+    .await;
+    assert_eq!(token(&ok.expect("resolved at last")), b"tok-1");
+    assert_eq!(
+        outcomes.seen(),
+        vec![
+            CredOutcome::Failed {
+                streak: 1,
+                code: R_NOT_FOUND,
+                retry_in: Duration::from_secs(30),
+                expires_in: None,
+            },
+            CredOutcome::Failed {
+                streak: 2,
+                code: R_DENIED,
+                retry_in: Duration::from_secs(60),
+                expires_in: None,
+            },
+            CredOutcome::Recovered,
+        ]
+    );
+    assert_eq!(endpoint.fetches(), 3);
+}
+
+/// An outage between two definitive answers keeps today's path and breaks the run: no 8027.
+#[tokio::test(start_paused = true)]
+async fn a_first_mint_outage_between_definitive_answers_confirms_nothing() {
+    let fx = Fixture::new(CredPolicy::DEFAULT);
+    let outcomes = observed(&fx);
+    let endpoint = Endpoint::new(
+        &[
+            Reply::Refuse(R_NOT_FOUND),
+            Reply::Down(0),
+            Reply::Refuse(R_NOT_FOUND),
+        ],
+        Duration::ZERO,
+    );
+    let detached = Arc::new(AtomicUsize::new(0));
+    let detach = detacher(&endpoint, &detached);
+    unavailable(
+        settled(
+            fx.cache
+                .get(key(1), false, now(), minter(&endpoint), &detach),
+        )
+        .await,
+        R_NOT_FOUND,
+    );
+    tokio::time::advance(Duration::from_secs(30)).await;
+    let down = settled(
+        fx.cache
+            .get(key(1), false, now(), minter(&endpoint), &detach),
+    )
+    .await;
+    assert!(matches!(down, Err(PortError::Failed { code, .. }) if code == F_UNAVAILABLE));
+    tokio::time::advance(Duration::from_secs(60)).await;
+    unavailable(
+        settled(
+            fx.cache
+                .get(key(1), false, now(), minter(&endpoint), &detach),
+        )
+        .await,
+        R_NOT_FOUND,
+    );
+    assert_eq!(endpoint.fetches(), 3);
+    let seen = outcomes.seen();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(
+        !seen
+            .iter()
+            .any(|outcome| matches!(outcome, CredOutcome::Revoked { .. })),
+        "an outage confirms nothing: {seen:?}"
+    );
+    assert_eq!(
+        seen[2],
+        CredOutcome::Failed {
+            streak: 3,
+            code: R_NOT_FOUND,
+            retry_in: Duration::from_secs(120),
+            expires_in: None,
+        }
+    );
+}

@@ -4,7 +4,7 @@
 use crate::root::test_plugins as plugins;
 use busbar_contract::json::{self, JsonValueTrait};
 use busbar_kernel::cost::{
-    self as ledger_cost, Author, CardEntryDraft, History, LedgerEntry, RateCard,
+    self as ledger_cost, Author, PriceEntryDraft, History, LedgerEntry, RateCard,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -58,7 +58,7 @@ fn current_cost() -> busbar_kernel::cost::CostModel {
 
 fn history(edit_ms: u64) -> History {
     let mut history = History::opening(card(RATE_EARNED), 0);
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: edit_ms,
         effective_until: None,
         card: card(RATE_CURRENT),

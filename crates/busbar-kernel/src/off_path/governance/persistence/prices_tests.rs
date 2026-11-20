@@ -666,9 +666,9 @@ async fn void_is_future_only_and_retains_audit_without_deleting_entry() {
 fn runtime_rates(card: &CardFields) -> RateCard {
     RateCard::absent(card.per_request_fee)
 }
-async fn runtime_book(backend: Arc<Backend>) -> (Arc<CoreStore>, Arc<runtime::CardStore>) {
+async fn runtime_book(backend: Arc<Backend>) -> (Arc<CoreStore>, Arc<runtime::PriceTableStore>) {
     let store = Arc::new(attach(backend).await);
-    let book = runtime::CardStore::new(store.clone(), 42, runtime_rates).unwrap();
+    let book = runtime::PriceTableStore::new(store.clone(), 42, runtime_rates).unwrap();
     book.boot(
         &CardFields {
             per_request_fee: 1,
@@ -891,7 +891,7 @@ async fn runtime_unknown_void_readback_does_not_publish_or_rewrite_its_original(
 async fn runtime_serving_boot_refuses_historical_import_without_writing() {
     let backend = Arc::new(Backend::default());
     let store = Arc::new(attach(backend.clone()).await);
-    let book = runtime::CardStore::new(store, 42, runtime_rates).unwrap();
+    let book = runtime::PriceTableStore::new(store, 42, runtime_rates).unwrap();
     let historical = entry(1, None);
     assert!(book
         .boot(&historical.card, "serving boot", vec![historical.clone()])
@@ -906,7 +906,7 @@ async fn runtime_serving_boot_refuses_historical_import_without_writing() {
 async fn runtime_boot_keeps_unknown_original_across_an_interrupted_wait() {
     let backend = Arc::new(Backend::default());
     let store = Arc::new(attach(backend.clone()).await);
-    let book = runtime::CardStore::new(store, 42, runtime_rates).unwrap();
+    let book = runtime::PriceTableStore::new(store, 42, runtime_rates).unwrap();
     let card = CardFields {
         per_request_fee: 7,
         ..Default::default()
