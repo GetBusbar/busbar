@@ -26,11 +26,7 @@ fn variables(set: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
         .iter()
         .map(|(n, v)| ((*n).to_owned(), OsString::from(*v)))
         .collect();
-    move |name| {
-        set.iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.clone())
-    }
+    move |name| set.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
 }
 
 fn count(n: usize) -> Option<NonZeroUsize> {
@@ -84,7 +80,10 @@ fn the_variable_wins_over_the_key_as_1_5_5_ruled() {
 
     let workers = resolve_data_workers(None, variables(&[(TOKIO_WORKER_THREADS_ENV, "7")]), 8);
     assert_eq!(workers.count, 7, "TOKIO_WORKER_THREADS wins over the cores");
-    assert_eq!(workers.from, WorkersFrom::Variable(TOKIO_WORKER_THREADS_ENV));
+    assert_eq!(
+        workers.from,
+        WorkersFrom::Variable(TOKIO_WORKER_THREADS_ENV)
+    );
 }
 
 /// 1.5.5: a variable that is set but is not a positive integer is said and ignored (the next
