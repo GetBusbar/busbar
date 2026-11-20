@@ -183,9 +183,10 @@ fn plane(identity: &str, alias: &str) -> PlaneImage {
     }
 }
 
-/// W2-SW-PLANE: every admitted MIN-3 plane image is one configured plane instance (the operator serves a plane by
-/// serving it, IF §12.23 rule 1), named by its manifest alias (today's plane name, IF §12.10), configured with the
-/// document's section of that name (its 1.5.x bag, which the plane's own `migrate` converts) or `{}`.
+/// W2-SW-PLANE: every admitted MIN-3 plane image whose section the document writes is one configured plane instance
+/// (the operator serves a plane by serving it, IF §12.23 rule 1; LAW 7), named by its manifest alias (today's plane
+/// name, IF §12.10), configured with the document's section of that name (its 1.5.x bag, which the plane's own
+/// `migrate` converts), an empty section as `{}`.
 #[test]
 fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section() {
     let mut sections = std::collections::BTreeMap::new();
@@ -195,6 +196,10 @@ fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section
             "canonical_uri: https://tools.example\n",
         )
         .unwrap(),
+    );
+    sections.insert(
+        "busbar-plane-x",
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>("{}\n").unwrap(),
     );
     let planes = plane_instances(
         &[
@@ -318,6 +323,40 @@ fn two_plane_images_answering_one_instance_name_are_refused() {
     assert!(refusal.contains("`dup`"), "{refusal}");
 }
 
+/// P095-44 F:151 (cut-root/TESTS.tsv:420), LAW 7 (DESIGN-REFINE 16): of the five planes a default
+/// build links, only the one whose section the document writes is opened; a native plane image
+/// whose section is absent stays admitted and unopened, at no default and with no `{}` bag.
+#[test]
+fn a_door_plane_whose_section_is_absent_stays_unopened() {
+    let mut sections = std::collections::BTreeMap::new();
+    sections.insert(
+        "llm",
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(
+            "models: { m: { provider: p } }\n",
+        )
+        .unwrap(),
+    );
+    let linked = [
+        plane("busbar-plane-llm", "llm"),
+        plane("busbar-plane-mcp", "mcp"),
+        plane("busbar-plane-a2a", "a2a"),
+        plane("busbar-plane-decisions", "decisions"),
+        plane("busbar-plane-streaming", "streaming"),
+    ];
+    let planes = plane_instances(
+        &linked,
+        &sections,
+        &Default::default(),
+        &busbar_kernel::config::Grammar::empty(),
+    )
+    .unwrap();
+    assert_eq!(
+        planes.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["llm"],
+        "a plane whose section is absent is not opened"
+    );
+}
+
 /// #297, TRANSPORT-SECURITY-POLICY §4 (AGREED 2026-11-16 ~19:05Z): a plane instance's acceptance is its own
 /// section's `insecure_transport`, keyed (instance, instance); a plane whose section states none is verified TLS
 /// only. The key is core's, so the bag the plane is bound from never carries it.
@@ -331,6 +370,10 @@ fn a_plane_instance_s_accept_is_its_own_section_s_insecure_transport() {
             "docs: { url: \"http://127.0.0.1:9000/mcp\" }\n",
         )
         .unwrap(),
+    );
+    sections.insert(
+        "a2a",
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>("{}\n").unwrap(),
     );
     let mut accepted = busbar_kernel::config::min3::InsecureTransportMap::new();
     accepted.insert(
