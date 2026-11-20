@@ -197,6 +197,21 @@ impl<'de> Visitor<'de> for Fields<'_> {
     }
 }
 
+/// Judge the plane-owned keys of one connection-library entry against the referencing plane's stated `table`
+/// (`super::providers::resolve_connection`): the same shapes, required keys and unknown-key rule a provider
+/// entry is read under. Err = the plane schema's refusal text.
+pub(super) fn judge_plane_keys(
+    table: &Table,
+    keys: &busbar_contract::json::Map,
+) -> Result<(), String> {
+    let text = busbar_contract::json::to_string(keys).map_err(|e| e.to_string())?;
+    busbar_contract::yaml::with_deserializer(&text, |d| {
+        serde::Deserializer::deserialize_map(d, Fields(table))
+    })
+    .map(drop)
+    .map_err(|e| e.to_string())
+}
+
 /// The expected names as serde's derived refusals word them (1.5.5's spelling): "`a`",
 /// "`a` or `b`", or "one of `a`, `b`, `c`".
 fn one_of<'a>(names: impl Iterator<Item = &'a str>) -> String {
