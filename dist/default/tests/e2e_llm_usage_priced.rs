@@ -20,8 +20,8 @@ mod e2e_support;
 
 use std::time::Instant;
 
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{chat_answer, post_json, Deployment, Scripted, WAIT};
-use serde_json::{json, Value};
 
 /// The model the calls name, the only lane the rate card prices.
 const MODEL: &str = "proof-evidence-model";

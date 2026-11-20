@@ -68,6 +68,11 @@ pub struct HookDefCfg {
     /// [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
+    /// DESIGN-REFINE section 23: the one child request core runs for this hook (`need::op::CHILD`),
+    /// on the serving plane's root term, route and member the operator names here. Core's key, never
+    /// part of `settings`; judged by [`crate::hook_child::check_grant`]. Absent = no child.
+    #[serde(default)]
+    pub child_dispatch: Option<crate::hook_child::Grant>,
 }
 
 pub type HookDefs = indexmap::IndexMap<String, HookDefCfg>;
@@ -367,6 +372,11 @@ pub struct HookCfg {
     /// One-shot migration normalizes an old single-stage selection into this list.
     #[serde(default)]
     pub phase: Vec<HookStage>,
+    /// The hook definition's `child_dispatch` grant (DESIGN-REFINE section 23), carried from
+    /// [`HookDefCfg::child_dispatch`]. `None` = the hook's CHILD step is DENIED. Immutable after
+    /// registration.
+    #[serde(default)]
+    pub child_dispatch: Option<crate::hook_child::Grant>,
 }
 impl HookCfg {
     /// Borrow the exact authoring representation under concrete kernel authority.
@@ -391,6 +401,8 @@ impl HookCfg {
             default: &'a bool,
             groups: &'a Vec<String>,
             phase: &'a Vec<HookStage>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            child_dispatch: &'a Option<crate::hook_child::Grant>,
         }
         View {
             kind: &self.kind,
@@ -407,6 +419,7 @@ impl HookCfg {
             default: &self.default,
             groups: &self.groups,
             phase: &self.phase,
+            child_dispatch: &self.child_dispatch,
         }
     }
 }
