@@ -231,10 +231,10 @@ impl std::fmt::Display for AsCfgError {
     }
 }
 
-/// The VALIDATED authorization server: every endpoint derived, every refusal already taken.
+/// The VALIDATED issuer: its identity and every refusal already taken.
 ///
 /// Holds no key and no server object — those are runtime state and live on
-/// `crate::plane::AsPlane`. This is the config half, so it can be compared, logged and swapped
+/// `crate::issuer::Issuer`. This is the config half, so it can be compared, logged and swapped
 /// without touching a secret.
 ///
 /// The fields are named, not hidden behind accessors, because this crate's `config::secret_refs`
@@ -243,26 +243,14 @@ impl std::fmt::Display for AsCfgError {
 /// field is then a COMPILE error rather than an oversight, which a walk through an accessor cannot
 /// deliver (`identity.signing_key()` keeps compiling the day somebody adds a second `SecretRef`
 /// here, and the new secret is then one `--validate` reports as fine and the process fails on at
-/// runtime). The mount's gating proof (`tests::mount_tests::inventory`) destructures it the same
-/// exhaustive way.
+/// runtime).
+///
+/// Every path is FIXED ([`METADATA_PATH`] and its siblings): the identity is `public_url`, which
+/// has no path, so nothing is derived from it but the origin.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AsIdentity {
+    /// The deployment's `public_url`: the RFC 8414 `issuer`, and the origin of every endpoint.
     pub issuer: String,
-    /// The path component of `issuer`, normalised, so a tenant-prefixed issuer
-    /// (`https://host/tenant`) mounts its endpoints under that prefix rather than at the root.
-    pub issuer_path: String,
-    pub metadata_path: String,
-    pub authorize_path: String,
-    pub token_path: String,
-    pub device_authorization_path: String,
-    pub revocation_path: String,
-    /// The RFC 7591 registration endpoint's path. Always derived, never optional: registration is
-    /// one of the three always-on ways a client obtains a `client_id` on this plane.
-    pub register_path: String,
-    pub jwks_path: String,
-    /// The RFC 9126 pushed authorization request endpoint's path. Always DERIVED, like every path
-    /// above; mounted and advertised only under the FAPI 2.0 posture ([`AsIdentity::fapi2`]).
-    pub par_path: String,
     /// The FAPI 2.0 Security Profile posture, resolved from `oauth_as.fapi2`. See
     /// [`OauthAsCfg::fapi2`] for everything it turns on.
     pub fapi2: bool,

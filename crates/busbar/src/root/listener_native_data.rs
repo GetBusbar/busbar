@@ -768,6 +768,10 @@ pub(super) async fn prepare_for(
         let callback_billing = billing.clone();
         let callback_slot = ordinary.clone();
         let callback_node = node.clone();
+        // The wait a windowed block states, set once by the admission callback; a block with no
+        // window leaves it empty (as `port_mount` carries it).
+        let retry_after = Arc::new(Mutex::new(None::<u64>));
+        let callback_retry_after = Arc::clone(&retry_after);
         let journal = unit.journal.clone();
         let pending = Arc::new(
             allocation
@@ -788,7 +792,12 @@ pub(super) async fn prepare_for(
                         )
                         .map_err(|error| match error {
                             NativeAdmissionError::Blocked(blocked) => {
-                                crate::root::port_mount::blocked_client(&blocked).0
+                                let (refusal, wait) =
+                                    crate::root::port_mount::blocked_client(&blocked);
+                                *callback_retry_after
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner) = wait;
+                                refusal
                             }
                             _ => unavailable(),
                         })?;
