@@ -2222,6 +2222,11 @@ pub(crate) mod native_listener_fixture;
 #[path = "tests/native_unit_records.rs"]
 mod native_unit_records;
 
+/// The per-request work-budget gate (`perf/work-budget.toml`), on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/work_budget.rs"]
+mod work_budget;
+
 #[cfg(all(test, unix))]
 #[test]
 fn root_listeners_keep_the_connector_connection_bound() {
