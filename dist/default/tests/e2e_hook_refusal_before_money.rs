@@ -145,11 +145,15 @@ fn a_refusing_gate_answers_an_unbilled_route_before_anything_is_minted() {
     // The one record of this key is the gate's refusal (`unbilled_hook_refusal_is_audited`): the
     // served mint opened no unit and nothing of either request used anything.
     let records = node.records_of(&key);
+    assert_eq!(
+        records.len(),
+        1,
+        "exactly one record, the gate's refusal: {records:?}"
+    );
     assert!(
-        records.len() <= 1
-            && records.iter().all(|record| record["outcome"] == "refused"
-                && record["reason"]["hook"] == "gate"
-                && record["usage"]["classes"] == json!({})),
+        records.iter().all(|record| record["outcome"] == "refused"
+            && record["reason"]["hook"] == "gate"
+            && record["usage"]["classes"] == json!({})),
         "a route that bills nothing opened a unit: {records:?}"
     );
 }
