@@ -184,6 +184,7 @@ pub(crate) fn capture(
         providers.push(ProviderView {
             name,
             protocol,
+            base_url: Some(&provider.base_url),
             auth: auth.as_view(),
             has_api_key: !provider.api_key.is_none(),
             token_url: provider.token_url.as_deref(),

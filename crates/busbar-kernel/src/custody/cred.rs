@@ -564,22 +564,44 @@ impl Inner {
                     // Not found with no value held (never resolved, or already gone): nothing is presented, the
                     // operator is told which member (BUSBAR-8026, as an outage) and the window opens (rule 4), so
                     // a missing value costs one source read per window, never one per request.
-                    Err(error @ PortError::Refused { code, .. }) if *code == R_NOT_FOUND => {
+                    Err(PortError::Refused { code, error, .. })
+                        if (*code == R_NOT_FOUND || *code == R_DENIED) && !entry.resolved =>
+                    {
+                        let unavailable = PortError::Refused {
+                            code: *code,
+                            text: Box::from(UNAVAILABLE),
+                            error: *error,
+                        };
                         entry.streak = entry.streak.saturating_add(1);
-                        let window = match (self.window)(entry.streak, error) {
+                        let window = match (self.window)(entry.streak, &unavailable) {
                             Retry::After(window) => window,
                             Retry::Stop => STOP_WINDOW,
                         };
                         entry.failed_until = Some(now + window);
-                        entry.failure = Some(error.clone());
+                        entry.failure = Some(unavailable.clone());
                         told = Some(CredEvent::Backoff);
                         entry.degraded = true;
-                        outcome = Some(CredOutcome::Failed {
-                            streak: entry.streak,
-                            code: *code,
-                            retry_in: window,
-                            expires_in: None,
-                        });
+                        outcome = match entry.pending {
+                            Some((pending, since))
+                                if pending == *code && now >= since + CONFIRM_AFTER =>
+                            {
+                                (!std::mem::replace(&mut entry.revoked, true))
+                                    .then_some(CredOutcome::Revoked { code: *code })
+                            }
+                            pending => {
+                                if pending.is_none_or(|(pending, _)| pending != *code) {
+                                    entry.pending = Some((*code, now));
+                                    entry.revoked = false;
+                                }
+                                Some(CredOutcome::Failed {
+                                    streak: entry.streak,
+                                    code: *code,
+                                    retry_in: window,
+                                    expires_in: None,
+                                })
+                            }
+                        };
+                        refused = Some(unavailable);
                     }
                     Err(_) => {}
                 }
