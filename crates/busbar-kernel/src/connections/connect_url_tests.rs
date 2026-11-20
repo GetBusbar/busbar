@@ -59,7 +59,10 @@ async fn the_subject_it_was_minted_for_is_sent_to_the_upstream_login() {
     let VisitAnswer::Redirect { location } = conns.visit(query(&url), "alice").await else {
         panic!("the subject itself is redirected to the upstream login");
     };
-    assert!(location.starts_with("https://as.example/authorize?"), "{location}");
+    assert!(
+        location.starts_with("https://as.example/authorize?"),
+        "{location}"
+    );
     assert_eq!(
         rig.seen
             .lock()
@@ -72,7 +75,10 @@ async fn the_subject_it_was_minted_for_is_sent_to_the_upstream_login() {
     let answer = conns
         .callback(CALLBACK, &format!("code=abc&state={state_key}"))
         .await;
-    assert!(matches!(answer, CallbackAnswer::Connected { .. }), "{answer:?}");
+    assert!(
+        matches!(answer, CallbackAnswer::Connected { .. }),
+        "{answer:?}"
+    );
     assert_eq!(conns.status(&who, "alice", "github").await, CONN_READY);
 }
 
@@ -109,7 +115,10 @@ async fn the_anonymous_visitor_is_refused() {
         conns.visit(query(&url), ANONYMOUS).await,
         VisitAnswer::SecurityCheck
     );
-    assert_eq!(conns.visit(query(&url), "").await, VisitAnswer::SecurityCheck);
+    assert_eq!(
+        conns.visit(query(&url), "").await,
+        VisitAnswer::SecurityCheck
+    );
     assert!(!begun(&rig));
 }
 
@@ -139,7 +148,9 @@ async fn an_unknown_or_missing_id_is_the_security_check() {
     let conns = rig.replica();
     assert_eq!(conns.visit("", "alice").await, VisitAnswer::SecurityCheck);
     assert_eq!(
-        conns.visit("id=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "alice").await,
+        conns
+            .visit("id=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "alice")
+            .await,
         VisitAnswer::SecurityCheck
     );
     assert!(!begun(&rig));

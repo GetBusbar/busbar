@@ -116,7 +116,8 @@ impl<R: PluginRecords> StoreConnections<R> {
         let Some(plain) = self.take_sealed(URL_NAME, &id, &binding, deadline).await else {
             return VisitAnswer::SecurityCheck;
         };
-        let Some([plugin, name, subject, upstream]) = unframed::<4>(plain.as_slice()).and_then(texts)
+        let Some([plugin, name, subject, upstream]) =
+            unframed::<4>(plain.as_slice()).and_then(texts)
         else {
             return VisitAnswer::SecurityCheck;
         };
@@ -137,7 +138,11 @@ impl<R: PluginRecords> StoreConnections<R> {
 ///
 /// # Errors
 /// `Full` when the writer has no room.
-pub fn connect_required(w: &mut impl Writer, refusal: &ClientRefusal, url: &str) -> Result<(), Full> {
+pub fn connect_required(
+    w: &mut impl Writer,
+    refusal: &ClientRefusal,
+    url: &str,
+) -> Result<(), Full> {
     encode_refusal(w, refusal.status, refusal.code, &refusal.text)?;
     if refusal.code == R_CONNECT_REQUIRED && !url.is_empty() && url.len() <= CONNECT_URL_MAX {
         w.put_text(tag::RF_CONNECT_URL, url)?;
