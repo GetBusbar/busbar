@@ -677,7 +677,7 @@ pub(crate) struct TrustDecision<'a> {
     pub(crate) operation: Option<&'a str>,
 }
 
-/// THE ONE TRUST DECISION PATH of the trust verbs (`/trust/approve|revoke`, `/agents/{name}/approve`):
+/// THE ONE TRUST DECISION PATH of the trust verbs (`/trust/approve|revoke`, `/{term}/{name}/approve`):
 /// decide `key` through the serving kernel's one decision function and answer per r3 §4.5, the
 /// decided key rendered by `answer_of`. `audited` reports to the walk whether the kernel wrote this
 /// request's typed audit row (condition A-C4b).
@@ -753,10 +753,10 @@ fn trust_replay_audit(
     answer: &AdminAnswer,
     audited: &AtomicBool,
 ) {
-    // An agent approval is the trust book's approve decision, audited as the kernel audits it.
+    // A member approval is the trust book's approve decision, audited as the kernel audits it.
     let (action, resource) = if matches!(
         verb,
-        busbar_core_admin::KernelVerb::TrustApprove | busbar_core_admin::KernelVerb::AgentApprove
+        busbar_core_admin::KernelVerb::TrustApprove | busbar_core_admin::KernelVerb::MemberApprove
     ) {
         ("trust_approve", "/api/v1/admin/trust/approve")
     } else {
