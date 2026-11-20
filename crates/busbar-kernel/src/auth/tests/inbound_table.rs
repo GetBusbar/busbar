@@ -730,7 +730,8 @@ fn the_one_401() {
     );
     // A declared challenge changes that one header and nothing else; a rejected credential adds
     // its `error` to the declared Bearer challenge and keeps every declared parameter.
-    let metadata = "Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"";
+    let metadata =
+        "Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"";
     let declared = core_answer::unverified(false, Some(metadata));
     assert_eq!(declared.status, absent.status);
     assert_eq!(declared.body, absent.body);
