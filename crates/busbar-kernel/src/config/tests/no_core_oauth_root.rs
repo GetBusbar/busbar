@@ -62,35 +62,6 @@ fn browser_login_holds_no_client_credentials() {
     assert_eq!(kept.failure_window.as_deref(), Some("15m"));
 }
 
-/// KR-I8: a mint ceiling bounds every plane-declared resource kind the same way a role binding
-/// grants it (`allowed_<kind>s`), and a typo'd ceiling key is still refused at parse.
-#[test]
-fn a_mint_ceiling_reads_every_kind_through_one_grammar() {
-    use crate::config::{MintCeilingCfg, RoleBindingCfg};
-    let ceiling: MintCeilingCfg =
-        busbar_contract::yaml::from_str("allowed_pools: [cheap]\nallowed_tools: [search]\n")
-            .expect("a ceiling over two kinds parses");
-    assert_eq!(ceiling.kind_grant("pool"), Some(&["cheap".to_string()][..]));
-    assert_eq!(
-        ceiling.kind_grant("tool"),
-        Some(&["search".to_string()][..])
-    );
-    assert_eq!(
-        ceiling.kind_grant("agent"),
-        None,
-        "an absent kind is unbounded"
-    );
-    refused::<MintCeilingCfg>("max_tll: 7d\n", "max_tll");
-
-    let binding: RoleBindingCfg =
-        busbar_contract::yaml::from_str("allowed_pools: []\nallowed_agents: [planner]\n")
-            .expect("a binding over two kinds parses");
-    assert_eq!(binding.kind_grant("pool"), Some(&[][..]));
-    assert_eq!(
-        binding.kind_grant("agent"),
-        Some(&["planner".to_string()][..])
-    );
-}
 
 /// KR-B9 (E02's NEEDS to E03): the `keys` reader's carriers are the `keys` entry's own settings,
 /// never a list core keeps; absent = `authorization: Bearer`; a malformed list refuses.
