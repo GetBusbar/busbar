@@ -127,6 +127,20 @@ fn refused() -> PortError {
 impl Calls for Plane {
     type Session = Live;
 
+    /// The usage classes this plane declared at describe: the only ones a session keeps (`bytes` is
+    /// declared but lane `m`'s card names no price for it).
+    fn usage_metadata(&self) -> crate::plane_driver::port_session::UsageMetadata {
+        let classes: Vec<busbar_ports::plane::UsageClass> = ["input", "output", "bytes"]
+            .into_iter()
+            .map(|class| busbar_ports::plane::UsageClass {
+                class: class.into(),
+                unit: 0,
+                expected_units: None,
+            })
+            .collect();
+        (0, classes.into(), Arc::default())
+    }
+
     fn request(
         &self,
         _: &PlaneIn<'_>,

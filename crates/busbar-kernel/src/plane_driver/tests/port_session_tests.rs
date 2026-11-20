@@ -211,6 +211,7 @@ fn an_unadmitted_resource_echo_cannot_be_ignored_in_request() {
 fn unadmitted_attempt_records_cannot_release_an_answer_prefix() {
     for record in [It::AttemptUsage, It::SelectedResource] {
         let script = Script {
+            classes: declared(&["tokens"]),
             request: vec![
                 It::Emit(1, b"held"),
                 It::Usage("tokens", 3, 0, SRC_REPORTED),
@@ -273,6 +274,7 @@ fn the_actual_resource_echo_is_retained_on_exchange_zero() {
 #[test]
 fn an_unsolicited_upstream_echo_releases_neither_emits_nor_usage() {
     let script = Script {
+        classes: declared(&["requests"]),
         upstream_items: Mutex::new(VecDeque::from([vec![
             It::Emit(5, b"must stay private"),
             It::Usage("requests", 3, 0, SRC_REPORTED),
@@ -1061,6 +1063,7 @@ fn target() -> TargetIn<'static> {
 #[test]
 fn usage_is_cumulative_across_answers_and_the_last_value_stands() {
     let script = Script {
+        classes: declared(&[TOKENS]),
         request: vec![It::Usage(TOKENS, 5, 0, SRC_REPORTED)],
         end: vec![
             It::Usage(TOKENS, 9, 0, SRC_REPORTED),
@@ -1084,6 +1087,44 @@ fn usage_is_cumulative_across_answers_and_the_last_value_stands() {
     assert_eq!(kept, vec![(9, SRC_REPORTED), (2, SRC_ESTIMATED)]);
 }
 
+/// The usage classes a scripted plane declares at describe (unit 0: no attempt-usage rule applies).
+fn declared(classes: &[&str]) -> Vec<busbar_ports::plane::UsageClass> {
+    classes
+        .iter()
+        .map(|class| busbar_ports::plane::UsageClass {
+            class: (*class).into(),
+            unit: 0,
+            expected_units: None,
+        })
+        .collect()
+}
+
+/// NEEDS 142 (SECURITY: a plugin may not grow a session's kept usage without limit): a session keeps only the
+/// classes its plane declared at describe. A well-formed class the plane never declared is refused on the first
+/// answer that states it, before any forward and whether or not a unit was selected; it is never kept, so the
+/// kept set is bounded by the declaration. A plane that declared no class may keep none.
+#[test]
+fn a_usage_of_a_class_the_plane_did_not_declare_is_refused_and_never_kept() {
+    for classes in [declared(&[TOKENS]), Vec::new()] {
+        let script = Script {
+            classes,
+            request: vec![It::Usage("requests", 1, 0, SRC_REPORTED)],
+            ..Script::default()
+        };
+        let fx = Emitted::default();
+        let err = Task::begin(&script, &req(), b"", &fx).err().unwrap();
+        assert!(
+            matches!(
+                err,
+                SessionError::Violation(Violation::Usage(UsageInvalid::Class))
+            ),
+            "{err:?}"
+        );
+        assert!(fx.0.lock().unwrap().is_empty());
+        assert!(script.dropped.load(Ordering::SeqCst));
+    }
+}
+
 #[test]
 fn a_usage_the_session_may_not_keep_ends_it() {
     for (item, why) in [
@@ -1092,6 +1133,7 @@ fn a_usage_the_session_may_not_keep_ends_it() {
         (It::Usage(TOKENS, 1, 0, 9), UsageInvalid::Source),
     ] {
         let script = Script {
+            classes: declared(&[TOKENS]),
             request: vec![item],
             ..Script::default()
         };
