@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! ONE FETCH (IF 13): a hyper client connection, dialled for this request and dropped with it.
+//! ONE FETCH (IF 13): one connection, dialled for this request and dropped with it.
+//!
+//! CC-44: once the root has handed the network owner its admitted client transports
+//! (`ConnectorIo::carry`), the request is framed by the transport its URL's scheme resolves to in
+//! the process's scheme table (`carried`); a scheme no handed-over transport carries is refused
+//! (`Unavailable`) before any judgement or dial. Until then (the transports open after the secrets
+//! and stores that may fetch at boot) a hyper client connection carries it (the phase-1 bridge).
+//! Every rule below holds on both paths, applied by core in front of the transport.
 //!
 //! The judge is asked once for the connection this FETCH dials (an [`Admission`], so a pooled
 //! connection is never judged again and a client that pools its own still judges every dial it
@@ -199,6 +206,28 @@ async fn exchange<P: Reply>(
     let method =
         http::Method::from_bytes(req.need.method.as_bytes()).map_err(|_| NeedErr::Invalid)?;
     let headers = request_headers(req.need.headers)?;
+    let mut target = url.path().to_owned();
+    if let Some(query) = url.query() {
+        target.push('?');
+        target.push_str(query);
+    }
+
+    // CC-44: once the root handed this owner its transports, the FETCH rides the admitted client transport its
+    // URL's scheme resolves to, and only that (below, `carried`). Until then (the transports open after the
+    // secrets and stores that may fetch at boot) it is carried here.
+    if let Some(found) = io.carried_for(req.need.url, https) {
+        let (carrier, held, scheme) = found?;
+        let to = Target {
+            host,
+            port,
+            https,
+            scheme,
+            method,
+            target,
+            headers,
+        };
+        return carried(io, carrier, held, to, req, admission, reply).await;
+    }
 
     // The one judgement of this exchange's one connection, before a byte is sent.
     let connect_budget = req
@@ -230,11 +259,6 @@ async fn exchange<P: Reply>(
     .await
     .map_err(|_| NeedErr::Timeout)??;
 
-    let mut target = url.path().to_owned();
-    if let Some(query) = url.query() {
-        target.push('?');
-        target.push_str(query);
-    }
     let scheme = if https { "https" } else { "http" };
     let uri = if h2 {
         format!("{scheme}://{authority}{target}")
@@ -293,6 +317,278 @@ async fn exchange<P: Reply>(
     Ok(())
 }
 
+// ---- THE FETCH THROUGH ITS TRANSPORT (CC-44) ----------------------------------------------------------------
+//
+// Core keeps every FETCH rule and the transport only frames: the URL, the method and the stated headers are read
+// and refused by `exchange` above, before anything here; the one connection is judged by the `Admission` before
+// it is dialled (the judge's denylist and the operator's proxy choice are in that judgement); core makes the
+// connection, its TLS with the instance's trust anchor, its client certificate, the operator's trust policy
+// (pins included) and the caller's waiver, exactly as for a FETCH carried by core; the request goes out as the
+// plugin stated it, with nothing of core's added and no default line of the transport's that names a credential;
+// a 3xx is the answer; nothing is retried or kept; the header and body caps are core's, and the whole exchange
+// runs under `fetch`'s one deadline.
+
+/// What `exchange` read and judged of the request, handed to [`carried`].
+struct Target<'u> {
+    /// The URL's host, without brackets.
+    host: &'u str,
+    /// The URL's port, or its scheme's.
+    port: u16,
+    /// The URL is `https`.
+    https: bool,
+    /// The scheme's row in the process's scheme table.
+    scheme: busbar_kernel::config_validate::schemes::DialScheme,
+    method: http::Method,
+    /// The path and query.
+    target: String,
+    /// The plugin's stated headers, as `request_headers` admitted them.
+    headers: Vec<(HeaderName, HeaderValue)>,
+}
+
+/// A default client line of a transport that would add a credential to a FETCH the plugin did not state.
+fn names_a_credential(name: &str) -> bool {
+    ["authorization", "proxy-authorization", "cookie"]
+        .iter()
+        .any(|credential| name.eq_ignore_ascii_case(credential))
+}
+
+/// A carried exchange's failure as the plugin is told it: a fixed status, no text (I2).
+fn carried_err(failure: &crate::native_dial::NativeFailure) -> NeedErr {
+    use crate::native_dial::stage;
+    match failure.cause.stage {
+        stage::SECURITY => NeedErr::Tls,
+        stage::DEADLINE => NeedErr::Timeout,
+        _ => NeedErr::Unavailable,
+    }
+}
+
+/// The far end's head as a carried exchange hands it up (`name: value\r\n` per field), as (name, value) pairs.
+fn answer_fields(block: &[u8]) -> Result<Vec<(&str, &[u8])>, NeedErr> {
+    let mut out = Vec::new();
+    let mut rest = block;
+    while !rest.is_empty() {
+        let end = rest
+            .windows(2)
+            .position(|two| two == b"\r\n")
+            .ok_or(NeedErr::Unavailable)?;
+        let line = &rest[..end];
+        rest = &rest[end + 2..];
+        let at = line
+            .windows(2)
+            .position(|two| two == b": ")
+            .ok_or(NeedErr::Unavailable)?;
+        let name = std::str::from_utf8(&line[..at]).map_err(|_| NeedErr::Unavailable)?;
+        out.push((name, &line[at + 2..]));
+    }
+    Ok(out)
+}
+
+/// One FETCH framed by the admitted client transport `carrier` its scheme resolved to.
+async fn carried<P: Reply>(
+    io: &ConnectorIo,
+    carrier: &crate::native_dial::NativeCarrier,
+    held: &super::net::Carried,
+    to: Target<'_>,
+    req: FetchReq<'_>,
+    admission: &dyn Admission,
+    reply: &mut P,
+) -> Result<(), NeedErr> {
+    use crate::native_dial::{Located, NativeConnection, NativeDial, NativeHead, Tunnel};
+    use busbar_contract::conn::PieceKind;
+    use busbar_contract::secure::SecureVec;
+    use std::future::poll_fn;
+    use std::task::Poll;
+
+    // No added credential: the transport's own default client lines go on every head it frames.
+    let defaults = carrier
+        .port
+        .defaults(busbar_plugin_abi::transport::ROLE_CLIENT);
+    if defaults.iter().any(|(name, _)| names_a_credential(name)) {
+        return Err(NeedErr::Denied);
+    }
+    // Core's own field names (the sealed-value metadata) are never a plugin's to state.
+    let mut fields = Vec::with_capacity(to.headers.len());
+    for (name, value) in to.headers {
+        let bytes = name.as_str().as_bytes();
+        if busbar_contract::conn::is_sealed_fields_field(bytes)
+            || busbar_contract::conn::is_sealed_query_field(bytes)
+        {
+            return Err(NeedErr::Invalid);
+        }
+        fields.push((name.as_str().to_owned(), value.as_bytes().to_vec()));
+    }
+    let authority = if to.host.contains(':') {
+        format!("[{}]:{}", to.host, to.port)
+    } else {
+        format!("{}:{}", to.host, to.port)
+    };
+
+    // The one judgement of this exchange's one connection, before a byte is sent.
+    let connect_budget = req
+        .timeout
+        .min(super::dial_policy(req.class).connect_timeout);
+    let route = crate::io::timeout_on(
+        io.runtime(),
+        connect_budget,
+        admission.dial(to.host, to.port, to.https),
+    )
+    .await
+    .map_err(|_| NeedErr::Timeout)??;
+    let mut addrs = route.addrs.into_iter();
+    let addr = addrs.next().ok_or(NeedErr::Invalid)?;
+    // Through the operator's proxy the addresses are the proxy's; the CONNECT names the judged target.
+    let tunnel = route.tunnel.map(
+        |tunnel| match tunnel.target.parse::<std::net::SocketAddr>() {
+            Ok(at) => Tunnel::to_address(tunnel.hop, at, None),
+            Err(_) => Tunnel::to_name(tunnel.hop, &tunnel.target, None),
+        },
+    );
+    let tls = if to.https {
+        let plan = TlsPlan {
+            sni: to.host,
+            alpn: "",
+            trust: req.trust.clone(),
+            cert: req.cert.clone(),
+            waive: req.waive,
+        };
+        let offered: Vec<Vec<u8>> = carrier
+            .port
+            .alpn(busbar_plugin_abi::transport::ROLE_CLIENT)
+            .iter()
+            .map(|id| id.as_bytes().to_vec())
+            .collect();
+        Some(io.configs().get(&authority, &plan, &offered)?)
+    } else {
+        None
+    };
+    let located = Located {
+        authority: authority.clone(),
+        name: to.https.then(|| to.host.to_owned()),
+        secure: to.https,
+        carrier: carrier.carrier,
+        scheme: to.scheme,
+    };
+    let refused = |failure: &crate::native_dial::NativeFailure| {
+        let err = carried_err(failure);
+        if err == NeedErr::Tls {
+            io.tls_refused(&authority, req.instance);
+        }
+        err
+    };
+    let mut conn = NativeConnection::dial(
+        carrier.clone(),
+        NativeDial {
+            located,
+            addr,
+            also: addrs.collect(),
+            tls,
+            anchors: None,
+            open_timeout: connect_budget,
+            storage: held.storage.clone(),
+            tunnel,
+        },
+    )
+    .map_err(|failure| refused(&failure))?;
+    #[cfg(test)]
+    if let Some(framer) = held.framer {
+        conn.framed_by(framer)
+            .map_err(|failure| refused(&failure))?;
+    }
+
+    let body = req.need.body;
+    let body_follows = !body.is_empty();
+    let mut head = Some(NativeHead {
+        method: to.method.as_str().as_bytes().to_vec(),
+        target: to.target.into_bytes(),
+        fields,
+        body_len: body_follows.then_some(body.len() as u64),
+        budget: None,
+        sealed_in_clear: false,
+    });
+    let stream = poll_fn(|cx| conn.poll_send_head(cx, &mut head, body_follows))
+        .await
+        .map_err(|failure| refused(&failure))?;
+    drop(head);
+    let mut sent = 0;
+    while sent < body.len() {
+        let rest = &body[sent..];
+        let took = poll_fn(|cx| conn.poll_send_body(cx, stream, rest, true))
+            .await
+            .map_err(|failure| refused(&failure))?;
+        sent += took;
+    }
+
+    // The head, taken whole, then held to the header cap.
+    poll_fn(|cx| {
+        if conn.poll_ready(cx, stream) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    let mut block = SecureVec::zeroed(conn.waiting_head_len(stream).unwrap_or(0));
+    let head = poll_fn(|cx| conn.poll_read(cx, stream, &mut block[..]))
+        .await
+        .map_err(|failure| refused(&failure))?;
+    if head.kind != PieceKind::Fields {
+        return Err(NeedErr::Unavailable);
+    }
+    let status = head
+        .status_code
+        .and_then(|code| u16::try_from(code).ok())
+        .ok_or(NeedErr::Unavailable)?;
+    let pairs = answer_fields(&block[..head.len])?;
+    let kept = pairs.iter().fold(0usize, |n, (name, value)| {
+        n.saturating_add(name.len()).saturating_add(value.len())
+    });
+    if kept > req.max_headers as usize {
+        return Err(NeedErr::Limit);
+    }
+    if req.need.status_only {
+        // The answer is judged by its status alone: nothing of the body is read, and the connection is dropped
+        // with this exchange, as every FETCH connection is.
+        reply.status(status);
+        for (name, value) in &pairs {
+            reply.header(name, value)?;
+        }
+        return Ok(());
+    }
+    if head.declared_len.is_some_and(|len| len > req.max_body) {
+        return Err(NeedErr::Limit);
+    }
+    reply.status(status);
+    let mut chunk = SecureVec::zeroed(crate::native_dial::READ_CHUNK);
+    let mut seen = 0u64;
+    loop {
+        let piece = poll_fn(|cx| conn.poll_read(cx, stream, &mut chunk[..]))
+            .await
+            .map_err(|failure| refused(&failure))?;
+        match piece.kind {
+            PieceKind::Body => {
+                seen = seen.saturating_add(piece.len as u64);
+                if seen > req.max_body {
+                    return Err(NeedErr::Limit);
+                }
+                reply.body(&chunk[..piece.len])?;
+            }
+            // The far end's trailers are no part of a FETCH answer.
+            PieceKind::Fields => {}
+            PieceKind::Completion => break,
+            PieceKind::HookReply => return Err(NeedErr::Unavailable),
+        }
+    }
+    conn.finish(stream);
+    for (name, value) in &pairs {
+        reply.header(name, value)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "../tests/need_exchange_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/fetch_carried.rs"]
+mod carried_tests;

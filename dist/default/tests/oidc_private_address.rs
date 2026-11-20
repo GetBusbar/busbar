@@ -230,6 +230,17 @@ impl PluginRecords for NoRecords {
     ) -> impl core::future::Future<Output = Result<(), RecordsDenied>> + Send {
         std::future::ready(Err(RecordsDenied::Unavailable))
     }
+    fn put_retained(
+        &self,
+        _who: &Caller<'_>,
+        _scope: Scope,
+        _key: &[u8],
+        _value: &[u8],
+        _ttl_s: u64,
+        _max: u64,
+    ) -> impl core::future::Future<Output = Result<(), RecordsDenied>> + Send {
+        std::future::ready(Err(RecordsDenied::Unavailable))
+    }
     fn claim(
         &self,
         _who: &Caller<'_>,

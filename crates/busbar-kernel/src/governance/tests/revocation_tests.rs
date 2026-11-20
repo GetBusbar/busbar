@@ -298,16 +298,17 @@ async fn a_revocation_cuts_only_the_connections_watching_its_subject() {
         Arc::new(RevocationCut::default()),
         Arc::new(RevocationCut::default()),
     );
-    let _revoked_watch = rev.watch("vk_revoked", &revoked);
-    let _kept_watch = rev.watch("vk_kept", &kept);
-    drop(rev.watch("vk_revoked", &ended));
+    let _revoked_watch = rev.watch("vk_revoked", None, None, &revoked);
+    let _kept_watch = rev.watch("vk_kept", None, None, &kept);
+    drop(rev.watch("vk_revoked", None, None, &ended));
 
     rev.insert("vk_revoked");
 
-    let subject = tokio::time::timeout(Duration::from_secs(5), revoked.revoked())
+    let (subject, why) = tokio::time::timeout(Duration::from_secs(5), revoked.revoked())
         .await
         .expect("the watching connection is cut");
     assert_eq!(subject, "vk_revoked");
+    assert_eq!(why, CutReason::Revoked);
     assert_eq!(kept.revoked_subject(), None, "another subject's connection");
     assert_eq!(
         ended.revoked_subject(),
@@ -323,7 +324,7 @@ async fn a_revocation_cuts_only_the_connections_watching_its_subject() {
     );
 
     let late = Arc::new(RevocationCut::default());
-    let _late_watch = rev.watch("vk_revoked", &late);
+    let _late_watch = rev.watch("vk_revoked", None, None, &late);
     assert_eq!(
         late.revoked_subject(),
         Some("vk_revoked"),

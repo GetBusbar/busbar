@@ -1310,7 +1310,8 @@ mod tests {
             ok(3, 4, 0, plain),
             Ok(Shape::Open(TlsKind::Inband(true), 0))
         ));
-        let bad: [(u32, u32, u32, [&[u8]; 4], &str); 11] = [
+        type BadRow<'a> = (u32, u32, u32, [&'a [u8]; 4], &'a str);
+        let bad: [BadRow<'_>; 11] = [
             (2, 0, 0, plain, "MUTUAL without a cert"),
             (4, 0, 0, plain, "a mode past INBAND"),
             (5 << 16, 0, 0, plain, "an egress class past 4"),

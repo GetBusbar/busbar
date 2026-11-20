@@ -31,9 +31,9 @@ use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLi
 use busbar_plugin_abi::plane::{
     CONNECT_BEGIN, CONNECT_REVOKE, CONNECT_STATUS, CONN_NONE, CONN_PENDING, CONN_REFUSED,
     DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, ISSUE_ONCE, LK_CALLER, LK_CHAIN, LK_PREFIX,
-    MINT_ONCE, OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_CONNECT, P_ENTITLE, P_ERROR, P_ISSUED,
-    P_JUDGED, P_LOOKUP, P_MINTED, P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SIGNAL, P_SIGNED,
-    P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_MALFORMED_ROOT,
+    LK_RETAIN, MINT_ONCE, OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_CONNECT, P_ENTITLE, P_ERROR,
+    P_ISSUED, P_JUDGED, P_LOOKUP, P_MINTED, P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SIGNAL,
+    P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_MALFORMED_ROOT,
     SIGN_JWS_DETACHED, TRUST_SERVES, TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE,
     WORK_SETTLED,
 };
@@ -458,6 +458,9 @@ impl WorkOutcome<'_> {
     }
 }
 
+/// A rendezvous accept answer: the local session description and the bridge the session holds.
+pub type RendezvousAnswer = (Box<str>, Box<dyn Held>);
+
 /// What resolving an intent needs from core. A call that reaches the store, the push queue or a kernel service is
 /// awaited on the session's task (`BoxFut`: the host is a trait object the seat holds, so its future is boxed, one
 /// allocation per intent the plane states; a session that states none pays none). The pure reads stay synchronous.
@@ -589,7 +592,7 @@ pub trait IntentHost: Send + Sync {
         &'a self,
         _route: u32,
         _offer: &'a str,
-    ) -> BoxFut<'a, Result<(Box<str>, Box<dyn Held>), RecordsDenied>> {
+    ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
         Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
     }
     /// OBS_SCOPE as the principal whose identity records are `identity`: (OBS_READY | OBS_CLOSED | OBS_PENDING |
@@ -1718,7 +1721,9 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     /// The pending admission's screen on a route that binds no hook: the reads are answered and
     /// every write is held until the unit is open, as for [`Self::resolve_before_hooks`]; a held
     /// write the plane awaits before it says anything more (a record it redeems, then answers) is
-    /// held too, since no hook waits between the walk and the money to be shown the request. The
+    /// held too, since no hook waits between the walk and the money to be shown the request. A read
+    /// beside a held write is answered ahead of it only when it cannot see it ([`HeldWrites`]): an
+    /// MCP session request renews its session record beside the grants and records it reads. The
     /// walk is then resolved from what the plane stated: no FORWARD is a local admission, and a
     /// local admission never acquires a route later.
     pub async fn resolve_before_admission(
@@ -1758,7 +1763,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         queue.clear();
         queue.push_back(first);
         let mut rounds = 0u32;
-        let mut held_effects = false;
+        let mut held_writes = HeldWrites::default();
         while let Some(mut answer) = queue.pop_front() {
             if !screening
                 && self.is_command()
@@ -1779,17 +1784,53 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                 let writes = intents
                     .iter()
                     .any(|intent| !prerequisite(intent) && !scopes(intent));
-                if (reads && (writes || held_effects))
-                    || (screen == Screen::Hooks
-                        && writes
-                        && answer.forward.is_none()
-                        && answer.client.is_empty())
+                if screen == Screen::Hooks
+                    && writes
+                    && answer.forward.is_none()
+                    && answer.client.is_empty()
                 {
                     return Err(SessionError::HookPrerequisite);
                 }
+                // This answer's writes are held with every earlier one before its reads are
+                // weighed: the resolver applies an answer's writes before its reads, so a read
+                // here that could see a held write would read what the plane did not mean.
                 if writes {
-                    held_effects = true;
-                    answer.intents = intents;
+                    held_writes.hold(&intents, &lent);
+                }
+                if reads && !held_writes.unseen_by(&intents, &lent) {
+                    return Err(SessionError::HookPrerequisite);
+                }
+                if writes {
+                    if reads {
+                        // The reads are answered now, ahead of the writes they cannot see; the
+                        // answer is handed back holding its writes (and the HANDLE they run in).
+                        let now: Vec<Intent> = intents
+                            .iter()
+                            .filter(|intent| prerequisite(intent) || scopes(intent))
+                            .cloned()
+                            .collect();
+                        rounds += 1;
+                        if rounds > MAX_ROUNDS {
+                            return Err(SessionError::Violation(Violation::IntentStorm));
+                        }
+                        let pieces = resolver
+                            .resolve(&now, &lent, &mut self.held, &mut self.reads)
+                            .await;
+                        for piece in pieces {
+                            let next = self.piece(
+                                FROM_CORE,
+                                piece.exchange,
+                                piece.flags,
+                                piece.bytes.as_bytes(),
+                                effects,
+                            )?;
+                            queue.push_back(next);
+                        }
+                    }
+                    answer.intents = intents
+                        .into_iter()
+                        .filter(|intent| !prerequisite(intent))
+                        .collect();
                     answer.lent = lent;
                     out.push(answer);
                     continue;
@@ -1858,11 +1899,60 @@ pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> 
 enum Screen {
     /// None: every intent is resolved as the plane states it.
     Off,
-    /// A pending admission on a route that binds no hook: reads answered, writes held.
+    /// A pending admission on a route that binds no hook: reads answered, writes held, and a read
+    /// that could see a held write refused.
     Admission,
-    /// A route whose hooks are shown the request: reads answered, writes held, and a write the
+    /// A route whose hooks are shown the request: as `Admission`, and a write the
     /// plane awaits with nothing else stated is refused (the hooks would be shown nothing).
     Hooks,
+}
+
+/// The writes a screen holds until the unit is open, as far as a read answered ahead of them could
+/// see them: the record keys a STORE or DELETE names, or (`opaque`) a write whose reach is not one
+/// key (a COMMIT, a chain append, any other effect), which every read is taken to see.
+#[derive(Default)]
+struct HeldWrites {
+    opaque: bool,
+    keys: Vec<Box<[u8]>>,
+}
+
+impl HeldWrites {
+    /// Holds the writes of one answer's `intents`.
+    fn hold(&mut self, intents: &[Intent], lent: &Lent) {
+        for intent in intents {
+            match intent {
+                Intent::Store { flags, key, .. } if flags & LK_CHAIN == 0 => {
+                    self.keys.push(lent.bytes(*key).into());
+                }
+                Intent::Delete { key, .. } => self.keys.push(lent.bytes(*key).into()),
+                intent if prerequisite(intent) || scopes(intent) => {}
+                _ => self.opaque = true,
+            }
+        }
+    }
+
+    /// Whether no read of `intents` can see a held write. Beside an opaque write, none is taken to
+    /// be unseen (a SIGHT changes what a TRUST reads). Beside held keys alone: an ENTITLE, JUDGE or
+    /// TRUST reads no record; a LOOKUP sees a held key when either is a prefix of the other (an exact
+    /// read, a prefix read over it); a chain read or a WORK find is taken to see them.
+    fn unseen_by(&self, intents: &[Intent], lent: &Lent) -> bool {
+        if self.opaque {
+            return false;
+        }
+        intents.iter().all(|intent| match intent {
+            Intent::Lookup { flags, key, .. } => {
+                let read = lent.bytes(*key);
+                self.keys.is_empty()
+                    || (flags & LK_CHAIN == 0
+                        && self
+                            .keys
+                            .iter()
+                            .all(|held| !held.starts_with(read) && !read.starts_with(held)))
+            }
+            Intent::Work { op, .. } => self.keys.is_empty() || *op != WORK_FIND,
+            _ => true,
+        })
+    }
 }
 
 /// These operations can discover a deferred route without opening a wire or changing state.
@@ -1941,6 +2031,8 @@ pub struct KernelIntents<R: PluginRecords> {
     work: Arc<dyn WorkDecider>,
     services: Services,
     who: Namespace,
+    /// D_RETAIN_MAX: how many LK_RETAIN records this instance keeps; 0 = the plane states none.
+    retain_max: u64,
 }
 
 /// Decides WORK intents (§12.24).
@@ -2099,6 +2191,7 @@ impl<R: PluginRecords> KernelIntents<R> {
             work: Arc::new(NoWork),
             services: Services::default(),
             who,
+            retain_max: 0,
         }
     }
 
@@ -2113,6 +2206,14 @@ impl<R: PluginRecords> KernelIntents<R> {
     #[must_use]
     pub fn with_services(mut self, services: Services) -> Self {
         self.services = services;
+        self
+    }
+
+    /// The plane's D_RETAIN_MAX: an LK_RETAIN STORE keeps at most `max` such records for this instance, across
+    /// every caller scope, the oldest-written out first. 0 (the default) = the plane states none: the STORE fails.
+    #[must_use]
+    pub fn with_retain_max(mut self, max: u64) -> Self {
+        self.retain_max = max;
         self
     }
 }
@@ -2220,6 +2321,15 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
                     .append(&who, scope, key, value)
                     .await
                     .map(|_| ());
+            }
+            if flags & LK_RETAIN != 0 {
+                if self.retain_max == 0 {
+                    return Err(RecordsDenied::Invalid);
+                }
+                return self
+                    .records
+                    .put_retained(&who, scope, key, value, ttl_s, self.retain_max)
+                    .await;
             }
             self.records.put(&who, scope, key, value, ttl_s).await
         })
@@ -2365,7 +2475,7 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         &'a self,
         route: u32,
         offer: &'a str,
-    ) -> BoxFut<'a, Result<(Box<str>, Box<dyn Held>), RecordsDenied>> {
+    ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
         Box::pin(async move {
             let media = self
                 .services
