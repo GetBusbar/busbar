@@ -533,6 +533,44 @@ fn compose(members: Value) -> Result<SeatPool, String> {
     SeatPool::of(INSTANCE, &split.definitions)
 }
 
+/// The registrations `members` split for the plane and composed with each `tls.client_identity` resolved through
+/// `custody`, as the root composes a seat over its secret custody.
+fn compose_with(
+    members: Value,
+    custody: &dyn busbar_contract::secret::SecretResolve,
+) -> Result<SeatPool, String> {
+    let split = busbar_kernel::upstreams::declared(
+        INSTANCE,
+        &json!({ "members": members }),
+        MEMBERS,
+        &busbar_kernel::plugin_config::upstream_anchor,
+    )
+    .map_err(|refused| refused.join("\n"))?;
+    SeatPool::presenting(INSTANCE, &split.definitions, custody)
+}
+
+/// Where the registrations' identity reference points (a source the custody below stands in for).
+const IDENTITY_PATH: &str = "/run/secrets/client.pem";
+/// The custody's own refusal text: a resolution that fails names it; the seat's refusal never does.
+const UNAVAILABLE: &str = "the source at /run/secrets/client.pem is unavailable";
+
+/// A secret custody answering every reference with `held` (one PEM text), or, with `None`, refusing in words
+/// that name the source.
+fn custody(held: Option<String>) -> busbar_kernel::config::secret::SecretResolver {
+    busbar_kernel::config::secret::SecretResolver::with_plugin(Box::new(
+        move |_: &str, _: &busbar_contract::plugin_settings::Settings| {
+            held.clone()
+                .map(|text| busbar_contract::Secret::new(text.into_bytes()))
+                .ok_or_else(|| UNAVAILABLE.to_owned())
+        },
+    ))
+}
+
+/// A registration's `tls.client_identity`: a secret reference to one PEM text, the chain and its key.
+fn identity_ref() -> Value {
+    json!({"module": "file", "settings": {"path": IDENTITY_PATH}})
+}
+
 fn only_anchors(pool: &SeatPool) -> &busbar_contract::transport::trust::Anchors {
     &pool
         .routes
