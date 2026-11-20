@@ -250,7 +250,9 @@ fn commands_after_boot_options_exit_without_starting_the_gateway() {
     };
     std::fs::write(
         &config,
-        format!("listen: '127.0.0.1:0'\nstore: {{module: memory}}\n{catalog}"),
+        format!(
+            "listen: '127.0.0.1:0'\nstore: {{module: memory}}\nauth:\n  chain: [anonymous]\n{catalog}"
+        ),
     )
     .unwrap();
     std::fs::write(&providers, "").unwrap();
