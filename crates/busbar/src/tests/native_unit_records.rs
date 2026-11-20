@@ -25,7 +25,7 @@
 use super::*;
 
 use crate::native_listener_fixture::{
-    llm_lane_units, with_native_fixture_serving, NativeFixture, RateCard, SERVING_POOL,
+    the_rest_free, with_native_fixture_serving, NativeFixture, RateCard, SERVING_POOL,
 };
 use crate::root::units_admin::{AuditView, NodeAudit};
 use busbar_contract::caps::{Abort, Outcome, ReasonCode};
@@ -387,7 +387,10 @@ async fn seals_exactly_one_record() {
     let mode = Arc::new(std::sync::Mutex::new(Upstream::Answer));
     let (url, upstream_task) = upstream(Arc::clone(&mode)).await;
     let card = RateCard {
-        lanes: busbar_contract::json::json!({ MODEL: { "units": llm_lane_units(1, 1, 0, 1) } }),
+        // A present card prices every class the plane declares: the rest explicitly free.
+        lanes: busbar_contract::json::json!({ MODEL: { "units": the_rest_free(busbar_contract::json::json!({
+            "input": 1, "output": 1, "cache_read": 0, "cache_write": 1
+        })) } }),
         per_request_fee: PER_REQUEST_FEE,
     };
     with_native_fixture_serving(card, MODEL, &url, |fixture| async move {
