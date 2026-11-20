@@ -517,9 +517,17 @@ impl RouteRecord {
         if !quotable_url(url) {
             return Err(NoPublicUrl);
         }
-        let text = challenge.replacen(CHALLENGE_PUBLIC_URL, url, 1);
+        // The first `{public_url}` written as the URL: the pieces either side of it, in place, in
+        // one buffer of the written text's exact size (so it is kept as it is, never shrunk).
+        let Some((before, after)) = challenge.split_once(CHALLENGE_PUBLIC_URL) else {
+            return Ok(Some(challenge.clone()));
+        };
+        let mut text = String::with_capacity(before.len() + url.len() + after.len());
+        text.push_str(before);
+        text.push_str(url);
+        text.push_str(after);
         if header_value(&text) {
-            Ok(Some(text.into_boxed_str()))
+            Ok(Some(Box::<str>::from(text)))
         } else {
             Err(NoPublicUrl)
         }
@@ -661,12 +669,16 @@ impl RouteRecord {
         Some(Self {
             class,
             who,
-            cred_header: cred_header.map(|header| header.to_ascii_lowercase().into_boxed_str()),
+            cred_header: cred_header.map(|header| {
+                let mut lowered = Box::<str>::from(header);
+                lowered.make_ascii_lowercase();
+                lowered
+            }),
             challenge: challenge.map(Box::from),
             scope: Scope {
                 walk: walks.then(|| Box::from(admission.walk_kind)),
                 selected: if selects {
-                    resource_kinds.iter().cloned().collect()
+                    Arc::from(resource_kinds)
                 } else {
                     Arc::from(Vec::new())
                 },
