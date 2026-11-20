@@ -77,11 +77,17 @@ fn section_key<'a>(deploy: &'a DeployCfg, instance: &'a str) -> &'a str {
 }
 
 /// Parses every plane section's lifted `routes` ([`super::DeployCfg::plane_routes`]): a map of route id
-/// (a decimal route number) to `{ auth_instances: [<auth instance name>, ...] }`, at least one name, no
-/// repeats. Whether each name is an opened auth instance that reads the route's credential header is
-/// judged where the routes are assembled, against the instances actually opened.
-fn parse_route_auth_instances(deploy: &DeployCfg) -> Result<RouteAuthInstances, Vec<String>> {
+/// (a decimal route number) to `{ auth_instances: [<auth instance name>, ...], audience: <uri> }`, each
+/// key optional. A written `auth_instances` names at least one instance, no repeats; whether each name is
+/// an opened auth instance that reads the route's credential header is judged where the routes are
+/// assembled, against the instances actually opened. A written `audience` is an RFC 8707 resource
+/// indicator ([`super::prepass::is_resource_indicator`]): an audience no token can name is refused, never
+/// served unbound.
+fn parse_plane_routes(
+    deploy: &DeployCfg,
+) -> Result<(RouteAuthInstances, RouteAudiences), Vec<String>> {
     let mut out = RouteAuthInstances::new();
+    let mut audiences = RouteAudiences::new();
     let mut refused = Vec::new();
     for (plane, written) in &deploy.plane_routes {
         // A refusal names the path the operator wrote: the plane's section key.
@@ -99,8 +105,21 @@ fn parse_route_auth_instances(deploy: &DeployCfg) -> Result<RouteAuthInstances, 
                 refused.push(format!("{key}.routes.{id}: a route id is a route number"));
                 continue;
             };
-            let mut names: Vec<Box<str>> = Vec::with_capacity(keys.auth_instances.len());
-            for name in keys.auth_instances {
+            if let Some(audience) = keys.audience {
+                if super::prepass::is_resource_indicator(&audience) {
+                    audiences.insert((plane.as_str().into(), route), audience.into_boxed_str());
+                } else {
+                    refused.push(format!(
+                        "{key}.routes.{id}.audience must be an absolute http(s) URI naming a host, \
+                         with no fragment (RFC 8707 section 2)"
+                    ));
+                }
+            }
+            let Some(written) = keys.auth_instances else {
+                continue;
+            };
+            let mut names: Vec<Box<str>> = Vec::with_capacity(written.len());
+            for name in written {
                 if names.iter().any(|known| **known == *name) {
                     refused.push(format!(
                         "{key}.routes.{id}.auth_instances names '{name}' twice"
