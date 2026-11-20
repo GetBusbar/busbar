@@ -361,9 +361,12 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
         );
         let (_, token) = gov
             .mint_signed_async(
+                // Key access is deny by default (ARCH-DECISIONS 7): the key is granted the one
+                // pool it walks, the seat's registration walk.
                 NewKeySpec {
                     name: "selected-original".into(),
                     group: Some("team".into()),
+                    allowed_pools: Some(vec!["seat".into()]),
                     ..Default::default()
                 },
                 now + 3600,
