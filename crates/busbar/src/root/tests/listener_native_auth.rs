@@ -2190,6 +2190,115 @@ async fn saturated_data_terminal_storage_keeps_operator_reservations() {
     println!("{TERMINAL_WITNESS}");
 }
 
+/// OWED-095 P095-24 F:121 (cut-root/TESTS.tsv:390), MONEY. A unit's terminal custody (its original
+/// receipt credit and its ordinary terminal slot) is funded from its own request before the
+/// monetary gate. With the request's storage exhausted, `install_native` refuses an authorized Data
+/// unit with `Capacity` before a session attaches: no handle, no book entry, no in-flight owner, no
+/// record-to-be, no money unit on the bound seam, no governed-admission hold, and every byte of the
+/// request's budget exactly where it was. Once the request's storage is returned, the same node
+/// admits the next authorized unit: the refusal was the unfunded custody's, not another gate's.
+#[tokio::test]
+async fn exhausted_terminal_storage_refuses_before_session_attachment() {
+    if !in_own_process() {
+        return;
+    }
+    /// The rig's request budget (`Rig::new`: `with_limits(64, 1 << 22, 0)`), every byte Data's.
+    const REQUEST_BYTES: usize = 1 << 22;
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("terminal-exhausted").await;
+    let mut unit = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        1,
+        &token,
+        &rig,
+    )
+    .await;
+    let arrived = rig.budget.used();
+    assert_eq!(arrived.0, arrived.1, "every request byte is Data's");
+    // Exhaust the request's own storage: the custody it would fund has no byte left.
+    let exhausted = unit
+        .allocation
+        .request()
+        .try_reserve(REQUEST_BYTES - arrived.0)
+        .expect("the rest of the request's budget is held");
+    assert_eq!(
+        rig.budget.used(),
+        (REQUEST_BYTES, REQUEST_BYTES),
+        "the request's budget is exhausted"
+    );
+    assert!(
+        unit.allocation.request().try_reserve(1).is_err(),
+        "not one more byte can be reserved for the request"
+    );
+    assert_eq!(
+        installer.held(),
+        (0, 0, 0, 0, (0, 0)),
+        "nothing entered yet"
+    );
+    assert_eq!(
+        installer.node.native_open_unit_count(),
+        0,
+        "no money unit yet"
+    );
+    assert_eq!(rig.gov.admissions().live(), 0, "no governed hold yet");
+
+    match unit.install(&installer) {
+        Ok(_) => panic!("unfunded terminal custody admitted a native unit"),
+        Err((error, handle)) => {
+            assert!(
+                matches!(error, InputError::Capacity),
+                "refused for capacity: {error:?}"
+            );
+            assert!(
+                handle.is_none(),
+                "a refused unit leaves no handle a session could attach to"
+            );
+        }
+    }
+    assert_eq!(
+        installer.held(),
+        (0, 0, 0, 0, (0, 0)),
+        "no terminal or native entry, no in-flight owner, no record-to-be, no node byte"
+    );
+    assert_eq!(installer.node.native_pending(), 0, "native_pending 0");
+    assert_eq!(
+        installer.node.native_open_unit_count(),
+        0,
+        "no money unit opened on the bound seam"
+    );
+    assert_eq!(rig.gov.admissions().live(), 0, "no governed-admission hold");
+    assert_eq!(
+        rig.budget.used(),
+        (REQUEST_BYTES, REQUEST_BYTES),
+        "the refusal kept no byte and returned every byte it reserved"
+    );
+
+    drop(exhausted);
+    assert_eq!(
+        rig.budget.used(),
+        arrived,
+        "the held rest of the request's budget is returned exactly"
+    );
+    let mut next = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        3,
+        &token,
+        &rig,
+    )
+    .await;
+    if let Err((error, _)) = next.install(&installer) {
+        panic!("with its request's storage free the same node admits the next unit: {error:?}");
+    }
+    assert_eq!(installer.node.terminal_pending(), 1);
+    assert_eq!(installer.node.native_pending(), 1);
+    println!("{TERMINAL_WITNESS}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // THE NATIVE AUTH IMAGES (OWED-095 P095-14 G:178 and G:180; TESTLIBS-SIGV4-MINT)
 //

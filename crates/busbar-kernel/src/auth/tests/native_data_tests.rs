@@ -1812,10 +1812,7 @@ fn a_key_without_a_grant_of_the_named_pool_or_model_is_answered_v155s_403() {
     };
     assert_eq!(refusal.status, 404);
     assert_eq!(refusal.code, busbar_plugin_abi::fail::refused::R_NOT_FOUND);
-    assert_eq!(
-        refusal.text,
-        crate::auth::admission_table::TEXT_NO_ROUTE
-    );
+    assert_eq!(refusal.text, crate::auth::admission_table::TEXT_NO_ROUTE);
     // A request that is genuinely not driven (stale, out of phase) stays NotDriven.
     for error in [AdmissionError::Stale, AdmissionError::Phase] {
         assert!(matches!(forward_refused(error), SessionError::NotDriven));

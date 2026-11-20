@@ -336,7 +336,7 @@ where
 
     let rules =
         Arc::new(root::door_steps::Rules::default()) as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotation, limits) =
+    let (app, rotation, limits) =
         busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
             cfg: resolve().0,
             judged: None,
@@ -355,11 +355,25 @@ where
         rotation.is_none(),
         "an initial boot prepares no credential rotation"
     );
+    // The boot App's own preparation, in `boot_app::prepare`'s order: the money book, then the
+    // App's hydration (the native audit owner over the Store, the planes' hydrate hooks), then
+    // the rate activation.
     limits.stage_boot();
+    let app = Arc::new(app);
     let book = root::boot::book(&app, &module)
         .await
         .expect("the application Store binds the money book before activation");
-    limits.keep().await.expect("confirm the fixture's limits");
+    busbar_kernel::admin::seam::record_boot(&app);
+    busbar_kernel::boot::hydrate_all(&app)
+        .await
+        .expect("hydrate the boot App");
+    let limits = limits
+        .prepare_rates()
+        .await
+        .expect("prepare the fixture's rates")
+        .confirm_activation()
+        .await
+        .expect("confirm the fixture's limits");
 
     // The boot's one request admission (`limits.max_inbound_concurrent`): the node's terminal book
     // is funded from it before anything enters, and the listener admits under it, as at boot.
@@ -379,6 +393,8 @@ where
     )
     .expect("bind the same Store, journal and incarnation");
     let flusher = tokio::spawn(Arc::clone(&node).run_core_flusher());
+    // The same durably confirmed generation becomes live before any producer starts.
+    limits.keep().notify();
 
     let services = root::serve::compose(
         root::connector::dest_judge(&cfg) as Arc<dyn busbar_kernel::host_services::DestJudge>,
@@ -408,6 +424,7 @@ where
         Arc::clone(&app.amendments),
     )
     .expect("compose the fixture's export projections");
+    let mut app = Arc::unwrap_or_clone(app);
     selected
         .install_initial(&mut app)
         .expect("install the selected policy");

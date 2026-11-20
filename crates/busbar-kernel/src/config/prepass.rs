@@ -47,7 +47,10 @@ impl Lifted {
 }
 
 struct LiftedSeed<'a> {
+    /// The written key (the plane's root term): what a refusal names.
     key: &'static str,
+    /// The instance the section belongs to: what everything lifted is keyed by.
+    instance: &'static str,
     lifted: &'a mut Lifted,
 }
 
@@ -55,10 +58,10 @@ impl<'de> DeserializeSeed<'de> for LiftedSeed<'_> {
     type Value = ();
 
     fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
-        let (key, lifted) = (self.key, self.lifted);
-        // The instance name labels the section; the legacy plane registry is not consulted.
-        let section = plane_remainder_in(key, key, "entry", de, lifted)?;
-        lifted.instance_sections.insert(key, section);
+        let (key, instance, lifted) = (self.key, self.instance, self.lifted);
+        // The legacy plane registry is not consulted.
+        let section = plane_remainder_in(key, instance, "entry", de, lifted)?;
+        lifted.instance_sections.insert(instance, section);
         Ok(())
     }
 }
@@ -158,7 +161,8 @@ struct KeySeed<'a, S> {
     inner: S,
     names: &'a SectionNames,
     listen_explicit: &'a mut bool,
-    lifted: &'a mut Option<&'static str>,
+    /// The recognized `(key, instance)`.
+    lifted: &'a mut Option<(&'static str, &'static str)>,
 }
 
 impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for KeySeed<'_, S> {
@@ -180,8 +184,8 @@ impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for KeySeed<'_, S> {
         if v == "upstreams" {
             return Err(E::custom("unknown field `upstreams`: move each entry's dial settings into the registration that uses it, under that plane's declared registration path"));
         }
-        if let Some(key) = self.names.recognize(v) {
-            *self.lifted = Some(key);
+        if let Some(entry) = self.names.entry(v) {
+            *self.lifted = Some(entry);
             return Ok(KeyOutcome::Lift(self.inner));
         }
         if v == "listen" {
@@ -246,14 +250,15 @@ impl<'de, M: MapAccess<'de>> MapAccess<'de> for LiftingMap<'_, M> {
                 None => return Ok(None),
                 Some(KeyOutcome::Forward(v)) => return Ok(Some(v)),
                 Some(KeyOutcome::Lift(returned)) => {
-                    let key = lifted.expect("a lifted key always names itself");
-                    if self.seen_lifted.contains(&key) {
+                    let (key, instance) = lifted.expect("a lifted key always names itself");
+                    if self.seen_lifted.contains(&instance) {
                         return Err(Self::Error::duplicate_field(key));
                     }
-                    self.seen_lifted.push(key);
-                    self.lifted.sections.push(key);
+                    self.seen_lifted.push(instance);
+                    self.lifted.sections.push(instance);
                     self.inner.next_value_seed(LiftedSeed {
                         key,
+                        instance,
                         lifted: &mut *self.lifted,
                     })?;
                     seed = returned;

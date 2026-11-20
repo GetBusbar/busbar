@@ -146,6 +146,13 @@ pub trait PortUpstream: Send + Sync {
     fn target(&self, _pool: &str, _qualified_member: &str) -> Option<MemberTarget> {
         None
     }
+    /// THE SEAT'S LANE HEALTH at `now` (whole wall seconds, the breaker's scale), as the live
+    /// generation reads it: `None` = this walk has no member; `Some(true)` = one of its members is
+    /// one its breaker does not suppress (probes and traffic record into that breaker);
+    /// `Some(false)` = the breaker holds every member off. Reads only; admits nothing.
+    fn usable(&self, _now: u64) -> Option<bool> {
+        None
+    }
     fn walk<'a>(
         &'a self,
         facts: SessionFacts,
@@ -1269,6 +1276,18 @@ impl PortEgress {
 impl PortUpstream for PortEgress {
     fn target(&self, pool: &str, qualified_member: &str) -> Option<MemberTarget> {
         (self.targets)(pool, qualified_member)
+    }
+
+    fn usable(&self, now: u64) -> Option<bool> {
+        let breaker = (self.egress.breaker)();
+        let mut members = self
+            .egress
+            .pools
+            .values()
+            .flat_map(|pool| pool.members.iter())
+            .peekable();
+        members.peek()?;
+        Some(members.any(|member| !breaker.suppressing(member.destination, now)))
     }
 
     fn walk<'a>(

@@ -839,6 +839,8 @@ pub struct Received {
     pub frames: Vec<Vec<u8>>,
     /// A session's far side has ended.
     pub done: bool,
+    /// A WebSocket session (its messages are `frames`), not an HTTP request.
+    pub session: bool,
 }
 
 impl Received {
@@ -857,15 +859,15 @@ impl Received {
 
     /// Its envelope under the upstream route's template.
     fn envelope(&self, template: &str) -> Value {
-        let (path, query) = self.target.split_once('?').unwrap_or((&self.target, ""));
+        let (path, query) = self.target.split_once('?').unwrap_or((self.target.as_str(), ""));
         let route = route_params(template, path).unwrap_or_default();
-        if self.frames.is_empty() && self.method != "GET" {
+        if !self.session {
             envelope(route, query_object(query), body_member(&self.body), None)
         } else {
             let frames = self
                 .frames
                 .iter()
-                .map(|f| json::parse_value(f).unwrap_or_else(|_| Value::from(String::from_utf8_lossy(f).as_ref())))
+                .map(|f| json::parse_value(f).unwrap_or_else(|_| Value::from(String::from_utf8_lossy(f))))
                 .collect();
             envelope(route, query_object(query), None, Some(frames))
         }
@@ -1125,6 +1127,7 @@ fn read_request(conn: &mut TcpStream) -> Option<Received> {
         body,
         frames: Vec::new(),
         done: true,
+        session: false,
     })
 }
 
@@ -1233,6 +1236,7 @@ async fn serve_ws(
             body: Vec::new(),
             frames: Vec::new(),
             done: false,
+            session: true,
         });
         all.len() - 1
     };
@@ -1429,7 +1433,7 @@ pub fn upstream_request_valid(
                 ),
             ));
         }
-        let messages: Vec<Value> = if request.frames.is_empty() {
+        let messages: Vec<Value> = if !request.session {
             match json::parse_value(&request.body) {
                 Ok(body) => vec![body],
                 Err(_) if request.body.is_empty() && request.method == "GET" => Vec::new(),
@@ -1474,20 +1478,26 @@ pub struct AnswerExpect {
     pub content_type: Option<String>,
 }
 
+/// The messages of one side of an answer, and the kind of message its document defines them as.
+#[derive(Debug, Clone, Copy)]
+pub struct Messages<'a> {
+    pub items: &'a [Value],
+    pub kind: MessageKind,
+}
+
 /// CHECK 3. The scripted upstream answer is the upstream's documented answer (a bad case if
 /// not); the status, content type and every message the caller read are the caller's.
 pub fn answer_valid(
     shapes: &Shapes,
     cell: &Cell,
-    scripted: &[Value],
-    scripted_kind: MessageKind,
+    scripted: Messages<'_>,
     read: &Answered,
     expect: &AnswerExpect,
-    read_messages: &[Value],
-    read_kind: MessageKind,
+    caller_read: Messages<'_>,
 ) -> Vec<Fault> {
+    let (scripted_kind, read_kind) = (scripted.kind, caller_read.kind);
     let mut faults = Vec::new();
-    for message in scripted {
+    for message in scripted.items {
         if let Err(why) = shapes.check(&cell.upstream, &cell.op, scripted_kind, message) {
             faults.push(Fault::case(
                 3,
@@ -1516,7 +1526,7 @@ pub fn answer_valid(
             ));
         }
     }
-    for message in read_messages {
+    for message in caller_read.items {
         if let Err(why) = shapes.check(&cell.caller, &cell.op, read_kind, message) {
             faults.push(Fault::product(
                 3,
@@ -1540,22 +1550,37 @@ fn fact_value<'v>(env: &'v Value, pointer: &str) -> Option<&'v Value> {
     json::pointer(env, pointer)
 }
 
+/// One exchange as check 4 sees it: the four envelopes and what the unit left behind.
+#[derive(Debug, Clone, Copy)]
+pub struct Exchange<'a> {
+    /// The request the caller sent.
+    pub caller_env: &'a Value,
+    /// The request the far end received (none when it was never dialled).
+    pub upstream_env: Option<&'a Value>,
+    /// The answer the far end was scripted to send.
+    pub scripted_env: &'a Value,
+    /// The answer the caller read (none when it was not one).
+    pub answer_env: Option<&'a Value>,
+    /// The audit rows of the actions the case's drops name.
+    pub audit: &'a [Value],
+    /// The unit's id (`X-Request-Id`), which an audit row names.
+    pub unit: Option<&'a str>,
+}
+
 /// CHECK 4, a served row. The fact table both ways: every fact of the source sits at the
 /// destination's pointer with the destination's value (carried), or is named dropped for the pair
 /// with its documentation line and audited; no caller leaf is uncovered (the case is incomplete);
 /// no upstream leaf is unexplained by a carried fact or a `set` entry (invented). Answer facts are
 /// held on whole rows (a stream's content is check 5's).
-#[allow(clippy::too_many_arguments)]
-pub fn semantics(
-    cell: &Cell,
-    case: &Case,
-    caller_env: &Value,
-    upstream_env: Option<&Value>,
-    scripted_env: &Value,
-    answer_env: Option<&Value>,
-    audit: &[Value],
-    unit: Option<&str>,
-) -> Vec<Fault> {
+pub fn semantics(cell: &Cell, case: &Case, seen: &Exchange<'_>) -> Vec<Fault> {
+    let Exchange {
+        caller_env,
+        upstream_env,
+        scripted_env,
+        answer_env,
+        audit,
+        unit,
+    } = *seen;
     let (c, u) = (cell.caller.as_str(), cell.upstream.as_str());
     let mut faults = Vec::new();
     let mut explained: Vec<String> = case
@@ -1564,7 +1589,7 @@ pub fn semantics(
         .map(|entries| entries.iter().map(|e| e.at.clone()).collect())
         .unwrap_or_default();
     let mut caller_cover: Vec<String> = Vec::new();
-    let mut dropped_check = |fact: &str, faults: &mut Vec<Fault>| match case.dropped_for(fact, c, u) {
+    let dropped_check = |fact: &str, faults: &mut Vec<Fault>| match case.dropped_for(fact, c, u) {
         None => faults.push(Fault::product(
             4,
             format!("fact `{fact}` has no place in {u} and the case does not name it dropped: a silent drop"),
@@ -1698,19 +1723,30 @@ pub fn classes(record: &Value) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
+/// What a request left behind: how often the far ends were dialled, the key's sealed records and
+/// the audit rows read for its unit.
+#[derive(Debug, Clone, Copy)]
+pub struct Aftermath<'a> {
+    pub dialled: usize,
+    pub records: &'a [Value],
+    pub audit: &'a [Value],
+}
+
 /// CHECK 4, a refused row. The documented status and error in the caller's error shape, nothing
 /// dialled, no unit billed, the documented audit action.
-#[allow(clippy::too_many_arguments)]
 pub fn refusal_holds(
     shapes: &Shapes,
     cell: &Cell,
     refusal: &Refusal,
     read: &Answered,
     error_at: Option<&ErrorAt>,
-    dialled: usize,
-    records: &[Value],
-    audit: &[Value],
+    after: &Aftermath<'_>,
 ) -> Vec<Fault> {
+    let Aftermath {
+        dialled,
+        records,
+        audit,
+    } = *after;
     let mut faults = Vec::new();
     if read.status != refusal.status {
         faults.push(Fault::product(
@@ -1981,7 +2017,7 @@ fn outgoing(side: &Value, transport: Transport) -> Result<Outgoing, String> {
         .as_str()
         .unwrap_or(if transport == Transport::Ws { "GET" } else { "POST" })
         .to_owned();
-    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+    let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
     let route = match side["route"].as_str() {
         None => Map::new(),
         Some(template) => route_params(template, path)
@@ -2159,6 +2195,9 @@ enum Run {
     Refused,
 }
 
+/// A key's AWS credential: its access key id and secret access key.
+type SigV4Key = (String, String);
+
 /// A plane's booted node, its far ends and what the runs so far have taught the later ones.
 struct Matrix<'t> {
     plane: String,
@@ -2221,7 +2260,7 @@ impl<'t> Matrix<'t> {
         }
     }
 
-    fn mint(&self, sigv4: bool) -> Result<(Key, Option<super::SigV4Key>), String> {
+    fn mint(&self, sigv4: bool) -> Result<(Key, Option<SigV4Key>), String> {
         let n = self.keys.fetch_add(1, Ordering::Relaxed);
         let name = format!("xdialect-{}-{n}", self.plane);
         if sigv4 {
@@ -2283,13 +2322,13 @@ impl<'t> Matrix<'t> {
         transport: Transport,
         out: &Outgoing,
         key: &Key,
-        signer: Option<&super::SigV4Key>,
+        signer: Option<&SigV4Key>,
         sigv4: &Value,
     ) -> Result<Answered, String> {
         let mut headers = out.headers.clone();
         match (transport, signer) {
             (Transport::SigV4, Some((akid, secret))) => {
-                let (path, query) = out.target.split_once('?').unwrap_or((&out.target, ""));
+                let (path, query) = out.target.split_once('?').unwrap_or((out.target.as_str(), ""));
                 let signing = super::SigV4 {
                     akid: akid.clone(),
                     secret: secret.clone(),
@@ -2339,7 +2378,8 @@ impl<'t> Matrix<'t> {
 
     /// Run one cell; its faults, deduplicated.
     fn cell(&mut self, cell: &Cell) -> Vec<Fault> {
-        let case = &self.table.cases[&cell.case];
+        let table: &'t Table = self.table;
+        let case = &table.cases[&cell.case];
         let caller = expand(&case.caller[&cell.caller], cell);
         let upstream = expand(&case.upstream[&cell.upstream], cell);
         let runs: Vec<Run> = match (&cell.expect, cell.mode) {
@@ -2362,9 +2402,9 @@ impl<'t> Matrix<'t> {
         faults
     }
 
-    #[allow(clippy::too_many_lines)]
     fn run(&mut self, cell: &Cell, case: &Case, caller: &Value, upstream: &Value, run: Run) -> Vec<Fault> {
-        let shapes = &self.table.shapes;
+        let table: &'t Table = self.table;
+        let shapes = &table.shapes;
         let mode = cell.mode.word();
         let (caller_transport, upstream_transport) =
             match (transport(caller, false), transport(upstream, true)) {
@@ -2505,7 +2545,18 @@ impl<'t> Matrix<'t> {
             });
             let actions: BTreeSet<String> = refusal.audit.iter().cloned().collect();
             let audit = self.audit(&actions, unit.as_deref());
-            faults.extend(refusal_holds(shapes, cell, refusal, &read, error_at.as_ref(), dialled, &records, &audit));
+            faults.extend(refusal_holds(
+                shapes,
+                cell,
+                refusal,
+                &read,
+                error_at.as_ref(),
+                &Aftermath {
+                    dialled,
+                    records: &records,
+                    audit: &audit,
+                },
+            ));
             return faults;
         }
         let route = route.expect("a served run has its upstream route");
@@ -2557,7 +2608,20 @@ impl<'t> Matrix<'t> {
             }
         };
         if run != Run::Failing {
-            faults.extend(answer_valid(shapes, cell, &scripted_messages, scripted_kind, &read, &expect, &read_messages, read_kind));
+            faults.extend(answer_valid(
+                shapes,
+                cell,
+                Messages {
+                    items: &scripted_messages,
+                    kind: scripted_kind,
+                },
+                &read,
+                &expect,
+                Messages {
+                    items: &read_messages,
+                    kind: read_kind,
+                },
+            ));
         }
 
         // Check 4: the fact table.
@@ -2573,12 +2637,14 @@ impl<'t> Matrix<'t> {
             faults.extend(semantics(
                 cell,
                 case,
-                &out.envelope,
-                upstream_env.as_ref(),
-                &scripted_env,
-                answer_env.as_ref(),
-                &audit,
-                unit.as_deref(),
+                &Exchange {
+                    caller_env: &out.envelope,
+                    upstream_env: upstream_env.as_ref(),
+                    scripted_env: &scripted_env,
+                    answer_env: answer_env.as_ref(),
+                    audit: &audit,
+                    unit: unit.as_deref(),
+                },
             ));
         }
 
@@ -2593,13 +2659,16 @@ impl<'t> Matrix<'t> {
                 }
             }
             (Some(Ok(expect_stream)), _) => {
-                faults.extend(stream_holds(
-                    run == Run::Failing,
-                    expect_stream,
-                    &read,
-                    upstream_content.as_deref().unwrap_or_default(),
-                    self.whole_content.get(&pair).map(String::as_str),
-                ));
+                // Without the upstream's content pointer the case is already reported bad.
+                if let Some(sent) = &upstream_content {
+                    faults.extend(stream_holds(
+                        run == Run::Failing,
+                        expect_stream,
+                        &read,
+                        sent,
+                        self.whole_content.get(&pair).map(String::as_str),
+                    ));
+                }
             }
             _ => {}
         }

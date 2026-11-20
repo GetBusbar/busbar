@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! WP1-GAP-plane-sections r3 section 2.2/2.7 and A-C2: a top-level key is a core section, or the
-//! section of an admitted plane instance (carried raw under its instance name), or refused.
+//! section of an admitted plane instance (written under its root term, carried raw under its
+//! instance name), or refused.
 
 use super::*;
 use crate::config::grammar::{Item, ItemKind, Standing};
@@ -114,13 +115,37 @@ fn a_section_hook_reference_is_judged_against_the_top_level_hooks() {
     );
 }
 
+/// DESIGN-REFINE G2: a plane's top-level key is its root term (images::with_http_instances records
+/// it); the instance name stays the instance's identity, which the section's bag and core's lifted
+/// pricing are keyed by, and is never a key.
 #[test]
-fn the_instance_name_parses_where_its_old_dev_key_is_refused() {
-    // The Section items are the admitted planes' instance names (images::with_http_instances),
-    // so a plane that declared `tools:` in 1.6.0-dev now answers to `mcp:` alone.
-    read(&format!("mcp:\n  a: 1\n{BASE}"), &["mcp"]).expect("the instance name parses");
-    let error = read(&format!("tools:\n  a: 1\n{BASE}"), &["mcp"])
-        .expect_err("the old dev key is refused")
+fn a_planes_section_is_read_under_its_root_term_not_its_instance_name() {
+    let keyed = grammar(&["mcp"]).with_section_keys([("tools".to_owned(), "mcp".to_owned())]);
+    let deploy = deploy_from_yaml_str(
+        &format!("tools:\n  greeting: hi\n  fees: {{ per_request: 3 }}\n{BASE}"),
+        &keyed,
+    )
+    .expect("the root term parses");
+    assert_eq!(
+        deploy.door_sections().get("mcp"),
+        Some(&yaml("greeting: hi")),
+        "the block reaches the instance's bag"
+    );
+    assert!(
+        deploy.plane_fees.contains_key("mcp"),
+        "lifted under the instance"
+    );
+    let error = deploy_from_yaml_str(&format!("mcp:\n  greeting: hi\n{BASE}"), &keyed)
+        .expect_err("the instance name is not a key")
         .to_string();
-    assert!(error.contains("plane sections are: mcp"), "{error}");
+    assert!(error.contains("unknown field `mcp`"), "{error}");
+    assert!(error.contains("plane sections are: tools"), "{error}");
+    assert!(error.contains("write its block under `tools:`"), "{error}");
+    let error = deploy_from_yaml_str(&format!("tools:\n  fees: 3\n{BASE}"), &keyed)
+        .expect_err("a malformed lifted word is refused")
+        .to_string();
+    assert!(
+        error.contains("tools.fees"),
+        "named under the written key: {error}"
+    );
 }

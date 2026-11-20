@@ -4,21 +4,23 @@
 //! The native section recognizer's kernel hook (WP1-GAP-plane-sections r3, section 2.2).
 //!
 //! A top-level key is a core section ([`core_keys`], taken from `DeployCfg`'s own typed parse,
-//! never literals), or the section of an admitted plane instance, or refused. The instance names
-//! arrive as the grammar's [`ItemKind::Section`] items, which the root fills from the loader's
-//! `plane_sections`. Reading them runs no plugin code. Nothing here consults the legacy plane
-//! declaration registry.
+//! never literals), or the section of an admitted plane instance, or refused. A plane's section
+//! is written under its root term ([`section_key`], DESIGN-REFINE G2); the instance name stays the
+//! instance's identity, which every reader of a recognized section is keyed by. The instances
+//! arrive as the grammar's [`ItemKind::Section`] items and their keys as the grammar's section
+//! keys, which the root fills from the loader's `plane_sections`. Reading them runs no plugin
+//! code. Nothing here consults the legacy plane declaration registry.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use super::grammar::{Grammar, ItemKind};
 use super::DeployCfg;
 
-/// Instance names live as long as the process: they are admitted identities, a small set that a
-/// reload repeats, so each distinct name is interned once.
+/// Instance names and section keys live as long as the process: they come from admitted images,
+/// a small set that a reload repeats, so each distinct name is interned once.
 fn intern(name: &str) -> &'static str {
     static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
     let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -30,9 +32,20 @@ fn intern(name: &str) -> &'static str {
     leaked
 }
 
-/// The admitted plane instance names one read recognizes.
+/// The top-level key of a plane instance's section: the root term the plane states, else its
+/// instance name. A term that is a core section's key yields the instance name too: interim, for
+/// `pools`, until the core keys stop naming it (ROOT-TERM-CUT).
+#[must_use]
+pub fn section_key<'a>(root_term: Option<&'a str>, instance: &'a str) -> &'a str {
+    root_term
+        .filter(|term| !is_core_key(term))
+        .unwrap_or(instance)
+}
+
+/// The admitted plane sections one read recognizes: each top-level key, with the instance it is
+/// the section of.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct SectionNames(BTreeSet<&'static str>);
+pub(crate) struct SectionNames(BTreeMap<&'static str, &'static str>);
 
 impl SectionNames {
     pub(crate) fn of(grammar: &Grammar) -> Self {
@@ -41,30 +54,56 @@ impl SectionNames {
                 .items
                 .iter()
                 .filter(|item| item.kind == ItemKind::Section)
-                .map(|item| intern(&item.name))
+                .map(|item| {
+                    (
+                        intern(grammar.section_key_of(&item.name)),
+                        intern(&item.name),
+                    )
+                })
                 .collect(),
         )
     }
 
-    /// The interned key when `key` is an admitted instance name that no core section uses.
-    pub(crate) fn recognize(&self, key: &str) -> Option<&'static str> {
+    /// The interned `(key, instance)` when `key` is an admitted plane's section key that no core
+    /// section uses.
+    pub(crate) fn entry(&self, key: &str) -> Option<(&'static str, &'static str)> {
         if is_core_key(key) {
             return None;
         }
-        self.0.get(key).copied()
+        self.0
+            .get_key_value(key)
+            .map(|(key, instance)| (*key, *instance))
     }
 
-    /// Rule 3's sentence, appended to the unknown-field refusal.
+    /// The instance whose section `key` is, when no core section uses `key`.
+    pub(crate) fn recognize(&self, key: &str) -> Option<&'static str> {
+        self.entry(key).map(|(_, instance)| instance)
+    }
+
+    /// Rule 3's sentence, appended to the unknown-field refusal: the plane section keys, and for
+    /// an instance name written as a key, the key its block belongs under.
     pub(crate) fn refusal(&self, key: &str) -> String {
         let names = if self.0.is_empty() {
             "(none)".to_owned()
         } else {
-            self.0.iter().copied().collect::<Vec<_>>().join(", ")
+            self.0.keys().copied().collect::<Vec<_>>().join(", ")
         };
-        format!(
+        let mut sentence = format!(
             "`{key}` is not a core section and no admitted plane answers to it; plane sections \
              are: {names}"
-        )
+        );
+        if let Some(term) = self
+            .0
+            .iter()
+            .find(|(term, instance)| **instance == key && **term != key)
+            .map(|(term, _)| *term)
+        {
+            sentence.push_str(&format!(
+                "; `{key}` is the instance name of the plane whose section is `{term}:`: write \
+                 its block under `{term}:`"
+            ));
+        }
+        sentence
     }
 }
 
@@ -182,6 +221,17 @@ mod tests {
         let grammar = Grammar::empty().with_http_instances(["mcp".to_owned()]);
         assert!(grammar.serves_http("mcp"));
         assert!(!grammar.serves_http("decisions"));
+    }
+
+    #[test]
+    fn a_section_key_is_the_root_term_else_the_instance_name() {
+        assert_eq!(section_key(Some("tools"), "mcp"), "tools");
+        assert_eq!(section_key(None, "acme-plane"), "acme-plane");
+        assert_eq!(
+            section_key(Some("listen"), "llm"),
+            "llm",
+            "a term that is a core key is not taken"
+        );
     }
 
     #[test]

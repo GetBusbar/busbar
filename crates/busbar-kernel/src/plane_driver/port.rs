@@ -34,7 +34,7 @@ use super::port_intents::{IntentHost, Namespace, Resolver};
 use super::port_money::PortMoney;
 use super::port_routes::{admin_hydrate, recovery_request, recovery_route, Mounted, PortRoutes};
 use super::port_serve::{AuditOnly, Books, Ran, SessionRun, UnitBooks};
-use super::port_session::{ClientSink, Effects, SessionError, ToClient};
+use super::port_session::{hand_out, ClientSink, Effects, SessionError, ToClient};
 
 use super::AuditSink;
 use crate::push::StorePushQueue;
@@ -1574,14 +1574,18 @@ async fn serve_session(
     };
     if route.catalog {
         // A ROUTE_CATALOG route lists the granted members of its walk kind: the plane renders core's list in its
-        // dialect, no session runs.
+        // dialect, no session runs. The rendered answer goes where a session's would: to the route
+        // layer's client sink when it gave one (it waits for the head there), else into `Ran`.
         let mut names: smallvec::SmallVec<[&str; 32]> = smallvec::SmallVec::new();
         names.extend(models.iter().map(String::as_str));
         return match catalog(port, &req, &names, &effects) {
-            Ok(client) => Ok(Served::Ran(Ran {
-                client,
-                ..Ran::default()
-            })),
+            Ok(mut client) => {
+                hand_out(&effects, &mut client).await;
+                Ok(Served::Ran(Ran {
+                    client,
+                    ..Ran::default()
+                }))
+            }
             Err(error) => Err(ServeError::Session(error)),
         };
     }
