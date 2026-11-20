@@ -219,7 +219,7 @@ impl Issuer {
             Err(_) => return IssuerVerdict::Unavailable,
         };
         let now = crate::shared::now_time();
-        if now >= issued.expires_at || issued.x5t_s256.is_some() {
+        if now >= issued.expires_at {
             return IssuerVerdict::Dead;
         }
         let bound = match (&issued.jkt, dpop_scheme) {

@@ -207,6 +207,8 @@ fn register_root() {
     root::linked::register_dropped(dropped);
 
     root::settings_public::install();
+    // A present rate card is judged against what the admitted plane images declared they bill.
+    busbar_kernel::config_validate::install_declared_units(root::migrate::declared_units);
     root::boot::bind_start_grammar();
 
     busbar_core_oauth2::install::<root::connector::AuthServerConns>();
