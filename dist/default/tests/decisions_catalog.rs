@@ -67,7 +67,7 @@ admin_require_mtls: false
 identity-providers:
   admin-tokens:
     module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+    settings: {{ sha256: "4606f820976e47173f48635169edd849304753124fea1ce83b559cf0163ebbb9" }}
 auth:
   chain:
     - keys
