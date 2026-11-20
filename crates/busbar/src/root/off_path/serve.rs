@@ -300,7 +300,7 @@ pub(crate) fn guest_refusal(listener: &str, refusal: busbar_kernel::guest::Guest
     let tail = match refusal {
         GuestRefusal::EqualPrecedence(pair) => format!(
             "{listener}: route conflict between {:?} {} {} and {:?} {} {}; both match at equal precedence. \
-             Assign one plane to a different socket using its ingress.listen configuration, or disable one conflicting plugin",
+             Disable one conflicting plugin",
             pair.0.claimant, methods(&pair.0), pair.0.route.path,
             pair.1.claimant, methods(&pair.1), pair.1.route.path
         ),
