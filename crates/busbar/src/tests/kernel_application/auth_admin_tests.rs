@@ -32,6 +32,8 @@ async fn serve(
     settings: serde_json::Map<String, serde_json::Value>,
     role_bindings: serde_json::Value,
 ) -> native_admin::ServedAdmin {
+    // The served deployment's own log lines reach the case's report (the isolated child's output).
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let (module, directory, store_settings) = crate::distribution::rig::actual_store(tag);
     assert!(
         store_settings.is_object(),
@@ -44,8 +46,9 @@ async fn serve(
         .expect("write the actual configured signing key");
     // The battery's identity provider is a loopback JWKS: the one allowance 1.6.0 has for a
     // private identity provider is the private-address refusal off (docs/configuration.md
-    // `outbound.block_private_addresses`). The data chain is `keys` alone (an empty chain is
-    // refused, and these cases judge the admin gate only). Every case serves on a multi-thread
+    // `outbound.block_private_addresses`). The data chain is the named open relay, granted
+    // nothing (`role_bindings.anonymous` absent: it reaches no kind); an empty chain is
+    // refused, and these cases judge the admin gate only. Every case serves on a multi-thread
     // runtime, as the binary does: a synchronous secret read (`auth.signing_key`) waits on it.
     let document = serde_json::json!({
         "providers": {},
@@ -54,7 +57,7 @@ async fn serve(
             (provider): { "module": oidc_module, "max_admin_scope": max_admin_scope, "settings": settings }
         },
         "auth": {
-            "chain": ["keys"], "admin_auth": [provider], "signing_key": { "file": signing },
+            "chain": ["anonymous"], "admin_auth": [provider], "signing_key": { "file": signing },
             "key_ttl": "1h",
             "role_bindings": role_bindings
         },
