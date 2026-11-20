@@ -32,6 +32,9 @@ macro_rules! isolated {
             );
             return;
         }
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .try_init();
     };
     ($child:expr, $witness:expr, witness = $noun:literal) => {
         if std::env::var_os($child).is_none() {
@@ -48,6 +51,9 @@ macro_rules! isolated {
             );
             return;
         }
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .try_init();
     };
 }
 
