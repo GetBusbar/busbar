@@ -43,7 +43,7 @@ cannot load on the new ABI.
 
 Invalid JSON, duplicate JSON keys, unsupported versions, an oversized file (over 64 MiB) or
 an unreadable selected file refuses migration. Resolve the refusal or deliberately preserve
-and move aside the unwanted file before retrying. Do not use `--ignore-overlay` to bypass
+and move aside the unwanted file before retrying. Do not use `--config-only` to bypass
 settings that still need folding; it refuses an upgrade with such an overlay.
 
 ## Handoff and recovery
@@ -66,7 +66,7 @@ a folding copy exist, stop all writers and reconcile the snapshots; do not delet
 force progress. Preserve recovery files until the deployment and any rollback are verified.
 
 A stamped boot reads current YAML and the Store overlay, never the old file or its selector.
-`--safe-mode` is removed. After migration, `--ignore-overlay` reads the base configuration
+`--safe-mode` and `--ignore-overlay` are removed (usage errors naming `--config-only`). After migration, `--config-only` reads the base configuration
 alone and leaves the Store overlay intact; omit it to apply the stored configuration again.
 
 Preserve the existing signing-key reference and material, revocations, expiry, limits and
