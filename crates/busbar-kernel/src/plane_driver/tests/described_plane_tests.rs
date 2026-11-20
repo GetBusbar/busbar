@@ -4,7 +4,7 @@
 //! R19: an admitted plane image's describe is its row in the plane list, built from what the image
 //! stated and nothing core spells. Pure: no row is installed, so no other test's plane list moves.
 
-use super::{described_plane, DescribedPlane, PER_REQUEST, PER_SESSION};
+use super::{described_plane, BillableClass, DescribedPlane, PER_REQUEST, PER_SESSION};
 
 #[test]
 fn a_described_plane_s_row_is_built_from_its_describe_alone() {
@@ -12,7 +12,11 @@ fn a_described_plane_s_row_is_built_from_its_describe_alone() {
         instance: "probe-instance",
         section: "widgets",
         kinds: &["widget_server", "widget"],
-        classes: &["calls", "bytes", PER_REQUEST],
+        classes: &[
+            ("calls", "count"),
+            ("bytes", "byte"),
+            (PER_REQUEST, "count"),
+        ],
         legacy: false,
     });
     assert_eq!(decl.key, "probe-instance");
@@ -24,9 +28,23 @@ fn a_described_plane_s_row_is_built_from_its_describe_alone() {
         "one registration is named by the plane's first declared kind"
     );
     assert_eq!(decl.fee_units, [PER_REQUEST]);
-    assert!(
-        decl.billable_classes.is_empty(),
-        "the declared money is judged from the describe once, not again from the row"
+    assert_eq!(
+        decl.billable_classes,
+        [
+            BillableClass {
+                class: "calls",
+                family: "count"
+            },
+            BillableClass {
+                class: "bytes",
+                family: "byte"
+            },
+            BillableClass {
+                class: PER_REQUEST,
+                family: "count"
+            },
+        ],
+        "every declared usage class is billable, in declared order, with its unit family"
     );
     assert!(!decl.fallback);
     assert!(decl.door.is_none());
@@ -43,7 +61,7 @@ fn the_plane_declaring_legacy_names_is_the_fallback_and_a_kindless_one_is_named_
         instance: "probe-legacy",
         section: "probe-legacy",
         kinds: &[],
-        classes: &[PER_SESSION, PER_REQUEST],
+        classes: &[(PER_SESSION, "count"), (PER_REQUEST, "count")],
         legacy: true,
     });
     assert!(decl.fallback);
