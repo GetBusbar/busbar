@@ -33,7 +33,7 @@ fn an_answered_request_is_delivered_whole_and_its_record_states_the_body_bytes()
     let upstream = Scripted::start(200, &chat_answer(7, 5));
     let gate = Scripted::start(200, &abstain());
     let node = llm("whole", &upstream, Some(&gate)).boot();
-    let key = node.mint(&json!({ "name": "e2e-whole" }));
+    let key = node.mint(&json!({ "name": "e2e-whole", "allowed_pools": ["*"] }));
 
     let reply = post_json(node.data, "/v1/chat/completions", &key.token, CHAT);
 
@@ -196,7 +196,8 @@ fn a_caller_that_goes_away_mid_body_is_recorded_part_and_its_unit_settles() {
         )
         .section("groups:\n  one-at-a-time:\n    limits:\n      - { concurrent: 1 }\n")
         .boot();
-    let key = node.mint(&json!({ "name": "e2e-part", "group": "one-at-a-time" }));
+    let key =
+        node.mint(&json!({ "name": "e2e-part", "group": "one-at-a-time", "allowed_pools": ["*"] }));
 
     let stream = open_stream(node.data, &key.token);
     // While that answer is in flight the key's one slot is taken: the unit is open.
