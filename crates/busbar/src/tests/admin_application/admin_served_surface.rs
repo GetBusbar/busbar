@@ -1785,16 +1785,8 @@ fn overlay_reset_doc_row_matches_the_section_set() {
 fn rate_limit_doc_table_matches_classifier() {
     use busbar_kernel::ratelimit::{classify_mutation, MutationClass};
     crate::dist_root_install::install();
-    let loop_verbs: BTreeSet<&'static str> = busbar_core_admin::verb::NEW_VERBS
-        .iter()
-        .chain(busbar_core_admin::verb::LEDGER_VERBS)
-        .chain(busbar_core_admin::verb::AUDIT_VERBS)
-        .filter_map(|v| busbar_core_admin::verb::verb_name(*v))
-        .collect();
-    let answered_by_loop = |method: &str, rel: &str| {
-        busbar_core_admin::admin_codec::verbs::resolve(method, &format!("{ADMIN_PREFIX}{rel}"))
-            .is_some_and(|row| loop_verbs.contains(row.verb))
-    };
+    // Every served mutation passes the kernel admin gate, which spends the budget
+    // `classify_mutation` names before any handler (or the verb loop) answers.
     let row = ADMIN_API_DOC
         .lines()
         .find(|l| l.trim_start().starts_with("| config | 10/min |"))
