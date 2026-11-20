@@ -325,6 +325,10 @@ impl std::fmt::Debug for Output {
     }
 }
 
+/// An idle release was asked of storage that still holds what an answer put in it: nothing was let go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Held;
+
 /// A callback action or scratch array. Its actual backing retires before its allocation credit.
 #[derive(Debug)]
 pub struct Items<T> {
