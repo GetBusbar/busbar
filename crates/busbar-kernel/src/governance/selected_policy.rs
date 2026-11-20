@@ -483,6 +483,7 @@ fn compatible_definition(
         command,
         tls,
         auth,
+        insecure_transport,
     } = original;
     let UpstreamTls {
         pin_spki,
@@ -493,6 +494,7 @@ fn compatible_definition(
         && allow_private == &current.allow_private
         && url == &current.url
         && auth == &current.auth
+        && insecure_transport == &current.insecure_transport
         && pin_spki == &current.tls.pin_spki
         && client_identity == &current.tls.client_identity
         && match (trust, &current.tls.trust) {

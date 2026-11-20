@@ -541,6 +541,7 @@ fn command_registration_retains_the_real_definition_without_a_url_walk() {
         name: "command".into(),
         resource: None,
         allow_private: false,
+        insecure_transport: None,
         url: None,
         command: Some(StdioCommand {
             argv: vec!["/usr/bin/true".into()],

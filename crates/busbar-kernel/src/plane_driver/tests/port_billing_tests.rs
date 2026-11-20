@@ -441,6 +441,7 @@ mod routed {
             name: name.into(),
             resource: None,
             allow_private: false,
+            insecure_transport: None,
             url: Some("https://upstream.example".into()),
             command: None,
             tls: UpstreamTls {

@@ -299,6 +299,9 @@ pub struct Deployment {
     /// Providers reached only by a non-llm plane (decisions): `error_map` is the llm plane's key,
     /// and no reached image owns it for these, so it is not written.
     non_llm: Vec<String>,
+    /// Keys written under a provider's `providers.<name>` entry in config.yaml beside its credential (the
+    /// operator's own keys, e.g. its `insecure_transport`), by name, as YAML lines indented under the entry.
+    provider_keys: Vec<(String, String)>,
     identities: String,
     sections: String,
     env: Vec<(String, String)>,
@@ -331,6 +334,7 @@ impl Deployment {
             providers: Vec::new(),
             keyless: Vec::new(),
             non_llm: Vec::new(),
+            provider_keys: Vec::new(),
             identities: String::new(),
             sections: String::new(),
             env: Vec::new(),
@@ -374,6 +378,13 @@ impl Deployment {
     pub fn keyless_provider(mut self, name: &str, protocol: &str, base_url: &str) -> Deployment {
         self.keyless.push(name.to_owned());
         self.provider(name, protocol, base_url)
+    }
+
+    /// One more key of provider `name`'s `providers.<name>` entry in config.yaml, as one flow-YAML line
+    /// (`insecure_transport: { accept: plaintext, reason: "..." }`): what the operator's document states for it.
+    pub fn provider_key(mut self, name: &str, line: &str) -> Deployment {
+        self.provider_keys.push((name.to_owned(), line.to_owned()));
+        self
     }
 
     /// One more `identity-providers` entry: its name and its definition as flow YAML.
@@ -493,6 +504,9 @@ impl Deployment {
                 keyed.push_str(&format!(
                     "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n{auth}"
                 ));
+            }
+            for (_, line) in self.provider_keys.iter().filter(|(of, _)| of == name) {
+                keyed.push_str(&format!("    {line}\n"));
             }
         }
         if catalog.is_empty() {
