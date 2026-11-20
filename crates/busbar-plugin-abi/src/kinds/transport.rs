@@ -355,7 +355,8 @@ crate::kind! {
         /// Transport 2.0: `emit`'s `pieces` is a **set**. Either a non-empty subset of E_HEAD, E_BODY,
         /// E_TRAILERS, E_END, which the transport takes in exactly that order, with one entry of `parts` per
         /// piece present, in that order (E_END's entry is empty); or exactly one of E_RESET (no entry),
-        /// E_REFUSE (one entry: the text), E_CLOSE (no entry), E_CONSUMED (no entry). Anything else is
+        /// E_REFUSE (one entry: the text), E_CLOSE (no entry), E_CONSUMED (no entry), E_IDLE (no entry;
+        /// only to an image that stated D_IDLE). Anything else is
         /// REFUSED R_INVALID. The engine sends pieces together only when nothing is withheld (L8), so a small
         /// answer is one call where it was three. `arg` is E_BODY's MSG_* flags when E_BODY is in the set,
         /// else E_HEAD's SH_* flags; E_END in a set that has E_HEAD is what SH_END_STREAM said. For E_RESET
