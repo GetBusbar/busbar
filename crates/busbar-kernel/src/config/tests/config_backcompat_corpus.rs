@@ -62,6 +62,8 @@ fn corpus_plane() -> crate::plane_driver::provider_catalog::ProviderPlane {
         image: "busbar-plane-llm".into(),
         dialects: ["proto-a".into()].into(),
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
+        member_paths: Vec::new(),
+        group_paths: Vec::new(),
     }
 }
 

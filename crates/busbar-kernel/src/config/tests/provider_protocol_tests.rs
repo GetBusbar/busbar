@@ -17,6 +17,8 @@ fn plane_declaring(dialects: &[&str]) -> ProviderPlane {
         image: "busbar-plane-llm".into(),
         dialects: dialects.iter().map(|d| (*d).to_owned()).collect(),
         schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+        member_paths: Vec::new(),
+        group_paths: Vec::new(),
     }
 }
 

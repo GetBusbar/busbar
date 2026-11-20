@@ -224,6 +224,8 @@ fn resolution_retains_the_catalog_from_this_reads_descriptors() {
             image: "admitted-plane".into(),
             dialects: ["wire".into()].into(),
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
+            member_paths: Vec::new(),
+            group_paths: Vec::new(),
         }]),
     );
     let mut deploy = config::deploy_from_yaml_str(

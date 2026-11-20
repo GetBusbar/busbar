@@ -1488,6 +1488,8 @@ mod native_route_plan {
             image: "actual-image".into(),
             dialects: ["wire".to_owned()].into(),
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
+            member_paths: Vec::new(),
+            group_paths: Vec::new(),
         }];
         let mut resolved = config::resolve_with_provider_planes(&deploy, &defs, &planes).unwrap();
         let plan = resolved.catalogs.remove("chat").unwrap();

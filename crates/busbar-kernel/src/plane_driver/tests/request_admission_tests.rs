@@ -177,6 +177,8 @@ fn catalog_routes_with(scope_kind: Option<Arc<str>>) -> RequestRoutes {
             image: "image".into(),
             dialects: ["wire".into()].into(),
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+            member_paths: Vec::new(),
+            group_paths: Vec::new(),
         }],
     )
     .unwrap();
