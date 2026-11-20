@@ -618,7 +618,7 @@
     "slug": "config-private-reach-retired",
     "title": "A registration still carries the retired per-registration private-address switch",
     "severity": "fatal",
-    "summary": "RETIRED. Nothing emits this code. A plane registration (an MCP server, an A2A agent) may set `allow_private`: core reads it as a boolean at the registration its plane declares and grants private reach to that registration's selected route alone, never to another registration, a provider, a request-supplied URL or a callback. A value that is not a boolean, or `allow_private` on a stdio registration, is refused naming the registration. `advanced.allow_destinations` was removed; a configuration that still carries it loads, the key is ignored and one warning line says so.",
+    "summary": "RETIRED. Nothing emits this code. A plane registration may set `allow_private`: core reads it as a boolean at the registration its plane declares and grants private reach to that registration's selected route alone, never to another registration, a provider, a request-supplied URL or a callback. A value that is not a boolean, or `allow_private` on a stdio registration, is refused naming the registration. `advanced.allow_destinations` was removed; a configuration that still carries it loads, the key is ignored and one warning line says so.",
     "action": "Nothing emits this code. Set `allow_private: true` only on the registration that must reach a private target; cloud metadata and the gateway's own listeners stay refused whatever is written.",
     "since": "1.6.0",
     "retired": false
@@ -1362,7 +1362,7 @@
     "slug": "usage-tap-unknown-protocol",
     "title": "Usage tap: unknown ingress protocol for a same-protocol 2xx body",
     "severity": "benign_recurring",
-    "summary": "The usage tap could not recognize the ingress protocol of a same-protocol 2xx body, so it bills 0 tokens for the request. Warned once per (protocol, reason); BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.",
+    "summary": "The usage tap could not recognize the ingress protocol of a same-protocol 2xx body, so it bills 0 units for the request. Warned once per (protocol, reason); BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.",
     "action": "None if the protocol is genuinely unmetered. If a metered dialect is billing 0 tokens, the protocol name is unexpected — check the route configuration and for a busbar update covering it.",
     "since": "1.6.0",
     "retired": false
@@ -1374,7 +1374,7 @@
     "slug": "usage-tap-bad-json",
     "title": "Usage tap: failed to parse a same-protocol 2xx body as JSON",
     "severity": "benign_recurring",
-    "summary": "The usage tap could not parse a same-protocol 2xx body as JSON, so it bills 0 tokens for the request. Warned once per (protocol, reason); the raw body is never logged (it may carry secrets). BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.",
+    "summary": "The usage tap could not parse a same-protocol 2xx body as JSON, so it bills 0 units for the request. Warned once per (protocol, reason); the raw body is never logged (it may carry secrets). BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.",
     "action": "None — self-heals per request. Sustained occurrence for one upstream means it is returning non-JSON 2xx bodies busbar cannot meter; investigate that upstream.",
     "since": "1.6.0",
     "retired": false
@@ -1386,8 +1386,8 @@
     "slug": "usage-tap-decode-failed",
     "title": "Usage tap: read_response failed to decode a same-protocol 2xx body",
     "severity": "benign_recurring",
-    "summary": "The usage tap's `read_response` could not decode a same-protocol 2xx body into the IR, so it bills 0 tokens for the request. Warned once per (protocol, reason); BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.",
-    "action": "None — self-heals per request. If a metered dialect bills 0 tokens repeatedly, the upstream's response shape may have changed; check for a busbar update covering it.",
+    "summary": "The usage tap's `read_response` could not decode a same-protocol 2xx body into the IR, so it bills 0 units for the request. Warned once per (protocol, reason); BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.",
+    "action": "None — self-heals per request. If a metered upstream bills 0 units repeatedly, the upstream's response shape may have changed; check for a busbar update covering it.",
     "since": "1.6.0",
     "retired": false
   },
@@ -1495,7 +1495,7 @@
     "title": "Plane breaker tripped (upstream target failing; dispatches fast-fail)",
     "severity": "actionable",
     "summary": "A plane target's circuit breaker transitioned Closed→Open because the upstream target is failing, so further dispatches fast-fail until the half-open probe recovers it. Names the specific target (every plane target shares one degenerate lane, so without this the operator would not learn WHICH server is down). Emitted once per logical trip, not per failure.",
-    "action": "Investigate the named plane target's health (the tool, agent, or server it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.",
+    "action": "Investigate the named plane target's health (the upstream it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.",
     "since": "1.6.0",
     "retired": false
   },
@@ -1758,7 +1758,7 @@
     "slug": "stateful-plane-ephemeral-store",
     "title": "Stateful plane on the in-memory store — plane task state is lost on restart",
     "severity": "actionable",
-    "summary": "busbar resolved the in-memory (ephemeral) store while a STATEFUL plane is configured — a plane subject (a tool, an agent, or a pool of them). Such planes carry per-task state that lives only in RAM with this store, so it is DROPPED on restart: a task that was mid-flight when the process restarts will break on its next request. Stateless planes are deliberately NOT warned — a restart costs them nothing, so warning there would be noise. This is a WARN, not a boot refusal: a durable store is opt-in and RAM is the convenience default.",
+    "summary": "busbar resolved the in-memory (ephemeral) store while a STATEFUL plane is configured — a plane subject (a registration or a group of them). Such planes carry per-task state that lives only in RAM with this store, so it is DROPPED on restart: a task that was mid-flight when the process restarts will break on its next request. Stateless planes are deliberately NOT warned — a restart costs them nothing, so warning there would be noise. This is a WARN, not a boot refusal: a durable store is opt-in and RAM is the convenience default.",
     "action": "Configure a durable store plugin so plane task state survives a restart. No action is needed if losing in-flight task state on restart is acceptable for this deployment.",
     "since": "1.6.0",
     "retired": false

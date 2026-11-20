@@ -78,6 +78,11 @@ pub(crate) struct CreateKeyReq {
     /// A mint issues at most one. Each issued credential is returned ONCE in the answer's `issued`.
     #[serde(default)]
     issue: Vec<String>,
+    /// The 1.5.5 spelling of `issue` (it named the one issued kind the deployment admits, answered
+    /// under 1.5.5's own field names). Kept so a 1.5.5 client keeps working until the declaring
+    /// auth plugin states its legacy spelling through the interface (NEEDS row, ARCH-E14).
+    #[serde(default)]
+    issue_aws_credential: bool,
     /// Make this key an ADMIN credential (ADMIN-API r5 section 2.1): a scope ceiling and the verbs
     /// held. Only a `full` principal may mint one, and an admin key carries no other grant.
     #[serde(default)]
@@ -105,8 +110,8 @@ impl CreateKeyReq {
         {
             return Err("audience must be a nonempty string");
         }
-        if self.audience.is_some() && !self.issue.is_empty() {
-            return Err("audience cannot be combined with issue");
+        if self.audience.is_some() && self.issues_credential() {
+            return Err("audience cannot be combined with an issued credential");
         }
         Ok(())
     }
@@ -126,7 +131,7 @@ impl CreateKeyReq {
         let mixed = self.group.is_some()
             || self.parent.is_some()
             || self.audience.is_some()
-            || !self.issue.is_empty()
+            || self.issues_credential()
             || has_plane_grants
             || self
                 .allowed_pools

@@ -40,9 +40,7 @@ fn book(instance: &str, entries: Vec<(&str, TrustEntry)>) -> TrustBook {
     let instance: Arc<str> = Arc::from(instance);
     book.admit(
         &instance,
-        entries
-            .into_iter()
-            .map(|(name, e)| (name.to_owned(), e)),
+        entries.into_iter().map(|(name, e)| (name.to_owned(), e)),
         [],
     );
     book
@@ -184,7 +182,10 @@ fn verify_step_a_quarantined_destination_is_refused() {
 #[test]
 fn verify_step_an_item_approval_verifies_the_destination_and_its_revocation_does_not() {
     let held = book("alpha", vec![("cp", entry(None, &[("t", "sha256:at")]))]);
-    assert_eq!(run(&held, &configured(&[]), "alpha", "cp", 0).0, Ok(Origin::Approved));
+    assert_eq!(
+        run(&held, &configured(&[]), "alpha", "cp", 0).0,
+        Ok(Origin::Approved)
+    );
 
     held.decide("alpha", "cp", Some("t"), Ruling::Revoke, None)
         .expect("the operator revokes the item");

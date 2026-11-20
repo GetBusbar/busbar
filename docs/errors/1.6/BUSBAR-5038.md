@@ -12,7 +12,7 @@ A plane target's circuit breaker transitioned Closed→Open because the upstream
 
 ## How to fix it
 
-Investigate the named plane target's health (the tool, agent, or server it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.
+Investigate the named plane target's health (the upstream it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.
 
 ---
 
