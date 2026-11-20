@@ -20,7 +20,11 @@ use super::min3_auth::AuthSet;
 /// Explicit no-auth and required canonical selections cannot be confused with failed lookup.
 pub(crate) enum Selection {
     None,
+    /// A catalog route: the auth instance its attempt key's provider binding resolved to.
     Required(AttemptKey),
+    /// A plane registration: the auth instance its `auth:` binding names (an operator instance, or
+    /// the implicit one core opened for its form, `upstreams::Declared::resolve_bindings`).
+    Instance(Box<str>),
 }
 
 pub(crate) struct SelectedRow {
@@ -114,16 +118,24 @@ pub(crate) fn prepare(
         namespace = namespace
             .checked_add(1)
             .ok_or("native credential namespace exhausted")?;
-        let credential = match row.selection {
-            Selection::None => SelectedCredential::None,
+        let named = match &row.selection {
+            Selection::None => None,
             Selection::Required(attempt) => {
                 if attempt.0 != key.plane {
                     return Err("native outbound attempt belongs to another plane".into());
                 }
-                let name = bindings
-                    .by_attempt
-                    .get(&attempt)
-                    .ok_or("required native outbound binding is absent")?;
+                Some(
+                    bindings
+                        .by_attempt
+                        .get(attempt)
+                        .ok_or("required native outbound binding is absent")?,
+                )
+            }
+            Selection::Instance(name) => Some(name),
+        };
+        let credential = match named {
+            None => SelectedCredential::None,
+            Some(name) => {
                 let opened = &auth
                     .get(name)
                     .ok_or("required native outbound instance is not open")?

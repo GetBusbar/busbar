@@ -53,27 +53,13 @@ pub fn configure_server_timing(enabled: bool) {
 /// [`ServerTiming::measure`] (`PlaneUnits::attempts`). A request that dispatched no upstream call
 /// reports its full processing time. W3C `dur` is milliseconds, written at µs precision.
 #[derive(Debug, Clone)]
-pub struct ServerTiming {
+struct ServerTiming {
     /// The request's one start reading of the node's monotonic clock, in nanoseconds.
     start_ns: u64,
     upstream_us: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl ServerTiming {
-    /// The header's name.
-    pub const HEADER: &'static str = HEADER_SERVER_TIMING;
-
-    /// The measurement for a request arriving now, or `None` when the header is off (configured
-    /// by [`configure_server_timing`]): nothing allocated, no clock read.
-    #[must_use]
-    pub fn start() -> Option<Self> {
-        SERVER_TIMING_ENABLED
-            .get()
-            .copied()
-            .unwrap_or(false)
-            .then(Self::now)
-    }
-
     fn now() -> Self {
         Self {
             start_ns: crate::store::monotonic_ns(),

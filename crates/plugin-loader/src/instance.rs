@@ -1247,6 +1247,44 @@ impl Registry {
         })
     }
 
+    /// 1.6 growth (`auth::tag::D_JUDGE_CREDENTIAL`): whether the admitted auth image `identity` states that its
+    /// `check` judges `style`'s credential at config time.
+    pub fn judges_credential(&self, identity: &str, style: &str) -> bool {
+        self.images.entries.iter().any(|e| {
+            e.described.kind == KindCode::Auth
+                && &*e.identity == identity
+                && e.described.items.iter().any(|(t, b)| {
+                    *t == busbar_plugin_abi::auth::tag::D_JUDGE_CREDENTIAL && b == style.as_bytes()
+                })
+        })
+    }
+
+    /// 1.6 growth, the pure config-time credential judgement (`--validate`): when the auth image `s.identity`
+    /// names states D_JUDGE_CREDENTIAL for `style`, one DRY_RUN `check` over `s`'s bag with every D_SECRET_PATH
+    /// node resolved through `refs` (bound as a D_REF_PATH node: the value as a JSON string, scrubbed from any
+    /// text the image answers). `Ok(true)`: the image judged and accepted it; `Ok(false)`: it states no such
+    /// item and was not called; `Err`: its refusal (`OpenError::Config` carries its text). Core reads nothing of
+    /// the credential; no instance is built and the check makes no Need.
+    pub fn judge_credential(
+        &self,
+        s: &InstanceSpec<'_>,
+        style: &str,
+        refs: &Arc<dyn RefSource>,
+    ) -> BoxFut<'_, Result<bool, OpenError>> {
+        let judged = self.judges_credential(s.identity, style);
+        let refs = Arc::clone(refs);
+        let owned = OwnedSpec::new(s);
+        Box::pin(async move {
+            if !judged {
+                return Ok(false);
+            }
+            let spec = owned.spec();
+            self.dry_run_with::<k::Auth>(&spec, &*refs, chains::Secrets::Resolved)
+                .await
+                .map(|_| true)
+        })
+    }
+
     /// Round 31 (owner ruling, §47): there is no `Registry::migrate`. The boot caller walks `BootPlan` (below) —
     /// 2a, 2b, 2c — calling `open_<kind>` for each step before the next step starts, identically for every plugin
     /// (257b: no plugin name, branch or table anywhere on this path), so every secret instance a store's open asks
@@ -1644,6 +1682,13 @@ impl Described {
         caller_upstreams: &[Box<str>],
         name: &str,
     ) -> Result<(), OpenError> {
+        if self.kind == KindCode::Export {
+            // The pull scopes core's metric producers declare, at each D_SCOPES_PATH (export only).
+            for p in self.paths(busbar_plugin_abi::export::tag::D_SCOPES_PATH) {
+                chains::set_at(v, p, producer_scopes(), name)?;
+            }
+            return Ok(());
+        }
         if self.kind != KindCode::Plane {
             return Ok(());
         }
@@ -1672,6 +1717,20 @@ impl Described {
         let frame = chains::frame(&self.items);
         crate::adapters::plane::decode_describe(Records::new(&frame), self.methods, self.facts).ok()
     }
+}
+
+/// The D_SCOPES_PATH value: `[{"scope": n, "path": "/.."}, ..]`, one per producer-declared pull scope.
+fn producer_scopes() -> json::Value {
+    let scopes = busbar_ports::export::PRODUCER_SCOPES
+        .iter()
+        .map(|s| {
+            let mut scope = json::Map::new();
+            scope.insert("scope", json::Value::from(s.scope));
+            scope.insert("path", json::Value::from(s.path));
+            json::Value::from(scope)
+        })
+        .collect::<Vec<json::Value>>();
+    json::Value::from(scopes)
 }
 
 /// Indices into the `instances` slice given to `boot_plan`, in execution order, with the r6 phase of each.
