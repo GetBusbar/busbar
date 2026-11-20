@@ -226,7 +226,7 @@ impl<S: AsyncWrite + Unpin> DeliveryIo<S> {
     /// Flush the connection by `deadline`, then tell the driver what its carrier reports: only after
     /// a flush that succeeded can an answer be `whole`.
     pub(super) async fn flush(&mut self, deadline: tokio::time::Instant) -> io::Result<()> {
-        let Self { io, delivery } = self;
+        let Self { io, delivery, .. } = self;
         let io = io.as_mut().expect("live writer");
         tokio::time::timeout_at(deadline, io.flush())
             .await
@@ -241,7 +241,7 @@ impl<S: AsyncWrite + Unpin> DeliveryIo<S> {
     /// Shut the connection's write side down by `deadline` (an `END_SHUTDOWN`, a graceful `CLOSE`):
     /// an answer that ends by closing is `whole` only once this succeeded.
     pub(super) async fn shut(&mut self, deadline: tokio::time::Instant) -> io::Result<()> {
-        let Self { io, delivery } = self;
+        let Self { io, delivery, .. } = self;
         let io = io.as_mut().expect("live writer");
         tokio::time::timeout_at(deadline, io.shutdown())
             .await
