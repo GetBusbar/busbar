@@ -408,6 +408,21 @@ fn the_report_gives_the_remedy_for_each_plaintext_root_listener() {
     assert!(lines.is_empty(), "{lines:?}");
 }
 
+/// UD-45: an upgrade from 1.5.5 says once that RUST_LOG is no longer read and names `log:` and
+/// `--log`; nothing in the document is rewritten for it.
+#[test]
+fn the_upgrade_report_says_once_where_the_log_filter_lives() {
+    let (text, _, report) = planned_plaintext("listen: 127.0.0.1:8080\n");
+    let lines: Vec<&String> = report
+        .iter()
+        .filter(|line| line.contains("RUST_LOG"))
+        .collect();
+    assert_eq!(lines, [&LOG_SURFACE_LINE.to_owned()], "{report:?}");
+    assert!(LOG_SURFACE_LINE.contains("`log: <filter>`"));
+    assert!(LOG_SURFACE_LINE.contains("--log"));
+    assert!(!text.contains("log:"), "{text}");
+}
+
 /// The planned text of `source` (a 1.5.5 config.yaml), that text parsed, and the plan's report.
 fn planned_plaintext(source: &str) -> (String, busbar_contract::yaml::Value, Vec<String>) {
     let scratch = Scratch::new();
