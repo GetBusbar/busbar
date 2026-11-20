@@ -441,7 +441,7 @@ async fn authenticated_route_preserves_request_and_runs_normal_verification() {
     assert_eq!(*plane.looked.lock().unwrap(), [true]);
     assert_eq!(
         asked(&request),
-        [format!("money DirectModel({MODEL:?})")],
+        [format!("money Named({MODEL:?})")],
         "the stored destination's walk was resolved and its money asked once"
     );
     assert_eq!(far.0, 0, "nothing is dialled before the money admits");
@@ -670,7 +670,7 @@ async fn authenticated_route_anonymous_caller_scoped_lookup_is_refused_and_a_ver
     assert_eq!(*plane.looked.lock().unwrap(), [true]);
     assert_eq!(
         asked(&request_alice),
-        [format!("money DirectModel({MODEL:?})")]
+        [format!("money Named({MODEL:?})")]
     );
 }
 
