@@ -82,8 +82,6 @@ identity-providers.*.module: string
 identity-providers.*.max_admin_scope: string
 identity-providers.*.token: any
 identity-providers.*.browser_login: struct, closed
-identity-providers.*.browser_login.client_secret: any
-identity-providers.*.browser_login.client_id: string
 identity-providers.*.browser_login.max_failures: integer
 identity-providers.*.browser_login.failure_window: string
 identity-providers.*.settings: any

@@ -653,14 +653,14 @@ fn whole_counts(
 pub enum LimitBlocked {
     /// A specific limit bucket blocked: the owning group, the metric (`requests` | `tokens` |
     /// `budget` | `concurrent`), the window word (`None` for the instantaneous `concurrent`
-    /// gauge), the pool scope (`Some` when a pool-qualified limit blocked - only that pool's
+    /// gauge), the scope value (`Some` when a scope-qualified limit blocked - only that scope's
     /// traffic is capped), and - for a windowed limit - the seconds until its window rolls
     /// (`None` for `total`, which never rolls).
     Limit {
         group: String,
         metric: &'static str,
         window: Option<&'static str>,
-        pool: Option<String>,
+        scope: Option<String>,
         /// For a BUDGET block whose limit declared `on_exhaust: downgrade`: the pool ingress
         /// should re-admit + dispatch through instead of refusing. `None` = block.
         downgrade_to: Option<String>,
