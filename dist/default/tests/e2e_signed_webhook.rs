@@ -230,7 +230,11 @@ fn a_chain_naming_the_webhook_signature_plugin_resolves_to_the_linked_row() {
     const TWILIO_SECRET_ENV: &str = "E2E_TWILIO_SIGNING_SECRET";
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let routes = format!("  routes:\n    \"{WEBHOOK_ROUTE}\": {{ auth_instances: [twilio] }}\n");
+    // Under `[anonymous]` an unrouted path is answered as no route (a keyed chain answers a caller
+    // with no credential the one 401 on every path, so route existence is never told): the
+    // guarded route's 401 is then the verifier's, and anonymous never stands in for it.
     let node = llm_with("webhook-signature-row", &upstream, None, &routes)
+        .chain("[anonymous]")
         .staged_image("auth", WEBHOOK_SIGNATURE_IMAGE)
         .identity(
             "twilio",
