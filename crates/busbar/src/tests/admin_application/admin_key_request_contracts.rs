@@ -559,7 +559,7 @@ async fn test_patch_key_enables_disables_and_validates_at_create_parity() {
     assert_eq!(body["code"].as_str(), Some("BUSBAR-8107"), "{body}");
     let error = &body["error"];
     assert_eq!(error["code"].as_str(), Some("conflict"), "{body}");
-    assert_eq!(error["reason"].as_str(), Some("state_conflict"), "{body}");
+    assert_eq!(error["reason"].as_str(), Some("key_revoked"), "{body}");
     assert_eq!(
         error["message"].as_str(),
         Some(
