@@ -40,6 +40,10 @@ const PER_CALL_BOUND: i128 = 8 * 1024 * 1024 / 40_000;
 /// 35 s.
 const SETTLE: Duration = Duration::from_secs(45);
 
+/// Connections the upstream has accepted, and how many of them are still open.
+static UPSTREAM_ACCEPTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static UPSTREAM_OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// The chat answer the upstream gives every call.
 const ANSWER: &str = r#"{"id":"chatcmpl-retained","object":"chat.completion","created":1,"model":"fixture-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#;
 
@@ -53,7 +57,16 @@ async fn kept_alive_upstream() -> String {
     let url = format!("http://{}", listener.local_addr().expect("its address"));
     tokio::spawn(async move {
         while let Ok((mut conn, _)) = listener.accept().await {
+            UPSTREAM_ACCEPTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            UPSTREAM_OPEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             tokio::spawn(async move {
+                struct Closed;
+                impl Drop for Closed {
+                    fn drop(&mut self) {
+                        UPSTREAM_OPEN.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                let _closed = Closed;
                 let mut buffered = Vec::new();
                 let mut chunk = [0u8; 4096];
                 loop {
@@ -184,7 +197,7 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
         format!(
         "settled: {settled} in {:?}, installed {}, lacking [terminal, line, journal, checkpoint, \
          fee, notary, physical] {:?}, terminal {}, open {}, journal {}, unsettled {}, last flush \
-         error {flushed:?}, live tasks {}",
+         error {flushed:?}, live tasks {}, upstream connections {} accepted, {} open",
         started.elapsed(),
         fixture.node.native_pending(),
         fixture.node.native_join_census(),
@@ -193,6 +206,8 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
         fixture.book.runtime_journal.pending_records(),
         governance.has_unsettled_persistence(),
         tokio::runtime::Handle::current().metrics().num_alive_tasks(),
+        UPSTREAM_ACCEPTED.load(std::sync::atomic::Ordering::Relaxed),
+        UPSTREAM_OPEN.load(std::sync::atomic::Ordering::Relaxed),
     );
     // The node's own pulses after the last settlement (audit queue, notary) run once more.
     tokio::time::sleep(Duration::from_millis(500)).await;
