@@ -4294,7 +4294,8 @@ impl KernelServices {
         Ran::Now(self.work_unbound(caller))
     }
 
-    fn work_resume(&self, caller: &Caller, unit: Option<u64>, handle: u64, _later: Later) -> Ran {
+    /// `work.resume`: bind `caller`'s handle `handle` to `unit`.
+    pub fn work_resume(&self, caller: &Caller, unit: Option<u64>, handle: u64, _later: Later) -> Ran {
         if self.facts(caller).is_none() {
             return Ran::Now(Stored::refused(NOT_ADMITTED));
         }
@@ -4313,7 +4314,8 @@ impl KernelServices {
         )
     }
 
-    fn verify_lookup(&self, caller: &Caller, key: &[u8], later: Later) -> Ran {
+    /// `verify.lookup`: `caller`'s own verify cache under `key`, single-flight.
+    pub fn verify_lookup(&self, caller: &Caller, key: &[u8], later: Later) -> Ran {
         if self.facts(caller).is_none() {
             return Ran::Now(Stored::refused(NOT_ADMITTED));
         }
