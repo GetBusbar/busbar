@@ -152,6 +152,9 @@ impl NativeListenerPlan {
                     &route_chains,
                     &served_core,
                 )?;
+                // A hook's child_dispatch grant names a plane, route and member this generation
+                // serves, or the generation is refused (DESIGN-REFINE section 23).
+                mounts.data.admit_child_grants(&app.hook_registry)?;
                 let guests = mounts.data.guests.clone();
                 // The projection must not omit a declared route merely because its verbs
                 // are unsupported by the actual HTTP mount. Assembly will check full masks.
