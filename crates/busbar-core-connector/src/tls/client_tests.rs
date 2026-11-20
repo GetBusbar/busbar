@@ -8,6 +8,7 @@ use crate::tls::Tls;
 use busbar_contract::crypto::testing::rcgen;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use tokio_util::compat::TokioAsyncReadCompatExt;
 
 /// The default trust is genuinely nothing decided — the whole basis for the byte-identity claim.
 #[test]
