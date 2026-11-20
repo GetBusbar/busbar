@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use busbar_contract::config::UpstreamCreds;
 use busbar_contract::json::{
-    self, JsonContainerTrait as _, JsonValueTrait as _, Map as JsonMap, Value as JsonValue,
+    self, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Map as JsonMap,
+    Value as JsonValue,
 };
 use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::yaml::{Value as YamlValue, ValueExt};
