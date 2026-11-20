@@ -87,10 +87,10 @@ fn die_list<T: std::fmt::Display>(head: &str, items: impl IntoIterator<Item = T>
     root::exit::exit(1);
 }
 
-const OPTION_IGNORE_OVERLAY: &str = "--ignore-overlay";
+const OPTION_CONFIG_ONLY: &str = "--config-only";
 
-fn ignore_overlay_requested(mut args: impl Iterator<Item = String>) -> bool {
-    args.any(|a| a == OPTION_IGNORE_OVERLAY)
+fn config_only_requested(mut args: impl Iterator<Item = String>) -> bool {
+    args.any(|a| a == OPTION_CONFIG_ONLY)
 }
 
 /// A store refusal preserves ordinary boot detail and redacts principal transitions.
@@ -480,7 +480,7 @@ async fn run(
     let providers_override = argv.providers.as_deref().map(std::path::PathBuf::from);
     let config_path =
         std::path::PathBuf::from(root::cli::resolve_config_path(argv.config.as_deref()));
-    let ignore_overlay = ignore_overlay_requested(std::env::args());
+    let ignore_overlay = config_only_requested(std::env::args());
     if ignore_overlay {
         busbar_kernel::appbuild::IGNORE_OVERLAY_FLAG
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -910,8 +910,8 @@ async fn run(
     if ignore_overlay {
         tracing::warn!(
             diag = %diagnostics::OVERLAY_IGNORED.banner(),
-            "IGNORE OVERLAY: config overlay NOT merged — running on base config.yaml/providers.yaml alone \
-             (the Store overlay is untouched; boot without --ignore-overlay to re-apply it)"
+            "CONFIG ONLY: config overlay NOT merged — running on base config.yaml/providers.yaml alone \
+             (the Store overlay is untouched; boot without --config-only to re-apply it)"
         );
     }
 

@@ -63,7 +63,7 @@ fn the_boot_worker_count_is_the_cores_this_process_may_use() {
 }
 
 #[test]
-fn ignore_overlay_requested_matches_the_exact_flag_only() {
+fn config_only_requested_matches_the_exact_flag_only() {
     for (arg, expected) in [
         ("--ignore-overlay", true),
         ("--safe-mode", false),
@@ -71,12 +71,12 @@ fn ignore_overlay_requested_matches_the_exact_flag_only() {
         ("--validate", false),
     ] {
         assert_eq!(
-            ignore_overlay_requested(vec!["busbar".to_string(), arg.to_string()].into_iter()),
+            config_only_requested(vec!["busbar".to_string(), arg.to_string()].into_iter()),
             expected,
             "{arg}"
         );
     }
-    assert!(!ignore_overlay_requested(std::iter::empty()));
+    assert!(!config_only_requested(std::iter::empty()));
 }
 
 #[test]

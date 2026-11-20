@@ -182,7 +182,7 @@ impl Argv {
                     Some(value) => argv
                         .words
                         .push(format!("{name}={}", value.to_string_lossy())),
-                    None if name == crate::OPTION_IGNORE_OVERLAY => argv.ignore_overlay = true,
+                    None if name == crate::OPTION_CONFIG_ONLY => argv.ignore_overlay = true,
                     None => {
                         if name.starts_with("-c=") {
                             argv.refusal
