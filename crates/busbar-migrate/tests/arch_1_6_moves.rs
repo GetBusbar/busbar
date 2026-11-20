@@ -655,3 +655,151 @@ fn unknown_legacy_column_refused() {
     );
     assert!(store.written.borrow().is_empty(), "nothing written");
 }
+
+// GS-3 (DESIGN-REFINE GRANT-SCOPE): no 1.5.5 key or binding changes what it can reach. Proven at tag
+// v1.5.5 (`crates/api/src/store.rs` `VirtualKey::scope_allowed`, pinned by
+// `scope_allowed_cross_kind_is_fail_closed`): an explicit list is exhaustive ACROSS ALL KINDS, so a
+// pool-restricted key or binding reached no other kind (and the only judged kind was `pool`,
+// `governance/mod.rs:804`). Every other kind is one 1.5.5 refused, so the upgrade writes no
+// `allowed_<kind>s: ["*"]` for any: a wildcard would widen access.
+
+const BINDINGS: &str = "\
+listen: 0.0.0.0:8080
+auth:
+  chain: [keys, sso]
+  role_bindings:
+    sso:
+      dev: { allowed_pools: [fast] }
+      ops: { group: g }
+store:
+  module: memory
+";
+
+/// The members of the binding at `role` that name a grant (`allowed_*`).
+fn grant_members<'v>(doc: &'v Value, role: &str) -> Vec<&'v str> {
+    at(doc, &["auth", "role_bindings", "sso", role])
+        .and_then(ValueExt::as_mapping)
+        .map(|pairs| {
+            pairs
+                .iter()
+                .filter_map(|(key, _)| key.as_str())
+                .filter(|key| key.starts_with("allowed_"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn scoped_binding_keeps_1_5_5_reach() {
+    let dir = Dir::new();
+    let path = dir.deployment(BINDINGS);
+    let facts = declared(&LEGACY);
+    let planned = plan(&Inputs::new(&path, &facts, &accept)).expect("plans");
+    let doc: Value = yaml::from_str(planned.planned()).expect("parses");
+    assert_eq!(
+        grant_members(&doc, "dev"),
+        ["allowed_pools"],
+        "no kind widened"
+    );
+    assert_eq!(
+        at(
+            &doc,
+            &["auth", "role_bindings", "sso", "dev", "allowed_pools"]
+        ),
+        Some(&yaml::from_str::<Value>("[fast]").unwrap())
+    );
+}
+
+#[test]
+fn unscoped_untouched() {
+    let dir = Dir::new();
+    let path = dir.deployment(BINDINGS);
+    let facts = declared(&LEGACY);
+    let planned = plan(&Inputs::new(&path, &facts, &accept)).expect("plans");
+    let doc: Value = yaml::from_str(planned.planned()).expect("parses");
+    assert!(
+        grant_members(&doc, "ops").is_empty(),
+        "an unscoped binding stays unscoped"
+    );
+}
+
+/// A kind no installed plane declares at the migration boot is never written, on a binding or on a
+/// stored key; neither is any kind 1.5.5 refused (all but the one each grant lists).
+#[test]
+fn kind_absent_at_migration_not_written() {
+    let dir = Dir::new();
+    let path = dir.deployment(BINDINGS);
+    let mut facts = declared(&LEGACY);
+    facts.moves.terms.push("later".to_owned());
+    let planned = plan(&Inputs::new(&path, &facts, &accept)).expect("plans");
+    assert!(
+        !planned.planned().contains("[\"*\"]") && !planned.planned().contains("['*']"),
+        "no wildcard written:\n{}",
+        planned.planned()
+    );
+}
+
+const KEY_NAMES: [&str; 12] = [
+    "id",
+    "name",
+    "key_group",
+    "allowed_pools",
+    "labels",
+    "enabled",
+    "generation_hash",
+    "created_at",
+    "updated_at",
+    "expires_at",
+    "deleted_at",
+    "revision",
+];
+
+fn key_row(id: &'static str, pools: Cell<'static>) -> Vec<Cell<'static>> {
+    vec![
+        Cell::Text(id),
+        Cell::Text("n"),
+        Cell::Null,
+        pools,
+        Cell::Text("{}"),
+        Cell::Int(1),
+        Cell::Text("h"),
+        Cell::Int(1),
+        Cell::Int(1),
+        Cell::Null,
+        Cell::Null,
+        Cell::Int(0),
+    ]
+}
+
+#[test]
+fn scoped_key_row_keeps_1_5_5_reach() {
+    let rows = [
+        key_row("vk_scoped", Cell::Text("[\"fast\"]")),
+        key_row("vk_open", Cell::Null),
+    ];
+    let store = import_role(1, "keys", &KEY_NAMES, &rows, false);
+    records::run_with(&store, &STAMPED, None).expect("converts");
+    let keys: BTreeMap<String, Option<Vec<(String, String)>>> = store
+        .written
+        .borrow()
+        .iter()
+        .filter_map(|native| match native {
+            Native::Key(key) => Some((
+                key.id.clone(),
+                key.allowed_scopes.as_ref().map(|scopes| {
+                    scopes
+                        .iter()
+                        .map(|s| (s.kind.clone(), s.value.clone()))
+                        .collect()
+                }),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        keys["vk_scoped"],
+        Some(vec![("pool".to_owned(), "fast".to_owned())]),
+        "the pool list only: no other kind written"
+    );
+    assert_eq!(keys["vk_open"], None, "an unscoped key stays unscoped");
+}
