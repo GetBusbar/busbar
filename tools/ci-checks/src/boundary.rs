@@ -218,7 +218,7 @@ pub(crate) fn listed_in(words: &[String], list: &BTreeMap<String, String>) -> Ve
     let mut masked = vec![false; words.len()];
     for compound in CORE_COMPOUNDS.iter().map(|c| normalize(c)) {
         for (start, end) in runs(words, |joined| joined == compound, compound.len()) {
-            masked[start..end].iter_mut().for_each(|m| *m = true);
+            masked[start..end].fill(true);
         }
     }
     let mut found = Vec::new();
@@ -241,8 +241,8 @@ fn runs(words: &[String], hit: impl Fn(&str) -> bool, cap: usize) -> Vec<(usize,
     let mut out = Vec::new();
     for start in 0..words.len() {
         let mut joined = String::new();
-        for end in start..words.len() {
-            joined.push_str(&words[end]);
+        for (end, word) in words.iter().enumerate().skip(start) {
+            joined.push_str(word);
             if joined.len() > cap {
                 break;
             }
@@ -1180,7 +1180,7 @@ pub(crate) fn scan_plugin_repo(repo: &Path, vocab: &Vocab) -> Outcome {
                 .iter()
                 .any(|p| stem == *p || stem.ends_with(&format!("_{p}")))
         });
-        let hits = match kind.as_str() {
+        let hits: Vec<(usize, String, &str)> = match kind.as_str() {
             "plane" if !payload => plane_auth_hits(&file)
                 .into_iter()
                 .map(|(line, note)| (line, note, "S7 planes-no-auth"))

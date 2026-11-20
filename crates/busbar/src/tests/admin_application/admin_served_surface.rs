@@ -106,6 +106,7 @@ impl Served {
         };
         let content_type = header("content-type");
         let request_id = header("x-request-id");
+        let etag = header("etag");
         let bytes = response.bytes().await.expect("the answer's body reads");
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let body = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
@@ -113,6 +114,7 @@ impl Served {
             status,
             content_type,
             request_id,
+            etag,
             text,
             body,
         }
@@ -1104,18 +1106,16 @@ async fn plugin_reload_reports_an_unrebuildable_disk_config() {
 
     let after = s.call("GET", "/config", None, None).await;
     let versions_after = s.call("GET", "/config/versions", None, None).await;
-    let etag = |path: &str, answer: &Answer| {
-        assert_eq!(answer.status, 200, "{path}: {}", answer.text);
-        answer.body.clone()
-    };
+    for read in [&after, &versions_before, &versions_after] {
+        assert_eq!(read.status, 200, "{}", read.text);
+    }
+    assert!(!before.etag.is_empty(), "the config read carries its ETag");
     assert_eq!(
-        etag("/config", &after)["config_version"],
-        etag("/config", &before)["config_version"],
+        after.etag, before.etag,
         "the refused reload installed no generation"
     );
     assert_eq!(
-        etag("/config/versions", &versions_after),
-        etag("/config/versions", &versions_before),
+        versions_after.body, versions_before.body,
         "the refused reload recorded no version"
     );
     s.finish();
