@@ -49,7 +49,6 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
