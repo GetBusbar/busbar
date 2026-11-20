@@ -332,6 +332,20 @@ impl PortBilling {
         })
     }
 
+    /// Caps one freshly opened unit's spend at `ceiling_micros` ([`PlaneMoney::limit_unit_spend`]): a
+    /// host-bound child's grant (`max_budget_micros`). Refused for a unit that is not open, already
+    /// capped or already spending, so a cap is never set late.
+    ///
+    /// # Errors
+    /// As [`PlaneMoney::limit_unit_spend`].
+    pub fn limit_spend(
+        &self,
+        unit: UnitKey,
+        ceiling_micros: u64,
+    ) -> Result<(), busbar_contract::caps::ReasonCode> {
+        self.money.limit_unit_spend(unit, ceiling_micros)
+    }
+
     /// Closes the unit once its answer is out: what the books left open is billed at `end`, the hold released.
     /// A second settlement of the same unit finds nothing open and does nothing.
     pub fn settle(&self, unit: UnitKey, end: UnitEnd) {
