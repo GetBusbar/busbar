@@ -139,6 +139,9 @@ pub struct SessionFacts {
     /// The request's deadline (its DATA binding's), where it has one: what the walk judges an attempt it
     /// drops unfinished by.
     pub deadline: Option<std::time::Instant>,
+    /// Where the walk notes its attempts for the unit's `busbar::request` summary
+    /// ([`super::timing::UnitSummary`]); `None` while the summary is off: the walk keeps none.
+    pub(crate) log: Option<AttemptLog>,
 }
 
 /// The production seam of `PortDriver::serve`: runs one session's walk. The seat holds it as a trait object, so this
@@ -276,13 +279,16 @@ struct Shared<'a, F: FarEnd> {
     picked: Owned<Option<Picked>>,
     /// The attempt in flight: its span, boundaries and note.
     attempt: Owned<Option<AttemptTiming>>,
-    /// The walk's attempt notes, kept only while the per-request summary is enabled.
+    /// Where the walk notes its attempts for the unit's summary: handed in ([`EgressWalk::log`])
+    /// only while the per-request summary is enabled.
     log: Option<AttemptLog>,
 }
 
 impl<F: FarEnd> Drop for Shared<'_, F> {
     fn drop(&mut self) {
-        self.end_walk();
+        // The walk is over: the attempt it left open ends ([`AttemptTiming`]'s drop judges how),
+        // its note joining the others for the unit's summary, which the unit emits as it ends.
+        drop(self.attempt.take());
     }
 }
 
@@ -294,16 +300,6 @@ struct Picked {
 }
 
 impl<F: FarEnd> Shared<'_, F> {
-    /// The walk is over: the attempt it left open ends ([`AttemptTiming`]'s drop judges how), and
-    /// the unit's summary lists every attempt it made.
-    fn end_walk(&mut self) {
-        drop(self.attempt.take());
-        if let Some(log) = &self.log {
-            let pool = self.names.with(|(_, pool)| pool.clone());
-            super::timing::summary(self.unit, pool.as_str(), log);
-        }
-    }
-
     /// Whether an attempt's span or its note records anything (below the hot-path level with the
     /// summary off, no clock is read for an attempt).
     fn recording(&self) -> bool {
@@ -504,7 +500,7 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
                 attempts: Owned::new(0),
                 picked: Owned::new(None),
                 attempt: Owned::new(None),
-                log: super::timing::summary_enabled().then(AttemptLog::default),
+                log: None,
             },
         }
     }
@@ -520,6 +516,14 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
     #[must_use]
     pub fn deadline(mut self, deadline: Option<std::time::Instant>) -> Self {
         self.shared.deadline = deadline;
+        self
+    }
+
+    /// Where the walk notes each attempt it makes for the unit's `busbar::request` summary;
+    /// `None` (the summary is off) keeps no note and reads no clock for one.
+    #[must_use]
+    pub(crate) fn log(mut self, log: Option<AttemptLog>) -> Self {
+        self.shared.log = log;
         self
     }
 
@@ -1431,7 +1435,8 @@ impl PortUpstream for PortEgress {
             };
             let mut walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
                 .unit(facts.unit.get())
-                .deadline(facts.deadline);
+                .deadline(facts.deadline)
+                .log(facts.log.clone());
             if let Some(pending) = &facts.pending {
                 walk = walk
                     .pending(Arc::clone(pending))
@@ -1471,7 +1476,8 @@ impl PortUpstream for PortEgress {
             };
             let mut walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
                 .unit(facts.unit.get())
-                .deadline(facts.deadline);
+                .deadline(facts.deadline)
+                .log(facts.log.clone());
             if let Some(pending) = &facts.pending {
                 walk = walk
                     .pending(Arc::clone(pending))

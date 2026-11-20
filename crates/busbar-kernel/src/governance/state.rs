@@ -938,7 +938,7 @@ impl GovState {
 
     /// [`Self::check_observation_admission`] over the budget chain the unit resolved once for
     /// its admission ([`crate::cost::CostModel::plan_chain`]), where it resolved one.
-    pub async fn check_observation_admission_on(
+    async fn check_observation_admission_on(
         &self,
         cost: &crate::cost::CostModel,
         key: &VirtualKey,
