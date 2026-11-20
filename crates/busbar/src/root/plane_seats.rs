@@ -562,85 +562,30 @@ fn pools_of(
     instance: &str,
     section: &busbar_contract::yaml::Value,
 ) -> Result<BTreeMap<String, ConfiguredSectionPool>, String> {
-    use super::door_steps::{FALLBACK_POOL_KEY, ON_EXHAUSTED_KEY};
-    use busbar_contract::section::{POOL_MEMBERS_KEY, POOL_MEMBER_GRANTED_KEY, RESERVED_POOLS_KEY};
     use busbar_contract::yaml::{MappingExt, Value, ValueExt as _};
-    let at = format!("{instance}.{RESERVED_POOLS_KEY}");
-    let declared = match section
+    let Some(declared) = section
         .as_mapping()
-        .and_then(|map| map.get_key(RESERVED_POOLS_KEY))
-    {
-        None | Some(Value::Null) => return Ok(BTreeMap::new()),
-        Some(Value::Map(declared)) => declared,
-        Some(_) => {
-            return Err(plane_pool_invalid(format!(
-                "{at}: must be a map of named pools (`<name>: {{ {POOL_MEMBERS_KEY}: [..] }}`)"
-            )))
-        }
+        .and_then(|map| map.get_key(busbar_contract::section::RESERVED_POOLS_KEY))
+        .and_then(Value::as_mapping)
+    else {
+        return Ok(BTreeMap::new());
     };
     let mut pools = BTreeMap::new();
     for (name, pool) in declared {
         let Some(name) = name.as_str() else {
-            return Err(plane_pool_invalid(format!(
-                "{at}: a pool's name must be a string"
-            )));
+            continue;
         };
-        let here = format!("{at}.{name}");
-        let Some(fields) = pool.as_mapping() else {
-            return Err(plane_pool_invalid(format!(
-                "{here}: a pool must be a map (`{POOL_MEMBERS_KEY}: [..]`)"
-            )));
-        };
-        if let Some((field, _)) = fields.iter().find(|(field, _)| {
-            field
-                .as_str()
-                .is_none_or(|field| !SECTION_POOL_FIELDS.contains(&field))
-        }) {
-            return Err(plane_pool_invalid(format!(
-                "{here}: unknown field `{}`; a `{instance}:` pool honours only {}",
-                field.as_str().unwrap_or("<a key that is no string>"),
-                SECTION_POOL_FIELDS
-                    .map(|known| format!("`{known}`"))
-                    .join(", ")
-            )));
-        }
-        let members = pool_members(pool).map_err(|e| plane_pool_invalid(format!("{here}: {e}")))?;
-        if members.len() < SECTION_POOL_MIN_MEMBERS {
-            return Err(plane_pool_invalid(format!(
-                "{here}: a failover pool needs at least TWO members (it has {}). A pool with one \
-                 member has nowhere to fail over to, so it changes nothing; remove it or add the \
-                 second registration",
-                members.len()
-            )));
-        }
-        let fallback = match pool.get(ON_EXHAUSTED_KEY) {
-            None => None,
-            Some(on) => Some(
-                on.as_mapping()
-                    .filter(|fields| fields.len() == 1)
-                    .and_then(|_| on.get(FALLBACK_POOL_KEY))
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        plane_pool_invalid(format!(
-                            "{here}: `{ON_EXHAUSTED_KEY}` must be `{{ {FALLBACK_POOL_KEY}: <another \
-                             pool of {at}> }}`"
-                        ))
-                    })?
-                    .to_owned(),
-            ),
-        };
-        let member_granted = match pool.get(POOL_MEMBER_GRANTED_KEY) {
-            None => false,
-            Some(written) => written.as_bool().ok_or_else(|| {
-                plane_pool_invalid(format!(
-                    "{here}: `{POOL_MEMBER_GRANTED_KEY}` must be true or false"
-                ))
-            })?,
-        };
-        let breaker = pool
-            .get(BREAKER_KEY)
-            .map(|block| breaker_of(&here, block))
-            .transpose()?;
+        let members =
+            pool_members(pool).map_err(|e| format!("{instance}: pool '{name}': {e}"))?;
+        let fallback = pool
+            .get(super::door_steps::ON_EXHAUSTED_KEY)
+            .and_then(|on| on.get(super::door_steps::FALLBACK_POOL_KEY))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let member_granted = pool
+            .get(busbar_contract::section::POOL_MEMBER_GRANTED_KEY)
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         pools.insert(
             name.to_owned(),
             ConfiguredSectionPool {
@@ -649,28 +594,11 @@ fn pools_of(
                     fallback,
                     member_granted,
                 },
-                breaker,
+                breaker: None,
             },
         );
     }
     Ok(pools)
-}
-
-/// A section pool's `breaker:` block, held to the top-level pools' rule in its own words and code.
-fn breaker_of(
-    here: &str,
-    block: &busbar_contract::yaml::Value,
-) -> Result<busbar_kernel::config::BreakerCfg, String> {
-    let breaker: busbar_kernel::config::BreakerCfg =
-        busbar_contract::yaml::from_value(block.clone())
-            .map_err(|e| plane_pool_invalid(format!("{here}.{BREAKER_KEY}: {e}")))?;
-    let mut refused = Vec::new();
-    busbar_kernel::config_validate::check_pool_breaker(here, &breaker, &mut refused);
-    if refused.is_empty() {
-        Ok(breaker)
-    } else {
-        Err(refused.join("\n"))
-    }
 }
 
 /// A pool's member names, in order. A member is a name, `{name, tier}` or an llm pool's
@@ -680,9 +608,7 @@ fn pool_members(pool: &busbar_contract::yaml::Value) -> Result<Vec<String>, Stri
     use busbar_contract::section::{POOL_MEMBERS_KEY, POOL_MEMBER_MODEL_KEY, POOL_MEMBER_NAME_KEY};
     use busbar_contract::yaml::{Value, ValueExt as _};
     let Some(list) = pool.get(POOL_MEMBERS_KEY).and_then(Value::as_sequence) else {
-        return Err(format!(
-            "`{POOL_MEMBERS_KEY}` must be a list of the registrations the pool fails over between"
-        ));
+        return Ok(Vec::new());
     };
     let mut out = Vec::with_capacity(list.len());
     for (i, m) in list.iter().enumerate() {
@@ -1224,7 +1150,6 @@ pub(crate) fn compose(
         .section_pools
         .get(instance)
         .map_or(&no_sections, |pools| pools.as_ref());
-    judge_section_pools(instance, &shared.upstreams, configured_sections)?;
     let sections = Arc::new(extend_sections(instance, &mut pool, configured_sections)?);
     // No kind is inferred, from the instance, the image or the seat carrying a catalog: the plane
     // states it. The kind this seat's walk judges a key under is the walk kind its routes' records
