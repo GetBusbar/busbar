@@ -250,7 +250,7 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
                     refused.push(no_row_text(m.member, p.name, d));
                     continue;
                 };
-                let (style, settings) = styles::dialect_binding(&row, d);
+                let (style, settings) = styles::dialect_binding(&row, d, p.base_url);
                 implicit
                     .entry((p.name, d, style, settings))
                     .or_default()
@@ -277,7 +277,7 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
                 else {
                     continue;
                 };
-                let (style, settings) = styles::dialect_binding(&row, d);
+                let (style, settings) = styles::dialect_binding(&row, d, p.base_url);
                 if op.style != Some(style) {
                     continue;
                 }
