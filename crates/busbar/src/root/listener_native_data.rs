@@ -1072,4 +1072,187 @@ mod tests {
             std::io::ErrorKind::UnexpectedEof
         );
     }
+
+    type Charged = Arc<Mutex<Vec<busbar_plugin_abi::fail::FaultReason>>>;
+
+    /// A client pipe whose plane's charges are kept.
+    fn charging() -> (Charged, ClientPipe, ClientProducer) {
+        let charged = Charged::default();
+        let into = Arc::clone(&charged);
+        let (pipe, producer) = ClientPipe::open(
+            source(),
+            Arc::new(move |reason| into.lock().unwrap().push(reason)),
+        );
+        (charged, pipe, producer)
+    }
+
+    fn head(status: u16, fields: &[(&str, &str)]) -> ToClient {
+        ToClient::Head {
+            status,
+            fields: fields
+                .iter()
+                .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
+                .collect(),
+        }
+    }
+
+    /// PROOF-093-F:86 (cut-root/TESTS.tsv:355, owed by P095): a whole native answer is sent under the
+    /// length its head states (the plane's own content-length goes out with it, its body whole), and a
+    /// streamed one states none and goes out piece by piece, each piece as the plane wrote it.
+    #[tokio::test]
+    async fn a_whole_answer_is_sent_under_its_length_and_a_stream_piece_by_piece() {
+        for (fields, length) in [
+            (
+                &[
+                    ("content-type", "application/json"),
+                    ("content-length", "11"),
+                ][..],
+                Some("11"),
+            ),
+            (&[("content-type", "text/event-stream")][..], None),
+        ] {
+            let (charged, mut pipe, producer) = charging();
+            let sink = producer.sink();
+            let mut items = vec![
+                head(200, fields),
+                ToClient::Body(b"hello ".to_vec()),
+                ToClient::Body(b"world".to_vec()),
+                ToClient::End,
+            ];
+            let unit =
+                tokio::spawn(
+                    async move { std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await },
+                );
+            let stated = (&mut pipe.head).await.expect("a head");
+            let response = pipe.response(stated);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(axum::http::header::CONTENT_LENGTH)
+                    .map(|value| value.to_str().unwrap()),
+                length,
+                "the length stated, or none"
+            );
+            let mut body = response.into_body();
+            let mut pieces = Vec::new();
+            while let Some(frame) = body.frame().await {
+                pieces.push(frame.unwrap().into_data().unwrap());
+            }
+            assert_eq!(pieces, ["hello ", "world"], "piece by piece, as written");
+            assert!(unit.await.unwrap());
+            drop(producer);
+            assert!(charged.lock().unwrap().is_empty());
+        }
+    }
+
+    /// PROOF-093-F:87 (cut-root/TESTS.tsv:356, owed by P095): a native streamed answer takes its next
+    /// piece from the session only once the client's body took the piece before it (a window of one):
+    /// the session's write of the second piece waits, and the piece stays the session's, until then.
+    #[tokio::test]
+    async fn an_ingress_write_waits_for_the_body_to_take_the_piece_before_it() {
+        let (_charged, mut pipe, producer) = charging();
+        let sink = producer.sink();
+        let mut first = vec![head(200, &[]), ToClient::Body(b"a".to_vec())];
+        assert!(
+            std::future::poll_fn(|cx| sink.poll_items(cx, &mut first)).await,
+            "the head and the first piece fit the window"
+        );
+        let stated = (&mut pipe.head).await.expect("a head");
+        let mut body = pipe.response(stated).into_body();
+        let mut second = vec![ToClient::Body(b"b".to_vec())];
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(
+            sink.poll_items(&mut cx, &mut second).is_pending(),
+            "the second write waits while the first piece is untaken"
+        );
+        assert_eq!(second.len(), 1, "and the session still holds its piece");
+        let taken = body.frame().await.expect("a frame").expect("data");
+        assert_eq!(taken.into_data().expect("bytes"), "a");
+        assert!(
+            std::future::poll_fn(|cx| sink.poll_items(cx, &mut second)).await,
+            "taken: the second write resolves"
+        );
+        assert!(second.is_empty());
+        let taken = body.frame().await.expect("a frame").expect("data");
+        assert_eq!(taken.into_data().expect("bytes"), "b");
+        drop(producer);
+    }
+
+    /// PROOF-093-F:88 (cut-root/TESTS.tsv:357, owed by P095): after its head, a native unit runs on
+    /// whether or not its body is read: the response is published with its head while its body is
+    /// unread, the unit's write past the window waits, and the unit itself is not held: its own timer
+    /// ends that wait and it runs to its end.
+    #[tokio::test]
+    async fn after_its_head_the_unit_runs_whether_or_not_its_body_is_read() {
+        let (_charged, mut pipe, producer) = charging();
+        let sink = producer.sink();
+        let (told, said) = oneshot::channel();
+        let unit = tokio::spawn(async move {
+            let mut items = vec![
+                head(200, &[("content-type", "text/event-stream")]),
+                ToClient::Body(b"one".to_vec()),
+            ];
+            assert!(
+                std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await,
+                "the first piece fits the window"
+            );
+            let mut more = vec![ToClient::Body(b"two".to_vec())];
+            let stalled = tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                std::future::poll_fn(|cx| sink.poll_items(cx, &mut more)),
+            )
+            .await;
+            let _ = told.send((stalled.is_err(), more.len()));
+        });
+        let stated = (&mut pipe.head).await.expect("a head");
+        // The response is published; its body is never read.
+        let response = pipe.response(stated);
+        assert_eq!(response.status(), StatusCode::OK);
+        let (stalled, untaken) = tokio::time::timeout(std::time::Duration::from_secs(5), said)
+            .await
+            .expect("the unit ran on with its body unread")
+            .expect("the unit said how its write went");
+        assert!(
+            stalled,
+            "the second write waited on the unread body until the unit's own timer"
+        );
+        assert_eq!(untaken, 1, "nothing past the window was taken from the unit");
+        unit.await.expect("the unit ran to its end");
+        drop((response, producer));
+    }
+
+    /// PROOF-093-F:91 (cut-root/TESTS.tsv:360, owed by P095): a native head the HTTP wire cannot carry
+    /// (a status outside HTTP's, a field name that is no token, a field value with a line break) is the
+    /// plane's fault: nothing of it is published (the request is answered as the gateway failure, with
+    /// none of the plane's fields: `prepare_for`'s unpublished-head arm), the session is told its client
+    /// takes nothing, and the plane is charged once.
+    #[tokio::test]
+    async fn an_ingress_head_the_wire_cannot_carry_is_a_plane_fault() {
+        for bad in [
+            head(200, &[("bad name", "v"), ("x-kept", "k")]),
+            head(200, &[("x-split", "a\r\nb")]),
+            head(0, &[("x-kept", "k")]),
+            head(1000, &[("x-kept", "k")]),
+        ] {
+            let (charged, pipe, producer) = charging();
+            let sink = producer.sink();
+            let mut items = vec![bad, ToClient::Body(b"x".to_vec()), ToClient::End];
+            assert!(
+                !std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await,
+                "the session is told nothing more of its answer can go out"
+            );
+            // The session's end closes its producer, as `prepare_for`'s task does.
+            producer.close();
+            let ClientPipe { head, .. } = pipe;
+            assert!(
+                head.await.is_err(),
+                "no head is published: the answer is the gateway failure, not the plane's head"
+            );
+            assert_eq!(
+                *charged.lock().unwrap(),
+                [busbar_plugin_abi::fail::FaultReason::OnceRule],
+                "the plane is charged, once"
+            );
+        }
+    }
 }

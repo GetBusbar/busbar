@@ -36,8 +36,9 @@ fn workdir(tag: &str) -> PathBuf {
 /// holding `key_path`, through the first boot's write-back and automatic restart.
 fn boot_1_5_5(dir: &Path, key_path: &Path) -> common::chat_spend::Gateway {
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
-    // A 1.5.5 document (no `config_version`): loopback listeners accepted in the clear and an
-    // explicit open relay, so the only credential in it is the jwt-bearer provider's.
+    // A 1.5.5 document (no `config_version`): loopback listeners accepted in the clear, the 1.5.5
+    // admin token and a `keys` chain, so the only provider credential in it is the jwt-bearer one.
+    let signing = common::chat_spend::signing_key(dir);
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
@@ -45,9 +46,14 @@ fn boot_1_5_5(dir: &Path, key_path: &Path) -> common::chat_spend::Gateway {
             "listen: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\n\
              listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
              admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
-             admin_require_mtls: false\nstore: {{ module: memory }}\nauth: {{ chain: [] }}\n\
+             admin_require_mtls: false\nstore: {{ module: memory }}\n\
+             identity-providers:\n  admin-tokens:\n    module: admin-tokens\n    \
+             token: {{ env: BUSBAR_ADMIN_TOKEN }}\n\
+             auth:\n  chain: [keys]\n  signing_key: {{ file: \"{signing}\" }}\n  \
+             admin_auth: [admin-tokens]\n\
              providers:\n  mock:\n    api_key: {{ env: SA_PATH }}\n    auth: jwt-bearer\n\
-             models:\n  test-model:\n    provider: mock\n"
+             models:\n  test-model:\n    provider: mock\n",
+            signing = signing.display(),
         ),
     )
     .unwrap();

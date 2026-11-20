@@ -490,6 +490,29 @@ pub(crate) fn validate_judged(
             .map(|_| ())
             .map_err(|errors| errors.join("\n  - "))
     };
+    // LEDGER S-R38 (P077): the linked secret instances (env, file) open offline as boot's step 2a opens them,
+    // so every reference boot resolves through them resolves here too (`resolve_builtins` below), and each
+    // provider credential is judged by its auth image's `open` as boot judges it. The runtime drives the
+    // opens and every later resolution; both close when this function returns.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .map_err(|error| ValidateRefusal::Load(format!("the validation runtime: {error}")))?;
+    let images = crate::root::boot::images::prepare(
+        &process,
+        &busbar_kernel::config::grammar::PhaseOneIn::of(&loaded.deploy.plugins),
+    )
+    .map_err(|refusal| ValidateRefusal::Load(refusal.0))?;
+    let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
+    let opened = runtime
+        .block_on(crate::root::min3_boot::ValidateOpened::open(
+            &process,
+            images.images,
+            &cfg,
+            guard,
+        ))
+        .map_err(ValidateRefusal::Load)?;
     // The native secret images the start stage prepared (WP3 step 2): one source for every reader.
     let registry = config_validate::check(
         &cfg,
@@ -503,6 +526,13 @@ pub(crate) fn validate_judged(
         },
     )
     .map_err(ValidateRefusal::Check)?;
+    let refusals = runtime.block_on(opened.outbound_refusals(&cfg));
+    if !refusals.is_empty() {
+        return Err(ValidateRefusal::Check(config_validate::Refusal::Config(
+            refusals,
+        )));
+    }
+    drop(opened);
     Ok(Validated {
         cfg,
         loaded,
