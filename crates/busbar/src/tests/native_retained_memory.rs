@@ -171,10 +171,14 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
     })
     .await
     .is_ok();
+    let before = fixture.node.native_join_census();
+    let unsettled_before = governance.has_unsettled_persistence();
+    let flushing = std::time::Instant::now();
     let flushed = governance.flush_unit_checkpoints().await.err();
+    let flush_took = flushing.elapsed();
     let held = format!(
         "settled: {settled}, installed {}, lacking [terminal, line, journal, checkpoint, fee, \
-         notary, physical] {:?}, terminal {}, open {}, journal {}, unsettled {}, a flush now: {:?}",
+         notary, physical] {:?}, terminal {}, open {}, journal {}, unsettled {}, before it {before:?} (unsettled {unsettled_before}), a flush now: {:?} in {flush_took:?}",
         fixture.node.native_pending(),
         fixture.node.native_join_census(),
         fixture.node.terminal_pending(),
