@@ -260,13 +260,12 @@ impl AdminNode {
         walk.physical_pending = physical;
         // The retired 1.5 header never reaches the admin chain, whatever chain is configured: a
         // request carrying it and no Authorization credential is refused here, before any verdict.
-        let ended = if presents_retired_header_only(walk.request.headers())
-            && decode(&mut walk).is_ok()
-        {
-            refuse_retired_header(&mut walk)
-        } else {
-            decide(&self.units, &mut walk).await
-        };
+        let ended =
+            if presents_retired_header_only(walk.request.headers()) && decode(&mut walk).is_ok() {
+                refuse_retired_header(&mut walk)
+            } else {
+                decide(&self.units, &mut walk).await
+            };
         let facts = audit(&walk, &ended);
         let answer = walk
             .answer
@@ -604,10 +603,7 @@ fn refuse_retired_header(walk: &mut AdminWalk) -> Outcome {
         busbar_contract::caps::StepName::Authenticate,
         ReasonCode::Unauthenticated,
     );
-    note_retired_header(
-        walk.request.path(),
-        walk.request.at().saturating_mul(1_000),
-    );
+    note_retired_header(walk.request.path(), walk.request.at().saturating_mul(1_000));
     walk.expected_refusal = Some(refused);
     refused
 }

@@ -23,6 +23,7 @@ pub(crate) fn hook(kind: HookKind, global: bool) -> HookCfg {
         signals: Vec::new(),
         groups: Vec::new(),
         phase: Vec::new(),
+        child_dispatch: None,
     }
 }
 

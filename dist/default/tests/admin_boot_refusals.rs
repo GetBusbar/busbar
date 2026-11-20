@@ -18,6 +18,9 @@
 //!   nothing is admitted. On a served admin listener, an admin read and an admin write with no credential or a
 //!   wrong one answer the `401 unauthorized` envelope with a `Bearer` challenge, and the refused write mints
 //!   nothing.
+//! - THE RETIRED `x-admin-token` HEADER IS REFUSED NAMING BEARER, AND STILL WITHHELD (UD-17). Alone, even with a
+//!   valid token, it is a 401 naming `Authorization: Bearer`, the token echoed, logged and audited nowhere;
+//!   beside a valid Bearer the request is served; on the data plane it never reaches a far end.
 //!
 //! The control in each: the same configuration over a real operator token starts and serves both listeners, so
 //! each refusal is its own defect's and no other's.
@@ -623,7 +626,12 @@ fn x_admin_token_is_refused_naming_bearer() {
 
     for (what, method, path, body) in [
         ("a read", "GET", ADMIN_READ, &b""[..]),
-        ("a write", "POST", ADMIN_WRITE, &br#"{"name":"retired-header-probe"}"#[..]),
+        (
+            "a write",
+            "POST",
+            ADMIN_WRITE,
+            &br#"{"name":"retired-header-probe"}"#[..],
+        ),
     ] {
         let (status, head, answer) =
             exchange_with(admin, method, path, &[(RETIRED_HEADER, REAL_TOKEN)], body);
@@ -658,12 +666,14 @@ fn x_admin_token_is_refused_naming_bearer() {
             admin,
             "GET",
             ADMIN_READ,
-            &[("Authorization", bearer.as_str()), (RETIRED_HEADER, retired)],
+            &[
+                ("Authorization", bearer.as_str()),
+                (RETIRED_HEADER, retired),
+            ],
             b"",
         );
         assert_eq!(
-            status,
-            200,
+            status, 200,
             "a valid Bearer beside x-admin-token is served; body: {answer}"
         );
     }
@@ -696,7 +706,10 @@ fn x_admin_token_is_refused_naming_bearer() {
             Some(REAL_TOKEN),
             b"",
         );
-        assert_eq!(status, 200, "the operator reads the audit log; body: {audit}");
+        assert_eq!(
+            status, 200,
+            "the operator reads the audit log; body: {audit}"
+        );
         if audit.contains(RETIRED_ACTION) {
             break audit;
         }
@@ -767,7 +780,10 @@ fn x_admin_token_is_withheld_from_the_far_end() {
         data,
         "POST",
         "/v1/chat/completions",
-        &[("Authorization", bearer.as_str()), (RETIRED_HEADER, REAL_TOKEN)],
+        &[
+            ("Authorization", bearer.as_str()),
+            (RETIRED_HEADER, REAL_TOKEN),
+        ],
         br#"{"model":"e2e","messages":[{"role":"user","content":"hi"}]}"#,
     );
     assert_eq!(
@@ -783,11 +799,9 @@ fn x_admin_token_is_withheld_from_the_far_end() {
     );
     for head in &heads {
         assert!(
-            !head
-                .lines()
-                .any(|line| line.split_once(':').is_some_and(|(name, _)| name
-                    .trim()
-                    .eq_ignore_ascii_case(RETIRED_HEADER))),
+            !head.lines().any(|line| line
+                .split_once(':')
+                .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case(RETIRED_HEADER))),
             "no forwarded request carries x-admin-token: {head}"
         );
         assert!(
