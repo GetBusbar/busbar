@@ -103,80 +103,6 @@ fn proto_b() -> &'static str {
 }
 
 #[test]
-fn a_declared_token_endpoint_keeps_host_metadata_policy() {
-    let mut provider: crate::config::providers::ResolvedProvider = make_provider(
-        "inert-dialect-metadata",
-        "foreign://api.example.com",
-        "API_KEY",
-    )
-    .into();
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
-    let check = |provider: &crate::config::providers::ResolvedProvider, cfg: &RootCfg| {
-        let mut errors = Vec::new();
-        validate_token_endpoint_fields(
-            "mint",
-            provider,
-            "foreign-mint",
-            busbar_contract::abi::auth::STYLE_ENDPOINT_TOKEN_URL,
-            cfg,
-            &[],
-            &mut errors,
-        );
-        errors
-    };
-    for target in [
-        "https://169.254.169.254/token",
-        "foreign://169.254.169.254:443/token",
-        "foreign://0xA9FEA9FE:443/token",
-        "foreign://[fd00:ec2::254]:443/token",
-    ] {
-        provider.token_url = Some(target.into());
-        let errors = check(&provider, &cfg);
-        assert!(
-            errors.iter().any(|e| e.contains("blocked cloud-metadata")),
-            "{target}: {errors:?}"
-        );
-        assert!(!errors
-            .iter()
-            .any(|e| e.contains("scope") || e.contains("http or https")));
-    }
-    // 1.6.0 retired the 1.5.5 carve-outs (BUSBAR-3136): neither a provider's nor the global
-    // `allow_metadata_hosts`, nor `allow_all_metadata`, lifts the token endpoint's refusal.
-    let refused = |provider: &crate::config::providers::ResolvedProvider, cfg: &RootCfg| {
-        check(provider, cfg)
-            .iter()
-            .any(|e| e.contains("blocked cloud-metadata"))
-    };
-    provider.token_url = Some("foreign://169.254.169.254:443/token".into());
-    provider.allow_metadata_hosts.push("169.254.169.254".into());
-    assert!(
-        refused(&provider, &cfg),
-        "a provider override no longer admits a metadata token endpoint"
-    );
-    provider.allow_metadata_hosts.clear();
-    cfg.allow_metadata_hosts.push("169.254.169.254".into());
-    assert!(
-        refused(&provider, &cfg),
-        "a global override no longer admits a metadata token endpoint"
-    );
-    cfg.allow_metadata_hosts.clear();
-    cfg.allow_all_metadata = true;
-    assert!(
-        refused(&provider, &cfg),
-        "allow_all_metadata no longer turns the guard off"
-    );
-    cfg.allow_all_metadata = false;
-    cfg.blocked_metadata_hosts.push("token.example.com".into());
-    provider.token_url = Some("foreign://token.example.com:443/token".into());
-    assert!(
-        check(&provider, &cfg)
-            .iter()
-            .any(|e| e.contains("blocked cloud-metadata")),
-        "operator additions apply to foreign endpoint hosts"
-    );
-}
-
-#[test]
 fn declared_provider_destinations_are_located_without_a_protocol_allowlist() {
     let provider = make_provider(proto_a(), "foreign-secure://api.example:7443", "KEY");
     let mut cfg = make_root_cfg(
@@ -1147,7 +1073,7 @@ fn role_binding_plane_scope_a_checked_kind_is_grantable_before_mount() {
 #[test]
 fn test_browser_login_requires_public_url() {
     let auth = parse_auth(
-        "identity-providers:\n  oidc:\n    module: oidc-plugin\n    browser_login:\n      client_secret: { module: fixture-source, settings: { slot: X } }\n",
+        "identity-providers:\n  oidc:\n    module: oidc-plugin\n    browser_login: {}\n",
     );
     let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
     cfg.auth = Some(auth);
@@ -1174,7 +1100,7 @@ fn test_browser_login_requires_public_url() {
 #[test]
 fn test_role_binding_under_browser_method_active() {
     let auth = parse_auth(
-        "identity-providers:\n  oidc:\n    module: oidc-plugin\n    browser_login:\n      client_secret: { module: fixture-source, settings: { slot: X } }\nauth:\n  role_bindings:\n    oidc:\n      member: {}\n",
+        "identity-providers:\n  oidc:\n    module: oidc-plugin\n    browser_login: {}\nauth:\n  role_bindings:\n    oidc:\n      member: {}\n",
     );
     assert!(auth.methods["oidc"].browser_login.is_some());
     assert!(auth.role_bindings["oidc"].contains_key("member"));

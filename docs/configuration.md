@@ -50,6 +50,7 @@ Both files support `${VAR}` environment interpolation before YAML is parsed. A m
   - [Virtual keys and enforcement](#virtual-keys-and-enforcement)
   - [`plugins`](#plugins)
   - [`secrets`](#secrets)
+  - [`trust`](#trust)
   - [`security`](#security)
   - [`advanced`](#advanced)
   - [`client_address`](#client_address)
@@ -502,7 +503,7 @@ auth:
 | `settings` | map | no | `{}` | The module's own opaque config, pushed verbatim (SecretRef-typed values resolve first). |
 | `max_admin_scope` | string | no | `read-only` | This provider's ADMIN ceiling, regardless of what `role_bindings` grants. The accepted tokens are exactly `read-only` \| `full`; any other value (including `none`) is an unknown scope token and fails `--validate`/boot. OMIT the key to get the MOST RESTRICTIVE default (`read-only`). There is no lower ceiling to write. The built-in `admin-tokens` operator credential is exempt (full by definition). `full` from an external IdP is always an explicit opt-in. To give a provider NO admin authority at all, leave this omitted and grant no `admin_scope` under its `role_bindings`. |
 | `token` | secret reference | no | none | The operator ADMIN credential, only meaningful on a provider whose `module` is the built-in `admin-tokens`; anywhere else it is a boot error. |
-| `browser_login` | map | no | none | `{ client_id?, client_secret? }`. PRESENCE puts a button on the hosted login page; a provider without it is headless-only (still usable via `POST /auth/token`). Failed credential sign-ins are limited by fixed engine constants (see [Login attempt limits](#login-attempt-limits)). <!-- docs-truth: depends on !2696 (unmerged; deletes `browser_login.failure_window`, `auth.login_limits.*`) and the owner ruling fixing `browser_login.max_failures` at 3 (no MR yet) --> |
+| `browser_login` | map | no | none | `{ max_failures?, failure_window? }`; it holds no credential (the login client's `client_id`/`client_secret` are the plugin's own `settings:`, a `client_secret` there being a secret reference; `client_id`/`client_secret` under `browser_login` are refused, and the 1.5.5 upgrade moves them into `settings`). PRESENCE puts a button on the hosted login page; a provider without it is headless-only (still usable via `POST /auth/token`). Failed credential sign-ins are limited by fixed engine constants (see [Login attempt limits](#login-attempt-limits)). <!-- docs-truth: depends on !2696 (unmerged; deletes `browser_login.failure_window`, `auth.login_limits.*`) and the owner ruling fixing `browser_login.max_failures` at 3 (no MR yet) --> |
 
 **Where did `auth.upstream_credentials` go?** To `pools.upstream_credentials`: whose credential reaches the provider is a ROUTING property, not an inbound-auth one. See [`pools`](#pools).
 
@@ -601,9 +602,9 @@ identity-providers:
   <operator-auth>: { module: <operator-auth-module>, token: { env: BUSBAR_ADMIN_TOKEN } }   # mints the keys
   sso:                                          # the provider NAME
     module: <auth-plugin>                       # the `kind: auth` plugin
-    settings: { }                               # the plugin's own settings
-    browser_login:
-      client_secret: { env: SSO_CLIENT_SECRET }
+    settings:                                   # the plugin's own settings
+      client_secret: { env: SSO_CLIENT_SECRET }   # the IdP app's secret, a reference
+    browser_login: {}                           # presence = a hosted-login button
     # max_admin_scope omitted ⇒ read-only, the most restrictive ceiling; with no
     # `admin_scope` in the role_bindings below, SSO grants no admin authority at all.
 auth:
@@ -1238,7 +1239,7 @@ a fully live deletion returns `204`. Route mounting has its separate restart req
 absent at boot remains unavailable until restart. Export definitions are not part of the single-value
 `PUT /config/settings` overlay.
 
-**Response headers moved.** `Server-Timing: busbar;dur=<ms>` (formerly `observability.emit_server_timing`) is now a `telemetry.response_headers` toggle, default `false` (1.6 development builds read it under `advanced.response_headers`; that key is carried there with one warning line). The 1.5.5 `x-busbar-route-policy` / `x-busbar-route-target` headers and their `route_policy` toggle are removed (see [migration-1.6.md](migration-1.6.md)). See [`telemetry.response_headers`](#telemetryresponse_headers) below and [observability.md#response-headers](observability.md#response-headers) for the full catalogue. the first-boot migration moves an old `observability.emit_server_timing` key for you; the old key is otherwise an `unknown field` boot error.
+**Response headers moved.** `Server-Timing: busbar;dur=<ms>` (formerly `observability.emit_server_timing`) is now a `telemetry.response_headers` toggle, default `false` (1.6 development builds read it under `advanced.response_headers`; that key is carried there with one warning line). The 1.5.5 `x-busbar-route-policy` / `x-busbar-route-target` headers are kept as the opt-in `telemetry.response_headers.route_policy` toggle, default `false` (the 1.5.5 `advanced.response_headers.route_policy` is carried as written; see [migration-1.6.md](migration-1.6.md)). See [`telemetry.response_headers`](#telemetryresponse_headers) below and [observability.md#response-headers](observability.md#response-headers) for the full catalogue. the first-boot migration moves an old `observability.emit_server_timing` key for you; the old key is otherwise an `unknown field` boot error.
 
 ---
 
@@ -1334,6 +1335,36 @@ plugins:
 
 Module-level `open()` configuration for `kind: secret` plugins, keyed by module name or alias: `secrets.<module>.settings` is delivered to the plugin's `open()` (any secret-reference value in it, such as `token: { env: VAULT_TOKEN }` where an admitted secret module declares the `env` shorthand, is resolved through that module before it crosses the ABI). Absent, every secret plugin opens with `{}`. A secret module linked into the build takes no module-level config and must not appear here. The entry rejects unknown keys. See [plugins.md](plugins.md) for the Vault example.
 
+### `trust`
+
+Core's approvals of plane counterparties: the operator's out-of-band authenticity root and approved
+digests of each upstream a plane section configures. Public material only, never a secret reference.
+Keyed by the plane's section key (its root term, e.g. `agents`), never by its instance name, then by
+the upstream as that section names it:
+
+```yaml
+agents:
+  format: 2
+  agents:
+    billing:
+      url: https://billing.vendor.example/a2a
+      pin: jws_issuer_key                 # the mechanism word; the key lives under trust
+
+trust:
+  agents:                                 # the plane section key
+    billing:                              # the upstream the section configures
+      root: { mechanism: jws_issuer_key, key: "MCowBQYDK2VwAyEA..." }   # Ed25519 SubjectPublicKeyInfo, standard base64
+      # fingerprint: <64 lowercase hex>   # optional: an approved document digest
+      # items: ...                        # optional: approved item digests, in the shape the plane documents
+```
+
+Each entry is `{root: {mechanism, key}, fingerprint?, items?}`. A key that is not an admitted plane's
+section key is refused (the refusal names `trust.<section key>` when you wrote the instance name), and
+so is an upstream the section does not configure. A 1.5.5 configuration that carried an inline
+`pin: {mechanism, key}` is moved here by the upgrade; a current configuration states the pin
+mechanism in the section and the key here. The plane reads the approval through core's trust book
+at admit; core alone approves (see the plane's own documentation for its approval route).
+
 ### `security`
 
 Optional. Extends the hardcoded cloud-metadata SSRF denylist. When absent, only the built-in denylist applies. Cloud metadata is refused for every outbound connection, in every egress class, and no configuration admits it. See [Security: Provider upstreams & SSRF](https://getbusbar.com/docs/security/) for the full threat model, the complete denylist, and worked examples.
@@ -1374,6 +1405,7 @@ Rename the registration; any other name works.
 | `upstream_credentials` | The all-section default credential mode (`own` or `passthrough`) for upstream calls; a registration may override it. |
 | `usage_observations` | Durable usage accounting policy keyed by configured member (accounting namespace, usage classes, reservation). Host-owned; never a registration. |
 | `routes` | Core's per-route settings, by route id: `routes.<id>.auth_instances` binds a route to the auth instances that judge it (see [Binding a route to its auth instances](#binding-a-route-to-its-auth-instances-planeroutesidauth_instances)). Never part of the plane's settings. |
+| `insecure_transport` | The block's audited plaintext acceptance (`{ accept: plaintext, reason: "..." }`, BUSBAR-3141): core's, read by core before the plane sees the block, never part of the plane's settings. |
 
 ### Reserved settings Busbar owns
 
@@ -1816,7 +1848,13 @@ Opt-in busbar-injected response headers, all off by default.
 telemetry:
   response_headers:
     server_timing: true   # `Server-Timing: busbar;dur=<ms>`
+    route_policy: true    # `x-busbar-route-policy` / `x-busbar-route-target`
 ```
+
+`route_policy` adds `x-busbar-route-policy: <route id>` and `x-busbar-route-target: <member>` to a
+data-plane answer core routed (the 1.5.5 transparency headers, kept by the owner's UD-34 ruling).
+The member is the name you wrote, never a URL, host, credential or key id. Off by default for the
+same fingerprinting reason as `server_timing`, and restart-to-apply like it.
 
 `server_timing` adds `Server-Timing: busbar;dur=<ms>` to every response: the engine's own added
 latency in milliseconds (request time minus the upstream round trip). When to change it: to measure

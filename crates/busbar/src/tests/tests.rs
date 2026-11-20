@@ -929,6 +929,13 @@ fn admitted_min3_store_refusal_goes_through_store_boot_refusal() {
     );
 }
 
+/// #172 (the FIPS backend's power-on self-test gates boot), as the PM chose it on 20 Nov (option A,
+/// SPEED-BOOT): the self-test is started first, on its own thread, and boot joins its verdict
+/// before any crypto use and before any listener. The crypto facade holds every call that reaches
+/// the backend until the verdict is a pass (busbar-crypto `power_on`, pinned by its own tests); this
+/// pins `main`'s side: the start comes first, the explicit join refuses the boot on a failure with
+/// the same `die`, every early exit joins before it exits, and the serving path joins before the
+/// trust store, the node draw and the listeners.
 #[test]
 fn main_runs_the_crypto_self_test_before_anything_else() {
     // Comment lines are not code: `main` explains its first call in a comment line inside its body.
@@ -940,14 +947,63 @@ fn main_runs_the_crypto_self_test_before_anything_else() {
         .collect();
     let head = concat!(
         "fnmain(){",
-        "ifletErr(e)=busbar_contract::crypto::self_test(){",
-        "die(e);"
+        "busbar_contract::crypto::power_on::start(self_test_failed);"
     );
     assert!(
         source.contains(head),
-        "main must run crypto::self_test() first, before anything touches crypto, and refuse \
-         to boot on Err (#172: the FIPS backend's power-on self-test gates boot)"
+        "main must start the crypto power-on self-test first, before anything touches crypto \
+         (#172)"
     );
+    let failed = concat!(
+        "fnself_test_failed(e:busbar_contract::crypto::Error)->!{",
+        "die(e)"
+    );
+    assert!(
+        source.contains(failed),
+        "a failed self-test seen by any crypto call must refuse the boot with the same die"
+    );
+    let join = concat!(
+        "fnself_test_passed(){",
+        "ifletErr(e)=busbar_contract::crypto::power_on::passed(){",
+        "die(e);"
+    );
+    assert!(
+        source.contains(join),
+        "the boot's join must refuse to boot on a failed self-test (#172)"
+    );
+    let at = |needle: &str| {
+        source
+            .find(needle)
+            .unwrap_or_else(|| panic!("main.rs no longer contains `{needle}`"))
+    };
+    let main_at = at("fnmain(){");
+    let run_at = at("asyncfnrun(");
+    for exit in [
+        "early_cli_flags(){self_test_passed();",
+        "root::cli::Parsed::Exit(code)=>{self_test_passed();",
+        "root::cli::Parsed::Validate=>{self_test_passed();",
+    ] {
+        assert!(
+            source[main_at..].contains(exit),
+            "main must join the self-test before it exits through `{exit}`"
+        );
+    }
+    let joined = run_at
+        + source[run_at..]
+            .find("self_test_passed();")
+            .expect("run must join the self-test before it serves");
+    for after in [
+        "door::node()",
+        "install_trust_store(",
+        "serve_thread_per_core(",
+        "serve_listener(",
+    ] {
+        let first = at(after);
+        assert!(
+            joined < first,
+            "the self-test must be joined before the first `{after}` in main.rs"
+        );
+    }
 }
 
 #[test]

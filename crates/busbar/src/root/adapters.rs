@@ -158,8 +158,9 @@ impl BreakerAdapter {
 /// What one destination is across configuration generations, so its learned health follows it
 /// whatever destination an apply gives it (docs/admin-api.md: "surviving lanes keep their learned
 /// health (breakers, latency) by identity"). Where it dials is part of it: a route an apply
-/// re-points at another endpoint starts with no history.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// re-points at another endpoint starts with no history. No `Debug`: the endpoint is a URL, and a
+/// URL is never printed.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum RouteIdentity {
     /// A registration, by its upstream's configured name.
     Registration { upstream: String, base_url: String },

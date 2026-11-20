@@ -1828,10 +1828,11 @@ const NODE_DATA: usize = (NODE_BYTES - NODE_OPERATOR) as usize;
 
 /// The node a served generation posts native units to and the generation's billing.
 ///
-/// Each case authorizes its units before it builds this: once `boot::book` has bound the money
-/// book over the rig's App, the rig's keyed route refuses a core-signed key (`Policy`), the rig
-/// never activating the deployment the boot activates after the book (DECISIONS-LOG, P095-48).
-/// What `install_native` judges does not depend on that order.
+/// Built in the boot's order: the book first (its boot publication advances the deployment's
+/// generation, ADMIN-API-1.6 6.1), then the listener's slot assembled over the generation the
+/// book published (`main` installs the native slots only after `boot_app` bound the book). A slot
+/// assembled before the book carries the old generation's chain epoch, and the DATA gate refuses
+/// every request on it (DECISIONS-LOG, MONEY-KEY-POLICY).
 struct Installer {
     node: Arc<crate::root::plane_node::Node>,
     post: Arc<crate::root::plane_node::NodeEndPost>,
@@ -1842,9 +1843,18 @@ struct Installer {
 }
 
 impl Installer {
-    /// `node`'s terminal book is funded from fresh process accounts (when it has a book at all) and
-    /// it is bound to the application Store's money book before any unit enters, as at boot.
+    /// [`Self::booked`], then the rig's slot assembled again over the generation the book
+    /// published, as the boot assembles its native slots after the book.
     async fn new(rig: &Rig, node: crate::root::plane_node::Node) -> Self {
+        let installer = Self::booked(rig, node).await;
+        rig.reload().await;
+        installer
+    }
+
+    /// `node`'s terminal book is funded from fresh process accounts (when it has a book at all) and
+    /// it is bound to the application Store's money book before any unit enters, as at boot. The
+    /// rig's slot is left as it was assembled, before the book.
+    async fn booked(rig: &Rig, node: crate::root::plane_node::Node) -> Self {
         use crate::root::test_plugins as plugins;
         let module = plugins::native_manifest(
             "store",
@@ -2018,6 +2028,7 @@ async fn reservation_uses_the_request_class_and_unwinds_before_effects() {
         return;
     }
     let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
     let (_, token) = rig.mint("terminal-class").await;
     let mut first = authorized(
         &rig.connection,
@@ -2037,8 +2048,6 @@ async fn reservation_uses_the_request_class_and_unwinds_before_effects() {
         &rig,
     )
     .await;
-    // Every unit is authorized before the money book is bound (see `Installer`).
-    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
     assert_eq!(
         installer.held(),
         (0, 0, 0, 0, (0, 0)),
@@ -2108,6 +2117,11 @@ async fn unbound_terminal_storage_refuses_before_effects() {
         return;
     }
     let rig = Rig::new().await;
+    let installer = Installer::new(
+        &rig,
+        crate::root::plane_node::Node::without_terminal_storage(),
+    )
+    .await;
     let (_, token) = rig.mint("terminal-unbound").await;
     let mut unit = authorized(
         &rig.connection,
@@ -2125,12 +2139,6 @@ async fn unbound_terminal_storage_refuses_before_effects() {
         3,
         &token,
         &rig,
-    )
-    .await;
-    // Every unit is authorized before the money book is bound (see `Installer`).
-    let installer = Installer::new(
-        &rig,
-        crate::root::plane_node::Node::without_terminal_storage(),
     )
     .await;
     assert!(
@@ -2177,6 +2185,7 @@ async fn saturated_data_terminal_storage_keeps_operator_reservations() {
         return;
     }
     let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
     let (_, token) = rig.mint("terminal-saturated").await;
     let mut data = authorized(
         &rig.connection,
@@ -2197,8 +2206,6 @@ async fn saturated_data_terminal_storage_keeps_operator_reservations() {
         &rig,
     )
     .await;
-    // Every unit is authorized before the money book is bound (see `Installer`).
-    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
     let _full = installer
         .storage
         .connection_storage(AdmissionClass::Data)
@@ -2345,6 +2352,52 @@ async fn exhausted_terminal_storage_refuses_before_session_attachment() {
     }
     assert_eq!(installer.node.terminal_pending(), 1);
     assert_eq!(installer.node.native_pending(), 1);
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// MONEY-KEY-POLICY (NEEDS 1064), MONEY. Binding the money book keeps a core-signed key's
+/// standing. The book's boot publication advances the deployment's generation, so a listener slot
+/// assembled before the book (its chain on the old generation's epoch) is refused at the DATA gate;
+/// the key still verifies and stands under the application Store's governance, and the slot
+/// assembled over the published generation, as the boot assembles it, admits the same token.
+#[tokio::test]
+async fn binding_the_book_keeps_key_standing_and_a_slot_assembled_after_it_admits_the_key() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let (key, token) = rig.mint("book-standing").await;
+    let generation = || {
+        rig.handle
+            .load()
+            .config_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+    };
+    let before = generation();
+    let _installer = Installer::booked(&rig, crate::root::plane_node::Node::new()).await;
+    let published = generation();
+    assert!(
+        published > before,
+        "the book's boot publication advances the generation: {before} -> {published}"
+    );
+    let standing = rig
+        .gov
+        .verify_token_authority(&token, busbar_kernel::store::now(), None)
+        .expect("the key verifies and stands once the book is bound");
+    assert_eq!(standing.original_key().id, key.id);
+
+    let (mut stale, _stale_owner) = rig.arrive(1, KEYED, bearer(&token));
+    assert!(
+        verify(&mut stale).await.is_err(),
+        "a slot assembled before the book is on the old generation and admits nothing"
+    );
+
+    rig.reload().await;
+    let admitted = rig.admitted(3, KEYED, bearer(&token)).await;
+    assert_eq!(
+        admitted.key, key.id,
+        "the slot assembled after the book admits the key"
+    );
     println!("{TERMINAL_WITNESS}");
 }
 

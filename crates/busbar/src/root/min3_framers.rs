@@ -260,12 +260,22 @@ pub(crate) fn validate(images: &busbar_plugin_loader::instance::Images) -> Resul
     carriers.check(|identity| images.described(identity).map(|one| (one.kind, one.facts)))?;
     install_schemes(&carriers, |identity| {
         images.described(identity).map(|one| {
-            busbar_ports::codec::transport::decode_declares(
-                one.items.iter().map(|(tag, body)| (*tag, body.as_slice())),
-            )
-            .map_err(|_| format!("transport image `{identity}`: its declarations are invalid"))
+            let invalid = || format!("transport image `{identity}`: its declarations are invalid");
+            let items = || one.items.iter().map(|(tag, body)| (*tag, body.as_slice()));
+            let declares =
+                busbar_ports::codec::transport::decode_declares(items()).map_err(|_| invalid())?;
+            Ok((declares, declared_protocols(items()).ok_or_else(invalid)?))
         })
     })
+}
+
+/// The protocol words a transport image's describe states (`D_PROTOCOL`, TEXT): the words a plane's `T_PROTOCOL`
+/// names it by. `None` = one is not UTF-8.
+fn declared_protocols<'a>(items: impl Iterator<Item = (u16, &'a [u8])>) -> Option<Box<[Box<str>]>> {
+    items
+        .filter(|(tag, _)| *tag == busbar_plugin_abi::transport::tag::D_PROTOCOL)
+        .map(|(_, body)| std::str::from_utf8(body).ok().map(Box::from))
+        .collect()
 }
 
 /// THE SCHEME TABLE FROM DECLARATIONS (BOUNDARY KA-F20, CC-50): each assigned carrier's transport states the
@@ -276,15 +286,32 @@ pub(crate) fn validate(images: &busbar_plugin_loader::instance::Images) -> Resul
 /// nothing is installed and the kernel's phase-1 bridge stays in force.
 fn install_schemes(
     carriers: &Carriers<Arc<str>>,
-    declares: impl Fn(&str) -> Option<Result<busbar_ports::transport::TransportDeclares, String>>,
+    declares: impl Fn(&str) -> Option<Result<Declared, String>>,
 ) -> Result<(), String> {
-    use busbar_kernel::config_validate::schemes::{self, DeclaredCarrier, DeclaredScheme};
-    let mut stated: Vec<(u32, Vec<DeclaredScheme>, bool)> = Vec::new();
+    match declared_table(carriers, declares)? {
+        Some(table) => busbar_kernel::config_validate::schemes::install(table),
+        None => Ok(()),
+    }
+}
+
+/// What one assigned transport declares of its wire, and the protocol words it is named by (`D_PROTOCOL`).
+type Declared = (busbar_ports::transport::TransportDeclares, Box<[Box<str>]>);
+
+/// The table [`install_schemes`] installs, built from the assigned carriers' declarations alone: their schemes,
+/// and the protocol word each carrier's transport declares, so a plane's `T_PROTOCOL` picks the transport that
+/// declares it (E01 phase 2: the word replaces the protocol carrier numbers). `None` = no assigned transport
+/// states a scheme.
+fn declared_table(
+    carriers: &Carriers<Arc<str>>,
+    declares: impl Fn(&str) -> Option<Result<Declared, String>>,
+) -> Result<Option<busbar_kernel::config_validate::schemes::SchemeTable>, String> {
+    use busbar_kernel::config_validate::schemes::{DeclaredCarrier, DeclaredScheme, SchemeTable};
+    let mut stated: Vec<(u32, Vec<DeclaredScheme>, bool, Box<[Box<str>]>)> = Vec::new();
     for (carrier, _) in CARRIERS {
         let Ok(identity) = carriers.get(carrier) else {
             continue;
         };
-        let Some(declared) = declares(identity).transpose()? else {
+        let Some((declared, protocols)) = declares(identity).transpose()? else {
             continue;
         };
         let rows = declared
@@ -297,21 +324,27 @@ fn install_schemes(
                 default_port: one.default_port,
             })
             .collect();
-        stated.push((carrier, rows, declared.messages));
+        stated.push((carrier, rows, declared.messages, protocols));
     }
-    if stated.iter().all(|(_, rows, _)| rows.is_empty()) {
-        return Ok(());
+    if stated.iter().all(|(_, rows, _, _)| rows.is_empty()) {
+        return Ok(None);
     }
     let declared: Vec<DeclaredCarrier<'_>> = stated
         .iter()
-        .map(|(carrier, rows, messages)| DeclaredCarrier {
+        .map(|(carrier, rows, messages, _)| DeclaredCarrier {
             carrier: *carrier,
             schemes: rows,
             rides_streams: rows.is_empty() && !*messages && *carrier != CARRIER_RTC,
             messages: *messages,
         })
         .collect();
-    schemes::install(schemes::SchemeTable::from_declared(&declared)?)
+    SchemeTable::from_declared(&declared)?
+        .with_protocols(
+            stated
+                .iter()
+                .map(|(carrier, _, _, protocols)| (*carrier, &**protocols)),
+        )
+        .map(Some)
 }
 
 /// `busbar --list-plugins`: each carrier and the image the build assigns it, the separately installed image that

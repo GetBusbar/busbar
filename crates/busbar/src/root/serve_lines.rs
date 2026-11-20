@@ -172,8 +172,20 @@ where
         .ok()
         .filter(|c| !c.is_empty())
         .map(busbar_contract::secure::SecureString::from);
+    // The session's admission is a data request of its own: its head is charged to this lease.
+    let request = match admission.enter(AdmissionClass::Data).await {
+        Ok(request) => request,
+        Err(_) => {
+            eprintln!(
+                "busbar: {instance} {PORT_LINE_CARRIER} serve refused to start: the gateway is at \
+                 input capacity"
+            );
+            return 1;
+        }
+    };
     let gov = match session(
         app.load(),
+        request,
         instance,
         PORT_LINE_CARRIER,
         seat.audience.as_deref(),

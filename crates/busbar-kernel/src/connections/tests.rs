@@ -551,3 +551,6 @@ fn pkce_challenge_is_s256_of_the_verifier() {
         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
     );
 }
+
+#[path = "connect_url_tests.rs"]
+mod connect_url_tests;

@@ -146,8 +146,20 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
             .filter(|(key, _)| identity || *key != busbar_plugin_abi::fail::fact::PJ_END_USER)
             .cloned()
             .collect(),
+        fields: input
+            .projection
+            .fields
+            .iter()
+            .filter(|(name, _)| super::view::lends_field(name, identity, content))
+            .cloned()
+            .collect(),
         conversation: if content {
             input.projection.conversation.clone()
+        } else {
+            None
+        },
+        content_type: if content {
+            input.projection.content_type.clone()
         } else {
             None
         },
@@ -224,8 +236,15 @@ async fn invoke(
         input.stage.is_none() && call.prompt.sends_prompt() && facts & abi::FB_WANTS_PROMPT != 0;
     let identity = lends_caller(call);
     let mut signals = super::view::signals(&input.projection.facts, call, content);
-    // The request's fields by name (P_FIELD), from exactly the facts this call was lent.
-    let fields = super::view::fields(&signals, &**input.dialect);
+    // The request's fields by name (P_FIELD), from exactly the facts this call was lent and the
+    // plane-named fields its grant lends.
+    let fields = super::view::fields(
+        &signals,
+        &input.projection.fields,
+        identity,
+        content,
+        &**input.dialect,
+    );
     signals.push((abi::S_POOL, FactRef::Text(&input.scope.pool)));
     // The member group the request walks, as the generic view names it.
     signals.push((abi::S_GROUP, FactRef::Text(&input.scope.pool)));
@@ -367,6 +386,7 @@ async fn invoke(
         } else {
             None
         },
+        content_type: input.projection.content_type.as_deref(),
         // Hook 3.0: neither the client's raw body nor the verified identity records are part of
         // the view. A hook granted `user` is shown the caller as S_USER_SUBJECT, S_KEY_ID and
         // S_KEY_NAME above, as v1.5.5 showed it.

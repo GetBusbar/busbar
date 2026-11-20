@@ -62,11 +62,11 @@ impl<N: Needs> AuthAdapter<N> {
         describe: Records<'_>,
         errors: &'static ErrorBook,
     ) -> Result<Self, RecErr> {
-        let cred_headers = decode_cred_headers(describe)?;
         let issued_kind = enc::decode_issued_shape(describe)?.map(|(kind, _)| kind);
         let body_max = decode_body_max(describe, proxy.instance().facts)?;
         let challenge = decode_challenge(describe)?;
         let carriers = decode_carriers(describe)?;
+        let cred_headers = header_carriers(decode_cred_headers(describe)?, &carriers);
         Ok(AuthAdapter {
             proxy,
             needs,
@@ -419,6 +419,26 @@ pub fn decode_challenge(describe: Records<'_>) -> Result<Option<Box<str>>, RecEr
         stated = Some(Box::from(text));
     }
     Ok(stated)
+}
+
+/// The header fields an image reads a credential from: its D_CRED_HEADER names, then the DC_FIELD of every header
+/// D_CARRIER it declares (proof carriers included: a proof is withheld from planes like a credential), once each. So
+/// every core reader of `cred_headers` (strip set, verdict cache key, head scans) honours a D_CARRIER image today,
+/// and phase 2 only drops the D_CRED_HEADER half.
+pub fn header_carriers(
+    cred_headers: Box<[Box<str>]>,
+    carriers: &[busbar_ports::auth::DeclaredCarrier],
+) -> Box<[Box<str>]> {
+    let mut names = cred_headers.into_vec();
+    for carrier in carriers
+        .iter()
+        .filter(|c| c.place == busbar_ports::auth::CarrierPlace::Header)
+    {
+        if !names.iter().any(|n| **n == *carrier.field) {
+            names.push(carrier.field.clone());
+        }
+    }
+    names.into()
 }
 
 /// The most D_CARRIER items one image states (busbar-plugin-abi auth `D_CARRIER`: at most 16).
@@ -998,6 +1018,29 @@ mod tests {
         w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
         assert_eq!(decode_challenge(recs(&w)).unwrap(), None);
         assert!(decode_carriers(recs(&w)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn header_carriers_join_the_cred_headers_every_core_reader_uses() {
+        let mut w = Reply::new();
+        w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
+        carrier(&mut w, abi::CF_HEADER, 0, "authorization", Some("DPoP"));
+        carrier(&mut w, abi::CF_HEADER, abi::CF_PROOF, "dpop", None);
+        carrier(&mut w, abi::CF_HEADER, 0, "x-corp-key", None);
+        carrier(&mut w, abi::CF_QUERY, 0, "access_token", None);
+        let carriers = decode_carriers(recs(&w)).unwrap();
+        let got = header_carriers(decode_cred_headers(recs(&w)).unwrap(), &carriers);
+        assert_eq!(
+            got.iter().map(|n| &**n).collect::<Vec<_>>(),
+            ["authorization", "dpop", "x-corp-key"],
+            "header carriers once each, proof included, a query carrier is no header"
+        );
+        // An image stating only D_CARRIER is read exactly as one stating D_CRED_HEADER.
+        let mut w = Reply::new();
+        carrier(&mut w, abi::CF_HEADER, 0, "x-api-key", None);
+        let carriers = decode_carriers(recs(&w)).unwrap();
+        let got = header_carriers(decode_cred_headers(recs(&w)).unwrap(), &carriers);
+        assert_eq!(&*got, &[Box::<str>::from("x-api-key")]);
     }
 
     #[test]

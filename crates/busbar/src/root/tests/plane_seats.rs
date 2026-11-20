@@ -269,6 +269,8 @@ fn shared(table: Option<ConnTable>) -> SeatShared {
         kernel: Arc::new(Kernel::new()),
         table,
         section_pools: BTreeMap::new(),
+        trust: None,
+        sugars: Default::default(),
     }
 }
 
@@ -369,7 +371,7 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
         })
         .collect();
     let definitions = upstreams();
-    let registration = SeatPool::of("mcp", &definitions).unwrap();
+    let registration = SeatPool::of("mcp", &definitions, &Default::default()).unwrap();
     let bindings = busbar_kernel::auth_bindings::ProviderBindings::default();
     let mut staged = min3_provider_catalog::prepare(
         &resolved.config,
@@ -430,7 +432,7 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
 #[tokio::test]
 async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() {
     let (catalog, fast, slow) = catalog().await;
-    let mut pool = SeatPool::of("mcp", &upstreams()).unwrap();
+    let mut pool = SeatPool::of("mcp", &upstreams(), &Default::default()).unwrap();
     extend_catalog("mcp", &mut pool, &catalog).unwrap();
     let fast_pool = &pool.pools[fast.as_str()];
     assert_eq!(fast_pool.members[0].weight, 7);
@@ -651,7 +653,7 @@ fn verified_tls_is_the_default_and_each_acceptance_admits_only_what_it_names() {
 
 #[test]
 fn an_acceptance_is_audited_and_none_is_silent() {
-    let pool = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
+    let pool = SeatPool::of("mcp", &upstreams(), &Default::default()).expect("the seat's pool");
     assert!(!audit_acceptance("mcp", Accept::default(), &pool));
     assert!(audit_acceptance("mcp", Accept(Accept::PLAINTEXT), &pool));
 }
@@ -725,7 +727,7 @@ fn each_registration_carries_only_its_own_private_reach_into_the_seat() {
         &busbar_kernel::plugin_config::upstream_anchor,
     )
     .unwrap();
-    let pool = SeatPool::of("p", &split.definitions).unwrap();
+    let pool = SeatPool::of("p", &split.definitions, &Default::default()).unwrap();
     for member in &pool.members {
         let route = &pool.routes[&member.destination];
         assert_eq!(
@@ -747,7 +749,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
         &busbar_kernel::plugin_config::upstream_anchor,
     )
     .unwrap();
-    let pool = SeatPool::of("p", &split.definitions).unwrap();
+    let pool = SeatPool::of("p", &split.definitions, &Default::default()).unwrap();
     let table = Arc::new(Table::default());
     egress_of(
         "p",
@@ -826,7 +828,7 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
 #[test]
 fn the_configured_error_body_cap_reaches_both_egress_constructors() {
     use busbar_kernel::config::limits::{BuildScope, LimitsResolved};
-    let pool = SeatPool::of("mcp", &upstreams()).unwrap();
+    let pool = SeatPool::of("mcp", &upstreams(), &Default::default()).unwrap();
     let compose = |cap: usize| {
         let _scope = BuildScope::enter(&LimitsResolved {
             upstream_error_body_max_bytes: cap,
@@ -884,7 +886,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
         .expect("the configured model is a direct route")
         .to_owned();
     assert_ne!(direct, fast, "the direct route is no named pool");
-    let mut pool = SeatPool::of("mcp", &upstreams()).unwrap();
+    let mut pool = SeatPool::of("mcp", &upstreams(), &Default::default()).unwrap();
     extend_catalog("mcp", &mut pool, &catalog).unwrap();
     let policy = breaker_policy(&pool, Some(&catalog), &BTreeMap::new());
     assert_eq!(
@@ -998,7 +1000,7 @@ async fn a_member_binds_every_need_its_style_names_one_per_transport() {
         return;
     }
     let (catalog, _, _) = catalog().await;
-    let registration = SeatPool::of("mcp", &upstreams()).unwrap();
+    let registration = SeatPool::of("mcp", &upstreams(), &Default::default()).unwrap();
     let mut needs: std::collections::BTreeSet<NeedId> = registration
         .routes
         .values()
@@ -1614,7 +1616,7 @@ fn a_planes_pool_breaker_block_is_held_to_the_same_rule_and_carried() {
         (30, 300)
     );
     // ... and reaches the pool's walk: its cell is the configured one, not the default.
-    let mut seat = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
+    let mut seat = SeatPool::of("mcp", &upstreams(), &Default::default()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &carried["mcp"]).expect("the pool walks");
     let policy = breaker_policy(&seat, None, &carried["mcp"]);
     let configured = busbar_kernel::store::pool_breaker_cfg(Some(&block));
@@ -1756,7 +1758,7 @@ fn handed_to_plane(alias: &'static str, section: &str) -> serde_json::Value {
 /// command `files`), in walk order: its lane name and its tier.
 fn walked_tiers(section: &str, pool: &str) -> Vec<(String, u32)> {
     let read = read_pools("mcp", section).expect("the pools read");
-    let mut seat = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
+    let mut seat = SeatPool::of("mcp", &upstreams(), &Default::default()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &read["mcp"]).expect("the pools walk");
     seat.pools[pool]
         .members
@@ -1930,7 +1932,7 @@ fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
         "pools:\n  tuned:\n    members: [alpha, beta]\n    breaker: { base_cooldown_secs: 30, \
                    max_cooldown_secs: 300 }\n  plain:\n    members: [alpha, beta]\n";
     let read = read_pools("mcp", section).expect("the pools read");
-    let mut seat = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
+    let mut seat = SeatPool::of("mcp", &upstreams(), &Default::default()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &read["mcp"]).expect("the pools walk");
     let policy = breaker_policy(&seat, None, &read["mcp"]);
     let block = busbar_kernel::config::BreakerCfg {
@@ -2137,7 +2139,7 @@ mod breaker_across_applies {
 
     /// The `mcp` registrations of `table`, with the catalog's model routes when one is given.
     fn seat(table: &Arc<ConfiguredUpstreams>, catalog: Option<&CatalogSeat>) -> SeatPool {
-        let mut pool = SeatPool::of("mcp", table).expect("the seat's pool");
+        let mut pool = SeatPool::of("mcp", table, &Default::default()).expect("the seat's pool");
         if let Some(catalog) = catalog {
             extend_catalog("mcp", &mut pool, catalog).expect("the catalog joins the seat");
         }

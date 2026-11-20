@@ -293,18 +293,9 @@ impl RequestRoutes {
         grants
     }
 
-    /// Whether a configured model (or a pool of them) routes to this seat: its provider catalog
-    /// holds at least one walk.
-    #[must_use]
-    pub fn routes_models(&self) -> bool {
-        self.catalog
-            .as_ref()
-            .is_some_and(|catalog| !catalog.pools().is_empty())
-    }
-
     /// Whether this seat's one walk holds any member to route to, whichever source lent it (the
-    /// registration walk, a member group or, until its planes register their members, the provider
-    /// catalog). The generic successor of [`Self::routes_models`].
+    /// registration walk, a member group or, for a plane that states dialects, the provider
+    /// catalog its declared members feed).
     #[must_use]
     pub fn walks_any_member(&self) -> bool {
         let held = |lanes: &Arc<[Text]>| !lanes.is_empty();
