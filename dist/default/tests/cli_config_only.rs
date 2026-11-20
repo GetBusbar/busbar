@@ -34,7 +34,7 @@ fn fixture_dir(name: &str) -> PathBuf {
 fn write_configs(dir: &Path, data_port: u16, admin_port: u16) {
     std::fs::write(
         dir.join("providers.yaml"),
-        "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n",
+        "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n  auth: bearer\n",
     )
     .unwrap();
     let digest = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());

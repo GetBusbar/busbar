@@ -182,6 +182,36 @@ impl FileImages {
         );
     }
 
+    /// Install these images' auth images as the kernel's native auth images (R16): what a principal
+    /// transition's requirements enumerate beside the plugin rows, so a marked native image demands
+    /// its receipt. A dropped-in image carries its archive digest; a linked one none (it is bound to
+    /// the running executable). Called once by the start stage, before any requirement is read.
+    pub(crate) fn publish_native_auth(&self) -> Result<(), String> {
+        use busbar_kernel::governance::principal_transition::{
+            install_native_auth_images, NativeAuthImage,
+        };
+        let images = self
+            .aliases
+            .iter()
+            .filter_map(|(identity, alias)| {
+                let described = self.images.described(identity)?;
+                (described.kind == busbar_plugin_abi::types::KindCode::Auth).then(|| {
+                    NativeAuthImage {
+                        identity: identity.clone(),
+                        alias: alias.clone(),
+                        settings_schema: described.schema.as_deref().map(str::to_owned),
+                        archive_sha256: self
+                            .proofs
+                            .get(identity)
+                            .and_then(|proof| proof.digest)
+                            .map(hex::encode),
+                    }
+                })
+            })
+            .collect();
+        install_native_auth_images(images)
+    }
+
     pub(crate) fn transport_images(&self) -> BTreeMap<String, Option<[u8; 32]>> {
         self.proofs
             .iter()
@@ -421,6 +451,7 @@ pub(crate) fn publish_start() -> Result<(), String> {
     prepared.publish_hooks();
     prepared.publish_scope_kinds();
     prepared.publish_operator();
+    prepared.publish_native_auth()?;
     let _ = START_IMAGES_GRAMMAR.set(prepared.grammar.clone());
     Ok(())
 }
