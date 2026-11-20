@@ -374,6 +374,14 @@ impl Node {
         Arc::clone(&self.lanes)
     }
 
+    /// THE UNIT ID IS THE REQUEST ID (ADMIN-API-1.6 §3.4 C5): the node-qualified id of unit `key`,
+    /// as its sealed record carries it (`AuditRecord::unit_id`: the node the bound book seals as,
+    /// this process's boot nonce, the unit's key). `None` before a book is bound: no node seals it.
+    pub(crate) fn unit_id(&self, key: UnitKey) -> Option<busbar_kernel_audit::UnitId> {
+        let node = self.sealing.get()?.node;
+        busbar_kernel_audit::UnitId::of(node, busbar_kernel::snapshot::boot_nonce(), key.get())
+    }
+
     pub(crate) fn bind_book(&self, book: Arc<Mutex<crate::root::durability::Durability>>) {
         let (journal, sealing) = {
             let held = book.lock().unwrap_or_else(|poison| poison.into_inner());
