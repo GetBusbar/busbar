@@ -8,8 +8,8 @@ use crate::v1::contract::HookView;
 
 /// Virtual-key metadata: the `key_meta()` shape returned by `GET /keys/{id}`, `PATCH /keys/{id}`,
 /// and as each item of `GET /keys`. Never the secret or its hash. 1.5.0: keys are PURE AUTH, no
-/// inline limits; `allowed_pools` is a list = those pools, `["*"]` = every pool, `[]` = none (deny by
-/// default: a key with no grant reaches nothing; `null` only on a row no grant was ever written to); `group` names the
+/// inline limits; `allowed_pools` is a list = those pools, `["*"]` = every pool, `[]` = none. Deny
+/// by default: a key minted with no grant reaches nothing; `group` names the
 /// bound `groups:` entry (`null` = unlimited).
 #[derive(Serialize, JsonSchema)]
 pub struct KeyView {
