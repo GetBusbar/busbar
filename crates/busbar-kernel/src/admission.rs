@@ -167,7 +167,7 @@ pub trait PluginAdmission: Send + Sync {
         &self,
         _tarball: &[u8],
         _config_path: &std::path::Path,
-        _provider_urls: &[String],
+        _destinations: &[String],
     ) -> Result<bool, Refusal> {
         Err(Refusal::Validation(
             "no bootstrap selection proof is installed".into(),
