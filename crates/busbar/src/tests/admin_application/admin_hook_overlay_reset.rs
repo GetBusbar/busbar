@@ -124,8 +124,8 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
         .expect("write actual provider input");
     let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
-        .next()
-        .expect("a linked provider dialect");
+        .find(|protocol| *protocol == "openai")
+        .expect("the distribution declares its actual linked OpenAI provider dialect");
     let definitions = std::collections::HashMap::from([(
         "test-provider".to_string(),
         json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
