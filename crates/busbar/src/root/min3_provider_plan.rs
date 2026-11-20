@@ -186,6 +186,7 @@ pub(crate) fn capture(
                 .unwrap_or_default(),
         })
         .collect();
+    let styles = files.images.outbound_styles();
     let mut providers = Vec::new();
     for (name, auth) in &selections {
         let provider = cfg
@@ -197,15 +198,19 @@ pub(crate) fn capture(
             .get("protocol")
             .and_then(|protocol| protocol.as_str())
             .ok_or("catalog provider protocol is missing")?;
+        let view = auth.as_view();
+        // NEEDS 375(2): a catalog-styled binding takes the entry's keys its style's own D_STYLE_SCHEMA names.
+        let keys = style_keys(files, &styles, &operator_views, view);
+        let keys = keys.as_deref();
         providers.push(ProviderView {
             name,
             protocol,
             base_url: Some(&provider.base_url),
-            auth: auth.as_view(),
+            auth: view,
             has_api_key: !provider.api_key.is_none(),
-            token_url: provider.token_url.as_deref(),
-            scope: provider.scope.as_deref(),
-            subject: provider.subject.as_deref(),
+            token_url: forwarded(keys, "token_url", &provider.token_url),
+            scope: forwarded(keys, "scope", &provider.scope),
+            subject: forwarded(keys, "subject", &provider.subject),
         });
     }
     let members: Vec<_> = catalogs
@@ -213,7 +218,6 @@ pub(crate) fn capture(
         .flat_map(CatalogPlan::auth_members)
         .collect();
     let rows = files.images.dialect_auth();
-    let styles = files.images.outbound_styles();
     let bindings = auth_bindings::bind_providers(&auth_bindings::ProviderPlan {
         members: &members,
         providers: &providers,
