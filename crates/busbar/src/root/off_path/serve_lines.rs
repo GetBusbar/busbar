@@ -203,3 +203,7 @@ pub(crate) fn one_line_plane(serving: &[(&str, bool)]) -> Result<Option<usize>, 
         (one, _) => Ok(one.map(|(at, _)| at)),
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/line_session_anonymous.rs"]
+mod line_session_anonymous;

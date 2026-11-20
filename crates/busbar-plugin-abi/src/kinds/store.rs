@@ -222,6 +222,10 @@ crate::kind! {
             R0_METERING: u8 = 6;
             R0_AUDIT: u8 = 7;
             R0_HEADLESS: u32 = 1;
+        /// 1.6 growth: a generic legacy row. First CELL = TEXT table id (the store's own legacy table name),
+        /// then the row's cells in source column order; core's migrate gives it meaning through the declared
+        /// legacy map, never through a column order of its own.
+            R0_ROW: u8 = 8;
             M_READ: u64 = 1 << 0;
             M_SCAN: u64 = 1 << 1;
             M_COMMIT: u64 = 1 << 2;
