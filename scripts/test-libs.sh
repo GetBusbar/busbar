@@ -76,5 +76,29 @@ test_libs() { # test_libs [name...]: the named libraries, or every row of the ta
   return "$failed"
 }
 
+# The SDK test kit's reference plane image (DESIGN-REFINE §18; crates/busbar-plugin-test/tests/fixtures/ref_plane.rs),
+# built from this tree and packed signed with the loader's TEST key (busbar_plugin_loader::test_native: the fixed
+# 0x5a seed under publisher `busbar-test`, trusted by nothing but a `plugins.trust` that names that test key). A
+# transport's conformance drops it in to drive a datagram accept through core with no product plane. Never a row of
+# dist/default and never a release artifact. Writes BUSBAR_TEST_REF_PLANE_PACK (the signed tarball) and its
+# ci-reports/house/ref-plane.sha256.
+TEST_REF_PLANE_SEED=5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a
+test_ref_plane() {
+  local root out image pack
+  root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
+  out=${TEST_LIBS_OUT:-$root/target/test-libs}/ref-plane
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test --example ref_plane --target-dir "$out" || return 1
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-loader --features pack --bin busbar-plugin-pack --target-dir "$out" || return 1
+  image=$out/debug/examples/libref_plane.so
+  test -f "$image" || { echo "test-libs: busbar-plugin-test built no $image"; return 1; }
+  pack=$out/reference-plane.tar.gz
+  BUSBAR_SIGN_KEY=$TEST_REF_PLANE_SEED "$out/debug/busbar-plugin-pack" pack --lib "$image" \
+    --name reference-plane --alias reference-plane --kind plane --publisher busbar-test --out "$pack" || return 1
+  export BUSBAR_TEST_REF_PLANE_PACK=$pack
+  mkdir -p "$root/ci-reports/house"
+  sha256sum "$pack" > "$root/ci-reports/house/ref-plane.sha256"
+  echo "test-libs: BUSBAR_TEST_REF_PLANE_PACK=$pack (test-key signed; not shipping evidence)"
+}
+
 # The name CI's jobs call today (`k house_sqlite`): the SQLite row of the table.
 house_sqlite() { test_lib sqlite BUSBAR_TEST_SQLITE_CDYLIB busbar-store-sqlite; }
