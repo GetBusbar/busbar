@@ -168,7 +168,7 @@ impl ExportAxis for RootExports {
         let Some(schema) = export_image(module, read).and_then(|described| described.schema) else {
             return Ok(Vec::new());
         };
-        let schema: serde_json::Value = serde_json::from_str(&schema)
+        let schema = busbar_contract::json::parse_value(schema.as_bytes())
             .map_err(|e| format!("its settings schema is not valid JSON: {e}"))?;
         busbar_contract::export_calls::recorder_marks(&schema)
     }
