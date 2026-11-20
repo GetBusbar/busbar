@@ -957,7 +957,17 @@ pub(super) async fn prepare_for(
                     .map(NativeServed::into_parts);
                 match result {
                     Some((Served::Refused(refused), retirement)) => {
-                        let response = refusal_response(refused.items, &response_source)?;
+                        let mut response = refusal_response(refused.items, &response_source)?;
+                        let wait = *retry_after
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if let Some(value) =
+                            wait.and_then(|seconds| HeaderValue::from_str(&seconds.to_string()).ok())
+                        {
+                            response
+                                .headers_mut()
+                                .insert(axum::http::header::RETRY_AFTER, value);
+                        }
                         let status = response.status().as_u16();
                         let physical = retirement.refuse().map_err(|_| InputError::Invalid)?;
                         output_authority = Some(DataAuthority::Refused(physical));

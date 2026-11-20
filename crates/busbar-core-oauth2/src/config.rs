@@ -271,7 +271,24 @@ pub struct AsIdentity {
     pub signing_key: Option<SecretRef>,
 }
 
-const AS_WELL_KNOWN: &str = "/.well-known/oauth-authorization-server";
+/// RFC 8414 section 3: the metadata document of an issuer with no path.
+pub const METADATA_PATH: &str = "/.well-known/oauth-authorization-server";
+/// The authorization endpoint (RFC 6749 section 3.1).
+pub const AUTHORIZE_PATH: &str = "/authorize";
+/// The token endpoint (RFC 6749 section 3.2).
+pub const TOKEN_PATH: &str = "/token";
+/// The device authorization endpoint (RFC 8628 section 3.1).
+pub const DEVICE_AUTHORIZATION_PATH: &str = "/device_authorization";
+/// The revocation endpoint (RFC 7009 section 2).
+pub const REVOCATION_PATH: &str = "/revoke";
+/// The registration endpoint (RFC 7591 section 3): one of the three always-on ways a client
+/// obtains a `client_id`.
+pub const REGISTER_PATH: &str = "/register";
+/// The issuer's public keys (RFC 8414 `jwks_uri`).
+pub const JWKS_PATH: &str = "/jwks";
+/// The pushed authorization request endpoint (RFC 9126 section 2). Mounted always; it answers as
+/// no route unless the FAPI 2.0 posture ([`AsIdentity::fapi2`]) is on.
+pub const PAR_PATH: &str = "/par";
 
 /// The RFC 8628 device verification page, on the ADMIN listener (#140). FIXED rather than derived
 /// from the issuer: the admin router is built once at boot, and a path a reload could move would
