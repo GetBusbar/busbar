@@ -52,7 +52,7 @@ pub(crate) const CATEGORIES: [&str; 8] = [
 ];
 
 /// What each core instance's `config` holds: the effective sections of its subsystem (§5.7).
-const CORE_SECTIONS: [(&str, &[&str]); 9] = [
+const CORE_SECTIONS: [(&str, &[&str]); 8] = [
     (
         "process",
         &[
@@ -84,7 +84,6 @@ const CORE_SECTIONS: [(&str, &[&str]); 9] = [
     ),
     ("units", &["global_hooks", "records"]),
     ("limits", &["groups", "limits", "export_limits"]),
-    ("ledger", &["per_request_fee", "rate_card"]),
     ("credentials", &["auth", "credentials", "oauth_as"]),
     ("durability", &[]),
     ("connector", &[]),
