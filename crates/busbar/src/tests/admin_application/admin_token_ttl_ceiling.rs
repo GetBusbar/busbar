@@ -24,7 +24,6 @@ async fn proof_max_ttl_ceiling_clamps_a_rotated_token() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

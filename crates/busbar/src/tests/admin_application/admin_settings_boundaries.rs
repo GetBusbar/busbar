@@ -26,7 +26,6 @@ async fn test_admin_v1_config_settings_boot_scoped_limits_flagged_reload_to_appl
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -148,7 +147,6 @@ async fn test_admin_v1_config_settings_max_inbound_concurrent_flagged_reload_to_
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -268,7 +266,6 @@ async fn test_admin_v1_config_settings_boot_scoped_observability_flagged_reload_
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -422,7 +419,6 @@ async fn test_admin_v1_config_settings_stale_if_match_conflicts() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -497,7 +493,7 @@ async fn test_admin_v1_config_settings_stale_if_match_conflicts() {
     let stale = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
         .header("content-type", "application/json")
         .header("if-match", "\"999999\"")
-        .body(json::json!({ "per_request_fee": 1 }).to_string())
+        .body(json::json!({ "routing": { "default_policy_timeout_ms": 1 } }).to_string())
         .send()
         .await
         .unwrap();
@@ -539,7 +535,6 @@ async fn test_admin_v1_config_settings_unknown_field_400() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -620,6 +615,30 @@ async fn test_admin_v1_config_settings_unknown_field_400() {
     assert_eq!(bad.status().as_u16(), 400, "a typo'd field is rejected");
     let body = json::parse_value(&bad.bytes().await.unwrap()).unwrap();
     assert_eq!(body["error"]["code"], "invalid_request");
+
+    // The root card and fee are no root settings: the LLM plane's block owns them
+    // (`pools.rate_card`, `pools.fees`), so a settings PUT naming either is an unknown field.
+    for retired in [
+        json::json!({ "per_request_fee": 1 }),
+        json::json!({ "rate_card": { "m0": { "units": { "input": 1 } } } }),
+    ] {
+        let refused = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
+            .header("content-type", "application/json")
+            .body(retired.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            refused.status().as_u16(),
+            400,
+            "a root card or fee setting is refused: {retired}"
+        );
+        let body = json::parse_value(&refused.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            body["error"]["code"], "invalid_request",
+            "{retired}: {body}"
+        );
+    }
 
     handle.abort();
     let _ = std::fs::remove_dir_all(&dir);

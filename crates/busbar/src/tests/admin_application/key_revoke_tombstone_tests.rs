@@ -26,7 +26,6 @@ async fn revoke_on_an_already_tombstoned_key_answers_200_and_audits_applied() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

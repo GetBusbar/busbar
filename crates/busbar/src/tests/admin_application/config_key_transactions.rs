@@ -38,7 +38,6 @@ async fn slow_store_read_does_not_stall_the_executor() {
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": {"team": {}},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
@@ -161,7 +160,6 @@ async fn cap_is_read_from_the_post_lock_snapshot() {
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": {"team": {}},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
@@ -333,7 +331,6 @@ async fn concurrent_mints_never_bind_a_deleted_group() {
         let operator = crate::root::test_plugins::bind_operator();
         let mut document = serde_json::json!({
             "providers": {},
-            "models": {},
             "groups": {"team": {}},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
@@ -423,7 +420,6 @@ async fn concurrent_mints_never_bind_a_deleted_group() {
         let operator = crate::root::test_plugins::bind_operator();
         let mut document = serde_json::json!({
             "providers": {},
-            "models": {},
             "groups": {"team": {}},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
@@ -560,7 +556,6 @@ async fn concurrent_rebinds_never_bind_a_deleted_group() {
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": {"team": {}, "other": {}},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
