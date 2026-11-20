@@ -143,10 +143,9 @@ fn client(jwk: json::Value) -> json::Value {
 
 #[test]
 fn no_static_client_is_declared_unless_the_block_lists_one() {
-    let written: OauthAsCfg =
-        json::from_value(&json::json!({ "issuer": "https://gw.example.com" })).expect("parses");
+    let written: OauthAsCfg = json::from_value(&json::json!({})).expect("parses");
     assert!(written.clients.is_empty());
-    assert!(AsIdentity::from_cfg(&written)
+    assert!(under(&written, PUBLIC_URL)
         .expect("valid")
         .clients
         .is_empty());
