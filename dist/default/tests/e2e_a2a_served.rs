@@ -20,8 +20,8 @@ use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use e2e_support::{post_json, send, Deployment, Node};
-use serde_json::{json, Value};
 
 /// The registered agent.
 
@@ -68,9 +68,9 @@ impl Agent {
                         common::upstream::respond(&mut conn, 200, &card);
                     } else if line.starts_with("POST ") {
                         posts.fetch_add(1, Ordering::SeqCst);
-                        let id = serde_json::from_slice::<Value>(&body)
+                        let id = busbar_contract::json::parse_value(&body)
                             .map(|request| request["id"].clone())
-                            .unwrap_or(Value::Null);
+                            .unwrap_or_default();
                         let answer = json!({
                             "jsonrpc": "2.0",
                             "id": id,
