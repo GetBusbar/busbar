@@ -171,14 +171,17 @@ async fn a_proof_is_spent_by_its_first_use() {
         refused(ProofRefused::Replayed),
         "the same jti under the same key is never proven twice"
     );
-    // The door's judgement and the native path's spend one store: a proof proven by either is
-    // spent for both.
+    // Core's one question and the proof's own judgement spend one store: a proof proven by
+    // either is spent for both.
     let htu = format!("{ISSUER}/stats");
     let other = key.proof("GET", &htu, Some(&ath(&access)), now());
-    assert!(plane.verify_dpop(at_door(&access, &other)).await);
+    assert!(matches!(
+        judged_whole(&plane, "GET", &htu, &access, &other).await,
+        IssuerVerdict::Live(issued) if issued.bound
+    ));
     assert_eq!(
         plane
-            .prove_dpop(DpopAtResource {
+            .prove(ProofAt {
                 method: "GET",
                 htu: &htu,
                 token: &access,
@@ -436,7 +439,7 @@ async fn a_token_its_issuer_no_longer_holds_is_refused_with_a_good_proof() {
     let proof = key.proof("POST", RESOURCE, Some(&ath(&held)), now());
     assert_eq!(
         plane
-            .prove_dpop(DpopAtResource {
+            .prove(ProofAt {
                 method: "POST",
                 htu: "https://gw.example.com/other",
                 token: &held,
