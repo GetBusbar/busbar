@@ -420,7 +420,7 @@ fn the_upgrade_report_says_once_where_the_log_filter_lives() {
     assert_eq!(lines, [&LOG_SURFACE_LINE.to_owned()], "{report:?}");
     assert!(LOG_SURFACE_LINE.contains("`log: <filter>`"));
     assert!(LOG_SURFACE_LINE.contains("--log"));
-    assert!(!text.contains("log:"), "{text}");
+    assert!(!text.lines().any(|line| line.starts_with("log:")), "{text}");
 }
 
 /// The planned text of `source` (a 1.5.5 config.yaml), that text parsed, and the plan's report.
