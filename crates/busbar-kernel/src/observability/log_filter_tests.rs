@@ -265,3 +265,151 @@ fn percent_decode_pins_every_escape_shape_before_the_crate_swap() {
         assert_eq!(percent_decode(encoded), decoded, "{encoded:?}");
     }
 }
+
+// UD-45: one logging surface in Busbar's own terms. `log:` in the configuration is the source of
+// truth and reloads; `--log` overrides it for one run; `RUST_LOG` is never read; a filter that does
+// not read warns once and never stops anything.
+
+/// The configured view a generation built from `text` carries: `log:` through the document read,
+/// `resolve` and the readback projection, as boot and every reload build it.
+fn generation_view(text: &str) -> crate::config::readback::ConfiguredView {
+    let deploy = crate::config::deploy_from_yaml_str(text, &crate::config::Grammar::empty())
+        .expect("the document reads");
+    let cfg = crate::config::resolve(&deploy, &std::collections::HashMap::new())
+        .expect("the document resolves");
+    crate::config::readback::ConfiguredView::from_root(&cfg, &crate::config::PluginsCfg::default())
+}
+
+const DOC: &str = "providers: {}\nmodels: {}\n";
+
+#[test]
+fn log_filter_key_in_the_config_yields_that_filter() {
+    let view = generation_view(&format!("{DOC}log: debug\n"));
+    assert_eq!(view.configured_log(), Some("debug"));
+    let (control, warnings) = LogControl::start(None, false);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(hint(&control.current()), LevelFilter::INFO, "before the config");
+    assert_eq!(control.apply_configured(view.configured_log()), None);
+    assert_eq!(hint(&control.current()), LevelFilter::DEBUG);
+    let shown = control.view(view.configured_log());
+    assert_eq!(shown.configured.as_deref(), Some("debug"));
+    assert_eq!(shown.in_force, "debug");
+    assert_eq!(shown.source, "config");
+    assert!(!shown.flag_overrides);
+    // The admin configuration read carries the section.
+    let section = &view.sections["log"];
+    assert_eq!(section["configured"], "debug", "{section}");
+    // Absent is info, and says nothing.
+    let absent = generation_view(DOC);
+    assert_eq!(absent.configured_log(), None);
+    assert_eq!(log_view(None).in_force, "info");
+}
+
+#[test]
+fn log_filter_flag_overrides_the_key_and_a_reload_does_not_replace_it() {
+    let (control, warnings) = LogControl::start(Some("warn"), false);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(hint(&control.current()), LevelFilter::WARN);
+    for configured in ["debug", "trace", "debgu"] {
+        assert_eq!(control.apply_configured(Some(configured)), None, "{configured}");
+        assert_eq!(hint(&control.current()), LevelFilter::WARN, "{configured}");
+    }
+    let shown = control.view(Some("trace"));
+    assert_eq!(shown.in_force, "warn");
+    assert_eq!(shown.source, "flag");
+    assert!(shown.flag_overrides);
+}
+
+#[test]
+fn log_filter_reload_without_the_flag_changes_the_filter_in_force() {
+    let (control, _) = LogControl::start(None, false);
+    assert_eq!(control.apply_configured(Some("info")), None);
+    assert_eq!(hint(&control.current()), LevelFilter::INFO);
+    assert_eq!(control.apply_configured(Some("debug")), None);
+    assert_eq!(hint(&control.current()), LevelFilter::DEBUG);
+    assert_eq!(control.view(Some("debug")).in_force, "debug");
+    // Removing the key is info again.
+    assert_eq!(control.apply_configured(None), None);
+    assert_eq!(hint(&control.current()), LevelFilter::INFO);
+    assert_eq!(control.view(None).source, "default");
+}
+
+#[test]
+fn log_filter_ignores_rust_log_and_says_so_once_without_its_value() {
+    let (control, warnings) = LogControl::start(None, true);
+    assert_eq!(hint(&control.current()), LevelFilter::INFO);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let line = &warnings[0];
+    assert!(line.contains("RUST_LOG"), "{line}");
+    assert!(line.contains("--log"), "{line}");
+    assert!(line.contains("`log:`"), "{line}");
+    // With the flag the variable is still only named, never read.
+    let (control, warnings) = LogControl::start(Some("error"), true);
+    assert_eq!(hint(&control.current()), LevelFilter::ERROR);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
+#[test]
+fn log_filter_misspelt_key_is_info_and_one_warning_and_the_boot_proceeds() {
+    let view = generation_view(&format!("{DOC}log: debgu\n"));
+    assert_eq!(view.configured_log(), Some("debgu"), "the document is not refused");
+    let (control, _) = LogControl::start(None, false);
+    let warning = control
+        .apply_configured(view.configured_log())
+        .expect("one warning");
+    assert!(warning.contains("`log:`"), "{warning}");
+    assert!(warning.contains("\"debgu\""), "{warning}");
+    assert!(warning.contains("busbar=debug"), "{warning}");
+    assert!(warning.contains("`info`"), "{warning}");
+    assert_eq!(hint(&control.current()), LevelFilter::INFO);
+    // The same value on the next publication is not said again.
+    assert_eq!(control.apply_configured(view.configured_log()), None);
+}
+
+#[test]
+fn log_filter_bad_reload_keeps_the_previous_filter() {
+    let (control, _) = LogControl::start(None, false);
+    assert_eq!(control.apply_configured(Some("busbar=debug")), None);
+    let warning = control
+        .apply_configured(Some("busbar=loud"))
+        .expect("one warning");
+    assert!(warning.contains("`busbar=debug`"), "{warning}");
+    assert_eq!(hint(&control.current()), LevelFilter::DEBUG);
+    assert_eq!(control.view(Some("busbar=loud")).in_force, "busbar=debug");
+}
+
+/// The swap reaches a live subscriber: the same callsite, skipped under info, is written once the
+/// configuration says debug, because the swap rebuilds the cached callsite interest.
+#[test]
+fn log_filter_swap_reaches_the_live_console_layer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::Layer as _;
+
+    #[derive(Clone, Default)]
+    struct Count(std::sync::Arc<AtomicUsize>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Count {
+        fn on_event(
+            &self,
+            _: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let (control, _) = LogControl::start(None, false);
+    let seen = Count::default();
+    let subscriber =
+        tracing_subscriber::registry().with(seen.clone().with_filter(control.filter()));
+    let _g = tracing::subscriber::set_default(subscriber);
+    let probe = || tracing::debug!(target: "busbar::log_filter_probe", "probe");
+    probe();
+    assert_eq!(seen.0.load(Ordering::Relaxed), 0, "info skips debug");
+    assert_eq!(control.apply_configured(Some("debug")), None);
+    probe();
+    assert_eq!(seen.0.load(Ordering::Relaxed), 1, "debug is written after the swap");
+    assert_eq!(control.apply_configured(Some("warn")), None);
+    probe();
+    assert_eq!(seen.0.load(Ordering::Relaxed), 1, "warn skips it again");
+}
