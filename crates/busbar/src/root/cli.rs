@@ -146,6 +146,11 @@ pub(crate) struct Argv {
 }
 
 impl Argv {
+    /// Whether `--providers` was given (1.5.5 had no such flag).
+    pub(crate) fn providers_flag_given(&self) -> bool {
+        self.providers.is_some()
+    }
+
     pub(crate) fn parse(args: impl IntoIterator<Item = impl Into<std::ffi::OsString>>) -> Self {
         use super::principal_transition::{FLAGS, INPUT_FLAG};
         let mut parser = lexopt::Parser::from_args(args);
@@ -233,14 +238,20 @@ impl Argv {
 /// This process's command line.
 pub(crate) fn argv() -> &'static Argv {
     static ARGV: std::sync::OnceLock<Argv> = std::sync::OnceLock::new();
-    ARGV.get_or_init(|| {
-        let mut argv = Argv::parse(std::env::args_os().skip(1));
-        // A 1.5.5 launcher's catalog path, read as 1.5.5 read it, unless the command line names one.
-        if argv.providers.is_none() {
-            argv.providers = crate::root::retired_env::providers_path(|n| std::env::var_os(n));
-        }
-        argv
-    })
+    ARGV.get_or_init(|| argv_with_env(std::env::args_os().skip(1), |n| std::env::var_os(n)))
+}
+
+/// The command line, then a 1.5.5 launcher's environment folded in under it.
+pub(crate) fn argv_with_env(
+    args: impl IntoIterator<Item = impl Into<std::ffi::OsString>>,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Argv {
+    let mut argv = Argv::parse(args);
+    // A 1.5.5 launcher's catalog path, read as 1.5.5 read it, unless the command line names one.
+    if argv.providers.is_none() {
+        argv.providers = crate::root::retired_env::providers_path(env);
+    }
+    argv
 }
 
 /// Explicit informational commands exit; ordinary startup owns data upgrades.
@@ -584,7 +595,7 @@ pub(crate) async fn validate_config_command() -> i32 {
     // is written.
     match crate::root::migrate::plan_for_validate(
         &config_path,
-        providers_override.is_some(),
+        argv.providers_flag_given(),
         ignore_overlay,
     ) {
         Ok(lines) => {
