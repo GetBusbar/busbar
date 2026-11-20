@@ -51,6 +51,7 @@ pub mod route_tables;
 pub mod slots;
 mod timing;
 pub mod usage;
+pub mod verify_step;
 
 use std::sync::Arc;
 

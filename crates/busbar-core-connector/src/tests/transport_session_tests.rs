@@ -2322,7 +2322,10 @@ async fn an_idle_framed_stream_drives_its_timer_and_wakes_the_unit() {
         vec![Seen::Ingest(b"arm".to_vec()), Seen::Timer]
     );
     assert!(
-        s.charges.lock().unwrap_or_else(PoisonError::into_inner).is_empty(),
+        s.charges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty(),
         "a failed call is the call's own error, not a grammar breach charged to the instance"
     );
 }
