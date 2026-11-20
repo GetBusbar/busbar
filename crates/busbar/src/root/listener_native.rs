@@ -693,7 +693,8 @@ impl NativeIngress {
         })
     }
 
-    /// Called only after the corresponding writer and input lifecycle have actually retired.
+    /// Called only after the corresponding writer and input lifecycle have actually retired. The
+    /// slots' array goes with the last of them: a connection between requests holds none.
     pub(crate) fn retire(&mut self, owner: &Arc<StreamOwner>) -> Result<(), InputError> {
         let index = self
             .slots
@@ -701,6 +702,9 @@ impl NativeIngress {
             .position(|slot| Arc::ptr_eq(&slot.owner, owner))
             .ok_or(InputError::Invalid)?;
         self.slots.swap_remove(index);
+        if self.slots.is_empty() {
+            self.slots = Vec::new();
+        }
         Ok(())
     }
 }
