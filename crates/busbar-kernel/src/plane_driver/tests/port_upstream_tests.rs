@@ -11,17 +11,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use busbar_plugin_abi::plane::{
-    ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_RATE_LIMIT, FC_SERVER, FROM_CLIENT, FROM_UPSTREAM,
-    F_PROBE_OK, P_BODY, P_END, P_HEAD, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER, W_MODEL,
-    W_STICKY, W_STREAM, W_UPSTREAM,
+    ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_RATE_LIMIT, FC_RETRY_ELSEWHERE, FC_SERVER,
+    FROM_CLIENT, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_HEAD, W_AFFINITY, W_CAPABILITY,
+    W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{tag as g, Records};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
 
 use super::{
-    probe_wait, Attempted, Candidate, Failure, Members, ProbeOutcome, SendFailed, UpReply, UpSend,
-    Wants, Whole,
+    probe_wait, Attempted, Candidate, Failure, Members, Need, ProbeOutcome, SendFailed, UpReply,
+    UpSend, Wants, Whole,
 };
 use crate::plane_driver::port_session::{
     finish, Calls, Effects, Origin, SessionError, Task, ToClient, UpExchange, Violation,
@@ -74,6 +74,8 @@ enum It {
     UpNew(u32, u32, u32),
     ExMsg(u32, u32, u64, &'static [u8]),
     Fact(u32, u64),
+    /// W_NEEDS as the plane states it: FACT_TEXT `<want-key>=<decimal>`.
+    Need(&'static str),
     Attempt(u32, u32, u64),
 }
 
@@ -107,6 +109,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 bytes: b,
             },
             It::Fact(k, v) => PlaneOut::Fact(*k, FactRef::U(*v)),
+            It::Need(text) => PlaneOut::Want(W_NEEDS, FactRef::Text(text)),
             It::Attempt(verdict, class, retry_after_s) => PlaneOut::Attempt {
                 verdict: *verdict,
                 class: *class,
@@ -324,10 +327,13 @@ struct Walk {
     declined: Vec<String>,
     failed: Vec<(String, u32, u32, u64)>,
     served: Vec<String>,
+    /// The needs each pick was asked under, in order.
+    needed: Vec<Vec<Need>>,
 }
 
 impl Members for Walk {
-    async fn next(&mut self, _: &Wants) -> Option<Candidate> {
+    async fn next(&mut self, wants: &Wants) -> Option<Candidate> {
+        self.needed.push(wants.needs.clone());
         self.queue.pop_front()
     }
 
@@ -662,6 +668,90 @@ fn the_generic_member_and_sticky_wants_win_over_the_older_names_in_either_order(
     assert_eq!(
         too_long.member, None,
         "a member stated as a number is ignored"
+    );
+}
+
+fn need(name: &str, at_least: u64) -> Need {
+    Need {
+        name: name.into(),
+        at_least,
+    }
+}
+
+/// 1.6 growth (plane.rs W_NEEDS): each need names a capacity and the least the member must carry of it.
+/// Core reads the name as opaque text; one name stated twice holds the stricter need. A need of the wrong
+/// shape is ignored (the adapter refuses it before it gets here), and the older W_MAX_TOKENS still reads.
+#[test]
+fn needs_are_read_as_a_name_and_a_least_and_one_name_holds_its_stricter_need() {
+    let wants = Wants::from_facts(&[
+        (W_NEEDS, FactVal::Text("window=900".into())),
+        (W_NEEDS, FactVal::Text("depth.max=3".into())),
+        (W_NEEDS, FactVal::Text("window=4000".into())),
+        (W_NEEDS, FactVal::Text("window=10".into())),
+        (W_NEEDS, FactVal::U(5)),
+        (W_NEEDS, FactVal::Text("broken".into())),
+        (W_MAX_TOKENS, FactVal::U(900)),
+    ]);
+    assert_eq!(
+        wants.needs,
+        vec![need("window", 4000), need("depth.max", 3)]
+    );
+    assert_eq!(wants.max_tokens, Some(900));
+}
+
+/// 1.6 growth (plane.rs FC_RETRY_ELSEWHERE): a member that cannot serve this request fails over, and a need
+/// the same answer states raises the one the later members are walked under; a need beside any other failure
+/// raises nothing.
+#[test]
+fn a_retry_elsewhere_raises_the_need_the_later_members_are_walked_under() {
+    let plane = Plane {
+        request: vec![It::Forward],
+        ..Plane::default()
+    };
+    queue(&plane, vec![head("one"), head("two"), head("three")]);
+    pieces(
+        &plane,
+        vec![
+            vec![
+                It::Attempt(ATT_RETRY, FC_RETRY_ELSEWHERE, 0),
+                It::Need("window=4000"),
+            ],
+            vec![It::Attempt(ATT_RETRY, FC_SERVER, 0)],
+            vec![],
+            vec![],
+            vec![It::Respond(200), It::End],
+        ],
+    );
+    let mut members = walk(&["a", "b", "c"]);
+    let mut far = far(vec![reply(400, b"x"), reply(500, b"y"), reply(200, b"z")]);
+    let mut task = begin(&plane);
+    let wants = Wants {
+        needs: vec![need("window", 900), need("depth", 2)],
+        ..Wants::default()
+    };
+    let out = run_attempts(
+        &mut task,
+        &wants,
+        "chat",
+        "m",
+        &mut members,
+        &mut far,
+        &Quiet,
+    )
+    .unwrap();
+    assert_eq!(
+        members.failed,
+        vec![
+            ("a".to_string(), ATT_RETRY, FC_RETRY_ELSEWHERE, 0),
+            ("b".to_string(), ATT_RETRY, FC_SERVER, 0)
+        ]
+    );
+    assert_eq!(members.served, vec!["c"]);
+    assert!(matches!(out, Attempted::Served { attempts: 3, .. }));
+    let raised = vec![need("window", 4000), need("depth", 2)];
+    assert_eq!(
+        members.needed,
+        vec![wants.needs.clone(), raised.clone(), raised]
     );
 }
 

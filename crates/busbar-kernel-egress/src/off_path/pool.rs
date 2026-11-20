@@ -23,6 +23,7 @@ impl Member {
             tier: 0,
             attempt_timeout_ms: None,
             context_max: None,
+            capacity: std::sync::Arc::from([]),
             lane: None,
             passthrough: false,
         }

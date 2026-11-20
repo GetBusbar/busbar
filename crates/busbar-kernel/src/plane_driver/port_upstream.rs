@@ -59,6 +59,16 @@ pub struct Wants {
     pub upstream: Option<Box<str>>,
     /// W_STICKY (or the older W_AFFINITY): the sticky-routing key (≤ 256 bytes).
     pub sticky: Option<Box<str>>,
+    /// W_NEEDS: the capacities a member must carry to be walked, one per name, in the order first stated.
+    pub needs: Vec<Need>,
+}
+
+/// One need of a request (W_NEEDS `<want-key>=<decimal u64>`): the member must carry the tag
+/// `capacity.<name>` at or above `at_least`. The name is the plane's own (D_WANT_KEY), opaque to core.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Need {
+    pub name: Box<str>,
+    pub at_least: u64,
 }
 
 impl Wants {
