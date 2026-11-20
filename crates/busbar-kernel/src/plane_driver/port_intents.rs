@@ -1721,7 +1721,9 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     /// The pending admission's screen on a route that binds no hook: the reads are answered and
     /// every write is held until the unit is open, as for [`Self::resolve_before_hooks`]; a held
     /// write the plane awaits before it says anything more (a record it redeems, then answers) is
-    /// held too, since no hook waits between the walk and the money to be shown the request. The
+    /// held too, since no hook waits between the walk and the money to be shown the request. A read
+    /// beside a held write is answered ahead of it only when it cannot see it ([`HeldWrites`]): an
+    /// MCP session request renews its session record beside the grants and records it reads. The
     /// walk is then resolved from what the plane stated: no FORWARD is a local admission, and a
     /// local admission never acquires a route later.
     pub async fn resolve_before_admission(
@@ -1761,7 +1763,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         queue.clear();
         queue.push_back(first);
         let mut rounds = 0u32;
-        let mut held_effects = false;
+        let mut held_writes = HeldWrites::default();
         while let Some(mut answer) = queue.pop_front() {
             if !screening
                 && self.is_command()
@@ -1782,17 +1784,53 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                 let writes = intents
                     .iter()
                     .any(|intent| !prerequisite(intent) && !scopes(intent));
-                if (reads && (writes || held_effects))
-                    || (screen == Screen::Hooks
-                        && writes
-                        && answer.forward.is_none()
-                        && answer.client.is_empty())
+                if screen == Screen::Hooks
+                    && writes
+                    && answer.forward.is_none()
+                    && answer.client.is_empty()
                 {
                     return Err(SessionError::HookPrerequisite);
                 }
+                // This answer's writes are held with every earlier one before its reads are
+                // weighed: the resolver applies an answer's writes before its reads, so a read
+                // here that could see a held write would read what the plane did not mean.
                 if writes {
-                    held_effects = true;
-                    answer.intents = intents;
+                    held_writes.hold(&intents, &lent);
+                }
+                if reads && !held_writes.unseen_by(&intents, &lent) {
+                    return Err(SessionError::HookPrerequisite);
+                }
+                if writes {
+                    if reads {
+                        // The reads are answered now, ahead of the writes they cannot see; the
+                        // answer is handed back holding its writes (and the HANDLE they run in).
+                        let now: Vec<Intent> = intents
+                            .iter()
+                            .filter(|intent| prerequisite(intent) || scopes(intent))
+                            .cloned()
+                            .collect();
+                        rounds += 1;
+                        if rounds > MAX_ROUNDS {
+                            return Err(SessionError::Violation(Violation::IntentStorm));
+                        }
+                        let pieces = resolver
+                            .resolve(&now, &lent, &mut self.held, &mut self.reads)
+                            .await;
+                        for piece in pieces {
+                            let next = self.piece(
+                                FROM_CORE,
+                                piece.exchange,
+                                piece.flags,
+                                piece.bytes.as_bytes(),
+                                effects,
+                            )?;
+                            queue.push_back(next);
+                        }
+                    }
+                    answer.intents = intents
+                        .into_iter()
+                        .filter(|intent| !prerequisite(intent))
+                        .collect();
                     answer.lent = lent;
                     out.push(answer);
                     continue;
@@ -1861,11 +1899,60 @@ pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> 
 enum Screen {
     /// None: every intent is resolved as the plane states it.
     Off,
-    /// A pending admission on a route that binds no hook: reads answered, writes held.
+    /// A pending admission on a route that binds no hook: reads answered, writes held, and a read
+    /// that could see a held write refused.
     Admission,
-    /// A route whose hooks are shown the request: reads answered, writes held, and a write the
+    /// A route whose hooks are shown the request: as `Admission`, and a write the
     /// plane awaits with nothing else stated is refused (the hooks would be shown nothing).
     Hooks,
+}
+
+/// The writes a screen holds until the unit is open, as far as a read answered ahead of them could
+/// see them: the record keys a STORE or DELETE names, or (`opaque`) a write whose reach is not one
+/// key (a COMMIT, a chain append, any other effect), which every read is taken to see.
+#[derive(Default)]
+struct HeldWrites {
+    opaque: bool,
+    keys: Vec<Box<[u8]>>,
+}
+
+impl HeldWrites {
+    /// Holds the writes of one answer's `intents`.
+    fn hold(&mut self, intents: &[Intent], lent: &Lent) {
+        for intent in intents {
+            match intent {
+                Intent::Store { flags, key, .. } if flags & LK_CHAIN == 0 => {
+                    self.keys.push(lent.bytes(*key).into());
+                }
+                Intent::Delete { key, .. } => self.keys.push(lent.bytes(*key).into()),
+                intent if prerequisite(intent) || scopes(intent) => {}
+                _ => self.opaque = true,
+            }
+        }
+    }
+
+    /// Whether no read of `intents` can see a held write. Beside an opaque write, none is taken to
+    /// be unseen (a SIGHT changes what a TRUST reads). Beside held keys alone: an ENTITLE, JUDGE or
+    /// TRUST reads no record; a LOOKUP sees a held key when either is a prefix of the other (an exact
+    /// read, a prefix read over it); a chain read or a WORK find is taken to see them.
+    fn unseen_by(&self, intents: &[Intent], lent: &Lent) -> bool {
+        if self.opaque {
+            return false;
+        }
+        intents.iter().all(|intent| match intent {
+            Intent::Lookup { flags, key, .. } => {
+                let read = lent.bytes(*key);
+                self.keys.is_empty()
+                    || (flags & LK_CHAIN == 0
+                        && self
+                            .keys
+                            .iter()
+                            .all(|held| !held.starts_with(read) && !read.starts_with(held)))
+            }
+            Intent::Work { op, .. } => self.keys.is_empty() || *op != WORK_FIND,
+            _ => true,
+        })
+    }
 }
 
 /// These operations can discover a deferred route without opening a wire or changing state.

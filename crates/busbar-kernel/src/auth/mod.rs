@@ -913,6 +913,31 @@ async fn run_admin_chain(
             }
         }
     }
+    // A credential core's own issuer issued is core's alone to judge and confers no admin authority:
+    // refused before any position is asked, so no operator instance is ever handed one.
+    if let Some(issuer) = app.issuer.as_ref() {
+        let judged = native_admin::issued_presented(issuer, method, headers);
+        let answer = if probe {
+            let mut judged = std::pin::pin!(judged);
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            match std::future::Future::poll(judged.as_mut(), &mut cx) {
+                std::task::Poll::Ready(answer) => Some(answer),
+                std::task::Poll::Pending => None,
+            }
+        } else {
+            tokio::time::timeout(ADMIN_ADMISSION_WAIT, judged)
+                .await
+                .ok()
+        };
+        match answer {
+            Some(native_admin::IssuedAtAdmin::NotIssued) => {}
+            Some(native_admin::IssuedAtAdmin::Issued) => return (ChainVerdict::Denied, None),
+            Some(native_admin::IssuedAtAdmin::Unavailable) | None => {
+                carried.no_verdict = true;
+                return (ChainVerdict::Denied, None);
+            }
+        }
+    }
     for name in &app.admin_chain {
         if name == crate::config::KEYS_MODULE {
             // Judged first, above the loop: a busbar-signed key is told by its prefix.
