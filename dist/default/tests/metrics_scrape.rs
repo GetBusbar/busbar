@@ -14,8 +14,8 @@
 mod common;
 mod e2e_support;
 
-use e2e_support::{bearer, chat_answer, llm, send, Reply, Scripted, WAIT};
 use busbar_contract::json::json;
+use e2e_support::{bearer, chat_answer, llm, send, Reply, Scripted, WAIT};
 use std::time::Instant;
 
 /// The variable a runner names the dropped-in prometheus export image by (the
@@ -40,13 +40,22 @@ fn scrape(port: u16, path: &str, credential: Option<&str>) -> Reply {
     send(port, "GET", path, &headers, &[])
 }
 
-/// Whether the reply carries any exposition sample line (a line that is neither blank nor a
-/// `#` comment).
+/// Whether the reply carries any exposition sample line: in the text format a sample is a metric
+/// name (`[a-zA-Z_:][a-zA-Z0-9_:]*`) followed by its labels (`{`) or by whitespace and a value.
+/// A JSON refusal body (`{"error":..}`) is not one, so the refusal asserted above is not read as
+/// a leak, while any leaked sample line still is.
 fn has_samples(reply: &Reply) -> bool {
-    reply
-        .text()
-        .lines()
-        .any(|line| !line.trim().is_empty() && !line.starts_with('#'))
+    reply.text().lines().any(|line| {
+        let mut chars = line.chars();
+        let starts_name = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == ':');
+        let after =
+            line.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == ':');
+        starts_name
+            && (after.starts_with('{')
+                || after.starts_with(|c: char| c == ' ' || c == '\t') && !after.trim().is_empty())
+    })
 }
 
 #[test]

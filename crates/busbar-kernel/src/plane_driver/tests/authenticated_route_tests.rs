@@ -862,7 +862,7 @@ impl Calls for Opener {
         _: &[u8],
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
-        use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, Reply};
+        use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, Reply, Writer};
         match self.opening {
             Opening::HandleStoreRespond => {
                 sink(PlaneOut::Handle(MINE));
