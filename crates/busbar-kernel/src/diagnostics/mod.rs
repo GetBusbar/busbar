@@ -376,17 +376,17 @@ diagnostics! {
         "The auth chain was built with no verifiers and no keys-in-chain, so every data-plane request is admitted unauthenticated — an OPEN RELAY. This is acceptable only for local development. Emitted once when the chain is built.",
         "Configure `auth.chain` (a `keys` verifier and/or an auth plugin) before exposing busbar to any untrusted network. An open relay in production forwards anyone's traffic on your upstream credentials.";
 
-    /// An auth plugin is not returning, so the chain offload permit could not be acquired. Warn-once.
-    AUTH_OFFLOAD_SATURATED = 4005, Auth, Actionable, "auth-offload-saturated", "1.6.0", false,
-        "Auth chain offload saturated (permit not acquired; request denied fail-closed)",
-        "The auth chain could not obtain a blocking-offload permit within the wait window because the offload budget is fully in flight — an auth plugin is wedged and not returning. The chain never ran, so the credential is unverified and busbar denies fail-closed. Warned once on entry to the saturated state; recurrence logs at debug.",
-        "Investigate the auth plugin — it is blocking past its timeout and starving the offload budget. Restore or restart it; the saturation clears once chain calls return within budget.";
+    /// RETIRED: the deleted kernel router chain emitted it; the native data chain has no blocking-offload permit to wait on. The number is kept so an old log line still resolves.
+    AUTH_OFFLOAD_SATURATED = 4005, Auth, Actionable, "auth-offload-saturated", "1.6.0", true,
+        "Auth chain offload saturated (permit not acquired; request denied fail-closed) — RETIRED",
+        "RETIRED. Nothing emits this code: it came from the kernel router auth chain, which waited for a blocking-offload permit before running the chain. That chain is deleted; the native data chain runs on the async path with no offload permit, so this state cannot occur. A login plugin that is not returning still reports as BUSBAR-4002.",
+        "Nothing emits this code. See BUSBAR-4002.";
 
-    /// The auth chain's blocking task panicked; the request is denied fail-closed. Warn-once (latched).
-    AUTH_CHAIN_PANICKED = 4006, Auth, Actionable, "auth-chain-panicked", "1.6.0", false,
-        "Auth chain panicked (request denied fail-closed)",
-        "The auth chain's blocking task panicked, so busbar denies the request fail-closed rather than admit an unverified credential. A panicking chain is a plugin bug. Warned once on entry to the panicking state; recurrence logs at debug.",
-        "Fix the auth plugin — a panic in the chain is a bug in one of its modules. Capture the logged error and the plugin's own logs; requests are denied until it is corrected.";
+    /// RETIRED: the deleted kernel router chain emitted it; the native data chain joins no blocking chain task. The number is kept so an old log line still resolves.
+    AUTH_CHAIN_PANICKED = 4006, Auth, Actionable, "auth-chain-panicked", "1.6.0", true,
+        "Auth chain panicked (request denied fail-closed) — RETIRED",
+        "RETIRED. Nothing emits this code: it came from the join of the kernel router auth chain's blocking task, which is deleted. The native data chain runs on the async path with no such task to join. A panicking login plugin still reports as BUSBAR-4003.",
+        "Nothing emits this code. See BUSBAR-4003.";
 
     /// admin_auth names a module with no resolved plugin — a post-boot invariant breach.
     ADMIN_MODULE_UNRESOLVED = 4007, Auth, Actionable, "admin-module-unresolved", "1.6.0", false,
@@ -1343,13 +1343,11 @@ diagnostics! {
         example "auth:\n  admin_auth:\n    - <auth instance>: { max_admin_scope: keys }",
         detail "auth.admin_auth entry '<auth instance>' max_admin_scope: keys -> full (the delegated keys scope is retired in 1.5.2; tighten to read-only if full is too broad)";
 
-    MIGRATE_EMPTY_ALLOWED_POOLS_FLIPPED = 3407, Config, Actionable, "migrate-empty-allowed-pools-flipped", "1.6.0", false,
-        "An empty allowed_pools list now means no pools",
-        "Before 1.5.0 an empty `allowed_pools: []` on a role binding meant every pool; since 1.5.0 it means no pool. The migration keeps the list as written, so the role now reaches nothing.",
-        "If the role should reach every pool, delete the `allowed_pools` line (omitted means all). If it should reach none, keep `[]`."
-        => migrate_empty_allowed_pools_flipped(module, role) "auth.role_bindings.{module}.{role}.allowed_pools: [] - the MEANING of an empty list FLIPPED in 1.5.0: it used to mean ALL pools, it now means NO pools. If this role should reach every pool, DELETE the allowed_pools line (omitted = all); if it should reach none, keep []",
-        example "auth:\n  role_bindings:\n    <auth instance>:\n      engineers: { allowed_pools: [] }",
-        detail "auth.role_bindings.<auth instance>.engineers.allowed_pools: [] - the MEANING of an empty list FLIPPED in 1.5.0: it used to mean ALL pools, it now means NO pools. If this role should reach every pool, DELETE the allowed_pools line (omitted = all); if it should reach none, keep []";
+    /// RETIRED before 1.6.0 shipped: nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.
+    MIGRATE_EMPTY_GRANT_LIST_FLIPPED = 3407, Config, Actionable, "migrate-empty-grant-list-flipped", "1.6.0", true,
+        "An empty grant list on a role binding changed meaning — RETIRED",
+        "RETIRED. Nothing emits this code. Key access is deny by default: a key or role binding reaches only the kinds it is granted, and an empty or absent grant list grants nothing. The migration keeps each 1.5.5 grant list as written and writes `[\"*\"]` where 1.5.5 had no list, so no binding changes reach.",
+        "Nothing emits this code. See docs/migration-1.6.md.";
 
     MIGRATE_UNGOVERNED_BINDING_ADDED = 3408, Config, Actionable, "migrate-ungoverned-binding-added", "1.6.0", false,
         "Migration added a binding that keeps 1.5.5's ungoverned access",
