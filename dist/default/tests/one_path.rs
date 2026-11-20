@@ -9,9 +9,11 @@
 //!
 //! - `auth_anonymous_every_plane`: served as the anonymous principal, granted only by
 //!   `role_bindings.anonymous`.
-//! - `verify_every_plane`: the destination is verified against what the operator approved: a
-//!   destination whose TLS identity moved from the one written with it is refused, and never sent
-//!   a request byte, on every plane alike.
+//! - `verify_every_plane`: the destination is verified against what the operator approved, its
+//!   configured host and anchor or pin (never an observed leaf): a renewed leaf under the anchor
+//!   is served; a moved key or a wrong host is refused, and never sent a request byte, on every
+//!   plane alike; a configured registration of a checked-kind plane still needs the operator's
+//!   approval.
 //! - `approve_same_grammar_every_plane`: one grant grammar, `allowed_<kind>s` over the kinds the
 //!   planes declare; absent grants nothing, on every plane alike.
 //! - `admit_audit_same_row_every_plane`: one unit record shape, usage as (unit, count).
@@ -1024,9 +1026,10 @@ fn empty_chain_same_refusal_every_plane() {
     let far = TlsServer::start(&ca, &leaf);
     let written = [far.destination("probe", &leaf, &ca)];
     let none: &[Destination] = &[];
-    let shapes: [(&str, &[Destination], &[Destination], &[Destination]); 4] = [
+    // No anonymous binding: the empty chain is the only thing refused, and the variants differ
+    // only in which planes have registrations written.
+    let shapes: [(&str, &[Destination], &[Destination], &[Destination]); 3] = [
         ("base", none, none, none),
-        ("providers", &written, none, none),
         ("tools", none, &written, none),
         ("agents", none, none, &written),
     ];
@@ -1035,7 +1038,7 @@ fn empty_chain_same_refusal_every_plane() {
     for (tag, providers, tools, agents) in shapes {
         let shape = Shape {
             chain: "[]",
-            binding: FULL_BINDING,
+            binding: "",
             providers,
             tools,
             agents,
