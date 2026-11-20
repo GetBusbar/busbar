@@ -540,8 +540,6 @@ fn shadowed_path(doc: &OverlayDoc, patch: &DocumentPatch) -> Result<Option<Strin
             admin_listen,
             admin_tls,
             admin_require_mtls,
-            rate_card,
-            per_request_fee,
             store
         );
         macro_rules! fields { ($($field:ident),+ $(,)?) => { $(
@@ -935,7 +933,7 @@ mod tests {
         };
         for good in [
             json!({}),
-            json!({"per_request_fee": 42, "limits": {"request_body_max_bytes": 4096}}),
+            json!({"admin_require_mtls": true, "limits": {"request_body_max_bytes": 4096}}),
             json!({"listen": null}),
             json!({"document_patch": {"set": {"/limits/request_body_max_bytes": 4096}}}),
         ] {
@@ -948,7 +946,10 @@ mod tests {
             json!({"document_patch": null}),
             json!({"document_patch": {}, "listen": "127.0.0.1:8080"}),
             json!({"document_patch": {}, "persist": false}),
-            json!({"per_request_fee": "42"}),
+            json!({"admin_require_mtls": "true"}),
+            // The card and fee are the plane block's (ROOT-TERM-CUT): the root settings name neither.
+            json!({"per_request_fee": 42}),
+            json!({"rate_card": {}}),
         ] {
             assert!(!validator.is_valid(&bad), "{bad}");
             assert!(!parses(&bad), "{bad}");

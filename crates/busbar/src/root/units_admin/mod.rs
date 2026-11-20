@@ -1176,7 +1176,12 @@ fn already_applied(
         ) && entry.author() == &correction.author
             && entry.effective_from() == correction.effective_from
             && entry.effective_until() == correction.effective_until
-            && correction.fee.is_none_or(|fee| entry.card().fee() == fee)
+            && correction
+                .fee
+                .is_none_or(|fee| match &correction.fee_plane {
+                    None => entry.card().fee() == fee,
+                    Some(plane) => entry.card().plane_fee_card(plane).fee() == fee,
+                })
             && correction.cells.iter().all(|(cell, nanos)| {
                 entry
                     .card()
@@ -1249,6 +1254,30 @@ async fn amend_rate_history_effect(
             Some(fee)
         }
     };
+    // ROOT-TERM-CUT: a plane's request fee is its own (its block's `fees.per_request`); `plane`
+    // names the plane registry key whose fee `per_request_fee` corrects. Absent, the fee is the flat
+    // card's, which only a card with a flat fee holds.
+    let fee_plane = match obj.get(&"plane") {
+        None => None,
+        Some(v) if v.is_null() => None,
+        Some(v) => Some(
+            v.as_str()
+                .filter(|plane| {
+                    !plane.is_empty()
+                        && !plane.contains(busbar_kernel_ledger::cost::PLANE_LANE_SEP)
+                        && !plane.starts_with(busbar_kernel_ledger::cost::MEASUREMENT_LANE_PREFIX)
+                })
+                .ok_or(GovernanceError::Validation)?
+                .to_owned(),
+        ),
+    };
+    if fee_plane.is_some() && per_request_fee.is_none() {
+        tracing::warn!(
+            "amend_rate_history refused: `plane` names whose request fee `per_request_fee` \
+             corrects, and the correction names no `per_request_fee`"
+        );
+        return Err(GovernanceError::Validation);
+    }
     let mut entries: Vec<(busbar_kernel_ledger::cost::LaneClass, u64)> = Vec::new();
     if let Some(rates) = obj.get(&"rates") {
         for row in rates.as_array().ok_or(GovernanceError::Validation)? {
@@ -1307,6 +1336,7 @@ async fn amend_rate_history_effect(
         author: busbar_kernel_ledger::cost::Author::Amend { reason_hash },
         cells: entries,
         fee: per_request_fee,
+        fee_plane,
     };
     let seq = history
         .amend_by(&correction, &attribution.principal, |card, base| {
@@ -1358,6 +1388,25 @@ async fn amend_rate_history_effect(
         .map_err(|refused| match refused {
             crate::root::kernel::AmendRefused::NoHistory => GovernanceError::NotFound,
             crate::root::kernel::AmendRefused::NoSolePriceTable => GovernanceError::Validation,
+            crate::root::kernel::AmendRefused::Fee(
+                busbar_kernel_ledger::cost::FeeRefused::NoFlatFee,
+            ) => {
+                tracing::warn!(
+                    "amend_rate_history refused: the card over the window has no flat fee; its \
+                     request fees are its planes' own, so name the plane whose fee \
+                     `per_request_fee` corrects in `plane`"
+                );
+                GovernanceError::Validation
+            }
+            crate::root::kernel::AmendRefused::Fee(
+                busbar_kernel_ledger::cost::FeeRefused::NoPlane,
+            ) => {
+                tracing::warn!(
+                    "amend_rate_history refused: the card over the window holds no card or fees \
+                     for the `plane` named"
+                );
+                GovernanceError::Validation
+            }
             crate::root::kernel::AmendRefused::CutsRow(boundary) => {
                 tracing::warn!(
                     boundary,
@@ -1783,6 +1832,11 @@ fn canonical_amend_payload(obj: &busbar_contract::json::Map) -> Vec<u8> {
         json::Value::from(hex::encode(busbar_contract::digest::sha256(reason.as_bytes())).as_str());
     push_payload_field(&mut payload, "reason_sha256", Some(&reason_sha256));
     push_payload_field(&mut payload, "rates", obj.get(&"rates"));
+    // The plane whose request fee is corrected is signed with it; a correction naming none keeps
+    // the payload every earlier correction was sealed with, byte for byte.
+    if let Some(plane) = obj.get(&"plane").filter(|plane| !plane.is_null()) {
+        push_payload_field(&mut payload, "plane", Some(plane));
+    }
     payload.into_bytes()
 }
 

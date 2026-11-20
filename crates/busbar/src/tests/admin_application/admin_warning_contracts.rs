@@ -59,7 +59,6 @@ async fn test_create_key_unconfigured_allowed_pool_is_nonfatal_and_quiet() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -83,8 +82,7 @@ async fn test_create_key_unconfigured_allowed_pool_is_nonfatal_and_quiet() {
         .expect("actual provider definition"),
     )]);
     document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
-    document["models"] = json::json!({"m":{"provider":"test-provider"}});
-    document["pools"] = json::json!({"smart":{"members":[{"model":"m"}]}});
+    document["pools"] = json::json!({"models": {"m":{"provider":"test-provider"}}, "smart":{"members":[{"model":"m"}]}});
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
@@ -163,7 +161,6 @@ async fn test_get_config_settings_warns_when_overlay_is_unreadable() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

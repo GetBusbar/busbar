@@ -100,7 +100,7 @@ fn operator_deployment(operator: &str, token: Option<&str>) -> busbar_kernel::co
     crate::root::linked::register_stores();
     // Written as the operator writes it: config.yaml text.
     let mut document = format!(
-        "providers: {{}}\nmodels: {{}}\nstore:\n  module: memory\nauth:\n  chain: []\n  \
+        "providers: {{}}\nstore:\n  module: memory\nauth:\n  chain: []\n  \
          admin_auth: [\"{operator}\"]\n"
     );
     if let Some(token) = token {
@@ -492,7 +492,7 @@ fn renamed_operator_deployment(provider: &str, module: &str) -> busbar_kernel::c
     crate::root::linked::register_stores();
     let digest = crate::root::test_plugins::sha256(TOKEN_A.as_bytes());
     let document = format!(
-        "providers: {{}}\nmodels: {{}}\nstore:\n  module: memory\nauth:\n  chain: []\n  \
+        "providers: {{}}\nstore:\n  module: memory\nauth:\n  chain: []\n  \
          admin_auth: [\"{provider}\"]\nidentity-providers:\n  \"{provider}\":\n    module: \
          \"{module}\"\n    settings:\n      sha256: \"{digest}\"\n"
     );
