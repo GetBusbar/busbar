@@ -2844,7 +2844,10 @@ impl<'t> Matrix<'t> {
             if read.grpc_status.as_deref() != Some("0") {
                 faults.push(Fault::product(
                     3,
-                    format!("the gRPC caller read grpc-status {:?}, a served call's is 0", read.grpc_status),
+                    format!(
+                        "the gRPC caller read grpc-status {:?}, a served call's is 0",
+                        read.grpc_status
+                    ),
                 ));
             }
         }
