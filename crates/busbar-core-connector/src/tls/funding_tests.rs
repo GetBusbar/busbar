@@ -86,11 +86,13 @@ fn facts(server: &SecuredIo) -> usize {
 /// Poll the server's read once with nothing sent: the connection waits for its peer.
 async fn rest(server: &mut SecuredIo) {
     let mut byte = [0u8; 1];
-    let polled = std::future::poll_fn(|cx| {
-        Poll::Ready(Pin::new(&mut server.io).poll_read(cx, &mut byte))
-    })
-    .await;
-    assert!(polled.is_pending(), "an idle connection has nothing to read: {polled:?}");
+    let polled =
+        std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut server.io).poll_read(cx, &mut byte)))
+            .await;
+    assert!(
+        polled.is_pending(),
+        "an idle connection has nothing to read: {polled:?}"
+    );
 }
 
 #[tokio::test]
@@ -139,7 +141,11 @@ async fn idle_tls_connections_hold_only_the_fixed_output_part_and_all_are_admitt
     let mut got = [0u8; PING.len()];
     client.read_exact(&mut got).await.unwrap();
     assert_eq!(&got, PING);
-    assert_eq!(budget.used().0, idle, "a flushed connection returns its output part");
+    assert_eq!(
+        budget.used().0,
+        idle,
+        "a flushed connection returns its output part"
+    );
 
     // Storage one byte short of the output part refuses the write before the session runs.
     let room = 2 * whole - budget.used().0;
@@ -167,5 +173,9 @@ async fn idle_tls_connections_hold_only_the_fixed_output_part_and_all_are_admitt
     assert_eq!(budget.used().0, idle);
 
     drop(held);
-    assert_eq!(budget.used(), (0, 0), "all of it is released with the connections");
+    assert_eq!(
+        budget.used(),
+        (0, 0),
+        "all of it is released with the connections"
+    );
 }
