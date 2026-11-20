@@ -7,7 +7,7 @@
 //! made later from the configuration alone saw no plane and refused every provider
 //! ("unknown protocol 'openai' (supported: )").
 
-use crate::config::{self, providers, Grammar};
+use crate::config::{self, providers};
 use crate::plane_driver::provider_catalog::ProviderPlane;
 
 /// The one admitted provider plane (`llm`), stating `dialects` in its description.
@@ -17,21 +17,21 @@ fn plane_declaring(dialects: &[&str]) -> ProviderPlane {
         image: "busbar-plane-llm".into(),
         dialects: dialects.iter().map(|d| (*d).to_owned()).collect(),
         schema: r#"{"type":"object","additionalProperties":false}"#.into(),
-        member_paths: Vec::new(),
-        group_paths: Vec::new(),
+        member_paths: vec!["/models/*".into()],
+        group_paths: vec!["/*".into()],
     }
 }
 
 /// Resolve one provider `mock` naming `protocol`, reached by one model, under `planes`.
 fn resolve(protocol: &str, planes: &[ProviderPlane]) -> Result<(), Vec<String>> {
-    let grammar = Grammar::empty();
+    let grammar = crate::tests::pools_grammar(crate::tests::LLM);
     let catalog = providers::catalog_from_str(
         &format!("mock:\n  protocol: {protocol}\n  base_url: https://upstream.example\n"),
         &grammar,
     )
     .expect("the catalog parses");
     let deploy = config::deploy_from_yaml_str(
-        "providers:\n  mock: {api_key: none}\nmodels:\n  m: {provider: mock}\n",
+        "providers:\n  mock: {api_key: none}\npools:\n  models:\n    m: {provider: mock}\n",
         &grammar,
     )
     .expect("the deployment parses");

@@ -7,12 +7,10 @@ use busbar_plugin_abi::host_side::caller::Accept;
 #[test]
 fn outbound_credential_policy_uses_adopted_defaults_and_retains_overrides() {
     assert_eq!(
-        parse_min3(&deploy("providers: {}\nmodels: {}\n"))
-            .unwrap()
-            .outbound,
+        parse_min3(&deploy("providers: {}\n")).unwrap().outbound,
         crate::custody::CredPolicy::DEFAULT
     );
-    let cfg = deploy("providers: {}\nmodels: {}\nauth: {outbound: {refresh_ahead_s: 0, min_mint_interval_s: 60, mint_deadline_s: 120, max_keys_per_instance: 17, max_hold_s: 604800}}\n");
+    let cfg = deploy("providers: {}\nauth: {outbound: {refresh_ahead_s: 0, min_mint_interval_s: 60, mint_deadline_s: 120, max_keys_per_instance: 17, max_hold_s: 604800}}\n");
     let policy = parse_min3(&cfg).unwrap().outbound;
     assert_eq!(policy.refresh_ahead_s, 0);
     assert_eq!(policy.min_mint_interval_s, 60);
@@ -32,7 +30,7 @@ fn outbound_credential_policy_uses_adopted_defaults_and_retains_overrides() {
         serde_json::json!({"refresh_ahead_s":0,"min_mint_interval_s":60,"mint_deadline_s":120,"max_keys_per_instance":17,"max_hold_s":604800})
     );
     let partial = parse_min3(&deploy(
-        "providers: {}\nmodels: {}\nauth: {outbound: {max_keys_per_instance: 2}}\n",
+        "providers: {}\nauth: {outbound: {max_keys_per_instance: 2}}\n",
     ))
     .unwrap();
     assert_eq!(
@@ -52,7 +50,7 @@ fn outbound_credential_policy_refuses_invalid_types_and_adopted_bounds() {
         "{unknown: 1}",
         "{max_keys_per_instance: 4294967296}",
     ] {
-        let yaml = format!("providers: {{}}\nmodels: {{}}\nauth: {{outbound: {value}}}\n");
+        let yaml = format!("providers: {{}}\nauth: {{outbound: {value}}}\n");
         assert!(
             crate::config::deploy_from_yaml_str(&yaml, &crate::config::Grammar::empty()).is_err(),
             "{value}"
@@ -68,8 +66,7 @@ fn outbound_credential_policy_refuses_invalid_types_and_adopted_bounds() {
         ("max_hold_s", 59),
         ("max_hold_s", 604801),
     ] {
-        let yaml =
-            format!("providers: {{}}\nmodels: {{}}\nauth: {{outbound: {{{key}: {value}}}}}\n");
+        let yaml = format!("providers: {{}}\nauth: {{outbound: {{{key}: {value}}}}}\n");
         let errors = parse_min3(&deploy(&yaml))
             .err()
             .expect("invalid range refused");
@@ -82,20 +79,19 @@ fn outbound_credential_policy_refuses_invalid_types_and_adopted_bounds() {
 #[test]
 fn unknown_key_refresh_policy_keeps_adopted_default_and_minimum() {
     assert_eq!(
-        parse_min3(&deploy("providers: {}\nmodels: {}\n"))
+        parse_min3(&deploy("providers: {}\n"))
             .unwrap()
             .unknown_key_refresh_s,
         30
     );
     for (written, expected) in [(0, 5), (4, 5), (5, 5), (17, 17)] {
         let cfg = deploy(&format!(
-            "providers: {{}}\nmodels: {{}}\nauth: {{unknown_key_refresh_s: {written}}}\n"
+            "providers: {{}}\nauth: {{unknown_key_refresh_s: {written}}}\n"
         ));
         assert_eq!(parse_min3(&cfg).unwrap().unknown_key_refresh_s, expected);
     }
     for value in ["null", "-1", "1.5", "[]"] {
-        let yaml =
-            format!("providers: {{}}\nmodels: {{}}\nauth: {{unknown_key_refresh_s: {value}}}\n");
+        let yaml = format!("providers: {{}}\nauth: {{unknown_key_refresh_s: {value}}}\n");
         assert!(
             crate::config::deploy_from_yaml_str(&yaml, &crate::config::Grammar::empty()).is_err()
         );
@@ -104,7 +100,7 @@ fn unknown_key_refresh_policy_keeps_adopted_default_and_minimum() {
 
 #[test]
 fn issued_kind_grants_are_explicit_per_configured_provider() {
-    let cfg = deploy("providers: {}\nmodels: {}\nidentity-providers:\n  none: {module: verifier}\n  empty: {module: verifier, issued_kinds: []}\n  allowed: {module: verifier, issued_kinds: [signed]}\n");
+    let cfg = deploy("providers: {}\nidentity-providers:\n  none: {module: verifier}\n  empty: {module: verifier, issued_kinds: []}\n  allowed: {module: verifier, issued_kinds: [signed]}\n");
     let parsed = parse_min3(&cfg).unwrap();
     assert!(!parsed.issued_kinds.contains_key("none"));
     assert!(parsed.issued_kinds.get("empty").unwrap().is_empty());
@@ -128,14 +124,14 @@ fn issued_kind_grants_are_explicit_per_configured_provider() {
 #[test]
 fn issued_kind_grants_reject_null_nontext_blank_and_duplicates() {
     for value in ["null", "signed", "[null]", "[1]", "{}"] {
-        let yaml = format!("providers: {{}}\nmodels: {{}}\nidentity-providers:\n  verifier: {{module: verifier, issued_kinds: {value}}}\n");
+        let yaml = format!("providers: {{}}\nidentity-providers:\n  verifier: {{module: verifier, issued_kinds: {value}}}\n");
         assert!(
             crate::config::deploy_from_yaml_str(&yaml, &crate::config::Grammar::empty()).is_err(),
             "{value}"
         );
     }
     for value in ["['']", "['  ']", "[signed, signed]"] {
-        let yaml = format!("providers: {{}}\nmodels: {{}}\nidentity-providers:\n  verifier: {{module: verifier, issued_kinds: {value}}}\n");
+        let yaml = format!("providers: {{}}\nidentity-providers:\n  verifier: {{module: verifier, issued_kinds: {value}}}\n");
         let errors = parse_min3(&deploy(&yaml))
             .err()
             .expect("invalid grant refused");
@@ -147,13 +143,13 @@ fn issued_kind_grants_reject_null_nontext_blank_and_duplicates() {
 
 #[test]
 fn verdict_cache_policy_uses_adopted_defaults_and_explicit_overrides() {
-    let defaults = parse_min3(&deploy("providers: {}\nmodels: {}\n")).unwrap();
+    let defaults = parse_min3(&deploy("providers: {}\n")).unwrap();
     assert_eq!(
         defaults.verdict_cache,
         crate::auth::verdicts::VerdictPolicy::DEFAULT
     );
     let configured = parse_min3(&deploy(
-        "providers: {}\nmodels: {}\nauth:\n  verdict_cache:\n    default_ttl_s: 17\n    max_ttl_s: 40\n    max_entries: 0\n    max_identity_bytes: 1024\n",
+        "providers: {}\nauth:\n  verdict_cache:\n    default_ttl_s: 17\n    max_ttl_s: 40\n    max_entries: 0\n    max_identity_bytes: 1024\n",
     ))
     .unwrap();
     assert_eq!(configured.verdict_cache.default_ttl_s, 17);
@@ -161,7 +157,7 @@ fn verdict_cache_policy_uses_adopted_defaults_and_explicit_overrides() {
     assert_eq!(configured.verdict_cache.max_entries, 0);
     assert_eq!(configured.verdict_cache.max_identity_bytes, 1024);
     let partial = parse_min3(&deploy(
-        "providers: {}\nmodels: {}\nauth: {verdict_cache: {max_entries: 13}}\n",
+        "providers: {}\nauth: {verdict_cache: {max_entries: 13}}\n",
     ))
     .unwrap();
     assert_eq!(partial.verdict_cache.max_entries, 13);
@@ -181,16 +177,14 @@ fn verdict_cache_policy_rejects_invalid_types_keys_and_ttl_range() {
         "{max_entries: null}",
         "{unexpected: 1}",
     ] {
-        let yaml = format!("providers: {{}}\nmodels: {{}}\nauth: {{verdict_cache: {value}}}\n");
+        let yaml = format!("providers: {{}}\nauth: {{verdict_cache: {value}}}\n");
         assert!(
             crate::config::deploy_from_yaml_str(&yaml, &crate::config::Grammar::empty()).is_err(),
             "invalid cache policy must refuse: {value}"
         );
     }
     for max in [0, 86_401] {
-        let yaml = format!(
-            "providers: {{}}\nmodels: {{}}\nauth: {{verdict_cache: {{max_ttl_s: {max}}}}}\n"
-        );
+        let yaml = format!("providers: {{}}\nauth: {{verdict_cache: {{max_ttl_s: {max}}}}}\n");
         let errors = parse_min3(&deploy(&yaml)).err().expect("TTL range refused");
         assert!(errors
             .iter()
@@ -201,7 +195,7 @@ fn verdict_cache_policy_rejects_invalid_types_keys_and_ttl_range() {
 #[test]
 fn verdict_cache_overrides_survive_resolved_auth_authoring() {
     let deploy = deploy(
-        "providers: {}\nmodels: {}\nauth: {chain: [], verdict_cache: {default_ttl_s: 0, max_ttl_s: 86400, max_entries: 7, max_identity_bytes: 512}}\n",
+        "providers: {}\nauth: {chain: [], verdict_cache: {default_ttl_s: 0, max_ttl_s: 86400, max_entries: 7, max_identity_bytes: 512}}\n",
     );
     let mut errors = Vec::new();
     let auth = crate::config::resolve_auth(
@@ -311,7 +305,6 @@ fn insecure_transport_refusals_name_the_instance_path() {
     let refused = parse_min3(&deploy(
         r#"
 providers: {}
-models: {}
 store:
   module: postgres
   insecure_transport: { accept: plaintext }
@@ -346,7 +339,6 @@ fn insecure_transport_is_the_instance_s_accept_and_never_its_settings() {
     let deploy = deploy(
         r#"
 providers: {}
-models: {}
 store:
   module: postgres
   settings: { url: "postgres://db.internal/busbar?sslmode=disable" }
@@ -407,7 +399,6 @@ fn a_plane_sections_insecure_transport_is_the_instance_s_accept_and_never_its_ba
     let deploy = plane_deploy(
         r#"
 providers: {}
-models: {}
 mcp:
   docs: { url: "http://127.0.0.1:9000/mcp" }
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
@@ -454,7 +445,6 @@ fn a_plane_sections_insecure_transport_refusals_are_busbar_3163_naming_the_secti
     let refused = parse_min3(&plane_deploy(
         r#"
 providers: {}
-models: {}
 mcp:
   insecure_transport: { accept: yes, reason: "loopback test upstream" }
 a2a:
@@ -477,7 +467,6 @@ a2a:
 
 const UPSTREAMS: &str = r#"
 providers: {}
-models: {}
 upstreams:
   docs:
     url: https://docs.example/mcp
@@ -535,7 +524,6 @@ fn an_upstream_auth_with_two_forms_or_an_unknown_one_is_refused() {
     let refused = parsed_registrations(
         r#"
 providers: {}
-models: {}
 upstreams:
   two:
     url: https://two.example
@@ -699,7 +687,6 @@ fn a_1_5_5_shaped_config_parses_and_carries_no_min3_keys() {
 
 const LEGACY_1_5_5: &str = r#"
 providers: {}
-models: {}
 store:
   module: sqlite
   settings: { db_path: /var/lib/busbar/busbar.db }
@@ -745,7 +732,7 @@ fn a_limits_key_on_any_instance_is_refused_as_unknown() {
             "export:\n  traces:\n    module: otlp\n    limits: { timeout_ms: 3000 }\n",
         ),
     ] {
-        let yaml = format!("providers: {{}}\nmodels: {{}}\n{block}");
+        let yaml = format!("providers: {{}}\n{block}");
         let refused = crate::config::deploy_from_yaml_str(&yaml, &crate::config::Grammar::empty())
             .err()
             .unwrap_or_else(|| panic!("{kind}: `limits` is accepted"));
@@ -764,7 +751,6 @@ fn a_1_5_5_shaped_config_with_hook_timeout_ms_parses_and_instances_run_at_kind_d
     let deploy = deploy(
         r#"
 providers: {}
-models: {}
 store:
   module: sqlite
   settings: { db_path: /var/lib/busbar/busbar.db }
@@ -910,10 +896,10 @@ fn route_auth_instances_parse_by_plane_and_route_and_refuse_naming_the_path() {
 #[test]
 fn ticket_cap_settings_default_override_and_are_checked() {
     use crate::auth::native_ticket::TicketCaps;
-    let defaults = parse_min3(&deploy("providers: {}\nmodels: {}\n")).expect("defaults parse");
+    let defaults = parse_min3(&deploy("providers: {}\n")).expect("defaults parse");
     assert_eq!(defaults.ticket_caps, TicketCaps::DEFAULT);
     let configured = parse_min3(&deploy(
-        "providers: {}\nmodels: {}\nauth: {one_time_tokens: {max_unused_per_key: 2, max_unused_per_node: 10}}\n",
+        "providers: {}\nauth: {one_time_tokens: {max_unused_per_key: 2, max_unused_per_node: 10}}\n",
     ))
     .expect("a configured cap parses");
     assert_eq!(
@@ -932,7 +918,7 @@ fn ticket_cap_settings_default_override_and_are_checked() {
         ),
     ] {
         let refused = parse_min3(&deploy(&format!(
-            "providers: {{}}\nmodels: {{}}\nauth: {{one_time_tokens: {bad}}}\n"
+            "providers: {{}}\nauth: {{one_time_tokens: {bad}}}\n"
         )))
         .err()
         .expect("an invalid cap is refused");
@@ -943,7 +929,7 @@ fn ticket_cap_settings_default_override_and_are_checked() {
 #[test]
 fn ticket_cap_settings_survive_resolved_auth_authoring() {
     let deploy = deploy(
-        "providers: {}\nmodels: {}\nauth: {chain: [], one_time_tokens: {max_unused_per_key: 3, max_unused_per_node: 9}}\n",
+        "providers: {}\nauth: {chain: [], one_time_tokens: {max_unused_per_key: 3, max_unused_per_node: 9}}\n",
     );
     let mut errors = Vec::new();
     let auth = crate::config::resolve_auth(
@@ -963,7 +949,7 @@ fn ticket_cap_settings_survive_resolved_auth_authoring() {
 #[test]
 fn auth_tickets_is_refused_naming_the_one_time_tokens_keys() {
     let err = crate::config::deploy_from_yaml_str(
-        "providers: {}\nmodels: {}\nauth: {tickets: {max_outstanding_per_key: 2}}\n",
+        "providers: {}\nauth: {tickets: {max_outstanding_per_key: 2}}\n",
         &crate::config::Grammar::empty(),
     )
     .expect_err("auth.tickets is refused");

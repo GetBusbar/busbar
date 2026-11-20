@@ -10,7 +10,6 @@ use super::*;
 /// had no reserved core instance ids.
 const CONFIG_1_5_5: &str = "\
 providers: {}
-models: {}
 identity-providers:
   main:
     module: oidc
@@ -94,7 +93,7 @@ fn instance_id_collision_rejected_at_validate() {
 fn distinct_instance_ids_are_accepted() {
     publish_axis();
     let deploy = crate::config::deploy_from_yaml_str(
-        "providers: {}\nmodels: {}\nidentity-providers:\n  corp:\n    module: oidc\nexport:\n  \
+        "providers: {}\nidentity-providers:\n  corp:\n    module: oidc\nexport:\n  \
          metrics:\n    module: prometheus\n",
         &crate::config::Grammar::empty(),
     )

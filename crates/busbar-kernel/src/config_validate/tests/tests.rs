@@ -5,11 +5,7 @@ use super::*;
 
 use crate::config;
 
-fn make_root_cfg(
-    providers: HashMap<String, config::ProviderCfg>,
-    models: HashMap<String, config::ModelCfg>,
-    pools: HashMap<String, config::PoolCfg>,
-) -> RootCfg {
+fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     config::RootCfg {
         login_limits: Default::default(),
         plane_defs: Default::default(),
@@ -40,8 +36,6 @@ fn make_root_cfg(
             .into_iter()
             .map(|(name, p)| (name, p.into()))
             .collect(),
-        models,
-        pools,
         upstream_credentials: crate::auth::UpstreamCreds::Own,
         hooks: HashMap::new(),
         // No operator row is bound in these tests, so the default chain would be refused
@@ -49,7 +43,6 @@ fn make_root_cfg(
         admin_auth: Vec::new(),
         groups: std::collections::BTreeMap::new(),
         rate_card: None,
-        per_request_fee: 0,
         plane_fees: Default::default(),
         store: Some(config::StoreCfg {
             module: "inert-store-metadata".into(),
@@ -110,7 +103,7 @@ fn a_declared_token_endpoint_keeps_host_metadata_policy() {
         "API_KEY",
     )
     .into();
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(HashMap::new());
     let check = |provider: &crate::config::providers::ResolvedProvider, cfg: &RootCfg| {
         let mut errors = Vec::new();
         validate_token_endpoint_fields(
@@ -179,11 +172,7 @@ fn a_declared_token_endpoint_keeps_host_metadata_policy() {
 #[test]
 fn declared_provider_destinations_are_located_without_a_protocol_allowlist() {
     let provider = make_provider(proto_a(), "foreign-secure://api.example:7443", "KEY");
-    let mut cfg = make_root_cfg(
-        HashMap::from([("foreign".into(), provider)]),
-        HashMap::new(),
-        HashMap::new(),
-    );
+    let mut cfg = make_root_cfg(HashMap::from([("foreign".into(), provider)]));
     let locate = |target: &str| {
         if target.starts_with("foreign-secure://") {
             Ok(ProviderDestination {
@@ -206,11 +195,7 @@ fn declared_provider_destinations_are_located_without_a_protocol_allowlist() {
 #[test]
 fn provider_destination_intent_does_not_bypass_independent_host_policy() {
     let provider = make_provider(proto_a(), "foreign://public.example:7443", "KEY");
-    let mut cfg = make_root_cfg(
-        HashMap::from([("foreign".into(), provider)]),
-        HashMap::new(),
-        HashMap::new(),
-    );
+    let mut cfg = make_root_cfg(HashMap::from([("foreign".into(), provider)]));
     let destination = |authority: &str, secure| ProviderDestination {
         authority: authority.into(),
         secure,
@@ -253,11 +238,7 @@ fn provider_destination_intent_does_not_bypass_independent_host_policy() {
 #[test]
 fn deferred_targets_never_call_the_locator_and_userinfo_is_refused_first() {
     let provider = make_provider(proto_a(), "${TARGET}", "KEY");
-    let mut cfg = make_root_cfg(
-        HashMap::from([("foreign".into(), provider)]),
-        HashMap::new(),
-        HashMap::new(),
-    );
+    let mut cfg = make_root_cfg(HashMap::from([("foreign".into(), provider)]));
     let never = |_: &str| -> Result<ProviderDestination, String> {
         panic!("no lookup for deferred or invalid credentials")
     };
@@ -336,7 +317,7 @@ fn test_the_boot_count_shows_eleven_and_the_printed_list_every_enforced_entry() 
 
 #[test]
 fn test_validate_rejects_oversized_inbound_and_webhook_concurrency_limits() {
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(HashMap::new());
     cfg.limits.max_inbound_concurrent = tokio::sync::Semaphore::MAX_PERMITS + 1;
 
     let errs = validate(&cfg).expect_err("the oversized limit must fail validation");
@@ -378,10 +359,6 @@ auth:
 providers:
   acme:
     api_key: { module: fixture-source, settings: { slot: ACME_KEY } }
-models:
-  model-1:
-    provider: acme
-    max_concurrent: 10
 "#;
     let err = busbar_contract::yaml::from_str::<crate::config::DeployCfg>(yaml)
         .expect_err("a config setting the removed auth keys must fail to parse");
@@ -401,9 +378,6 @@ listen: "0.0.0.0:8080"
 providers:
   acme:
     api_key_env: ACME_KEY
-models:
-  model-1:
-    provider: acme
 "#;
     let err2 = busbar_contract::yaml::from_str::<crate::config::DeployCfg>(yaml2)
         .expect_err("the removed api_key_env key must fail to parse");
@@ -921,7 +895,7 @@ fn anonymous_in_auth_chain_with_its_binding_loads() {
         .admin_auth
         .iter()
         .all(|e| e.module != crate::auth::native_chain::ANONYMOUS));
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(HashMap::new());
     cfg.auth = Some(auth);
     let res = validate(&cfg);
     assert!(
@@ -972,7 +946,7 @@ fn an_anonymous_binding_with_no_scope_or_an_admin_grant_is_refused() {
         let yaml = format!(
             "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {binding}\n"
         );
-        let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+        let mut cfg = make_root_cfg(HashMap::new());
         cfg.auth = Some(parse_auth(&yaml));
         let errs = validate(&cfg).expect_err(&format!("{binding} must be refused"));
         assert!(
@@ -1025,7 +999,7 @@ fn an_anonymous_binding_grants_only_the_kinds_a_loaded_plane_image_states() {
         let yaml = format!(
             "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {binding}\n"
         );
-        let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+        let mut cfg = make_root_cfg(HashMap::new());
         cfg.auth = Some(parse_auth(&yaml));
         validate(&cfg)
     };
@@ -1117,7 +1091,7 @@ fn role_binding_plane_scope_a_checked_kind_is_grantable_before_mount() {
         let yaml = format!(
             "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {binding}\n"
         );
-        let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+        let mut cfg = make_root_cfg(HashMap::new());
         cfg.auth = Some(parse_auth(&yaml));
         validate(&cfg)
     };
@@ -1187,7 +1161,7 @@ fn test_browser_login_requires_public_url() {
     let auth = parse_auth(
         "identity-providers:\n  oidc:\n    module: oidc-plugin\n    browser_login:\n      client_secret: { module: fixture-source, settings: { slot: X } }\n",
     );
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(HashMap::new());
     cfg.auth = Some(auth);
     cfg.public_url = None;
     let errs = validate(&cfg).expect_err("browser_login without public_url must fail");
@@ -1216,7 +1190,7 @@ fn test_role_binding_under_browser_method_active() {
     );
     assert!(auth.methods["oidc"].browser_login.is_some());
     assert!(auth.role_bindings["oidc"].contains_key("member"));
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(HashMap::new());
     cfg.auth = Some(auth);
     cfg.public_url = Some("https://busbar.example".to_string());
     let res = validate(&cfg);
@@ -1240,7 +1214,7 @@ fn test_role_binding_under_browser_method_active() {
 
 #[test]
 fn test_key_ttl_validates_duration() {
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(HashMap::new());
     let mut auth = config::AuthCfg::default_none();
     auth.key_ttl = Some("90d".to_string());
     cfg.auth = Some(auth);
@@ -1309,7 +1283,7 @@ fn provider_core_sweep_leaves_dialect_authority_to_the_native_resolver() {
         "prov-b".to_string(),
         make_provider("native-only-dialect", "https://b.example.com", "KEY_B"),
     );
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     for historical in [vec![], vec![proto_a(), proto_b()]] {
         let mut errors = Vec::new();
         super::validate_providers_with(&historical, &cfg, &[], &mut errors);
@@ -1327,7 +1301,7 @@ fn native_provider_core_sweep_preserves_metadata_destination_refusal() {
         "prov-a".to_string(),
         make_provider("native-only-dialect", "https://169.254.169.254", "KEY_A"),
     );
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     let mut errors = Vec::new();
     super::validate_providers_with(&[], &cfg, &[], &mut errors);
     assert!(
@@ -1341,7 +1315,7 @@ fn native_provider_core_sweep_preserves_metadata_destination_refusal() {
 fn root_with_auth_policy(policy: config::AuthPolicyCfg) -> RootCfg {
     let mut auth = config::AuthCfg::default_none();
     auth.policy = policy;
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(HashMap::new());
     cfg.auth = Some(auth);
     cfg
 }
@@ -1467,7 +1441,7 @@ fn test_auth_policy_valid_block_passes() {
 fn test_validate_refuses_every_duration_past_the_runtime_horizon() {
     let over_s = MAX_DURATION_SECS + 1;
     let over_ms = MAX_DURATION_MS + 1;
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(HashMap::new());
     cfg.limits.pool_idle_timeout_secs = 1u64 << 63;
     cfg.limits.upstream_request_timeout_secs = over_s;
     cfg.limits.hard_down_cooldown_secs = over_s;
@@ -1499,7 +1473,7 @@ fn test_validate_refuses_every_duration_past_the_runtime_horizon() {
         );
     }
 
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(HashMap::new());
     cfg.limits.pool_idle_timeout_secs = MAX_DURATION_SECS;
     cfg.limits.upstream_request_timeout_secs = MAX_DURATION_SECS;
     cfg.limits.default_probe_timeout_secs = MAX_DURATION_SECS;
@@ -1516,8 +1490,11 @@ fn test_validate_refuses_every_duration_past_the_runtime_horizon() {
         .is_some());
 }
 
+/// ROOT-TERM-CUT: the configured lanes are handed in (the llm plane's members, qualified by its
+/// plane), as each plane's configured definitions enumerate them; no core `models:` remains.
 fn validate_cost_metadata(
     cfg: &RootCfg,
+    lanes: &[String],
     declarations: &[&crate::plane_driver::registry::PlaneDeclaration],
 ) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
@@ -1525,9 +1502,8 @@ fn validate_cost_metadata(
     let card = cfg.rate_card.as_ref().unwrap_or(&empty);
     let flat =
         cfg.rate_card.is_some() && flat_card_present(card.keys().map(|k| split_plane_lane(k).0));
-    let lanes = cfg.models.keys().cloned().collect::<Vec<_>>();
     for declaration in declarations {
-        validate_plane_card(declaration, card, flat, &lanes, &mut errors);
+        validate_plane_card(declaration, card, flat, lanes, &mut errors);
         if let Some(fees) = cfg.plane_fees.get(declaration.key) {
             validate_plane_fees(declaration, fees, &mut errors);
         }
@@ -1596,11 +1572,14 @@ const fn bc(
     crate::plane_driver::registry::BillableClass { class, family }
 }
 
-static FLAT_PLANE: crate::plane_driver::registry::PlaneDeclaration =
+/// ROOT-TERM-CUT: the llm plane, judged like every plane: its card is its block's `pools.rate_card`,
+/// each lane qualified by its plane and priced by `units.<class>` (no flat card, no `*_utok`).
+static LLM_PLANE: crate::plane_driver::registry::PlaneDeclaration =
     crate::plane_driver::registry::PlaneDeclaration {
-        key: "flat-plane",
-        fallback: true,
+        key: "llm",
+        fallback: false,
         config_section: "pools",
+        subject_noun: "model",
         billable_classes: &[
             bc("input", "token"),
             bc("output", "token"),
@@ -1612,8 +1591,18 @@ static FLAT_PLANE: crate::plane_driver::registry::PlaneDeclaration =
         ..CLASS_PLANE
     };
 
-fn card_yaml(y: &str) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
-    busbar_contract::yaml::from_str(y).expect("a card parses")
+/// The llm plane's card as its `pools.rate_card` writes it, each lane qualified by its plane.
+fn llm_card(y: &str) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
+    busbar_contract::yaml::from_str::<std::collections::BTreeMap<String, config::RateEntryCfg>>(y)
+        .expect("a card parses")
+        .into_iter()
+        .map(|(lane, entry)| (llm_lane(&lane), entry))
+        .collect()
+}
+
+/// `lane` of the llm plane, qualified as the composed card and the ledger key it.
+fn llm_lane(lane: &str) -> String {
+    format!("{}{PLANE_LANE_SEP}{lane}", LLM_PLANE.key)
 }
 
 fn plane_card(
@@ -1634,9 +1623,14 @@ fn plane_card(
 
 #[test]
 fn a_card_missing_a_declared_class_warns_without_refusing_startup() {
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
-    cfg.rate_card = Some(card_yaml("m: { input_utok: 3 }\n"));
-    let (result, warnings) = capture_rate_warnings(|| validate_cost_metadata(&cfg, &[&FLAT_PLANE]));
+    let mut cfg = make_root_cfg(HashMap::new());
+    // The 1.5.5 lane `{ input_utok: 3 }` as the upgrade writes it: the tiers it omitted at the
+    // figures 1.5.5 billed them (0, and cache writes at the input rate).
+    cfg.rate_card = Some(llm_card(
+        "m: { units: { input: 3, output: 0, cache_read: 0, cache_write: 3 } }\n",
+    ));
+    let (result, warnings) =
+        capture_rate_warnings(|| validate_cost_metadata(&cfg, &[], &[&LLM_PLANE]));
     assert!(result.is_ok(), "{result:?}");
     assert!(
         warnings.contains("WARN") && warnings.contains("BUSBAR-3026"),
@@ -1654,11 +1648,13 @@ fn a_card_missing_a_declared_class_warns_without_refusing_startup() {
 
 #[test]
 fn a_card_configuring_every_declared_class_passes_with_explicit_zero() {
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
-    cfg.rate_card = Some(card_yaml(
-        "m: { input_utok: 3, units: { search_units: 0, images: 0 } }\n",
+    let mut cfg = make_root_cfg(HashMap::new());
+    cfg.rate_card = Some(llm_card(
+        "m: { units: { input: 3, output: 0, cache_read: 0, cache_write: 3, search_units: 0, \
+         images: 0 } }\n",
     ));
-    let (result, warnings) = capture_rate_warnings(|| validate_cost_metadata(&cfg, &[&FLAT_PLANE]));
+    let (result, warnings) =
+        capture_rate_warnings(|| validate_cost_metadata(&cfg, &[], &[&LLM_PLANE]));
     assert!(result.is_ok(), "{result:?}");
     assert!(!warnings.contains("BUSBAR-3026"), "{warnings}");
 }
@@ -1715,19 +1711,13 @@ fn a_non_fallback_planes_card_is_checked_per_lane_including_absent_cards() {
 
 #[test]
 fn a_model_lane_the_card_leaves_out_is_refused_while_no_card_only_warns() {
-    let model = || {
-        busbar_contract::json::from_value(&busbar_contract::json::json!({"provider": "standin"}))
-            .unwrap()
-    };
-    let mut cfg = make_root_cfg(
-        HashMap::new(),
-        [("m1".into(), model())].into(),
-        HashMap::new(),
-    );
-    cfg.rate_card = Some(card_yaml(
-        "m2: { input_utok: 1, units: { search_units: 0, images: 0 } }",
+    let mut cfg = make_root_cfg(HashMap::new());
+    let lanes = [llm_lane("m1")];
+    cfg.rate_card = Some(llm_card(
+        "m2: { units: { input: 1, output: 0, cache_read: 0, cache_write: 1, search_units: 0, \
+         images: 0 } }",
     ));
-    let errors = validate_cost_metadata(&cfg, &[&FLAT_PLANE])
+    let errors = validate_cost_metadata(&cfg, &lanes, &[&LLM_PLANE])
         .expect_err("a present card that leaves model 'm1' out is refused");
     assert!(
         errors
@@ -1737,7 +1727,8 @@ fn a_model_lane_the_card_leaves_out_is_refused_while_no_card_only_warns() {
     );
 
     cfg.rate_card = None;
-    let (result, warnings) = capture_rate_warnings(|| validate_cost_metadata(&cfg, &[&FLAT_PLANE]));
+    let (result, warnings) =
+        capture_rate_warnings(|| validate_cost_metadata(&cfg, &lanes, &[&LLM_PLANE]));
     assert!(result.is_ok(), "no card is advisory only: {result:?}");
     assert!(
         warnings
@@ -1748,33 +1739,21 @@ fn a_model_lane_the_card_leaves_out_is_refused_while_no_card_only_warns() {
 
 #[test]
 fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
-    let model = || {
-        busbar_contract::json::from_value(&busbar_contract::json::json!({"provider": "standin"}))
-            .unwrap()
-    };
-    let mut cfg = make_root_cfg(
-        HashMap::new(),
-        [
-            ("a".into(), model()),
-            ("b".into(), model()),
-            ("c".into(), model()),
-        ]
-        .into(),
-        HashMap::new(),
-    );
-    cfg.rate_card = Some(card_yaml(
-        "a: { input_utok: 1, units: { search_units: 0, images: 0 } }",
-    ));
-    let errors = validate_cost_metadata(&cfg, &[&FLAT_PLANE])
+    let mut cfg = make_root_cfg(HashMap::new());
+    let lanes = [llm_lane("a"), llm_lane("b"), llm_lane("c")];
+    const A: &str = "a: { units: { input: 1, output: 0, cache_read: 0, cache_write: 1, \
+                     search_units: 0, images: 0 } }";
+    cfg.rate_card = Some(llm_card(A));
+    let errors = validate_cost_metadata(&cfg, &lanes, &[&LLM_PLANE])
         .expect_err("a present card silent about configured models is refused");
     assert_eq!(
         errors,
         vec![
-            "rate_card is present but 2 configured models have no rate entry (rate_card is \
+            "pools.rate_card is present but 2 models have no rate entry (a present card is \
              AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
-             Paste these under rate_card and fill in your rates (micro-units per token):\n\n\
-             \x20   b: { input_utok: 0, output_utok: 0, cache_read_utok: 0, cache_write_utok: 0, units: { search_units: 0, images: 0 } }\n\
-             \x20   c: { input_utok: 0, output_utok: 0, cache_read_utok: 0, cache_write_utok: 0, units: { search_units: 0, images: 0 } }\n"
+             Paste these under pools.rate_card and fill in your rates:\n\n\
+             \x20   b: { units: { input: 0, output: 0, cache_read: 0, cache_write: 0, search_units: 0, images: 0 } }\n\
+             \x20   c: { units: { input: 0, output: 0, cache_read: 0, cache_write: 0, search_units: 0, images: 0 } }\n"
                 .to_string()
         ]
     );
@@ -1784,12 +1763,13 @@ fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
         .split("\n\n")
         .last()
         .expect("the refusal ends in a stub");
-    let pasted = std::iter::once("a: { input_utok: 1, units: { search_units: 0, images: 0 } }")
+    let pasted = std::iter::once(A)
         .chain(stub.lines().map(str::trim))
         .collect::<Vec<_>>()
         .join("\n");
-    cfg.rate_card = Some(card_yaml(&pasted));
-    let (result, warnings) = capture_rate_warnings(|| validate_cost_metadata(&cfg, &[&FLAT_PLANE]));
+    cfg.rate_card = Some(llm_card(&pasted));
+    let (result, warnings) =
+        capture_rate_warnings(|| validate_cost_metadata(&cfg, &lanes, &[&LLM_PLANE]));
     assert!(result.is_ok(), "the pasted stub is accepted: {result:?}");
     assert!(
         !warnings.contains("BUSBAR-3026") && !warnings.contains("CONFIG_RATE_CARD_MISSING"),
@@ -1840,78 +1820,64 @@ fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
 
 #[test]
 fn a_named_lane_without_token_rates_is_accepted_as_in_1_5_5() {
-    let model = || {
-        busbar_contract::json::from_value(&busbar_contract::json::json!({"provider": "standin"}))
-            .unwrap()
-    };
-    let mut cfg = make_root_cfg(
-        HashMap::new(),
-        [("a".into(), model()), ("b".into(), model())].into(),
-        HashMap::new(),
-    );
+    let mut cfg = make_root_cfg(HashMap::new());
     // 1.5.5 accepted this card (rc=0): token fields default to 0; only an UNNAMED model refuses.
-    cfg.rate_card = Some(card_yaml(
-        "a: { output_utok: 1 }\nb: { input_utok: 1, output_utok: 1 }",
+    // The 1.5.5 card `a: { output_utok: 1 }`, `b: { input_utok: 1, output_utok: 1 }` as the
+    // upgrade writes it (omitted tiers at 0, cache writes at the input rate).
+    cfg.rate_card = Some(llm_card(
+        "a: { units: { input: 0, output: 1, cache_read: 0, cache_write: 0 } }\n\
+         b: { units: { input: 1, output: 1, cache_read: 0, cache_write: 1 } }",
     ));
-    assert!(validate_cost_metadata(&cfg, &[&FLAT_PLANE]).is_ok());
+    assert!(validate_cost_metadata(&cfg, &[llm_lane("a"), llm_lane("b")], &[&LLM_PLANE]).is_ok());
 }
 
 #[test]
 fn missing_model_entries_refuse_while_unknown_models_and_invalid_rates_still_fail() {
-    let mut cfg = make_root_cfg(
-        HashMap::new(),
-        [
-            (
-                "a".into(),
-                busbar_contract::json::from_value(
-                    &busbar_contract::json::json!({"provider": "standin"}),
-                )
-                .unwrap(),
-            ),
-            (
-                "b".into(),
-                busbar_contract::json::from_value(
-                    &busbar_contract::json::json!({"provider": "standin"}),
-                )
-                .unwrap(),
-            ),
-        ]
-        .into(),
-        HashMap::new(),
-    );
-    cfg.rate_card = Some(card_yaml(
-        "a: { input_utok: 1, units: { search_units: 0, images: 0 } }",
+    let mut cfg = make_root_cfg(HashMap::new());
+    let lanes = [llm_lane("a"), llm_lane("b")];
+    cfg.rate_card = Some(llm_card(
+        "a: { units: { input: 1, output: 0, cache_read: 0, cache_write: 1, search_units: 0, \
+         images: 0 } }",
     ));
-    let refused = validate_cost_metadata(&cfg, &[&FLAT_PLANE])
+    let refused = validate_cost_metadata(&cfg, &lanes, &[&LLM_PLANE])
         .expect_err("a present card silent about model 'b' is refused");
     assert_eq!(
         refused,
         vec![
-            "rate_card is present but 1 configured model has no rate entry (rate_card is \
+            "pools.rate_card is present but 1 model has no rate entry (a present card is \
              AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
-             Paste these under rate_card and fill in your rates (micro-units per token):\n\n\
-             \x20   b: { input_utok: 0, output_utok: 0, cache_read_utok: 0, cache_write_utok: 0, units: { search_units: 0, images: 0 } }\n"
+             Paste these under pools.rate_card and fill in your rates:\n\n\
+             \x20   b: { units: { input: 0, output: 0, cache_read: 0, cache_write: 0, search_units: 0, images: 0 } }\n"
                 .to_string()
         ]
     );
+    // A lane the card names that is no configured model of the plane is refused, naming it.
     let mut errors = Vec::new();
-    cfg.rate_card = Some(card_yaml("typo: { input_utok: -1, output_utok: 0.0001 }"));
+    cfg.rate_card = Some(llm_card("typo: { units: { input: 1 } }"));
     validate_cost_model(&cfg, &mut errors);
     assert!(
         errors
             .iter()
-            .any(|error| error.contains("not defined under models")),
+            .any(|error| error.contains("'typo'") && error.contains("not defined under models")),
         "{errors:?}"
     );
+    // A negative rate, and one finer than the card holds, never reach the card: a `units` rate is
+    // read exactly or refused where it is written (1.5.5's "finite, non-negative" and "cannot
+    // hold" refusals of `*_utok`).
+    let refused = |entry: &str| {
+        busbar_contract::yaml::from_str::<config::RateEntryCfg>(entry)
+            .expect_err("the rate is refused")
+            .to_string()
+    };
     assert!(
-        errors
-            .iter()
-            .any(|error| error.contains("finite, non-negative")),
-        "{errors:?}"
+        refused("units: { input: -1 }").contains("cannot be negative"),
+        "{}",
+        refused("units: { input: -1 }")
     );
     assert!(
-        errors.iter().any(|error| error.contains("cannot hold")),
-        "{errors:?}"
+        refused("units: { output: \"0.0001\" }").contains("finer than one nano-unit"),
+        "{}",
+        refused("units: { output: \"0.0001\" }")
     );
 }
 
@@ -2012,16 +1978,16 @@ static DOOR_FEE_PLANE: crate::plane_driver::registry::PlaneDeclaration =
 #[test]
 fn a_door_planes_fee_unit_is_no_class_its_card_must_price() {
     let declarations = &[&DOOR_FEE_PLANE];
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(HashMap::new());
     cfg.rate_card = Some(plane_card(
         "door-fee-plane",
         "srv_read",
         "units: { calls: 2, bytes: 3 }",
     ));
     assert!(
-        validate_cost_metadata(&cfg, declarations).is_ok(),
+        validate_cost_metadata(&cfg, &[], declarations).is_ok(),
         "{:?}",
-        validate_cost_metadata(&cfg, declarations)
+        validate_cost_metadata(&cfg, &[], declarations)
     );
 
     cfg.rate_card = Some(plane_card(
@@ -2029,7 +1995,8 @@ fn a_door_planes_fee_unit_is_no_class_its_card_must_price() {
         "srv_read",
         "units: { calls: 2 }",
     ));
-    let (result, warnings) = capture_rate_warnings(|| validate_cost_metadata(&cfg, declarations));
+    let (result, warnings) =
+        capture_rate_warnings(|| validate_cost_metadata(&cfg, &[], declarations));
     assert!(result.is_ok(), "{result:?}");
     assert!(warnings.contains("billable class(es) bytes"), "{warnings}");
     assert!(
@@ -2042,7 +2009,7 @@ fn a_door_planes_fee_unit_is_no_class_its_card_must_price() {
         "srv_read",
         "units: { calls: 2, bytes: 3, per_request: 1 }",
     ));
-    let errs = validate_cost_metadata(&cfg, declarations)
+    let errs = validate_cost_metadata(&cfg, &[], declarations)
         .expect_err("a fee unit is no class a card prices");
     let want = crate::diagnostics::coded::config_rate_card_invalid(
         "tools.rate_card configures unit(s) per_request not declared by this plane \
@@ -2067,9 +2034,10 @@ fn a_dropped_in_planes_declared_classes_are_honoured() {
             ..CLASS_PLANE
         }));
     let declarations = &[dropped];
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(HashMap::new());
     cfg.rate_card = Some(plane_card("dropped-plane", "a", "units: { frames: 1 }"));
-    let (result, warnings) = capture_rate_warnings(|| validate_cost_metadata(&cfg, declarations));
+    let (result, warnings) =
+        capture_rate_warnings(|| validate_cost_metadata(&cfg, &[], declarations));
     assert!(result.is_ok(), "{result:?}");
     assert!(
         warnings.contains("lane 'a' billable class(es) widgets"),
@@ -2079,21 +2047,22 @@ fn a_dropped_in_planes_declared_classes_are_honoured() {
     let full = "units: { frames: 1, widgets: 0 }";
     cfg.rate_card = Some(plane_card("dropped-plane", "a", full));
     assert!(
-        validate_cost_metadata(&cfg, declarations).is_ok(),
+        validate_cost_metadata(&cfg, &[], declarations).is_ok(),
         "{:?}",
-        validate_cost_metadata(&cfg, declarations)
+        validate_cost_metadata(&cfg, &[], declarations)
     );
 }
 
 #[test]
 fn a_card_configuring_an_undeclared_class_fails_naming_it_and_the_declared_list() {
-    let declarations = &[&FLAT_PLANE, &CLASS_PLANE];
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
-    cfg.rate_card = Some(card_yaml(
-        "m: { input_utok: 3, units: { search_units: 0, images: 0, typo_class: 1 } }\n",
+    let declarations = &[&LLM_PLANE, &CLASS_PLANE];
+    let mut cfg = make_root_cfg(HashMap::new());
+    cfg.rate_card = Some(llm_card(
+        "m: { units: { input: 3, output: 0, cache_read: 0, cache_write: 3, search_units: 0, \
+         images: 0, typo_class: 1 } }\n",
     ));
-    let errs =
-        validate_cost_metadata(&cfg, declarations).expect_err("typo_class is declared by no plane");
+    let errs = validate_cost_metadata(&cfg, &[], declarations)
+        .expect_err("typo_class is declared by no plane");
     let want = crate::diagnostics::coded::config_rate_card_invalid(
         "pools.rate_card configures unit(s) typo_class not declared by this plane \
          (declared: input, output, cache_read, cache_write, search_units, images); remove \
@@ -2107,8 +2076,8 @@ fn a_card_configuring_an_undeclared_class_fails_naming_it_and_the_declared_list(
         "srv_read",
         "units: { calls: 1, bytes: 0, byts: 2 }",
     ));
-    let errs =
-        validate_cost_metadata(&cfg, declarations).expect_err("byts is not a declared tools class");
+    let errs = validate_cost_metadata(&cfg, &[], declarations)
+        .expect_err("byts is not a declared tools class");
     let want = crate::diagnostics::coded::config_rate_card_invalid(
         "tools.rate_card configures unit(s) byts not declared by this plane (declared: \
          calls, bytes); remove them or fix the name",
@@ -2116,13 +2085,14 @@ fn a_card_configuring_an_undeclared_class_fails_naming_it_and_the_declared_list(
     .to_string();
     assert!(errs.contains(&want), "{errs:?}");
 
-    cfg.rate_card = Some(card_yaml(
-        "m: { input_utok: 3, units: { search_units: 0, images: 0 } }\n",
+    cfg.rate_card = Some(llm_card(
+        "m: { units: { input: 3, output: 0, cache_read: 0, cache_write: 3, search_units: 0, \
+         images: 0 } }\n",
     ));
     assert!(
-        validate_cost_metadata(&cfg, declarations).is_ok(),
+        validate_cost_metadata(&cfg, &[], declarations).is_ok(),
         "{:?}",
-        validate_cost_metadata(&cfg, declarations)
+        validate_cost_metadata(&cfg, &[], declarations)
     );
 }
 
@@ -2145,9 +2115,9 @@ fn a_fee_the_plane_does_not_count_fails_naming_it_and_the_counted_list() {
         };
         config::PlaneFeesMap::from([(plane.to_string(), f)])
     };
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(HashMap::new());
     cfg.plane_fees = fees("session-plane", 2, 40);
-    let errs = validate_cost_metadata(&cfg, declarations)
+    let errs = validate_cost_metadata(&cfg, &[], declarations)
         .expect_err("the session plane counts no request");
     let want = crate::diagnostics::coded::config_rate_card_invalid(
         "streams.fees.per_request is not counted by this plane (counted: per_session); remove it",
@@ -2155,8 +2125,8 @@ fn a_fee_the_plane_does_not_count_fails_naming_it_and_the_counted_list() {
     assert_eq!(errs, vec![want.to_string()]);
 
     cfg.plane_fees = fees("class-plane", 0, 1);
-    let errs =
-        validate_cost_metadata(&cfg, declarations).expect_err("the class plane counts no fee unit");
+    let errs = validate_cost_metadata(&cfg, &[], declarations)
+        .expect_err("the class plane counts no fee unit");
     let want = crate::diagnostics::coded::config_rate_card_invalid(
         "tools.fees.per_session is not counted by this plane (counted: none); remove it",
     );
@@ -2164,9 +2134,9 @@ fn a_fee_the_plane_does_not_count_fails_naming_it_and_the_counted_list() {
 
     cfg.plane_fees = fees("session-plane", 0, 40);
     assert!(
-        validate_cost_metadata(&cfg, declarations).is_ok(),
+        validate_cost_metadata(&cfg, &[], declarations).is_ok(),
         "{:?}",
-        validate_cost_metadata(&cfg, declarations)
+        validate_cost_metadata(&cfg, &[], declarations)
     );
 }
 
@@ -2185,12 +2155,12 @@ fn a_fee_unit_declared_as_a_class_is_neither_owed_nor_priced_by_the_card() {
             ..CLASS_PLANE
         }));
     let declarations = &[session];
-    let mut cfg = make_root_cfg(HashMap::new(), HashMap::new(), HashMap::new());
+    let mut cfg = make_root_cfg(HashMap::new());
     cfg.rate_card = Some(plane_card("session-plane", "a", "units: { calls: 1 }"));
     assert!(
-        validate_cost_metadata(&cfg, declarations).is_ok(),
+        validate_cost_metadata(&cfg, &[], declarations).is_ok(),
         "{:?}",
-        validate_cost_metadata(&cfg, declarations)
+        validate_cost_metadata(&cfg, &[], declarations)
     );
 
     cfg.rate_card = Some(plane_card(
@@ -2198,8 +2168,8 @@ fn a_fee_unit_declared_as_a_class_is_neither_owed_nor_priced_by_the_card() {
         "a",
         "units: { calls: 1, per_session: 5 }",
     ));
-    let errs =
-        validate_cost_metadata(&cfg, declarations).expect_err("a card does not price the fee unit");
+    let errs = validate_cost_metadata(&cfg, &[], declarations)
+        .expect_err("a card does not price the fee unit");
     let want = crate::diagnostics::coded::config_rate_card_invalid(
         "live.rate_card configures unit(s) per_session not declared by this plane \
          (declared: calls); remove them or fix the name",
