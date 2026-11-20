@@ -1573,7 +1573,11 @@ fn judge_plane_keys(
                 Some(w) if words.iter().any(|x| x == w) => Ok(()),
                 Some(w) => Err(format!(
                     "`{at}`: unknown variant `{w}`, expected one of {}",
-                    words.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ")
+                    words
+                        .iter()
+                        .map(|x| format!("`{x}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 )),
                 None => bad("a string"),
             },

@@ -1806,20 +1806,38 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
         .map(|s| format!("`{}`", s.setting))
         .collect::<Vec<_>>()
         .join(" / ");
-    for module in cfg.secrets.keys() {
-        if crate::config::secret::is_linked_secret(module) {
+    module_level_secret_refusals(
+        crate::config::secret::live_axis(),
+        cfg.secrets.keys().map(String::as_str),
+        &per_reference,
+        errors,
+    );
+
+    judge_operator(cfg, errors, advisories);
+}
+
+/// A `secrets.<module>` block for a secret image that takes no module-level config is refused.
+fn module_level_secret_refusals<'a>(
+    axis: Option<&dyn busbar_contract::secret::SecretAxis>,
+    modules: impl IntoIterator<Item = &'a str>,
+    per_reference: &str,
+    errors: &mut Vec<String>,
+) {
+    let Some(axis) = axis else {
+        return;
+    };
+    for module in modules {
+        if axis.linked(module) {
             errors.push(
                 coded::config_secret_reference_invalid(format!(
-                "secrets.{module}: the built-in '{module}' secret module takes no module-level \
-                 config; its settings ({per_reference}) belong on each individual secret \
-                 reference, not in the top-level `secrets:` block"
-            ))
+                    "secrets.{module}: the built-in '{module}' secret module takes no module-level \
+                     config; its settings ({per_reference}) belong on each individual secret \
+                     reference, not in the top-level `secrets:` block"
+                ))
                 .into(),
             );
         }
     }
-
-    judge_operator(cfg, errors, advisories);
 }
 
 /// Whether a definition carries the 1.5 `token:` that is the operator credential's: on an
@@ -2447,6 +2465,10 @@ mod refusal_text_tests;
 #[cfg(test)]
 #[path = "tests/core_reads_no_plane_block.rs"]
 mod core_reads_no_plane_block;
+
+#[cfg(test)]
+#[path = "tests/secret_module_config_by_schema.rs"]
+mod secret_module_config_by_schema;
 
 #[cfg(test)]
 #[path = "tests/secret_shorthand_declared_tests.rs"]

@@ -7,8 +7,8 @@
 use busbar_plugin_abi::plane::{self as p, tag as t};
 use busbar_plugin_abi::records::{Records, Reply};
 use busbar_plugin_abi::vocab::route1::{
-    self, Has, RouteAdmissionRec, RouteFault, RouteRec, WriteFault, MONEY_NONE, MONEY_UNIT,
-    SCOPE_NONE, SCOPE_WALK,
+    self, Has, MONEY_NONE, MONEY_UNIT, RouteAdmissionRec, RouteFault, RouteRec, SCOPE_NONE,
+    SCOPE_WALK, WriteFault,
 };
 
 const POST: u32 = 1 << 2;
@@ -50,15 +50,29 @@ fn every_class_round_trips_through_the_load_rules() {
         (p::CALLER_ANYONE, SCOPE_NONE, MONEY_NONE, ""),
     ] {
         let mut out = Reply::new();
-        route1::write_route(&mut out, &route(), "/x", &admission(scope, money), walk, class, has())
-            .expect("a legal route is written");
-        let recs: Vec<_> = Records::new(out.as_bytes()).map(|r| r.expect("framing")).collect();
+        route1::write_route(
+            &mut out,
+            &route(),
+            "/x",
+            &admission(scope, money),
+            walk,
+            class,
+            has(),
+        )
+        .expect("a legal route is written");
+        let recs: Vec<_> = Records::new(out.as_bytes())
+            .map(|r| r.expect("framing"))
+            .collect();
         assert_eq!(
             recs.iter().map(|r| r.tag).collect::<Vec<_>>(),
             [t::D_ROUTE, t::D_ROUTE_ADMISSION, t::D_ROUTE_CALLER]
         );
         let (r, path) = recs[0].pod_tail::<RouteRec>().expect("route");
-        assert_eq!((r.auth, path), (0, &b"/x"[..]), "the mask is left to the class");
+        assert_eq!(
+            (r.auth, path),
+            (0, &b"/x"[..]),
+            "the mask is left to the class"
+        );
         let (a, kind) = recs[1].pod_tail::<RouteAdmissionRec>().expect("admission");
         assert_eq!((a, kind), (admission(scope, money), walk.as_bytes()));
         let c: p::RouteCallerRec = recs[2].pod().expect("caller");
@@ -69,7 +83,14 @@ fn every_class_round_trips_through_the_load_rules() {
             ..r
         };
         assert_eq!(
-            route1::check(&judged, Some(&a), Has { walk_kind: !kind.is_empty(), ..has() }),
+            route1::check(
+                &judged,
+                Some(&a),
+                Has {
+                    walk_kind: !kind.is_empty(),
+                    ..has()
+                }
+            ),
             Ok(())
         );
     }
@@ -87,7 +108,10 @@ fn money_without_a_principal_is_refused_and_nothing_is_written() {
         p::CALLER_ANYONE,
         has(),
     );
-    assert_eq!(got, Err(WriteFault::Rule(RouteFault::OpenCallerScopedOrBilled)));
+    assert_eq!(
+        got,
+        Err(WriteFault::Rule(RouteFault::OpenCallerScopedOrBilled))
+    );
     assert!(out.as_bytes().is_empty());
     let got = route1::write_route(
         &mut out,

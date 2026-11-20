@@ -238,7 +238,9 @@ pub(crate) fn vocabulary_findings(plugins_yaml: &str) -> Vec<String> {
         }
         for word in &entry.vocabulary {
             let key = normalize(word);
-            if super::plugin_rules::KINDS.iter().any(|kind| normalize(kind) == key)
+            if super::plugin_rules::KINDS
+                .iter()
+                .any(|kind| normalize(kind) == key)
                 || CORE_WORDS.iter().any(|core| normalize(core) == key)
             {
                 findings.push(format!(

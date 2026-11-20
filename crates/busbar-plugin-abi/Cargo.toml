@@ -15,6 +15,8 @@ path = "src/lib.rs"
 default = []
 # Core's side: answers, the buffer pool, the Need driver, the entry guard, the Host static and the scrubber (§10).
 host = ["busbar-ffi/host", "dep:busbar-crypto", "dep:crossbeam-queue", "dep:aho-corasick", "dep:arc-swap", "dep:base64", "dep:percent-encoding", "dep:hex"]
+# DESIGN-REFINE R7: one strict JSON-document check for plugins (`json::is_document`), over core's reader.
+json = ["dep:busbar-json", "dep:serde"]
 
 [dependencies]
 # SDK-SECRET-BUFFER: one shared byte owner, exposed only through the producer facades.
@@ -34,6 +36,9 @@ hex = { workspace = true, optional = true }
 crossbeam-queue = { workspace = true, optional = true }
 # The volatile wipe of a Reply block before it is freed (I11; IF §1 names zerocopy + zeroize). Never `Zeroizing`.
 zeroize = { workspace = true }
+# Feature `json` only: the strict reader `json::is_document` runs over, and the visitor it judges keys with.
+busbar-json = { path = "../busbar-json", optional = true }
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 # W1-A2: the safe host API's unit tests lend their test vtable's output from busbar-ffi's crypto `Arena`, as host_vt does.
