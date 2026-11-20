@@ -267,7 +267,6 @@ impl MintPolicy {
         // capped only when EVERY held ceiling caps it (one uncapped role lifts that cap), and then
         // the cap is the union / maximum across them. No held ceiling ⇒ no role cap at all.
         let any_held = self.held(req.roles).next().is_some();
-        let union = |pick| self.union(req.roles, pick);
 
         let role_ttl = if !any_held || self.held(req.roles).any(|c| c.max_ttl_secs.is_none()) {
             None
@@ -287,9 +286,9 @@ impl MintPolicy {
         if any_held && self.held(req.roles).all(RoleCeiling::caps_grants) {
             let Some(requested) = req.requested_pools else {
                 return Err(
-                    crate::cold::governance::runtime::mint_policy_all_grants_refusal(&union(
-                        Pick::Grants,
-                    )),
+                    crate::cold::governance::runtime::mint_policy_all_grants_refusal(
+                        &self.union(req.roles, Pick::Grants),
+                    ),
                 );
             };
             for scope in requested {
@@ -297,7 +296,7 @@ impl MintPolicy {
                 if !self.held(req.roles).any(|c| c.cap(kind).is_some()) {
                     return Err(crate::cold::governance::runtime::mint_policy_kind_refusal(
                         kind,
-                        &union(Pick::Grants),
+                        &self.union(req.roles, Pick::Grants),
                     ));
                 }
                 let allowed = self.held(req.roles).any(|c| {
@@ -308,7 +307,7 @@ impl MintPolicy {
                     return Err(crate::cold::governance::runtime::mint_policy_value_refusal(
                         kind,
                         &scope.value,
-                        &union(Pick::Kind(kind)),
+                        &self.union(req.roles, Pick::Kind(kind)),
                     ));
                 }
             }
@@ -332,7 +331,7 @@ impl MintPolicy {
             if modes_capped && !held_allows {
                 return Err(crate::cold::governance::runtime::mint_policy_mode_refusal(
                     mode,
-                    &union(Pick::Modes),
+                    &self.union(req.roles, Pick::Modes),
                 ));
             }
         }
