@@ -1406,6 +1406,31 @@ fn plane_audiences(
     Ok(audiences)
 }
 
+/// Each plane instance's audience with the route audiences its block binds (D6
+/// `<term>.routes.<id>.audience`, read and checked by `config::min3`) folded in. A seat has one
+/// audience: two routes of one instance bound to two resources, or a route resource beside a different
+/// written section audience, refuse the boot rather than serve one of them unbound.
+fn with_route_audiences(
+    mut audiences: std::collections::BTreeMap<String, String>,
+    routes: &busbar_kernel::config::min3::RouteAudiences,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    for ((instance, route), audience) in routes {
+        match audiences.get(&**instance) {
+            Some(bound) if **bound != **audience => {
+                return Err(format!(
+                    "`{instance}.routes.{route}.audience` `{audience}` differs from `{bound}`: one \
+                     plane instance is bound to one audience"
+                ))
+            }
+            Some(_) => {}
+            None => {
+                audiences.insert(instance.to_string(), audience.to_string());
+            }
+        }
+    }
+    Ok(audiences)
+}
+
 /// RFC 9728 §3.1: the well-known path segment a protected resource's metadata document is published
 /// under, inserted between the resource identifier's authority and its path.
 const PROTECTED_RESOURCE_METADATA: &str = "/.well-known/oauth-protected-resource";
@@ -2251,7 +2276,10 @@ fn prepare_serving_owned(
         converting,
         normalization_source,
         section_pools,
-        audiences: plane_audiences(&cfg.instance_sections())?,
+        audiences: with_route_audiences(
+            plane_audiences(&cfg.instance_sections())?,
+            &cfg.min3.route_audiences,
+        )?,
         _bootstrap_registry: Arc::clone(&sources.registry),
     })
 }
