@@ -288,8 +288,13 @@ fn an_unset_env_credential_is_refused_by_its_own_code_on_validate_and_boot() {
                 "the boot refusal is the unset variable's, not an unopened instance's:\n{log}"
             );
             assert!(
-                log.contains("BUSBAR-"),
-                "the boot refusal carries its code:\n{log}"
+                log.contains("BUSBAR-8020"),
+                "boot refuses a provider credential only a plane block uses under BUSBAR-8020, \
+                 as it refuses a root model's (docs/configuration.md api_key):\n{log}"
+            );
+            assert!(
+                log.contains("provider 'typesafe' api_key"),
+                "the boot refusal names the provider:\n{log}"
             );
         }
     }
