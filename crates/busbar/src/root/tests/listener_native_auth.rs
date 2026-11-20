@@ -1887,7 +1887,6 @@ async fn authorized(
     class: AdmissionClass,
     stream: u64,
     token: &str,
-    installer: &Installer,
     rig: &Rig,
 ) -> Authorized {
     let (mut request, owner) =
@@ -1902,7 +1901,7 @@ async fn authorized(
         .unwrap_or_else(|_| panic!("stream {stream}: the authorization joins its arrival"));
     let allocation = busbar_kernel::auth::native_data::NativeDataAllocation::register(authorized)
         .unwrap_or_else(|refused| panic!("stream {stream}: the allocation registers: {refused:?}"))
-        .with_downgrades(installer.billing.governance());
+        .with_downgrades(Arc::clone(&rig.gov));
     Authorized {
         allocation,
         stream: Arc::new(owner),
@@ -1973,24 +1972,22 @@ async fn reservation_uses_the_request_class_and_unwinds_before_effects() {
         return;
     }
     let rig = Rig::new().await;
-    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
     let (_, token) = rig.mint("terminal-class").await;
-    assert_eq!(
-        installer.held(),
-        (0, 0, 0, 0, (0, 0)),
-        "nothing entered yet"
-    );
-
     let mut first = authorized(
         &rig.connection,
         &rig.budget,
         AdmissionClass::Data,
         1,
         &token,
-        &installer,
         &rig,
     )
     .await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    assert_eq!(
+        installer.held(),
+        (0, 0, 0, 0, (0, 0)),
+        "nothing entered yet"
+    );
     let _entered = match first.install(&installer) {
         Ok(handle) => handle,
         Err((error, _)) => panic!("an authorized Data unit enters the book: {error:?}"),
@@ -2022,7 +2019,6 @@ async fn reservation_uses_the_request_class_and_unwinds_before_effects() {
         AdmissionClass::Data,
         3,
         &token,
-        &installer,
         &rig,
     )
     .await;
@@ -2081,7 +2077,6 @@ async fn unbound_terminal_storage_refuses_before_effects() {
         AdmissionClass::Data,
         1,
         &token,
-        &installer,
         &rig,
     )
     .await;
@@ -2114,7 +2109,6 @@ async fn unbound_terminal_storage_refuses_before_effects() {
         AdmissionClass::Data,
         3,
         &token,
-        &installer,
         &rig,
     )
     .await;
@@ -2150,7 +2144,6 @@ async fn saturated_data_terminal_storage_keeps_operator_reservations() {
         AdmissionClass::Data,
         1,
         &token,
-        &installer,
         &rig,
     )
     .await;
@@ -2177,7 +2170,6 @@ async fn saturated_data_terminal_storage_keeps_operator_reservations() {
         AdmissionClass::Operator,
         1,
         &token,
-        &installer,
         &rig,
     )
     .await;
@@ -2214,8 +2206,9 @@ mod native_images {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use busbar_kernel::auth::chain_run::ChainEnd;
-    use busbar_kernel::auth::native_chain::{AuthInstance, NativeChain, OpenedAuth};
+    use busbar_kernel::auth::native_chain::{
+        AuthInstance, NativeChain, NativePreparedAnswer, OpenedAuth,
+    };
     use busbar_kernel::host_services::DestJudge;
     use busbar_kernel::plane_grants::KeyRefresh;
     use busbar_plugin_abi::host_side::caller::{Caller as NeedCaller, InstanceLimits};
@@ -2424,8 +2417,44 @@ mod native_images {
         ]
     }
 
-    /// What the chain makes of one request.
-    async fn judged(chain: &NativeChain, lines: &[(String, String)], body: &[u8]) -> ChainEnd {
+    /// What the chain made of one request: the verified subject, or the one refusal.
+    #[derive(Debug)]
+    enum Judged {
+        Admitted(String),
+        Refused,
+        NotMine,
+    }
+
+    /// The request as core snapshots it for a verifier (the head's lines and the body as received).
+    fn snapshot(
+        view: &AuthIn<'_>,
+    ) -> Arc<busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot> {
+        use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
+        use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+        let process = ProcessAdmission::new(2);
+        let request = process
+            .try_enter(AdmissionClass::Operator)
+            .expect("the request is admitted");
+        ChargedRequestSnapshot::capture(
+            SnapshotInput {
+                method: view.method,
+                path: view.path,
+                query: view.query,
+                query_present: !view.query.is_empty(),
+                authority: view.authority,
+                headers: view.headers.iter().map(|p| (p.name.get(), p.value.get())),
+                peer: view.peer,
+                tls_peer_cert: view.tls_peer_cert,
+                body: view.body,
+                now_s: view.now_s,
+            },
+            &request,
+        )
+        .expect("the request is charged")
+    }
+
+    /// What the chain makes of one request, through the preparation loop the data routes run.
+    async fn judged(chain: &Arc<NativeChain>, lines: &[(String, String)], body: &[u8]) -> Judged {
         let pairs: Vec<Pair<'_>> = lines
             .iter()
             .map(|(name, value)| Pair {
@@ -2433,33 +2462,36 @@ mod native_images {
                 value: Bytes::new(value.as_bytes()),
             })
             .collect();
-        chain
-            .verify(
-                CallCx {
-                    deadline: Instant::now() + Duration::from_secs(30),
-                    request_id: 1,
-                    stack: Default::default(),
-                    mono_ns: 0,
-                },
-                &AuthIn {
-                    method: "POST",
-                    path: PATH,
-                    query: "",
-                    authority: HOST,
-                    headers: &pairs,
-                    peer: "203.0.113.9:4000",
-                    tls_peer_cert: &[],
-                    body,
-                    now_s: NOW,
-                },
-            )
-            .await
+        let request = snapshot(&AuthIn {
+            method: "POST",
+            path: PATH,
+            query: "",
+            authority: HOST,
+            headers: &pairs,
+            peer: "203.0.113.9:4000",
+            tls_peer_cert: &[],
+            body,
+            now_s: NOW,
+        });
+        let cx = CallCx {
+            deadline: Instant::now() + Duration::from_secs(30),
+            request_id: 1,
+            stack: Default::default(),
+            mono_ns: 0,
+        };
+        match chain.prepare_snapshot(cx, request).await {
+            Ok(NativePreparedAnswer::Identity(prepared)) => {
+                Judged::Admitted(prepared.identity().subject().to_owned())
+            }
+            Ok(NativePreparedAnswer::NotMine) => Judged::NotMine,
+            Ok(NativePreparedAnswer::Rejected | NativePreparedAnswer::Held) => Judged::Refused,
+            Err(error) => panic!("the chain could not answer: {error:?}"),
+        }
     }
 
-    fn refused_as_bad_credential(end: &ChainEnd) -> bool {
-        matches!(end, ChainEnd::Rejected { code, .. } if *code == busbar_plugin_abi::auth::BAD_CREDENTIAL)
+    fn refused(end: &Judged) -> bool {
+        matches!(end, Judged::Refused)
     }
-
     /// OWED-095 G:178 (SECURITY-OWED row 35), on the native path. AWS4-HMAC-SHA256 is verified by the
     /// dropped-in sigv4 image opened as a native auth instance, over the credential the application
     /// Store issued and holds (core looks it up; the image never sees a secret it was not handed for
@@ -2516,8 +2548,10 @@ mod native_images {
             ..Default::default()
         };
         let chain_under = |owners| {
-            NativeChain::data(7, vec![Arc::clone(&instance)], Arc::new(owners))
-                .expect("the chain assembles over the opened instance")
+            Arc::new(
+                NativeChain::data(7, vec![Arc::clone(&instance)], Arc::new(owners))
+                    .expect("the chain assembles over the opened instance"),
+            )
         };
         let chain = chain_under(
             crate::root::min3_admin_auth::owners(&base, &granted, &[opened(&who)], records().await)
@@ -2562,12 +2596,8 @@ mod native_images {
         // The signed request, body proven: the verifier admits the AccessKeyId as the subject.
         let lines = signed_lines(&akid, &secret, body, None);
         match judged(&chain, &lines, body).await {
-            ChainEnd::Admitted { identity, .. } => {
-                assert_eq!(
-                    identity.subject(),
-                    akid,
-                    "the verified subject is the issued id"
-                );
+            Judged::Admitted(subject) => {
+                assert_eq!(subject, akid, "the verified subject is the issued id");
             }
             other => panic!("the signed request with its own body was not admitted: {other:?}"),
         }
@@ -2577,17 +2607,14 @@ mod native_images {
         for other in [&b"hellO"[..], &b""[..], &b"hello!"[..]] {
             let end = judged(&chain, &lines, other).await;
             assert!(
-                refused_as_bad_credential(&end),
+                refused(&end),
                 "a body that is not the signed one is refused: {end:?}"
             );
         }
         // A head that declares no body proof at all admits nobody.
         let unsigned = signed_lines(&akid, &secret, body, Some("UNSIGNED-PAYLOAD"));
         let end = judged(&chain, &unsigned, body).await;
-        assert!(
-            refused_as_bad_credential(&end),
-            "an unbound payload is refused: {end:?}"
-        );
+        assert!(refused(&end), "an unbound payload is refused: {end:?}");
 
         // Another secret, and an id core never issued, admit nobody.
         let forged = signed_lines(
@@ -2597,24 +2624,15 @@ mod native_images {
             None,
         );
         let end = judged(&chain, &forged, body).await;
-        assert!(
-            refused_as_bad_credential(&end),
-            "a forged signature: {end:?}"
-        );
+        assert!(refused(&end), "a forged signature: {end:?}");
         let stranger = signed_lines("AKIAUNKNOWN0000000000", &secret, body, None);
         let end = judged(&chain, &stranger, body).await;
-        assert!(
-            refused_as_bad_credential(&end),
-            "an id nobody issued: {end:?}"
-        );
+        assert!(refused(&end), "an id nobody issued: {end:?}");
 
         // A verifier the operator granted no issued kind is lent no credential, so a perfect
         // signature by the real secret still admits nobody.
         let end = judged(&ungranted, &lines, body).await;
-        assert!(
-            refused_as_bad_credential(&end),
-            "no grant, no credential lent: {end:?}"
-        );
+        assert!(refused(&end), "no grant, no credential lent: {end:?}");
         assert!(
             !format!("{end:?}").contains(&secret),
             "a refusal carries no credential"
@@ -2626,7 +2644,7 @@ mod native_images {
             .expect("the application Store revokes");
         let end = judged(&chain, &lines, body).await;
         assert!(
-            refused_as_bad_credential(&end),
+            refused(&end),
             "a revoked signed credential is refused: {end:?}"
         );
     }

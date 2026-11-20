@@ -45,7 +45,14 @@ pub struct Identity {
     cache_s: Option<u32>,
     expires_at_s: Option<u64>,
     replay: Option<(Arc<SecureVec>, u64)>,
+    /// VF_BOUND: the instance stated the credential sender-constrained with its proof verified.
+    bound: bool,
+    /// VF_LIVE_UNTIL: seconds since the epoch until which the verdict stands.
+    live_until_s: Option<u64>,
 }
+
+/// The longest VF_AUDIENCE text a verify answer may state (busbar-plugin-abi auth `VF_AUDIENCE`: ≤ 512 bytes).
+const VF_AUDIENCE_MAX: usize = 512;
 
 impl core::fmt::Debug for Identity {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -103,6 +110,32 @@ impl Identity {
         self.expires_at_s
     }
 
+    /// VF_AUDIENCE: the opaque audience the verifying instance stated the credential is bound to (`None` = bound
+    /// to none). Read lazily from the kept FACT_TEXT frame; core compares it as text, never parses it.
+    pub fn audience(&self) -> Option<&str> {
+        let tail = self.recs.get(self.id_len as usize..).unwrap_or_default();
+        Records::new(tail)
+            .map_while(Result::ok)
+            .filter(|r| r.tag == tag::FACT_TEXT)
+            .find_map(|r| {
+                let (head, value) = r.pod_tail::<FactTextRec>().ok()?;
+                (head.key == abi::VF_AUDIENCE)
+                    .then(|| core::str::from_utf8(value).ok())
+                    .flatten()
+            })
+    }
+
+    /// VF_BOUND: the instance stated the credential sender-constrained and its proof verified.
+    pub fn bound(&self) -> bool {
+        self.bound
+    }
+
+    /// VF_LIVE_UNTIL: the instant (seconds since the epoch) until which the verdict stands; `None` = no limit
+    /// stated. The verdict cache never serves this identity at or past it.
+    pub fn live_until_s(&self) -> Option<u64> {
+        self.live_until_s
+    }
+
     /// The raw REPLAY claim (key, ttl_s); kernel policy runs before its atomic claim.
     pub fn replay(&self) -> Option<(&[u8], u64)> {
         self.replay.as_ref().map(|(key, ttl_s)| (&key[..], *ttl_s))
@@ -145,6 +178,8 @@ impl Identity {
             cache_s: None,
             expires_at_s: None,
             replay: None,
+            bound: false,
+            live_until_s: None,
         }
     }
 

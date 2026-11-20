@@ -33,7 +33,9 @@ async fn proof_role_pool_ceiling_refuses_an_over_ceiling_rotate() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "models": {},
@@ -191,7 +193,9 @@ async fn proof_role_pool_ceiling_rotates_an_in_ceiling_key() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "models": {},
@@ -340,7 +344,9 @@ async fn a_past_ceiling_rotate_releases_its_idempotency_claim() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "models": {},

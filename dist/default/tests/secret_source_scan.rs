@@ -374,7 +374,7 @@ fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, Strin
         "decisions" => (
             "typesafe:\n  protocol: jev\n  base_url: \"http://127.0.0.1:9\"\n".to_owned(),
             format!(
-                "providers:\n  typesafe:\n    api_key: {{ file: \"{path}\" }}\nmodels: {{}}\n\
+                "providers:\n  typesafe:\n    api_key: {{ file: \"{path}\" }}\n    auth: bearer\nmodels: {{}}\n\
                  decisions:\n  ingress: {{ listen: \"127.0.0.1:{ingress}\" }}\n  \
                  insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n  \
                  catalog:\n    jev-1:\n      description: \"secret-source scan fixture\"\n      \

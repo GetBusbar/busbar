@@ -140,7 +140,13 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
         .expect("the actual admin deployment resolves");
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let mut plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    // Both staged archives carry the one webrequest image, so the publisher's allowed list names
+    // that plugin once (a publisher naming a plugin twice is refused); the trusted set is unchanged.
+    for publisher in &mut plugin_config.trust.publishers {
+        publisher.plugins.sort();
+        publisher.plugins.dedup();
+    }
     let crate::root::min3_boot::fixture::Admitted {
         core: anchor,
         rules,

@@ -471,7 +471,16 @@ impl Deployment {
             if self.keyless.contains(name) {
                 keyed.push_str(&format!("  {name}:\n    api_key: none\n"));
             } else {
-                keyed.push_str(&format!("  {name}:\n    api_key: {{ env: MOCK_KEY }}\n"));
+                // The decisions plane declares no default egress style: a keyed provider it alone
+                // reaches states one.
+                let auth = if self.non_llm.contains(name) {
+                    "    auth: bearer\n"
+                } else {
+                    ""
+                };
+                keyed.push_str(&format!(
+                    "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n{auth}"
+                ));
             }
         }
         if catalog.is_empty() {

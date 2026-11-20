@@ -32,8 +32,7 @@ use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::{Driver, Instance};
 use busbar_plugin_abi::host_side::needs::Needs;
 use busbar_plugin_abi::host_side::pool::PooledOut;
-use busbar_plugin_abi::types::{Pair, Status};
-use zerocopy::IntoBytes;
+use busbar_plugin_abi::types::Pair;
 
 pub use ffi::{Call, Kind, Live, LiveSession};
 pub use frame::{Frame, Head, Mono};

@@ -344,3 +344,53 @@ fn a_word_tier_keeps_its_group() {
         "{report:?}"
     );
 }
+
+/// UD-56: every 1.5.5 routing and money setting of a pool and its members (weight, failover,
+/// on_exhausted, a per-member passthrough) and of a model (context_max, attempt_timeout_ms,
+/// max_concurrent, max_requests) moves with its block as written: the move renames the member key
+/// and nothing else, so the group reader and the provider catalog read what 1.5.5 applied.
+#[test]
+fn a_1_5_5_pool_keeps_every_routing_and_money_setting_through_the_move() {
+    let moves = Moves {
+        adopted: vec![
+            adopted(&["models"], "xyz", &["models"]),
+            adopted(&["pools"], "xyz", &["pools"]),
+        ],
+        groups: vec![GroupPaths {
+            term: "xyz".to_owned(),
+            groups: vec!["/pools/*".to_owned()],
+            upstreams: vec!["/models/*".to_owned()],
+        }],
+        ..Moves::default()
+    };
+    let models = "{m1: {provider: p, context_max: 200000, attempt_timeout_ms: 9000, \
+                  max_concurrent: 4, max_requests: 1000}, m2: {provider: p}}";
+    let pool = "{failover: {timeout_secs: 5, max_hops: 2, exclusions: [m2]}, \
+                on_exhausted: {mode: least_bad}, \
+                members: [{model: m1, weight: 3, tier: large, passthrough: [x-trace]}, \
+                {model: m2, weight: 1, tier: 1}]}";
+    let source = format!("models: {models}\npools:\n  main: {pool}\n");
+    let (after, report) = moved(&source, &moves).unwrap();
+    assert_eq!(at(&after, &["xyz", "models"]), Some(&doc(models)));
+    let mut expected = doc(pool);
+    for member in expected
+        .get_mut("members")
+        .and_then(Value::as_array_mut)
+        .expect("members")
+    {
+        for (key, _) in member.as_map_mut().expect("a member") {
+            if key.as_str() == Some("model") {
+                *key = Value::from("name");
+            }
+        }
+    }
+    assert_eq!(
+        at(&after, &["xyz", "pools", "main"]),
+        Some(&expected),
+        "only the member key is renamed"
+    );
+    assert!(
+        !report.iter().any(|line| line.starts_with("WARNING")),
+        "{report:?}"
+    );
+}

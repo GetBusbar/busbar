@@ -289,3 +289,27 @@ pub fn bind_operator() -> &'static str {
     busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
     busbar_kernel::config::operator_provider()
 }
+
+/// The start stage over this process's `plugins:` block, as `boot::images::publish_start` runs it
+/// in `main` before any configuration is read: the linked AND dropped-in images' secret words, hook
+/// facts, scope kinds, operator claims and native auth images are published (so a dropped-in MIN-3
+/// auth image answers its module word), then the operator binds from them. Once per process: call
+/// it inside an isolated child, instead of `bind_operator`. Returns the operator's provider key.
+pub fn bind_operator_with_plugins(plugins: &busbar_kernel::config::PluginsCfg) -> &'static str {
+    let process = crate::root::boot::images::process().expect("the process plugin resources");
+    let prepared = crate::root::boot::images::prepare(
+        &process,
+        &busbar_kernel::config::grammar::PhaseOneIn::of(plugins),
+    )
+    .map_err(|refusal| refusal.0)
+    .expect("the configured images prepare as the start stage prepares them");
+    prepared.publish_secrets();
+    prepared.publish_hooks();
+    prepared.publish_scope_kinds();
+    prepared.publish_operator();
+    prepared
+        .publish_native_auth()
+        .expect("the start stage installs the native auth images once");
+    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
+    busbar_kernel::config::operator_provider()
+}

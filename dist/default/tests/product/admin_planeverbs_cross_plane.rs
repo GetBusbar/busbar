@@ -198,14 +198,29 @@ async fn the_audit_naming_is_derived_from_the_plane() {
         settings.is_object(),
         "the actual store settings are an object"
     );
+    // The admin surface has a credential (BUSBAR-3115 refuses a deployment without one): the linked
+    // first-party operator credential, bound as `main` binds it, with its token digest as settings.
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::root::test_plugins::bind_operator();
+    let mut document = serde_json::json!({
+        "providers": {},
+        "models": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = serde_json::json!({
+        "module": operator,
+        "settings": { "sha256": crate::root::test_plugins::sha256(
+            &std::fs::read(&operator_token).expect("read the test operator input"),
+        ) },
+    });
     let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
-            "providers": {},
-            "models": {},
-            "auth": { "chain": [] },
-            "store": { "module": module, "settings": settings },
-            "advanced": {  },
-        }),
+        document,
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the product deployment parses");
