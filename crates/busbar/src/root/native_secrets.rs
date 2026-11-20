@@ -215,9 +215,17 @@ impl SecretCalls for Calls {
             module: self.module.clone(),
             settings,
         });
+        // Custody's refusal names no source (§12.2 step 4); the operator's diagnostic names the reference as
+        // authored, as 1.5.5 did (`secret env:VAR cannot resolve`): a declared shorthand's locator (`env:VAR`,
+        // `file:/path`), else the source metadata alone. Never resolved material.
+        let named = self.sugars.describe(&reference);
         self.opened
             .prefix
             .resolve_blocking(&self.opened.runtime, reference)
+            .map_err(|refused| SecretRefused {
+                error_kind: refused.error_kind,
+                text: format!("secret {named} cannot resolve: {}", refused.text),
+            })
     }
 }
 
