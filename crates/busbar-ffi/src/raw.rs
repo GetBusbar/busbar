@@ -559,7 +559,7 @@ impl<'e> CryptoRet<'e> {
 }
 
 /// The number of entries in this build's host table.
-pub const HOST_ENTRIES: u32 = 9;
+const HOST_ENTRIES: u32 = 9;
 
 impl Host {
     /// The table's size in bytes as its builder stated it.

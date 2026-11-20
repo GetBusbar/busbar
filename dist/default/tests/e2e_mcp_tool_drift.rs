@@ -5,9 +5,9 @@
 //! binary, against a real upstream MCP server on a loopback TLS socket.
 //!
 //! The operator approves a tool by the digest of what the upstream serves for it (sha256 over the
-//! tool's name, description and canonical input schema; the registration's `tools_allow.<tool>
-//! .schema_hash`). When the upstream re-serves that tool under another contract, every call is
-//! refused `403` / `quarantined` before a byte reaches the upstream (docs/mcp.md, "The trust
+//! tool's name, description and canonical input schema), written in core's trust as
+//! `trust.tools.<server>.items.<tool>`. When the upstream re-serves that tool under another contract,
+//! every call is refused `403` / `quarantined` before a byte reaches the upstream (docs/mcp.md, "The trust
 //! lifecycle"; docs/tool-and-agent-trust.md, "Per-tool contract drift stays refused until explicit
 //! reapproval"). The refusal must hold until a PERSON acts:
 //!
@@ -15,9 +15,9 @@
 //! - not lifted by the operator's `connect`, which fetches and records what it saw but "does
 //!   **not** approve anything" (docs/mcp.md, "Operator surfaces");
 //! - not lifted by a reload of the configuration that still carries the old approval;
-//! - lifted only when the person writes the newly observed digest into the definition ("Approval on
-//!   this plane is the definition itself", docs/mcp.md) and the node takes it (`POST
-//!   /config/reload`, the documented GitOps primitive). From then on the new contract serves, and
+//! - lifted only when the person writes the newly observed digest into the approval
+//!   (`trust.tools.<server>.items.<tool>`, docs/configuration.md `### trust`) and the node takes it
+//!   (`POST /config/reload`, the documented GitOps primitive). From then on the new contract serves, and
 //!   only that one: a further change is refused again.
 //!
 //! The registration is written in the 1.6 `mcp:` shape (format 2, the server under `servers`, its
@@ -280,8 +280,12 @@ fn mcp_section(upstream: &Upstream, digest: &str, description: &str) -> String {
         mechanism: cert_spki
       tools_allow:
         {TOOL}:
-          schema_hash: "{digest}"
           description: "{description}"
+trust:
+  tools:
+    {SERVER}:
+      items:
+        {TOOL}: "{digest}"
 "#,
         url = upstream.url(),
         pin = upstream.pin,
@@ -330,27 +334,28 @@ fn connect(node: &Node) -> Value {
     reply.json()
 }
 
-/// The person's act: write `ping` approved at `digest`, shown as `description`, in place of the
-/// approval the node's `config.yaml` carries now.
+/// The person's act: write `ping` approved at `digest` in core's trust
+/// (`trust.tools.probe.items.ping`), shown as `description` in the plane's `tools_allow`, in place
+/// of the approval the node's `config.yaml` carries now.
 fn write_approval(node: &Node, from: (&str, &str), to: (&str, &str)) {
     let path = node.config_path();
-    let config = std::fs::read_to_string(&path).expect("the node's config.yaml");
+    let mut config = std::fs::read_to_string(&path).expect("the node's config.yaml");
     let (from_digest, from_description) = from;
     let (to_digest, to_description) = to;
-    let approval = |digest: &str, description: &str| {
-        format!("schema_hash: \"{digest}\"\n          description: \"{description}\"")
-    };
-    let old = approval(from_digest, from_description);
-    assert_eq!(
-        config.matches(&old).count(),
-        1,
-        "config.yaml carries the approval being replaced once:\n{config}"
-    );
-    std::fs::write(
-        &path,
-        config.replace(&old, &approval(to_digest, to_description)),
-    )
-    .expect("write config.yaml");
+    let approval = |digest: &str| format!("{TOOL}: \"{digest}\"");
+    let shown = |description: &str| format!("description: \"{description}\"");
+    for (old, new) in [
+        (approval(from_digest), approval(to_digest)),
+        (shown(from_description), shown(to_description)),
+    ] {
+        assert_eq!(
+            config.matches(&old).count(),
+            1,
+            "config.yaml carries `{old}` once:\n{config}"
+        );
+        config = config.replace(&old, &new);
+    }
+    std::fs::write(&path, config).expect("write config.yaml");
 }
 
 /// `POST /config/reload`: the node re-reads `config.yaml` and publishes it atomically.
