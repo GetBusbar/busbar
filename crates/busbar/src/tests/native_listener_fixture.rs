@@ -23,10 +23,10 @@
 //! - the auth: the deployment's own `auth:` chain, opened by `finish`; the admin chain is the
 //!   native admin authority over Store-backed credential owners.
 //!
-//! MONEY: the fixture states no price. A test states its [`RateCard`] (the deployment's
-//! `rate_card:` and `per_request_fee:`) and the fixture writes it verbatim; the resolved card is
-//! handed back so a test compares against what it stated, never against a number the fixture
-//! chose.
+//! MONEY: the fixture states no price. A test states its [`RateCard`] (the llm plane's own
+//! `rate_card:` and `fees: { per_request }`, inside its `pools:` block) and the fixture writes it
+//! verbatim into that block; the resolved card is handed back so a test compares against what it
+//! stated, never against a number the fixture chose.
 //!
 //! Entry point: [`with_native_fixture`] over a [`Deployment`]. Serve with [`NativeFixture::spawn`].
 
@@ -34,12 +34,19 @@ use super::*;
 
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 
-/// The prices a test states, written verbatim into the fixture's deployment.
+/// The llm plane's instance name: its card and fees are keyed by it, and its lanes are qualified
+/// by it.
+const LLM_INSTANCE: &str = "llm";
+/// The llm plane's root term: the top-level key its block is written under.
+const LLM_TERM: &str = busbar_contract::section::RESERVED_POOLS_KEY;
+
+/// The prices a test states, written verbatim into the llm plane's block of the fixture's
+/// deployment.
 pub(crate) struct RateCard {
-    /// The `rate_card:` map, as the document writes it: model -> entry (`input_utok`,
-    /// `output_utok`, `cache_read_utok`, `cache_write_utok`, `units`).
+    /// The plane's `rate_card:` map, as the document writes it: model -> entry (`units:
+    /// { input, output, cache_read, cache_write, .. }`).
     pub(crate) lanes: serde_json::Value,
-    /// The `per_request_fee:` (flat cents per request).
+    /// The plane's `fees: { per_request }` (flat cents per request).
     pub(crate) per_request_fee: i64,
 }
 
@@ -49,7 +56,8 @@ pub(crate) struct Deployment {
     /// The test's prices.
     pub(crate) card: RateCard,
     /// Every other top-level section, as the operator writes `config.yaml` (YAML): `auth:`,
-    /// `providers:`, `models:`, `pools:`, plane sections (`llm:` ...), `identity-providers:`.
+    /// `providers:`, plane blocks (the llm plane's `pools:` with its `models:` and groups ...),
+    /// `identity-providers:`.
     pub(crate) sections: String,
     /// The provider catalog (`providers.yaml`) the deployment resolves against.
     pub(crate) catalog: String,
@@ -62,7 +70,7 @@ impl Deployment {
     pub(crate) fn bare(card: RateCard) -> Self {
         Self {
             card,
-            sections: "providers: {}\nmodels: {}\nauth: { chain: [anonymous] }\n".into(),
+            sections: "providers: {}\nauth: { chain: [anonymous] }\n".into(),
             catalog: "{}\n".into(),
         }
     }
@@ -83,9 +91,10 @@ pub(crate) struct NativeFixture {
     pub(crate) app: Arc<busbar_kernel::state::AppHandle>,
     /// What the served seats bill through and post to (the fixture node's end post).
     pub(crate) served: root::serve::Served,
-    /// The resolved `rate_card:`: exactly the test's [`RateCard::lanes`].
+    /// The llm plane's lanes of the resolved card, by model: exactly the test's
+    /// [`RateCard::lanes`].
     pub(crate) rate_card: Option<std::collections::BTreeMap<String, config::RateEntryCfg>>,
-    /// The resolved `per_request_fee:`: exactly the test's [`RateCard::per_request_fee`].
+    /// The llm plane's resolved per-request fee: exactly the test's [`RateCard::per_request_fee`].
     pub(crate) per_request_fee: i64,
 }
 
@@ -281,8 +290,7 @@ where
     // document states the very plugin policy the Store is admitted under, so the grammar
     // admission gives at open is the one the document was read under (BUSBAR-3170).
     let document = format!(
-        "store: {{ module: {module:?}, settings: {settings} }}\nplugins: {policy}\n\
-         rate_card: {lanes}\nper_request_fee: {fee}\n{sections}",
+        "store: {{ module: {module:?}, settings: {settings} }}\nplugins: {policy}\n{sections}",
         settings = busbar_contract::json::to_string(
             &root::test_plugins::application_store_settings(&directory)
         )
@@ -291,9 +299,7 @@ where
             &directory
         ))
         .expect("the plugin policy serializes"),
-        lanes = deployment.card.lanes,
-        fee = deployment.card.per_request_fee,
-        sections = deployment.sections,
+        sections = priced_sections(&deployment.card, &deployment.sections),
     );
 
     // The start stage's images: every linked image of this build and the staged Store.
@@ -540,8 +546,11 @@ where
         book,
         app: handle,
         served,
-        rate_card: cfg.rate_card.clone(),
-        per_request_fee: cfg.per_request_fee,
+        rate_card: llm_lanes(cfg.rate_card.as_ref()),
+        per_request_fee: cfg
+            .plane_fees
+            .get(LLM_INSTANCE)
+            .map_or(0, |fees| fees.per_request),
     })
     .await;
     workers
@@ -555,6 +564,72 @@ where
     drop(core);
     std::fs::remove_dir_all(&directory).expect("remove the fixture's staged directory");
     println!("{WITNESS}");
+}
+
+/// The deployment's `sections` with the test's `card` written into the llm plane's block (its
+/// `rate_card:` and `fees: { per_request }`), exactly as stated. A deployment that writes no llm
+/// block and prices nothing is handed back unchanged: a card alone never configures the plane.
+fn priced_sections(card: &RateCard, sections: &str) -> String {
+    use busbar_contract::yaml::{MappingExt as _, Pairs, Value};
+    let priced =
+        card.lanes.as_object().is_none_or(|lanes| !lanes.is_empty()) || card.per_request_fee != 0;
+    let mut document = match busbar_contract::yaml::from_str::<Value>(sections)
+        .expect("the deployment's sections are YAML")
+    {
+        Value::Map(document) => document,
+        Value::Null => Pairs::new(),
+        other => panic!("the deployment's sections are a mapping: {other:?}"),
+    };
+    if document.get_key(LLM_TERM).is_none() && !priced {
+        return sections.to_owned();
+    }
+    // JSON is YAML: the stated card is read as the document would read it, figure for figure.
+    let lanes: Value = busbar_contract::yaml::from_str(&card.lanes.to_string())
+        .expect("the stated rate card is YAML");
+    let mut fees = Pairs::new();
+    fees.insert_key(
+        Value::from("per_request"),
+        Value::from(card.per_request_fee),
+    );
+    if document.get_key(LLM_TERM).is_none() {
+        document.insert_key(Value::from(LLM_TERM), Value::Map(Pairs::new()));
+    }
+    let block = document
+        .get_key_mut(LLM_TERM)
+        .expect("the llm block is written");
+    if matches!(block, Value::Null) {
+        *block = Value::Map(Pairs::new());
+    }
+    let Value::Map(block) = block else {
+        panic!("the llm plane's `{LLM_TERM}:` block is a mapping: {block:?}");
+    };
+    assert!(
+        block.get_key("rate_card").is_none() && block.get_key("fees").is_none(),
+        "a test states its card through its RateCard, never in its sections"
+    );
+    block.insert_key(Value::from("rate_card"), lanes);
+    block.insert_key(Value::from("fees"), Value::Map(fees));
+    busbar_contract::yaml::to_string(&Value::Map(document)).expect("the priced sections write")
+}
+
+/// The llm plane's lanes of the resolved (composed) card, by model: each lane the card keys
+/// `llm<SEP>model`, the plane's own card as the document stated it.
+fn llm_lanes(
+    card: Option<&std::collections::BTreeMap<String, config::RateEntryCfg>>,
+) -> Option<std::collections::BTreeMap<String, config::RateEntryCfg>> {
+    let prefix = format!(
+        "{LLM_INSTANCE}{}",
+        busbar_kernel::governance::PLANE_LANE_SEP
+    );
+    card.map(|card| {
+        card.iter()
+            .filter_map(|(lane, entry)| {
+                lane.strip_prefix(prefix.as_str())
+                    .filter(|model| !model.is_empty())
+                    .map(|model| (model.to_owned(), entry.clone()))
+            })
+            .collect()
+    })
 }
 
 /// The rate card a test states, parsed as the document reads it.
@@ -669,8 +744,8 @@ const POOL: &str = "fixture";
 fn plane_card() -> RateCard {
     RateCard {
         lanes: serde_json::json!({ MODEL: {
-            "input_utok": 2000, "output_utok": 8000,
             "units": {
+                "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000,
                 "search_units": 0, "classifications": 0, "web_fetch_requests": 0,
                 "unitemized_tokens": 0, "images": 0, "audio_ms": 0,
                 "guardrail_automated_reasoning_policies": 0,
@@ -686,22 +761,23 @@ fn plane_card() -> RateCard {
     }
 }
 
-/// One configured instance of the linked LLM plane (OpenAI dialect): the provider `upstream`
-/// at the loopback `base_url` (plaintext, under the plane's own audited acceptance) and `model`
-/// on it, with the deployment's `auth` section and any further `sections`.
+/// One configured instance of the linked LLM plane (OpenAI dialect), its block under its root term
+/// [`LLM_TERM`]: the provider `upstream` at the loopback `base_url` (plaintext, under the plane's
+/// own audited acceptance) and `model` on it, with the deployment's `auth` section and any further
+/// `groups` of the block (written at the block's indentation).
 fn llm_deployment(
     card: RateCard,
     model: &str,
     base_url: &str,
     auth: &str,
-    sections: &str,
+    groups: &str,
 ) -> Deployment {
     Deployment {
         card,
         sections: format!(
-            "{auth}providers:\n  upstream:\n    api_key: none\nmodels:\n  {model}:\n    \
-             provider: upstream\n{sections}llm:\n  insecure_transport: {{ accept: plaintext, \
-             reason: \"loopback scripted upstream\" }}\n"
+            "{auth}providers:\n  upstream:\n    api_key: none\n{LLM_TERM}:\n  models:\n    \
+             {model}:\n      provider: upstream\n  insecure_transport: {{ accept: plaintext, \
+             reason: \"loopback scripted upstream\" }}\n{groups}"
         ),
         catalog: format!(
             "upstream:\n  protocol: openai\n  base_url: {base_url:?}\n  error_map: {{}}\n"
@@ -720,7 +796,7 @@ fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
             "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ \
              allowed_pools: [{POOL}] }}\n"
         ),
-        &format!("pools:\n  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n"),
+        &format!("  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n"),
     )
 }
 

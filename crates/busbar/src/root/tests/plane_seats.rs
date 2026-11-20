@@ -319,17 +319,30 @@ async fn catalog_with_registration_collision(collision: bool) -> (CatalogSeat, S
 /// candidate orders the routes differently allocates them (destinations are positional).
 async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, String, String) {
     use super::super::{min3_auth, min3_outbound_auth, min3_provider_catalog};
+    use busbar_kernel::config::grammar::{Item, ItemKind, Standing};
     use busbar_kernel::config::{self, Grammar};
     use busbar_kernel::plane_driver::provider_catalog::ProviderPlane;
-    let grammar = Grammar::empty();
-    let mut deploy = config::deploy_from_yaml_str(
-        "providers:\n  p: {api_key: none}\nmodels:\n  m: {provider: p, upstream_model: wire-model, max_concurrent: 1, attempt_timeout_ms: 321}\npools:\n  fast:\n    members: [{model: m, weight: 7}]\n    breaker: {base_cooldown_secs: 37}\n    failover: {timeout_secs: 17, max_hops: 2, exclusions: [m]}\n    on_exhausted: {fallback_pool: slow}\n  slow:\n    members: [m]\n    on_exhausted: {queue: {max_ms: 100}}\n",
+    // ROOT-TERM-CUT: the plane `mcp` keeps its own member `m` and its own groups in its block
+    // (members at `/models/*`, groups under the block's reserved `pools:`).
+    let grammar =
+        Grammar::new(Default::default(), Default::default(), Vec::new()).with_items(vec![Item {
+            kind: ItemKind::Section,
+            name: "mcp".to_owned(),
+            module: "stub-mcp".to_owned(),
+            image: "linked".to_owned(),
+            standing: Standing::Counts,
+        }]);
+    const FAST: &str = "      members: [{model: m, weight: 7}]\n      breaker: {base_cooldown_secs: 37}\n      failover: {timeout_secs: 17, max_hops: 2, exclusions: [m]}\n      on_exhausted: {fallback_pool: slow}\n";
+    // The collision: a group of the plane's own named after the plane, the very `fast` group again.
+    let collided = if collision {
+        format!("    mcp:\n{FAST}")
+    } else {
+        String::new()
+    };
+    let deploy = config::deploy_from_yaml_str(
+        &format!("providers:\n  p: {{api_key: none}}\nmcp:\n  models:\n    m: {{provider: p, upstream_model: wire-model, max_concurrent: 1, attempt_timeout_ms: 321}}\n  pools:\n    fast:\n{FAST}{collided}    slow:\n      members: [m]\n      on_exhausted: {{queue: {{max_ms: 100}}}}\n"),
         &grammar,
     ).unwrap();
-    if collision {
-        let pool = deploy.pools.pools["fast"].clone();
-        deploy.pools.pools.insert("mcp".into(), pool);
-    }
     let defs = config::providers::catalog_from_str(
         "p: {protocol: wire, base_url: 'https://provider.example/api', path: /invoke}",
         &grammar,
@@ -343,7 +356,7 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
             image: "admitted-kind-fixture".into(),
             dialects: ["wire".to_owned()].into(),
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
-            member_paths: Vec::new(),
+            member_paths: vec!["/models/*".to_owned()],
             group_paths: Vec::new(),
         }],
     )

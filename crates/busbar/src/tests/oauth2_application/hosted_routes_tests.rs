@@ -19,7 +19,7 @@ async fn keys_application() -> Arc<busbar_kernel::state::App> {
         .expect("write test operator input");
     let operator = busbar_kernel::config::operator_provider();
     let mut document = serde_json::json!({
-        "providers": {}, "models": {},
+        "providers": {},
         "public_url": "https://busbar.example.com",
         "auth": {
             "chain": ["keys"],
