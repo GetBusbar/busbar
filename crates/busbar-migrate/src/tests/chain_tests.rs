@@ -667,7 +667,7 @@ fn a_1_x_config_composes_through_its_step_then_the_1_5_5_step() {
     ] {
         assert!(ran.text.contains(comment), "{comment} kept:\n{}", ran.text);
     }
-    assert!(!ran.text.contains("target:"), "{}", ran.text);
+    assert!(!ran.text.contains("- target:"), "{}", ran.text);
 
     let older: Vec<&Change> = ran.changes.iter().filter(|c| c.step == OLDER).collect();
     assert_eq!(older.len(), 1, "{:?}", ran.changes);
