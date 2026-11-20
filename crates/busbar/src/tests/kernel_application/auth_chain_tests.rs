@@ -248,22 +248,33 @@ async fn test_nonempty_chain_fails_closed_on_all_pass() {
     }
 }
 
+/// 1.6: nothing is an open relay by omission. An empty chain is refused; the open front door is
+/// named, `chain: [anonymous]`, and admits every caller as the principal `anonymous`, whatever it
+/// presents (the open relay reads no credential).
 #[tokio::test]
 async fn test_empty_chain_is_open_front_door() {
-    crate::dist_root_install::install();
-    let registry =
-        busbar_kernel::preflight::linked().expect("the actual root registry is installed");
-    let mw = AuthMiddleware::new(
-        &busbar_kernel::config::AuthCfg::default_none(),
-        &registry,
-        &busbar_kernel::config::secret::SecretResolver::builtins_only(),
-    )
-    .expect("the real auth chain constructs");
-    assert!(mw.is_open());
-    assert_eq!(mw.run_chain(None), ChainVerdict::Open);
-    assert_eq!(mw.run_chain(Some("anything")), ChainVerdict::Open);
-    assert!(mw.validate_token(None));
-    assert!(mw.validate_token(Some("anything")));
+    let opened = open("auth-ordinary-chain-test_empty_chain_is_open_front_door", Vec::new()).await;
+    assert_eq!(
+        opened.chain(&[]).err().as_deref(),
+        Some(busbar_kernel::auth::native_chain::EMPTY_CHAIN_REFUSED),
+        "an empty chain is no open door: it is refused"
+    );
+    let relay = opened
+        .chain(&["anonymous"])
+        .expect("the named open relay assembles");
+    assert!(relay.is_open());
+    for presented in [None, Some("anything"), Some("Bearer anything")] {
+        match prepare(&relay, presented).await {
+            NativePreparedAnswer::Identity(identified) => {
+                assert!(identified.is_anonymous(), "{presented:?}");
+                assert_eq!(identified.identity().subject(), "anonymous");
+            }
+            other => panic!(
+                "the open relay admits {presented:?} as anonymous, got {}",
+                shown(&other)
+            ),
+        }
+    }
 }
 
 #[tokio::test]
