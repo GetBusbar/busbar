@@ -221,9 +221,9 @@ impl AuthChainEntry {
 /// An unbound role grants NOTHING (fail closed). Limits live on the bound `group`, never here.
 ///
 /// Unknown keys are refused at parse, as `deny_unknown_fields` refused them: the one family of
-/// keys beyond the named fields is a plane grant (`allowed_{kind}s`, a list of names), held in
-/// [`RoleBindingCfg::plane_grants`]; whether an installed plane declares its kind is validation's
-/// to say (`config_validate`).
+/// keys beyond the named fields is a plane grant (`allowed_<root term>`, a list of names), held in
+/// [`RoleBindingCfg::plane_grants`]; whether a loaded plane declares that root term is
+/// validation's to say (`config_validate`).
 #[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq)]
 pub struct RoleBindingCfg {
     /// DATA-PLANE grant: pools this role may target. OMITTED = ALL pools;
@@ -252,8 +252,9 @@ pub struct RoleBindingCfg {
     /// (fail closed: a typo'd verb must never sit inert while the operator believes it granted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verbs: Option<busbar_contract::json::Value>,
-    /// DATA-PLANE grants of the plane-declared scope kinds (W9), each under its frozen wire field
-    /// `allowed_{kind}s` (a tool plane's server and tool kinds, an agent plane's `agent`, ...) and
+    /// DATA-PLANE grants of the plane-declared scope kinds (W9), each under its plane's grant name
+    /// `allowed_<root term>` (`allowed_tools`, `allowed_agents`, ...: the root term as the plane
+    /// declares it, never pluralised by core; it grants every kind that plane declares) and
     /// three-state exactly as `allowed_pools` is, read as ONE grant with it
     /// ([`RoleBindingCfg::scope_grant`]). Empty (no such field) on every 1.5.5 binding, and then
     /// serialized as nothing.
@@ -271,10 +272,10 @@ where
     let raw = std::collections::BTreeMap::<String, busbar_contract::json::Value>::deserialize(de)?;
     let mut grants = std::collections::BTreeMap::new();
     for (field, value) in raw {
-        if crate::governance::plane_grant_kind(&field).is_none() {
+        if !crate::governance::is_plane_grant_field(&field) {
             return Err(D::Error::custom(format!(
                 "unknown field `{field}`, expected one of `allowed_pools`, `group`, \
-                 `admin_scope`, `verbs`, or a plane grant `allowed_<kind>s`"
+                 `admin_scope`, `verbs`, or a plane grant `allowed_<root term>`"
             )));
         }
         let names = value
@@ -304,7 +305,7 @@ pub enum VerbGrant {
     Named(Vec<String>),
 }
 
-/// One `allowed_<kind>s` grant out of a binding's fields, three-state: `None` = the field is absent
+/// One kind's grant out of a binding's fields (its plane's `allowed_<root term>`), three-state: `None` = the field is absent
 /// (every value of the kind), `Some([])` = none, `Some(list)` = exactly those. The kind is a
 /// plane-declared resource kind; core reads every kind the same way.
 fn kind_grant<'a>(
@@ -312,7 +313,7 @@ fn kind_grant<'a>(
     allowed_pools: &'a Option<Vec<String>>,
     plane_grants: &'a std::collections::BTreeMap<String, Vec<String>>,
 ) -> Option<&'a [String]> {
-    let field = busbar_contract::records::scope_kinds::wire_field_for(kind);
+    let field = crate::plane_grants::grant::grant_field(kind)?;
     match field.as_str() {
         "allowed_pools" => allowed_pools.as_deref(),
         _ => plane_grants.get(&field).map(Vec::as_slice),
@@ -320,7 +321,7 @@ fn kind_grant<'a>(
 }
 
 impl RoleBindingCfg {
-    /// This binding's grant of one plane-declared resource kind (`allowed_<kind>s`), read the same
+    /// This binding's grant of one plane-declared resource kind (its plane's `allowed_<root term>`), read the same
     /// way for every kind. See [`kind_grant`].
     pub fn kind_grant(&self, kind: &str) -> Option<&[String]> {
         kind_grant(kind, &self.allowed_pools, &self.plane_grants)
@@ -331,15 +332,15 @@ impl RoleBindingCfg {
             self.plane_grants
                 .iter()
                 .filter_map(|(field, names)| {
-                    crate::governance::plane_grant_kind(field).map(|kind| (kind, names))
+                    crate::governance::plane_grant_kinds(field).map(|kinds| (kinds, names))
                 })
-                .flat_map(|(kind, names)| {
-                    names
-                        .iter()
-                        .map(move |value| busbar_contract::records::ScopeRef {
+                .flat_map(|(kinds, names)| {
+                    kinds.into_iter().flat_map(move |kind| {
+                        names.iter().map(move |value| busbar_contract::records::ScopeRef {
                             kind: kind.clone(),
                             value: value.clone(),
                         })
+                    })
                 })
                 .collect()
         });

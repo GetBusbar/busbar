@@ -906,14 +906,17 @@ fn judge_with_plugins(
                 }
 
                 for field in binding.plane_grants.keys() {
-                    let declared = crate::governance::plane_grant_kind(field)
-                        .is_some_and(|kind| crate::governance::plane_declares_kind(&kind));
+                    let declared = crate::governance::plane_grant_kinds(field).is_some_and(|kinds| {
+                        kinds
+                            .iter()
+                            .all(|kind| crate::governance::plane_declares_kind(kind))
+                    });
                     if !declared {
                         errors.push(
                             coded::config_role_binding_invalid(format!(
-                                "role_bindings.{module}.{role}.{field} grants a scope kind no \
-                             installed plane declares; remove it, or install the plane whose \
-                             grants it names"
+                                "role_bindings.{module}.{role}.{field} names no loaded plane's grant: \
+                             a plane grant is `allowed_<root term>`, the root term exactly as \
+                             the plane declares it; remove it, or install the plane it names"
                             ))
                             .into(),
                         );

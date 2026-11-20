@@ -308,6 +308,13 @@ async fn catalog() -> (CatalogSeat, String, String) {
 }
 
 async fn catalog_with_registration_collision(collision: bool) -> (CatalogSeat, String, String) {
+    catalog_allocated(collision, false).await
+}
+
+/// The catalog seat of [`catalog_with_registration_collision`]. `rotated`: each model route's
+/// destination is allocated one place later (the last wraps to the first), as an apply whose
+/// candidate orders the routes differently allocates them (destinations are positional).
+async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, String, String) {
     use super::super::{min3_auth, min3_outbound_auth, min3_provider_catalog};
     use busbar_kernel::config::{self, Grammar};
     use busbar_kernel::plane_driver::provider_catalog::ProviderPlane;
@@ -339,11 +346,13 @@ async fn catalog_with_registration_collision(collision: bool) -> (CatalogSeat, S
     let plan = resolved.catalogs.remove("mcp").unwrap();
     let fast = plan.select("fast").unwrap().to_owned();
     let slow = plan.select("slow").unwrap().to_owned();
+    let routes = plan.targets().len();
     let allocations = plan
         .targets()
         .keys()
         .enumerate()
         .map(|(i, pair)| {
+            let i = if rotated { (i + 1) % routes } else { i };
             (
                 pair.clone(),
                 min3_provider_catalog::Allocation {
@@ -1952,4 +1961,275 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
         Some(2),
         "exactly the two pools: {pools:?}"
     );
+}
+
+/// The registration table a plane section of `section` declares.
+fn table_of(section: busbar_contract::json::Value) -> Arc<ConfiguredUpstreams> {
+    Arc::new(
+        ConfiguredUpstreams::from_config(
+            section.as_object().expect("a map"),
+            &BTreeMap::new(),
+            &busbar_kernel::plugin_config::upstream_anchor,
+        )
+        .expect("the upstreams type"),
+    )
+}
+
+/// OWED-095 G:28, G:36, G:37 (cut-root/TESTS.tsv:483, 491, 492): a plane's learned breaker health
+/// across config applies. docs/admin-api.md:857: an apply swaps the running config and "surviving
+/// lanes keep their learned health (breakers, latency) by identity"; :884, a reload has "no health
+/// amnesia". Each generation below is the seat's egress exactly as an apply composes it
+/// (`egress_of`), and destinations are positional: an apply that reorders the routes moves them.
+mod breaker_across_applies {
+    use super::*;
+    use busbar_contract::caps::Route;
+    use busbar_kernel::plane_driver::{FarEnd, OutboundRequest, Pick, UnitRoute};
+    use busbar_kernel_egress::ports::{Breaker as _, DestinationId, Outcome};
+
+    fn now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    /// [`upstreams`] with `aardvark` added before `alpha`: every network member moves one place.
+    fn reordered() -> Arc<ConfiguredUpstreams> {
+        table_of(json!({
+            "aardvark": {"url": "https://aardvark.example/v1"},
+            "alpha": {"url": "https://alpha.example/v1", "tls": {"pin_spki": [PIN_HEX]}},
+            "beta": {"url": "http://beta.internal:8080"},
+            "files": {"command": {"argv": ["/opt/mcp/files"]}},
+        }))
+    }
+
+    /// [`reordered`] with `alpha` removed.
+    fn removed() -> Arc<ConfiguredUpstreams> {
+        table_of(json!({
+            "aardvark": {"url": "https://aardvark.example/v1"},
+            "beta": {"url": "http://beta.internal:8080"},
+            "files": {"command": {"argv": ["/opt/mcp/files"]}},
+        }))
+    }
+
+    /// One generation of the `mcp` seat's egress, as an apply composes it.
+    fn generation(
+        pool: &SeatPool,
+        catalog: Option<&CatalogSeat>,
+    ) -> busbar_kernel::plane_driver::Egress {
+        let table = Arc::new(Table::default());
+        egress_of(
+            "mcp",
+            seat_owner(7),
+            &ConnTable {
+                declared: table.clone(),
+                conns: table,
+            },
+            pool,
+            catalog,
+            &BTreeMap::new(),
+            0,
+        )
+        .expect("the generation's egress composes")
+    }
+
+    /// The `mcp` registrations of `table`, with the catalog's model routes when one is given.
+    fn seat(table: &Arc<ConfiguredUpstreams>, catalog: Option<&CatalogSeat>) -> SeatPool {
+        let mut pool = SeatPool::of("mcp", table).expect("the seat's pool");
+        if let Some(catalog) = catalog {
+            extend_catalog("mcp", &mut pool, catalog).expect("the catalog joins the seat");
+        }
+        pool
+    }
+
+    fn destination_of(pool: &SeatPool, upstream: &str) -> DestinationId {
+        pool.members
+            .iter()
+            .find(|member| &*member.upstream == upstream)
+            .expect("the registration is a member")
+            .destination
+    }
+
+    fn failing_request() -> OutboundRequest {
+        OutboundRequest {
+            text: false,
+            member: busbar_contract::kept::Text::EMPTY,
+            pool: busbar_contract::kept::Text::EMPTY,
+            attempt_no: 1,
+            verb: b"POST".to_vec(),
+            target: b"/invoke".to_vec(),
+            fields: vec![(b"content-type".to_vec(), b"application/json".to_vec())],
+            body: b"{}".to_vec(),
+            need: 0,
+            scope: None,
+            no_member_auth: false,
+        }
+    }
+
+    /// G:28: across an apply that reorders the routes and one that removes a route, each surviving
+    /// route's breaker cells follow its configured name (a registration's upstream; a model's pool
+    /// and qualified member), whatever destination it is given; the route that now holds a moved
+    /// route's old destination carries nothing of it, and a removed route's cells read nothing in
+    /// the generation that removed it, even while a retired generation still records against it.
+    #[tokio::test]
+    async fn retained_destinations_follow_the_model_name_across_reorder_and_removal() {
+        let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
+        let at = now();
+        let (first, second, third) = (
+            seat(&upstreams(), None),
+            seat(&reordered(), None),
+            seat(&removed(), None),
+        );
+        let (alpha, moved) = (
+            destination_of(&first, "alpha"),
+            destination_of(&second, "alpha"),
+        );
+        assert_ne!(alpha, moved, "the reorder moves alpha's destination");
+        assert_eq!(
+            destination_of(&second, "aardvark"),
+            alpha,
+            "another registration now holds alpha's old destination"
+        );
+        let one = generation(&first, None);
+        let retiring = (one.breaker)();
+        let _ = retiring.observe("mcp", alpha, Outcome::HardDown, at, &token);
+        assert!(
+            retiring.cooldown_remaining("mcp", alpha, at, &token) > 0,
+            "alpha is tripped hard-down"
+        );
+
+        let two = generation(&second, None);
+        let live = (two.breaker)();
+        assert!(
+            live.cooldown_remaining("mcp", moved, at, &token) > 0 && live.suppressing(moved, at),
+            "alpha's learned health follows its name to its new destination"
+        );
+        for name in ["aardvark", "beta"] {
+            let destination = destination_of(&second, name);
+            assert!(
+                live.ready("mcp", destination, at, &token) && !live.suppressing(destination, at),
+                "{name} carries nothing of alpha's"
+            );
+        }
+
+        let three = generation(&third, None);
+        let live = (three.breaker)();
+        let _ = retiring.observe("mcp", alpha, Outcome::HardDown, at, &token);
+        for member in &third.members {
+            assert!(
+                live.ready("mcp", member.destination, at, &token)
+                    && !live.suppressing(member.destination, at),
+                "{}: the removed alpha's cells read nothing in the generation that removed it",
+                member.upstream
+            );
+        }
+
+        // A model route follows its pool and qualified member the same way.
+        let ((before, fast, _), (after, _, _)) = (
+            catalog_allocated(false, false).await,
+            catalog_allocated(false, true).await,
+        );
+        let (first, second) = (
+            seat(&upstreams(), Some(&before)),
+            seat(&upstreams(), Some(&after)),
+        );
+        let (model, moved) = (
+            first.pools[fast.as_str()].members[0].destination,
+            second.pools[fast.as_str()].members[0].destination,
+        );
+        assert_ne!(model, moved, "the reorder moves the model route's destination");
+        let one = generation(&first, Some(&before));
+        let _ = (one.breaker)().observe(&fast, model, Outcome::HardDown, at, &token);
+        let two = generation(&second, Some(&after));
+        let live = (two.breaker)();
+        assert!(
+            live.cooldown_remaining(&fast, moved, at, &token) > 0,
+            "the model's learned health follows its pool and member to its new destination"
+        );
+        for association in after.sealed.associations.values() {
+            if association.destination != moved {
+                assert!(
+                    !live.suppressing(association.destination, at),
+                    "{:?} carries nothing of the tripped model route's",
+                    association.destination
+                );
+            }
+        }
+    }
+
+    /// G:36: a walk that began before an apply (its unit started and its member picked on the
+    /// retiring generation) and fails after it records its outcome where the live generation reads
+    /// it: on the same route at the destination the apply gave it.
+    #[tokio::test]
+    async fn a_walk_spanning_a_config_apply_records_into_the_new_store() {
+        let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
+        let (before, _, _) = catalog_allocated(false, false).await;
+        let direct = before
+            .plan
+            .select("m")
+            .expect("the configured model is a direct route")
+            .to_owned();
+        let first = seat(&upstreams(), Some(&before));
+        let one = generation(&first, Some(&before));
+        let far = one.unit(UnitRoute {
+            pool: busbar_contract::kept::Text::from(Arc::<str>::from(direct.as_str())),
+            ..UnitRoute::default()
+        });
+        let Pick::Member { name, .. } = far.member(&token, 1).await else {
+            panic!("the direct route picks its member");
+        };
+
+        // The apply: a candidate that orders the routes differently goes live.
+        let (after, _, _) = catalog_allocated(false, true).await;
+        let second = seat(&upstreams(), Some(&after));
+        let two = generation(&second, Some(&after));
+        let (lane, moved) = (
+            first.pools[direct.as_str()].members[0].destination,
+            second.pools[direct.as_str()].members[0].destination,
+        );
+        assert_eq!(
+            name.as_str(),
+            first.pools[direct.as_str()].members[0].name.as_str()
+        );
+        assert_ne!(lane, moved, "the apply moves the walked route's destination");
+
+        assert!(!far.send(&token, failing_request()).await, "the dial fails");
+        drop(far);
+        let at = now();
+        let live = (two.breaker)();
+        assert!(
+            live.cooldown_remaining(&direct, moved, at, &token) > 0,
+            "the walk's fault is recorded where the live generation reads its route"
+        );
+        assert!(
+            !live.suppressing(lane, at),
+            "the route that now holds the walk's old destination took nothing"
+        );
+    }
+
+    /// G:37: a seat's egress borrows its breaker from the plane instance's retained owner, never a
+    /// breaker of its own generation: once the generation that recorded a trip retires, the next
+    /// generation still reads the trip and never reverts to a fresh breaker.
+    #[tokio::test]
+    async fn live_egress_borrows_its_owner_and_never_reverts_after_that_owner_retires() {
+        let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
+        let at = now();
+        let pool = seat(&upstreams(), None);
+        let alpha = destination_of(&pool, "alpha");
+        let one = generation(&pool, None);
+        let recorded = (one.breaker)();
+        let _ = recorded.observe("mcp", alpha, Outcome::HardDown, at, &token);
+        let retired = Arc::downgrade(&recorded);
+        drop((recorded, one));
+        assert!(
+            retired.upgrade().is_none(),
+            "the generation that recorded the trip has retired"
+        );
+        let two = generation(&pool, None);
+        let live = (two.breaker)();
+        assert!(
+            live.cooldown_remaining("mcp", alpha, at, &token) > 0 && live.suppressing(alpha, at),
+            "the next generation reads the trip: its breaker is the instance's, not its own"
+        );
+    }
 }

@@ -6,7 +6,8 @@
 //! two cannot disagree. Core names no kind: a kind is whatever the route or the plane declares.
 //!
 //! The rule: KEY ACCESS IS DENY BY DEFAULT (ARCH-DECISIONS 7). A key or role binding reaches only
-//! the kinds it is granted. Per kind (`allowed_<kind>s`): a list is those items, `["*"]` is every
+//! the kinds it is granted. Per plane (`allowed_<root term>`, the root term as the plane declares it,
+//! never pluralised by core; it grants every kind that plane declares): a list is those items, `["*"]` is every
 //! item of that kind, `[]` or absent is none. A grant that states no list at all reaches nothing,
 //! and a kind a plane declares later is reachable by no existing grant until it is granted.
 //! `*` is legal only as the sole member of a kind's list: a list mixing it with names states
@@ -175,30 +176,94 @@ pub fn grant_field_in<'d>(
         .map(|(term, _)| format!("{GRANT_FIELD_PREFIX}{term}"))
 }
 
-/// The kind a grant field grants: the first scope kind of the plane whose root term the field
-/// names after `allowed_`. Anything else (another spelling, an unknown term) names no kind.
+/// The kinds a grant field grants: every scope kind of the plane whose root term the field names
+/// after `allowed_`, exactly (a plane granting at more than one granularity, as a tool plane's
+/// server and tool, is granted at each by its one list). Anything else (another spelling, an
+/// unknown term, an empty term) names no kind.
+#[must_use]
+pub fn grant_kinds_in<'d>(
+    planes: impl IntoIterator<Item = (&'d str, &'d [&'d str])>,
+    field: &str,
+) -> Option<&'d [&'d str]> {
+    let term = field.strip_prefix(GRANT_FIELD_PREFIX)?;
+    planes
+        .into_iter()
+        .find(|(declared, kinds)| !term.is_empty() && *declared == term && !kinds.is_empty())
+        .map(|(_, kinds)| kinds)
+}
+
+/// The first kind a grant field grants (see [`grant_kinds_in`]).
 #[must_use]
 pub fn grant_kind_in<'d>(
     planes: impl IntoIterator<Item = (&'d str, &'d [&'d str])>,
     field: &str,
 ) -> Option<&'d str> {
-    let term = field.strip_prefix(GRANT_FIELD_PREFIX)?;
-    planes
-        .into_iter()
-        .find(|(declared, _)| !term.is_empty() && *declared == term)
-        .and_then(|(_, kinds)| kinds.first().copied())
+    grant_kinds_in(planes, field).and_then(|kinds| kinds.first().copied())
 }
 
-/// The loaded planes' declarations, `(root term, scope kinds)`.
+/// The pool grant every build reads (`allowed_pools`, kind `pool`): the one grant 1.5.5 had, held
+/// by the contract's own record shapes ([`ScopeRef::pool`]), so it is named whatever plane is
+/// loaded.
+const POOL_PLANE: (&str, &[&str]) = ("pools", &["pool"]);
+
+/// The root terms the loaded plane images describe, each with the scope kinds its routes state and
+/// the kinds it checks grants under, in that order: what a MIN-3 plane declares instead of a
+/// registry entry. Additive for the process, as the kinds are (`port_routes`).
+static DESCRIBED: std::sync::RwLock<Vec<(&'static str, &'static [&'static str])>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Record that the plane whose root term is `term` declares `kinds`: from then on its grant is
+/// named `allowed_<term>` and grants those kinds. A term already recorded gains the kinds it did
+/// not yet have, after its own. A term or kind list that is empty records nothing.
+pub fn declare_root_term<'a>(term: &str, kinds: impl IntoIterator<Item = &'a str>) {
+    let kinds: Vec<&str> = kinds.into_iter().filter(|kind| !kind.is_empty()).collect();
+    if term.is_empty() || kinds.is_empty() {
+        return;
+    }
+    let mut described = DESCRIBED
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let held = described.iter().position(|(declared, _)| *declared == term);
+    let mut merged: Vec<&'static str> = held.map_or_else(Vec::new, |at| described[at].1.to_vec());
+    let before = merged.len();
+    for kind in kinds {
+        if !merged.contains(&kind) {
+            let leaked: &'static str = Box::leak(Box::<str>::from(kind));
+            merged.push(leaked);
+        }
+    }
+    if held.is_some() && merged.len() == before {
+        return;
+    }
+    let merged: &'static [&'static str] = merged.leak();
+    match held {
+        Some(at) => described[at].1 = merged,
+        None => {
+            let term: &'static str = Box::leak(Box::<str>::from(term));
+            described.push((term, merged));
+        }
+    }
+}
+
+/// The loaded planes' declarations, `(root term, scope kinds)`: the pool grant, the registered
+/// planes, then the planes the loaded images describe.
 fn declared_planes() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
-    crate::plane_driver::registry::plane_decls()
-        .iter()
-        .map(|decl| {
-            (
-                decl.declaration.config_section,
-                decl.declaration.scope_kinds,
-            )
-        })
+    let described = DESCRIBED
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    std::iter::once(POOL_PLANE)
+        .chain(
+            crate::plane_driver::registry::plane_decls()
+                .iter()
+                .map(|decl| {
+                    (
+                        decl.declaration.config_section,
+                        decl.declaration.scope_kinds,
+                    )
+                }),
+        )
+        .chain(described)
 }
 
 /// [`grant_field_in`] over the loaded planes: the one place a grant field is named.
@@ -207,8 +272,14 @@ pub fn grant_field(kind: &str) -> Option<String> {
     grant_field_in(declared_planes(), kind)
 }
 
-/// [`grant_kind_in`] over the loaded planes: the one place a grant field is read back.
+/// [`grant_kind_in`] over the loaded planes.
 #[must_use]
 pub fn grant_kind(field: &str) -> Option<&'static str> {
     grant_kind_in(declared_planes(), field)
+}
+
+/// [`grant_kinds_in`] over the loaded planes: the one place a grant field is read back.
+#[must_use]
+pub fn grant_kinds(field: &str) -> Option<&'static [&'static str]> {
+    grant_kinds_in(declared_planes(), field)
 }
