@@ -711,7 +711,9 @@ fn revoked_session_ends() {
         "the usage stated before the cut is billed: {record}"
     );
     assert_eq!(
-        record["usage"]["classes"]["per_session"], "1",
+        // The plane's per-session class is `session` (docs/voice.md billable classes).
+        record["usage"]["classes"]["session"],
+        "1",
         "the session fee of a session the far end answered is billed: {record}"
     );
     // The unrevoked session is still open: nothing of it has settled.
