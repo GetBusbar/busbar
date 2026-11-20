@@ -27,7 +27,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use busbar_contract::yaml::prelude::{MappingExt as _, Value as Yaml, ValueExt as _};
@@ -354,12 +354,27 @@ fn boot(tag: &str) -> Node {
     gateway.ready().unwrap_or_else(|log| {
         panic!("the migrated mcp document restarts; document:\n{migrated}\nlog:\n{log}")
     });
+    admin_accepts(&gateway);
     Node {
         gateway,
         dir,
         migrated,
         chat,
         tools,
+    }
+}
+
+/// `Gateway::ready` answers once the data listener serves `/healthz`; the admin listener binds
+/// after it. Wait (the same 60 s bound) until the admin listener accepts too, or the node exits.
+fn admin_accepts(gateway: &Gateway) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while TcpStream::connect(("127.0.0.1", gateway.admin)).is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "the admin listener never accepted; log:\n{}",
+            gateway.log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
