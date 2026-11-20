@@ -1134,3 +1134,222 @@ async fn a_route_that_opens_no_unit_and_has_no_hook_pays_nothing() {
     );
     assert!(request.records.rows().is_empty());
 }
+
+/// A `prompt: rw` hook, configured as `rewrite` under the operator's `on_error`, that asks the
+/// plane to take `to` in place of the request's conversation.
+fn rewriter(order: &Order, to: &'static [u8], on_error: PolicyOnError) -> Arc<Call> {
+    let mut call = configured(
+        Arc::new(Hook::answering(
+            "rewrite",
+            order,
+            Ok(HookAnswer {
+                rewrite: Some(to.to_vec()),
+                ..verdict(abi::VERB_REWRITE, None)
+            }),
+        )),
+        PromptAccess::Rw,
+        UserAccess::No,
+    );
+    let held = Arc::get_mut(&mut call).unwrap();
+    held.name = Arc::from("rewrite");
+    held.on_error = on_error;
+    call
+}
+
+/// A plane that projects `conversation` and answers its request itself. `unfit`: it answers
+/// R_INVALID to a rewrite (IF 8.6: the rewrite does not fit this request; the plane keeps the
+/// original).
+fn projecting(conversation: &'static [u8], unfit: bool) -> Plane {
+    Plane {
+        request: vec![It::Conversation(conversation), It::Respond(200), It::End],
+        rewrite_unfit: unfit,
+        ..Plane::default()
+    }
+}
+
+/// One session of `plane` for `request` whose route runs `rewrites` then `gates`, keeping the
+/// hooks' records.
+async fn serve_recorded(
+    plane: &Plane,
+    request: &Request,
+    rewrites: Vec<Arc<Call>>,
+    gates: Vec<Arc<Call>>,
+) -> (Result<Ran, SessionError>, Arc<HookRecords>) {
+    let records = Arc::new(HookRecords::default());
+    let result = serve_keeping(
+        plane,
+        request,
+        Some(bindings(
+            &selecting(rewrites, gates, Vec::new()),
+            gov_state().await,
+        )),
+        Some(Arc::clone(&records)),
+    )
+    .await;
+    (result, records)
+}
+
+/// Issue #460, DES-a2a-rq C1 (RED before: the stage skipped the plane's R_INVALID, so the request
+/// went on, unredacted, to its money and upstream). A rewrite the plane cannot apply is the
+/// rewriting hook's failure, and its `on_error: reject` refuses the request with the shared 503:
+/// the original content goes no further, nothing is charged, and the hook's record says it failed
+/// and modified nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rewrite_the_plane_cannot_apply_refuses_the_request_under_on_error_reject() {
+    let order = Order::default();
+    let request = request(&order);
+    let plane = projecting(b"card 4111-1111", true);
+    let (result, records) = serve_recorded(
+        &plane,
+        &request,
+        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Reject)],
+        Vec::new(),
+    )
+    .await;
+    match result {
+        Err(SessionError::HookRefused(refusal)) => {
+            assert_eq!(refusal.status, 503);
+            assert_eq!(
+                refusal.text,
+                "A required gate could not complete. Please retry shortly."
+            );
+        }
+        other => panic!("the unredacted request must be refused: {other:?}"),
+    }
+    assert_eq!(
+        ordered(&order),
+        ["rewrite"],
+        "the original request went no further: the money was never asked"
+    );
+    assert!(request.pending.admitted().is_none(), "no unit was opened");
+    assert!(plane.rewrites.lock().unwrap().is_empty());
+    assert_eq!(
+        kept(&records),
+        [(
+            "rewrite".to_owned(),
+            busbar_kernel_audit::HookHead::Pass,
+            true
+        )],
+        "the dropped rewrite is the hook's failure, never a modification"
+    );
+}
+
+/// DES-a2a-rq C1, C2 (RED before on the record: the hook's REWRITE answer was written `modify`
+/// before the plane answered). Under any other `on_error` the plane's original is kept and the
+/// request goes on; the record says the hook failed and modified nothing. A rewrite the plane
+/// applies is the one recorded `modify`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rewrite_is_recorded_as_a_modification_only_once_the_plane_applied_it() {
+    let order = Order::default();
+    let kept_original = request(&order);
+    let plane = projecting(b"card 4111-1111", true);
+    let (result, records) = serve_recorded(
+        &plane,
+        &kept_original,
+        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Weighted)],
+        Vec::new(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(SessionError::AdmissionRefused(_))),
+        "the original request goes on to its money: {result:?}"
+    );
+    assert_eq!(ordered(&order), ["rewrite", "money"]);
+    assert!(plane.rewrites.lock().unwrap().is_empty());
+    assert_eq!(
+        kept(&records),
+        [(
+            "rewrite".to_owned(),
+            busbar_kernel_audit::HookHead::Pass,
+            true
+        )],
+        "the plane kept the original: no modification was made"
+    );
+
+    let order = Order::default();
+    let applied = request(&order);
+    let plane = projecting(b"card 4111-1111", false);
+    let (result, records) = serve_recorded(
+        &plane,
+        &applied,
+        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Weighted)],
+        Vec::new(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(SessionError::AdmissionRefused(_))),
+        "{result:?}"
+    );
+    assert_eq!(*plane.rewrites.lock().unwrap(), [b"[REDACTED]".to_vec()]);
+    assert_eq!(
+        kept(&records),
+        [(
+            "rewrite".to_owned(),
+            busbar_kernel_audit::HookHead::Modify,
+            false
+        )],
+        "an applied rewrite is a modification"
+    );
+}
+
+/// A `prompt: ro` gate that refuses (451) a request whose projected conversation carries its
+/// needle, and has no opinion otherwise.
+struct Screen(&'static [u8]);
+impl HookPort for Screen {
+    fn points(&self) -> u32 {
+        1 << abi::POINT_ROUTE
+    }
+    fn facts(&self) -> u64 {
+        abi::FB_WANTS_PROMPT
+    }
+    fn on<'a>(&'a self, _: CallCx, _: u32, view: &'a HookView<'a>) -> HookCall<'a> {
+        let seen = view.conversation.unwrap_or_default();
+        if seen.windows(self.0.len()).any(|w| w == self.0) {
+            return HookCall::Done(Ok(verdict(abi::VERB_REJECT, Some(451))));
+        }
+        HookCall::Done(Ok(verdict(abi::VERB_ABSTAIN, None)))
+    }
+}
+
+fn screen(needle: &'static [u8]) -> Arc<Call> {
+    let mut call = configured(Arc::new(Screen(needle)), PromptAccess::Ro, UserAccess::No);
+    let held = Arc::get_mut(&mut call).unwrap();
+    held.name = Arc::from("screen");
+    held.on_error = PolicyOnError::Reject;
+    call
+}
+
+/// DES-a2a-rq C5 (green before and after: the order this change must keep). Core runs each
+/// rewrite, then the gates, so a gate screens what would go upstream: the rewritten
+/// conversation, never the caller's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gates_screen_the_rewritten_conversation() {
+    let order = Order::default();
+    let redacted = request(&order);
+    let (result, _) = serve_recorded(
+        &projecting(b"card 4111-1111", false),
+        &redacted,
+        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Reject)],
+        vec![screen(b"4111")],
+    )
+    .await;
+    assert!(
+        matches!(result, Err(SessionError::AdmissionRefused(_))),
+        "the gate saw the redacted request and let it go on to its money: {result:?}"
+    );
+
+    let order = Order::default();
+    let screened = request(&order);
+    let (result, _) = serve_recorded(
+        &projecting(b"card 4111-1111", false),
+        &screened,
+        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Reject)],
+        vec![screen(b"REDACTED")],
+    )
+    .await;
+    match result {
+        Err(SessionError::HookRefused(refusal)) => assert_eq!(refusal.status, 451),
+        other => panic!("the gate refuses what would go upstream: {other:?}"),
+    }
+    assert_eq!(ordered(&order), ["rewrite"], "nothing was charged");
+}
