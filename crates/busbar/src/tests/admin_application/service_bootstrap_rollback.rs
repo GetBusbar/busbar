@@ -19,10 +19,7 @@ fn trust_document(config: &busbar_kernel::config::PluginsCfg) -> serde_json::Val
 async fn rollback_refuses_the_anchor_below_its_operator_bootstrap_floor_before_any_pin_is_returned()
 {
     crate::dist_root_install::install();
-    let library_path = std::path::PathBuf::from(
-        std::env::var_os("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN")
-            .expect("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN names the actual built store"),
-    );
+    let library_path = crate::root::test_plugins::application_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -206,10 +203,7 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
     }
     for anchor_target in [case.as_deref() == Some("anchor")] {
         crate::dist_root_install::install();
-        let library_path = std::path::PathBuf::from(
-            std::env::var_os("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN")
-                .expect("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN names the actual built store"),
-        );
+        let library_path = crate::root::test_plugins::application_store_library();
         let store = crate::root::test_plugins::native_image(&library_path);
         let module = store.name;
         let module_version = store.version;
@@ -224,44 +218,15 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
             "admin-service-bootstrap-{}",
             busbar_kernel::door::op_id().counter()
         ));
-        let archive = plugins::signed(
-            &crate::dist_root_install::release_key(),
-            manifest.clone(),
-            &library,
-        );
-        std::fs::write(directory.join("store.tar.gz"), &archive)
-            .expect("stage the actual store archive");
-        let settings = serde_json::json!({"db_path":directory.join("bootstrap.sqlite"), "busy_timeout_ms":2000});
-        assert!(
-            settings.is_object(),
-            "the actual store settings are an object"
-        );
-        let operator_token = directory.join("operator-token");
-        let signing_key = directory.join("signing-key");
-        std::fs::write(&operator_token, "admintok").unwrap();
-        std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-        let operator = crate::distribution::rig::native_admin::bind_operator(
-            &crate::root::test_plugins::trusted_config(&directory),
-        );
-        let mut document = serde_json::json!({
-            "providers": {},
-            "groups": {},
-            "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
-            "identity-providers": {},
-            "store": { "module": module, "settings": settings },
-            "advanced": {  },
-        });
-        document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-        let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
-            crate::distribution::rig::native_admin::AdminServing::new(
-                document.clone(),
-                crate::root::test_plugins::trusted_config(&directory),
+        // The rollback target, staged before boot: plugins are fixed for the life of the process,
+        // so the deployment boots under the very plugins block its rollback is judged by.
+        let (target_name, target_version, target_library, target_manifest) = if anchor_target {
+            (
+                module.clone(),
+                module_version.clone(),
+                library.clone(),
+                manifest.clone(),
             )
-            .without_overlay(),
-        )
-        .await;
-        let (target_name, target_version, library, manifest) = if anchor_target {
-            (module.clone(), module_version.clone(), library, manifest)
         } else {
             let target_path = std::path::PathBuf::from(
                 std::env::var_os("BUSBAR_TEST_MYSQL_CDYLIB")
@@ -281,20 +246,40 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
                 manifest,
             )
         };
-        let mut manifest = manifest;
-        let major: u64 = target_version.split('.').next().unwrap().parse().unwrap();
-        let base_floor = if anchor_target {
-            target_version.clone()
-        } else {
-            format!("{}.0.0", major.checked_add(1).unwrap())
-        };
         assert!(
             busbar_contract::plugin::valid_semver(&target_version),
             "the actual target states its version"
         );
+        let mut target_manifest = target_manifest;
+        target_manifest.publisher = "acme".into();
         let publisher_key = plugins::key(68);
         let publisher_hex = hex::encode(publisher_key.verifying_key().to_bytes());
-        app.plugins_cfg
+        let target = plugins::signed(&publisher_key, target_manifest, &target_library);
+        // The anchor target is the configured Store itself, published by acme: it is the one
+        // archive of its name. The nonanchor target sits beside the configured Store's archive.
+        if !anchor_target {
+            let archive = plugins::signed(
+                &crate::dist_root_install::release_key(),
+                manifest.clone(),
+                &library,
+            );
+            std::fs::write(directory.join("store.tar.gz"), &archive)
+                .expect("stage the actual store archive");
+        }
+        std::fs::write(directory.join("target.tar.gz"), &target).unwrap();
+        // The final plugins block: every staged archive pinned, acme trusted for the target alone,
+        // the target's floor at its own version.
+        let mut plugins_cfg = crate::root::test_plugins::trusted_config(&directory);
+        for publisher in &mut plugins_cfg.trust.publishers {
+            publisher.plugins.retain(|name| *name != target_name);
+        }
+        // A publisher vouching for nothing is not a valid trust entry (the anchor case stages no
+        // fixture-published archive).
+        plugins_cfg
+            .trust
+            .publishers
+            .retain(|publisher| !publisher.plugins.is_empty());
+        plugins_cfg
             .trust
             .publishers
             .push(busbar_kernel::config::PluginPublisher {
@@ -305,31 +290,45 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
                     revoked: false,
                 }],
             });
-        app.plugins_cfg
+        plugins_cfg
             .min_versions
             .insert(target_name.clone(), target_version.clone());
-        manifest.publisher = "acme".into();
-        let target = plugins::signed(&publisher_key, manifest, &library);
-        if target_name == module {
-            std::fs::remove_file(directory.join("store.tar.gz")).unwrap();
-        }
-        std::fs::write(directory.join("target.tar.gz"), &target).unwrap();
-        let mut fetch = vec![
-            serde_json::json!({"url":"https://plugins.example/target.tar.gz", "sha256":busbar_contract::redacted::sha256_hex(&target)}),
-        ];
-        if directory.join("store.tar.gz").exists() {
-            fetch.push(serde_json::json!({"url":"https://plugins.example/store.tar.gz", "sha256":busbar_contract::redacted::sha256_hex(&archive)}));
-        }
-        document["plugins"] = serde_json::json!({
-            "enabled":true, "dir":directory,
-            "trust":trust_document(&app.plugins_cfg),
-            "min_versions":{(target_name.clone()):base_floor}, "fetch":fetch
-        });
+        let settings = serde_json::json!({"db_path":directory.join("bootstrap.sqlite"), "busy_timeout_ms":2000});
+        assert!(
+            settings.is_object(),
+            "the actual store settings are an object"
+        );
+        let operator_token = directory.join("operator-token");
+        let signing_key = directory.join("signing-key");
+        std::fs::write(&operator_token, "admintok").unwrap();
+        std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
+        let operator = crate::distribution::rig::native_admin::bind_operator(&plugins_cfg);
+        let mut document = busbar_contract::json::to_value(&serde_json::json!({
+            "providers": {},
+            "groups": {},
+            "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": {"file": signing_key} },
+            "identity-providers": {},
+            "store": { "module": module, "settings": settings },
+            "advanced": {  },
+        }))
+        .unwrap();
+        document["identity-providers"][operator] = busbar_contract::json::to_value(&serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }})).unwrap();
+        document["plugins"] = crate::root::test_plugins::config_document(&plugins_cfg);
+        let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+            crate::distribution::rig::native_admin::AdminServing::new(
+                document.clone(),
+                plugins_cfg,
+            )
+            .without_overlay(),
+        )
+        .await;
+        // The configuration file holds the document the deployment booted from.
         let config_path = directory.join("config.yaml");
         let providers_path = directory.join("providers.yaml");
         std::fs::write(
             &config_path,
-            busbar_contract::yaml::to_string(&document).unwrap(),
+            busbar_contract::yaml::to_string(&busbar_contract::json::to_yaml(&document).unwrap())
+                .unwrap(),
         )
         .unwrap();
         std::fs::write(&providers_path, "{}\n").unwrap();
@@ -381,10 +380,7 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
 #[tokio::test]
 async fn an_upload_cannot_replace_the_anchor_with_a_target_only_the_running_pin_admits() {
     crate::dist_root_install::install();
-    let library_path = std::path::PathBuf::from(
-        std::env::var_os("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN")
-            .expect("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN names the actual built store"),
-    );
+    let library_path = crate::root::test_plugins::application_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
