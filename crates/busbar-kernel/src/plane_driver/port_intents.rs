@@ -698,6 +698,9 @@ pub struct Resolver<'h> {
     subject: Option<[u8; 32]>,
     channels: Option<&'h dyn ChannelHost>,
     principal: Option<Principal<'h>>,
+    /// The governed key request admission admitted the principal as, when it was admitted as one: what ENTITLE
+    /// judges a role-bound principal (which holds no registry key) by.
+    admitted: Option<&'h Arc<busbar_contract::records::VirtualKey>>,
     route: u32,
     pending: Option<&'h super::port_admission::Pending>,
     deadline: Option<Instant>,
@@ -747,6 +750,7 @@ impl<'h> Resolver<'h> {
             subject,
             channels: None,
             principal: None,
+            admitted: None,
             route: 0,
             pending: None,
             deadline: None,
@@ -838,6 +842,17 @@ impl<'h> Resolver<'h> {
     #[must_use]
     pub fn with_deadline(mut self, deadline: Option<Instant>) -> Self {
         self.deadline = deadline;
+        self
+    }
+
+    /// The governed key request admission admitted the request's principal as (`None`: not admitted as a key).
+    /// ENTITLE answers from it as it stands now ([`IntentHost::entitle_admitted`]).
+    #[must_use]
+    pub fn with_admitted_key(
+        mut self,
+        admitted: Option<&'h Arc<busbar_contract::records::VirtualKey>>,
+    ) -> Self {
+        self.admitted = admitted;
         self
     }
 
@@ -1194,7 +1209,10 @@ impl<'h> Resolver<'h> {
             };
             let granted = self
                 .principal
-                .is_some_and(|p| self.host.entitle(p.identity, lent.text(*grant)));
+                .is_some_and(|p| {
+                    self.host
+                        .entitle_admitted(p.identity, self.admitted, lent.text(*grant))
+                });
             let put =
                 encode_entitle_answers(reply.get_or_insert_with(Reply::new), &[(*check, granted)]);
             debug_assert!(put.is_ok(), "ENTITLE_ANS records fit a Reply");
@@ -1466,7 +1484,12 @@ impl<'h> Resolver<'h> {
             };
             let resource = lent.text(*resource);
             let granted = match self.principal {
-                Some(p) if !self.anonymous && self.host.entitle(p.identity, resource) => Some(p),
+                Some(p)
+                    if !self.anonymous
+                        && self.host.entitle_admitted(p.identity, self.admitted, resource) =>
+                {
+                    Some(p)
+                }
                 _ => None,
             };
             let issued = match granted {
