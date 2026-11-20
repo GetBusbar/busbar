@@ -42,10 +42,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
     bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES,
 };
-use serde_json::{json, Value};
 
 /// The operator's token, and its SHA-256 as the admin-tokens plugin's settings state it (the pair
 /// `anonymous_profile.rs` boots with).
@@ -143,7 +143,7 @@ struct Shape<'a> {
 }
 
 fn yaml_text(text: &str) -> String {
-    serde_json::to_string(text).expect("a YAML-compatible string")
+    busbar_contract::json::to_string(text).expect("a YAML-compatible string")
 }
 
 /// The TLS identity of a destination as core's upstream grammar writes it, the same keys for every
@@ -412,8 +412,10 @@ fn succeeded(reply: &Reply) -> bool {
     if !(200..300).contains(&reply.status) {
         return false;
     }
-    let body: Value = serde_json::from_str(&reply.text()).unwrap_or(Value::Null);
-    body.get("error").is_none() && body.pointer("/result/isError") != Some(&Value::Bool(true))
+    let body = busbar_contract::json::parse_value(reply.text().as_bytes()).unwrap_or_default();
+    body.get("error").is_none()
+        && busbar_contract::json::pointer(&body, "/result/isError").and_then(Value::as_bool)
+            != Some(true)
 }
 
 // ── TLS destinations: one CA, leaf keys the test chooses ─────────────────────────────────────
@@ -545,7 +547,7 @@ fn answer(
     if conn.read_exact(&mut body).is_err() {
         return;
     }
-    let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let req: Value = busbar_contract::json::parse_value(&body).unwrap_or_default();
     let request_line = line
         .rsplit_once(' ')
         .map_or(line.clone(), |(l, _)| l.to_owned());
@@ -567,7 +569,7 @@ fn answer(
             "kind": "message", "role": "agent", "messageId": "r1",
             "parts": [{ "kind": "text", "text": "ok" }],
         } }),
-        None => serde_json::from_str(&chat_answer(1, 1).to_string()).unwrap_or_default(),
+        None => chat_answer(1, 1),
     };
     let raw = answer.to_string();
     let _ = write!(
@@ -589,11 +591,11 @@ fn ping_schema() -> Value {
 
 fn canonical(value: &Value) -> String {
     if let Some(map) = value.as_object() {
-        let mut members: Vec<(&String, &Value)> = map.iter().collect();
+        let mut members: Vec<(&str, &Value)> = map.iter().collect();
         members.sort_by(|a, b| a.0.cmp(b.0));
         let body: Vec<String> = members
             .into_iter()
-            .map(|(k, v)| format!("{}:{}", Value::from(k.as_str()), canonical(v)))
+            .map(|(k, v)| format!("{}:{}", Value::from(k), canonical(v)))
             .collect();
         format!("{{{}}}", body.join(","))
     } else if let Some(items) = value.as_array() {
@@ -871,8 +873,12 @@ fn records(node: &Node, planes: &[&str]) -> Result<Vec<Value>, String> {
     let deadline = Instant::now() + e2e_support::WAIT;
     loop {
         let reply = node.operator("GET", "/api/v1/admin/records?limit=1000");
-        let page: Value = serde_json::from_str(&reply.text()).unwrap_or(Value::Null);
-        let items = page["items"].as_array().cloned().unwrap_or_default();
+        let page: Value =
+            busbar_contract::json::parse_value(reply.text().as_bytes()).unwrap_or_default();
+        let items = page["items"]
+            .as_array()
+            .map(|items| items.to_vec())
+            .unwrap_or_default();
         let missing: Vec<&str> = planes
             .iter()
             .copied()
@@ -896,7 +902,7 @@ fn records(node: &Node, planes: &[&str]) -> Result<Vec<Value>, String> {
 fn keys(record: &Value) -> BTreeSet<String> {
     record
         .as_object()
-        .map(|map| map.keys().cloned().collect())
+        .map(|map| map.iter().map(|(key, _)| key.to_owned()).collect())
         .unwrap_or_default()
 }
 
@@ -924,12 +930,15 @@ fn admit_audit_same_row_every_plane() {
                     "{plane}: the record has a `model` column: {record}"
                 ));
             }
-            let pairs = record["usage"].as_array().cloned().unwrap_or_default();
+            let pairs = record["usage"]
+                .as_array()
+                .map(|pairs| pairs.to_vec())
+                .unwrap_or_default();
             let unit_count = |u: &Value| {
                 u.as_object().is_some_and(|m| {
                     m.len() == 2
-                        && m.get("unit").is_some_and(Value::is_string)
-                        && m.get("count").is_some_and(Value::is_u64)
+                        && m.get(&"unit").is_some_and(Value::is_str)
+                        && m.get(&"count").is_some_and(Value::is_u64)
                 })
             };
             if record["usage"].as_array().is_none() || !pairs.iter().all(unit_count) {
