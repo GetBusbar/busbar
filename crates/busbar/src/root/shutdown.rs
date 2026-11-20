@@ -1463,6 +1463,16 @@ async fn retire_storage(
     if !drained.export_observers.is_settled() {
         return Err("export producer callback arrived before writer retirement".into());
     }
+    // Refuse before `begin_retirement` stops Store admission: a refused retirement keeps the
+    // writer admitted so a detached owner can still reconcile its retained attempt exactly.
+    let pending = core
+        .pending_operations()
+        .map_err(|error| format!("Store writer retirement refused: {error:?}"))?;
+    if pending != 0 {
+        return Err(format!(
+            "Store writer retirement refused: PendingWork ({pending} retained operations)"
+        ));
+    }
     startup
         .begin_retirement()
         .map_err(|error| format!("Store writer retirement refused: {error:?}"))?;
