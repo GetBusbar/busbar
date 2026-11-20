@@ -12,7 +12,7 @@ use busbar_plugin_abi::kinds::export::export::{
     tag, CustodyRec, DeliveryRec, ALL, CUSTODY_ACCEPTED, CUSTODY_DURABLE, CUSTODY_INDEXED,
     CUSTODY_NONE, M_CONFIRM, M_DELIVER, M_RENDER, STREAM_CONTENT, STREAM_COUNT,
 };
-use busbar_plugin_abi::records::{tag as generic, Records, Reply, Writer};
+use busbar_plugin_abi::records::{Records, Reply, Writer};
 use busbar_ports::codec::export::decode_delivery;
 
 #[test]
