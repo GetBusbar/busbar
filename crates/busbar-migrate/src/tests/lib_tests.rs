@@ -265,7 +265,16 @@ fn two_gateways_race_and_the_second_finds_the_peer_stamp() {
         assert_eq!(b.join().expect("B"), Ok(Written::StampedByPeer));
     });
     let stamped = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(stamped, patch::stamp(CONFIG_1_5_5, CONFIG_FORMAT).unwrap());
+    // A's planned document: the stamp and the data listener's carried acceptance (UD-22), once.
+    assert_eq!(stamped, plan_a.planned());
+    assert_eq!(
+        stamped,
+        patch::stamp(CONFIG_1_5_5, CONFIG_FORMAT).unwrap().replacen(
+            "# data plane\n",
+            &format!("# data plane\n{CARRIED_LISTEN}"),
+            1
+        )
+    );
     assert_eq!(stamped.matches("config_version").count(), 1);
     assert_eq!(
         std::fs::read_to_string(backup_path(&path)).unwrap(),
