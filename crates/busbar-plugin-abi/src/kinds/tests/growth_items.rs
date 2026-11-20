@@ -352,3 +352,10 @@ fn store_legacy_head() {
         assert_ne!(tag, store::R0_HEAD);
     }
 }
+
+/// DESIGN-REFINE section 13: Target.flags TGT_CALLER_OWNED, distinct from TGT_SIGHT.
+#[test]
+fn target_caller_owned() {
+    assert_eq!(plane::TGT_CALLER_OWNED, 2);
+    assert_ne!(plane::TGT_CALLER_OWNED, plane::TGT_SIGHT);
+}
