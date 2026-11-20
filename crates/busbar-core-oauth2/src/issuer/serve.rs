@@ -38,7 +38,7 @@ impl oauth_as::RateLimiter for Throttle {
 }
 
 tokio::task_local! {
-    /// The registration request this task is answering ([`AsPlane::handle`]), and whether it holds
+    /// The registration request this task is answering ([`Issuer::handle`]), and whether it holds
     /// a share of the budget.
     static REGISTERING: Answering;
 }
@@ -660,52 +660,49 @@ fn granted_default(client: &oauth_as::client::Client) -> oauth_as::scope::ScopeS
     .unwrap_or_default()
 }
 
-pub(crate) fn seam_access_standing<'a>(
-    plane: &'a Arc<dyn std::any::Any + Send + Sync>,
-    token: &'a str,
-    resource: &'a str,
-) -> std::pin::Pin<
-    Box<
-        dyn std::future::Future<Output = busbar_kernel::oauth_as::seam::AccessStanding> + Send + 'a,
-    >,
-> {
-    let plane = Arc::clone(plane).downcast::<AsPlane>().ok();
-    Box::pin(async move {
-        match plane {
-            // The handle is not this owner's plane: nothing can be said for the token, and
-            // nothing is admitted on that.
-            None => busbar_kernel::oauth_as::seam::AccessStanding::Unavailable,
-            Some(plane) => plane.access_standing(token, resource).await,
-        }
-    })
+/// The prefix of a resource proof's single-use claim: `dpop-resource:<jkt>:<jti>`.
+const REPLAY_PREFIX: &str = "dpop-resource:";
+
+/// The audience a live token is admitted for at `url`. A grant that named no resource stands on
+/// the audience it was signed with; one resource is that resource; of several, the one `url` is
+/// at or under, and the issuer itself (admitted on no audience-bound route) when it is under none.
+fn audience_at<'a>(
+    resource: &'a [String],
+    jws: &'a oauth_as::jwt::CompactJws<'_>,
+    url: &str,
+    issuer: &'a str,
+) -> Option<&'a str> {
+    match resource {
+        [] => jws.claim_str("aud"),
+        [one] => Some(one),
+        many => Some(
+            many.iter()
+                .find(|named| at_or_under(url, named))
+                .map_or(issuer, String::as_str),
+        ),
+    }
 }
 
-pub(crate) fn seam_prove_dpop<'a>(
-    plane: &'a Arc<dyn std::any::Any + Send + Sync>,
-    presented: busbar_kernel::oauth_as::seam::DpopAtResource<'a>,
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = busbar_kernel::oauth_as::seam::DpopVerdict> + Send + 'a>,
-> {
-    let plane = Arc::clone(plane).downcast::<AsPlane>().ok();
-    Box::pin(async move {
-        match plane {
-            Some(plane) => plane.prove_dpop(presented).await,
-            // The handle is not this owner's plane: nothing can be said for the proof, and
-            // nothing is admitted on that.
-            None => busbar_kernel::oauth_as::seam::DpopVerdict::Unavailable,
-        }
-    })
+/// Whether `url` is `resource` or a path below it.
+fn at_or_under(url: &str, resource: &str) -> bool {
+    url.strip_prefix(resource)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || resource.ends_with('/'))
 }
 
-pub(crate) fn seam_verify_dpop<'a>(
-    plane: &'a Arc<dyn std::any::Any + Send + Sync>,
-    presented: busbar_kernel::oauth_as::seam::DpopPresentation<'a>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
-    let plane = Arc::clone(plane).downcast::<AsPlane>().ok();
+/// The seam's `judge`: [`Issuer::judge`] on the generation's serving issuer. A dormant generation
+/// issued nothing, so every credential is `NotMine`; a handle that is not this owner's cannot be
+/// answered for, and nothing is admitted on that.
+pub(crate) fn seam_judge<'a>(
+    handle: &'a IssuerHandle,
+    presented: Presentation<'a>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = IssuerVerdict> + Send + 'a>> {
     Box::pin(async move {
-        match plane {
-            Some(plane) => plane.verify_dpop(presented).await,
-            None => false,
+        match handle.downcast_ref::<super::Generation>() {
+            None => IssuerVerdict::Unavailable,
+            Some(generation) => match &generation.serving {
+                None => IssuerVerdict::NotMine,
+                Some(issuer) => issuer.judge(presented).await,
+            },
         }
     })
 }

@@ -83,13 +83,6 @@ impl Node {
                 .current_dir(&dir)
                 .env("BUSBAR_CONFIG", dir.join("config.yaml"))
                 .env("MOCK_KEY", PROVIDER_KEY)
-                // A credential in clear is never carried through an operator proxy; the loopback upstream is dialled direct.
-                .env_remove("HTTP_PROXY")
-                .env_remove("http_proxy")
-                .env_remove("HTTPS_PROXY")
-                .env_remove("https_proxy")
-                .env_remove("ALL_PROXY")
-                .env_remove("all_proxy")
                 .env(PLANTS_ENV, dir.join("plants.tsv"))
                 .env(VERDICT_ENV, dir.join("verdict.tsv"))
                 .stdout(log.try_clone().expect("the boot log"))

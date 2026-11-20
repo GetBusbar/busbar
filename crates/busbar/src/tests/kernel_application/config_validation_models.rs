@@ -25,6 +25,7 @@ fn make_root_cfg(
         endpoint_resources: Default::default(),
         oauth_as: None,
         public_url: None,
+        log: None,
         tls: None,
         admin_listen: busbar_kernel::config::DEFAULT_ADMIN_LISTEN_ADDR.to_string(),
         admin_tls: None,

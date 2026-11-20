@@ -68,7 +68,6 @@
 mod common;
 mod e2e_support;
 
-use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -287,13 +286,12 @@ mod verifier {
             .filter(|(scheme, _)| *scheme == rustls::SignatureScheme::ED25519)
             .flat_map(|(_, algorithms)| algorithms.iter())
             .collect();
-        assert!(
-            !algorithms.is_empty(),
-            "the TLS provider verifies Ed25519"
-        );
-        algorithms
-            .iter()
-            .any(|algorithm| algorithm.verify_signature(public_key, message, signature).is_ok())
+        assert!(!algorithms.is_empty(), "the TLS provider verifies Ed25519");
+        algorithms.iter().any(|algorithm| {
+            algorithm
+                .verify_signature(public_key, message, signature)
+                .is_ok()
+        })
     }
 
     /// A field's framing, as the page's kind column states it.
@@ -507,7 +505,8 @@ mod verifier {
         }
 
         fn bytes(&mut self, bytes: &[u8]) {
-            self.0.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+            self.0
+                .extend_from_slice(&(bytes.len() as u64).to_be_bytes());
             self.0.extend_from_slice(bytes);
         }
 
@@ -649,7 +648,11 @@ mod verifier {
             let computed = match recipe {
                 LINK_V1 => link_v1_fingerprint(fields, line)?,
                 NOTARY_RECORD => notary_fingerprint(line)?,
-                other => return Err(format!("line {seq} names a recipe this verifier does not hold: {other}")),
+                other => {
+                    return Err(format!(
+                        "line {seq} names a recipe this verifier does not hold: {other}"
+                    ))
+                }
             };
             let published = text(line, "hash")?;
             if hex::encode(computed) != published {
@@ -662,7 +665,9 @@ mod verifier {
             match &previous {
                 Some((at, hash)) => {
                     if *seq != at + 1 {
-                        return Err(format!("line {seq} follows line {at}: positions are not contiguous"));
+                        return Err(format!(
+                            "line {seq} follows line {at}: positions are not contiguous"
+                        ));
                     }
                     if prev_hash != hash {
                         return Err(format!("line {seq} does not link to line {at}"));
@@ -704,7 +709,9 @@ mod verifier {
                 .iter()
                 .any(|(by, first, last)| *by == node && *first <= seq && seq <= *last)
             {
-                return Err(format!("line {seq} is not yet vouched for by a signed page stamp"));
+                return Err(format!(
+                    "line {seq} is not yet vouched for by a signed page stamp"
+                ));
             }
         }
         Ok(lines)
@@ -775,8 +782,7 @@ fn c19_a_third_party_verifies_every_audit_record_from_the_three_reads() {
             None => Err(format!("the chain has no tip yet: {head}")),
             Some(tip) => {
                 let window = read_window(&node, 1, tip);
-                verifier::verify(&fields, &keys, &window, 1, tip)
-                    .map(|lines| (head, window, lines))
+                verifier::verify(&fields, &keys, &window, 1, tip).map(|lines| (head, window, lines))
             }
         };
         match attempt {
@@ -804,8 +810,9 @@ fn c19_a_third_party_verifies_every_audit_record_from_the_three_reads() {
     );
     // The served unit is on the verified chain (ONE-PATH step 6).
     assert!(
-        lines.values().any(|line| line["recipe"] == verifier::LINK_V1
-            && line["status"] == "200"),
+        lines
+            .values()
+            .any(|line| line["recipe"] == verifier::LINK_V1 && line["status"] == "200"),
         "the served unit's line is on the verified chain: {:?}",
         lines.values().collect::<Vec<_>>()
     );
@@ -856,7 +863,10 @@ fn c19_a_third_party_verifies_every_audit_record_from_the_three_reads() {
         .as_array()
         .unwrap_or_else(|| panic!("the checkpoint read lists checkpoints: {checkpoints}"))
     {
-        assert_eq!(checkpoint["signed"], true, "a sealed checkpoint is signed: {checkpoint}");
+        assert_eq!(
+            checkpoint["signed"], true,
+            "a sealed checkpoint is signed: {checkpoint}"
+        );
         assert_eq!(
             checkpoint["body_hash_verifies"], true,
             "a sealed checkpoint re-hashes: {checkpoint}"
@@ -872,14 +882,21 @@ fn c19_a_third_party_verifies_every_audit_record_from_the_three_reads() {
 /// checkpoint count `/ledger/checkpoints` lists.
 fn verifies_clean(node: &Node, when: &str) {
     let verified = admin_json(node, "/api/v1/admin/verify");
-    assert_eq!(verified["ok"], true, "{when}: ledger verification: {verified}");
+    assert_eq!(
+        verified["ok"], true,
+        "{when}: ledger verification: {verified}"
+    );
     assert_eq!(
         verified["findings"].as_array().map(Vec::len),
         Some(0),
         "{when}: no finding: {verified}"
     );
     assert_eq!(verified["identity_holds"], true, "{when}: {verified}");
-    assert_eq!(verified["discrepancies"].as_u64(), Some(0), "{when}: {verified}");
+    assert_eq!(
+        verified["discrepancies"].as_u64(),
+        Some(0),
+        "{when}: {verified}"
+    );
     let listed = admin_json(node, "/api/v1/admin/ledger/checkpoints");
     let count = listed["checkpoints"]
         .as_array()
@@ -908,7 +925,12 @@ fn c57_ledger_verification_answers_ok_on_an_untouched_store_and_after_traffic() 
     verifies_clean(&node, "an untouched store");
 
     let key = mint(&node, "c57-served", &[POOL]);
-    let served = post_json(node.data, "/v1/chat/completions", &key.token, &chat(POOL, "hi"));
+    let served = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &key.token,
+        &chat(POOL, "hi"),
+    );
     assert_eq!(served.status, 200, "the served call: {}", served.text());
     node.settled(&key, 1);
 
@@ -928,7 +950,12 @@ fn c31_a_provider_redirect_is_a_failure_and_its_target_is_never_dialled() {
         .boot();
     let key = mint(&node, "c31-provider", &[POOL]);
 
-    let reply = post_json(node.data, "/v1/chat/completions", &key.token, &chat(POOL, "hi"));
+    let reply = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &key.token,
+        &chat(POOL, "hi"),
+    );
 
     assert!(
         !provider.requests().is_empty(),
@@ -967,7 +994,12 @@ fn c31_a_hook_redirect_is_a_failure_and_its_target_is_never_dialled() {
         .boot();
     let key = mint(&node, "c31-hook", &[POOL]);
 
-    let reply = post_json(node.data, "/v1/chat/completions", &key.token, &chat(POOL, "hi"));
+    let reply = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &key.token,
+        &chat(POOL, "hi"),
+    );
 
     assert!(
         !hook.requests().is_empty(),
@@ -1001,11 +1033,15 @@ fn c32_a_hook_payload_holds_no_secret_and_no_prompt_without_its_grant() {
     let abstain = json_answer(200, r#"{"abstain":true}"#);
     let open = FarEnd::start(abstain.clone());
     let granted = FarEnd::start(abstain);
-    let node = served_llm("c32-hook-payload", &upstream.url(""))
+    let node = Deployment::new("c32-hook-payload")
+        .keyless_provider("mock", "openai", &upstream.url(""))
         // Keyed, over plaintext: its credential is resolved and held, never presented.
         .provider("shut", "openai", &upstream.url(""))
         .env("MOCK_KEY", PROVIDER_CREDENTIAL)
-        .section("models:\n  locked-model:\n    provider: shut\n")
+        .section(
+            "models:\n  test-model:\n    provider: mock\n  locked-model:\n    provider: shut\n",
+        )
+        .section(LLM_PLAINTEXT)
         .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
         .section(&format!(
             "hooks:\n{}{}",
@@ -1037,7 +1073,10 @@ fn c32_a_hook_payload_holds_no_secret_and_no_prompt_without_its_grant() {
         &key.token,
         &chat("locked", PROMPT_WITNESS),
     );
-    assert_ne!(locked.status, 200, "a keyed member over plaintext is never served");
+    assert_ne!(
+        locked.status, 200,
+        "a keyed member over plaintext is never served"
+    );
 
     let (open_sent, granted_sent) = (open.requests(), granted.requests());
     assert!(!open_sent.is_empty(), "the ungranted hook was asked");
@@ -1079,7 +1118,3 @@ fn c32_a_hook_payload_holds_no_secret_and_no_prompt_without_its_grant() {
             .collect::<Vec<_>>()
     );
 }
-
-/// Positions in a window are unique: a map from them is what the verifier walks.
-#[allow(dead_code)]
-type Lines = BTreeMap<u64, Value>;
