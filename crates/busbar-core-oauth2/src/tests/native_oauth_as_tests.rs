@@ -5,7 +5,7 @@
 //! route declared `RouteAuth::None` is completed public (`CompletingPhysicalRequest::complete_public`)
 //! and answered from the request the listener captured (`ChargedRequestSnapshot`), projected back to
 //! HTTP by `HttpProjection::from_snapshot` with the snapshot's own body. Each request here is made
-//! exactly that way and handed to what the mounted route runs (`routes::forward`: the plane's
+//! exactly that way and handed to what the mounted route runs (`routes::forward`: the issuer's
 //! `handle`). Registration (RFC 7591), a client ID metadata document client (CIMD) and the token
 //! endpoint are served; PKCE, the exact redirect and the registration ceiling still refuse.
 
@@ -26,7 +26,7 @@ const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const CIMD_CLIENT_ID: &str = "https://client.example/oauth-client";
 
-async fn plane() -> crate::testkit::Serving {
+async fn issuer() -> crate::testkit::Serving {
     assert_eq!(ISSUER, crate::testkit::PUBLIC_URL);
     let config = OauthAsCfg {
         default_grant: vec![SCOPE.into()],
@@ -75,12 +75,12 @@ fn native(
     (lease, request)
 }
 
-/// What the mounted route answers the native request: the plane's own `handle`, as `forward` runs it.
+/// What the mounted route answers the native request: the issuer's own `handle`, as `forward` runs it.
 async fn served(
-    plane: &crate::issuer::Issuer,
+    issuer: &crate::issuer::Issuer,
     (lease, request): (RequestLease, http::Request<axum::body::Body>),
 ) -> (u16, json::Value) {
-    let response = plane.handle(request).await;
+    let response = issuer.handle(request).await;
     drop(lease);
     let status = response.status().as_u16();
     let bytes = response.into_body().into_bytes();
@@ -96,7 +96,7 @@ fn form(pairs: &[(&str, &str)]) -> Vec<u8> {
 }
 
 /// A code for `client_id` approved by the operator, with PKCE S256 over [`VERIFIER`].
-async fn approved_code(plane: &crate::issuer::Issuer, client_id: &str) -> String {
+async fn approved_code(issuer: &crate::issuer::Issuer, client_id: &str) -> String {
     let request = oauth_as::authorization::AuthorizationRequest::from_pairs([
         ("response_type", "code"),
         ("client_id", client_id),
@@ -104,12 +104,12 @@ async fn approved_code(plane: &crate::issuer::Issuer, client_id: &str) -> String
         ("code_challenge", CHALLENGE),
         ("code_challenge_method", "S256"),
     ]);
-    let validated = plane
+    let validated = issuer
         .server()
         .validate_authorization_request(&request)
         .await
         .expect("the request validates");
-    plane
+    issuer
         .server()
         .issue_authorization_code(oauth_as::server::UserApproval::granted(
             &validated,
@@ -122,7 +122,7 @@ async fn approved_code(plane: &crate::issuer::Issuer, client_id: &str) -> String
 
 /// The token endpoint, over the native projection, for an authorization code.
 async fn exchange(
-    plane: &crate::issuer::Issuer,
+    issuer: &crate::issuer::Issuer,
     client_id: &str,
     code: &str,
     redirect_uri: &str,
@@ -139,10 +139,10 @@ async fn exchange(
     }
     let body = form(&pairs);
     served(
-        plane,
+        issuer,
         native(
             "POST",
-            plane.identity().token_path(),
+            issuer.identity().token_path(),
             None,
             &[("content-type", "application/x-www-form-urlencoded")],
             &body,
@@ -151,13 +151,13 @@ async fn exchange(
     .await
 }
 
-async fn register(plane: &crate::issuer::Issuer, document: &json::Value) -> (u16, json::Value) {
+async fn register(issuer: &crate::issuer::Issuer, document: &json::Value) -> (u16, json::Value) {
     let body = document.to_string();
     served(
-        plane,
+        issuer,
         native(
             "POST",
-            plane.identity().register_path(),
+            issuer.identity().register_path(),
             None,
             &[("content-type", "application/json")],
             body.as_bytes(),
@@ -169,11 +169,11 @@ async fn register(plane: &crate::issuer::Issuer, document: &json::Value) -> (u16
 #[tokio::test]
 async fn native_oauth_as_serves_metadata_registration_and_the_token_endpoint() {
     crate::testkit::install_test_seam();
-    let plane = plane().await;
+    let issuer = issuer().await;
 
     let (status, metadata) = served(
-        &plane,
-        native("GET", plane.identity().metadata_path(), None, &[], b""),
+        &issuer,
+        native("GET", issuer.identity().metadata_path(), None, &[], b""),
     )
     .await;
     assert_eq!(status, 200, "RFC 8414 metadata is served: {metadata}");
@@ -189,7 +189,7 @@ async fn native_oauth_as_serves_metadata_registration_and_the_token_endpoint() {
     );
 
     let (status, registered) = register(
-        &plane,
+        &issuer,
         &json::json!({
             "redirect_uris": [REDIRECT_URI],
             "token_endpoint_auth_method": "none",
@@ -205,8 +205,8 @@ async fn native_oauth_as_serves_metadata_registration_and_the_token_endpoint() {
         .expect("the registration answers its client_id")
         .to_string();
 
-    let code = approved_code(&plane, &client_id).await;
-    let (status, token) = exchange(&plane, &client_id, &code, REDIRECT_URI, Some(VERIFIER)).await;
+    let code = approved_code(&issuer, &client_id).await;
+    let (status, token) = exchange(&issuer, &client_id, &code, REDIRECT_URI, Some(VERIFIER)).await;
     assert_eq!(
         status, 200,
         "the code exchanges at the token endpoint: {token}"
@@ -214,7 +214,7 @@ async fn native_oauth_as_serves_metadata_registration_and_the_token_endpoint() {
     let access = token["access_token"]
         .as_str()
         .expect("the token response carries an access token");
-    let live = plane
+    let live = issuer
         .server()
         .introspect(access)
         .await
@@ -226,8 +226,8 @@ async fn native_oauth_as_serves_metadata_registration_and_the_token_endpoint() {
 #[tokio::test]
 async fn native_oauth_as_admits_a_metadata_document_client_at_the_token_endpoint() {
     crate::testkit::install_test_seam();
-    let plane = plane().await;
-    plane
+    let issuer = issuer().await;
+    issuer
         .server()
         .store()
         .set_fetcher(Arc::new(DocumentHost(json::json!({
@@ -237,14 +237,14 @@ async fn native_oauth_as_admits_a_metadata_document_client_at_the_token_endpoint
             "client_name": "an agent",
             "scope": SCOPE,
         }))));
-    let code = approved_code(&plane, CIMD_CLIENT_ID).await;
+    let code = approved_code(&issuer, CIMD_CLIENT_ID).await;
     let (status, token) =
-        exchange(&plane, CIMD_CLIENT_ID, &code, REDIRECT_URI, Some(VERIFIER)).await;
+        exchange(&issuer, CIMD_CLIENT_ID, &code, REDIRECT_URI, Some(VERIFIER)).await;
     assert_eq!(
         status, 200,
         "the metadata document client exchanges its code: {token}"
     );
-    let live = plane
+    let live = issuer
         .server()
         .introspect(token["access_token"].as_str().expect("an access token"))
         .await
@@ -260,9 +260,9 @@ async fn native_oauth_as_admits_a_metadata_document_client_at_the_token_endpoint
 #[tokio::test]
 async fn native_oauth_as_still_refuses_what_oauth_2_1_refuses() {
     crate::testkit::install_test_seam();
-    let plane = plane().await;
+    let issuer = issuer().await;
     let (status, registered) = register(
-        &plane,
+        &issuer,
         &json::json!({
             "redirect_uris": [REDIRECT_URI],
             "token_endpoint_auth_method": "none",
@@ -279,12 +279,12 @@ async fn native_oauth_as_still_refuses_what_oauth_2_1_refuses() {
         .to_string();
 
     // OAuth 2.1 s4.1.3: a code issued with a challenge is never exchanged without its verifier.
-    let code = approved_code(&plane, &client_id).await;
-    let (status, refused) = exchange(&plane, &client_id, &code, REDIRECT_URI, None).await;
+    let code = approved_code(&issuer, &client_id).await;
+    let (status, refused) = exchange(&issuer, &client_id, &code, REDIRECT_URI, None).await;
     assert_eq!(status, 400, "no code_verifier: {refused}");
-    let code = approved_code(&plane, &client_id).await;
+    let code = approved_code(&issuer, &client_id).await;
     let (status, refused) = exchange(
-        &plane,
+        &issuer,
         &client_id,
         &code,
         REDIRECT_URI,
@@ -294,9 +294,9 @@ async fn native_oauth_as_still_refuses_what_oauth_2_1_refuses() {
     assert_eq!(status, 400, "a wrong code_verifier: {refused}");
 
     // OAuth 2.1 s4.1.3: the redirect_uri is the one the code was issued for, compared exactly.
-    let code = approved_code(&plane, &client_id).await;
+    let code = approved_code(&issuer, &client_id).await;
     let (status, refused) = exchange(
-        &plane,
+        &issuer,
         &client_id,
         &code,
         "http://127.0.0.1:9999/cb/",
@@ -310,7 +310,7 @@ async fn native_oauth_as_still_refuses_what_oauth_2_1_refuses() {
 
     // The registration ceiling: a self-registered client may ask for no scope beyond default_grant.
     let (status, refused) = register(
-        &plane,
+        &issuer,
         &json::json!({
             "redirect_uris": [REDIRECT_URI],
             "token_endpoint_auth_method": "none",
