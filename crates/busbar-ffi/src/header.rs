@@ -104,7 +104,7 @@ impl LinkedPlugin {
     pub const fn plugin(&'static self) -> &'static Plugin {
         &self.0
     }
-    #[cfg(any(test, feature = "host"))]
+    #[cfg(feature = "host")]
     pub(crate) const fn header(&self) -> &Plugin {
         &self.0
     }
