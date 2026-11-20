@@ -18,8 +18,8 @@
 use std::collections::HashMap;
 
 use crate::memio::records::{
-    self, Answer, Bad, END_FAILED, END_FLUSH, END_NO_BODY, END_SHUTDOWN, Put, Rec, SessionRec,
-    WIRE_CONTROL, WIRE_PAYLOAD, WireEnd, WirePart, WireSealed, piece,
+    self, Answer, Bad, END_FAILED, END_FLUSH, END_NO_BODY, END_SHUTDOWN, Rec, RecordPut,
+    SessionRec, WIRE_CONTROL, WIRE_PAYLOAD, WireEnd, WirePart, WireSealed, piece,
 };
 
 /// A rule of the output model a transport's answer broke: FAULT BadRecords in the engine.
@@ -387,12 +387,12 @@ impl Line {
     }
 
     /// `begin`: SESSION (no multiplexing) and nothing else.
-    pub fn begin<W: Put>(&mut self, out: &mut W) -> Result<(), W::Full> {
+    pub fn begin<W: RecordPut>(&mut self, out: &mut W) -> Result<(), W::Full> {
         SessionRec::default().put(out)
     }
 
     /// `ingest`: every complete line is a request: STREAM_HEAD with SH_END_STREAM.
-    pub fn ingest<W: Put>(&mut self, bytes: &[u8], out: &mut W) -> Result<(), W::Full> {
+    pub fn ingest<W: RecordPut>(&mut self, bytes: &[u8], out: &mut W) -> Result<(), W::Full> {
         self.partial.extend_from_slice(bytes);
         while let Some(at) = self.partial.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = self.partial.drain(..=at).collect();
@@ -412,7 +412,7 @@ impl Line {
     }
 
     /// `emit`: the pieces of one answer. `sealed`: the length of the one sealed slot the head declares, if any.
-    pub fn emit<W: Put>(
+    pub fn emit<W: RecordPut>(
         &mut self,
         stream: u64,
         pieces: u32,

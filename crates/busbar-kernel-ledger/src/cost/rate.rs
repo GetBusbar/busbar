@@ -179,10 +179,7 @@ pub const PER_REQUEST: &str = "per_request";
 /// The reserved class a plane's SESSION fee units are counted under — one per opened session (#44
 pub const PER_SESSION: &str = "per_session";
 
-/// **A PLANE'S FEE LANE**, `"<plane>\u{1f}"`: the lane its fee units ([`PER_REQUEST`],
-pub fn plane_fee_lane(plane: &str) -> String {
-    format!("{plane}{}", crate::cost::PLANE_LANE_SEP)
-}
+pub use crate::off_path::rate::plane_fee_lane;
 
 /// The fee lane of the plane a QUALIFIED lane belongs to, read off the lane itself: a lane
 /// `"<plane>\u{1f}<lane>"` begins with its plane's fee lane `"<plane>\u{1f}"`, so this is that
