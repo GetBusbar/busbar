@@ -81,7 +81,8 @@ CONFIG INPUTS:
     -c, --config <path> path to config.yaml. Precedence: this flag > BUSBAR_CONFIG env >
                         /etc/busbar/config.yaml (default). Accepts `-c <path>`, `--config <path>`,
                         and `--config=<path>`.
-    --providers <path>  path to providers.yaml. Precedence: this flag > `providers_file:` in
+    --providers <path>  path to providers.yaml, the providers library document (named upstream
+                        connections any plane may reference). Precedence: this flag > `providers_file:` in
                         config.yaml > providers.yaml next to the resolved config.yaml (default).
                         Accepts `--providers <path>` and `--providers=<path>`.
 
@@ -766,7 +767,7 @@ pub(crate) fn providers_override_notice(
 ) -> Option<String> {
     match (flag, providers_file) {
         (Some(f), Some(pf)) if f != pf => Some(format!(
-            "providers catalog: using --providers '{f}' (overrides providers_file: '{pf}' from config.yaml)"
+            "providers library: using --providers '{f}' (overrides providers_file: '{pf}' from config.yaml)"
         )),
         _ => None,
     }
