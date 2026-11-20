@@ -63,7 +63,9 @@ impl SeatPool {
                 .as_ref()
                 .map(|reference| {
                     client_identity(custody, reference).map_err(|why| {
-                        format!("`upstreams.{name}.tls.client_identity` of plane `{instance}` {why}")
+                        format!(
+                            "`upstreams.{name}.tls.client_identity` of plane `{instance}` {why}"
+                        )
                     })
                 })
                 .transpose()?;
@@ -181,7 +183,8 @@ fn client_identity(
 ) -> Result<busbar_contract::transport::trust::ClientIdentity, &'static str> {
     use rustls_pki_types::pem::PemObject as _;
     use rustls_pki_types::{CertificateDer, PrivateKeyDer};
-    const NOT_AN_IDENTITY: &str = "is not one PEM text holding a certificate chain, leaf first, and its private key";
+    const NOT_AN_IDENTITY: &str =
+        "is not one PEM text holding a certificate chain, leaf first, and its private key";
     let held = custody
         .resolve(reference)
         .map_err(|_| "could not be resolved through the secret kind")?;
