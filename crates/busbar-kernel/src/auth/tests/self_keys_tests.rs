@@ -526,7 +526,10 @@ fn a_role_pool_ceiling_refuses_a_self_serve_key_over_it() {
     policy.ceilings.insert(
         "eng".to_string(),
         crate::governance::mint_policy::RoleCeiling {
-            allowed_pools: Some(vec!["pool-a".to_string()]),
+            grants: std::collections::BTreeMap::from([(
+                crate::plane_grants::grant::carried_grant_field(),
+                vec!["pool-a".to_string()],
+            )]),
             ..Default::default()
         },
     );

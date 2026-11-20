@@ -16,11 +16,16 @@ use busbar_kernel::host_units::UnitRecord;
 use busbar_kernel::plane_driver::port::{HttpHead, HttpIn, ServeIn, Served};
 use busbar_kernel::plane_driver::port_auth::{Credentials, Principal};
 use busbar_kernel::plane_driver::port_billing::{end_of, PortBilling};
-use busbar_kernel::plane_driver::port_session::{ClientSink, ToClient};
+use busbar_kernel::plane_driver::port_egress::{PortUpstream, SessionFacts};
+use busbar_kernel::plane_driver::port_serve::{Ran, SessionRun};
+use busbar_kernel::plane_driver::port_session::{ClientSink, SessionError, ToClient};
 use busbar_kernel::plane_driver::HeadFields;
+use busbar_plugin_abi::host_side::caller::BoxFut;
 
 use super::{DispatchSnapshot, NEST_INPUT_FULL, NEST_PARENT_GONE, NEST_REPLY_MAX, NEST_UNREAD};
 
+/// A host-bound child whose grant's target is no member its seat's walk reaches, or whose spend cap
+/// cannot be set: refused before anything is walked.
 const CONSTRAINTS_UNAVAILABLE: &str = "native child target and spend constraints are not available";
 const PARENT_ADMISSION: &str = "native child has no live parent billing admission";
 /// A child nested after its parent's budget is spent: refused, nothing opened, nothing charged.
@@ -96,11 +101,28 @@ impl NativeNests {
         else {
             return NestReply::Unserved(NEST_PARENT_GONE);
         };
-        // PortUpstream currently has no checked target-binding/spend-cap input. Never turn a
-        // configured hook grant into an unconstrained ordinary request or try legacy fallback.
-        if nest.constraints.is_some() {
-            return NestReply::Unserved(CONSTRAINTS_UNAVAILABLE);
-        }
+        // A host-bound child (a hook's child grant, LEDGER S-R11) walks only the grant's target: its
+        // seat's walk confined to that one member of its pool, its spend capped at the grant's
+        // budget. A target the walk cannot reach, or a seat that forwards nothing, serves it
+        // nothing: never the whole pool, never an unconstrained ordinary request.
+        let bound = match &nest.constraints {
+            None => None,
+            Some(constraints) => {
+                let grant = &constraints.grant;
+                let Some(walk) = seat
+                    .upstream
+                    .as_ref()
+                    .filter(|walk| walk.reaches_member(&grant.target_binding))
+                else {
+                    return NestReply::Unserved(CONSTRAINTS_UNAVAILABLE);
+                };
+                let walk: Arc<dyn PortUpstream> = Arc::new(BoundWalk {
+                    inner: Arc::clone(walk),
+                    member: grant.target_binding.as_str().into(),
+                });
+                Some((walk, grant.max_budget_micros))
+            }
+        };
         let Some(billing) = &snapshot.served.billing else {
             return NestReply::Unserved(PARENT_ADMISSION);
         };
@@ -128,6 +150,14 @@ impl NativeNests {
             Err(_) => return NestReply::Unserved(PARENT_ADMISSION),
         };
         let id = unit.ctx.key;
+        // The bound child's one unit is capped before anything is walked; a cap that cannot be
+        // set serves nothing and its unit is settled unspent.
+        if let Some((_, ceiling)) = &bound {
+            if billing.limit_spend(id, *ceiling).is_err() {
+                billing.settle(id, end_of(503, false));
+                return NestReply::Unserved(CONSTRAINTS_UNAVAILABLE);
+            }
+        }
         let reply = Arc::new(Reply {
             state: Mutex::new(ReplyState::default()),
             bound: NEST_REPLY_MAX,
@@ -194,7 +224,10 @@ impl NativeNests {
                 audience: seat.audience.as_deref().unwrap_or_default(),
                 now_s: busbar_kernel::store::now(),
                 unit: Some(unit),
-                upstream: seat.upstream.clone(),
+                upstream: match &bound {
+                    Some((walk, _)) => Some(Arc::clone(walk)),
+                    None => seat.upstream.clone(),
+                },
                 client: Some(Arc::clone(&reply) as Arc<dyn ClientSink>),
                 carrier: seat.carrier.clone(),
                 intents: Arc::clone(&seat.intents),
@@ -253,6 +286,28 @@ fn child_admission(
             signed: None,
         },
     ))
+}
+
+/// THE WALK OF A HOST-BOUND CHILD (LEDGER S-R11): its seat's walk, entered only through
+/// [`PortUpstream::bound_walk`] and confined to the grant's one member. The seat's whole walk is
+/// never reached through it.
+struct BoundWalk {
+    inner: Arc<dyn PortUpstream>,
+    member: Box<str>,
+}
+
+impl PortUpstream for BoundWalk {
+    fn reaches_member(&self, member: &str) -> bool {
+        *self.member == *member && self.inner.reaches_member(member)
+    }
+
+    fn walk<'a>(
+        &'a self,
+        facts: SessionFacts,
+        run: SessionRun<'a>,
+    ) -> BoxFut<'a, Result<Ran, SessionError>> {
+        self.inner.bound_walk(&self.member, facts, run)
+    }
 }
 
 struct Child {

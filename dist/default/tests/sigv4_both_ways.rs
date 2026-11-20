@@ -6,7 +6,9 @@
 //! the host's `records.secret`) and SIGNS the outbound one (the same plugin, bound to the bedrock
 //! lane's `ACCESS:SECRET` credential).
 //!
-//! One node: `auth.chain: [keys]`, an admin token, one `bedrock` provider whose `base_url` is a
+//! One node: `auth.chain: [keys, aws]` (`aws`: the `sigv4` module as an inbound verifier, granted
+//! the `sigv4` issued kind it reads, `issued_kinds: [sigv4]`; on the open-relay node it is defined
+//! and opened but not in the chain), an admin token, one `bedrock` provider whose `base_url` is a
 //! capturing upstream on loopback. A virtual key with an AWS credential is minted through the admin
 //! API, exactly as an operator would, and then:
 //!
@@ -64,7 +66,7 @@ fn sigv4_is_verified_inbound_and_signed_outbound() {
     let upstream = Upstream::spawn();
     let data_port = common::boot::free_port();
     let admin_port = common::boot::free_port();
-    write_configs(&dir, data_port, admin_port, upstream.port, "[keys]");
+    write_configs(&dir, data_port, admin_port, upstream.port, "[keys, aws]");
 
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
@@ -773,6 +775,9 @@ identity-providers:
   admin-tokens:
     module: admin-tokens
     token: {{ env: BUSBAR_ADMIN_TOKEN }}
+  aws:
+    module: sigv4
+    issued_kinds: [sigv4]
 auth:
   chain: {chain}
   signing_key: {{ file: "{signing}" }}

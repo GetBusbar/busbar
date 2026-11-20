@@ -88,6 +88,42 @@ async fn redirect_is_a_failed_delivery_and_is_not_followed() {
     assert_eq!(fetch.calls.lock().unwrap().len(), 1);
 }
 
+/// Only a failure the receiver might not repeat is retried (docs/a2a.mdx push delivery): a `5xx` or a `429` is a
+/// failed attempt; any other non-`2xx` (a `4xx`, a redirect, which is never followed) is refused at once.
+#[tokio::test]
+async fn only_a_5xx_or_a_429_is_a_retryable_failure() {
+    let who = super::tests::caller("p", "configured", 77);
+    for (status, retryable) in [
+        (500, true),
+        (503, true),
+        (429, true),
+        (400, false),
+        (404, false),
+        (410, false),
+        (302, false),
+    ] {
+        let fetch = Arc::new(Fetch {
+            status,
+            calls: Mutex::default(),
+        });
+        let sink = ConnectorPushSink::new(fetch.clone());
+        let err = sink
+            .deliver(&who, request().as_bytes())
+            .await
+            .expect_err("a non-2xx is not delivered");
+        assert_eq!(
+            matches!(err, PortError::Failed { .. }),
+            retryable,
+            "HTTP {status}: {err:?}"
+        );
+        assert_eq!(
+            matches!(err, PortError::Refused { .. }),
+            !retryable,
+            "HTTP {status}: {err:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn malformed_queue_records_never_reach_the_connector() {
     let fetch = Arc::new(Fetch {

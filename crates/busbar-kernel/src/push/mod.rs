@@ -27,6 +27,7 @@ use crate::plugin_records::RecordsDenied;
 use crate::retry::{Retry, RetryPolicy, RetrySite};
 
 mod fetch;
+pub mod trust;
 pub use fetch::ConnectorPushSink;
 
 /// The queued pushes.

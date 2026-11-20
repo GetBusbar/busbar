@@ -215,6 +215,7 @@ fn view<'a>(signals: &'a [(u32, FactRef<'a>)], candidates: &'a [CandidateIn<'a>]
         candidates,
         budgets: &[],
         conversation: None,
+        content_type: None,
         body: None,
         identity: None,
     }

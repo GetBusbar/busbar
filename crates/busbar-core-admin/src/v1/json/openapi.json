@@ -5527,7 +5527,7 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/ClassUsage"
             },
-            "description": "Every ledgered class outside the reserved token split, keyed by class name ([`ClassUsage`]).\nIncludes open classes from every provider and plane. Absent when the row carries none.",
+            "description": "Every ledgered raw class, keyed by the class name the plane declared ([`ClassUsage`]), with\nits count and its cost. Classes are disjoint; a plane's declared parent totals are not\nrepeated here. Absent when the row carries none.",
             "type": "object"
           },
           "id": {
@@ -5551,7 +5551,7 @@
             }
           },
           "spend_micros": {
-            "description": "Busbar's derived cost estimate in MICRO-units of the ABSTRACT cost unit (1e-6 unit -\ninteger math, sub-cent precise, no float drift), recomputed at read time from the counts x\nthe dated rate-card history (each row priced at the card in force at its own instant, plus\nthe flat per-request fee). A JSON integer, truncated toward zero from the exact sum of the\nrows this object covers (so the figures of `total`, `by_model[]` and `by_key[]` are each\ntruncated apart). Busbar attaches no currency - the rate card's numbers are whatever unit\nthe operator priced in; display/denomination is entirely the consumer's concern. A consumer\nwith its own per-model catalog recomputes from the raw token split instead.",
+            "description": "Busbar's derived cost estimate in MICRO-units of the ABSTRACT cost unit (1e-6 unit -\ninteger math, sub-cent precise, no float drift), recomputed at read time from the counts x\nthe dated rate-card history (each row priced at the card in force at its own instant, plus\nthe flat per-request fee). A JSON integer, truncated toward zero from the exact sum of the\nrows this object covers (so the figures of `total`, `by_member[]` and `by_key[]` are each\ntruncated apart). Busbar attaches no currency - the rate card's numbers are whatever unit\nthe operator priced in; display/denomination is entirely the consumer's concern. A consumer\nwith its own price catalog recomputes from the raw class counts instead.",
             "format": "int64",
             "type": "integer",
             "x-busbar-exact-number": {
@@ -5559,72 +5559,11 @@
               "integer_format": "int64",
               "representation": "json-integer-token"
             }
-          },
-          "tokens_cache_creation": {
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
-          },
-          "tokens_cache_read": {
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
-          },
-          "tokens_input": {
-            "description": "Uncached input tokens (normalized additive-cache convention).",
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
-          },
-          "tokens_output": {
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
           }
         },
         "required": [
           "id",
           "name",
-          "tokens_input",
-          "tokens_output",
-          "tokens_cache_read",
-          "tokens_cache_creation",
           "requests",
           "spend_micros"
         ],
@@ -6627,17 +6566,18 @@
         ],
         "type": "object"
       },
-      "ModelUsageView": {
-        "description": "One (model, provider) row of the per-model aggregation.",
+      "MemberUsageView": {
+        "description": "One (member, provider) row of the per-member aggregation.",
         "properties": {
           "classes": {
             "additionalProperties": {
               "$ref": "#/components/schemas/ClassUsage"
             },
-            "description": "Every ledgered class outside the reserved token split, keyed by class name ([`ClassUsage`]).\nIncludes open classes from every provider and plane. Absent when the row carries none.",
+            "description": "Every ledgered raw class, keyed by the class name the plane declared ([`ClassUsage`]), with\nits count and its cost. Classes are disjoint; a plane's declared parent totals are not\nrepeated here. Absent when the row carries none.",
             "type": "object"
           },
-          "model": {
+          "member": {
+            "description": "The member of the plane's walk kind the row was ledgered under.",
             "type": "string"
           },
           "provider": {
@@ -6654,7 +6594,7 @@
             }
           },
           "spend_micros": {
-            "description": "Busbar's derived cost estimate in MICRO-units of the ABSTRACT cost unit (1e-6 unit -\ninteger math, sub-cent precise, no float drift), recomputed at read time from the counts x\nthe dated rate-card history (each row priced at the card in force at its own instant, plus\nthe flat per-request fee). A JSON integer, truncated toward zero from the exact sum of the\nrows this object covers (so the figures of `total`, `by_model[]` and `by_key[]` are each\ntruncated apart). Busbar attaches no currency - the rate card's numbers are whatever unit\nthe operator priced in; display/denomination is entirely the consumer's concern. A consumer\nwith its own per-model catalog recomputes from the raw token split instead.",
+            "description": "Busbar's derived cost estimate in MICRO-units of the ABSTRACT cost unit (1e-6 unit -\ninteger math, sub-cent precise, no float drift), recomputed at read time from the counts x\nthe dated rate-card history (each row priced at the card in force at its own instant, plus\nthe flat per-request fee). A JSON integer, truncated toward zero from the exact sum of the\nrows this object covers (so the figures of `total`, `by_member[]` and `by_key[]` are each\ntruncated apart). Busbar attaches no currency - the rate card's numbers are whatever unit\nthe operator priced in; display/denomination is entirely the consumer's concern. A consumer\nwith its own price catalog recomputes from the raw class counts instead.",
             "format": "int64",
             "type": "integer",
             "x-busbar-exact-number": {
@@ -6662,72 +6602,11 @@
               "integer_format": "int64",
               "representation": "json-integer-token"
             }
-          },
-          "tokens_cache_creation": {
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
-          },
-          "tokens_cache_read": {
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
-          },
-          "tokens_input": {
-            "description": "Uncached input tokens (normalized additive-cache convention).",
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
-          },
-          "tokens_output": {
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
           }
         },
         "required": [
-          "model",
+          "member",
           "provider",
-          "tokens_input",
-          "tokens_output",
-          "tokens_cache_read",
-          "tokens_cache_creation",
           "requests",
           "spend_micros"
         ],
@@ -9370,13 +9249,13 @@
         "type": "object"
       },
       "UsageBreakdown": {
-        "description": "The raw consumption counts + the derived spend estimate: the one shape shared by `total`,\n`by_model` rows, and `by_key` rows, so a consumer writes ONE aggregation reader.",
+        "description": "The raw consumption counts + the derived spend estimate: the one shape shared by `total`,\n`by_member` rows, and `by_key` rows, so a consumer writes ONE aggregation reader.\n\nThe four `tokens_*` members are read-path accounting only (the legacy ledger columns the\npricing reads, and their derived totals); they are never served. Every counted class,\nthose four included under their unit words, is served in `classes` (D3, D4b).",
         "properties": {
           "classes": {
             "additionalProperties": {
               "$ref": "#/components/schemas/ClassUsage"
             },
-            "description": "Every ledgered class outside the reserved token split, keyed by class name ([`ClassUsage`]).\nIncludes open classes from every provider and plane. Absent when the row carries none.",
+            "description": "Every ledgered raw class, keyed by the class name the plane declared ([`ClassUsage`]), with\nits count and its cost. Classes are disjoint; a plane's declared parent totals are not\nrepeated here. Absent when the row carries none.",
             "type": "object"
           },
           "requests": {
@@ -9390,7 +9269,7 @@
             }
           },
           "spend_micros": {
-            "description": "Busbar's derived cost estimate in MICRO-units of the ABSTRACT cost unit (1e-6 unit -\ninteger math, sub-cent precise, no float drift), recomputed at read time from the counts x\nthe dated rate-card history (each row priced at the card in force at its own instant, plus\nthe flat per-request fee). A JSON integer, truncated toward zero from the exact sum of the\nrows this object covers (so the figures of `total`, `by_model[]` and `by_key[]` are each\ntruncated apart). Busbar attaches no currency - the rate card's numbers are whatever unit\nthe operator priced in; display/denomination is entirely the consumer's concern. A consumer\nwith its own per-model catalog recomputes from the raw token split instead.",
+            "description": "Busbar's derived cost estimate in MICRO-units of the ABSTRACT cost unit (1e-6 unit -\ninteger math, sub-cent precise, no float drift), recomputed at read time from the counts x\nthe dated rate-card history (each row priced at the card in force at its own instant, plus\nthe flat per-request fee). A JSON integer, truncated toward zero from the exact sum of the\nrows this object covers (so the figures of `total`, `by_member[]` and `by_key[]` are each\ntruncated apart). Busbar attaches no currency - the rate card's numbers are whatever unit\nthe operator priced in; display/denomination is entirely the consumer's concern. A consumer\nwith its own price catalog recomputes from the raw class counts instead.",
             "format": "int64",
             "type": "integer",
             "x-busbar-exact-number": {
@@ -9398,70 +9277,9 @@
               "integer_format": "int64",
               "representation": "json-integer-token"
             }
-          },
-          "tokens_cache_creation": {
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
-          },
-          "tokens_cache_read": {
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
-          },
-          "tokens_input": {
-            "description": "Uncached input tokens (normalized additive-cache convention).",
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
-          },
-          "tokens_output": {
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
           }
         },
         "required": [
-          "tokens_input",
-          "tokens_output",
-          "tokens_cache_read",
-          "tokens_cache_creation",
           "requests",
           "spend_micros"
         ],
@@ -9481,20 +9299,20 @@
             }
           },
           "by_key": {
-            "description": "Per-key aggregation (same raw-split shape). CAPPED at the top 1000 rows by spend (the\nFinOps-relevant ordering); `by_key_truncated` says the cap fired, never a silent cut.",
+            "description": "Per-key aggregation (same class shape). CAPPED at the top 1000 rows by spend (the\nFinOps-relevant ordering); `by_key_truncated` says the cap fired, never a silent cut.",
             "items": {
               "$ref": "#/components/schemas/KeyUsageView"
             },
             "type": "array"
           },
           "by_key_truncated": {
-            "description": "True when `by_key` was truncated to the cap (a deployment with more active keys than the\ncap). `by_model` is never capped (bounded by the configured model fleet).",
+            "description": "True when `by_key` was truncated to the cap (a deployment with more active keys than the\ncap). `by_member` is never capped (bounded by the configured members).",
             "type": "boolean"
           },
-          "by_model": {
-            "description": "Per-(model, provider) aggregation: cost attribution by model (the FinOps unit).",
+          "by_member": {
+            "description": "Per-(member, provider) aggregation: cost attribution by the member of the plane's walk\nkind that served (the FinOps unit).",
             "items": {
-              "$ref": "#/components/schemas/ModelUsageView"
+              "$ref": "#/components/schemas/MemberUsageView"
             },
             "type": "array"
           },
@@ -9542,7 +9360,7 @@
           "currency",
           "rate_card_version",
           "total",
-          "by_model",
+          "by_member",
           "by_key",
           "by_key_truncated"
         ],
@@ -43814,7 +43632,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Metering: current UTC-day bucket ({window, as_of, currency, total, by_model, by_key}), raw token split + derived spend_micros",
+        "summary": "Metering: current UTC-day bucket ({window, as_of, currency, total, by_member, by_key}), raw class counts + derived spend_micros",
         "x-busbar-required-scope": "read-only",
         "x-busbar-verb": "get_usage"
       }
