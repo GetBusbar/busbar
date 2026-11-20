@@ -132,7 +132,16 @@ pub(super) async fn prepare_verified(
         .map(Arc::new);
     let owner = Arc::new(request.complete_unbilled(authorization)?);
     serve(
-        owner, seat, route_id, snapshot, withheld, principal, members, hooked,
+        owner,
+        seat,
+        route_id,
+        ServeParts {
+            snapshot,
+            withheld,
+            principal,
+            members,
+            hooked,
+        },
     )
     .await
 }
@@ -153,13 +162,15 @@ pub(super) async fn prepare_unverified(
         owner,
         seat,
         route_id,
-        snapshot,
-        withheld,
-        Principal::Anonymous,
-        Vec::new(),
-        // No caller is verified: there is no request to run a hook under, and a hook-bound
-        // route that admits such a caller is not mounted (`NativeDataRoute::hooks_run`).
-        None,
+        ServeParts {
+            snapshot,
+            withheld,
+            principal: Principal::Anonymous,
+            members: Vec::new(),
+            // No caller is verified: there is no request to run a hook under, and a hook-bound
+            // route that admits such a caller is not mounted (`NativeDataRoute::hooks_run`).
+            hooked: None,
+        },
     )
     .await
 }
@@ -181,13 +192,15 @@ pub(super) async fn serve_signed(
         owner,
         seat,
         route_id,
-        verified,
-        Arc::clone(route.withheld()),
-        Principal::Anonymous,
-        Vec::new(),
-        // A signed sender earns no key for a hook to select by: a hook-bound signed route is
-        // never mounted (`NativeSignedRoute::offered`), so no invocation is handed on.
-        None,
+        ServeParts {
+            snapshot: verified,
+            withheld: Arc::clone(route.withheld()),
+            principal: Principal::Anonymous,
+            members: Vec::new(),
+            // A signed sender earns no key for a hook to select by: a hook-bound signed route is
+            // never mounted (`NativeSignedRoute::offered`), so no invocation is handed on.
+            hooked: None,
+        },
     )
     .await
 }
@@ -206,16 +219,28 @@ fn refused(
     })
 }
 
-async fn serve(
-    owner: Arc<PhysicalUnbilledExecution>,
-    seat: PortSeat,
-    route: u32,
+/// What a request is served with besides its owner, seat and route.
+struct ServeParts {
     snapshot: Arc<busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot>,
     withheld: Arc<[Box<str>]>,
     principal: Principal,
     members: Vec<String>,
     hooked: Option<Arc<UnbilledInvocation>>,
+}
+
+async fn serve(
+    owner: Arc<PhysicalUnbilledExecution>,
+    seat: PortSeat,
+    route: u32,
+    parts: ServeParts,
 ) -> Result<UnbilledResponse, InputError> {
+    let ServeParts {
+        snapshot,
+        withheld,
+        principal,
+        members,
+        hooked,
+    } = parts;
     let binding = owner.binding().clone();
     let deadline = binding.deadline().ok_or(InputError::Invalid)?;
     let lease = snapshot.request().clone();
