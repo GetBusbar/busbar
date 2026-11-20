@@ -48,6 +48,7 @@ pub(super) fn caller<'a>(plugin: &'a str, name: &'a str, instance: u64) -> Calle
         deadline: std::time::Instant::now(),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }
