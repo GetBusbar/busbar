@@ -220,9 +220,10 @@ fn register_diagnostics() {
     root::linked::register_diagnostics(&LINKED);
 }
 
-/// The data-plane worker count, read once from what the operating system allows this process
-/// ([`config::sections::data_workers`]), so the bootstrap dispatcher, the control runtime and
-/// the data runtime agree on one number.
+/// The cores this process may use, read once from the operating system
+/// ([`config::sections::data_workers`]): the non-Unix control runtime's size, and the data-plane
+/// worker count when no launch variable and no `advanced.worker_threads` chooses one
+/// ([`config::sections::resolve_data_workers`]).
 static WORKERS: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(config::sections::data_workers);
 
