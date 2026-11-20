@@ -45,6 +45,18 @@ fn native(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> (RequestLease, http::Request<axum::body::Body>) {
+    native_from("192.0.2.7:50000", method, path, query, headers, body)
+}
+
+/// [`native`] from the socket peer `peer`.
+fn native_from(
+    peer: &str,
+    method: &str,
+    path: &str,
+    query: Option<&str>,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> (RequestLease, http::Request<axum::body::Body>) {
     let budget = ProcessAdmission::with_limits(4, 1 << 20, 0);
     let lease = budget
         .try_enter(AdmissionClass::Data)
@@ -61,7 +73,7 @@ fn native(
             query_present: query.is_some(),
             authority: "as.example.com",
             headers: fields.iter().copied(),
-            peer: "192.0.2.7:50000",
+            peer,
             tls_peer_cert: &[],
             body,
             now_s: 0,
@@ -324,6 +336,62 @@ async fn native_oauth_as_still_refuses_what_oauth_2_1_refuses() {
     assert_eq!(
         status, 400,
         "a scope over the ceiling is refused: {refused}"
+    );
+}
+
+/// #359 SEC-L7: registration is budgeted per source. One anonymous caller spending every
+/// registration it is allowed this minute must leave a caller at another address registering;
+/// one process-wide budget let any caller lock every legitimate client out of registration.
+#[tokio::test]
+async fn one_source_spending_its_registration_budget_leaves_another_source_registering() {
+    crate::testkit::install_test_seam();
+    let issuer = issuer().await;
+    let body = json::json!({
+        "redirect_uris": [REDIRECT_URI],
+        "token_endpoint_auth_method": "none",
+        "response_types": ["code"],
+        "grant_types": ["authorization_code"],
+        "client_name": "a client",
+    })
+    .to_string();
+    let register_from = |peer: &'static str| {
+        let issuer = &issuer;
+        let body = body.as_bytes();
+        async move {
+            served(
+                issuer,
+                native_from(
+                    peer,
+                    "POST",
+                    issuer.identity().register_path(),
+                    None,
+                    &[("content-type", "application/json")],
+                    body,
+                ),
+            )
+            .await
+        }
+    };
+
+    let mut admitted = 0_u32;
+    loop {
+        let (status, answer) = register_from("198.51.100.9:40000").await;
+        if status != 201 {
+            assert!(admitted > 0, "the first registration was refused: {answer}");
+            break;
+        }
+        admitted += 1;
+        assert!(
+            admitted <= 1000,
+            "one source registered 1000 clients without a refusal"
+        );
+    }
+
+    let (status, answer) = register_from("203.0.113.4:40000").await;
+    assert_eq!(
+        status, 201,
+        "after one source spent its budget ({admitted} registrations), a registration from \
+         another source was refused: {answer}"
     );
 }
 
