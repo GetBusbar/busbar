@@ -886,6 +886,52 @@ fn extend_sections(
         .collect())
 }
 
+/// Each of a plane's section pools against the registrations of every plane of this boot: a pool
+/// named like one of its own section's registrations, a member that is another plane's
+/// registration, or a member no registration of its section defines refuses the plane
+/// (BUSBAR-3127), naming it.
+///
+/// # Errors
+/// The first such pool, as above.
+fn judge_section_pools(
+    instance: &str,
+    upstreams: &BTreeMap<String, Arc<ConfiguredUpstreams>>,
+    sections: &BTreeMap<String, ConfiguredSectionPool>,
+) -> Result<(), String> {
+    let defines = |plane: &str, name: &str| {
+        upstreams
+            .get(plane)
+            .is_some_and(|table| table.names().any(|registered| registered == name))
+    };
+    for (name, configured) in sections {
+        let here = format!("{instance}: pool `{name}`");
+        if defines(instance, name) {
+            return Err(plane_pool_invalid(format!(
+                "{here}: `{name}` is also the name of a `{instance}:` registration; give the pool \
+                 its own name"
+            )));
+        }
+        for member in &configured.pool.members {
+            if defines(instance, member) {
+                continue;
+            }
+            let other = upstreams
+                .keys()
+                .find(|plane| plane.as_str() != instance && defines(plane, member));
+            return Err(plane_pool_invalid(match other {
+                Some(other) => format!(
+                    "{here}: member `{member}` is a registration of the `{other}:` section; a \
+                     pool may not straddle two planes"
+                ),
+                None => format!(
+                    "{here}: member `{member}` names no registration of the `{instance}:` section"
+                ),
+            }));
+        }
+    }
+    Ok(())
+}
+
 /// A section pool's listed member reads as the same registration target as on the seat's own
 /// registration walk. An unlisted pair is left to `registrations` (which refuses it).
 fn section_targets(
@@ -1357,6 +1403,7 @@ pub(crate) fn compose(
         .section_pools
         .get(instance)
         .map_or(&no_sections, |pools| pools.as_ref());
+    judge_section_pools(instance, &shared.upstreams, configured_sections)?;
     let sections = Arc::new(extend_sections(instance, &mut pool, configured_sections)?);
     // No kind is inferred, from the instance, the image or the seat carrying a catalog: the plane
     // states it. The kind this seat's walk judges a key under is the walk kind its routes' records
