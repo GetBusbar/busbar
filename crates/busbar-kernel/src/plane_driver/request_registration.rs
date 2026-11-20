@@ -73,8 +73,7 @@ impl RequestAllocation {
         if !routes.key_admits(&self.key, upstream) {
             return Err(AdmissionError::Scope);
         }
-        let mut receipt =
-            self.resolve(routes, RequestDomain::Named(upstream.into()), None)?;
+        let mut receipt = self.resolve(routes, RequestDomain::Named(upstream.into()), None)?;
         receipt.command = Some(SelectedCommand { definition });
         Ok(receipt)
     }
