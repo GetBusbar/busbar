@@ -786,7 +786,7 @@ async fn answer(
     let (head_tx, mut head_rx) = oneshot::channel();
     let (body_tx, body_rx) = mpsc::unbounded_channel();
     let status = Arc::new(AtomicU16::new(0));
-    let seen = route_seen();
+    let route_step = route_seen();
     let pipe = Counted {
         inner: Mutex::new(Some(Pipe {
             head: Mutex::new(Some(head_tx)),
@@ -794,7 +794,7 @@ async fn answer(
         })),
         status: Arc::clone(&status),
     };
-    let client = seeing(Arc::new(pipe), seen.as_ref());
+    let client = seeing(Arc::new(pipe), route_step.as_ref());
     let served_route = route.route;
     let (seat, route) = (seat.clone(), route.clone());
     // The session outlives this call when its reply streams, so it owns everything it borrows.
@@ -864,7 +864,7 @@ async fn answer(
     let wait = *retry_after.lock().unwrap_or_else(PoisonError::into_inner);
     retry_header(&mut response, wait);
     stamp_request_id(response.headers_mut(), unit_id);
-    stamp_route(response.headers_mut(), served_route, seen.as_deref());
+    stamp_route(response.headers_mut(), served_route, route_step.as_deref());
     response
 }
 
