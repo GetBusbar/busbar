@@ -266,6 +266,10 @@ where
     busbar_core_admin::install();
     // The operator credential's binding, installed as the production boot installs it.
     busbar_kernel::preflight::install_operator(root::auth_bindings::operator_binding());
+    // A present rate card is judged against what the admitted plane images declared they bill,
+    // as `main`'s `register_root` installs it: a card production refuses as incomplete never
+    // boots here.
+    busbar_kernel::config_validate::install_declared_units(root::migrate::declared_units);
     root::connector::install_io_reactor();
 
     let library = root::test_plugins::application_store_library();
