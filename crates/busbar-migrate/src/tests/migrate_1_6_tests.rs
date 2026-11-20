@@ -567,6 +567,34 @@ fn migrated_ttl_write_units_price_at_the_write_rate() {
     assert_eq!(billed(&before, &WRITE_1_5_5), 450_000);
 }
 
+/// UD-33: a 1.5.5 `advanced.worker_threads` is carried unchanged; the `0` 1.5.5 ignored is removed
+/// and reported, so 1.6.0 (which refuses 0) runs the default count as 1.5.5 did.
+#[test]
+fn worker_threads_is_carried_and_a_zero_is_removed() {
+    let (after, report) = passes("advanced:\n  worker_threads: 3\n", &facts()).unwrap();
+    assert_eq!(
+        after.at("advanced").at("worker_threads").as_u64(),
+        Some(3),
+        "{report:?}"
+    );
+    assert!(
+        !report.iter().any(|line| line.contains("worker_threads")),
+        "{report:?}"
+    );
+
+    let (after, report) = passes("advanced:\n  worker_threads: 0\n", &facts()).unwrap();
+    assert!(
+        after.at("advanced").get("worker_threads").is_none(),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .iter()
+            .any(|line| line.starts_with("advanced.worker_threads: 0 removed")),
+        "{report:?}"
+    );
+}
+
 /// RED before §C (#457): `route_policy: false` (no header, the 1.5.5 default) is dropped and
 /// reported; `server_timing` is kept.
 #[test]
