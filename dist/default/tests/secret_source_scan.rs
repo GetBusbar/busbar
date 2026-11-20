@@ -391,7 +391,7 @@ fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, Strin
                  resource: {{ authorization_servers: [\"http://127.0.0.1:{admin}\"] }}\n  \
                  servers:\n    s1:\n      command:\n        argv: [/bin/cat]\n        \
                  cwd: /tmp\n        pin: {{ mechanism: local_program, key: /bin/cat }}\n        \
-                 env: {{ TOKEN: {{ file: \"{path}\" }} }}\n"
+                 env: {{ TOKEN: {{ module: file, settings: {{ path: \"{path}\" }} }} }}\n"
             ),
         ),
         other => unreachable!("no member fixture for `{other}`"),
