@@ -39,8 +39,7 @@ pub mod verdicts;
 #[cfg(test)]
 use crate::off_path::auth::chain::admin_head;
 use crate::off_path::auth::chain::{
-    admin_door_of_key, admin_head_with, admin_key_principal, admin_keys_arm, admin_verbs_named,
-    module_scope_cap,
+    admin_door_from_bindings, admin_head_with, admin_keys_arm, module_scope_cap,
 };
 
 const AUTH_SCHEME_BEARER: &str = "bearer";
@@ -913,6 +912,31 @@ async fn run_admin_chain(
             }
         }
     }
+    // A credential core's own issuer issued is core's alone to judge and confers no admin authority:
+    // refused before any position is asked, so no operator instance is ever handed one.
+    if let Some(issuer) = app.issuer.as_ref() {
+        let judged = native_admin::issued_presented(issuer, method, headers);
+        let answer = if probe {
+            let mut judged = std::pin::pin!(judged);
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            match std::future::Future::poll(judged.as_mut(), &mut cx) {
+                std::task::Poll::Ready(answer) => Some(answer),
+                std::task::Poll::Pending => None,
+            }
+        } else {
+            tokio::time::timeout(ADMIN_ADMISSION_WAIT, judged)
+                .await
+                .ok()
+        };
+        match answer {
+            Some(native_admin::IssuedAtAdmin::NotIssued) => {}
+            Some(native_admin::IssuedAtAdmin::Issued) => return (ChainVerdict::Denied, None),
+            Some(native_admin::IssuedAtAdmin::Unavailable) | None => {
+                carried.no_verdict = true;
+                return (ChainVerdict::Denied, None);
+            }
+        }
+    }
     for name in &app.admin_chain {
         if name == crate::config::KEYS_MODULE {
             // Judged first, above the loop: a busbar-signed key is told by its prefix.
@@ -1325,7 +1349,7 @@ async fn judge_admin_chain(
     )
 }
 
-fn cap_admin_scope(
+pub(crate) fn cap_admin_scope(
     grants: busbar_contract::authz::Grants,
     cap: Option<busbar_contract::authz::Scope>,
 ) -> busbar_contract::authz::Grants {
@@ -1345,50 +1369,6 @@ fn admin_door_of(
         cap,
         crate::admin::seam::admin_verb_rung,
     )
-}
-
-fn admin_door_from_bindings(
-    bindings: &crate::config::RoleBindings,
-    operator: &Operator,
-    operator_principal: &str,
-    verdict: ChainVerdict,
-    cap: Option<busbar_contract::authz::Scope>,
-    rung_of: impl Fn(&str) -> Option<busbar_contract::authz::Scope>,
-) -> AdminDoor {
-    match verdict {
-        // No anonymous admin posture (ADMIN-API-1.6-ONE-MODEL §8.1): a verdict that identifies no
-        // one opens no admin door.
-        ChainVerdict::Open | ChainVerdict::Denied => AdminDoor::Denied,
-        ChainVerdict::Identified {
-            module,
-            principal,
-            resolved: Some(key),
-            ..
-        } if module == crate::config::KEYS_MODULE && key.admin.is_some() => {
-            admin_door_of_key(principal, &key, &rung_of)
-        }
-        ChainVerdict::Identified {
-            module, principal, ..
-        } => {
-            let grants = admin_scope_from_bindings(
-                bindings,
-                operator,
-                operator_principal,
-                Some(&module),
-                Some(&principal),
-            );
-            let rungs = cap_admin_scope(grants, cap);
-            let named = admin_verbs_named(bindings, &module, &principal, cap, &rung_of);
-            if named.is_empty() {
-                return AdminDoor::Identified(principal, rungs);
-            }
-
-            let reach = (named.iter())
-                .filter_map(|verb| rung_of(verb.as_str()))
-                .fold(rungs, busbar_contract::authz::Grants::with);
-            AdminDoor::Listed(principal, reach, VerbAllowList { rungs, named })
-        }
-    }
 }
 
 /// Who the admin chain says a request is, for `GET /whoami` (ADMIN-API r5 section 2.2): the door
@@ -1615,7 +1595,7 @@ async fn probe_admin_verdict_async(
     })
 }
 
-fn admin_scope_from_bindings(
+pub(crate) fn admin_scope_from_bindings(
     role_bindings: &crate::config::RoleBindings,
     operator: &Operator,
     operator_principal: &str,
@@ -1691,10 +1671,6 @@ fn admin_rejected_response(reason: &str) -> Response {
         HeaderValue::from_static("Bearer"),
     );
     response
-}
-
-fn forbidden_response(needed: busbar_contract::authz::Scope, verb: Option<&str>) -> Response {
-    crate::admin::gate::scope_insufficient_for(needed.as_str(), verb)
 }
 
 /// The admin door's 429: `rate_limited` (BUSBAR-8108) with the REAL time until the source's oldest
@@ -2505,7 +2481,7 @@ async fn auth_middleware_held(
                 diag_debug!(ADMIN_FORBIDDEN_SUPPRESSED, principal = %actor, path = %path, required = %required.as_str(),
                     "admin request forbidden (audit suppressed: already recorded this window)");
             }
-            return Err(forbidden_response(
+            return Err(crate::cold::auth::chain::admin_forbidden(
                 required,
                 crate::admin::seam::admin_verb_at(req.method().as_str(), path),
             ));
