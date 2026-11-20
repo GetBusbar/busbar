@@ -194,6 +194,12 @@ struct Shared<'a, F: FarEnd> {
     log: Option<AttemptLog>,
 }
 
+impl<F: FarEnd> Drop for Shared<'_, F> {
+    fn drop(&mut self) {
+        self.end_walk();
+    }
+}
+
 /// The member a pick put in hand, as its attempt records it.
 struct Picked {
     lane: Box<str>,
@@ -202,6 +208,16 @@ struct Picked {
 }
 
 impl<F: FarEnd> Shared<'_, F> {
+    /// The walk is over: the attempt it left open ends ([`AttemptTiming`]'s drop judges how), and
+    /// the unit's summary lists every attempt it made.
+    fn end_walk(&mut self) {
+        drop(self.attempt.take());
+        if let Some(log) = &self.log {
+            let pool = self.names.with(|(_, pool)| pool.clone());
+            super::timing::summary(self.unit, pool.as_str(), log);
+        }
+    }
+
     /// Whether an attempt's span or its note records anything (below the hot-path level with the
     /// summary off, no clock is read for an attempt).
     fn recording(&self) -> bool {
