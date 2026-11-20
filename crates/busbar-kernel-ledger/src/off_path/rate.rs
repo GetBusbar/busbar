@@ -140,7 +140,10 @@ impl RateCard {
         let planes = by_plane
             .into_iter()
             .map(|(plane, (named, cells))| {
-                (plane.to_string(), RateCard::from_cells(cells, 0).naming(named))
+                (
+                    plane.to_string(),
+                    RateCard::from_cells(cells, 0).naming(named),
+                )
             })
             .collect();
         card.planes = planes;

@@ -273,35 +273,36 @@ impl MintPolicy {
         let ttl =
             apply_mint_ttl_ceiling(req.requested_ttl_secs, req.explicit_ttl, effective_max_ttl)?;
 
-        if capped(pick_pools) {
-            match req.requested_pools {
-                None => {
-                    return Err(
-                        crate::cold::governance::runtime::mint_policy_all_pools_refusal(&union(
-                            pick_pools,
-                        )),
-                    );
-                }
-                Some(requested) => {
-                    if let Some(bad) = requested
-                        .iter()
-                        .filter(|s| s.kind == "pool")
-                        .find(|s| !held_allows(pick_pools, &s.value))
-                    {
-                        return Err(crate::cold::governance::runtime::mint_policy_pool_refusal(
-                            &bad.value,
-                            &union(pick_pools),
-                        ));
-                    }
-                }
-            }
-
-            if req.grants_other_kinds {
+        // Grants, every kind alike: capped only when every held ceiling caps grants. Then the mint
+        // must name its scopes, each of a kind some held ceiling names, with a value one of them
+        // lists under that kind.
+        if any_held && self.held(req.roles).all(RoleCeiling::caps_grants) {
+            let Some(requested) = req.requested_pools else {
                 return Err(
-                    crate::cold::governance::runtime::mint_policy_other_kinds_refusal(&union(
-                        pick_pools,
+                    crate::cold::governance::runtime::mint_policy_all_grants_refusal(&union(
+                        Pick::Grants,
                     )),
                 );
+            };
+            for scope in requested {
+                let kind = scope.kind.as_str();
+                if !self.held(req.roles).any(|c| c.cap(kind).is_some()) {
+                    return Err(crate::cold::governance::runtime::mint_policy_kind_refusal(
+                        kind,
+                        &union(Pick::Grants),
+                    ));
+                }
+                let allowed = self.held(req.roles).any(|c| {
+                    c.cap(kind)
+                        .is_some_and(|list| list.iter().any(|a| *a == scope.value))
+                });
+                if !allowed {
+                    return Err(crate::cold::governance::runtime::mint_policy_value_refusal(
+                        kind,
+                        &scope.value,
+                        &union(Pick::Kind(kind)),
+                    ));
+                }
             }
         }
 
@@ -314,10 +315,17 @@ impl MintPolicy {
                     ));
                 }
             }
-            if capped(pick_modes) && !held_allows(pick_modes, mode) {
+            let modes_capped =
+                any_held && self.held(req.roles).all(|c| c.binding_modes.is_some());
+            let held_allows = self.held(req.roles).any(|c| {
+                c.binding_modes
+                    .as_ref()
+                    .is_some_and(|list| list.iter().any(|a| a == mode))
+            });
+            if modes_capped && !held_allows {
                 return Err(crate::cold::governance::runtime::mint_policy_mode_refusal(
                     mode,
-                    &union(pick_modes),
+                    &union(Pick::Modes),
                 ));
             }
         }
