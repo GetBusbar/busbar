@@ -133,7 +133,7 @@ impl NativeFixture {
             )
             .await
             .expect("mint a data key");
-        secret.expose(&busbar_kernel::seal::lend()).to_string()
+        secret.expose(&busbar_kernel::seal::lend()).as_str().to_owned()
     }
 }
 
