@@ -8,8 +8,8 @@
 use std::sync::Arc;
 
 use crate::auth::route_record::{
-    header_value, quotable_url, wire, CallerState, Money, NoPublicUrl, RouteClass, RouteRecord,
-    Scope, Who, CHALLENGE_PUBLIC_URL,
+    header_value, quotable_url, wire, CallerState, Charges, Money, NoPublicUrl, RouteClass,
+    RouteRecord, Scope, Who, CHALLENGE_PUBLIC_URL,
 };
 
 impl Scope {
@@ -114,6 +114,7 @@ impl RouteRecord {
             },
             scope_stated: true,
             money,
+            charges: Charges::Every,
             caller_state,
         })
     }
