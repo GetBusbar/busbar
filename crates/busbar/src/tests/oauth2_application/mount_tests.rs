@@ -180,18 +180,20 @@ async fn the_fapi2_posture_adds_exactly_the_par_endpoint() {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let baseline = application(None, None).await;
     let without = served_paths(&baseline);
-    let plain_app = application(Some(&cfg()), Some(&baseline)).await;
+    let plain_app = application(Some(deployed(&cfg())), Some(&baseline)).await;
     let plain = served_paths(&plain_app);
 
     let mut block = cfg();
     block.fapi2 = true;
-    let fapi2 = served_paths(application(Some(&block), Some(&plain_app)).await.as_ref());
+    let fapi2 = served_paths(
+        application(Some(deployed(&block)), Some(&plain_app))
+            .await
+            .as_ref(),
+    );
 
     let added: std::collections::BTreeSet<String> = fapi2.difference(&without).cloned().collect();
     let expected: std::collections::BTreeSet<String> =
-        inventory(&AsIdentity::from_cfg(&block).expect("valid"))
-            .into_iter()
-            .collect();
+        inventory(&identity(&block)).into_iter().collect();
     assert_eq!(
         added, expected,
         "under `fapi2: true` the routes `oauth_as:` adds must still be exactly the inventory"
