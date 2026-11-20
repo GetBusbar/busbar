@@ -476,14 +476,8 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
         );
     }
     // Every network member here is http(s): its own need and its WebSocket spelling's.
-    assert_eq!(
-        table.declared.lock().unwrap().len(),
-        2 * pool.members.len()
-    );
-    assert_eq!(
-        table.anchored.lock().unwrap().len(),
-        2 * pool.members.len()
-    );
+    assert_eq!(table.declared.lock().unwrap().len(), 2 * pool.members.len());
+    assert_eq!(table.anchored.lock().unwrap().len(), 2 * pool.members.len());
 }
 
 #[tokio::test]
@@ -1347,7 +1341,10 @@ fn a_failover_pool_needs_two_members() {
 fn a_malformed_pools_block_under_any_plane_section_is_refused() {
     for instance in ["mcp", "a2a"] {
         for (pools, said) in [
-            ("[a, b]", format!("{instance}.pools: must be a map of named pools")),
+            (
+                "[a, b]",
+                format!("{instance}.pools: must be a map of named pools"),
+            ),
             (
                 "{ p: { members: not-a-list } }",
                 format!("{instance}.pools.p: `members` must be a list"),
@@ -1360,7 +1357,10 @@ fn a_malformed_pools_block_under_any_plane_section_is_refused() {
                 "{ p: { members: [a, b], unknown_knob: 1 } }",
                 format!("{instance}.pools.p: unknown field `unknown_knob`"),
             ),
-            ("{ p: [a, b] }", format!("{instance}.pools.p: a pool must be a map")),
+            (
+                "{ p: [a, b] }",
+                format!("{instance}.pools.p: a pool must be a map"),
+            ),
             (
                 "{ p: { members: [a, b], member_granted: maybe } }",
                 format!("{instance}.pools.p: `member_granted` must be true or false"),
@@ -1470,7 +1470,9 @@ async fn a_tool_pool_member_that_names_no_server_is_refused() {
     };
     assert!(
         refused.starts_with("BUSBAR-3127: ")
-            && refused.contains("mcp.pools.search: member `ghost` names no registration of the `mcp:` section"),
+            && refused.contains(
+                "mcp.pools.search: member `ghost` names no registration of the `mcp:` section"
+            ),
         "{refused}"
     );
     assert!(table.declared.lock().unwrap().is_empty());

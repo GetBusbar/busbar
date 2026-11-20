@@ -50,19 +50,37 @@ pub struct TokenClaims {
     /// data plane.
     #[serde(default, rename = "a", skip_serializing_if = "Option::is_none")]
     pub aud: Option<String>,
-    /// The OAuth CLIENT id this token was minted through (wire name `cid`), for per-client
-    /// attribution. HOW MUCH THAT ATTRIBUTION IS WORTH DEPENDS ON THE CLIENT CLASS, and an audit
-    /// reader has to be told which: a CONFIDENTIAL client authenticated to the authorization
-    /// server, so its `cid` is cryptographically attributable; a PUBLIC (PKCE-only) client did
-    /// not, so its `cid` is self-asserted and names only who the client SAID it was. Carried,
-    /// never an admission input on the data plane — which is exactly why the weaker of the two
-    /// classes is tolerable here and would not be in an authorization decision.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cid: Option<String>,
+    /// WHERE this token was minted (wire name `mv`): the issuing auth instance and the opaque
+    /// client reference that instance attributes the mint to, for per-client attribution. Core
+    /// never reads meaning into either value: how much the client reference is worth is the
+    /// issuing instance's to state. Carried, never an admission input.
+    #[serde(default, rename = "mv", skip_serializing_if = "Option::is_none")]
+    pub minted_via: Option<MintedVia>,
     /// The TICKET id (wire name `t`), 1.6.0: present only on a host-minted ticket, naming the record
     /// stored beside it and the single-use claim its admission spends. `None` on every key.
     #[serde(default, rename = "t", skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+}
+
+/// The `mv` claim: the auth instance that issued a token and the opaque client reference it
+/// names. Both are opaque to core.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MintedVia {
+    /// The issuing auth instance (its `identity-providers` name).
+    #[serde(rename = "i")]
+    pub issuer: String,
+    /// The client reference the issuing instance attributes the mint to.
+    #[serde(rename = "c")]
+    pub client: String,
+}
+
+/// A borrowed [`MintedVia`], as a mint signs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MintedViaRef<'a> {
+    #[serde(rename = "i")]
+    pub issuer: &'a str,
+    #[serde(rename = "c")]
+    pub client: &'a str,
 }
 
 /// A verify failure. Every arm rejects fail-closed; the distinctions exist for the AUDIT log /
