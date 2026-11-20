@@ -690,6 +690,25 @@ impl DeliveryLedger {
         }
     }
 
+    /// [`Self::give`] for every run of one turn ([`Self::answer`], then [`Self::answer_next`]), in
+    /// the order they were placed: the connection is given them in one write. `tail(run, i)` = the
+    /// bytes of the `WIRE_PART` at index `i` of that run's answer. No byte is copied.
+    pub(crate) fn give_runs<'s, 'a: 's>(
+        &'s mut self,
+        runs: &[&Checked],
+        tail: impl Fn(usize, usize) -> &'a [u8],
+    ) -> Giving<'s> {
+        let mut pieces = smallvec::SmallVec::new();
+        for (run, checked) in runs.iter().enumerate() {
+            pieces.extend(self.wire.written(checked, |index| tail(run, index)));
+        }
+        Giving {
+            pieces,
+            written: &mut self.written,
+            queued: self.queued,
+        }
+    }
+
     /// A write to the connection failed (or ran out of time): the rest of its run is not given, and
     /// nothing more is placed. The session wipes its buffer; the verdicts come with
     /// [`Self::retire`].
