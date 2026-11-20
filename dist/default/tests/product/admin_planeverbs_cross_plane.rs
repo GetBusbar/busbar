@@ -9,7 +9,8 @@ fn register_planes() {
 /// frozen. The planes declare them natively (`ROUTE_ADMIN`, answered by `port_admin` through
 /// core-admin's fallback); the door-era `PlaneDecl::admin_routes` hook that listed them is gone
 /// (695b0f9cb6), so the frozen table itself is what the admission gate is held to.
-const ADMIN_VERBS: [(&str, &str, &str); 5] = [
+const ADMIN_VERBS: [(&str, &str, &str); 6] = [
+    ("GET", "/health", "ReadOnly"),
     ("GET", "/tools/{name}/changes", "ReadOnly"),
     ("GET", "/tools/{name}/health", "ReadOnly"),
     ("POST", "/agents/{name}/approve", "Full"),

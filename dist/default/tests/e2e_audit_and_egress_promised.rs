@@ -1141,6 +1141,15 @@ mod e2e_audit_and_egress_promised {
                 "a hook without the prompt grant was sent the prompt:\n{}",
                 String::from_utf8_lossy(payload)
             );
+            // docs/hooks.md:234-239: "never caller identity" unless `user: ro` (the key's id/name).
+            for witness in [key.id.as_bytes(), b"c32-caller".as_slice()] {
+                assert_eq!(
+                    secret_run_in(payload, witness),
+                    None,
+                    "a hook without the user grant was sent the caller's identity:\n{}",
+                    String::from_utf8_lossy(payload)
+                );
+            }
         }
         // The control: the same far end reads a whole payload, and the grant is what adds the prompt.
         assert!(
