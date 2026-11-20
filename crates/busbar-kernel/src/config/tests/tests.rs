@@ -1661,12 +1661,6 @@ pools:
         l.max_honored_retry_after_secs,
         DEFAULT_MAX_HONORED_RETRY_AFTER_SECS
     );
-    assert_eq!(l.default_max_tokens, DEFAULT_DEFAULT_MAX_TOKENS);
-    assert_eq!(
-        l.default_max_tokens,
-        crate::config::limits::DEFAULT_MAX_TOKENS
-    );
-
     assert_eq!(l.key_gauge_limit, DEFAULT_KEY_GAUGE_LIMIT);
     assert_eq!(l.usage_flush_interval_ms, DEFAULT_USAGE_FLUSH_INTERVAL_MS);
     assert_eq!(l.default_probe_interval_secs, DEFAULT_PROBE_INTERVAL_SECS);
@@ -2875,14 +2869,14 @@ fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
         error.to_string(),
         "bogus_key: unknown field `bogus_key`, expected one of `config_version`, `listen`, \
          `public_url`, `tls`, `listen_insecure_transport`, \
-         `admin_listen`, `config`, `providers_file`, `oauth_as`, `admin_tls`, \
+         `admin_listen`, `config`, `providers_file`, `log`, `oauth_as`, `admin_tls`, \
          `admin_listen_insecure_transport`, \
          `admin_require_mtls`, `auth`, `identity-providers`, `providers`, \
          `hooks`, `groups`, `store`, \
          `secrets`, `advanced`, `shutdown`, `client_address`, `outbound`, `export`, `plugins`, \
          `security`, `limits`, `health`, `routing`, \
-         `telemetry`, `records`, `audit`. `bogus_key` is not a core section and no admitted \
-         plane answers to it; plane sections are: (none) at line 3 column 1"
+         `telemetry`, `records`, `audit`, `trust`. `bogus_key` is not a core section and no \
+         admitted plane answers to it; plane sections are: (none) at line 2 column 1"
     );
     {
         let field = "oauth_as";

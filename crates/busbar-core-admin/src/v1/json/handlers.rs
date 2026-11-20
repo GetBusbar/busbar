@@ -2805,8 +2805,6 @@ fn reload_to_apply_fields(req: &busbar_kernel::config::overlay::RootSettings) ->
             tls_handshake_timeout_secs: _,
             request_body_read_timeout_secs: _,
             max_honored_retry_after_secs: _,
-            default_max_tokens: _,
-            reasoning_effort_budgets: _,
         } = limits;
         push(
             upstream_request_timeout_secs.is_some(),

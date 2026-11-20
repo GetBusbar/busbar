@@ -794,9 +794,11 @@ mod tests {
                 .as_deref(),
             Some("/limits/request_body_max_bytes")
         );
-        assert!(shadowed_path(&doc, &edit("/limits/default_max_tokens"))
-            .unwrap()
-            .is_none());
+        assert!(
+            shadowed_path(&doc, &edit("/limits/upstream_request_timeout_secs"))
+                .unwrap()
+                .is_none()
+        );
         assert!(shadowed_path(&doc, &edit("/providers/new/timeout"))
             .unwrap()
             .is_none());
