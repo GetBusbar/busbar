@@ -594,7 +594,8 @@ impl ClientProducer {
 }
 
 impl ClientPipe {
-    pub(super) fn open(source: StorageSource) -> (Self, ClientProducer) {
+    /// `fault`: how the plane whose session writes to this pipe is charged ([`plane_fault`]).
+    pub(super) fn open(source: StorageSource, fault: PlaneFault) -> (Self, ClientProducer) {
         let (head_tx, head) = oneshot::channel();
         let (body_tx, body) = mpsc::channel(1);
         let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -606,6 +607,7 @@ impl ClientPipe {
                 trailers: false,
             }),
             ended: ended.clone(),
+            fault,
         });
         (
             Self {
