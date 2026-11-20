@@ -2,50 +2,41 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! A plane instance's counterparties as core admits them into the seats' trust book (IF §12.10 TRUST_APPROVAL,
-//! §12.14): each configured upstream with the operator's approval `trust.<plane instance>.<upstream>` (core's
-//! top-level `trust:`, `config::TrustApprovals`), or with nothing approved. Generic: core names no plane and no
-//! mechanism; the approval's root is opaque public material the kernel verifies signatures with.
+//! §12.14): each configured upstream with the operator's approval `trust.<section key>.<upstream>` (core's
+//! top-level `trust:`, read once into `config::min3::Min3Config::trust`), or with nothing approved. Generic: core
+//! names no plane and no mechanism; the approval's root is opaque public material the kernel verifies signatures
+//! with.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use busbar_contract::yaml::Value;
 use busbar_kernel::trust::plane_book;
 use busbar_kernel::trust::section::TrustEntry;
 
-/// Each configured upstream of plane instance `instance` as a counterparty: with its approval when `approvals`
-/// (the instance's `trust.<instance>` mapping) holds one, read by [`plane_book::approval_entry`] (its refusal
-/// verbatim), and nothing approved ([`plane_book::unapproved`]) otherwise. An approval naming an upstream the
-/// instance does not configure refuses the generation: an approval never stands for a counterparty that is not
-/// there. The approval itself is never logged.
+/// Each configured upstream of the plane instance written under section key `section` as a counterparty: with its
+/// approval when `approvals` (the section's `trust.<section>` entries, already read by
+/// [`plane_book::approval_entry`]) holds one, and nothing approved ([`plane_book::unapproved`]) otherwise. An
+/// approval naming an upstream the instance does not configure refuses the generation: an approval never stands
+/// for a counterparty that is not there. The approval itself is never logged.
 pub(crate) fn counterparties<'a>(
-    instance: &str,
+    section: &str,
     upstreams: impl IntoIterator<Item = &'a str>,
-    approvals: Option<&BTreeMap<String, Value>>,
+    approvals: Option<&BTreeMap<String, TrustEntry>>,
 ) -> Result<Vec<(String, TrustEntry)>, String> {
     let configured: BTreeSet<&str> = upstreams.into_iter().collect();
-    let mut out = Vec::with_capacity(configured.len());
-    if let Some(approvals) = approvals {
-        if let Some(stray) = approvals
+    if let Some(stray) = approvals.and_then(|approvals| {
+        approvals
             .keys()
             .find(|upstream| !configured.contains(upstream.as_str()))
-        {
-            return Err(format!(
-                "`trust.{instance}.{stray}`: plane `{instance}` configures no upstream `{stray}`; a trust \
-                 approval belongs to one of the instance's configured upstreams"
-            ));
-        }
+    }) {
+        return Err(format!(
+            "`trust.{section}.{stray}`: plane `{section}` configures no upstream `{stray}`; a trust \
+             approval belongs to one of the instance's configured upstreams"
+        ));
     }
+    let mut out = Vec::with_capacity(configured.len());
     for upstream in configured {
         match approvals.and_then(|approvals| approvals.get(upstream)) {
-            Some(written) => {
-                let at = format!("trust.{instance}.{upstream}");
-                let value = busbar_contract::json::to_value(written)
-                    .map_err(|_| format!("`{at}` is not a trust approval"))?;
-                out.push((
-                    upstream.to_owned(),
-                    plane_book::approval_entry(&at, &value)?,
-                ));
-            }
+            Some(entry) => out.push((upstream.to_owned(), entry.clone())),
             None => out.extend(plane_book::unapproved([upstream])),
         }
     }

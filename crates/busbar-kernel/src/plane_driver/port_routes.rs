@@ -112,6 +112,9 @@ pub enum RouteRefused {
     AdminRate { pattern: Box<str> },
     /// More than one ROUTE_LINE route.
     TwoLines,
+    /// Two routes of one mounted surface that the core router cannot both mount: it would panic at
+    /// mount. Both patterns, as the plane declared them.
+    Conflict { first: Box<str>, second: Box<str> },
 }
 
 impl std::fmt::Display for RouteRefused {
@@ -137,6 +140,10 @@ impl std::fmt::Display for RouteRefused {
                  only `config`, on a mutating operation of one of the plane's admin routes"
             ),
             Self::TwoLines => f.write_str("more than one line route"),
+            Self::Conflict { first, second } => write!(
+                f,
+                "route pattern {first} conflicts with {second}: the router cannot mount both"
+            ),
         }
     }
 }
@@ -259,10 +266,73 @@ pub fn plan(
     if any_admin && admin_openapi.is_none() {
         return Err(RouteRefused::AdminWithoutOpenapi);
     }
+    refuse_conflicts(table.data.iter().chain(&table.upgrade))?;
+    refuse_conflicts(table.admin.iter())?;
     table.admin_rates = declared_rates(&table.admin, admin_openapi)?;
     declare_stated_kinds(&table);
     declare_checked_kinds(port.checked_kinds());
     Ok(table)
+}
+
+/// Refuses a surface whose routes the router cannot all mount, so the mount never panics. The
+/// router (matchit) holds one path tree. Walking two patterns segment by segment, equal literals
+/// continue, and differing literals, or a literal beside a parameter or catch-all (a literal wins),
+/// diverge without conflict; two parameters of different names, a parameter beside a catch-all, or
+/// two catch-alls conflict. One pattern declared twice is a conflict only when the routes share a
+/// method (distinct methods merge on one path).
+fn refuse_conflicts<'a>(mounted: impl Iterator<Item = &'a Mounted>) -> Result<(), RouteRefused> {
+    let seen: Vec<&Mounted> = mounted.collect();
+    for (i, a) in seen.iter().enumerate() {
+        for b in &seen[i + 1..] {
+            let clash = if a.pattern == b.pattern {
+                a.methods & b.methods != 0
+            } else {
+                patterns_conflict(&a.pattern, &b.pattern)
+            };
+            if clash {
+                return Err(RouteRefused::Conflict {
+                    first: a.pattern.clone(),
+                    second: b.pattern.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether two distinct route patterns collide in the router's path tree (see [`refuse_conflicts`]).
+fn patterns_conflict(a: &str, b: &str) -> bool {
+    enum Seg<'s> {
+        Literal(&'s str),
+        Param(&'s str),
+        CatchAll,
+    }
+    fn seg(s: &str) -> Seg<'_> {
+        if s.starts_with("{*") && s.ends_with('}') {
+            Seg::CatchAll
+        } else if s.starts_with('{') && s.ends_with('}') {
+            Seg::Param(s)
+        } else {
+            Seg::Literal(s)
+        }
+    }
+    for (x, y) in a.split('/').zip(b.split('/')) {
+        match (seg(x), seg(y)) {
+            (Seg::Literal(p), Seg::Literal(q)) => {
+                if p != q {
+                    return false;
+                }
+            }
+            (Seg::Literal(_), _) | (_, Seg::Literal(_)) => return false,
+            (Seg::Param(p), Seg::Param(q)) => {
+                if p != q {
+                    return true;
+                }
+            }
+            _ => return true,
+        }
+    }
+    false
 }
 
 /// The budget class each of `admin`'s operations declares in the plane's admin fragment `openapi`

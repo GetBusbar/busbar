@@ -45,16 +45,74 @@ pub struct Min3Config {
     /// operator's explicit effective chain of one plane route, by (plane instance, route id), in the
     /// order written. Checked against the opened auth instances where routes are assembled.
     pub route_auth_instances: RouteAuthInstances,
+    /// `<plane instance>.routes.<id>.audience` (D6, DESIGN-REFINE §17): the RFC 8707 resource a route is
+    /// bound to, by (plane instance, route id); the only place core reads a plane's audience from. A
+    /// plane's migrate states an older audience word here (plane-mcp: the 1.5.5 `mcp.canonical_uri`).
+    pub route_audiences: RouteAudiences,
+    /// The top-level `trust:` approvals (IF §12.10 TRUST_APPROVAL, §12.14), each read by the one reader of an
+    /// approval ([`crate::trust::plane_book::approval_entry`]): by plane section key, then configured upstream.
+    /// What the boot admits each plane instance's counterparties with. Public material, never logged.
+    pub trust: TrustEntries,
+}
+
+/// `trust.<section key>.<upstream>` approvals, judged.
+pub type TrustEntries = BTreeMap<String, BTreeMap<String, crate::trust::section::TrustEntry>>;
+
+/// `trust.<section>`'s approvals as the document carries them, each read by
+/// [`crate::trust::plane_book::approval_entry`] (its refusal verbatim).
+///
+/// # Errors
+/// The first approval the reader refuses.
+pub fn trust_entries(
+    section: &str,
+    approvals: &BTreeMap<String, YamlValue>,
+) -> Result<BTreeMap<String, crate::trust::section::TrustEntry>, String> {
+    approvals
+        .iter()
+        .map(|(upstream, written)| {
+            let at = format!("trust.{section}.{upstream}");
+            let value =
+                json::to_value(written).map_err(|_| format!("`{at}` is not a trust approval"))?;
+            Ok((
+                upstream.clone(),
+                crate::trust::plane_book::approval_entry(&at, &value)?,
+            ))
+        })
+        .collect()
+}
+
+fn parse_trust(deploy: &DeployCfg) -> Result<TrustEntries, Vec<String>> {
+    let mut out = TrustEntries::new();
+    let mut refused = Vec::new();
+    for (section, approvals) in &deploy.trust {
+        match trust_entries(section, approvals) {
+            Ok(entries) => {
+                out.insert(section.clone(), entries);
+            }
+            Err(why) => refused.push(why),
+        }
+    }
+    if refused.is_empty() {
+        Ok(out)
+    } else {
+        Err(refused)
+    }
 }
 
 /// `routes.<id>.auth_instances` by (plane instance name, route id).
 pub type RouteAuthInstances = BTreeMap<(Box<str>, u32), Vec<Box<str>>>;
 
-/// One `routes.<id>` entry as written: only `auth_instances` is core's today.
+/// `routes.<id>.audience` by (plane instance name, route id).
+pub type RouteAudiences = BTreeMap<(Box<str>, u32), Box<str>>;
+
+/// One `routes.<id>` entry as written: core's two route keys, each optional.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RouteKeys {
-    auth_instances: Vec<String>,
+    #[serde(default)]
+    auth_instances: Option<Vec<String>>,
+    #[serde(default)]
+    audience: Option<String>,
 }
 
 /// The top-level key plane instance `instance`'s section is written under (its root term, DESIGN-REFINE
@@ -67,11 +125,17 @@ fn section_key<'a>(deploy: &'a DeployCfg, instance: &'a str) -> &'a str {
 }
 
 /// Parses every plane section's lifted `routes` ([`super::DeployCfg::plane_routes`]): a map of route id
-/// (a decimal route number) to `{ auth_instances: [<auth instance name>, ...] }`, at least one name, no
-/// repeats. Whether each name is an opened auth instance that reads the route's credential header is
-/// judged where the routes are assembled, against the instances actually opened.
-fn parse_route_auth_instances(deploy: &DeployCfg) -> Result<RouteAuthInstances, Vec<String>> {
+/// (a decimal route number) to `{ auth_instances: [<auth instance name>, ...], audience: <uri> }`, each
+/// key optional. A written `auth_instances` names at least one instance, no repeats; whether each name is
+/// an opened auth instance that reads the route's credential header is judged where the routes are
+/// assembled, against the instances actually opened. A written `audience` is an RFC 8707 resource
+/// indicator ([`super::prepass::is_resource_indicator`]): an audience no token can name is refused, never
+/// served unbound.
+fn parse_plane_routes(
+    deploy: &DeployCfg,
+) -> Result<(RouteAuthInstances, RouteAudiences), Vec<String>> {
     let mut out = RouteAuthInstances::new();
+    let mut audiences = RouteAudiences::new();
     let mut refused = Vec::new();
     for (plane, written) in &deploy.plane_routes {
         // A refusal names the path the operator wrote: the plane's section key.
@@ -89,8 +153,21 @@ fn parse_route_auth_instances(deploy: &DeployCfg) -> Result<RouteAuthInstances, 
                 refused.push(format!("{key}.routes.{id}: a route id is a route number"));
                 continue;
             };
-            let mut names: Vec<Box<str>> = Vec::with_capacity(keys.auth_instances.len());
-            for name in keys.auth_instances {
+            if let Some(audience) = keys.audience {
+                if super::prepass::is_resource_indicator(&audience) {
+                    audiences.insert((plane.as_str().into(), route), audience.into_boxed_str());
+                } else {
+                    refused.push(format!(
+                        "{key}.routes.{id}.audience must be an absolute http(s) URI naming a host, \
+                         with no fragment (RFC 8707 section 2)"
+                    ));
+                }
+            }
+            let Some(written) = keys.auth_instances else {
+                continue;
+            };
+            let mut names: Vec<Box<str>> = Vec::with_capacity(written.len());
+            for name in written {
                 if names.iter().any(|known| **known == *name) {
                     refused.push(format!(
                         "{key}.routes.{id}.auth_instances names '{name}' twice"
@@ -107,7 +184,7 @@ fn parse_route_auth_instances(deploy: &DeployCfg) -> Result<RouteAuthInstances, 
         }
     }
     if refused.is_empty() {
-        Ok(out)
+        Ok((out, audiences))
     } else {
         Err(refused)
     }
@@ -124,6 +201,8 @@ impl Default for Min3Config {
             provisioning: BTreeMap::new(),
             insecure_transport: BTreeMap::new(),
             route_auth_instances: BTreeMap::new(),
+            route_audiences: BTreeMap::new(),
+            trust: BTreeMap::new(),
         }
     }
 }
@@ -227,7 +306,8 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
     let insecure_transport = kept(parse_insecure_transport(deploy), &mut refused);
     let provisioning = kept(parse_provisioning(deploy), &mut refused);
     let issued_kinds = kept(parse_issued_kinds(deploy), &mut refused);
-    let route_auth_instances = kept(parse_route_auth_instances(deploy), &mut refused);
+    let (route_auth_instances, route_audiences) = kept(parse_plane_routes(deploy), &mut refused);
+    let trust = kept(parse_trust(deploy), &mut refused);
     let outbound = kept(
         deploy
             .auth
@@ -271,6 +351,8 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
         provisioning,
         insecure_transport,
         route_auth_instances,
+        route_audiences,
+        trust,
     })
 }
 
