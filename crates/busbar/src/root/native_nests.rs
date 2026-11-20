@@ -47,25 +47,35 @@ pub(crate) struct GrantSeat<'a> {
     pub(crate) walk: Option<&'a dyn PortUpstream>,
 }
 
-/// The generation's serving planes, as [`busbar_kernel::hook_child::ServingPlanes`] reads them.
+/// The generation's serving planes, as [`busbar_kernel::hook_child::check_grant`] reads them.
 struct ServedPlanes<'a> {
     nests: &'a NativeNests,
     seats: &'a [GrantSeat<'a>],
 }
 
-impl busbar_kernel::hook_child::ServingPlanes for ServedPlanes<'_> {
-    fn declares_term(&self, term: &str) -> bool {
-        self.seats.iter().any(|seat| seat.term == term)
-    }
-
-    fn routes_serving(&self, term: &str, operation: &str, target: &str, member: &str) -> Vec<bool> {
-        self.nests
-            .selected(operation, target)
-            .and_then(|(seat, _)| self.seats.get(seat))
-            .filter(|seat| seat.term == term)
-            .map(|seat| seat.walk.is_some_and(|walk| walk.reaches_member(member)))
-            .into_iter()
-            .collect()
+impl ServedPlanes<'_> {
+    /// What these planes declare for `grant`: whether a seat's plane is written under its root
+    /// term, and, for the one route this table selects for its operation and target (when that
+    /// route is the named plane's own), whether the route's walk reaches its bound member.
+    fn served(
+        &self,
+        grant: &busbar_kernel::hook_child::Grant,
+    ) -> busbar_kernel::hook_child::ServedGrant {
+        let term = grant.plane.as_str();
+        busbar_kernel::hook_child::ServedGrant {
+            declares_term: self.seats.iter().any(|seat| seat.term == term),
+            routes: self
+                .nests
+                .selected(&grant.operation, &grant.target)
+                .and_then(|(seat, _)| self.seats.get(seat))
+                .filter(|seat| seat.term == term)
+                .map(|seat| {
+                    seat.walk
+                        .is_some_and(|walk| walk.reaches_member(&grant.target_binding))
+                })
+                .into_iter()
+                .collect(),
+        }
     }
 }
 
@@ -98,7 +108,7 @@ impl NativeNests {
         grants.sort_unstable_by(|a, b| a.0.cmp(b.0));
         let planes = ServedPlanes { nests: self, seats };
         for (hook, grant) in grants {
-            busbar_kernel::hook_child::check_grant(hook, grant, &planes)?;
+            busbar_kernel::hook_child::check_grant(hook, grant, &planes.served(grant))?;
         }
         Ok(())
     }
