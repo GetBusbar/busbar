@@ -123,3 +123,17 @@ fn a_narrowed_key_loses_a_single_member_walk_on_the_current_check() {
         "a later FORWARD may not move the unit to another walk"
     );
 }
+
+/// Whether a seat routes at all is read off the one walk, not off a model catalog: a seat whose walk
+/// holds a registered member routes, one with no walk does not.
+#[test]
+fn a_seat_routes_when_its_one_walk_holds_a_member() {
+    assert!(section_routes("pool").walks_any_member());
+    let upstreams = table(&[definition("m1", false)]);
+    let registration = Arc::new(SeatPool::of("seat", &upstreams).unwrap());
+    let registered = RequestRoutes::new("seat", None, None, Some(registration)).unwrap();
+    assert!(registered.walks_any_member());
+    assert!(!RequestRoutes::new("seat", None, None, None)
+        .unwrap()
+        .walks_any_member());
+}
