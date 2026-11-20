@@ -3,21 +3,6 @@
 
 //! process: stub.
 
-/// The other addresses a name resolved to (not the one the dial pinned, none the node itself):
-/// collected once per judged dial, when its answer arrives.
-pub(crate) fn also_reachable(
-    at: std::net::SocketAddr,
-    addrs: &[std::net::IpAddr],
-    mut reachable: impl FnMut(std::net::SocketAddr) -> bool,
-) -> Vec<std::net::SocketAddr> {
-    addrs
-        .iter()
-        .map(|ip| std::net::SocketAddr::new(*ip, at.port()))
-        .filter(|a| *a != at)
-        .filter(|a| reachable(*a))
-        .collect()
-}
-
 /// THE PROCESS'S CONNECTOR, judging every dial through `dest` (re-exported as
 /// `process::build_with_secrets`). Boot only: its one production caller is the root's
 /// `connector::boot`, run once as the process starts; the others are test rigs. No request path
