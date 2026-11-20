@@ -1259,7 +1259,9 @@ impl PortUpstream for PortEgress {
             let make = |wants: &Wants, receipt: Option<&RequestPoolReceipt>| {
                 self.far_end(&facts, wants, receipt)
             };
-            let mut walk = EgressWalk::new(&make, &token, self.targets());
+            let mut walk = EgressWalk::new(&make, &token, self.targets())
+                .unit(facts.unit.get())
+                .deadline(facts.deadline);
             if let Some(pending) = &facts.pending {
                 walk = walk
                     .pending(Arc::clone(pending))
