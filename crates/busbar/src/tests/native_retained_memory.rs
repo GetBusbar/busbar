@@ -188,13 +188,19 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
     let started = std::time::Instant::now();
     let mut flushed = None;
     let mut cursor = None;
+    // The heap each step left behind over the loop: the unit checkpoint pass, the retirement pulse.
+    let (mut by_flush, mut by_drive) = (0i128, 0i128);
     let settled = tokio::time::timeout(SETTLE, async {
         while fixture.node.native_pending() != 0
             || fixture.node.terminal_pending() != 0
             || governance.has_unsettled_persistence()
         {
+            let at = live_heap();
             flushed = governance.flush_unit_checkpoints().await.err();
+            let flushed_at = live_heap();
             fixture.node.drive_native(&mut cursor).await;
+            by_flush += flushed_at - at;
+            by_drive += live_heap() - flushed_at;
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -214,7 +220,7 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
         format!(
         "settled: {settled} in {:?}, installed {}, lacking [terminal, line, journal, checkpoint, \
          fee, notary, physical] {:?}, terminal {}, open {}, journal {}, unsettled {}, last flush \
-         error {flushed:?}, live tasks {}, upstream connections {} accepted, {} open, recovery held {recovery:?}",
+         error {flushed:?}, live tasks {}, upstream connections {} accepted, {} open, recovery held {recovery:?}, heap left by the checkpoint pass {by_flush} B, by the retirement pulse {by_drive} B",
         started.elapsed(),
         fixture.node.native_pending(),
         fixture.node.native_join_census(),
