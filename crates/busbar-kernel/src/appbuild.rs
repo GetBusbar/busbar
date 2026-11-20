@@ -1605,6 +1605,52 @@ fn fetch_plugins(
     Ok(())
 }
 
+/// Every provider credential the configuration deploys resolves before anything serves, fail-closed
+/// (docs/configuration.md `api_key`, BUSBAR-8020). The set is the one `--validate` judges (its secret
+/// walk names each as `providers.<name>.api_key`): every deployed provider, whichever block uses it,
+/// a root model or a plane block. Keyed on the providers, never on which block names them, so a
+/// provider only a plane block uses is refused here exactly as `--validate` refuses it. Names are
+/// visited in order, so the first refusal is the same on every run.
+///
+/// # Errors
+/// The first provider whose `api_key` does not resolve, by name and reference, never its value.
+fn provider_credentials_resolve(
+    providers: &config::ResolvedProviders,
+    secret_resolver: &config::secret::SecretResolver,
+) -> Result<(), String> {
+    let mut names: Vec<&String> = providers.keys().collect();
+    names.sort();
+    for name in names {
+        let api_key = &providers[name].api_key;
+        if api_key.is_none() {
+            continue;
+        }
+        secret_resolver
+            .resolve_string_at_config(
+                api_key,
+                &busbar_contract::config_time::ConfigScope::config_time(),
+            )
+            .map_err(|e| {
+                diag_error!(
+                    PROVIDER_API_KEY_UNRESOLVABLE,
+                    provider = %name,
+                    reference = %api_key.describe(),
+                    "provider api_key did not resolve: {e}"
+                );
+                crate::diagnostics::coded(
+                    &PROVIDER_API_KEY_UNRESOLVABLE,
+                    format!(
+                        "provider '{name}' api_key ({}) did not resolve: {e}. A provider \
+                         credential that cannot resolve refuses boot; if this upstream takes \
+                         NO credential (a local ollama / vLLM), declare it: `api_key: none`",
+                        api_key.describe()
+                    ),
+                )
+            })?;
+    }
+    Ok(())
+}
+
 #[cold]
 #[inline(never)]
 pub async fn build_app_from_config(
@@ -1886,9 +1932,6 @@ async fn build_app_native(
     let mut lane_provider_cfgs: Vec<&config::ResolvedProvider> = Vec::new();
     let mut by_model = HashMap::new();
 
-    let mut resolved_providers: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
-
     let cost = crate::cost::CostModel::resolve_parts(
         cfg.rate_card.as_ref(),
         cfg.per_request_fee,
@@ -1918,6 +1961,8 @@ async fn build_app_native(
         .map(|(listener, _)| listener.setting)
         .collect();
 
+    provider_credentials_resolve(&cfg.providers, &secret_resolver)?;
+
     let llm_configured = !cfg.providers.is_empty() || !cfg.models.is_empty();
     let mut sorted_models: Vec<_> = cfg.models.into_iter().collect();
     sorted_models.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1929,28 +1974,6 @@ async fn build_app_native(
             ));
         };
 
-        if resolved_providers.insert(mc.provider.clone()) && !provider_cfg.api_key.is_none() {
-            secret_resolver
-                .resolve_string_at_config(
-                    &provider_cfg.api_key,
-                    &busbar_contract::config_time::ConfigScope::config_time(),
-                )
-                .map_err(|e| {
-                    diag_error!(
-                        PROVIDER_API_KEY_UNRESOLVABLE,
-                        provider = %mc.provider,
-                        reference = %provider_cfg.api_key.describe(),
-                        "provider api_key did not resolve: {e}"
-                    );
-                    format!(
-                        "provider '{}' api_key ({}) did not resolve: {e}. A provider \
-                         credential that cannot resolve refuses boot; if this upstream takes \
-                         NO credential (a local ollama / vLLM), declare it: `api_key: none`",
-                        mc.provider,
-                        provider_cfg.api_key.describe()
-                    )
-                })?;
-        }
         let limited = mc.max_requests >= 0;
 
         let max_concurrent = mc
