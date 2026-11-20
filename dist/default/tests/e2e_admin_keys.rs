@@ -180,6 +180,39 @@ fn a_minted_full_admin_key_is_served_on_the_admin_listener_until_revoked() {
         made.status,
         made.text()
     );
+    // GROUP-CREATE-PANIC: a config-plane write with the admin key, a group create, is served 201
+    // (published as a fresh generation, never a panic), and the key is still served after it.
+    let group = json!({ "name": "connector-group", "config": {} }).to_string();
+    let created = answered(
+        &node,
+        "POST",
+        "/api/v1/admin/groups",
+        &key.token,
+        &[],
+        group.as_bytes(),
+        "a group create with the admin key",
+    );
+    assert_eq!(
+        created.status,
+        201,
+        "a group create with the full admin key is served: {}",
+        created.text()
+    );
+    let after = answered(
+        &node,
+        "GET",
+        "/api/v1/admin/groups/connector-group",
+        &key.token,
+        &[],
+        b"",
+        "a group read with the admin key after the create",
+    );
+    assert_eq!(
+        after.status,
+        200,
+        "the admin key reads the created group: {}",
+        after.text()
+    );
 
     let revoked = node.operator(
         "POST",
