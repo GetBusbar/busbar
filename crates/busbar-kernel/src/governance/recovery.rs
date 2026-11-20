@@ -38,104 +38,7 @@ pub struct RecoveryEvent {
     pub payload: Vec<u8>,
 }
 
-/// Per-opened-Store persistence. A repeated operation/revision must name exactly
-#[async_trait::async_trait]
-pub trait RecoverySink: Send + Sync {
-    async fn persist(&self, event: &RecoveryEvent) -> Result<(), RecoveryError>;
-    async fn replay(&self) -> Result<Vec<RecoveryEvent>, RecoveryError>;
-
-    /// One keep phase of a flush pass (SHUTDOWN-HANG F3.1): a result per event, in order, so one
-    /// failure never fails its siblings. The default persists each event alone.
-    async fn persist_batch(&self, events: &[RecoveryEvent]) -> Vec<Result<(), RecoveryError>> {
-        let mut out = Vec::with_capacity(events.len());
-        for event in events {
-            out.push(self.persist(event).await);
-        }
-        out
-    }
-
-    /// The operation is settled in this process: drop the evidence carried for its own originals
-    /// (SHUTDOWN-HANG F1). Nothing is written.
-    fn release(&self, _operation_id: [u8; 16]) {}
-
-    /// Return one bounded summary per operation only AFTER verifying its complete
-    async fn replay_selections(&self) -> Result<Vec<RecoverySelection>, RecoveryError> {
-        summarize_recovery_chains(self.replay().await?)
-    }
-
-    /// Confirm exact membership in the CURRENT selected predecessor chain. An
-    async fn verify_checkpoint(&self, event: &RecoveryEvent) -> Result<(), RecoveryError> {
-        let events = self.replay().await?;
-        let present = events.iter().any(|selected| selected == event);
-        summarize_recovery_chains(events)?;
-        if present {
-            Ok(())
-        } else {
-            Err(RecoveryError::Conflict(
-                "recovery checkpoint is not in current selected ancestry".into(),
-            ))
-        }
-    }
-
-    /// Confirm exact selected ancestry AND current ownership by this sink. The
-    async fn confirm_owned_checkpoint(&self, event: &RecoveryEvent) -> Result<(), RecoveryError> {
-        let events = self.replay().await?;
-        let present = events.iter().any(|selected| selected == event);
-        summarize_recovery_chains(events)?;
-        if present {
-            Ok(())
-        } else {
-            Err(RecoveryError::Conflict(
-                "recovery checkpoint is not in currently owned selected ancestry".into(),
-            ))
-        }
-    }
-
-    /// Adopt through the same full ancestry proof, retaining only its verified
-    async fn adopt_verdict_selection(
-        &self,
-        resolution: &RecoveryResolution,
-        transitions: &[RecoveryEvent],
-    ) -> Result<RecoverySelection, RecoveryError> {
-        let mut selections =
-            summarize_recovery_chains(self.adopt_verdict(resolution, transitions).await?)?;
-        if selections.len() != 1 {
-            return Err(RecoveryError::Invalid(
-                "adoption must select exactly one operation".into(),
-            ));
-        }
-        let selection = selections.pop().expect("one verified operation");
-        if selection.selected.operation_id != resolution.operation_id {
-            return Err(RecoveryError::Invalid(
-                "adoption selected another operation".into(),
-            ));
-        }
-        Ok(selection)
-    }
-
-    /// Foreign custody is visible without granting this process any write or send authority.
-    async fn inspect_foreign(&self) -> Result<Vec<RecoveryInspection>, RecoveryError> {
-        Ok(Vec::new())
-    }
-
-    /// Verify a child's immutable origin against the parent's currently selected
-    async fn verify_origin(&self, _event: &RecoveryEvent) -> Result<(), RecoveryError> {
-        Err(RecoveryError::Unavailable(
-            "recovery Store cannot verify external child origin".into(),
-        ))
-    }
-
-    /// Select a fully journaled, audited ownership handover in one exact head CAS.
-    async fn adopt_verdict(
-        &self,
-        _resolution: &RecoveryResolution,
-        _transitions: &[RecoveryEvent],
-    ) -> Result<Vec<RecoveryEvent>, RecoveryError> {
-        Err(RecoveryError::Unavailable(
-            "recovery Store does not support audited foreign custody adoption".into(),
-        ))
-    }
-}
+pub use crate::off_path::governance::recovery::RecoverySink;
 
 /// A summary issued only after the sink has verified the full CURRENT selected
 /// predecessor chain. Keeping its endpoints does not replace that Store proof.
@@ -161,12 +64,6 @@ impl RecoverySelection {
         }
         Ok(())
     }
-}
-
-fn summarize_recovery_chains(
-    events: Vec<RecoveryEvent>,
-) -> Result<Vec<RecoverySelection>, RecoveryError> {
-    crate::off_path::governance::runtime::recovery_summarize_chains(events)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,7 +125,7 @@ impl std::fmt::Display for RecoveryError {
 impl std::error::Error for RecoveryError {}
 
 impl RecoveryResolution {
-    pub(super) fn validate_quiescence(&self) -> Result<(), RecoveryError> {
+    pub(crate) fn validate_quiescence(&self) -> Result<(), RecoveryError> {
         if !self.sender_quiesced || !self.backend_quiesced {
             return Err(RecoveryError::Invalid(
                 "recovery verdict requires explicit sender and backend quiescence attestations"
@@ -239,37 +136,52 @@ impl RecoveryResolution {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static FINGERPRINTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Recovery event fingerprints computed on this thread (SPEED-USAGECUST count tests).
+#[cfg(test)]
+pub(crate) fn fingerprints_on_this_thread() -> u64 {
+    FINGERPRINTS.with(std::cell::Cell::get)
+}
+
 impl RecoveryEvent {
     pub fn fingerprint(&self) -> Result<[u8; 32], RecoveryError> {
-        let mut digest = crate::hashing::Sha256::new();
-        digest.update(b"busbar.usage-recovery.event.v1\0");
-        busbar_contract::json::to_writer(super::DigestWriter(&mut digest), self).map_err(
-            |error| {
-                super::rendered_error(
-                    RecoveryError::Invalid,
-                    format_args!("invalid recovery event: {error}"),
-                )
-            },
-        )?;
-        Ok(digest.finalize())
+        #[cfg(test)]
+        FINGERPRINTS.with(|count| count.set(count.get().wrapping_add(1)));
+        // Each payload byte is written as at most three digits and a comma.
+        super::json_digest(
+            b"busbar.usage-recovery.event.v1\0",
+            self,
+            self.payload.len().saturating_mul(4),
+        )
+        .map_err(|error| {
+            super::rendered_error(
+                RecoveryError::Invalid,
+                format_args!("invalid recovery event: {error}"),
+            )
+        })
     }
 
-    pub(super) fn checkpoint(
+    pub(crate) fn checkpoint(
         &self,
         state: RecoveryState,
         payload: Vec<u8>,
     ) -> Result<Self, RecoveryError> {
+        let digest = self.fingerprint()?;
         let next = Self {
             revision: self
                 .revision
                 .checked_add(1)
                 .ok_or_else(|| RecoveryError::Invalid("recovery revision exhausted".into()))?,
-            previous_event: Some(self.fingerprint()?),
+            previous_event: Some(digest),
             state,
             payload,
             ..self.clone()
         };
-        next.follows(Some(self))?;
+        RecoveryLink::from_event(&next).follows_digested(self, digest)?;
         Ok(next)
     }
 
@@ -305,7 +217,6 @@ impl RecoveryLink {
     }
 
     pub fn follows(&self, previous: Option<&RecoveryEvent>) -> Result<(), RecoveryError> {
-        let invalid = || RecoveryError::Invalid("invalid recovery transition chain".into());
         let Some(previous) = previous else {
             return if self.revision == 0
                 && self.previous_event.is_none()
@@ -313,15 +224,28 @@ impl RecoveryLink {
             {
                 Ok(())
             } else {
-                Err(invalid())
+                Err(RecoveryError::Invalid(
+                    "invalid recovery transition chain".into(),
+                ))
             };
         };
+        self.follows_digested(previous, previous.fingerprint()?)
+    }
+
+    /// [`Self::follows`] a previous event whose fingerprint the caller already holds (`digest`
+    /// is `previous.fingerprint()`, proved where the caller took it).
+    pub fn follows_digested(
+        &self,
+        previous: &RecoveryEvent,
+        digest: [u8; 32],
+    ) -> Result<(), RecoveryError> {
+        let invalid = || RecoveryError::Invalid("invalid recovery transition chain".into());
         if self.operation_id != previous.operation_id
             || self.kind != previous.kind
             || self.body_fingerprint != previous.body_fingerprint
             || self.first_sent_at_ms != previous.first_sent_at_ms
             || previous.revision.checked_add(1) != Some(self.revision)
-            || self.previous_event != Some(previous.fingerprint()?)
+            || self.previous_event != Some(digest)
         {
             return Err(invalid());
         }
@@ -344,9 +268,9 @@ impl RecoveryLink {
 /// In-memory selection mirrors the Store's selected predecessor chains. A pending
 /// candidate is retained even when persistence returns an ambiguous error.
 #[derive(Default)]
-pub(super) struct RecoveryBook {
-    sink: std::sync::OnceLock<std::sync::Arc<dyn RecoverySink>>,
-    entries: std::sync::Mutex<std::collections::BTreeMap<[u8; 16], RecoveryEntry>>,
+pub(crate) struct RecoveryBook {
+    pub(crate) sink: std::sync::OnceLock<std::sync::Arc<dyn RecoverySink>>,
+    pub(crate) entries: std::sync::Mutex<std::collections::BTreeMap<[u8; 16], RecoveryEntry>>,
     attaching: super::BudgetFlushRunner,
     selection_epoch: std::sync::atomic::AtomicU64,
 }
@@ -408,7 +332,7 @@ impl RecoveryEntry {
 }
 
 impl RecoveryBook {
-    pub(super) fn attached(&self) -> bool {
+    pub(crate) fn attached(&self) -> bool {
         self.sink.get().is_some()
     }
 
@@ -420,7 +344,10 @@ impl RecoveryBook {
             .and_then(|entry| entry.selected.clone())
     }
 
-    async fn replay(&self, sink: std::sync::Arc<dyn RecoverySink>) -> Result<(), RecoveryError> {
+    pub(crate) async fn replay(
+        &self,
+        sink: std::sync::Arc<dyn RecoverySink>,
+    ) -> Result<(), RecoveryError> {
         let _attaching = self
             .attaching
             .enter(false)
@@ -487,27 +414,35 @@ impl RecoveryBook {
     ) -> Result<RecoveryEvent, RecoveryError> {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         let entry = entries.entry(operation_id).or_default();
+        // The selected event is fingerprinted once: its digest names it in the new event and
+        // proves the new event follows it.
+        let previous = entry
+            .selected
+            .as_ref()
+            .map(|selected| selected.fingerprint().map(|digest| (selected, digest)))
+            .transpose()?;
         let event = RecoveryEvent {
             operation_id,
-            revision: match entry.selected.as_ref() {
-                Some(previous) => previous
+            revision: match previous {
+                Some((previous, _)) => previous
                     .revision
                     .checked_add(1)
                     .ok_or_else(|| RecoveryError::Invalid("recovery revision exhausted".into()))?,
                 None => 0,
             },
-            previous_event: entry
-                .selected
-                .as_ref()
-                .map(RecoveryEvent::fingerprint)
-                .transpose()?,
+            previous_event: previous.map(|(_, digest)| digest),
             kind,
             body_fingerprint,
             state,
             first_sent_at_ms,
             payload,
         };
-        event.follows(entry.selected.as_ref())?;
+        match previous {
+            Some((previous, digest)) => {
+                RecoveryLink::from_event(&event).follows_digested(previous, digest)?
+            }
+            None => event.follows(None)?,
+        }
         if event.revision == 0 && event.first_sent_at_ms.is_some() {
             entry.sent_here = true;
         }
@@ -523,7 +458,7 @@ impl RecoveryBook {
         Ok(event)
     }
 
-    async fn keep(&self, event: &RecoveryEvent) -> Result<(), RecoveryError> {
+    pub(crate) async fn keep(&self, event: &RecoveryEvent) -> Result<(), RecoveryError> {
         let sink = self
             .sink
             .get()
@@ -539,77 +474,9 @@ impl RecoveryBook {
         self.kept(&**sink, event)
     }
 
-    /// Several operations' keeps in one sink call (SHUTDOWN-HANG F3.1 `keep_batch`): per event the
-    /// same bookkeeping as `keep`, and a busy runner fails only its own event. A batch of one is
-    /// `keep`. The answers are the store's error type, rendered once where each failure arises.
-    async fn keep_batch(&self, events: &[RecoveryEvent]) -> Vec<super::RecordStoreResult<()>> {
-        use crate::governance::store_error;
-        if let [event] = events {
-            return vec![self.keep(event).await.map_err(store_error)];
-        }
-        let missing = || store_error("recovery keep batch result missing");
-        let Some(sink) = self.sink.get() else {
-            return events
-                .iter()
-                .map(|_| Err(store_error("recovery Store is not attached")))
-                .collect();
-        };
-        let mut out: Vec<Option<super::RecordStoreResult<()>>> = Vec::with_capacity(events.len());
-        out.resize_with(events.len(), || None);
-        let mut runners = Vec::with_capacity(events.len());
-        let mut admitted_at = Vec::with_capacity(events.len());
-        for (at, event) in events.iter().enumerate() {
-            if events[..at]
-                .iter()
-                .any(|earlier| earlier.operation_id == event.operation_id)
-            {
-                out[at] = Some(Err(store_error(
-                    "a recovery operation repeats in one keep batch",
-                )));
-                continue;
-            }
-            match self.admit(event) {
-                Ok(Some(runner)) => {
-                    runners.push(runner);
-                    admitted_at.push(at);
-                }
-                Ok(None) => out[at] = Some(Ok(())),
-                Err(why) => out[at] = Some(Err(store_error(why))),
-            }
-        }
-        // The guards borrow `runners`, declared before them, so they drop first.
-        let mut running = Vec::with_capacity(runners.len());
-        let mut admitted = Vec::with_capacity(runners.len());
-        let mut members = Vec::with_capacity(runners.len());
-        for (runner, at) in runners.iter().zip(admitted_at) {
-            match runner.try_enter() {
-                Ok(guard) => {
-                    running.push(guard);
-                    admitted.push(events[at].clone());
-                    members.push(at);
-                }
-                Err(reason) => out[at] = Some(Err(store_error(reason))),
-            }
-        }
-        if !admitted.is_empty() {
-            let mut results = sink.persist_batch(&admitted).await.into_iter();
-            for at in members {
-                out[at] = Some(match results.next() {
-                    Some(Ok(())) => self.kept(&**sink, &events[at]).map_err(store_error),
-                    Some(Err(why)) => Err(store_error(why)),
-                    None => Err(missing()),
-                });
-            }
-        }
-        drop(running);
-        out.into_iter()
-            .map(|answer| answer.unwrap_or_else(|| Err(missing())))
-            .collect()
-    }
-
     /// `keep`'s bookkeeping before the sink call: `None` when the event is already selected with
     /// nothing pending, else the runner that serialises this operation's keeps.
-    fn admit(
+    pub(crate) fn admit(
         &self,
         event: &RecoveryEvent,
     ) -> Result<Option<std::sync::Arc<super::BudgetFlushRunner>>, RecoveryError> {
@@ -644,7 +511,11 @@ impl RecoveryBook {
     /// `keep`'s bookkeeping after the sink selected `event`. A Settled selection releases the
     /// evidence the sink carried for the operation's own originals (SHUTDOWN-HANG F1): no later
     /// write of this operation needs it, and a cold verification still proves its chain.
-    fn kept(&self, sink: &dyn RecoverySink, event: &RecoveryEvent) -> Result<(), RecoveryError> {
+    pub(crate) fn kept(
+        &self,
+        sink: &dyn RecoverySink,
+        event: &RecoveryEvent,
+    ) -> Result<(), RecoveryError> {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         let entry = entries.get_mut(&event.operation_id).ok_or_else(|| {
             RecoveryError::Conflict("recovery candidate changed during persistence".into())
@@ -696,7 +567,7 @@ impl RecoveryItem {
 
 /// A borrowed administrative view; every mutation is driven by the owning GovState.
 pub struct RecoveryAdmin<'a> {
-    governance: &'a super::GovState,
+    pub(crate) governance: &'a super::GovState,
 }
 
 impl RecoveryAdmin<'_> {
@@ -958,28 +829,6 @@ impl RecoveryAdmin<'_> {
                 RecoveryError::Unavailable("adopted recovery selection disappeared".into())
             })
     }
-
-    pub async fn list(
-        &self,
-        after: Option<[u8; 16]>,
-        limit: usize,
-    ) -> Result<Vec<RecoveryItem>, RecoveryError> {
-        if limit == 0 || limit > 1001 {
-            return Err(RecoveryError::Invalid(
-                "recovery list limit must be 1..=1001".into(),
-            ));
-        }
-        if !self.governance.recovery_book.attached() {
-            return Err(RecoveryError::Unavailable(
-                "recovery Store is not attached".into(),
-            ));
-        }
-        let local = self.governance.selected_recovery_events();
-        let foreign = self.governance.inspect_foreign_recovery().await?;
-        Ok(crate::off_path::governance::runtime::recovery_list_page(
-            local, foreign, after, limit,
-        ))
-    }
 }
 
 impl super::GovState {
@@ -993,7 +842,7 @@ impl super::GovState {
         crate::off_path::governance::runtime::recovery_custody_counts(entries.values())
     }
 
-    pub(super) fn has_unsettled_recovery(&self) -> bool {
+    pub(crate) fn has_unsettled_recovery(&self) -> bool {
         self.recovery_book.attaching.is_running()
             || crate::off_path::governance::runtime::recovery_any_unsettled(
                 self.recovery_book
@@ -1005,7 +854,7 @@ impl super::GovState {
     }
     /// A terminal unit can outlive an ACK when its named checkpoint deletion was interrupted.
     /// Reload that exact receipt even when ordinary settled-root pruning dropped its RAM cache.
-    pub(super) async fn restore_unit_terminal_receipt(
+    pub(crate) async fn restore_unit_terminal_receipt(
         &self,
         initial: &RecoveryEvent,
     ) -> super::RecordStoreResult<()> {
@@ -1077,52 +926,18 @@ impl super::GovState {
         Ok(())
     }
 
-    pub async fn attach_recovery_sink(
-        &self,
-        sink: std::sync::Arc<dyn RecoverySink>,
-    ) -> super::RecordStoreResult<()> {
-        self.recovery_book
-            .replay(sink)
-            .await
-            .map_err(crate::governance::store_error)?;
-        for event in self.selected_recovery_events() {
-            self.validate_recovery_origin(&event).await?;
-            match event.kind {
-                RecoveryKind::Correction => self.restore_correction_recovery(&event)?,
-                RecoveryKind::Usage | RecoveryKind::Metering => {
-                    self.restore_raw_recovery(&event)?
-                }
-            }
-        }
-
-        for event in self.selected_recovery_events() {
-            self.forget_confirmed_recovery(event.operation_id);
-        }
-        Ok(())
-    }
-
     pub fn recovery(&self) -> RecoveryAdmin<'_> {
         RecoveryAdmin { governance: self }
     }
 
-    pub(super) fn recovery_enabled(&self) -> bool {
+    pub(crate) fn recovery_enabled(&self) -> bool {
         self.recovery_book.attached()
     }
 
-    pub(super) fn recovery_selection_epoch(&self) -> u64 {
+    pub(crate) fn recovery_selection_epoch(&self) -> u64 {
         self.recovery_book
             .selection_epoch
             .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    pub(super) fn selected_recovery_events(&self) -> Vec<RecoveryEvent> {
-        crate::off_path::governance::runtime::recovery_selected_events(
-            self.recovery_book
-                .entries
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .values(),
-        )
     }
 
     /// State that an operation was sent from this process (its age is not kept: no rule reads it).
@@ -1142,7 +957,7 @@ impl super::GovState {
     /// Whether this process sent the operation, so it may resend it: its slot is held until it
     /// settles, however long ago it was sent. After a restart the send is unknown here and the
     /// operation lands unknown (a fact about custody, not a time rule).
-    pub(super) fn recovery_sent_here(&self, operation_id: [u8; 16]) -> bool {
+    pub(crate) fn recovery_sent_here(&self, operation_id: [u8; 16]) -> bool {
         self.recovery_book
             .entries
             .lock()
@@ -1151,7 +966,7 @@ impl super::GovState {
             .is_some_and(|entry| entry.sent_here)
     }
 
-    pub(super) async fn confirm_pending_recovery(
+    pub(crate) async fn confirm_pending_recovery(
         &self,
         operation_id: [u8; 16],
     ) -> super::RecordStoreResult<()> {
@@ -1162,7 +977,7 @@ impl super::GovState {
     }
 
     /// The immutable candidate this operation still awaits selection for, if any.
-    pub(super) fn pending_recovery_event(&self, operation_id: [u8; 16]) -> Option<RecoveryEvent> {
+    pub(crate) fn pending_recovery_event(&self, operation_id: [u8; 16]) -> Option<RecoveryEvent> {
         self.recovery_book
             .entries
             .lock()
@@ -1206,7 +1021,7 @@ impl super::GovState {
         }
     }
 
-    pub(super) fn forget_confirmed_recovery(&self, operation_id: [u8; 16]) {
+    pub(crate) fn forget_confirmed_recovery(&self, operation_id: [u8; 16]) {
         let mut entries = self
             .recovery_book
             .entries
@@ -1240,7 +1055,7 @@ impl super::GovState {
             .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
-    pub(super) async fn verify_external_recovery_origin(
+    pub(crate) async fn verify_external_recovery_origin(
         &self,
         event: &RecoveryEvent,
     ) -> super::RecordStoreResult<()> {
@@ -1303,7 +1118,7 @@ impl super::GovState {
         Ok(())
     }
 
-    pub(super) async fn inspect_foreign_recovery(
+    pub(crate) async fn inspect_foreign_recovery(
         &self,
     ) -> Result<Vec<RecoveryInspection>, RecoveryError> {
         self.recovery_book
@@ -1373,7 +1188,7 @@ impl super::GovState {
         }
     }
 
-    pub(super) async fn foreign_recovery_receipt(
+    pub(crate) async fn foreign_recovery_receipt(
         &self,
         operation_id: [u8; 16],
     ) -> Result<Option<RecoveryEvent>, RecoveryError> {
@@ -1397,7 +1212,7 @@ impl super::GovState {
         Ok(Some(receipt.event))
     }
 
-    pub(super) async fn confirm_owned_recovery_checkpoint(
+    pub(crate) async fn confirm_owned_recovery_checkpoint(
         &self,
         event: &RecoveryEvent,
     ) -> super::RecordStoreResult<()> {
@@ -1410,7 +1225,7 @@ impl super::GovState {
             .map_err(crate::governance::store_error)
     }
 
-    pub(super) async fn verify_current_recovery_checkpoint(
+    pub(crate) async fn verify_current_recovery_checkpoint(
         &self,
         event: &RecoveryEvent,
     ) -> super::RecordStoreResult<()> {
@@ -1423,7 +1238,7 @@ impl super::GovState {
             .map_err(crate::governance::store_error)
     }
 
-    pub(super) async fn verify_recovery_checkpoint(
+    pub(crate) async fn verify_recovery_checkpoint(
         &self,
         event: &RecoveryEvent,
     ) -> super::RecordStoreResult<()> {
@@ -1448,7 +1263,7 @@ impl super::GovState {
             .map_err(crate::governance::store_error)
     }
 
-    pub(super) fn recovery_driver(
+    pub(crate) fn recovery_driver(
         &self,
         operation_id: [u8; 16],
     ) -> super::RecordStoreResult<std::sync::Arc<super::BudgetFlushRunner>> {
@@ -1461,7 +1276,7 @@ impl super::GovState {
             .ok_or_else(|| super::RecordStoreError("recovery operation does not exist".into()))
     }
 
-    pub(super) fn recovery_initial_event(&self, operation_id: [u8; 16]) -> Option<RecoveryEvent> {
+    pub(crate) fn recovery_initial_event(&self, operation_id: [u8; 16]) -> Option<RecoveryEvent> {
         self.recovery_book
             .entries
             .lock()
@@ -1470,7 +1285,7 @@ impl super::GovState {
             .and_then(|entry| entry.initial.clone())
     }
 
-    pub(super) fn recovery_ancestor(
+    pub(crate) fn recovery_ancestor(
         &self,
         operation_id: [u8; 16],
         fingerprint: [u8; 32],
@@ -1490,11 +1305,11 @@ impl super::GovState {
             })
     }
 
-    pub(super) fn recovery_event(&self, operation_id: [u8; 16]) -> Option<RecoveryEvent> {
+    pub(crate) fn recovery_event(&self, operation_id: [u8; 16]) -> Option<RecoveryEvent> {
         self.recovery_book.selected(operation_id)
     }
 
-    pub(super) fn new_recovery_event(
+    pub(crate) fn new_recovery_event(
         &self,
         operation_id: [u8; 16],
         kind: RecoveryKind,
@@ -1513,7 +1328,7 @@ impl super::GovState {
         )
     }
 
-    pub(super) async fn keep_recovery_event(
+    pub(crate) async fn keep_recovery_event(
         &self,
         event: &RecoveryEvent,
     ) -> super::RecordStoreResult<()> {
@@ -1525,7 +1340,7 @@ impl super::GovState {
 
     /// One keep phase of a flush pass (SHUTDOWN-HANG F3.1, F3.3): every event in one sink call, a
     /// result per event in order. A batch of one is `keep_recovery_event`.
-    pub(super) async fn keep_recovery_events(
+    pub(crate) async fn keep_recovery_events(
         &self,
         events: &[RecoveryEvent],
     ) -> Vec<super::RecordStoreResult<()>> {
@@ -1542,7 +1357,7 @@ pub(crate) struct MigratedChildContext {
     pub(crate) created_at_ms: u64,
 }
 impl MigratedChildContext {
-    pub(super) fn identify(
+    pub(crate) fn identify(
         &self,
         parent: [u8; 16],
         child: &mut RecoveryChild,
@@ -1580,7 +1395,7 @@ pub(crate) struct RecoveryChild {
     pub(crate) operation_id: [u8; 16],
     pub(crate) kind: RecoveryKind,
     pub(crate) body_fingerprint: [u8; 32],
-    pub(super) first_sent_at_ms: Option<u64>,
+    pub(crate) first_sent_at_ms: Option<u64>,
     pub(crate) payload: Vec<u8>,
 }
 

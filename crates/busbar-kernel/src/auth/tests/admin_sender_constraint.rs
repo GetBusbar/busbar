@@ -53,7 +53,8 @@ fn opaque_service_bearers_and_unbound_jwts_are_not_sender_downgrades() {
 
 /// The native admin gate itself (`run_admin_chain`, the native operator arm): a provider that
 /// identifies every caller is still refused when the presented credential is a DPoP-bound token
-/// downgraded to a bearer, under `Authorization` or under the provider's own credential header.
+/// downgraded to a bearer, under `Authorization` or under the provider's own credential header, or
+/// when it is a credential core's own issuer issued.
 mod native_gate {
     use super::jwt;
     use crate::auth::native_admin::{Invocation, NativeAdmin};
@@ -170,8 +171,10 @@ mod native_gate {
         }
     }
 
-    #[test]
-    fn the_native_admin_gate_refuses_a_sender_constraint_downgrade() {
+    /// The native admin gate over the one native operator [`OPERATOR`], which identifies every
+    /// caller (counting its calls), on a generation `edit` finishes; and the original invocation
+    /// the gate judges.
+    fn gate(edit: impl FnOnce(&mut crate::state::App)) -> (Arc<Operator>, Invocation) {
         let operator = Arc::new(Operator {
             calls: AtomicUsize::new(0),
             cred_headers: [PROVIDER_HEADER.into()],
@@ -210,6 +213,7 @@ mod native_gate {
                 BTreeMap::from([(OPERATOR.to_owned(), chain)]),
                 BTreeSet::new(),
             )));
+            edit(app);
         }
         let process = ProcessAdmission::new(2);
         let lease = process
@@ -243,23 +247,33 @@ mod native_gate {
             },
             request,
         };
+        (operator, invocation)
+    }
+
+    /// The gate's verdict on `invocation` presented with `headers`, and what it carried.
+    async fn judged(invocation: &Invocation, headers: &HeaderMap) -> (ChainVerdict, AdminCarried) {
+        let mut carried = AdminCarried::default();
+        let (verdict, _) = run_admin_chain(
+            &invocation.selected,
+            invocation.request.method(),
+            invocation.request.target(),
+            headers,
+            false,
+            &mut carried,
+            Some(invocation),
+        )
+        .await;
+        (verdict, carried)
+    }
+
+    #[test]
+    fn the_native_admin_gate_refuses_a_sender_constraint_downgrade() {
+        let (operator, invocation) = gate(|_| {});
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("runtime");
-        let judge = |headers: &HeaderMap| {
-            let mut carried = AdminCarried::default();
-            let (verdict, _) = runtime.block_on(run_admin_chain(
-                &invocation.selected,
-                invocation.request.method(),
-                invocation.request.target(),
-                headers,
-                false,
-                &mut carried,
-                Some(&invocation),
-            ));
-            (verdict, carried)
-        };
+        let judge = |headers: &HeaderMap| runtime.block_on(judged(&invocation, headers));
 
         // An opaque bearer: the same native operator identifies the caller, so the refusals below
         // are the sender constraint's, not a fixture that never identifies.
@@ -302,6 +316,53 @@ mod native_gate {
             matches!(verdict, ChainVerdict::Identified { .. }),
             "{verdict:?}"
         );
+    }
+
+    /// OAUTH-CORE S3 on the admin listener: a credential core's own issuer issued is core's alone to
+    /// judge and is never handed to an operator instance. Live or dead it is the one 401; an issuer
+    /// that cannot answer is no verdict (503). The operator, which identifies every caller it is
+    /// handed, is never called for one.
+    #[test]
+    fn the_native_admin_gate_never_hands_an_issued_token_to_an_operator() {
+        let (operator, invocation) = gate(|app| {
+            app.issuer = Some(crate::issuer::issuer_seam_tests::owner());
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let judge = |headers: &HeaderMap| runtime.block_on(judged(&invocation, headers));
+        let bearer = |token: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+            headers
+        };
+        for (held, no_verdict) in [
+            ("issued-live", false),
+            ("issued-dead", false),
+            ("issued-unavailable", true),
+        ] {
+            // Shaped as the issuer issues it (a JWS); its last segment says what the test issuer
+            // holds (`issuer::issuer_seam_tests`).
+            let (verdict, carried) = judge(&bearer(&format!("e30.e30.{held}")));
+            assert_eq!(verdict, ChainVerdict::Denied, "{held}");
+            assert_eq!(carried.no_verdict, no_verdict, "{held}");
+            assert!(carried.native.is_none(), "{held}: nothing is prepared");
+            assert_eq!(
+                operator.calls.load(Ordering::SeqCst),
+                0,
+                "{held}: no operator instance is handed it"
+            );
+        }
+        // A credential the issuer did not issue is still the operator's to judge: the refusals
+        // above were the issuer's answers, not a gate that stopped identifying.
+        let (verdict, carried) = judge(&bearer("opaque-admin"));
+        assert!(
+            matches!(verdict, ChainVerdict::Identified { .. }),
+            "{verdict:?}"
+        );
+        assert!(carried.native.is_some(), "an identity is prepared");
+        assert_eq!(operator.calls.load(Ordering::SeqCst), 1);
     }
 }
 

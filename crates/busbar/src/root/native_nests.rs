@@ -40,8 +40,15 @@ pub(crate) struct NativeNests {
     pub(crate) destinations: BTreeMap<(String, u32), usize>,
 }
 
+/// One serving seat as the child grant check reads it: the root term its plane's section is
+/// written under, and the walk it forwards over (`None`: it forwards nothing).
+pub(crate) struct GrantSeat<'a> {
+    pub(crate) term: &'a str,
+    pub(crate) walk: Option<&'a dyn PortUpstream>,
+}
+
 impl NativeNests {
-    fn selected(&self, method: &str, target: &str) -> Option<(usize, u32)> {
+    pub(crate) fn selected(&self, method: &str, target: &str) -> Option<(usize, u32)> {
         let path = target.split('?').next().unwrap_or_default();
         let Matched::Line(line) = self.guests.matched(method, path, &[]) else {
             return None;

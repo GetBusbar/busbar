@@ -22,12 +22,12 @@ pub struct Record {
 }
 
 impl Record {
-    /// A record with the given identity and body.
-    pub fn new(node: u64, node_seq: u64, body: impl Into<Vec<u8>>) -> Self {
+    /// A record with the given identity and body: the caller hands over the bytes it owns.
+    pub fn new(node: u64, node_seq: u64, body: Vec<u8>) -> Self {
         Record {
             node,
             node_seq,
-            body: body.into(),
+            body,
         }
     }
 

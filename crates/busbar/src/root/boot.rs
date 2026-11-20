@@ -608,6 +608,22 @@ fn listener_needs_from(
         let candidate = candidates
             .get(selection.candidate)
             .ok_or_else(|| format!("{}: no such candidate", selection.instance))?;
+        if candidate.kind == KindCode::Plane
+            && !candidate
+                .needs
+                .iter()
+                .any(|need| need.direction == DIRECTION_INBOUND && need.target_from == "ingress")
+        {
+            let (settings, base) = settings(candidate, &selection.instance)?;
+            if settings.key_names().iter().any(|key| key == "ingress") {
+                return Err(format!(
+                    "{base}.ingress: names a listener that never opens; plane `{}` declares no \
+                     inbound listener on `ingress`. Remove the block, or serve it on the root \
+                     `listen` address",
+                    candidate.name
+                ));
+            }
+        }
         if !candidate
             .needs
             .iter()
@@ -1920,7 +1936,8 @@ fn locate_provider_destination_with(
     installed: &[crate::root::min3_framers::InstalledCarrier],
     present: &dyn Fn(&str) -> bool,
 ) -> Result<busbar_kernel::config_validate::ProviderDestination, String> {
-    let located = busbar_core_connector::native_dial::locate(target)?;
+    let located = busbar_core_connector::native_dial::locate(target)
+        .map_err(|refused| refused.to_string())?;
     let carriers = crate::root::min3_framers::assignment(assigned, installed, present)?;
     carriers
         .get(located.carrier)

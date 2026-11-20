@@ -9,12 +9,16 @@
 //! ([`crate::refresh`]), so a node that serves no request still re-reads a peer's revokes.
 
 use crate::diagnostics::{diag_warn, REVOCATION_RESYNC_FAILED, REVOCATION_RESYNC_OUTSTANDING};
+use busbar_contract::records::VirtualKey;
 use foldhash::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use super::REVOCATION_SYNC_TTL_SECS;
+
+/// The live cuts of each subject, each with its watch id.
+type Watchers = HashMap<Box<str>, Vec<Watcher>>;
 
 pub(crate) struct RevocationSync {
     /// This sync itself, for the refresher's call (it hands `&self`; a refresh needs the `Arc`).
@@ -23,7 +27,7 @@ pub(crate) struct RevocationSync {
     runtime: Option<tokio::runtime::Handle>,
     native: NativeRefresh,
 
-    set: RwLock<HashSet<String>>,
+    pub(crate) set: RwLock<HashSet<String>>,
 
     synced_at: AtomicU64,
 
@@ -37,65 +41,186 @@ pub(crate) struct RevocationSync {
     inflight: AtomicBool,
 
     /// The live connections that carry a request admitted on a subject, by subject: what a
-    /// revocation of that subject ends ([`RevocationSync::watch`]). An entry lives as long as the
+    /// revocation of that subject ends ([`RevocationSync::watch`]), and what a publication of
+    /// that subject's key row ends when the row no longer stands for the row the request was
+    /// admitted on ([`RevocationSync::cut_lapsed`]). An entry lives as long as the
     /// [`RevocationWatch`] that made it.
-    watchers: Mutex<HashMap<Box<str>, Vec<(u64, Weak<RevocationCut>)>>>,
+    pub(crate) watchers: Mutex<Watchers>,
     next_watch: AtomicU64,
 }
 
-/// One connection's revocation cut: fired once, with the subject whose revocation ended it, when
-/// a credential or grant any of its live requests was admitted on is revoked. The connection's
-/// supervisor waits on it and ends the connection with `CR_REVOKED`.
+/// One live request on a subject's list: its watch id, its connection's cut, and the stored key
+/// row it was admitted on (`None` for a subject that is no stored row: only its revocation cuts).
+type Watcher = (u64, Weak<RevocationCut>, Option<Arc<VirtualKey>>);
+
+/// Why a connection was cut: the key a live request was admitted on was revoked, or its row, as
+/// published, no longer stands for the row the request was admitted on, or its admitted standing
+/// reached its expiry. Every cut ends the connection as revoked (`CR_REVOKED`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CutReason {
+    /// The subject entered the revocation list.
+    Revoked,
+    /// The key row was published disabled.
+    Disabled,
+    /// The key row was published with another token generation (the key was rotated).
+    Rotated,
+    /// The key row was deleted.
+    Deleted,
+    /// The admitted key's expiry (its row's `expires_at`, or the expiry of the core-signed token
+    /// that admitted it) passed.
+    Expired,
+}
+
+impl CutReason {
+    /// The reason as the engine's log line names it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Revoked => "revoked",
+            Self::Disabled => "disabled",
+            Self::Rotated => "rotated",
+            Self::Deleted => "deleted",
+            Self::Expired => "expired",
+        }
+    }
+}
+
+/// One connection's revocation cut: fired once, with the subject and the reason that ended it,
+/// when a credential or grant any of its live requests was admitted on is revoked, disabled,
+/// rotated, deleted or expires. The connection's supervisor waits on it and ends the connection
+/// with `CR_REVOKED`.
 #[derive(Default)]
 pub struct RevocationCut {
-    revoked: OnceLock<Box<str>>,
+    revoked: OnceLock<(Box<str>, CutReason)>,
     fired: tokio::sync::Notify,
+    /// The admitted expiries of the live watches that carry one: (watch id, deadline, subject).
+    /// Empty (no allocation) until a request admitted on an expiring key is watched; an entry
+    /// goes with its watch.
+    expiries: Mutex<Vec<(u64, Instant, Arc<str>)>>,
 }
 
 impl RevocationCut {
-    fn fire(&self, subject: &str) {
-        if self.revoked.set(subject.into()).is_ok() {
+    pub(crate) fn fire(&self, subject: &str, why: CutReason) {
+        if self.revoked.set((subject.into(), why)).is_ok() {
             // A permit is stored when nobody waits yet: the supervisor's next wait returns.
             self.fired.notify_one();
         }
     }
 
-    /// The subject whose revocation cut this connection, once one did.
-    pub fn revoked_subject(&self) -> Option<&str> {
-        self.revoked.get().map(|subject| &**subject)
+    /// Carry watch `id`'s admitted expiry `until` (Unix seconds) as a deadline on the monotonic
+    /// clock, from ONE reading taken here at admission: no timer per request polls the key. An
+    /// expiry already passed cuts at once.
+    fn expire_at(&self, id: u64, subject: &str, until: u64) {
+        let stamp = crate::store::Stamp::now();
+        let Some(left) = until
+            .checked_mul(1_000_000_000)
+            .and_then(|until_ns| until_ns.checked_sub(stamp.wall_ns))
+            .filter(|left| *left > 0)
+        else {
+            self.fire(subject, CutReason::Expired);
+            return;
+        };
+        let Some(at) = busbar_contract::mono_instant::instant_at(stamp.mono_ns)
+            .checked_add(Duration::from_nanos(left))
+        else {
+            // Beyond the clock's range: it never passes while this process runs.
+            return;
+        };
+        let earlier = {
+            let mut expiries = self.expiries.lock().unwrap_or_else(|e| e.into_inner());
+            let earlier = expiries.iter().all(|(_, held, _)| at < *held);
+            expiries.push((id, at, subject.into()));
+            earlier
+        };
+        if earlier {
+            // The supervisor's wait is re-armed for the earlier deadline.
+            self.fired.notify_one();
+        }
     }
 
-    /// Resolves once a revocation cut this connection, with the revoked subject.
-    pub async fn revoked(&self) -> &str {
+    fn forget_expiry(&self, id: u64) {
+        let mut expiries = self.expiries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = expiries.iter().position(|(watch, _, _)| *watch == id) {
+            expiries.swap_remove(at);
+        }
+        if expiries.is_empty() {
+            // Release the block with the last expiring request (allocate, use, release).
+            *expiries = Vec::new();
+        }
+    }
+
+    /// The subject whose revocation cut this connection, once one did.
+    pub fn revoked_subject(&self) -> Option<&str> {
+        self.revoked.get().map(|(subject, _)| &**subject)
+    }
+
+    /// Resolves once a cut ended this connection, with the subject and the reason. The earliest
+    /// admitted expiry of a live request is waited on here, with the cut: when it passes the
+    /// connection is cut as expired.
+    pub async fn revoked(&self) -> (&str, CutReason) {
         loop {
-            if let Some(subject) = self.revoked_subject() {
-                return subject;
+            if let Some((subject, why)) = self.revoked.get() {
+                return (&**subject, *why);
             }
-            self.fired.notified().await;
+            let next = self
+                .expiries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .min_by_key(|(_, at, _)| *at)
+                .map(|(_, at, subject)| (*at, Arc::clone(subject)));
+            match next {
+                None => self.fired.notified().await,
+                Some((at, subject)) => {
+                    tokio::select! {
+                        () = self.fired.notified() => {}
+                        () = tokio::time::sleep_until(tokio::time::Instant::from_std(at)) => {
+                            self.fire(&subject, CutReason::Expired);
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 /// A request's watch on the revocation of the subject it was admitted on. Dropping it (the
-/// request ended, or was cancelled) takes the request off the subject's list.
+/// request ended, or was cancelled) takes the request off the subject's list and its expiry off
+/// its connection's cut.
 pub struct RevocationWatch {
     sync: Weak<RevocationSync>,
+    cut: Weak<RevocationCut>,
     subject: Box<str>,
     id: u64,
 }
 
 impl Drop for RevocationWatch {
     fn drop(&mut self) {
+        if let Some(cut) = self.cut.upgrade() {
+            cut.forget_expiry(self.id);
+        }
         let Some(sync) = self.sync.upgrade() else {
             return;
         };
         let mut watchers = sync.watchers.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(listed) = watchers.get_mut(&self.subject) {
-            listed.retain(|(id, _)| *id != self.id);
+            listed.retain(|(id, _, _)| *id != self.id);
             if listed.is_empty() {
                 watchers.remove(&self.subject);
             }
         }
+    }
+}
+
+/// Whether the key row `published` (the cache's row for the subject now; `None` once deleted)
+/// still stands for the row `admitted` a live request was admitted on: present, enabled, and of
+/// the same token generation. A request a new admission would refuse does not go on.
+fn lapse(published: Option<&VirtualKey>, admitted: &VirtualKey) -> Option<CutReason> {
+    match published {
+        None => Some(CutReason::Deleted),
+        Some(row) if row.deleted_at.is_some() => Some(CutReason::Deleted),
+        Some(row) if !row.enabled => Some(CutReason::Disabled),
+        Some(row) if row.generation_hash != admitted.generation_hash => Some(CutReason::Rotated),
+        Some(_) => None,
     }
 }
 
@@ -155,42 +280,88 @@ impl RevocationSync {
             .contains(sub)
     }
 
-    /// Every revocation this node learns enters here: its own revoke or delete, and a peer's,
-    /// read by the re-sync. The set is written first and released; then every live connection
-    /// watching `sub` is cut. The work is the subject's own watchers, nothing else.
-    pub(crate) fn insert(&self, sub: &str) {
-        {
-            let mut set = self.set.write().unwrap_or_else(|e| e.into_inner());
-            crate::off_path::governance::state::revocation_insert(&mut set, sub);
+    /// The cache's row for `sub` as it stands now, and whether `sub` is a stored key row at all
+    /// (a row, or the tombstone of one, holds a revision): a subject a role binding resolved is
+    /// no stored row, and only its revocation cuts it. Read with no other lock held.
+    fn published_row(&self, sub: &str) -> (bool, Option<Arc<VirtualKey>>) {
+        let caches = self.native.caches.read().unwrap_or_else(|e| e.into_inner());
+        (
+            caches.key_revisions.contains_key(sub),
+            caches.by_id.get(sub).cloned(),
+        )
+    }
+
+    /// Every key-row publication enters here once the cache holds the published row (the
+    /// operator's disable, rotate or delete on this node, and a peer's, read by the re-sync): each
+    /// live connection whose request was admitted on `sub` is cut when the row as published no
+    /// longer stands for the row that request was admitted on. The row is read before the list,
+    /// never with it held; [`Self::watch`] lists a request before it reads the row, so a change
+    /// between a request's admission and its watch is never missed.
+    pub(crate) fn cut_lapsed(&self, sub: &str) {
+        let (stored, published) = self.published_row(sub);
+        if !stored {
+            return;
         }
-        let watching = self
-            .watchers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(sub);
-        for (_, cut) in watching.into_iter().flatten() {
+        let mut watchers = self.watchers.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(listed) = watchers.get_mut(sub) else {
+            return;
+        };
+        listed.retain(|(_, cut, admitted)| {
+            let Some(why) = admitted
+                .as_deref()
+                .and_then(|admitted| lapse(published.as_deref(), admitted))
+            else {
+                return true;
+            };
             if let Some(cut) = cut.upgrade() {
-                cut.fire(sub);
+                cut.fire(sub, why);
             }
+            false
+        });
+        if listed.is_empty() {
+            watchers.remove(sub);
         }
     }
 
-    /// Watch `sub` for `cut`. The watch is listed before the set is read, and [`Self::insert`]
-    /// writes the set before it reads the list, so a revocation is never missed between a
-    /// request's admission and its watch: one already in the set cuts at once.
-    pub(crate) fn watch(&self, sub: &str, cut: &Arc<RevocationCut>) -> RevocationWatch {
+    /// Watch `sub` for `cut`: a request admitted on the stored key row `admitted` (when it is
+    /// one), whose admitted standing ends at `until` (Unix seconds; `None` = no expiry). The watch
+    /// is listed before the set and the row are read, and [`Self::insert`] and
+    /// [`Self::cut_lapsed`] write theirs before they read the list, so a revocation or a lapse is
+    /// never missed between a request's admission and its watch: one already made cuts at once.
+    pub(crate) fn watch(
+        &self,
+        sub: &str,
+        admitted: Option<&Arc<VirtualKey>>,
+        until: Option<u64>,
+        cut: &Arc<RevocationCut>,
+    ) -> RevocationWatch {
         let id = self.next_watch.fetch_add(1, Ordering::Relaxed);
-        let mut watchers = self.watchers.lock().unwrap_or_else(|e| e.into_inner());
-        watchers
-            .entry(sub.into())
-            .or_default()
-            .push((id, Arc::downgrade(cut)));
-        if self.contains(sub) {
-            cut.fire(sub);
+        {
+            let mut watchers = self.watchers.lock().unwrap_or_else(|e| e.into_inner());
+            watchers.entry(sub.into()).or_default().push((
+                id,
+                Arc::downgrade(cut),
+                admitted.cloned(),
+            ));
+            if self.contains(sub) {
+                cut.fire(sub, CutReason::Revoked);
+            }
         }
-        drop(watchers);
+        if let Some(admitted) = admitted {
+            let (stored, published) = self.published_row(sub);
+            if let Some(why) = stored
+                .then(|| lapse(published.as_deref(), admitted))
+                .flatten()
+            {
+                cut.fire(sub, why);
+            }
+        }
+        if let Some(until) = until {
+            cut.expire_at(id, sub, until);
+        }
         RevocationWatch {
             sync: self.me.clone(),
+            cut: Arc::downgrade(cut),
             subject: sub.into(),
             id,
         }
@@ -252,7 +423,7 @@ impl RevocationSync {
         {
             handle.spawn(async move {
                 let source = &flight.0.native;
-                let result = super::state::identity_runtime::reload_native(
+                let result = crate::off_path::governance::state::reload_native(
                     &source.core,
                     &source.caches,
                     &source.order,
