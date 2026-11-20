@@ -89,7 +89,10 @@ impl ServeEffects<'_> {
     /// The request's own deadline (LEDGER S-C7): the earlier of a DATA binding's and the one the route
     /// layer stated, so a non-DATA admission is bounded too. `None`: neither states one.
     fn request_deadline(&self) -> Option<std::time::Instant> {
-        let bound = self.data.as_ref().and_then(|data| data.binding().deadline());
+        let bound = self
+            .data
+            .as_ref()
+            .and_then(|data| data.binding().deadline());
         match (bound, self.deadline) {
             (Some(bound), Some(stated)) => Some(bound.min(stated)),
             (bound, stated) => bound.or(stated),

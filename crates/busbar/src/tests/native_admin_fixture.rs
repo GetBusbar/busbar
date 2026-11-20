@@ -377,7 +377,12 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             .expect("the Store supports conditional configuration records")
     });
 
-    let rules = Arc::new(crate::root::door_steps::Rules::default());
+    // The deployment's one destination guard hears each committed configuration's
+    // destinations through the rules, as at boot.
+    let rules = Arc::new(crate::root::door_steps::Rules::hearing(
+        crate::root::connector::dest_judge(&cfg)
+            as Arc<dyn busbar_kernel::host_services::DestJudge>,
+    ));
     let (mut app, rotation, limits) =
         busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
             cfg: resolve().0,

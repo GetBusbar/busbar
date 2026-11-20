@@ -290,6 +290,51 @@ pub(crate) fn capture(
     })
 }
 
+/// NEEDS 375(2): the binding settings keys a provider's catalog style takes, read from the style's own
+/// D_STYLE_SCHEMA (`properties`) in the admitted image that declares the style; core keeps no style table.
+/// `None` = no catalog style, or the declaring image states no schema for it (the entry's keys go as 1.5.5
+/// wrote them, and the image drops what it does not read). A schema that does not read as JSON takes no key.
+fn style_keys(
+    files: &FileImages,
+    styles: &[(&str, Vec<&str>)],
+    operators: &[OperatorAuth<'_>],
+    auth: auth_bindings::ProviderAuth<'_>,
+) -> Option<Vec<String>> {
+    let word = match auth {
+        auth_bindings::ProviderAuth::Style(word) => word,
+        // A deployment `auth` naming no authored instance but a declared style word is that style.
+        auth_bindings::ProviderAuth::Instance(word)
+            if !operators.iter().any(|op| op.name == word)
+                && styles.iter().any(|(_, words)| words.contains(&word)) =>
+        {
+            word
+        }
+        _ => return None,
+    };
+    let owner = busbar_contract::config::outbound_owner(styles, word).ok()?;
+    let schema = files.images.style_schema(owner, word)?;
+    let keys = json::parse_value(schema)
+        .ok()
+        .and_then(|schema| {
+            schema.get("properties").and_then(Value::as_object).map(|properties| {
+                properties
+                    .iter()
+                    .map(|(key, _)| key.to_owned())
+                    .collect::<Vec<_>>()
+            })
+        })
+        .unwrap_or_default();
+    Some(keys)
+}
+
+/// One forwarded entry key: its value when `keys` (the style's declared settings keys) names it, or when the
+/// style states no schema.
+fn forwarded<'v>(keys: Option<&[String]>, key: &str, value: &'v Option<String>) -> Option<&'v str> {
+    value
+        .as_deref()
+        .filter(|_| keys.is_none_or(|keys| keys.iter().any(|k| k == key)))
+}
+
 fn selection(
     out: &mut BTreeMap<String, ProviderAuthSelection>,
     provider: &str,
