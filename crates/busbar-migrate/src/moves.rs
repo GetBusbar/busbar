@@ -143,7 +143,11 @@ pub struct KeysCarriers {
 /// The moves, in order: adopted roots, the price table, ordering words, key carriers. Every move
 /// edits the template tree only: a value moves with its `${VAR}` references, and nothing is
 /// decided on an interpolated value.
-pub(crate) fn run(root: &mut Pairs, moves: &Moves, report: &mut Vec<String>) -> Result<(), Refusal> {
+pub(crate) fn run(
+    root: &mut Pairs,
+    moves: &Moves,
+    report: &mut Vec<String>,
+) -> Result<(), Refusal> {
     for adopted in &moves.adopted {
         adopt(root, adopted, report)?;
     }
@@ -239,7 +243,10 @@ fn put(root: &mut Pairs, path: &[String], value: Value, from: &str) -> Result<()
         at = map_at(at, segment, depth == 0, &shown(&walked))?;
     }
     walked.push(last);
-    if at.get_key(last.as_str()).is_some_and(|slot| !slot.is_null()) {
+    if at
+        .get_key(last.as_str())
+        .is_some_and(|slot| !slot.is_null())
+    {
         return Err(occupied(&shown(&walked), from));
     }
     at.insert_key(last.as_str(), value);
@@ -432,7 +439,10 @@ fn move_card(root: &mut Pairs, term: &str, report: &mut Vec<String>) -> Result<(
     if has_fee
         && lookup(root, &[term, "fees", FEE_PER_REQUEST]).is_some_and(|value| !value.is_null())
     {
-        return Err(occupied(&shown(&[term, "fees", FEE_PER_REQUEST]), LEGACY_FEE));
+        return Err(occupied(
+            &shown(&[term, "fees", FEE_PER_REQUEST]),
+            LEGACY_FEE,
+        ));
     }
     if let Some(card) = card {
         remove_kept(root, CARD);
@@ -499,21 +509,21 @@ fn lane_units(lane: &str, fields: &Pairs) -> Result<Pairs, Refusal> {
         if is_template(source) {
             return Err(computed(&path));
         }
-        exact_rate(source).map(|(value, _)| Some(value)).ok_or_else(|| {
-            Refusal::Config(format!(
+        exact_rate(source)
+            .map(|(value, _)| Some(value))
+            .ok_or_else(|| {
+                Refusal::Config(format!(
                 "`{path}` is not a rate the card can hold exactly; write it as an exact decimal \
                  (at most three decimal places), then boot again; nothing was written"
             ))
-        })
+            })
     };
     let mut units: Pairs = match fields.get_key("units") {
         Some(Value::Map(open)) => open.clone(),
-        Some(other) if !other.is_null() => {
-            return Err(Refusal::Config(format!(
-                "`rate_card.{}.units` is not a mapping; 1.5.5 refused this too; nothing was written",
-                escape_control(lane)
-            )))
-        }
+        Some(other) if !other.is_null() => return Err(Refusal::Config(format!(
+            "`rate_card.{}.units` is not a mapping; 1.5.5 refused this too; nothing was written",
+            escape_control(lane)
+        ))),
         _ => Pairs::new(),
     };
     let mut kept = Pairs::new();
@@ -619,7 +629,11 @@ fn structure_strategies(root: &mut Pairs, moves: &Moves, report: &mut Vec<String
 /// The keys instance named in `auth.chain` gains `settings.carriers`, defined under
 /// `identity-providers:` when the chain names it bare. A config whose chain does not name it, or
 /// whose instance already states its carriers, is left as written.
-fn write_carriers(root: &mut Pairs, keys: &KeysCarriers, report: &mut Vec<String>) -> Result<(), Refusal> {
+fn write_carriers(
+    root: &mut Pairs,
+    keys: &KeysCarriers,
+    report: &mut Vec<String>,
+) -> Result<(), Refusal> {
     let name = keys.instance.as_str();
     let chained = root
         .get_key("auth")
@@ -636,14 +650,27 @@ fn write_carriers(root: &mut Pairs, keys: &KeysCarriers, report: &mut Vec<String
     if !instances.contains_key(name) || instances.get_key(name).is_some_and(Value::is_null) {
         instances.insert_key(
             name,
-            Value::Map(vec![(Value::from("module"), Value::from(keys.module.as_str()))]),
+            Value::Map(vec![(
+                Value::from("module"),
+                Value::from(keys.module.as_str()),
+            )]),
         );
     }
     let entry = map_at(instances, name, false, &shown(&[AUTH_INSTANCES, name]))?;
-    let settings = map_at(entry, "settings", false, &shown(&[AUTH_INSTANCES, name, "settings"]))?;
+    let settings = map_at(
+        entry,
+        "settings",
+        false,
+        &shown(&[AUTH_INSTANCES, name, "settings"]),
+    )?;
     settings.insert_key(
         "carriers",
-        Value::Array(keys.carriers.iter().map(|c| Value::from(c.as_str())).collect()),
+        Value::Array(
+            keys.carriers
+                .iter()
+                .map(|c| Value::from(c.as_str()))
+                .collect(),
+        ),
     );
     report.push(format!(
         "{AUTH_INSTANCES}.{}.settings.carriers: {} written, the fields 1.5.5's key reader took a \

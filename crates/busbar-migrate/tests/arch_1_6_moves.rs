@@ -120,10 +120,7 @@ fn declared() -> Facts {
             },
         ],
         card_term: Some(TERM.to_owned()),
-        outbound_styles: Some(vec![(
-            JWT_OWNER.to_owned(),
-            vec!["jwt-bearer".to_owned()],
-        )]),
+        outbound_styles: Some(vec![(JWT_OWNER.to_owned(), vec!["jwt-bearer".to_owned()])]),
         ..Moves::default()
     };
     facts
@@ -166,7 +163,11 @@ fn arch_1_6_moves_a_1_5_5_config_to_the_plugin_owned_shapes() {
     let units = lane.get("units").expect("the lane's units");
     let input = units.get("input").expect("input priced");
     assert!(units.get("output").is_some(), "output priced");
-    assert_eq!(units.get("cache_write"), Some(input), "cache_write at input, as 1.5.5 billed it");
+    assert_eq!(
+        units.get("cache_write"),
+        Some(input),
+        "cache_write at input, as 1.5.5 billed it"
+    );
     assert_eq!(
         units.get("cache_read").and_then(ValueExt::as_u64),
         Some(0),
@@ -203,7 +204,10 @@ fn arch_1_6_moves_a_1_5_5_config_to_the_plugin_owned_shapes() {
     assert!(at(&doc, &["providers", "vertex", "api_key"]).is_none());
     assert!(at(&doc, &["providers", "vertex", "scope"]).is_none());
     let instance = at(&doc, &["identity-providers", binding]).expect("the binding");
-    assert_eq!(instance.get("module").and_then(Value::as_str), Some(JWT_OWNER));
+    assert_eq!(
+        instance.get("module").and_then(Value::as_str),
+        Some(JWT_OWNER)
+    );
     assert_eq!(
         at(instance, &["settings", "style"]).and_then(Value::as_str),
         Some("jwt-bearer")
@@ -254,7 +258,11 @@ fn arch_1_6_moves_nothing_without_declarations() {
     let planned = plan(&Inputs::new(&path, &facts, &accept)).expect("plans");
     let doc: Value = yaml::from_str(planned.planned()).expect("parses");
     for root in ["models", "rate_card", "per_request_fee", "oauth_as"] {
-        assert!(doc.get(root).is_some(), "{root} kept:\n{}", planned.planned());
+        assert!(
+            doc.get(root).is_some(),
+            "{root} kept:\n{}",
+            planned.planned()
+        );
     }
     assert_eq!(
         at(&doc, &["providers", "vertex", "auth"]).and_then(Value::as_str),

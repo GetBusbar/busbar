@@ -14,16 +14,30 @@ fn doc(text: &str) -> Value {
 
 fn styles() -> Vec<(String, Vec<String>)> {
     vec![
-        ("hdr".to_owned(), vec!["api-key".to_owned(), "bearer".to_owned()]),
-        ("oidc".to_owned(), vec!["oauth-client-credentials".to_owned()]),
+        (
+            "hdr".to_owned(),
+            vec!["api-key".to_owned(), "bearer".to_owned()],
+        ),
+        (
+            "oidc".to_owned(),
+            vec!["oauth-client-credentials".to_owned()],
+        ),
     ]
 }
 
-fn run(source: &str, styles: &[(String, Vec<String>)]) -> Result<(Value, Vec<String>, Vec<Mark>), Refusal> {
+fn run(
+    source: &str,
+    styles: &[(String, Vec<String>)],
+) -> Result<(Value, Vec<String>, Vec<Mark>), Refusal> {
     let mut after = doc(source);
     let mut report = Vec::new();
     let mut marks = Vec::new();
-    split(after.as_mapping_mut().unwrap(), styles, &mut report, &mut marks)?;
+    split(
+        after.as_mapping_mut().unwrap(),
+        styles,
+        &mut report,
+        &mut marks,
+    )?;
     Ok((after, report, marks))
 }
 
@@ -68,7 +82,10 @@ fn every_styled_entry_is_split_the_same_way() {
 #[test]
 fn a_style_no_plugin_or_several_declare_refuses() {
     let none = run("providers: {a: {auth: sigv4}}\n", &styles()).unwrap_err();
-    assert!(none.to_string().contains("no installed auth plugin"), "{none}");
+    assert!(
+        none.to_string().contains("no installed auth plugin"),
+        "{none}"
+    );
     let mut twice = styles();
     twice.push(("other".to_owned(), vec!["api-key".to_owned()]));
     let several = run("providers: {a: {auth: api-key}}\n", &twice).unwrap_err();

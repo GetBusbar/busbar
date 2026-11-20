@@ -100,17 +100,15 @@ pub(crate) fn split(
                     escape_control(&style)
                 )))
             }
-            several => {
-                return Err(Refusal::Config(format!(
-                    "providers.{}.auth: several installed auth plugins implement the outbound style \
+            several => return Err(Refusal::Config(format!(
+                "providers.{}.auth: several installed auth plugins implement the outbound style \
                      `{}` ({}), so the upgrade cannot choose; write `providers.{}.auth` as an \
                      instance of one of them, then boot again; nothing was written",
-                    escape_control(&name),
-                    escape_control(&style),
-                    several.join(", "),
-                    escape_control(&name)
-                )))
-            }
+                escape_control(&name),
+                escape_control(&style),
+                several.join(", "),
+                escape_control(&name)
+            ))),
         };
         let Some(Value::Map(entry)) = root
             .get_key_mut("providers")

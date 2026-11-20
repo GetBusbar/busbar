@@ -67,7 +67,23 @@ fn an_unmapped_count_is_refused_and_an_unmapped_zero_is_not() {
         term: "xyz",
         columns: &map,
     };
-    assert!(of_units("m", &Units { tokens_input: 3, ..Units::default() }, &only).is_ok());
-    let refusal = of_units("m", &Units { tokens_output: 3, ..Units::default() }, &only).unwrap_err();
+    assert!(of_units(
+        "m",
+        &Units {
+            tokens_input: 3,
+            ..Units::default()
+        },
+        &only
+    )
+    .is_ok());
+    let refusal = of_units(
+        "m",
+        &Units {
+            tokens_output: 3,
+            ..Units::default()
+        },
+        &only,
+    )
+    .unwrap_err();
     assert_eq!(refusal.word(), "UNKNOWN");
 }
