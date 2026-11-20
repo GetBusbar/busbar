@@ -35,6 +35,11 @@ fn workdir(tag: &str) -> PathBuf {
 /// Boot a 1.5.5 document whose jwt-bearer provider's `api_key` is `{env: SA_PATH}` with `SA_PATH`
 /// holding `key_path`, through the first boot's write-back and automatic restart.
 fn boot_1_5_5(dir: &Path, key_path: &Path) -> common::chat_spend::Gateway {
+    boot_1_5_5_written(dir, key_path).0
+}
+
+/// [`boot_1_5_5`], also answering the exact 1.5.5 text it wrote as config.yaml.
+fn boot_1_5_5_written(dir: &Path, key_path: &Path) -> (common::chat_spend::Gateway, String) {
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
     // A 1.5.5 document (no `config_version`): loopback listeners accepted in the clear, the
     // operator credential in the form 1.6 reads (`settings: {sha256}`; a `token:` is refused by
