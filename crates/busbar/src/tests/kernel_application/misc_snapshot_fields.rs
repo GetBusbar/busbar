@@ -35,7 +35,6 @@ async fn the_actual_builder_wires_the_snapshot_ownership_fields() {
         serde_json::json!({
             "public_url": "https://assembly.example",
             "providers": {},
-            "models": {},
             "auth": { "chain": [] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },

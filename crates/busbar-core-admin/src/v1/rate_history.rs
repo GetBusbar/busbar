@@ -22,7 +22,7 @@ use crate::v1::contract::LIST_LIMIT_DEFAULT;
 use crate::v1::json::cursor::{self, Window};
 
 /// The operation a page cursor of this read is bound to.
-pub const RATE_HISTORY_OP: &str = "ledger-rate-history";
+const RATE_HISTORY_OP: &str = "ledger-rate-history";
 
 /// `GET /ledger/rate-history`: one page of the dated rate-card history, in entry-key order.
 #[derive(Debug, Clone, Serialize)]

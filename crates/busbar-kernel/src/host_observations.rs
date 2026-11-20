@@ -206,52 +206,6 @@ impl KernelServices {
             .cloned()
     }
 
-    pub(super) fn observation_output_allowed(
-        &self,
-        caller: &Caller,
-        ticket: Ticket,
-        unit: Option<u64>,
-    ) -> bool {
-        let Some(context) = self.observation_context(caller, unit) else {
-            return true;
-        };
-        let exchanges = context.exchanges.lock().unwrap_or_else(|e| e.into_inner());
-        exchanges
-            .get(&ticket)
-            .is_none_or(|e| e.result.as_ref().is_some_and(|r| !unresolved(r)))
-    }
-
-    pub(super) fn observation_retire(&self, caller: &Caller, ticket: Ticket, unit: Option<u64>) {
-        let retire = |context: &Context| {
-            let mut exchanges = context.exchanges.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(exchange) = exchanges.get_mut(&ticket) {
-                if exchange.result.is_some() {
-                    exchanges.remove(&ticket);
-                } else {
-                    exchange.retired = true;
-                }
-            }
-        };
-        match unit {
-            Some(unit) => {
-                if let Some(context) = self.observation_context(caller, Some(unit)) {
-                    retire(&context);
-                }
-            }
-            // Units lock before exchanges, as nowhere takes them the other way round.
-            None => {
-                let units = self
-                    .observations
-                    .units
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                if let Some(of) = units.by_caller.get(caller.incarnation()) {
-                    of.values().for_each(|context| retire(context));
-                }
-            }
-        }
-    }
-
     pub(super) fn observation_input(
         &self,
         caller: &Caller,

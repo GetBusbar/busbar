@@ -21,7 +21,7 @@ fn configured_model_accepts_its_adopted_dialect_override() {
 fn selected_resource_is_shared_by_actual_direct_and_pool_targets() {
     let deployment = DEPLOY.replace(
         "upstream_model: wire-model-a",
-        "upstream_model: wire-model-a\n    resource: shared",
+        "upstream_model: wire-model-a\n      resource: shared",
     );
     let result = resolved(
         CATALOG,
@@ -51,7 +51,7 @@ fn selected_resource_is_shared_by_actual_direct_and_pool_targets() {
     ] {
         let invalid = DEPLOY.replace(
             "upstream_model: wire-model-a",
-            &format!("upstream_model: wire-model-a\n    resource: {value}"),
+            &format!("upstream_model: wire-model-a\n      resource: {value}"),
         );
         assert!(refused(
             CATALOG,
@@ -59,6 +59,38 @@ fn selected_resource_is_shared_by_actual_direct_and_pool_targets() {
             &[plane("chat", &["wire-a", "wire-b"], SCHEMA)]
         )
         .contains("resource"));
+    }
+}
+
+/// DESIGN-REFINE PROVIDERS question 1 (PV-4): a member naming `provider:` states no protocol, the
+/// dialect is the entry's. A 1.6-dev member restating the entry's own word still loads (the owning
+/// plane's migration drops the key) and speaks that word; a member stating another word, even one its
+/// plane speaks, is refused naming the member, the entry, both words and the fix, never served as an
+/// override (the entry's credential binding belongs to its dialect).
+#[test]
+fn a_member_naming_provider_speaks_its_entrys_protocol_alone() {
+    let planes = [plane("chat", &["wire-a", "wire-b"], SCHEMA)];
+    let member = "    m1:\n      provider: p\n";
+    for key in ["protocol", "dialect"] {
+        let equal = DEPLOY.replace(member, &format!("{member}      {key}: wire-a\n"));
+        let result = resolved(CATALOG, &equal, &planes);
+        let plan = &result.catalogs["chat"];
+        let target = plan
+            .target(plan.select("fast").unwrap(), "chat\u{1f}m1")
+            .unwrap();
+        assert_eq!(&*target.dialect, "wire-a", "{key}: the entry's word");
+
+        let other = DEPLOY.replace(member, &format!("{member}      {key}: wire-b\n"));
+        let error = refused(CATALOG, &other, &planes);
+        for needle in [
+            "pools.models.m1.protocol is `wire-b`",
+            "`providers.p` speaks `wire-a`",
+            "a member naming `provider:` states no protocol",
+            "add a second `providers:` entry with `protocol: wire-b`",
+        ] {
+            assert!(error.contains(needle), "{key}: {needle:?} in {error}");
+        }
+        assert!(!error.contains("upstream.example"), "no URL: {error}");
     }
 }
 
@@ -73,11 +105,14 @@ fn provider_protocol_is_core_owned_and_cannot_enter_a_plane_projection() {
     assert!(CORE_PROVIDER_KEYS.contains(&"protocol"));
 }
 
+#[path = "common/pools_block.rs"]
+mod pools_block;
+
 use busbar_kernel::config::{self, providers, Grammar, ResolvedConfig};
 use busbar_kernel::plane_driver::provider_catalog::{ProviderPlane, RouteKind};
 
 const CATALOG: &str = "p:\n  protocol: wire-a\n  base_url: https://upstream.example/api\n  path: /chat?fixed=one\n  path_base: /models\n  required_option: catalog\n  capabilities: [{models: ['wire-*'], enabled: true}]\nunused:\n  protocol: unsupported\n  base_url: https://unused.example\n  arbitrary_menu_property: [false, 5]\n";
-const DEPLOY: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\nmodels:\n  m0:\n    provider: p\n    upstream_model: wire-model-a\n    max_concurrent: 2\n    max_requests: 19\n    default_max_tokens: 23\n    reasoning: true\n    prompt_caching: false\n  m1:\n    provider: p\n    dialect: wire-b\n    upstream_model: wire-model-b\npools:\n  fast:\n    members: [{model: m0, reasoning: false, context_max: 1000}, m1]\n    weights: {m0: 7}\n    tier: standard\n    attempt_timeout_ms: 41\n  slow:\n    members: [m0]\n    upstream_credentials: passthrough\n    attempt_timeout_ms: 99\n";
+const DEPLOY: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\npools:\n  models:\n    m0:\n      provider: p\n      upstream_model: wire-model-a\n      max_concurrent: 2\n      max_requests: 19\n      default_max_tokens: 23\n      reasoning: true\n      prompt_caching: false\n    m1:\n      provider: p\n      upstream_model: wire-model-b\n  fast:\n    members: [{model: m0, reasoning: false, context_max: 1000}, m1]\n    weights: {m0: 7}\n    tier: standard\n    attempt_timeout_ms: 41\n  slow:\n    members: [m0]\n    upstream_credentials: passthrough\n    attempt_timeout_ms: 99\n";
 const SCHEMA: &str = r#"{"type":"object","properties":{"required_option":{"type":"string"},"capabilities":{"type":"array","items":{"type":"object","properties":{"models":{"type":"array","items":{"type":"string"}},"enabled":{"type":"boolean"}},"required":["models"],"additionalProperties":false}}},"required":["required_option"],"additionalProperties":false}"#;
 
 fn plane(instance: &str, dialects: &[&str], schema: &str) -> ProviderPlane {
@@ -86,8 +121,8 @@ fn plane(instance: &str, dialects: &[&str], schema: &str) -> ProviderPlane {
         image: format!("image-{instance}"),
         dialects: dialects.iter().map(|d| (*d).to_owned()).collect(),
         schema: schema.into(),
-        member_paths: Vec::new(),
-        group_paths: Vec::new(),
+        member_paths: vec!["/models/*".into()],
+        group_paths: vec!["/*".into()],
     }
 }
 
@@ -96,7 +131,26 @@ fn resolve(
     deployment: &str,
     planes: &[ProviderPlane],
 ) -> Result<ResolvedConfig, Vec<String>> {
-    let grammar = Grammar::empty();
+    // The first plane owns the `pools:` block; any further plane owns a `pools_<instance>:` block of the
+    // same shape (a root term is one plane's).
+    let mut owners = vec![(
+        pools_block::POOLS.to_owned(),
+        planes
+            .first()
+            .map_or("chat", |p| p.instance.as_str())
+            .to_owned(),
+    )];
+    owners.extend(planes.iter().skip(1).map(|p| {
+        (
+            format!("{}_{}", pools_block::POOLS, p.instance),
+            p.instance.clone(),
+        )
+    }));
+    let owners: Vec<(&str, &str)> = owners
+        .iter()
+        .map(|(k, i)| (k.as_str(), i.as_str()))
+        .collect();
+    let grammar = pools_block::with_planes(Grammar::empty(), &owners);
     let definitions = providers::catalog_from_str(catalog, &grammar).expect("catalog core grammar");
     let deploy =
         config::deploy_from_yaml_str(deployment, &grammar).expect("deployment core grammar");
@@ -140,7 +194,7 @@ fn native_catalog_resolves_real_pool_members_and_direct_models_without_a_legacy_
     );
     assert_eq!(
         (&*b.model, &*b.wire_model, &*b.dialect),
-        ("m1", "wire-model-b", "wire-b")
+        ("m1", "wire-model-b", "wire-a")
     );
     assert!(plan.target(fast, "m0").is_none());
     assert!(plan.target(fast, "other\u{1f}m0").is_none());
@@ -205,7 +259,7 @@ fn merged_required_options_can_come_from_deployment_and_unused_catalog_data_is_i
 
 #[test]
 fn same_provider_gets_each_reached_images_projection_and_unrelated_images_cannot_forgive_keys() {
-    let deployment = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: key}}\nmodels:\n  m0: {provider: p}\n";
+    let deployment = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: key}}\npools:\n  models:\n    m0: {provider: p}\npools_b:\n  models:\n    m0: {provider: p}\n";
     let catalog =
         "p:\n  protocol: wire-a\n  base_url: https://upstream.example\n  alpha: a\n  beta: b\n";
     let a = plane(
@@ -248,26 +302,39 @@ fn same_provider_gets_each_reached_images_projection_and_unrelated_images_cannot
     );
 }
 
+/// DESIGN-REFINE PROVIDERS: an entry belongs to the plane declaring its protocol, and that plane judges it at load
+/// whether or not a member references it. There is no "reached" rule.
 #[test]
-fn deployment_plane_property_without_reach_refuses_even_when_an_image_admits_it() {
+fn an_unreferenced_deployed_entry_is_judged_by_the_plane_declaring_its_protocol() {
     let deployment = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: key}}\n    required_option: authored\n";
-    let error = refused(
-        CATALOG,
-        deployment,
-        &[plane("chat", &["wire-a", "wire-b"], SCHEMA)],
+    let planes = [plane("chat", &["wire-a", "wire-b"], SCHEMA)];
+    resolved(CATALOG, deployment, &planes);
+    let stray = deployment.replace(
+        "required_option: authored",
+        "required_option: authored\n    stray_option: x",
     );
+    let error = refused(CATALOG, &stray, &planes);
     assert!(
-        error.contains("config.yaml providers.p.required_option: provider is not reached"),
+        error.contains("config.yaml providers.p.stray_option: the plane declaring protocol `wire-a` owns no such provider key"),
         "{error}"
     );
 }
 
 #[test]
 fn no_descriptor_authority_or_incompatible_pool_is_a_configuration_refusal() {
-    assert!(refused(CATALOG, DEPLOY, &[]).contains("no configured provider plane"));
+    // No provider plane admitted: the `pools:` block is an opaque plane block core reads no member
+    // from (ROOT-TERM-CUT), and no plane owns the provider's descriptor options, so the catalog
+    // entry is judged whole and its plane-only option is refused.
+    let none = refused(CATALOG, DEPLOY, &[]);
+    assert!(
+        none.contains("providers.yaml: providers.p: unknown field")
+            && none.contains("no loaded plane speaks this provider's dialect"),
+        "{none}"
+    );
+    // The `pools:` block is the first plane's, which does not speak its members' entry's word.
     let separate = [
-        plane("a", &["wire-a"], SCHEMA),
-        plane("b", &["wire-b"], SCHEMA),
+        plane("a", &["wire-b"], SCHEMA),
+        plane("b", &["wire-a"], SCHEMA),
     ];
     assert!(refused(CATALOG, DEPLOY, &separate)
         .contains("pools.fast: no configured provider plane serves every member"));
@@ -353,7 +420,7 @@ fn request_alias_cannot_ambiguously_name_both_model_and_pool() {
 #[test]
 fn merged_string_map_preserves_each_members_document_origin() {
     let catalog = "p:\n  protocol: wire-a\n  base_url: https://upstream.example\n  options: {catalog: DO_NOT_ECHO, replaced: old}\n";
-    let deploy = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: key}}\n    options: {replaced: good}\nmodels:\n  m: {provider: p}\n";
+    let deploy = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: key}}\n    options: {replaced: good}\npools:\n  models:\n    m: {provider: p}\n";
     let schema = r#"{"type":"object","properties":{"options":{"type":"object","additionalProperties":{"enum":["good"]}}}}"#;
     let error = refused(catalog, deploy, &[plane("chat", &["wire-a"], schema)]);
     assert!(
@@ -383,7 +450,7 @@ fn validation_paths_does_not_change_ordinary_schema_validation() {
 fn declared_pattern_properties_own_header_options_without_core_header_knowledge() {
     let catalog =
         "p:\n  protocol: wire-a\n  base_url: https://upstream.example\n  X-Option: catalog\n";
-    let deploy = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: key}}\nmodels:\n  m: {provider: p}\n";
+    let deploy = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: key}}\npools:\n  models:\n    m: {provider: p}\n";
     let schema = r#"{"type":"object","properties":{},"patternProperties":{"^[Xx]-[Oo]ption$":{"type":"string"}},"additionalProperties":false}"#;
     let result = resolved(catalog, deploy, &[plane("chat", &["wire-a"], schema)]);
     assert_eq!(
@@ -399,7 +466,7 @@ fn declared_pattern_properties_own_header_options_without_core_header_knowledge(
     let wrong = catalog.replace("X-Option", "X-Unknown");
     assert!(
         refused(&wrong, deploy, &[plane("chat", &["wire-a"], schema)])
-            .contains("no reached image owns")
+            .contains("owns no such provider key")
     );
 }
 
@@ -458,7 +525,7 @@ fn auth_binding_form_retains_catalog_style_deployment_instance_and_explicit_unse
 #[test]
 fn the_1_5_5_descriptor_typed_provider_keys_reach_the_plane_that_owns_them() {
     let catalog = "p:\n  protocol: wire-a\n  base_url: https://upstream.example/api\n  max_output_key: max_completion_tokens\n  anthropic_adaptive_thinking: true\n  native_structured_output: false\n  model_capabilities: [{models: ['wire-*'], native_structured_output: true, reasoning_none: true}]\n";
-    let deployment = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\nmodels:\n  m0: {provider: p, upstream_model: wire-model-a}\n";
+    let deployment = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\npools:\n  models:\n    m0: {provider: p, upstream_model: wire-model-a}\n";
     let schema = r#"{"type":"object","properties":{"max_output_key":{"enum":["max_tokens","max_completion_tokens"]},"anthropic_adaptive_thinking":{"type":"boolean"},"native_structured_output":{"type":"boolean"},"model_capabilities":{"type":"array"}},"additionalProperties":false}"#;
     let result = resolved(catalog, deployment, &[plane("llm", &["wire-a"], schema)]);
     let targets: Vec<_> = result.catalogs["llm"].targets().values().collect();
@@ -476,4 +543,29 @@ fn the_1_5_5_descriptor_typed_provider_keys_reach_the_plane_that_owns_them() {
         );
         assert_eq!(projection["model_capabilities"][0]["reasoning_none"], true);
     }
+}
+
+/// LAW 7 (ONE-PATH.md:26-28, DESIGN-REFINE 16): a provider plane whose section the document does
+/// not write is not opened, so it has no catalog either; the plane whose block is written keeps its
+/// own. A catalog for an unopened plane names a plane no instance answers for (BUSBAR-9007
+/// "selected policy catalog has no admitted plane" on every boot that left one unconfigured).
+#[test]
+fn a_plane_whose_section_is_absent_has_no_catalog() {
+    let result = resolved(
+        CATALOG,
+        DEPLOY,
+        &[
+            plane("chat", &["wire-a", "wire-b"], SCHEMA),
+            plane("quiet", &["wire-a"], SCHEMA),
+        ],
+    );
+    assert_eq!(
+        result
+            .catalogs
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["chat"],
+        "only the plane whose section is written has a catalog"
+    );
 }

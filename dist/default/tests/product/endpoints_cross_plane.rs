@@ -61,11 +61,11 @@ async fn build_topology_app() -> Arc<App> {
     register_planes();
     let yaml = r#"providers:
   fixture: {api_key: none}
-models:
-  model-a0: {provider: fixture}
-  model-a1: {provider: fixture}
-  model-b: {provider: fixture}
 pools:
+  models:
+    model-a0: {provider: fixture}
+    model-a1: {provider: fixture}
+    model-b: {provider: fixture}
   pool-a: {members: [model-a0, model-a1]}
   pool-b: {members: [model-b]}
 "#;
@@ -207,10 +207,10 @@ async fn test_stats_reports_at_capacity_when_lane_saturated() {
     register_planes();
     let yaml = r#"providers:
   fixture: {api_key: none}
-models:
-  bounded: {provider: fixture, max_concurrent: 1}
-  unbounded: {provider: fixture}
 pools:
+  models:
+    bounded: {provider: fixture, max_concurrent: 1}
+    unbounded: {provider: fixture}
   p: {members: [bounded, unbounded]}
 "#;
     crate::dist_root_install::install();
@@ -348,10 +348,10 @@ async fn test_stats_limit_is_numeric_alias_of_max_concurrent() {
     register_planes();
     let yaml = r#"providers:
   fixture: {api_key: none}
-models:
-  bounded: {provider: fixture, max_concurrent: 3}
-  unbounded: {provider: fixture}
 pools:
+  models:
+    bounded: {provider: fixture, max_concurrent: 3}
+    unbounded: {provider: fixture}
   p: {members: [bounded, unbounded]}
 "#;
     crate::dist_root_install::install();
@@ -453,9 +453,9 @@ async fn test_stats_surfaces_open_and_at_capacity_independently() {
     register_planes();
     let yaml = r#"providers:
   fixture: {api_key: none}
-models:
-  wedged: {provider: fixture, max_concurrent: 1}
 pools:
+  models:
+    wedged: {provider: fixture, max_concurrent: 1}
   p: {members: [wedged]}
 "#;
     crate::dist_root_install::install();
@@ -808,9 +808,9 @@ async fn healthz_with_model_lanes_every_cell_open_stays_unready_beside_an_opened
     );
     let yaml = r#"providers:
   fixture: {api_key: none}
-models:
-  model-h: {provider: fixture}
 pools:
+  models:
+    model-h: {provider: fixture}
   p: {members: [model-h]}
 "#;
     crate::dist_root_install::install();

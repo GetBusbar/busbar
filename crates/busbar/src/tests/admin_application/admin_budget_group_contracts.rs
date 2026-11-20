@@ -57,7 +57,6 @@ async fn test_create_key_budget_group_and_labels_roundtrip_and_missing_group_400
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -160,7 +159,6 @@ async fn test_admin_v1_patch_no_op_on_an_already_counted_key_is_not_an_admission
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
