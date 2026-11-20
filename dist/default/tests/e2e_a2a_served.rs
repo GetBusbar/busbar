@@ -125,7 +125,7 @@ impl Agent {
 fn boot(tag: &str, agent: &Agent, root: &str) -> Node {
     Deployment::new(tag)
         .section(&format!(
-            "a2a:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
+            "a2a:\n  format: 2\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
              agents:\n    {AGENT}:\n      url: \"http://127.0.0.1:{port}/a2a\"\n      \
              allow_private: true\n      \
              pin: {{ mechanism: jws_issuer_key, key: \"{root}\" }}\n",
