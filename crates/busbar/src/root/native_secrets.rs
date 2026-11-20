@@ -205,9 +205,9 @@ struct Calls {
 }
 
 impl SecretCalls for Calls {
-    fn resolve(&self, settings: &[u8]) -> Result<Secret<Vec<u8>>, SecretRefused> {
+    fn resolve(&self, settings_bytes: &[u8]) -> Result<Secret<Vec<u8>>, SecretRefused> {
         let settings: Settings =
-            busbar_contract::json::parse(settings).map_err(|_| SecretRefused {
+            busbar_contract::json::parse(settings_bytes).map_err(|_| SecretRefused {
                 error_kind: busbar_contract::secret::codes::ERROR_KIND_INVALID,
                 text: "the reference settings are not a JSON object".to_owned(),
             })?;
@@ -215,17 +215,33 @@ impl SecretCalls for Calls {
             module: self.module.clone(),
             settings,
         });
-        // Custody's refusal names no source (§12.2 step 4); the operator's diagnostic names the reference as
-        // authored, as 1.5.5 did (`secret env:VAR cannot resolve`): a declared shorthand's locator (`env:VAR`,
-        // `file:/path`), else the source metadata alone. Never resolved material.
-        let named = self.sugars.describe(&reference);
         self.opened
             .prefix
             .resolve_blocking(&self.opened.runtime, reference)
             .map_err(|refused| SecretRefused {
                 error_kind: refused.error_kind,
-                text: format!("secret {named} cannot resolve: {}", refused.text),
+                text: format!("{} cannot resolve: {}", self.authored(settings_bytes), refused.text),
             })
+    }
+}
+
+impl Calls {
+    /// Custody's refusal names no source (§12.2 step 4); the operator's diagnostic names the reference as
+    /// authored, as 1.5.5 did (`secret env:VAR cannot resolve`): `secret word:value` when the settings are exactly
+    /// one declared shorthand's single setting for this module (by name or alias), else the module alone. A
+    /// shorthand's value is the locator the operator wrote, never resolved material.
+    fn authored(&self, settings: &[u8]) -> String {
+        busbar_contract::json::parse::<BTreeMap<String, String>>(settings)
+            .ok()
+            .filter(|only| only.len() == 1)
+            .and_then(|only| only.into_iter().next())
+            .and_then(|(key, value)| {
+                self.sugars
+                    .iter()
+                    .find(|sugar| sugar.answers(&self.module) && sugar.setting == key)
+                    .map(|sugar| format!("secret {}:{value}", sugar.word))
+            })
+            .unwrap_or_else(|| format!("secret module '{}'", self.module))
     }
 }
 
