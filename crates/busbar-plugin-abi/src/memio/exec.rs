@@ -786,6 +786,26 @@ mod tests {
         assert!(matches!(got[4], Rec::End(e) if e.stream == 1));
     }
 
+    /// A pipe that holds no block takes one of exactly the bytes it is given: a small message has nothing
+    /// zeroed or held past it, in either direction (SPEED-INGRESS).
+    #[test]
+    fn a_pipe_with_no_block_takes_one_the_size_of_its_message() {
+        const REQUEST: &[u8] = b"GET /healthz HTTP/1.1\r\nhost: busbar.test\r\n\r\n";
+        const HEAD: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n";
+        let mut m = MemIo::new();
+        m.feed(REQUEST);
+        assert_eq!(lock(&m.shared.pipes).read.capacity(), REQUEST.len());
+        let labels = m.labels();
+        labels.span(1, false, HEAD.len());
+        write(&mut m, HEAD);
+        assert_eq!(lock(&m.shared.pipes).write.capacity(), HEAD.len());
+        // A second message while the first is still held grows the block as before.
+        labels.span(1, true, 2);
+        write(&mut m, b"ok");
+        let p = lock(&m.shared.pipes);
+        assert_eq!(p.write.as_slice(), [HEAD, &b"ok"[..]].concat().as_slice());
+    }
+
     #[test]
     fn a_byte_no_label_covers_fails_the_conn_and_nothing_leaves() {
         let mut m = MemIo::new();
