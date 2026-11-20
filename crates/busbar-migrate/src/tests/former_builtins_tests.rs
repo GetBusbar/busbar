@@ -100,3 +100,35 @@ fn former_builtin_report_never_carries_a_setting_value() {
         assert!(!report.contains(value), "{value} leaked into the report");
     }
 }
+
+/// PLUG-NEEDS r45 (NEEDS 287, ruled "not moved"): 1.5.5's `export.<name>.settings.buffer_seconds`
+/// and `key_gauge_limit` stay the export instance's own settings in 1.6.0 (the host takes them from
+/// the instance's public settings the image marks), so the upgrade carries both values exactly as
+/// written and invents no core key for them.
+#[test]
+fn former_prometheus_recorder_settings_are_carried_as_written() {
+    const WRITTEN_1_5_5: &str = "settings: { buffer_seconds: 30, key_gauge_limit: 50 }";
+    let source = SOURCE.replace("settings: { buffer_seconds: 60 }", WRITTEN_1_5_5);
+    assert!(
+        source.contains(WRITTEN_1_5_5),
+        "the fixture names the prometheus settings"
+    );
+    let scratch = Scratch::new();
+    let path = scratch.deployment(&source);
+    let facts = installed();
+    let planned = plan(&Inputs::new(&path, &facts, &accept))
+        .unwrap_or_else(|refusal| panic!("the prometheus settings are carried: {refusal}"));
+    assert_eq!(write(&planned, &accept), Ok(Written::Stamped));
+    let written = std::fs::read_to_string(&path).unwrap();
+    for setting in ["buffer_seconds: 30", "key_gauge_limit: 50"] {
+        assert!(
+            written.contains(setting),
+            "{setting} is carried:\n{written}"
+        );
+    }
+    assert_eq!(
+        written.matches("key_gauge_limit").count(),
+        1,
+        "no second (core) key is invented for the export setting:\n{written}"
+    );
+}
