@@ -48,9 +48,7 @@ fn boot_1_5_5_written(dir: &Path, key_path: &Path) -> (common::chat_spend::Gatew
     let signing = common::chat_spend::signing_key(dir);
     let digest = busbar_contract::redacted::sha256_hex(common::chat_spend::ADMIN_TOKEN.as_bytes());
     let config = dir.join("config.yaml");
-    std::fs::write(
-        &config,
-        format!(
+    let written = format!(
             "listen: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\n\
              listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
              admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
@@ -62,9 +60,8 @@ fn boot_1_5_5_written(dir: &Path, key_path: &Path) -> (common::chat_spend::Gatew
              providers:\n  mock:\n    api_key: {{ env: SA_PATH }}\n    auth: jwt-bearer\n\
              models:\n  test-model:\n    provider: mock\n",
             signing = signing.display(),
-        ),
-    )
-    .unwrap();
+        );
+    std::fs::write(&config, &written).unwrap();
     let providers = dir.join("providers.yaml");
     // `error_map` is required on a written catalog entry (the llm plane's D_PROVIDER_SCHEMA).
     std::fs::write(
