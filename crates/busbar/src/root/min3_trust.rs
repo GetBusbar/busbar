@@ -23,9 +23,6 @@ pub(crate) fn counterparties<'a>(
     approvals: Option<&BTreeMap<String, TrustEntry>>,
 ) -> Result<Vec<(String, TrustEntry)>, String> {
     let configured: BTreeSet<&str> = upstreams.into_iter().collect();
-    if section != "\u{0}" {
-        return Ok(plane_book::unapproved(configured));
-    }
     if let Some(stray) = approvals.and_then(|approvals| {
         approvals
             .keys()
