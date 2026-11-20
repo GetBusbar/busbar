@@ -475,15 +475,17 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
-    document["hooks"] = json::json!({"g": {"module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 5, "on_error": "weighted", "prompt": "no", "user": "no", "priority": 0}});
+    document["hooks"] = json::json!({"g": {"module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}, "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook, never dialed"},"kind": "gate", "timeout_ms": 5, "on_error": "weighted", "prompt": "no", "user": "no", "priority": 0}});
     document["pools"]["hooks"] = json::json!(["g"]);
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential")
         .expect("write actual provider input");
+    // A dialect the pools plane speaks: the linked dialects span every plane (the decisions
+    // plane's word first), and only the pools plane serves `pools.models`.
     let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
-        .next()
-        .expect("a linked provider dialect");
+        .find(|protocol| *protocol == "openai")
+        .expect("the actual linked OpenAI dialect is required");
     let definitions = std::collections::HashMap::from([(
         "prov".to_string(),
         json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
