@@ -54,14 +54,24 @@ fn audience_matrix_is_fail_closed() {
     let v = verifier(&s);
     let aud = "https://busbar.example.com/ingress";
     let plain = s.mint("vk_abc", 2000, None);
-    let bound = s.mint_for_audience("vk_abc", 2000, None, aud, Some("client-1"));
+    let via = MintedViaRef {
+        issuer: "issuer-a",
+        client: "client-1",
+    };
+    let bound = s.mint_for_audience("vk_abc", 2000, None, aud, Some(via));
 
     assert!(v.verify(&plain, 1000, None).is_ok(), "plain on plain");
     let claims = v
         .verify(&bound, 1000, Some(aud))
         .expect("matching audience on the audience-checked plane");
     assert_eq!(claims.aud.as_deref(), Some(aud));
-    assert_eq!(claims.cid.as_deref(), Some("client-1"));
+    assert_eq!(
+        claims.minted_via,
+        Some(MintedVia {
+            issuer: "issuer-a".into(),
+            client: "client-1".into(),
+        })
+    );
 
     assert_eq!(
         v.verify(&bound, 1000, None),
@@ -99,7 +109,29 @@ fn legacy_token_without_audience_still_verifies_on_the_data_plane() {
     );
     let claims = v.verify(&token, 1000, None).expect("legacy token verifies");
     assert_eq!(claims.aud, None);
-    assert_eq!(claims.cid, None);
+    assert_eq!(claims.minted_via, None);
+}
+
+/// A token signed with the retired `cid` claim still verifies, and core reads no client out of it.
+#[test]
+fn a_retired_cid_claim_is_carried_by_no_field() {
+    let s = signer();
+    let v = verifier(&s);
+    let payload = json::to_vec(&json::json!({
+        "sub": "vk_old",
+        "exp": 2000u64,
+        "kid": DEFAULT_KID,
+        "cid": "client-1"
+    }))
+    .unwrap();
+    let sig = s.key.sign(&payload);
+    let token = format!(
+        "{TOKEN_PREFIX}{}.{}",
+        URL_SAFE_NO_PAD.encode(&payload),
+        URL_SAFE_NO_PAD.encode(sig)
+    );
+    let claims = v.verify(&token, 1000, None).expect("the token verifies");
+    assert_eq!(claims.minted_via, None);
 }
 
 #[test]

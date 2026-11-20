@@ -80,42 +80,57 @@ impl RateCard {
         )
     }
 
-    /// **THE CARD A DEPLOYMENT CONFIGURED**, built here and nowhere else.
-    pub fn from_config<'a>(
-        lanes: Option<impl IntoIterator<Item = (&'a str, TierRates)>>,
+    /// **THE CARD A DEPLOYMENT CONFIGURED**, built here and nowhere else (D3: planes declare their
+    /// billable units; the card prices `(lane, unit)`).
+    ///
+    /// Each lane brings the units ITS plane declared, each with its rate in integer nano-units per
+    /// unit, converted once at the config intake. No unit is reserved and none is special: the card
+    /// holds whatever the plane declared. `None` is a configured rate the card cannot hold, placed as
+    /// an UNPRICED cell so a hit refuses (#42), never a zero. A lane configured with no units is still
+    /// a lane the card names: every unit on it refuses as unpriced.
+    pub fn from_config<'a, U, C>(
+        lanes: Option<impl IntoIterator<Item = (&'a str, U)>>,
         per_request_fee: i64,
-    ) -> Self {
+    ) -> Self
+    where
+        U: IntoIterator<Item = (C, Option<u64>)>,
+        C: Into<String>,
+    {
         let Some(lanes) = lanes else {
             return RateCard::absent(per_request_fee);
         };
-        let mut by_plane: BTreeMap<&str, Vec<(LaneClass, Option<u64>)>> = BTreeMap::new();
+        type PlaneCells<'a> = (Vec<&'a str>, Vec<(LaneClass, Option<u64>)>);
+        let mut by_plane: BTreeMap<&str, PlaneCells<'a>> = BTreeMap::new();
         let mut has_measurements = false;
-        for (key, tiers) in lanes {
+        for (key, units) in lanes {
             if split_measurement_lane(key).is_some() {
                 has_measurements = true;
                 continue;
             }
             let (plane, lane) = split_plane_lane(key);
-            let cells = by_plane.entry(plane).or_default();
+            let (named, cells) = by_plane.entry(plane).or_default();
             if !lane.is_empty() {
+                named.push(lane);
                 cells.extend(
-                    tiers
-                        .by_class()
-                        .map(|(class, nanos)| (LaneClass::new(lane, class), nanos)),
+                    units
+                        .into_iter()
+                        .map(|(unit, nanos)| (LaneClass::new(lane, unit), nanos)),
                 );
             }
         }
         let flat_present = flat_card_present(by_plane.keys().copied())
             && (!by_plane.is_empty() || !has_measurements);
-        let flat = by_plane.remove("").unwrap_or_default();
+        let (flat_named, flat) = by_plane.remove("").unwrap_or_default();
         let mut card = if flat_present {
-            RateCard::from_cells(flat, per_request_fee)
+            RateCard::from_cells(flat, per_request_fee).naming(flat_named)
         } else {
             RateCard::absent(per_request_fee)
         };
         let planes = by_plane
             .into_iter()
-            .map(|(plane, cells)| (plane.to_string(), RateCard::from_cells(cells, 0)))
+            .map(|(plane, (named, cells))| {
+                (plane.to_string(), RateCard::from_cells(cells, 0).naming(named))
+            })
             .collect();
         card.planes = planes;
         card

@@ -528,30 +528,12 @@ impl Drop for HeldBody {
 pub(crate) type SectionPoolsByInstance =
     BTreeMap<String, Arc<BTreeMap<String, ConfiguredSectionPool>>>;
 
-/// A section pool's `breaker:` block (the top-level pools' key).
-const BREAKER_KEY: &str = "breaker";
-/// The fields a plane section pool honours. Any other refuses the boot: a field written and not honoured
-/// would change nothing while the operator believes it does (1.5.5 refused them the same way).
-const SECTION_POOL_FIELDS: [&str; 4] = [
-    busbar_contract::section::POOL_MEMBERS_KEY,
-    super::door_steps::ON_EXHAUSTED_KEY,
-    busbar_contract::section::POOL_MEMBER_GRANTED_KEY,
-    BREAKER_KEY,
-];
-/// The fewest members a failover pool has (CONFIG_PLANE_POOL_INVALID): one has nowhere to fail over to.
-const SECTION_POOL_MIN_MEMBERS: usize = 2;
-
 /// One plane section pool as configured: what its walk and its request admission read, and its
 /// `breaker:` block, which goes to its walk (never to the plane).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConfiguredSectionPool {
     pub(crate) pool: SectionPool,
     pub(crate) breaker: Option<busbar_kernel::config::BreakerCfg>,
-}
-
-/// A plane section pool's refusal under its own code (BUSBAR-3127).
-fn plane_pool_invalid(detail: String) -> String {
-    busbar_kernel::diagnostics::coded::config_plane_pool_invalid(detail).to_string()
 }
 
 /// Read each plane section's `pools:` as the 1.5.5 door did: members, `on_exhausted.fallback_pool`,
