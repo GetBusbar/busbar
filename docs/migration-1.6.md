@@ -373,7 +373,12 @@ build. Update clients before accepting the upgrade.
 | `POST /signing-key/rotate` (it reported the key id and changed nothing) | None. Rotating the signing key is an operator action: replace `auth.signing_key`, restart every node in lockstep, and re-mint every key |
 
 Send the admin credential as `Authorization: Bearer <token>`, the only admin scheme in 1.6.0; the
-`x-admin-token` header is removed.
+`x-admin-token` header is removed. A client still sending its token in `x-admin-token` (and no
+`Authorization` credential) is answered `401 unauthorized` whose message reads: the x-admin-token
+header is no longer accepted, send the token as `Authorization: Bearer <token>`. The header's value
+is never echoed, logged or audited (the admin audit log records `admin.retired_header`). A request
+carrying both is judged on `Authorization` alone. Busbar still strips `x-admin-token` from every
+forwarded request, so a token an old client sends there never reaches a plane or an upstream.
 
 `admin_auth: []` is refused at boot; delete it and give the operator credential its settings,
 `settings: {sha256: "<digest>"}`, where `<digest>` is the SHA-256 of your admin token as 64
