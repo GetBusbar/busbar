@@ -33,6 +33,9 @@ use busbar_ports::{CallCx, PortError};
 
 use super::callback::CallbackAnswer;
 use super::pkce;
+
+#[path = "connect_url.rs"]
+pub(super) mod connect_url;
 use crate::plane_grants::{core_caller, core_name};
 use crate::plugin_records::{CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope};
 use crate::upstreams::{UpstreamAuth, Upstreams};
@@ -148,6 +151,23 @@ fn subject_scope(subject: &str) -> Scope {
     Scope {
         subject: Some(crypto::sha256(subject.as_bytes())),
     }
+}
+
+/// One field of a raw query, decoded; the first when it repeats.
+fn query_field(query: &str, name: &str) -> Option<String> {
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
+}
+
+/// A browser request's one reading of the node's monotonic clock and the deadline set from it (the browser
+/// request has none of core's).
+fn browser_deadline() -> (u64, Instant) {
+    let mono_ns = crate::store::monotonic_ns();
+    (
+        mono_ns,
+        busbar_contract::mono_instant::instant_at(mono_ns) + CALLBACK_DEADLINE,
+    )
 }
 
 /// A caller for a namespace core addresses by name alone (the callback has no plane chain).
@@ -336,11 +356,37 @@ impl<R: PluginRecords> StoreConnections<R> {
             .await
     }
 
-    /// Takes the login row of `state_key` once: read, then read-and-delete in one commit, so exactly one
-    /// callback on any replica redeems it. `None` = unknown, expired, spent or not openable.
-    async fn take_login(&self, state_key: &str, deadline: Instant) -> Option<LoginRow> {
-        let ns = named_caller(LOGIN_PLUGIN, LOGIN_NAME, deadline);
-        let key = state_key.as_bytes();
+    /// Keeps `plain` sealed under `binding` as row `key` of core's own namespace `name`, for [`LOGIN_TTL_S`].
+    async fn put_sealed(
+        &self,
+        name: &str,
+        key: &str,
+        binding: &[u8],
+        plain: &[u8],
+        deadline: Instant,
+    ) -> Result<(), RecordsDenied> {
+        let sealed = self
+            .seal
+            .seal(binding, plain)
+            .ok_or(RecordsDenied::Unavailable)?;
+        let ns = named_caller(LOGIN_PLUGIN, name, deadline);
+        self.records
+            .put(&ns, Scope::default(), key.as_bytes(), &sealed, LOGIN_TTL_S)
+            .await
+    }
+
+    /// Takes row `key` of core's own namespace `name` once: read, then read-and-delete in one commit, so
+    /// exactly one caller on any replica redeems it; opened under `binding`. `None` = unknown, expired, spent or
+    /// not openable.
+    async fn take_sealed(
+        &self,
+        name: &str,
+        key: &str,
+        binding: &[u8],
+        deadline: Instant,
+    ) -> Option<SecureVec> {
+        let ns = named_caller(LOGIN_PLUGIN, name, deadline);
+        let key = key.as_bytes();
         let mut row = None::<Vec<u8>>;
         let found = self
             .records
@@ -365,7 +411,15 @@ impl<R: PluginRecords> StoreConnections<R> {
             CommitOutcome::Applied => {}
             CommitOutcome::Conflict { .. } => return None,
         }
-        let plain = self.seal.open(&login_binding(state_key)?, &row)?;
+        self.seal.open(binding, &row)
+    }
+
+    /// Takes the login row of `state_key` once ([`Self::take_sealed`]).
+    async fn take_login(&self, state_key: &str, deadline: Instant) -> Option<LoginRow> {
+        let binding = login_binding(state_key)?;
+        let plain = self
+            .take_sealed(LOGIN_NAME, state_key, &binding, deadline)
+            .await?;
         LoginRow::decode(&plain)
     }
 
@@ -377,17 +431,29 @@ impl<R: PluginRecords> StoreConnections<R> {
     pub async fn callback(&self, path: &str, query: &str) -> CallbackAnswer {
         // The callback's one reading of the node's monotonic clock: the deadline is set from it
         // and the plane is handed it.
-        let mono_ns = crate::store::monotonic_ns();
-        let deadline = busbar_contract::mono_instant::instant_at(mono_ns) + CALLBACK_DEADLINE;
-        let Some(state_key) = url::form_urlencoded::parse(query.as_bytes())
-            .find(|(k, _)| k == "state")
-            .map(|(_, v)| v.into_owned())
-        else {
+        let (mono_ns, deadline) = browser_deadline();
+        let Some(row) = self.take_callback(query, deadline).await else {
             return CallbackAnswer::SecurityCheck;
         };
-        let Some(row) = self.take_login(&state_key, deadline).await else {
-            return CallbackAnswer::SecurityCheck;
-        };
+        self.complete(row, path, query, mono_ns, deadline).await
+    }
+
+    /// The login row the callback's `state` names, taken once ([`Self::take_login`]).
+    async fn take_callback(&self, query: &str, deadline: Instant) -> Option<LoginRow> {
+        let state_key = query_field(query, "state")?;
+        self.take_login(&state_key, deadline).await
+    }
+
+    /// COMPLETE of a taken login `row` on the callback `path`: runs the upstream's auth instance, stores the
+    /// GRANT and answers where to send the browser.
+    async fn complete(
+        &self,
+        row: LoginRow,
+        path: &str,
+        query: &str,
+        mono_ns: u64,
+        deadline: Instant,
+    ) -> CallbackAnswer {
         let Some((auth, port)) = self.binding(&row.upstream) else {
             return CallbackAnswer::Failed;
         };
@@ -514,20 +580,14 @@ impl<R: PluginRecords> StoreConnections<R> {
             };
             let plain = row.encode().ok_or(RecordsDenied::TooLarge)?;
             let binding = login_binding(&state_key).ok_or(RecordsDenied::TooLarge)?;
-            let sealed = self
-                .seal
-                .seal(&binding, plain.as_slice())
-                .ok_or(RecordsDenied::Unavailable)?;
-            let ns = named_caller(LOGIN_PLUGIN, LOGIN_NAME, who.deadline);
-            self.records
-                .put(
-                    &ns,
-                    Scope::default(),
-                    state_key.as_bytes(),
-                    &sealed,
-                    LOGIN_TTL_S,
-                )
-                .await?;
+            self.put_sealed(
+                LOGIN_NAME,
+                &state_key,
+                &binding,
+                plain.as_slice(),
+                who.deadline,
+            )
+            .await?;
             Ok(url)
         })
     }

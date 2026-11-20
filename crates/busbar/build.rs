@@ -186,11 +186,12 @@ fn main() {
     )
     .expect("write linked_native_images.rs");
 
-    std::fs::write(
-        out_dir.join("source_scan_needles.rs"),
-        source_scan_needles_source(&manifest, &enabled),
-    )
-    .expect("write source_scan_needles.rs");
+    // The linked secret sources' scan needle files, as one platform path list the tests read at run
+    // time (no generated code is included).
+    println!(
+        "cargo:rustc-env=BUSBAR_SOURCE_SCAN_NEEDLES={}",
+        source_scan_needles(&manifest, &enabled)
+    );
 
     let test_owners = test_source_gen::Owners::load(&manifest);
     std::fs::write(
@@ -330,16 +331,15 @@ fn context_test_sources_source(manifest: &str, owners: &test_source_gen::Owners)
     out
 }
 
-fn source_scan_needles_source(manifest: &str, enabled: &dyn Fn(&str) -> bool) -> String {
+/// Each linked secret source owner's `tests/source_scan_needles.json`, joined as a platform path list
+/// (`std::env::join_paths`); empty when no source is linked.
+fn source_scan_needles(manifest: &str, enabled: &dyn Fn(&str) -> bool) -> String {
     // The secret sources are the native secret images the test rig links (`test-linked.secrets`); the
     // secret-doors axis that used to name them is gone with the door secret path (WP3 step 2).
     let sources = test_linked_list(manifest, "secrets");
     let features = declared_features(manifest);
     let required = required_deps(manifest);
-    let mut out = String::from(
-        "// @generated from each linked source owner's test metadata.\n\
-         const SOURCE_SCAN_NEEDLES: &[&str] = &[\n",
-    );
+    let mut files = Vec::new();
     for (feature, krate) in metadata_map(manifest, "package.metadata.busbar.linked") {
         let is_source = sources.contains(&krate);
         let always = !features.contains(&feature) && required.contains(&krate);
@@ -365,10 +365,12 @@ fn source_scan_needles_source(manifest: &str, enabled: &dyn Fn(&str) -> bool) ->
             panic!("{var}: {e}");
         }
         println!("cargo:rerun-if-changed={at}");
-        out.push_str(&format!("    include_str!({at:?}),\n"));
+        files.push(at);
     }
-    out.push_str("];\n");
-    out
+    env::join_paths(&files)
+        .expect("a source owner's scan needle path joins a path list")
+        .into_string()
+        .expect("a source owner's scan needle path is UTF-8")
 }
 
 fn metadata_is_the_crates_own(

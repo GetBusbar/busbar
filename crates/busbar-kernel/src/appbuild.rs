@@ -1263,6 +1263,13 @@ pub trait RootRules: Send + Sync {
         Ok(())
     }
 
+    /// Judge a candidate at its publication, before anything is persisted: a refusal publishes
+    /// nothing and answers the caller's coded error. A root whose every publication must carry
+    /// freshly prepared owners refuses a copy of the serving App here.
+    fn check_publication(&self, _app: &App) -> Result<(), String> {
+        Ok(())
+    }
+
     fn mounted_plugin_paths(&self, _app: &App) -> Option<std::collections::HashSet<String>> {
         None
     }
