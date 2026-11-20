@@ -85,6 +85,24 @@ impl<R: PluginRecords> PluginRecords for LateRecords<R> {
             None => Err(RecordsDenied::Unavailable),
         }
     }
+    async fn put_retained(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        ttl_s: u64,
+        max: u64,
+    ) -> Result<(), RecordsDenied> {
+        match self.slot.get() {
+            Some(records) => {
+                records
+                    .put_retained(who, scope, key, value, ttl_s, max)
+                    .await
+            }
+            None => Err(RecordsDenied::Unavailable),
+        }
+    }
     async fn claim(
         &self,
         who: &Caller<'_>,
