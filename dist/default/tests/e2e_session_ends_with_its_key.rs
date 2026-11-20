@@ -185,14 +185,12 @@ fn boot(tag: &str, rt: u16, chat: u16) -> Node {
         .keyless_provider("mock", "openai", &format!("http://127.0.0.1:{chat}"))
         .staged_image("transport", WS_TRANSPORT_IMAGE)
         // The llm plane dials its plaintext loopback provider only under its own audited
-        // acceptance, and prices the chat model by its rate card (`common::llm_card`).
-        .section(&format!(
+        // acceptance.
+        .section(
             "pools:\n  models:\n    chat-model:\n      provider: mock\n    test-model:\n      \
-             provider: rt\n  e2e:\n    members:\n      - {{ model: chat-model }}\n  \
-             insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n  \
-             rate_card:\n{}  fees: {{ per_request: 0 }}\n",
-            common::llm_card::lane("chat-model", 4000, 4000)
-        ))
+             provider: rt\n  e2e:\n    members:\n      - { model: chat-model }\n  \
+             insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n",
+        )
         // The fake Realtime provider is plaintext `ws://` on loopback: only the streaming plane's
         // own audited acceptance admits that dial (configuration.md, "The plaintext rule").
         .section(&streams_section(
