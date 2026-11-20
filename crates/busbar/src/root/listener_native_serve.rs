@@ -504,7 +504,7 @@ async fn supervise(
                     _ => {},
                 }
             },
-            input = inputs.recv(), if input_open && adopted.as_ref().is_none_or(|side| side.held.is_none()) => {
+            input = lanes.next_input(), if input_open && adopted.as_ref().is_none_or(|side| side.held.is_none()) => {
                 let Some(input) = input else { input_open = false; continue };
                 if let Some(side) = adopted.as_mut() {
                     // After the hand-over: a message of the caller, its close, or its loss.
