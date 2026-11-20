@@ -499,6 +499,7 @@ pub(crate) fn validate_judged(
         .enable_all()
         .build()
         .map_err(|error| ValidateRefusal::Load(format!("the validation runtime: {error}")))?;
+    let process = crate::root::boot::images::process().map_err(ValidateRefusal::Load)?;
     let images = crate::root::boot::images::prepare(
         &process,
         &busbar_kernel::config::grammar::PhaseOneIn::of(&loaded.deploy.plugins),

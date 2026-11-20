@@ -62,9 +62,11 @@ pub enum CredGet<'a> {
 ///    stored Failed, retry_after_s = the window's remaining seconds))` without calling the plugin; core audits
 ///    `outbound_credential_backoff` once per window (core text, attributed by §12.20). A successful mint
 ///    resets `streak`. `Refused` is a verdict: never windowed, never cached, returned to the leader and its
-///    waiters only (R_CONNECT_REQUIRED then deletes the grant, §12.12), except `R_NOT_FOUND` with no value
-///    held: it opens the window as a failure does (one source read per window, BUSBAR-8026 naming the member;
-///    inside it a caller gets the stored not-found). The owner-signed revocation rule
+///    waiters only (R_CONNECT_REQUIRED then deletes the grant, §12.12), except `R_NOT_FOUND`/`R_DENIED` for a
+///    key no mint ever resolved: it opens the window as a failure does (one source read per window, BUSBAR-8026
+///    naming the member; the same answer again, [`CONFIRM_AFTER`] or more later, is BUSBAR-8027 revoked-at-source,
+///    reported once; inside the window every caller gets the stored refusal in core's text, never the source's).
+///    The owner-signed revocation rule
 ///    (2026-11-12): an `R_NOT_FOUND`/`R_DENIED` answer about a value still held keeps it until a read at least
 ///    [`CONFIRM_AFTER`] later; the same answer then drops it at once (BUSBAR-8027 revoked-at-source). A held
 ///    value that expires after failed or definitive reads with no success since lapses (BUSBAR-8027
@@ -122,8 +124,8 @@ pub enum CredEvent {
 /// the binding's [`CredObserver`] names the member and reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CredOutcome {
-    /// An outage (`PortError::Failed`, or the mint's deadline), or `R_NOT_FOUND` with no value held: the held
-    /// value, if any, is kept until it expires.
+    /// An outage (`PortError::Failed`, or the mint's deadline), or the first `R_NOT_FOUND`/`R_DENIED` of a key no
+    /// mint ever resolved: the held value, if any, is kept until it expires.
     Failed {
         streak: u32,
         code: u32,
@@ -133,7 +135,8 @@ pub enum CredOutcome {
     /// The source answered definitively (`R_NOT_FOUND` or `R_DENIED`) while a value is held: it is kept until a
     /// read at least [`CONFIRM_AFTER`] later answers the same.
     Confirming { code: u32 },
-    /// The same definitive answer, [`CONFIRM_AFTER`] or more apart: the held value is dropped at once.
+    /// The same definitive answer, [`CONFIRM_AFTER`] or more apart: the held value is dropped at once (for a key no
+    /// mint ever resolved: nothing is presented and the window stays, reported once per run).
     Revoked { code: u32 },
     /// The held value expired after failed or definitive reads, with no successful mint since.
     Lapsed,

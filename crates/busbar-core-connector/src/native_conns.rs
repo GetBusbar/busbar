@@ -51,6 +51,10 @@ mod messages;
 // Many requests on one connection, owned by one core.
 #[path = "native_conns/shared.rs"]
 mod shared;
+// The plaintext rule for a credential, both ways.
+#[cfg(test)]
+#[path = "native_conns/plaintext_loopback_tests.rs"]
+mod plaintext_loopback_tests;
 
 /// The carriers the root assigned at boot and the account every native dial's framer session is charged to.
 pub(crate) struct Natives {
