@@ -490,3 +490,7 @@ mod source_declarations_tests;
 #[cfg(test)]
 #[path = "tests/reserved_key_tests.rs"]
 mod reserved_key_tests;
+
+#[cfg(test)]
+#[path = "tests/registration_hooks_read.rs"]
+mod registration_hooks_read;
