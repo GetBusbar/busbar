@@ -82,14 +82,16 @@ impl AuthMiddleware {
         Self::build_on(cfg, registry.as_ref(), secret_resolver)
     }
 
-    /// The data chain: `keys` is judged by the chain itself; any other module is refused once its
-    /// settings resolve (no `kind: auth` plugin answers it).
+    /// The data chain: `keys` is judged by the chain itself and a module a native auth image
+    /// answers is the root's native chain; any other module is refused once its settings resolve
+    /// (no `kind: auth` plugin answers it).
     pub fn build_on(
         cfg: &AuthCfg,
         registry: &dyn busbar_contract::plugin_rows::PluginRows,
         secret_resolver: &crate::config::secret::SecretResolver,
     ) -> Result<Self, String> {
         let mut keys_in_chain = false;
+        let mut native_in_chain = false;
         for entry in &cfg.chain {
             match entry.module.as_str() {
                 crate::config::KEYS_MODULE => {
@@ -101,6 +103,12 @@ impl AuthMiddleware {
                 // The built-in member `anonymous` opens no plugin and reads no credential: the
                 // native data chain admits it (`NativeChain::data_with`) under its binding.
                 crate::auth::native_chain::ANONYMOUS => {}
+                // A native (MIN-3) auth image's data chain is the root's native one
+                // (`min3_auth::data_chain`), built over its opened instance, which refuses a name
+                // with none; the door axis does not answer it, so it opens nothing here.
+                other if crate::preflight::native_auth_answers(other) => {
+                    native_in_chain = true;
+                }
                 other => {
                     instances::provider_settings(
                         other,
@@ -117,7 +125,7 @@ impl AuthMiddleware {
             }
         }
 
-        if !keys_in_chain {
+        if !keys_in_chain && !native_in_chain {
             diag_warn!(
                 AUTH_CHAIN_OPEN_RELAY,
                 "auth.chain is empty (open relay) - only acceptable for dev; reject in production"

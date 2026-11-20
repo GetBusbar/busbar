@@ -307,12 +307,18 @@ async fn app() -> (
     let mut plugin_config = busbar_kernel::config::PluginsCfg {
         enabled: true,
         dir: directory.to_string_lossy().into_owned(),
-        fetch: vec![busbar_kernel::config::PluginFetch::Url(
-            busbar_kernel::config::UrlFetch {
+        fetch: vec![
+            busbar_kernel::config::PluginFetch::Url(busbar_kernel::config::UrlFetch {
                 url: "http://127.0.0.1:9/store.tar.gz".into(),
                 sha256: Some(archive_sha256),
-            },
-        )],
+            }),
+            busbar_kernel::config::PluginFetch::Url(busbar_kernel::config::UrlFetch {
+                url: format!("http://127.0.0.1:9/{oidc_module}.tar.gz"),
+                sha256: Some(busbar_plugin_loader::sign::sha256_hex(
+                    &std::fs::read(directory.join(format!("{oidc_module}.tar.gz"))).unwrap(),
+                )),
+            }),
+        ],
         ..Default::default()
     };
     plugin_config
@@ -328,6 +334,10 @@ async fn app() -> (
                 revoked: false,
             }],
         });
+    // The start stage over this plugins: block, as main runs it before any configuration is
+    // read: the dropped-in OIDC image is published as a native auth image (its module word
+    // answers, and the principal baseline reads its marked format).
+    crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
     let mut observed = None;
     let fresh = crate::root::test_plugins::provision_fresh_application_store_with_backend(
         &config,
