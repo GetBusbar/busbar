@@ -296,6 +296,8 @@ pub struct Deployment {
     sections: String,
     env: Vec<(String, String)>,
     staged: bool,
+    /// The data chain's members as flow YAML (`[keys]` unless a test names another).
+    chain: String,
 }
 
 impl Deployment {
@@ -320,6 +322,7 @@ impl Deployment {
             sections: String::new(),
             env: Vec::new(),
             staged: false,
+            chain: "[keys]".to_owned(),
         }
     }
 
@@ -347,6 +350,12 @@ impl Deployment {
     pub fn identity(mut self, name: &str, definition: &str) -> Deployment {
         self.identities
             .push_str(&format!("  {name}: {definition}\n"));
+        self
+    }
+
+    /// The data chain's members, as flow YAML (`[anonymous]`, `[keys, anonymous]`, ...).
+    pub fn chain(mut self, members: &str) -> Deployment {
+        self.chain = members.to_owned();
         self
     }
 
@@ -451,7 +460,7 @@ limits:
     module: admin-tokens
     settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
 {identities}auth:
-  chain: [keys]
+  chain: {chain}
   signing_key: {{ file: "{signing}" }}
   admin_auth: [admin-tokens]
 {providers}{sections}"#,
@@ -460,6 +469,7 @@ limits:
                 identities = self.identities,
                 signing = signing.display(),
                 sections = self.sections,
+                chain = self.chain,
             ),
         )
         .expect("write config.yaml");
