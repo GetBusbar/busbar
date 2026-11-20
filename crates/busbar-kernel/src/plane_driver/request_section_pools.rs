@@ -214,7 +214,9 @@ pub fn declared_groups(
     for parent in &parents {
         let Some(entries) = parent
             .iter()
-            .try_fold(block, |node, token| node.as_mapping()?.get_key(token.as_str()))
+            .try_fold(block, |node, token| {
+                node.as_mapping()?.get_key(token.as_str())
+            })
             .and_then(Value::as_mapping)
         else {
             continue;
@@ -348,5 +350,8 @@ fn escaped(token: &str) -> String {
 }
 
 fn pointer_text(tokens: &[String]) -> String {
-    tokens.iter().map(|token| format!("/{}", escaped(token))).collect()
+    tokens
+        .iter()
+        .map(|token| format!("/{}", escaped(token)))
+        .collect()
 }
