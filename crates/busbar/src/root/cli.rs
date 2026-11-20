@@ -520,12 +520,36 @@ pub(crate) async fn validate_judged(
     .map_err(ValidateRefusal::Load)?;
     let unset_env_vars = loaded.unset_env_vars.clone();
 
+    let process = crate::root::boot::images::process().map_err(ValidateRefusal::Load)?;
+    let images = crate::root::boot::images::prepare(
+        &process,
+        &busbar_kernel::config::grammar::PhaseOneIn::of(&loaded.deploy.plugins),
+    )
+    .map_err(|refusal| ValidateRefusal::Load(refusal.0))?;
+    // The full resolution reads references (an export sink's `{ env: .. }` settings among them)
+    // through the kernel's secret axis, so the linked secret instances open first, over the
+    // Store-bootstrap projection of the file as boot's step 2a opens them before boot resolves
+    // (1.5.5 resolved these at validate and boot alike). They close once the resolution is made;
+    // the judgement below opens its own over the resolved configuration.
+    let base =
+        crate::root::boot_app::store_bootstrap(&loaded.deploy).map_err(ValidateRefusal::Resolve)?;
+    let base_guard = crate::root::connector::dest_judge(&base).guard().clone();
+    let resolving = crate::root::min3_boot::ValidateOpened::open(
+        &process,
+        images.images.clone(),
+        &base,
+        base_guard,
+    )
+    .await
+    .map_err(ValidateRefusal::Load)?;
+
     if let Some(doc) = loaded.overlay_doc.as_ref() {
         config::overlay::apply_root_to_deploy(&mut loaded.deploy, doc)
             .map_err(ValidateRefusal::Load)?;
     }
-    let mut cfg =
-        config::resolve(&loaded.deploy, &loaded.defs).map_err(ValidateRefusal::Resolve)?;
+    let resolved = config::resolve(&loaded.deploy, &loaded.defs);
+    drop(resolving);
+    let mut cfg = resolved.map_err(ValidateRefusal::Resolve)?;
 
     if let Some(doc) = loaded.overlay_doc.take() {
         config::overlay::merge_into(&mut cfg, doc);
@@ -541,19 +565,13 @@ pub(crate) async fn validate_judged(
     // so every reference boot resolves through them resolves here too (`resolve_builtins` below), and each
     // provider credential is judged by its auth image's `open` as boot judges it. The caller's runtime drives
     // the opens and every later resolution; the opened instances close when this function returns.
-    let process = crate::root::boot::images::process().map_err(ValidateRefusal::Load)?;
-    let images = crate::root::boot::images::prepare(
-        &process,
-        &busbar_kernel::config::grammar::PhaseOneIn::of(&loaded.deploy.plugins),
-    )
-    .map_err(|refusal| ValidateRefusal::Load(refusal.0))?;
     let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
     let aliases = images.aliases.clone();
     let opened = crate::root::min3_boot::ValidateOpened::open(&process, images.images, &cfg, guard)
         .await
         .map_err(ValidateRefusal::Load)?;
     // The native secret images the start stage prepared (WP3 step 2): one source for every reader.
-    let registry = config_validate::check(
+    let checked = config_validate::check(
         &cfg,
         config_validate::Check {
             plugins: &loaded.deploy.plugins,
@@ -563,9 +581,21 @@ pub(crate) async fn validate_judged(
             resolve_builtins: true,
             secret_axis: Some(&crate::root::native_secrets::NATIVE),
         },
-    )
-    .map_err(ValidateRefusal::Check)?;
+    );
+    let registry = match checked {
+        Ok(registry) => registry,
+        // The semantic pass lists every error at once; the export images' own settings refusals
+        // (boot's) are listed with them, after the limits', not hidden behind them.
+        Err(config_validate::Refusal::Config(mut errors)) => {
+            errors.extend(opened.export_refusals(&cfg).await);
+            return Err(ValidateRefusal::Check(config_validate::Refusal::Config(
+                errors,
+            )));
+        }
+        Err(other) => return Err(ValidateRefusal::Check(other)),
+    };
     let mut refusals = opened.outbound_refusals(&cfg).await;
+    refusals.extend(opened.export_refusals(&cfg).await);
     // A stamped config's plane sections are judged by each plane's own check over the bag boot opens it with, so
     // `--validate` refuses what boot refuses. An unstamped (1.5.5) config's planes are converted by the upgrade
     // boot, which judges them there.
