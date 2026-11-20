@@ -450,6 +450,223 @@ fn reload(admin: u16, when: &str) -> u16 {
     status
 }
 
+/// What a recording node's plane block adds to the references it always carries.
+#[derive(Clone, Copy)]
+enum Extra {
+    Nothing,
+    /// `vault.api_key: "${KEY_VAR}"`: an interpolated credential at a declared secret position.
+    DeclaredInterpolated,
+    /// `reg1.token`, `reg1.env.WHOLE`, `reg1.env.PART`: the credential interpolated (whole and in
+    /// part) at credential positions the plane did not declare.
+    UndeclaredInterpolated,
+    /// `stray.api_key: { env: KEY_VAR }`: the credential's reference at a position the plane did
+    /// not declare.
+    UndeclaredReference,
+}
+
+/// Start `fixture`'s node and wait until both listeners serve.
+fn serve(fixture: &Fixture) -> common::boot::Reap {
+    let mut node = fixture.spawn();
+    let served = wait_for(Duration::from_secs(60), || {
+        if let Some(status) = node.try_wait().expect("try_wait") {
+            panic!("busbar exited before serving ({status:?})");
+        }
+        // At debug every data worker logs its own "busbar listening", so the log alone does not
+        // show the admin listener: wait until it accepts as well.
+        common::boot::log_shows_data_and_admin_listening(&fixture.read_log())
+            && common::boot::healthz_answers(fixture.data)
+            && std::net::TcpStream::connect(("127.0.0.1", fixture.admin)).is_ok()
+    });
+    assert!(served, "busbar serves the deployment");
+    node
+}
+
+/// Stop the node and return its log, which must hold no planted value.
+fn stop(fixture: &Fixture, mut node: common::boot::Reap) {
+    let _ = Command::new("kill")
+        .arg("-TERM")
+        .arg(node.id().to_string())
+        .status();
+    if !wait_for(Duration::from_secs(30), || {
+        node.try_wait().expect("try_wait").is_some()
+    }) {
+        let _ = node.kill();
+    }
+    let _ = node.wait();
+    let log_text = fixture.read_log();
+    assert!(
+        log_text.contains("DEBUG"),
+        "the node logged at debug, so the log under test is the verbose one"
+    );
+    assert_no_secret("the node's log", &log_text);
+}
+
+/// `node` at `pointer` is the opaque secret handle core binds a declared secret position to.
+fn assert_handle(at: &str, doc: &serde_json::Value, pointer: &str, raw: &str) {
+    let node = doc
+        .pointer(pointer)
+        .unwrap_or_else(|| panic!("{at}: the plane was handed its {pointer}: {raw}"));
+    let handle = node
+        .as_object()
+        .filter(|map| map.len() == 1)
+        .and_then(|map| map.get("$secret"))
+        .and_then(serde_json::Value::as_u64);
+    assert!(
+        handle.is_some_and(|n| (1..=65_535).contains(&n)),
+        "{at}: the credential at {pointer} reaches the plane as its opaque handle \
+         {{\"$secret\": n}}, never its bytes or its reference: {node}"
+    );
+}
+
+/// Every open the plane recorded for `phase` was handed the credential only as handles, the
+/// declared reference resolved at its one position, and the non-credential fills filled.
+fn assert_handed_references(fixture: &Fixture, phase: &str, declared_interpolated: bool) {
+    let handed = fixture.handed(phase);
+    assert!(
+        !handed.is_empty(),
+        "the recording plane was opened for `{phase}` and wrote down what it was handed"
+    );
+    for (n, raw) in handed.iter().enumerate() {
+        let at = format!("the settings core handed the plane at its `{phase}` open #{n}");
+        let mut doc: serde_json::Value =
+            serde_json::from_str(raw).unwrap_or_else(|_| panic!("{at} are one JSON document"));
+        assert_eq!(
+            doc.pointer("/phase"),
+            Some(&serde_json::json!(phase)),
+            "{at} are this phase's block: {raw}"
+        );
+        assert_eq!(
+            doc.pointer("/declared_ref"),
+            Some(&serde_json::json!(RESOLVED)),
+            "{at}: a reference at the plane's declared plain position (D_REF_PATH) reaches it \
+             resolved, so the recorder sees a resolution where one is declared"
+        );
+        // The resolved value is at that one declared position: everything else is scanned for
+        // every planted value.
+        doc["declared_ref"] = serde_json::Value::Null;
+        assert_no_secret(&at, &doc.to_string());
+        assert_handle(&at, &doc, "/vault/token", raw);
+        if declared_interpolated {
+            assert_handle(&at, &doc, "/vault/api_key", raw);
+        }
+        assert_eq!(
+            doc.pointer("/endpoint"),
+            Some(&serde_json::json!(format!("http://{HOST}/v1"))),
+            "{at}: a non-credential interpolation reaches the plane filled (the variables were \
+             read)"
+        );
+        assert_eq!(
+            doc.pointer("/args"),
+            Some(&serde_json::json!(["--flag", HOST])),
+            "{at}: an interpolation inside a list reaches the plane filled"
+        );
+    }
+}
+
+/// No record the plane wrote, of any phase, holds a planted value outside the declared position.
+fn assert_no_record_holds_a_secret(fixture: &Fixture, when: &str) {
+    for (file, text) in fixture.every_record() {
+        for line in text.lines() {
+            let mut doc: serde_json::Value = serde_json::from_str(line)
+                .unwrap_or_else(|_| panic!("{when}: {file} holds one JSON document per line"));
+            if doc.pointer("/declared_ref") == Some(&serde_json::json!(RESOLVED)) {
+                doc["declared_ref"] = serde_json::Value::Null;
+            }
+            assert_no_secret(
+                &format!("{when}: the settings the plane recorded in {file}"),
+                &doc.to_string(),
+            );
+        }
+    }
+}
+
+/// A reload whose plane block carries the credential at a position the plane did not declare: the
+/// plane is never opened with that document, no record holds the credential, the node serves on.
+fn assert_never_handed(fixture: &Fixture, node: &mut common::boot::Reap, phase: &str, extra: Extra) {
+    let plugins = format!(
+        "plugins: {}\n",
+        common::plugins::trusted_config_document(&fixture.dir.join("plugins"))
+    );
+    fixture.write_recording(&plugins, phase, extra);
+    let _status = reload(fixture.admin, &format!("of `{phase}`"));
+    assert_no_record_holds_a_secret(fixture, &format!("after the `{phase}` reload"));
+    assert!(
+        fixture.handed(phase).is_empty(),
+        "the plane is never opened with a document that carries the credential at a position it \
+         did not declare (`{phase}`): {:?}",
+        fixture.handed(phase)
+    );
+    assert!(
+        node.try_wait().expect("try_wait").is_none(),
+        "the `{phase}` reload leaves the node serving"
+    );
+}
+
+#[test]
+fn an_interpolated_credential_reference_reaches_the_plane_as_a_handle_at_open_and_at_refresh() {
+    let fixture = Fixture::new("record");
+    let plugins = fixture.stage_recording_plane();
+    fixture.write_recording(&plugins, "boot", Extra::Nothing);
+    let _dump = common::boot::DumpOnPanic(&fixture.log());
+    let mut node = serve(&fixture);
+    assert_handed_references(&fixture, "boot", false);
+    read_config_surfaces(fixture.admin, "at open", &[RECORDING], &[]);
+
+    fixture.write_recording(&plugins, "refresh", Extra::Nothing);
+    let status = reload(fixture.admin, "of the referenced block");
+    assert!(status < 300, "the reload is accepted: {status}");
+    assert_handed_references(&fixture, "refresh", false);
+    read_config_surfaces(fixture.admin, "after the refresh", &[RECORDING], &[]);
+
+    assert_never_handed(&fixture, &mut node, "stray", Extra::UndeclaredReference);
+    assert_no_record_holds_a_secret(&fixture, "at the end");
+    stop(&fixture, node);
+}
+
+#[test]
+fn an_interpolated_credential_at_a_declared_secret_position_reaches_the_plane_as_a_handle() {
+    let fixture = Fixture::new("declared");
+    let plugins = fixture.stage_recording_plane();
+    fixture.write_recording(&plugins, "boot", Extra::DeclaredInterpolated);
+    let _dump = common::boot::DumpOnPanic(&fixture.log());
+    let node = serve(&fixture);
+    assert_handed_references(&fixture, "boot", true);
+    read_config_surfaces(fixture.admin, "at open", &[RECORDING], &[]);
+
+    fixture.write_recording(&plugins, "refresh", Extra::DeclaredInterpolated);
+    let status = reload(fixture.admin, "of the interpolated block");
+    assert!(status < 300, "the reload is accepted: {status}");
+    assert_handed_references(&fixture, "refresh", true);
+    read_config_surfaces(fixture.admin, "after the refresh", &[RECORDING], &[]);
+    assert_no_record_holds_a_secret(&fixture, "at the end");
+    stop(&fixture, node);
+}
+
+#[test]
+fn an_interpolated_credential_at_an_undeclared_position_never_reaches_the_plane() {
+    let fixture = Fixture::new("undeclared");
+    let plugins = fixture.stage_recording_plane();
+    fixture.write_recording(&plugins, "boot", Extra::Nothing);
+    let _dump = common::boot::DumpOnPanic(&fixture.log());
+    let mut node = serve(&fixture);
+    assert_handed_references(&fixture, "boot", false);
+
+    assert_never_handed(
+        &fixture,
+        &mut node,
+        "undeclared",
+        Extra::UndeclaredInterpolated,
+    );
+    read_config_surfaces(
+        fixture.admin,
+        "after the undeclared reload",
+        &[RECORDING],
+        &[],
+    );
+    assert_no_record_holds_a_secret(&fixture, "at the end");
+    stop(&fixture, node);
+}
+
 #[test]
 fn an_interpolated_credential_is_refused_at_boot_and_its_bytes_are_never_echoed() {
     let fixture = Fixture::new("boot");

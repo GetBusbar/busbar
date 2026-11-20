@@ -237,7 +237,7 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
             .map(|(c, n)| ((*c).to_owned(), (*n).to_owned()))
             .collect()
     };
-    let gamma = cell("gamma");
+    let gamma = crate::cell("gamma");
     let bills = vec![
         (
             cell.label(),
