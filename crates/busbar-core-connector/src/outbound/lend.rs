@@ -131,6 +131,7 @@ impl KeyEntry {
     }
 
     /// A dial failed.
+    #[cfg(test)]
     pub(crate) fn dial_failed(&mut self) {
         self.dialling = self.dialling.saturating_sub(1);
     }
