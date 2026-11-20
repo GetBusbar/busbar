@@ -542,6 +542,7 @@ async fn test_admin_v1_config_settings_survives_a_real_store_reload() {
         .overlay_path
         .clone()
         .expect("the served App writes through its Store overlay");
+    let rules = std::sync::Arc::clone(&served.current().root_rules);
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let admin = |r: reqwest::RequestBuilder| r.header("authorization", "Bearer admintok");

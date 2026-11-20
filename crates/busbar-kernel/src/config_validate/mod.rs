@@ -242,7 +242,6 @@ fn judge_with_plugins(
 
     errors.extend(instance_ids::instance_id_collisions(cfg));
 
-
     let provider_names: HashSet<&str> = cfg.providers.keys().map(|s| s.as_str()).collect();
 
     let mut model_protocols: HashMap<&str, &str> = HashMap::new();
