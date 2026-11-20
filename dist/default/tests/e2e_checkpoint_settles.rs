@@ -44,15 +44,16 @@ const FLUSH_MS: u64 = 100;
 const UNRESOLVED: &str = "remains unresolved";
 /// The pool a served call names, over the keyless provider.
 const SERVED: &str = "served";
-/// The pool no upstream can take: its only provider is keyed, in clear, on a host that is not
-/// loopback.
+/// The pool no upstream can take: its only provider is keyed, in clear, on a private host that is
+/// not loopback.
 const LOCKED: &str = "locked";
 
-/// A keyed provider's base URL in clear on a host that is not loopback: TEST-NET-1 (RFC 5737, never
-/// routed). The dial carrying its credential is refused before any connection (BUSBAR-3146), so no
-/// member takes a call and nothing is ever sent.
+/// A keyed provider's base URL in clear on a private host that is not loopback (RFC 1918: plaintext
+/// is a valid base URL for a private local-model upstream, BUSBAR-3132). The dial carrying its
+/// credential is refused before any connection, the address judged not loopback (BUSBAR-3146), so
+/// no member takes a call and nothing is ever sent.
 fn unreachable_in_clear() -> String {
-    format!("http://192.0.2.1:{}", closed_port())
+    format!("http://10.255.255.1:{}", closed_port())
 }
 /// What the scripted provider reports for every call.
 const PROMPT_TOKENS: u64 = 3;
