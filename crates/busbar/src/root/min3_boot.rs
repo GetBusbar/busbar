@@ -2278,13 +2278,7 @@ pub(super) async fn finish_with_store(
                 .registry
                 .open_auth_reserved_with_metadata(prepared, &needs, &prefix.refs())
                 .await
-                .map_err(|error| {
-                    format!(
-                        "serving auth {index} (identity-providers.{}): {}",
-                        who.name,
-                        super::boot::walk::OpenText(&error)
-                    )
-                })?;
+                .map_err(|error| serving_auth_refusal(index, &who.name, &error))?;
             let port = Arc::clone(&opening.port);
             opened_auth.push(super::min3_auth::OpenedAuth {
                 who,
