@@ -1402,7 +1402,10 @@ removed, leaving the tool allowed and refused until it is approved. A current co
 
 A key that is not an admitted plane's
 section key is refused (the refusal names `trust.<section key>` when you wrote the instance name), and
-so is an upstream the section does not configure. A 1.5.5 configuration that carried an inline
+so is an upstream the section does not configure. `items` needs an authenticity root: the entry's own
+`root`, or a key pin (`tls.pin_spki`), operator CA (`tls.trust`) or program pin (`command.pin`) on the
+upstream. An unpinned upstream approves nothing, so `items` written for one is refused at `--validate`
+and at boot, naming `trust.<section key>.<upstream>.items`. A 1.5.5 configuration that carried an inline
 `pin: {mechanism, key}` is moved here by the upgrade, and so is a stamped configuration whose
 section still carries it (no `format`): that boot serves with the key approved here and writes the
 section back in the documented form (an approval you already hold for that upstream with another
