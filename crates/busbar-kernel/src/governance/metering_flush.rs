@@ -7,7 +7,7 @@ use busbar_contract::records::OpId;
 
 /// One raw count operation. Its identity and body remain together until acknowledgement.
 #[derive(Clone)]
-pub(super) struct MeteringWrite {
+pub(crate) struct MeteringWrite {
     /// Minted at the first attempt and kept by every retry, so a resend replays at the store.
     op: Option<MeteringAttempt>,
     delta: MeteringDelta,

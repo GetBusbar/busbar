@@ -417,7 +417,7 @@ async fn native_record(
 }
 
 impl GovState {
-    pub(super) fn has_unsettled_ticket_operations(&self) -> bool {
+    pub(crate) fn has_unsettled_ticket_operations(&self) -> bool {
         let pending = self
             .ticket_operations
             .pending

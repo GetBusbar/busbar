@@ -205,9 +205,9 @@ pub(crate) struct BudgetCell {
 
 #[derive(Clone)]
 pub(crate) struct CorrectionBranch {
-    op_id: busbar_contract::records::OpId,
-    window: u64,
-    accepted: BudgetCell,
+    pub(crate) op_id: busbar_contract::records::OpId,
+    pub(crate) window: u64,
+    pub(crate) accepted: BudgetCell,
 }
 
 impl BudgetCell {
@@ -227,7 +227,7 @@ impl BudgetCell {
         }
     }
 
-    fn roll(&mut self, window: u64) {
+    pub(crate) fn roll(&mut self, window: u64) {
         self.mutate(|cell| {
             let (old, unacked, eras) = (
                 cell.window_start,
@@ -745,9 +745,9 @@ impl std::fmt::Debug for AdmitGrant {
 
 pub const REVOCATION_SYNC_TTL_SECS: u64 = 5;
 
-const GOV_SHARDS: usize = 64;
+pub(crate) const GOV_SHARDS: usize = 64;
 
-mod sharded;
+pub(crate) mod sharded;
 use sharded::Sharded;
 
 #[derive(Default)]
@@ -775,33 +775,34 @@ pub struct GovState {
 
     /// The budget cells, keyed by the bucket's name as shared text: a charge, a flush flight and
     /// a fee capture name their bucket by sharing this key.
-    budget: Sharded<BudgetCell, Text>,
+    pub(crate) budget: Sharded<BudgetCell, Text>,
 
     selected_rates: Arc<selected_resource::SelectedRates>,
 
-    recovery_book: recovery::RecoveryBook,
+    pub(crate) recovery_book: recovery::RecoveryBook,
 
-    unit_checkpoints: unit_checkpoint::UnitCheckpointBook,
+    pub(crate) unit_checkpoints: unit_checkpoint::UnitCheckpointBook,
 
     /// The one governed admission gate (SHUTDOWN-HANG F4a).
     admissions: Arc<drain::AdmissionGate>,
 
-    correction_claims: claims::AsyncClaimSet<String>,
+    pub(crate) correction_claims: claims::AsyncClaimSet<String>,
 
-    corrections: std::sync::Mutex<HashMap<String, state::ledger_adjust::PendingCorrection>>,
+    pub(crate) corrections:
+        std::sync::Mutex<HashMap<String, state::ledger_adjust::PendingCorrection>>,
     ticket_operations: tickets::TicketOperations,
 
-    budget_flushes:
+    pub(crate) budget_flushes:
         std::sync::Mutex<std::collections::BTreeMap<(Text, u64), Arc<BudgetFlushFlight>>>,
 
-    budget_flush_runner: BudgetFlushRunner,
+    pub(crate) budget_flush_runner: BudgetFlushRunner,
 
     /// FEE-DEBT r1 original producer identity, cell incarnations and the bound Node callback.
     fee_debt: fee_debt::FeeDebtProducer,
 
-    deleting_budget_buckets: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    pub(crate) deleting_budget_buckets: std::sync::Mutex<std::collections::BTreeSet<String>>,
 
-    pending_metering: PendingMetering,
+    pub(crate) pending_metering: PendingMetering,
 
     pub(crate) money_view: state::money_view::MoneyView,
 
@@ -926,7 +927,7 @@ pub mod mint_policy;
 
 pub mod group_provision;
 
-mod state;
+pub(crate) mod state;
 pub use state::admitted_view::{AdmissionViewUnavailable, AdmittedView};
 pub(crate) use state::identity_runtime::{
     admit_key_row, cache_snapshot, committed_key, install_live_key,
@@ -1659,14 +1660,14 @@ impl Coalesced {
 pub(crate) const COALESCE_WARN_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub struct PendingMetering {
-    shards: Box<[std::sync::Mutex<HashMap<MeterIdentity, MeterCounts>>; GOV_SHARDS]>,
+    pub(crate) shards: Box<[std::sync::Mutex<HashMap<MeterIdentity, MeterCounts>>; GOV_SHARDS]>,
     coalesced: Coalesced,
     /// The flusher's monotonic reading (nanoseconds) at its last coalesce report. Only the flush
     /// pass takes this lock; the accrual never does.
     coalesce_reported: std::sync::Mutex<Option<u64>>,
 
-    flight: std::sync::Mutex<std::collections::VecDeque<metering_flush::MeteringWrite>>,
-    flush_runner: BudgetFlushRunner,
+    pub(crate) flight: std::sync::Mutex<std::collections::VecDeque<metering_flush::MeteringWrite>>,
+    pub(crate) flush_runner: BudgetFlushRunner,
 }
 
 impl Default for PendingMetering {

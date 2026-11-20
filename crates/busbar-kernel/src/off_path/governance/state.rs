@@ -317,19 +317,66 @@ pub(crate) fn state_metering_nonzero<K>(
     })
 }
 
-/// `state`: shutdown custody inspection: whether any retained entry is unsettled, judged on a
-/// copy taken under the lock so the judgement runs without it.
-pub(crate) fn state_any_unsettled<V: Clone>(
-    retained: &Mutex<foldhash::HashMap<String, V>>,
-    unsettled: impl Fn(&V) -> bool,
-) -> bool {
-    let copies: Vec<V> = retained
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .values()
-        .cloned()
-        .collect();
-    copies.iter().any(unsettled)
+impl crate::governance::GovState {
+    /// Inspect retained domain custody after request admission has stopped and
+    /// the final drivers have returned. This is an owner-state observation, not
+    /// a claim that a backend transaction or another process has quiesced.
+    /// Off the request path: its callers are the shutdown drain and exit checks
+    /// (`root::shutdown`), the upgrade candidate at boot (`root::boot_app`) and tests.
+    pub fn has_unsettled_persistence(&self) -> bool {
+        if self.budget_flush_runner.is_running()
+            || !self
+                .budget_flushes
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
+            || !self
+                .deleting_budget_buckets
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
+        {
+            return true;
+        }
+        for index in 0..crate::governance::GOV_SHARDS {
+            let map = self.budget.shard_at(index).read();
+            if map.values().any(|cell| {
+                cell.dirty
+                    || cell.flushing != 0
+                    || cell.correction.is_some()
+                    || !cell.rolled.is_empty()
+                    || !cell.rolled_eras.is_empty()
+            }) {
+                return true;
+            }
+        }
+        let metering = &self.pending_metering;
+        if metering.flush_runner.is_running()
+            || !metering
+                .flight
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
+            || state_metering_nonzero(&metering.shards[..])
+        {
+            return true;
+        }
+        // Each retained correction is judged on a copy taken under the lock, so the judgement
+        // (which takes the correction's own locks) runs without it.
+        let corrections: Vec<_> = self
+            .corrections
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        corrections
+            .iter()
+            .any(|correction| correction.has_unsettled_persistence())
+            || self.has_unsettled_recovery()
+            || self.has_unsettled_unit_checkpoints()
+            || self.has_unsettled_ticket_operations()
+    }
 }
 
 /// `state`: the budget flush's second walk over the selected shards. `visit` captures one dirty
