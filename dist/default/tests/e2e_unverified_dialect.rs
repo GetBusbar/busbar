@@ -53,8 +53,7 @@ mod decisions {
     fn a_decisions_route_answers_the_one_401_in_the_jev_envelope() {
         let upstream = Scripted::start(200, &json!({"request_id": "never", "answers": {}}));
         let decisions = common::boot::free_port();
-        // No rate card: an unverified caller is answered before money. This date is the release of
-        // this synthetic relay fixture, not a provider model.
+        // This date is the release of this synthetic relay fixture, not a provider model.
         let node = Deployment::new("unverified-jev")
             .decisions_provider("typesafe", "jev", &upstream.url("/"))
             .section(&format!(
@@ -63,7 +62,8 @@ mod decisions {
                  catalog:\n    jev-1:\n      \
                  description: \"Busbar Decisions unverified test fixture (not a provider model)\"\n      \
                  release_date: \"2026-11-09\"\n  \
-                 models:\n    jev-1:\n      provider: typesafe\n"
+                 models:\n    jev-1:\n      provider: typesafe\n  \
+                 rate_card:\n    jev-1: {{ units: {{ decision: 1, request: 0, input_tokens: 0, output_tokens: 0 }} }}\n"
             ))
             .boot();
 
