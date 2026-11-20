@@ -873,7 +873,12 @@ impl AuthCfg {
         };
         let names = listed
             .as_array()
-            .and_then(|items| items.iter().map(|item| item.as_str()).collect::<Option<Vec<_>>>())
+            .and_then(|items| {
+                items
+                    .iter()
+                    .map(|item| item.as_str())
+                    .collect::<Option<Vec<_>>>()
+            })
             .ok_or_else(|| format!("{at} must be a list of field names"))?;
         crate::issued::KeyCarriers::configured(&names).map_err(|error| format!("{at}: {error}"))
     }
