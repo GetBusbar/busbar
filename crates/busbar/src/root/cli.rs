@@ -622,11 +622,27 @@ pub(crate) async fn validate_config_command() -> i32 {
             diagnostics::CONFIG_RATE_CARD_MISSING.banner()
         );
     }
+    // Models and pools are the planes' own members and groups: counted over every plane's resolved
+    // provider catalog (a direct-model walk per member, a named-pool walk per group).
+    let (models, pools) = cfg
+        .grammar
+        .provider_catalogs()
+        .into_iter()
+        .flat_map(|catalogs| catalogs.values())
+        .flat_map(|plan| plan.pools().values())
+        .fold((0usize, 0usize), |(models, pools), pool| match pool.kind {
+            busbar_kernel::plane_driver::provider_catalog::RouteKind::DirectModel(_) => {
+                (models + 1, pools)
+            }
+            busbar_kernel::plane_driver::provider_catalog::RouteKind::NamedPool(_) => {
+                (models, pools + 1)
+            }
+        });
     println!(
         "ok: config valid — {} provider(s), {} model(s), {} pool(s)\n  config:    {}\n  providers: {}",
         cfg.providers.len(),
-        cfg.models.len(),
-        cfg.pools.len(),
+        models,
+        pools,
         config_path.display(),
         providers_path.display(),
     );
