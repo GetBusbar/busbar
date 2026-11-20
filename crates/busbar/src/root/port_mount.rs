@@ -13,8 +13,9 @@
 //!   `render(RENDER_CATALOG)` (`ServeIn.models`, core's `catalog_names`). A request with no governance context lists
 //!   nothing (fail closed), never every model.
 //! - A route the data chain does not gate (OPTIONAL, or PRINCIPAL beside TICKET) takes the principal its credential
-//!   names, resolved here through the same chain ([`chain_principal`]); an anonymous request stays anonymous and a
-//!   credential the chain refuses is a refusal of the route's class.
+//!   names, as the native chain resolved it before the plane saw a byte ([`seen_of`]; the mount runs no chain of
+//!   its own): an anonymous request stays anonymous and a credential nothing resolved is a refusal of the route's
+//!   class.
 //! - AUTH_SIGNED_INGRESS runs the Standard Webhooks check and the replay claim ([`signed_of`]) before admission. The
 //!   route's webhook secret has no configured source yet, so a signed route admits nothing until one is stated.
 //! - ROUTE_ADMIN is served on the admin listener, not here (`port_admin`, installed at boot).
@@ -36,7 +37,6 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use busbar_contract::route::{RouteAuth, RouteMethod};
 use busbar_contract::route::{METHOD_DELETE, METHOD_GET, METHOD_PATCH, METHOD_POST, METHOD_PUT};
 use busbar_contract::secret_ref::SecretRef;
-use busbar_kernel::auth::{AuthPrincipal, ChainHead, IdentityRefusal};
 use busbar_kernel::governance::{GovCtx, LimitBlocked};
 use busbar_kernel::ingress::signed_ingress;
 use busbar_kernel::plane_driver::dispatch::LaneQualifier;
@@ -602,17 +602,14 @@ async fn answer(
 ) -> PlaneResponse {
     let now_s = busbar_kernel::store::now();
     let bearer = bearer_of(&ctx.headers, route.cred_header.as_deref());
-    // Resolve the optional credential before billing. Retain the exact admitted key; the
-    // principal's subject text alone cannot reconstruct external identity grants or budgets.
-    let seen = match ctx.principal.take().and_then(|p| p.0) {
-        Some(p) => Seen::Verified(p),
-        None if resolves_credential(route.effective) => {
-            let (seen, gov, signed_authority) = chain_principal(&ctx, bearer.as_deref()).await;
-            ctx.gov = gov;
-            ctx.signed_authority = signed_authority;
-            seen
-        }
-        None => Seen::Anonymous,
+    // The principal, its admitted key and any signed authority are the native chain's, resolved
+    // before billing (BA-F-9: the mount runs no chain of its own).
+    let resolved = ctx.principal.take().and_then(|p| p.0);
+    let seen = if resolved.is_some() || resolves_credential(route.effective) {
+        let open = app_of(&ctx.engine).is_some_and(|app| app.auth.is_open());
+        seen_of(resolved, bearer.is_some(), open)
+    } else {
+        Seen::Anonymous
     };
     // The occurrence proof owns its original key. An unrelated resolved key may not
     // select the payer before the atomic one-shot registration below.
