@@ -2722,7 +2722,7 @@ pub(super) async fn finish_with_store(
 fn serving_auth_refusal(
     index: impl std::fmt::Display,
     name: &str,
-    error: &busbar_plugin_loader::instance::OpenError,
+    error: &OpenError,
 ) -> String {
     format!(
         "serving auth {index} (identity-providers.{name}): {}",
