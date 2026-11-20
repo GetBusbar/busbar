@@ -151,8 +151,10 @@ async fn serve(client: &reqwest::Client, addr: std::net::SocketAddr, calls: usiz
 }
 
 /// Wait until every unit the node served is retired and the money book has nothing unsettled
-/// (bounded by [`SETTLE`]); then the live heap bytes. Whether it settled is handed back too.
-async fn settled_heap(fixture: &NativeFixture) -> (i128, bool) {
+/// (bounded by [`SETTLE`]); then the live heap bytes, and what the node still held when the wait
+/// ended (units installed, in the terminal book, money units open, metering cells pending, the
+/// journal's unflushed records, and whether the money book reports anything unsettled).
+async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
     let governance = fixture
         .app
         .load()
@@ -169,9 +171,19 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, bool) {
     })
     .await
     .is_ok();
+    let held = format!(
+        "settled: {settled}, installed {}, terminal {}, open {}, cells {}, journal {}, unsettled \
+         {}",
+        fixture.node.native_pending(),
+        fixture.node.terminal_pending(),
+        fixture.node.native_open_unit_count(),
+        governance.pending_cells(),
+        fixture.book.runtime_journal.pending_records(),
+        governance.has_unsettled_persistence()
+    );
     // The node's own pulses after the last settlement (audit queue, notary, cut) run once more.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    (live_heap(), settled)
+    (live_heap(), held)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -192,21 +204,21 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
             .expect("the client builds");
 
         serve(&client, addr, WARM).await;
-        let (warm, warm_settled) = settled_heap(&fixture).await;
+        let (warm, warm_held) = settled_heap(&fixture).await;
         serve(&client, addr, CALLS).await;
-        let (last, last_settled) = settled_heap(&fixture).await;
+        let (last, last_held) = settled_heap(&fixture).await;
 
         let per_call = (last - warm) / CALLS as i128;
         println!(
             "native_retained_memory: live heap {warm} B after {WARM} calls (settled: \
-             {warm_settled}), {last} B after {CALLS} more (settled: {last_settled}): {per_call} \
+             {warm_held}), {last} B after {CALLS} more ({last_held}): {per_call} \
              B a call"
         );
         assert!(
             per_call < PER_CALL_BOUND,
             "each served call left {per_call} B of live heap behind (bound {PER_CALL_BOUND} B): \
-             {warm} B after {WARM} calls (settled: {warm_settled}), {last} B after {CALLS} more \
-             (settled: {last_settled})"
+             {warm} B after {WARM} calls ({warm_held}), {last} B after {CALLS} more \
+             ({last_held})"
         );
 
         shutdown_tx.send(()).expect("signal the listener to stop");
