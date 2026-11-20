@@ -702,6 +702,8 @@ pub fn run_with(
         audit_breaks: found.audit_breaks,
         ..Report::default()
     };
+    // The money the legacy records written hold; equal to the rows' at the end (exact, integers).
+    let mut written = Totals::default();
     loop {
         let page: Vec<(Vec<u8>, SecureVec)> = store
             .scan(IMPORT_NS, Some(SUMMARY_KEY), PAGE)?
@@ -811,6 +813,9 @@ pub fn run_with(
                 "R0 table {tag}: {folds} of {source} source rows converted at the end"
             )));
         }
+    }
+    if written != found.legacy_totals {
+        return Err(totals_differ("at the end"));
     }
     let mut c = Candidate::default();
     c.exact.push((IMPORT_NS, SUMMARY_KEY.to_vec(), held));

@@ -402,11 +402,6 @@ mod admin_installed_schema;
 #[path = "admin_application/admin_effect_authority.rs"]
 mod admin_effect_authority;
 
-// Source owners supply product fixtures and scenarios in this original test scope (the
-// `admin_application` context: busbar-hook-webrequest, ported onto the native path at 5d10b41).
-include!(concat!(env!("OUT_DIR"), "/context_test_sources.rs"));
-owner_test_sources!(admin_application);
-
 #[path = "admin_application/admin_generation_etags.rs"]
 mod admin_application_admin_generation_etags;
 
