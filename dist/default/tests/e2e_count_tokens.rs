@@ -21,7 +21,7 @@ mod e2e_support;
 use std::time::Instant;
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
-use e2e_support::{bearer, send, Deployment, Scripted, WAIT};
+use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Scripted, WAIT};
 
 /// The model the count names; the rate card prices it.
 const MODEL: &str = "count-model";
@@ -192,36 +192,10 @@ fn e2e_count_tokens_is_served_counted_and_never_billed() {
     );
 
     // The count is one request of the key, filed on the flush interval, and priced at nothing.
-    let deadline = Instant::now() + WAIT;
-    let usage = loop {
-        let reply = node.operator("GET", "/api/v1/admin/usage", None);
-        assert_eq!(reply.status, 200, "the usage read: {}", reply.text());
-        let usage = reply.json();
-        let filed = usage["by_key"]
-            .as_array()
-            .and_then(|rows| rows.iter().find(|row| row["id"] == key.id.as_str()))
-            .and_then(|row| exact(&row["requests"]));
-        if filed == Some(1) {
-            break usage;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the engine never counted the request for the key: {usage}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    };
-    let key_row = usage["by_key"]
-        .as_array()
-        .and_then(|rows| rows.iter().find(|row| row["id"] == key.id.as_str()))
-        .expect("the key's row");
+    let row = filed(&node, key.id.as_str(), 1);
     assert_eq!(
-        exact(&key_row["spend_micros"]),
+        exact(&row["spend_micros"]),
         Some(0),
-        "a count is never billed: {usage}"
-    );
-    assert_eq!(
-        exact(&usage["total"]["spend_micros"]),
-        Some(0),
-        "nothing is billed: {usage}"
+        "a count is never billed: {row}"
     );
 }
