@@ -977,7 +977,7 @@ pub struct KernelServices {
 
     mono_ns: Option<MonoNs>,
     instances: Mutex<HashMap<Arc<str>, Arc<InstanceFacts>>>,
-    native_invocations: Mutex<std::collections::HashSet<busbar_contract::services::Incarnation>>,
+    native_invocations: Mutex<foldhash::HashSet<busbar_contract::services::Incarnation>>,
     trust_decisions: Mutex<HashMap<TrustDecisionKey, GrantedCounterparty>>,
     record_bootstrap: Mutex<Option<crate::host_record_bootstrap::Bootstrap>>,
     native_record_bootstrap: Mutex<HashMap<Arc<str>, crate::host_record_bootstrap::Bootstrap>>,
@@ -1093,7 +1093,7 @@ impl TrustDecision {
 /// Step 7: the one typed trust row for this attempt, whatever it came to (r3 §5.2).
 fn audit_decision(
     attempt: &DecisionAttempt,
-    key: &str,
+    key: &(impl serde::Serialize + ?Sized),
     result: Result<KeyRow, TrustRefused>,
     at_ms: u64,
 ) -> Decided {
@@ -1176,10 +1176,60 @@ fn trust_audit_row(
     }
 }
 
-fn trust_key(instance: &str, counterparty: &str, item: Option<&str>) -> String {
-    match item {
-        Some(item) => format!("{instance}/{counterparty}/{item}"),
-        None => format!("{instance}/{counterparty}"),
+/// A trust row's flattened key, `instance/counterparty[/item]`: written straight into the audit
+/// row that names it, and compared piece by piece, never spelled into a String of its own.
+#[derive(Clone, Copy)]
+struct TrustKey<'a> {
+    instance: &'a str,
+    counterparty: &'a str,
+    item: Option<&'a str>,
+}
+
+fn trust_key<'a>(instance: &'a str, counterparty: &'a str, item: Option<&'a str>) -> TrustKey<'a> {
+    TrustKey {
+        instance,
+        counterparty,
+        item,
+    }
+}
+
+impl TrustKey<'_> {
+    /// Whether `key` is exactly this key's text.
+    fn is(&self, key: &str) -> bool {
+        let Some(rest) = key
+            .strip_prefix(self.instance)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .and_then(|rest| rest.strip_prefix(self.counterparty))
+        else {
+            return false;
+        };
+        match self.item {
+            Some(item) => rest.strip_prefix('/') == Some(item),
+            None => rest.is_empty(),
+        }
+    }
+}
+
+impl std::fmt::Display for TrustKey<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.instance, self.counterparty)?;
+        if let Some(item) = self.item {
+            write!(f, "/{item}")?;
+        }
+        Ok(())
+    }
+}
+
+impl serde::Serialize for TrustKey<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl DecisionAttempt {
+    /// The key of the row this attempt decides, as its own instance, counterparty and item name it.
+    fn trust_key(&self) -> TrustKey<'_> {
+        trust_key(&self.instance, &self.counterparty, self.item.as_deref())
     }
 }
 
@@ -2152,7 +2202,7 @@ impl KernelServices {
             return Resolution::Unknown;
         };
         let Some(row) = kept.rulings.into_iter().find(|row| {
-            trust_key(&row.instance, &row.counterparty, row.item.as_deref()) == key
+            trust_key(&row.instance, &row.counterparty, row.item.as_deref()).is(key)
                 && row.decided_at == Some(decided_at)
                 && row.operation.as_deref() == operation
                 && !row.demoted
@@ -3820,7 +3870,6 @@ impl KernelServices {
         let Some((authority, request_id)) = granted.filter(|(a, _)| a.admits(ruling)) else {
             return Ran::Now(Stored::refused(NO_TRUST_DECISION_GRANT));
         };
-        let key_text = trust_key(caller.namespace(), key.counterparty, key.item);
         let attempt = DecisionAttempt {
             instance: caller.namespace().to_string(),
             counterparty: key.counterparty.to_string(),
@@ -3839,21 +3888,30 @@ impl KernelServices {
         // reviewed digest stays unconditional: it can never trust anything.
         let reviewed = match (ruling, expected) {
             (Ruling::Approve, None) => {
-                let decided = audit_decision(&attempt, &key_text, Err(TrustRefused::Stale), at_ms);
+                let decided = audit_decision(
+                    &attempt,
+                    &attempt.trust_key(),
+                    Err(TrustRefused::Stale),
+                    at_ms,
+                );
                 return Ran::Now(trust_decision_answer(decided.result));
             }
             (_, Some(digest)) => Some(Reviewed::Seen(digest)),
             (Ruling::Revoke, None) => None,
         };
         let Some(record) = self.trust_decision_record() else {
-            let decided =
-                audit_decision(&attempt, &key_text, Err(TrustRefused::Unavailable), at_ms);
+            let decided = audit_decision(
+                &attempt,
+                &attempt.trust_key(),
+                Err(TrustRefused::Unavailable),
+                at_ms,
+            );
             return Ran::Now(trust_decision_answer(decided.result));
         };
         let work = match self.prepare_decision(&attempt, reviewed, record, at_ms) {
             Ok(work) => work,
             Err(why) => {
-                let decided = audit_decision(&attempt, &key_text, Err(why), at_ms);
+                let decided = audit_decision(&attempt, &attempt.trust_key(), Err(why), at_ms);
                 return Ran::Now(trust_decision_answer(decided.result));
             }
         };
@@ -3862,7 +3920,9 @@ impl KernelServices {
         };
         submit_async(pool, later, async move {
             let result = work.finish().await;
-            trust_decision_answer(audit_decision(&attempt, &key_text, result, at_ms).result)
+            trust_decision_answer(
+                audit_decision(&attempt, &attempt.trust_key(), result, at_ms).result,
+            )
         })
     }
 
