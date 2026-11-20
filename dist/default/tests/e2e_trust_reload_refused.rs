@@ -6,9 +6,9 @@
 //! generation (A2T-RELOAD), so a candidate admits its approvals into a staged copy and the book takes them
 //! only when that candidate is published.
 //!
-//! The refused reload here carries a new item approval under `trust.agents.billing` and a failover pool
-//! naming an agent no registration defines: the plane is opened and its trust admitted, and the generation is
-//! refused after that, when the seat's pools are judged against its registrations.
+//! The refused reload here carries a new item approval under `trust.agents.billing` and a moved data
+//! listener: the plane is opened and its trust admitted, and the generation is refused after that, when its
+//! listener plan is judged against the bound listeners (a changed topology waits for a restart).
 //! `GET /api/v1/admin/trust` must answer exactly what it answered before. The same approval in a reload that
 //! is accepted is then in the book at once. Every fact here crossed a socket of the real binary.
 
@@ -26,10 +26,6 @@ use e2e_support::{Deployment, Node};
 
 /// The registered agent.
 const AGENT: &str = "billing";
-/// The plane section's head as the deployment writes it, and with a pool naming an agent never registered.
-const POOL_FROM: &str = "agents:\n  format: 2\n";
-const POOL_TO: &str =
-    "agents:\n  format: 2\n  pools:\n    team:\n      members: [billing, ghost]\n";
 /// The item the refused reload approves.
 const ITEM: &str = "settle";
 /// The DER head of an Ed25519 SubjectPublicKeyInfo (RFC 8410): the root key is the SPKI, base64.
@@ -107,8 +103,10 @@ fn e2e_trust_reload_refused_late_leaves_the_trust_book_as_it_was() {
         "nothing approves `{ITEM}` at boot: {before}"
     );
 
-    // A new item approval, and a pool with a member no registration defines: the plane is admitted with the new
-    // approval, and the generation is refused when its seat is composed.
+    // A new item approval, and a moved data listener: the plane is admitted with the new approval, and the
+    // generation is refused when its listener plan is judged.
+    let bound = format!("listen: \"127.0.0.1:{}\"\n", node.data);
+    let moved = format!("listen: \"127.0.0.1:{}\"\n", e2e_support::closed_port());
     let approval = format!(
         "{}      items: {{ {ITEM}: \"sha256:{}\" }}\n",
         root_line(&root),
@@ -116,7 +114,7 @@ fn e2e_trust_reload_refused_late_leaves_the_trust_book_as_it_was() {
     );
     rewrite(&node, |text| {
         text.replace(&root_line(&root), &approval)
-            .replace(POOL_FROM, POOL_TO)
+            .replace(&bound, &moved)
     });
     let refused = node.operator("POST", "/api/v1/admin/config/reload", None);
     assert!(
@@ -126,8 +124,8 @@ fn e2e_trust_reload_refused_late_leaves_the_trust_book_as_it_was() {
         refused.text()
     );
     assert!(
-        refused.text().contains("names no registration"),
-        "refused for the pool, after the plane's trust admission: {}",
+        refused.text().contains("topology changed"),
+        "refused for the moved listener, after the plane's trust admission: {}",
         refused.text()
     );
     assert_eq!(
@@ -137,7 +135,7 @@ fn e2e_trust_reload_refused_late_leaves_the_trust_book_as_it_was() {
     );
 
     // The same approval in a reload that is accepted is in the book at once.
-    rewrite(&node, |text| text.replace(POOL_TO, POOL_FROM));
+    rewrite(&node, |text| text.replace(&moved, &bound));
     let reloaded = node.operator("POST", "/api/v1/admin/config/reload", None);
     assert!(
         reloaded.status < 300,
