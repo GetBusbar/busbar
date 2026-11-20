@@ -36,6 +36,7 @@ pub(super) async fn fixture() -> (Arc<GovState>, String) {
         .mint_signed_async(
             NewKeySpec {
                 name: "request-bound".into(),
+                allowed_pools: Some(vec![crate::plane_grants::grant::ALL_ITEMS.into()]),
                 ..Default::default()
             },
             2000,
