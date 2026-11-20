@@ -18,13 +18,14 @@ const PLUGIN_REQUEST_HEADERS_TRUNCATED_MARKER: &str = "x-busbar-headers-truncate
 /// The exact paths core itself serves. Core reserves no protocol path: a plane's routes (its model
 /// catalog included) are the plane's own declarations, and a plugin route that lands on a path a
 /// plane already mounted is refused when the listener's routes are mounted together.
-fn reserved_exact_paths() -> [&'static str; 5] {
+fn reserved_exact_paths() -> [&'static str; 6] {
     [
         "/healthz",
         "/livez",
         "/readyz",
         "/stats",
         crate::auth::exchange::AUTH_TOKEN_PATH,
+        crate::connections::CONNECT_PATH,
     ]
 }
 

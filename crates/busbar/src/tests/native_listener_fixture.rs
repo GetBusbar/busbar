@@ -1015,3 +1015,78 @@ async fn native_listener_fixture_refuses_an_unknown_route_before_admission_and_o
     })
     .await;
 }
+
+/// A pool the plane deployment serves ([`MODEL`] is its member) and grants nobody.
+const UNGRANTED_POOL: &str = "ungranted";
+
+/// The 403 twin of the unknown-route refusal: a chat call naming a pool the deployment serves
+/// but the anonymous caller holds no grant of is refused not-granted (403 scope_denied) before
+/// any money, reaches no upstream, leaves no native unit installed, no money open and no node
+/// hold, and is sealed exactly once as a scope refusal.
+#[tokio::test]
+async fn native_listener_fixture_refuses_an_ungranted_pool_before_admission_and_opens_no_hold() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let upstream = ScriptedUpstream::start(CHAT_ANSWER.to_owned());
+    let posts = Arc::clone(&upstream.posts);
+    let deployment = llm_deployment(
+        plane_card(),
+        MODEL,
+        &format!("http://127.0.0.1:{}", upstream.port),
+        &format!(
+            "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ \
+             allowed_pools: [{POOL}] }}\n"
+        ),
+        &format!(
+            "pools:\n  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
+             {UNGRANTED_POOL}:\n    members:\n      - {{ model: {MODEL} }}\n"
+        ),
+    );
+    with_native_fixture(deployment, |fixture| async move {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let before = sealed(&fixture).len();
+        let (status, body) = chat(addr, UNGRANTED_POOL).await;
+        assert_eq!(
+            posts.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no upstream is dialled"
+        );
+        retired(&fixture.node).await;
+        assert_eq!(
+            fixture.node.native_open_unit_count(),
+            0,
+            "its money facts closed at its end"
+        );
+        assert_eq!(
+            fixture
+                .served
+                .post
+                .as_ref()
+                .expect("the fixture's end post")
+                .open_units(),
+            0,
+            "no node hold remains"
+        );
+        let records = sealed_since(&fixture, before).await;
+        assert!(
+            matches!(
+                records.as_slice(),
+                [busbar_contract::caps::Outcome::Refused(
+                    _,
+                    busbar_contract::caps::ReasonCode::ScopeDenied
+                )]
+            ),
+            "the refusal is sealed once, as not granted: {records:?}"
+        );
+        // The caller is told its key may not use the pool (403), never that it does not exist
+        // (it does) nor that an upstream failed (nothing was dialled).
+        assert_eq!(status, 403, "the pool is not granted: {body}");
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}

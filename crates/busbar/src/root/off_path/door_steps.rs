@@ -291,6 +291,25 @@ impl busbar_kernel::appbuild::RootRules for Rules {
         Ok(())
     }
 
+    /// A native publication hands its dormant workers to the running owner: a copy of the serving
+    /// App (its workers already running, its auth chains bound to the serving epoch) is refused
+    /// before persistence instead of reaching that hand-over.
+    fn check_publication(&self, app: &App) -> Result<(), String> {
+        if self.native_listeners.is_some() {
+            let generation = crate::root::min3_candidate::generation(app)?;
+            if generation.native.config_version != app.config_version
+                || !generation.has_prepared_workers()
+            {
+                return Err(
+                    "this change was not built as a fresh configuration generation: \
+                            native candidate has no complete generation with dormant workers"
+                        .into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn check(&self, cfg: &busbar_kernel::config::RootCfg) -> Result<(), String> {
         self.reader.check(cfg)?;
         offline_root_rules(cfg).map_err(|e| e.join("\n"))

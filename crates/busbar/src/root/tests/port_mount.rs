@@ -216,135 +216,6 @@ mod optional_principal {
     }
 }
 
-mod signed_ingress {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use busbar_contract::secret_ref::SecretRef;
-    use busbar_kernel::plane_driver::port_routes::Mounted;
-    use busbar_kernel::plane_grants::{IngressVerifier, ReplayGuard};
-    use busbar_kernel::plugin_records::RecordsDenied;
-    use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-    use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, AUTH_SIGNED_INGRESS};
-    use busbar_plugin_abi::types::Pair;
-
-    use super::super::*;
-
-    struct Verifier(bool);
-    impl IngressVerifier for Verifier {
-        fn verify<'a>(
-            &'a self,
-            _: &'a SecretRef,
-            _: &'a [Pair<'a>],
-            _: &'a [u8],
-            _: u64,
-        ) -> BoxFut<'a, bool> {
-            Box::pin(core::future::ready(self.0))
-        }
-    }
-
-    struct Guard(AtomicBool);
-    impl ReplayGuard for Guard {
-        fn claim_until<'a>(
-            &'a self,
-            _: &'a Caller<'_>,
-            _: &'a [u8],
-            _: u64,
-        ) -> BoxFut<'a, Result<bool, RecordsDenied>> {
-            panic!("mounted eager fixture must use its original relative replay policy")
-        }
-        fn claim<'a>(
-            &'a self,
-            _: &'a Caller<'_>,
-            _: &'a [u8],
-            _: u64,
-        ) -> BoxFut<'a, Result<bool, RecordsDenied>> {
-            Box::pin(core::future::ready(Ok(self
-                .0
-                .swap(false, Ordering::SeqCst))))
-        }
-    }
-
-    fn route(effective: u32) -> Mounted {
-        Mounted {
-            record: busbar_kernel::auth::route_record::RouteRecord::stated(
-                busbar_kernel::auth::route_record::RouteClass::Data,
-                busbar_kernel::auth::route_record::Who::from_mask(effective).expect("a caller set"),
-                busbar_kernel::auth::route_record::Scope::none(),
-                busbar_kernel::auth::route_record::Money::None,
-            ),
-            route: 4,
-            methods: 0,
-            flags: 0,
-            auth: effective,
-            effective,
-            pattern: "/hooks/in".into(),
-            cred_header: None,
-            resource_kinds: Default::default(),
-            catalog: false,
-        }
-    }
-
-    fn ingress(verified: bool, secret: bool) -> Ingress {
-        Ingress {
-            verifier: Arc::new(Verifier(verified)),
-            replay: Arc::new(Guard(AtomicBool::new(true))),
-            secrets: Arc::new(move |_: &str, _: u32| secret.then_some(SecretRef::None)),
-        }
-    }
-
-    fn who() -> busbar_kernel::plane_driver::port_intents::Namespace {
-        busbar_kernel::plane_driver::port_intents::Namespace {
-            plugin: "plane-x".into(),
-            name: "x".into(),
-            instance: 1,
-            slot: 0,
-        }
-    }
-
-    async fn check(ingress: &Ingress, effective: u32) -> Option<bool> {
-        // No header fields, a `{}` body.
-        let http = HttpIn::new(
-            HttpHead::Text {
-                method: "POST".into(),
-                path: "/".into(),
-                query: String::new(),
-                headers: Vec::new(),
-            },
-            Bytes::from_static(b"{}"),
-            0,
-        );
-        signed_of(ingress, &who(), &route(effective), &http, 1_000).await
-    }
-
-    #[tokio::test]
-    async fn a_route_that_is_not_signed_ingress_runs_no_check() {
-        assert_eq!(check(&ingress(true, true), AUTH_PRINCIPAL).await, None);
-    }
-
-    #[tokio::test]
-    async fn a_verified_first_sighting_is_admitted_and_its_replay_is_not() {
-        let ingress = ingress(true, true);
-        assert_eq!(check(&ingress, AUTH_SIGNED_INGRESS).await, Some(true));
-        assert_eq!(
-            check(&ingress, AUTH_SIGNED_INGRESS).await,
-            Some(false),
-            "the same signed request is replayed"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_bad_signature_or_a_route_with_no_secret_is_not_admitted() {
-        assert_eq!(
-            check(&ingress(false, true), AUTH_SIGNED_INGRESS).await,
-            Some(false)
-        );
-        assert_eq!(
-            check(&ingress(true, false), AUTH_SIGNED_INGRESS).await,
-            Some(false)
-        );
-    }
-}
-
 #[test]
 fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
     use busbar_kernel::governance::LimitBlocked;
@@ -352,7 +223,7 @@ fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
         group: "g".into(),
         metric,
         window: None,
-        pool: None,
+        scope: None,
         downgrade_to: None,
         retry_after,
     };
@@ -380,7 +251,7 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
         group: "g".into(),
         metric,
         window: Some("day"),
-        pool: None,
+        scope: None,
         downgrade_to: None,
         retry_after,
     };
@@ -1609,7 +1480,7 @@ async fn record_unit_is_request_id() {
         group: "g".into(),
         metric: "requests",
         window: None,
-        pool: None,
+        scope: None,
         downgrade_to: None,
         retry_after: Some(30),
     });

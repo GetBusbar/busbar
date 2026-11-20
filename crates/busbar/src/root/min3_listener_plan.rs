@@ -219,6 +219,7 @@ pub(crate) fn core_lines(app: &App, served: &Served) -> Vec<(String, RouteMethod
     let mut core = busbar_kernel::base_data_core_lines(app);
     if let Some(native) = &served.native {
         core.extend(super::provisioning::route_lines(&native.provisioning));
+        core.extend(super::connect_mount::route_lines(&native.connects));
     }
     core.extend(super::min3_physical::data_export_lines(app));
     core

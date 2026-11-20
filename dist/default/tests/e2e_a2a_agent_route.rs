@@ -115,7 +115,7 @@ fn e2e_a2a_agent_route_post_is_the_agents_json_rpc_endpoint() {
         .mint(&json!({
             "name": "e2e-a2a-agent-route",
             "audience": format!("http://127.0.0.1:{}/a2a", node.data),
-            "allowed_scopes": [{ "kind": "agent", "value": AGENT }],
+            "allowed_agents": [AGENT],
         }))
         .token;
     let call = json!({

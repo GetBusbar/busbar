@@ -8,18 +8,16 @@ const DAY: u64 = 86_400;
 
 fn req<'a>(
     roles: &'a [String],
-    pools: Option<&'a [ScopeRef]>,
+    scopes: Option<&'a [ScopeRef]>,
     ttl: u64,
     explicit: bool,
 ) -> MintRequest<'a> {
-    MintRequest {
-        roles,
-        requested_pools: pools,
-        grants_other_kinds: false,
-        requested_ttl_secs: ttl,
-        explicit_ttl: explicit,
-        requested_mode: None,
-    }
+    MintRequest::new(roles, scopes, ttl, explicit, None)
+}
+
+/// A ceiling's grant fields: `list` under the grant field of the one grant every build reads.
+fn carried(list: Vec<String>) -> std::collections::BTreeMap<String, Vec<String>> {
+    std::collections::BTreeMap::from([(crate::plane_grants::grant::carried_grant_field(), list)])
 }
 
 fn role_policy(role: &str, ceiling: RoleCeiling, block_max_ttl: Option<u64>) -> MintPolicy {
@@ -38,7 +36,7 @@ fn mint_ceiling_of_named_pools_refuses_a_grant_of_another_kind() {
     let policy = role_policy(
         "app-admin",
         RoleCeiling {
-            allowed_pools: Some(vec!["fast".to_string()]),
+            grants: carried(vec!["fast".to_string()]),
             ..Default::default()
         },
         None,
@@ -77,7 +75,7 @@ fn mint_ceiling_judges_every_scope_by_its_kind() {
     let policy = role_policy(
         "app-admin",
         RoleCeiling {
-            allowed_pools: Some(vec!["fast".to_string()]),
+            grants: carried(vec!["fast".to_string()]),
             ..Default::default()
         },
         None,
@@ -120,7 +118,7 @@ fn mint_ceiling_wildcard_is_only_the_sole_member() {
     let wildcard = role_policy(
         "app-admin",
         RoleCeiling {
-            allowed_pools: Some(vec!["*".to_string()]),
+            grants: carried(vec!["*".to_string()]),
             ..Default::default()
         },
         None,
@@ -148,7 +146,7 @@ fn mint_ceiling_wildcard_is_only_the_sole_member() {
     let mixed = role_policy(
         "app-admin",
         RoleCeiling {
-            allowed_pools: Some(vec!["*".to_string(), "a".to_string()]),
+            grants: carried(vec!["*".to_string(), "a".to_string()]),
             ..Default::default()
         },
         None,
@@ -212,7 +210,7 @@ fn mint_ceiling_role_pool_subset_is_enforced() {
     let policy = role_policy(
         "app-admin",
         RoleCeiling {
-            allowed_pools: Some(vec!["growth".to_string(), "ops".to_string()]),
+            grants: carried(vec!["growth".to_string(), "ops".to_string()]),
             ..Default::default()
         },
         None,

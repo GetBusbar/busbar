@@ -101,7 +101,7 @@ fn assert_blocked(
             group: g,
             metric: m,
             window: w,
-            pool: _,
+            scope: _,
             downgrade_to: _,
             retry_after,
         } => {
@@ -773,7 +773,7 @@ async fn pool_scoped_budgets_account_independently() {
             group,
             metric: "budget",
             window: Some("day"),
-            pool: Some(pool),
+            scope: Some(pool),
             downgrade_to: None,
             retry_after: Some(_),
         } => {
@@ -857,7 +857,7 @@ async fn pool_scoped_accrual_and_refund_mirror_the_charge() {
         .expect("frontier bucket is untouched by value-pool tokens");
     match g.try_admit(&cm, &k, "value", now).unwrap_err() {
         LimitBlocked::Limit {
-            pool: Some(pool), ..
+            scope: Some(pool), ..
         } => assert_eq!(pool, "value"),
         other => panic!("expected value's budget to block, got {other:?}"),
     }

@@ -19,6 +19,10 @@ pub struct Declaration<'a> {
     facts: u64,
     classes: &'a [UsageClass],
     attempt_classes: &'a [Box<str>],
+    /// D_PROJECT_KEY*: the only names a PROJECT_FIELD may state.
+    project_keys: &'a [Box<str>],
+    /// D_CONTENT_TYPE: the type of the plane's CONTENT; `None` = the plane states no CONTENT.
+    content_type: Option<&'a str>,
 }
 
 /// Host lifecycle facts. This validator does not mint the selected/prepared/committed seal.
@@ -44,6 +48,8 @@ impl<'a> Declaration<'a> {
             facts: 0,
             classes: &[],
             attempt_classes: &[],
+            project_keys: &[],
+            content_type: None,
         }
     }
 
@@ -81,7 +87,34 @@ impl<'a> Declaration<'a> {
             facts,
             classes,
             attempt_classes,
+            project_keys: &[],
+            content_type: None,
         })
+    }
+
+    /// The same declaration with the plane's hook projection items (1.6 growth): the PROJECT_FIELD names it
+    /// declared (D_PROJECT_KEY*) and its CONTENT type (D_CONTENT_TYPE).
+    #[must_use]
+    pub const fn with_projection(
+        self,
+        project_keys: &'a [Box<str>],
+        content_type: Option<&'a str>,
+    ) -> Self {
+        Self {
+            project_keys,
+            content_type,
+            ..self
+        }
+    }
+
+    /// Whether `key` is a PROJECT_FIELD name this plane declared.
+    pub fn is_project_key(self, key: &str) -> bool {
+        self.project_keys.iter().any(|declared| &**declared == key)
+    }
+
+    /// The type of this plane's CONTENT (D_CONTENT_TYPE); `None` = it states none.
+    pub const fn content_type(self) -> Option<&'a str> {
+        self.content_type
     }
 
     pub const fn facts(self) -> u64 {

@@ -23,6 +23,9 @@ pub struct HookView<'a> {
     /// The plane's dialect-neutral conversation (`busbar_plugin_abi::vocab::conversation1`), handed
     /// to the hook as CONTENT with FACT_TEXT(S_CONTENT_TYPE) = [`crate::codec::hook::CONVERSATION_TYPE`].
     pub conversation: Option<&'a [u8]>,
+    /// The type of the content document in `conversation`: the plane's declared D_CONTENT_TYPE when it
+    /// stated CONTENT; `None` = the plane's CONVERSATION ([`crate::codec::hook::CONVERSATION_TYPE`]).
+    pub content_type: Option<&'a str>,
     pub body: Option<&'a [u8]>,
     pub identity: Option<&'a [u8]>,
 }

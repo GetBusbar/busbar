@@ -108,6 +108,7 @@ pub type ServerBuilder = ConfigBuilder<ServerConfig, rustls::WantsVerifier>;
 pub fn client_config(
     build: impl FnOnce(ClientBuilder) -> Result<ClientConfig, rustls::Error>,
 ) -> Result<Arc<ClientConfig>, TlsError> {
+    crate::power_on::gate();
     let builder =
         ClientConfig::builder_with_provider(provider()).with_protocol_versions(b::TLS_VERSIONS)?;
     let config = build(builder)?;
@@ -119,6 +120,7 @@ pub fn client_config(
 pub fn server_config(
     build: impl FnOnce(ServerBuilder) -> Result<ServerConfig, rustls::Error>,
 ) -> Result<Arc<ServerConfig>, TlsError> {
+    crate::power_on::gate();
     let builder =
         ServerConfig::builder_with_provider(provider()).with_protocol_versions(b::TLS_VERSIONS)?;
     let config = build(builder)?;
@@ -128,6 +130,7 @@ pub fn server_config(
 
 /// The webpki server-certificate verifier for `roots`.
 pub fn server_verifier(roots: Arc<RootCertStore>) -> Result<Arc<WebPkiServerVerifier>, TlsError> {
+    crate::power_on::gate();
     WebPkiServerVerifier::builder_with_provider(roots, provider())
         .build()
         .map_err(TlsError::Verifier)
@@ -139,6 +142,7 @@ pub fn client_verifier(
     roots: Arc<RootCertStore>,
     options: impl FnOnce(ClientCertVerifierBuilder) -> ClientCertVerifierBuilder,
 ) -> Result<Arc<dyn ClientCertVerifier>, TlsError> {
+    crate::power_on::gate();
     options(WebPkiClientVerifier::builder_with_provider(
         roots,
         provider(),
@@ -150,6 +154,7 @@ pub fn client_verifier(
 /// The handshake signature algorithms, for custom verifiers.
 #[must_use]
 pub fn signature_algorithms() -> WebPkiSupportedAlgorithms {
+    crate::power_on::gate();
     provider().signature_verification_algorithms
 }
 
@@ -159,6 +164,7 @@ pub fn verify_tls12_signature(
     cert: &CertificateDer<'_>,
     dss: &DigitallySignedStruct,
 ) -> Result<HandshakeSignatureValid, rustls::Error> {
+    crate::power_on::gate();
     rustls::crypto::verify_tls12_signature(message, cert, dss, &signature_algorithms())
 }
 
@@ -168,12 +174,14 @@ pub fn verify_tls13_signature(
     cert: &CertificateDer<'_>,
     dss: &DigitallySignedStruct,
 ) -> Result<HandshakeSignatureValid, rustls::Error> {
+    crate::power_on::gate();
     rustls::crypto::verify_tls13_signature(message, cert, dss, &signature_algorithms())
 }
 
 /// The webpki certificate signature algorithms.
 #[must_use]
 pub fn webpki_algs() -> &'static [&'static dyn SignatureVerificationAlgorithm] {
+    crate::power_on::gate();
     b::webpki_algs()
 }
 
@@ -187,6 +195,7 @@ pub fn ca_used_as_end_entity(e: &rustls::Error) -> bool {
 pub fn signing_key(
     key: &rustls_pki_types::PrivateKeyDer<'_>,
 ) -> Result<Arc<dyn rustls::sign::SigningKey>, rustls::Error> {
+    crate::power_on::gate();
     provider().key_provider.load_private_key(key.clone_key())
 }
 
@@ -198,6 +207,7 @@ pub fn identity_keys_match(
     leaf: &CertificateDer<'_>,
     key: &rustls_pki_types::PrivateKeyDer<'_>,
 ) -> Result<(), rustls::Error> {
+    crate::power_on::gate();
     rustls::sign::CertifiedKey::new(vec![leaf.clone().into_owned()], signing_key(key)?).keys_match()
 }
 
@@ -212,6 +222,7 @@ pub const ANCHOR_NOT_BEFORE_TOLERANCE: std::time::Duration = std::time::Duration
 /// certificate configured as its root: the documented self-signed-upstream recipe). A leaf another CA issued can
 /// verify nothing and is refused. Err = why, in words that never repeat the certificate.
 pub fn check_trust_anchor(der: &[u8], now: std::time::SystemTime) -> Result<(), String> {
+    crate::power_on::gate();
     use x509_cert::der::Decode as _;
     use x509_cert::ext::pkix::{BasicConstraints, KeyUsage};
     let cert = x509_cert::Certificate::from_der(der)

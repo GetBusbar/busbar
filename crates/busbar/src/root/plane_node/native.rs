@@ -479,8 +479,50 @@ impl NativeNodeHandle {
                 reason: ReasonCode::ClientGone,
             }),
         };
+        self.retire_delivered(
+            outcome,
+            snapshot.first_payload_written,
+            delivery,
+            answered,
+            attempts,
+        )
+    }
+
+    /// A REFUSAL DECIDED BEFORE MONEY, ANSWERED (its walk named nothing served, the key holds no
+    /// grant of it, a hook vetoed it, or money refused it): no unit was admitted, so nothing is
+    /// billed, and the unit's one line seals `outcome`, the refusal the caller was answered. Its
+    /// registered delivery (`unit`, the key it registered under, and its terminal snapshot) is
+    /// the physical retirement proof, as a served answer's is. A delivery that failed still seals
+    /// the refusal: the decision was made; the line's delivery verdict says how it went.
+    pub(crate) fn refused(
+        &self,
+        unit: Option<UnitKey>,
+        snapshot: &DeliverySnapshot,
+        delivery: Option<busbar_kernel_audit::DeliveryFacts>,
+        answered: super::Measured,
+        outcome: Outcome,
+    ) -> Result<(), InputError> {
+        if unit != Some(self.key)
+            || snapshot.terminal.is_none()
+            || !matches!(outcome, Outcome::Refused(..) | Outcome::Failed(..))
+        {
+            return Err(InputError::Invalid);
+        }
+        // A refusal's body is the refusal, never a partial answer: the line finishes as an error.
+        self.retire_delivered(outcome, false, delivery, answered, 0)
+    }
+
+    /// Freeze the elected terminal and record the one answer the caller was given.
+    fn retire_delivered(
+        &self,
+        outcome: Outcome,
+        first_payload: bool,
+        delivery: Option<busbar_kernel_audit::DeliveryFacts>,
+        answered: super::Measured,
+        attempts: u32,
+    ) -> Result<(), InputError> {
         self.with_native(|native| {
-            native.freeze_terminal(outcome, snapshot.first_payload_written)?;
+            native.freeze_terminal(outcome, first_payload)?;
             // One answer, measured once: the first delivery's readings stay. Lock order Node
             // entry -> post, as the seal takes them.
             if !native.delivered {
