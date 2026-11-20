@@ -730,6 +730,48 @@ fn the_plane_s_wait_rides_with_its_verdict_into_the_breaker() {
     );
 }
 
+/// PROOF-093-C row 163 at the walk's seam: once the walk is exhausted, a far end whose LAST attempted member
+/// refused its credential makes the walk state no Retry-After, whatever wait the exhaustion carried; a far end
+/// whose last member failed on anything else keeps it.
+#[test]
+fn an_exhausted_walk_whose_last_member_refused_its_credential_states_no_wait() {
+    struct Refused(Fake, bool);
+    impl FarEnd for Refused {
+        async fn member(&self, t: &Pass<Route>, n: u32) -> Pick {
+            self.0.member(t, n).await
+        }
+        async fn send(&self, t: &Pass<Route>, request: OutboundRequest) -> bool {
+            self.0.send(t, request).await
+        }
+        async fn next(&self, t: &Pass<Route>) -> Option<FarPiece> {
+            self.0.next(t).await
+        }
+        fn credential_refused(&self, _: &Pass<Route>) -> bool {
+            self.1
+        }
+        async fn write(&self, t: &Pass<Route>, request: OutboundRequest) -> bool {
+            self.0.write(t, request).await
+        }
+    }
+    for (refused, want) in [(true, None), (false, Some(2))] {
+        let fake = Fake::default();
+        fake.picks.lock().unwrap().push_back(Pick::Exhausted {
+            status: 503,
+            retry_after: Some(2),
+            detail: "",
+        });
+        let tok = token();
+        let cell = Mutex::new(Some(Refused(fake, refused)));
+        let make = |_: &Wants, _: Option<&super::RequestPoolReceipt>| {
+            cell.lock().unwrap().take().unwrap()
+        };
+        let walk = EgressWalk::new(&make, &tok, &target_for);
+        let mut members = walk.members();
+        assert!(finish(members.next(&Wants::default())).is_none());
+        assert_eq!(members.retry_after(), want, "credential refused: {refused}");
+    }
+}
+
 #[test]
 fn an_exhausted_walk_keeps_the_wait_it_stated_for_the_client() {
     let fake = Fake::default();
