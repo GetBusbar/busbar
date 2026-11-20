@@ -248,7 +248,7 @@ fn write_configs(
                     upstream.url()
                 ),
                 format!(
-                    "providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\nmodels:\n  {MODEL}:\n    provider: mock\n\
+                    "providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\npools:\n  models:\n    {MODEL}:\n      provider: mock\n\
                      outbound:\n  tls:\n    destinations:\n      - match: \"127.0.0.1\"\n        trust_anchors: [{ca}]\n"
                 ),
             )
