@@ -214,7 +214,10 @@ pub fn resolve(
             ));
         }
         let Some(dialect) = dialect(model, providers) else {
-            errors.push(format!("models.{name}.provider: no deployed provider"));
+            errors.push(format!(
+                "models.{name}.provider: model '{name}' references unknown provider '{}'",
+                model.provider
+            ));
             continue;
         };
         if dialect.is_empty() || !schemas.iter().any(|s| s.plane.dialects.contains(dialect)) {
