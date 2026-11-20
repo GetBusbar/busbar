@@ -347,20 +347,7 @@ fn rows_of(native: &Native) -> Result<Vec<(Address, SecureVec)>, StoreFail> {
         Native::Usage(cell) => {
             let window = u64::try_from(cell.window_start)
                 .map_err(|_| fail("usage cell", "a negative window start"))?;
-            let ledger = UsageLedger {
-                requests: cell.head.requests,
-                billable_requests: cell.head.billable_requests,
-                models: cell
-                    .models
-                    .iter()
-                    .map(|(model, units)| ModelTokens {
-                        scale: busbar_contract::COUNT_SCALE,
-                        model: model.clone(),
-                        usage_units: tokens(units),
-                    })
-                    .collect(),
-            };
-            encode::ledger::migration_usage(&cell.bucket, window, &ledger)
+            encode::ledger::migration_usage(&cell.bucket, window, &ledger_of(cell))
                 .map_err(|e| fail("usage cell", e))?
         }
         Native::Metering(row) => {
@@ -368,24 +355,7 @@ fn rows_of(native: &Native) -> Result<Vec<(Address, SecureVec)>, StoreFail> {
                 .bucket
                 .parse()
                 .map_err(|_| fail("metering row", "a bucket that is not a whole number"))?;
-            let metering = MeteringRow {
-                pricing: None,
-                scale: busbar_contract::COUNT_SCALE,
-                key_id: row.key_id.clone(),
-                model: row.model.clone(),
-                provider: row.provider.clone(),
-                tokens_input: i128::from(row.units.tokens_input),
-                tokens_output: i128::from(row.units.tokens_output),
-                tokens_cache_read: i128::from(row.units.tokens_cache_read),
-                tokens_cache_write: i128::from(row.units.tokens_cache_write),
-                requests: row.units.requests,
-                billable_requests: row.units.billable_requests,
-                key_group_at_use: row.key_group_at_use.clone(),
-                pricing_version: row.pricing_version.clone(),
-                priced_from_ms: 0,
-                usage_units: Default::default(),
-            };
-            encode::ledger::migration_metering(bucket, &metering)
+            encode::ledger::migration_metering(bucket, &metering_of(row))
                 .map_err(|e| fail("metering row", e))?
         }
         Native::Audit(row) => {
