@@ -70,7 +70,15 @@ fn boot_1_5_5_written(dir: &Path, key_path: &Path) -> (common::chat_spend::Gatew
     )
     .unwrap();
     let path = key_path.to_str().expect("a UTF-8 test path").to_owned();
-    common::chat_spend::Gateway::spawn(dir, &config, &providers, data, admin, &[("SA_PATH", &path)])
+    let gateway = common::chat_spend::Gateway::spawn(
+        dir,
+        &config,
+        &providers,
+        data,
+        admin,
+        &[("SA_PATH", &path)],
+    );
+    (gateway, written)
 }
 
 /// The migrated config.yaml names `key_path` verbatim as a file reference and no longer the
@@ -137,7 +145,7 @@ fn a_1_5_5_key_file_name_with_spaces_is_kept_verbatim_and_serves() {
 fn a_1_5_5_key_file_that_is_a_device_is_refused_at_the_write_back() {
     let dir = workdir("device");
     let device = Path::new("/dev/zero");
-    let mut gateway = boot_1_5_5(&dir, device);
+    let (mut gateway, written) = boot_1_5_5_written(&dir, device);
     let log = gateway
         .ready()
         .expect_err("the first boot refuses a credential that is not an existing key file");
@@ -149,10 +157,13 @@ fn a_1_5_5_key_file_that_is_a_device_is_refused_at_the_write_back() {
         !log.contains("BEGIN PRIVATE KEY"),
         "no key text is echoed; log:\n{log}"
     );
+    // Byte for byte the 1.5.5 text (its `signing_key: {file: ..}` included): the credential is
+    // still `{env: SA_PATH}`, no `{file: /dev/zero}` and no stamp were written.
     let kept = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+    assert_eq!(kept, written, "nothing was written back");
     assert!(
-        kept.contains("SA_PATH") && !kept.contains("file:") && !kept.contains("/dev/zero"),
-        "nothing was written back:\n{kept}"
+        !dir.join("config.yaml.1.5.5").exists(),
+        "no upgrade backup: the file was never rewritten"
     );
     drop(gateway);
     let _ = std::fs::remove_dir_all(&dir);
