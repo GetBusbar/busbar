@@ -609,7 +609,6 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &json::json!({
             "providers": {},
-            "models": {},
             "auth": { "chain": [] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
@@ -631,8 +630,19 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
         &crate::root::test_plugins::key(0x5a),
     );
     let (core, faults) = native_price_backend().await;
+    // ROOT-TERM-CUT: core charges no flat fee of its own; a configured per-request fee is a
+    // plane's (`<term>.fees.per_request`), so each generation's card differs by that plane's fee.
+    let fee_of = |fee: i64| {
+        busbar_kernel::config::PlaneFeesMap::from([(
+            PLANE.to_string(),
+            busbar_kernel_ledger::cost::PlaneFees {
+                per_request: fee,
+                per_session: 0,
+            },
+        )])
+    };
     let boot = busbar_kernel::config::card::CardFields {
-        per_request_fee: BOOT_FEE,
+        plane_fees: fee_of(BOOT_FEE),
         ..Default::default()
     };
     ROOT_CARD.keep_in_store(core, 1).unwrap();
@@ -641,7 +651,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
     let build = async |fee, prior: Option<&busbar_kernel::state::App>| {
         let mut cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
             .expect("the actual product deployment resolves for this generation");
-        cfg.per_request_fee = fee;
+        cfg.plane_fees = fee_of(fee);
         if let Some(prior) = prior {
             cfg.limits.request_body_max_bytes = prior
                 .limits
@@ -678,7 +688,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
         let before_era = PriceTableRepricer.era_at(busbar_kernel::store::now_ms());
         let before_own = ROOT_CARD.card_store().unwrap().own();
         let card = busbar_kernel::config::card::CardFields {
-            per_request_fee: fee,
+            plane_fees: fee_of(fee),
             ..Default::default()
         };
         if fail_activation {
@@ -748,6 +758,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
             .card_at(busbar_kernel::store::now_ms())
             .unwrap()
             .1
+            .plane_fee_card(PLANE)
             .fee(),
         BOOT_FEE
     );
@@ -1172,6 +1183,7 @@ async fn correct_opening(holder: &RootHistory) {
                     4_000,
                 )],
                 fee: None,
+                fee_plane: None,
             },
             |_, _| Ok::<(), ()>(()),
         )
@@ -1368,6 +1380,7 @@ async fn a_store_amendment_keeps_its_pinned_base_and_calls_the_store_outside_the
                 },
                 cells: Vec::new(),
                 fee: Some(7),
+                fee_plane: None,
             },
             "admin correcting pinned opening",
             |_, _| {
@@ -1420,6 +1433,7 @@ fn keyed_correction_fixture() -> (
         },
         cells: Vec::new(),
         fee: Some(9),
+        fee_plane: None,
     };
     (history, correction, key)
 }

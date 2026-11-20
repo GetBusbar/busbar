@@ -68,11 +68,6 @@ pub(super) fn root_settings_schema() -> Value {
             "admin_listen": {"type":["string","null"]},
             "admin_tls": section("Admin listener TLS: cert and key SecretRefs, plus optional client_ca."),
             "admin_require_mtls": {"type":["boolean","null"]},
-            "rate_card": {"type":["object","null"],"additionalProperties":{
-                "anyOf":[{"type":"object","additionalProperties":true},{"type":"array","items":{}}],
-                "description":"RateEntryCfg: input_utok, output_utok, cache_read_utok, cache_write_utok and units. An omitted or null cache_write_utok is priced at input_utok. Normal rate validation applies."
-            }},
-            "per_request_fee": {"type":["integer","null"],"format":"int64","minimum":i64::MIN,"maximum":i64::MAX},
             "store": section("Store selection: module and module-owned settings; requires restart."),
             "security": section("Per-field SecurityPatch; omitted or null members preserve their value."),
             "limits": section("Per-field LimitsPatch; omitted or null members preserve their value."),

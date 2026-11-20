@@ -577,7 +577,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
     let prepared = match admission.reserve(prepared) {
         Err(SelectedRateRejected::Policy { reason, prepared }) => {
             assert_eq!(reason, SelectedPolicyRefusal::StalePolicyTarget);
-            prepared
+            *prepared
         }
         _ => panic!("same instance name cannot authorize a changed admitted image"),
     };
@@ -593,7 +593,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
                 reason,
                 SelectedPolicyRefusal::CurrentAuthority(CurrentCredentialRefusal::Revoked)
             );
-            prepared
+            *prepared
         }
         _ => panic!("handoff must preserve the actual current credential refusal"),
     };
@@ -633,16 +633,16 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
 /// A provider-catalog plan for plane `seat`: model `m` (provider `provider`, wire model
 /// `wire-m`) in authored pool `p`.
 fn catalog_plan() -> crate::plane_driver::provider_catalog::CatalogPlan {
-    use crate::config::{self, providers, Grammar};
+    use crate::config::{self, providers};
     use crate::plane_driver::provider_catalog::ProviderPlane;
-    let grammar = Grammar::empty();
+    let grammar = crate::tests::pools_grammar("seat");
     let definitions = providers::catalog_from_str(
         "provider:\n  protocol: wire\n  base_url: https://upstream.example\n",
         &grammar,
     )
     .unwrap();
     let deployment = config::deploy_from_yaml_str(
-        "providers:\n  provider: {api_key: none}\nmodels:\n  m:\n    provider: provider\n    upstream_model: wire-m\npools:\n  p: {members: [m]}\n",
+        "providers:\n  provider: {api_key: none}\npools:\n  models:\n    m:\n      provider: provider\n      upstream_model: wire-m\n  p: {members: [m]}\n",
         &grammar,
     )
     .unwrap();
@@ -654,8 +654,8 @@ fn catalog_plan() -> crate::plane_driver::provider_catalog::CatalogPlan {
             image: "image".into(),
             dialects: ["wire".into()].into(),
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
-            member_paths: Vec::new(),
-            group_paths: Vec::new(),
+            member_paths: vec!["/models/*".into()],
+            group_paths: vec!["/*".into()],
         }],
     )
     .unwrap();

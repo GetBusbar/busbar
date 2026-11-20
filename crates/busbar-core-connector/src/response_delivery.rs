@@ -771,14 +771,15 @@ impl DeliveryLedger {
         self.wire.reads_socket()
     }
 
+    /// How much of `stream`'s answer the operating system accepted, as it stands.
+    #[cfg(test)]
+    pub(crate) fn state_of(&self, stream: u64) -> Sent {
+        self.wire.state_of(stream)
+    }
+
     /// Credit owed for a stream that is over, to give the transport: (stream, bytes).
     pub(crate) fn take_owed(&mut self) -> Option<(u64, u64)> {
         self.owed.pop()
-    }
-
-    /// How much of `stream`'s answer the operating system accepted, as it stands.
-    pub(crate) fn state_of(&self, stream: u64) -> Sent {
-        self.wire.state_of(stream)
     }
 
     /// The connection is gone (failed, closed, dropped): every answer still open has its verdict

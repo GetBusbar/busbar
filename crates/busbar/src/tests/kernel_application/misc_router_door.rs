@@ -52,7 +52,6 @@ async fn data_router(doors: Vec<PlaneRouteSpec>) -> Router {
         .expect("the configured operator credential is available at boot");
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator] },
         "identity-providers": {},
         "store": { "module": module, "settings": settings },

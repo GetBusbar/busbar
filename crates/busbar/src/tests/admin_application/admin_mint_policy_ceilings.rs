@@ -56,7 +56,6 @@ async fn proof_role_binding_mode_ceiling_bounds_a_delegated_admin() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -160,7 +159,6 @@ async fn proof_role_binding_mode_ceiling_bounds_a_delegated_admin_allowed() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -252,7 +250,6 @@ async fn proof_max_ttl_ceiling_refuses_overask_and_clamps_default() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -327,7 +324,6 @@ async fn proof_max_ttl_ceiling_refuses_overask_and_clamps_default_default_clampe
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -422,7 +418,6 @@ async fn proof_role_mint_ceiling_bounds_a_delegated_admin() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -529,7 +524,6 @@ async fn proof_role_mint_ceiling_bounds_a_delegated_admin_over_ttl() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -636,7 +630,6 @@ async fn proof_role_mint_ceiling_bounds_a_delegated_admin_allowed() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

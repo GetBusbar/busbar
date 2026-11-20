@@ -85,7 +85,6 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
@@ -113,8 +112,7 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
         .expect("actual provider definition"),
     )]);
     document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
-    document["models"] = json::json!({"m0":{"provider":"test-provider","max_concurrent":4}});
-    document["pools"] = json::json!({"p":{"members":[{"model":"m0"}]}});
+    document["pools"] = json::json!({"models": {"m0":{"provider":"test-provider","max_concurrent":4}}, "p":{"members":[{"model":"m0"}]}});
     let config_path = dir.join("config.json");
     let providers_path = dir.join("providers.json");
     std::fs::write(
@@ -168,11 +166,13 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
             "store": {"module": module, "settings": settings},
             "plugins": plugin_document,
             "providers": {"test-provider": {"api_key": {"file": upstream_key}}},
-            "models": {
-                "m0": {"provider": "test-provider", "max_concurrent": 4},
-                "m-applied": {"provider": "test-provider", "max_concurrent": 4}
-            },
-            "pools": {"apply-pool": {"members": [{"model": "m0"}, {"model": "m-applied"}]}}
+            "pools": {
+                "models": {
+                    "m0": {"provider": "test-provider", "max_concurrent": 4},
+                    "m-applied": {"provider": "test-provider", "max_concurrent": 4}
+                },
+                "apply-pool": {"members": [{"model": "m0"}, {"model": "m-applied"}]}
+            }
         }
     });
     body["config"]["listen"] = "127.0.0.1:19092".into();
@@ -196,7 +196,7 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
         .body(
             json::json!({
                 "config": {"listen": "127.0.0.1:0", "store": {"module": module, "settings": settings},
-            "plugins": plugin_document, "providers": {}, "models": {}, "pools": {}},
+            "plugins": plugin_document, "providers": {}},
             })
             .to_string(),
         )
@@ -210,7 +210,7 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
         .body(
             json::json!({
                 "config": {"listen": "127.0.0.1:0", "store": {"module": module, "settings": settings},
-            "plugins": plugin_document, "providers": {}, "models": {}, "pools": {}},
+            "plugins": plugin_document, "providers": {}},
             })
             .to_string(),
         )
@@ -246,7 +246,6 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
@@ -286,8 +285,7 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
         .expect("actual provider definition"),
     )]);
     document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
-    document["models"] = json::json!({"m0":{"provider":"test-provider","max_concurrent":4}});
-    document["pools"] = json::json!({"p":{"members":[{"model":"m0"}]}});
+    document["pools"] = json::json!({"models": {"m0":{"provider":"test-provider","max_concurrent":4}}, "p":{"members":[{"model":"m0"}]}});
     let config_path = dir.join("config.json");
     let providers_path = dir.join("providers.json");
     std::fs::write(
@@ -299,8 +297,9 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
     disk["listen"] = "127.0.0.1:19091".into();
     disk["tls"]["cert"]["file"] = certificate_b.to_string_lossy().as_ref().into();
 
-    disk["models"]["m-new"] = json::json!({"provider":"test-provider","max_concurrent":4});
-    disk["pools"] = json::json!({"reload-pool":{"members":[{"model":"m0"},{"model":"m-new"}]}});
+    let mut models = document["pools"]["models"].clone();
+    models["m-new"] = json::json!({"provider":"test-provider","max_concurrent":4});
+    disk["pools"] = json::json!({"models": models, "reload-pool":{"members":[{"model":"m0"},{"model":"m-new"}]}});
     std::fs::write(&config_path, json::to_vec_pretty(&disk).unwrap()).unwrap();
     let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
@@ -369,11 +368,12 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
             .any(|path| path.as_str() == Some("/listen")),
         "a second reload cannot reset the boot-applied listener baseline: {repeated}"
     );
-    // `/models` is removed in 1.6.0 (ADMIN-API-1.6 §0.2): the models are core/routing's `config.models`.
-    let routing = read(&client, addr, "/kinds/core/instances/routing").await;
-    let names: Vec<&str> = routing["config"]["models"]
+    // `/models` is removed in 1.6.0 (ADMIN-API-1.6 §0.2): the models are the LLM plane instance's
+    // own configuration, its `pools` block's `models`.
+    let plane = read(&client, addr, "/kinds/llm/instances/llm").await;
+    let names: Vec<&str> = plane["config"]["pools"]["models"]
         .as_object()
-        .unwrap()
+        .unwrap_or_else(|| panic!("the plane block carries its models: {plane}"))
         .iter()
         .map(|(name, _)| name)
         .collect();
@@ -404,7 +404,7 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
         "listen":"127.0.0.1:0",
         "store":{"module":module,"settings":settings},
         "providers":{},
-        "models":{"broken":{"provider":"nope","max_concurrent":1}},
+        "pools":{"models":{"broken":{"provider":"nope","max_concurrent":1}}},
     });
     std::fs::write(&config_path, json::to_vec_pretty(&invalid).unwrap()).unwrap();
     let pending_before_failure = read(&client, addr, "/config").await;

@@ -36,7 +36,6 @@ async fn test_admin_v1_overlay_reset_groups_reverts_to_base() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -244,7 +243,6 @@ async fn test_admin_v1_overlay_reset_stale_if_match_conflicts() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -339,7 +337,6 @@ async fn test_admin_v1_overlay_reset_empty_section_is_idempotent_noop() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -437,7 +434,6 @@ async fn test_admin_v1_overlay_reset_requires_full_scope() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -511,7 +507,6 @@ async fn test_admin_v1_config_settings_survives_a_real_store_reload() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -542,19 +537,20 @@ async fn test_admin_v1_config_settings_survives_a_real_store_reload() {
         .overlay_path
         .clone()
         .expect("the served App writes through its Store overlay");
-    let rules = std::sync::Arc::clone(&served.current().root_rules);
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let admin = |r: reqwest::RequestBuilder| r.header("authorization", "Bearer admintok");
 
     let put = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
         .header("content-type", "application/json")
-        .body(json::json!({ "per_request_fee": 9 }).to_string())
+        .body(json::json!({ "routing": { "default_policy_timeout_ms": 9 } }).to_string())
         .send()
         .await
         .unwrap();
     assert_eq!(put.status().as_u16(), 200, "{:?}", put.text().await);
 
+    // The served generation's own rules read the disk, as a reload reads it.
+    let rules = _book.current().root_rules.clone();
     let loaded = busbar_kernel::load_config_from_disk_with_store(
         &config_path,
         Some(&providers_path),
@@ -582,7 +578,9 @@ async fn test_admin_v1_config_settings_survives_a_real_store_reload() {
         .and_then(|d| d.root.as_ref())
         .expect("the fresh boot load reads the overlay root the admin PUT wrote");
     assert_eq!(
-        root.per_request_fee,
+        root.routing
+            .as_ref()
+            .and_then(|r| r.default_policy_timeout_ms),
         Some(9),
         "the admin mutation survives a real reload from the configured Store"
     );
@@ -614,7 +612,6 @@ async fn test_admin_v1_config_settings_unresolvable_store_secret_warns_not_rejec
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -737,7 +734,6 @@ async fn test_admin_v1_config_settings_reset_reverts_to_base() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -775,7 +771,7 @@ async fn test_admin_v1_config_settings_reset_reverts_to_base() {
 
     admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
         .header("content-type", "application/json")
-        .body(json::json!({ "per_request_fee": 42 }).to_string())
+        .body(json::json!({ "routing": { "default_policy_timeout_ms": 42 } }).to_string())
         .send()
         .await
         .unwrap();
@@ -817,7 +813,7 @@ async fn test_admin_v1_config_settings_reset_reverts_to_base() {
     )
     .unwrap();
     assert!(
-        after["settings"]["per_request_fee"].is_null(),
+        after["settings"]["routing"].is_null(),
         "no root override after reset (base config.yaml stands)"
     );
 

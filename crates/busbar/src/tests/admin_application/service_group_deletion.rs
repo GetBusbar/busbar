@@ -67,7 +67,6 @@ async fn build_without_group_removes_leaf() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": groups,
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -165,7 +164,6 @@ async fn build_without_group_conflict_when_still_a_parent() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": groups,
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -260,7 +258,6 @@ async fn build_without_group_not_found() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": groups,
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -358,7 +355,6 @@ async fn build_without_group_conflict_when_keys_still_bound() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": groups,
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},

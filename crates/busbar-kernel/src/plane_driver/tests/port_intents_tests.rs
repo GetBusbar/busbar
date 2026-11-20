@@ -2737,7 +2737,8 @@ mod trust_relay {
     #[test]
     fn plane_route_without_trust_verbs_cannot_decide() {
         let forged = [service_op::TRUST_DECIDE, 0, u32::MAX];
-        let cases: [(Option<u32>, Option<(&str, &[u8])>, &str); 3] = [
+        type Case<'a> = (Option<u32>, Option<(&'a str, &'a [u8])>, &'a str);
+        let cases: [Case<'_>; 3] = [
             (
                 Some(7),
                 None,

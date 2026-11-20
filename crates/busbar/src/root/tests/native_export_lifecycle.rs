@@ -75,7 +75,7 @@ impl NativeExport {
         crate::dist_root_install::install();
         let operator = crate::root::test_plugins::bind_operator();
         let mut document = serde_json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "auth": {"chain": [], "admin_auth": [operator]},
             "identity-providers": {operator: {"module": operator, "settings": {"sha256": busbar_contract::redacted::sha256_hex(b"native-export-operator")}}},
             "store": {"module": store_module, "settings": crate::root::test_plugins::application_store_settings(&directory)},
@@ -740,6 +740,35 @@ impl NativeExport {
         prior: Option<&busbar_kernel::state::App>,
     ) -> (busbar_kernel::state::App, busbar_kernel::InstalledLimits) {
         let cfg = Self::config(document, &self.plugins);
+        let Some(prior) = prior else {
+            // The boot generation, built as the root's boot builds it (`root::boot_app`): over the
+            // admitted Store and the exact secret view the bootstrap opened. The document is
+            // typed under the admitted images' native read, and a native read is rebuilt only by
+            // a real candidate producer, so the runtime entry refuses a first build here.
+            let resolver = self
+                .rules
+                .secret_resolver(&cfg, &self.plugins)
+                .await
+                .expect("the bootstrap's opened secret view");
+            let (app, rotation, limits) =
+                busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
+                    cfg: crate::root::test_plugins::plaintext_listeners(cfg),
+                    judged: None,
+                    plugins_cfg: self.plugins.clone(),
+                    overlay_path: None,
+                    base_hook_names: Default::default(),
+                    base_group_names: Default::default(),
+                    config_paths: (Some(self.directory.join("config.yaml")), None),
+                    rules: &self.rules,
+                    boot_store: self.serving.core.clone(),
+                    secret_resolver: resolver,
+                })
+                .await
+                .expect("build the boot App over its actual admitted native owners");
+            assert!(rotation.is_none(), "the fixture has no credential rotation");
+            return (app, limits);
+        };
+        let prior = Some(prior);
         let (app, rotation, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
             crate::root::test_plugins::plaintext_listeners(cfg),
             self.plugins.clone(),

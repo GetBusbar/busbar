@@ -835,6 +835,7 @@ Declares which catalog providers this deployment uses and supplies the env var h
 | *provider options* | per name | no | none | Any value the provider's own API accepts in a request header or query parameter, written under the provider's own name directly in the entry (see [Provider options](#provider-options)). |
 | `auth` | string | no | Catalog value | The egress auth style: a word declared by an admitted `kind: auth` plugin, or a `module:` instance name (see the catalog `auth` field above). |
 | `token_url` | string | no | Catalog value | OAuth token endpoint for `oauth-client-credentials`. |
+| `insecure_transport` | object | no | none | `{ accept: plaintext, reason: "..." }`: accepts plaintext for the provider's own token endpoint (`token_url`) when it is served on loopback. It is the acceptance of the outbound auth binding Busbar opens for the provider's `auth` style (no config block names that binding). **Loopback only**: refused (BUSBAR-3163) unless the effective `token_url` is on a loopback host (127.0.0.0/8, `::1`, `localhost`), and refused when the provider's `auth` names an `identity-providers:` instance (write `insecure_transport` on that instance instead). Never in `providers.yaml`. The credential crosses in clear to loopback alone (see [the plaintext rule](#advancedtls)). The first-boot upgrade writes it for a 1.5.5 provider whose `token_url` is `http://` on loopback, and reports a `token_url` that is `http://` on any other host (BUSBAR-3160). |
 | `scope` | string | no | Catalog value | OAuth scope for `oauth-client-credentials`. |
 | `subject` | string | no | Catalog value | JWT-bearer assertion `sub` claim (RFC 7523 §3) for `jwt-bearer`. Opt-in. See the catalog `subject` row above; unset means no `sub` claim, the correct default for a plain Vertex AI service account. |
 | `health` | object | no | Catalog value | Override the catalog's health probe config. |
@@ -1355,14 +1356,51 @@ trust:
     billing:                              # the upstream the section configures
       root: { mechanism: jws_issuer_key, key: "MCowBQYDK2VwAyEA..." }   # Ed25519 SubjectPublicKeyInfo, standard base64
       # fingerprint: <64 lowercase hex>   # optional: an approved document digest
-      # items: ...                        # optional: approved item digests, in the shape the plane documents
+      # items: ...                        # optional: approved item digests (below)
 ```
 
-Each entry is `{root: {mechanism, key}, fingerprint?, items?}`. A key that is not an admitted plane's
+Each entry is `{root?: {mechanism, key}, fingerprint?, items?}`; every key is optional and any other
+key is refused. `items` maps each item the upstream offers, named as the plane names it (an MCP tool by
+the name its server spells it, not its published `<server>_<tool>` name), to the one digest the
+operator approved it at, `sha256:` and 64 hex digits. An item with no digest here is not approved and
+is refused; an item offered at another digest than the one approved is refused until the operator
+approves it again. How the plane computes an item's digest is the plane's documentation. This is the
+only place an MCP tool is approved:
+
+```yaml
+tools:
+  format: 2
+  servers:
+    acme:
+      url: https://tools.acme.example/mcp
+      tls: { pin_spki: ["sha256:<64 lowercase hex>"] }
+      core_upstream: true
+      pin: { mechanism: cert_spki }
+      tools_allow:
+        search_code: { description: Search the code index. }   # allowed; approved under trust
+        send_email: {}                                         # allowed, never approved: refused
+
+trust:
+  tools:                                  # the MCP plane's section key
+    acme:                                 # the server the section configures
+      items:
+        search_code: "sha256:<64 lowercase hex>"
+```
+
+A 1.5.5 configuration that approved a tool at `tools.<server>.tools_allow.<tool>.schema_hash` is
+moved here by the upgrade (`trust.tools.<server>.items.<tool>`); an approval already written here is
+the operator's and is kept, and a 1.5.5 value that is not a `sha256:` digest approved nothing and is
+removed, leaving the tool allowed and refused until it is approved. A current configuration's
+`schema_hash` approves nothing.
+
+A key that is not an admitted plane's
 section key is refused (the refusal names `trust.<section key>` when you wrote the instance name), and
 so is an upstream the section does not configure. A 1.5.5 configuration that carried an inline
-`pin: {mechanism, key}` is moved here by the upgrade; a current configuration states the pin
-mechanism in the section and the key here. The plane reads the approval through core's trust book
+`pin: {mechanism, key}` is moved here by the upgrade, and so is a stamped configuration whose
+section still carries it (no `format`): that boot serves with the key approved here and writes the
+section back in the documented form (an approval you already hold for that upstream with another
+key refuses the boot, never overwritten). A current configuration states the pin mechanism in the
+section and the key here. The plane reads the approval through core's trust book
 at admit; core alone approves (see the plane's own documentation for its approval route).
 
 ### `security`
@@ -2159,7 +2197,7 @@ restart again.
 
 **The plaintext rule** (every transport, carriers that upgrade later included: postgres,
 valkey/redis, mysql, ldap, vault over `http://`): a connection without TLS is admitted only to an
-instance whose own block carries `insecure_transport: { accept: plaintext, reason: "..." }` (BUSBAR-3141). No loopback address or name is exempt (SEC-2): a local server without TLS needs the same acceptance. A credential sent in clear to a loopback address is admitted only under that acceptance (`accept: plaintext`); loopback is judged on the resolved addresses, never on the name, the dial never goes through the egress proxy, and every such dial writes one `egress.credential_in_clear_admitted` audit record. There is no `plaintext` entry under `advanced.tls.destinations`. A
+instance whose own block carries `insecure_transport: { accept: plaintext, reason: "..." }` (BUSBAR-3141). A provider's token endpoint is dialled by the outbound auth binding Busbar opens for it, which no block names: its acceptance is `providers.<name>.insecure_transport`, admitted for a loopback `token_url` only. No loopback address or name is exempt (SEC-2): a local server without TLS needs the same acceptance. A credential sent in clear to a loopback address is admitted only under that acceptance (`accept: plaintext`); loopback is judged on the resolved addresses, never on the name, the dial never goes through the egress proxy, and every such dial writes one `egress.credential_in_clear_admitted` audit record. There is no `plaintext` entry under `advanced.tls.destinations`. A
 carrier that negotiates TLS in-protocol (a postgres SSLRequest, LDAP StartTLS, a MySQL SSLRequest)
 may make one cleartext write of at most 64 bytes before its upgrade; anything else in clear to a
 non-admitted host is refused. Credentials are never sent in clear to a host that is not loopback,

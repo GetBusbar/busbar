@@ -9,12 +9,23 @@ fn configured() -> (RootCfg, CatalogPlan) {
     configured_resource(None)
 }
 
+/// ROOT-TERM-CUT: the plane `chat` keeps its own member `m` and its own groups `fast` and `slow` in
+/// its block (members at `/models/*`, groups under the block's reserved `pools:`); core's document
+/// names no `models:`/`pools:` of its own.
 fn configured_resource(resource: Option<&str>) -> (RootCfg, CatalogPlan) {
-    let grammar = Grammar::empty();
+    use busbar_kernel::config::grammar::{Item, ItemKind, Standing};
+    let grammar =
+        Grammar::new(Default::default(), Default::default(), Vec::new()).with_items(vec![Item {
+            kind: ItemKind::Section,
+            name: "chat".to_owned(),
+            module: "stub-chat".to_owned(),
+            image: "linked".to_owned(),
+            standing: Standing::Counts,
+        }]);
     let resource = resource
         .map(|value| format!(", resource: {value}"))
         .unwrap_or_default();
-    let source = format!("providers:\n  p: {{api_key: none}}\nmodels:\n  m: {{provider: p, upstream_model: wire-model, max_concurrent: 2, attempt_timeout_ms: 113{resource}}}\npools:\n  fast: {{members: [{{model: m, context_max: 4096, attempt_timeout_ms: 37}}]}}\n  slow: {{members: [m]}}\n");
+    let source = format!("providers:\n  p: {{api_key: none}}\nchat:\n  models:\n    m: {{provider: p, upstream_model: wire-model, max_concurrent: 2, attempt_timeout_ms: 113{resource}}}\n  pools:\n    fast: {{members: [{{model: m, context_max: 4096, attempt_timeout_ms: 37}}]}}\n    slow: {{members: [m]}}\n");
     let deploy = config::deploy_from_yaml_str(&source, &grammar).unwrap();
     let defs = config::providers::catalog_from_str(
         "p:\n  protocol: wire\n  base_url: https://127.0.0.1/api\n  path: /chat\n",
@@ -26,7 +37,7 @@ fn configured_resource(resource: Option<&str>) -> (RootCfg, CatalogPlan) {
         image: "actual-image".into(),
         dialects: ["wire".to_owned()].into(),
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
-        member_paths: Vec::new(),
+        member_paths: vec!["/models/*".to_owned()],
         group_paths: Vec::new(),
     }];
     let mut result = config::resolve_with_provider_planes(&deploy, &defs, &planes).unwrap();
