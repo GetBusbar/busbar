@@ -47,13 +47,26 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
+    // The start stage over the staged images (the dropped-in OIDC image answers its module word),
+    // then the operator's binding, as `main` runs them before any configuration is read. 1.6 has
+    // no admin API without a credential (BUSBAR-3115), so the deployment holds the operator row
+    // as its default admin chain's credential; it is named nowhere on the data chain.
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let operator_secret = directory.join("operator-token");
+    std::fs::write(&operator_secret, "admintok").expect("write the actual operator secret");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "identity-providers": {
-            "corp": { "module": oidc_module, "settings": common::credentials::settings(AUDIENCE) }
+            "corp": { "module": oidc_module, "settings": common::credentials::settings(AUDIENCE) },
+            (operator): {
+                "module": operator,
+                "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) }
+            }
         },
         "auth": {
             "chain": ["corp"], "signing_key": { "file": signing },
