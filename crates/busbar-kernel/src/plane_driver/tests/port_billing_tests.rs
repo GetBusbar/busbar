@@ -711,7 +711,7 @@ mod routed {
             Some("value"),
             "downgraded, not refused"
         );
-        assert_eq!(c.domain, Some(RequestDomain::NamedPool("value".into())));
+        assert_eq!(c.domain, Some(RequestDomain::Named("value".into())));
         assert_eq!(c.pool.as_deref(), Some(&*format!("seat{SEP}value")));
         assert_eq!(
             admitted(&c).pool(),
@@ -800,7 +800,7 @@ mod routed {
         );
         let c = charge(&b, &key, 3, "frontier");
         assert_eq!(c.downgraded, None, "a denied hop routes nowhere");
-        assert_eq!(c.domain, Some(RequestDomain::NamedPool("frontier".into())));
+        assert_eq!(c.domain, Some(RequestDomain::Named("frontier".into())));
         assert_eq!(c.members, lanes(&["m1"]), "the route is unchanged");
         assert!(
             matches!(

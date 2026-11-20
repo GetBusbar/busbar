@@ -629,18 +629,21 @@ fn live_tokens(stream: TokenStream, out: &mut Vec<(usize, String)>) {
                     continue;
                 }
             }
-            TokenTree::Ident(id) if id == "retired" || id == "RETIRED_VALUES" || id == "RETIRED_TAGS" => {
-                // Skip to the group the list lives in (`retired { .. }`, `RETIRED_VALUES: .. = &[..]`).
-                let mut next = at + 1;
-                while next < toks.len() && !matches!(&toks[next], TokenTree::Group(_)) {
-                    next += 1;
+            // A kind's `retired { .. }` list: its brace group is not read.
+            TokenTree::Ident(id)
+                if id == "retired"
+                    && matches!(toks.get(at + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace) =>
+            {
+                at += 2;
+                continue;
+            }
+            // `RETIRED_TAGS` / `RETIRED_VALUES` (E01: a retired number with its old name): not read to the `;`.
+            TokenTree::Ident(id) if id == "RETIRED_TAGS" || id == "RETIRED_VALUES" => {
+                while at < toks.len()
+                    && !matches!(&toks[at], TokenTree::Punct(p) if p.as_char() == ';')
+                {
+                    at += 1;
                 }
-                if let Some(TokenTree::Group(g)) = toks.get(next) {
-                    if g.delimiter() == Delimiter::Parenthesis {
-                        live_tokens(g.stream(), out);
-                    }
-                }
-                at = next + 1;
                 continue;
             }
             TokenTree::Group(g) => live_tokens(g.stream(), out),
