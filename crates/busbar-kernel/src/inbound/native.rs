@@ -72,7 +72,7 @@ pub enum ArrivalRefusal {
 pub struct NativeTarget {
     caller: Caller,
     mounted: Mounted,
-    auth_instances: Box<[Box<str>]>,
+    auth_instances: Vec<Box<str>>,
 }
 impl NativeTarget {
     pub fn caller(&self) -> &Caller {
@@ -123,7 +123,7 @@ impl RouteBinding {
             target: RouteTarget::Plane(NativeTarget {
                 caller,
                 mounted,
-                auth_instances: auth_instances.into_boxed_slice(),
+                auth_instances,
             }),
         })
     }
@@ -174,7 +174,7 @@ pub struct PhysicalPlan {
     slot: Box<str>,
     transport: Arc<dyn TransportPort>,
     guests: GuestList,
-    routes: Box<[Arc<RouteBinding>]>,
+    routes: Vec<Arc<RouteBinding>>,
     /// Where a head no line matches is bound ([`Self::with_unrouted`]); `None` = refused at arrival.
     unrouted: Option<Arc<RouteBinding>>,
 }
@@ -206,30 +206,29 @@ impl PhysicalPlan {
         // Match complete sealed lines, including predicates, auth and upgrades. Every
         // sealed line has exactly one binding; no partial candidate is published.
         let mut ordered = Vec::with_capacity(routes.len());
-        let mut remaining: Vec<_> = routes.into_iter().map(Some).collect();
+        // The bindings not yet ordered: a taken one leaves the set, so a later line matches only
+        // among the rest (order within the set does not matter, only how many match).
+        let mut remaining = routes;
         for line in guests.lines() {
-            let mut matches = remaining.iter().enumerate().filter_map(|(at, route)| {
-                route
-                    .as_ref()
-                    .filter(|route| &route.line == line)
-                    .map(|_| at)
-            });
-            let at = matches.next().ok_or(BindError::Routes)?;
-            if matches.next().is_some() {
-                return Err(BindError::Routes);
-            }
-            ordered.push(Arc::new(
-                remaining
-                    .get_mut(at)
-                    .and_then(Option::take)
-                    .ok_or(BindError::Routes)?,
-            ));
+            let at = {
+                let mut matches = remaining
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, route)| &route.line == line)
+                    .map(|(at, _)| at);
+                let at = matches.next().ok_or(BindError::Routes)?;
+                if matches.next().is_some() {
+                    return Err(BindError::Routes);
+                }
+                at
+            };
+            ordered.push(Arc::new(remaining.swap_remove(at)));
         }
         Ok(Self {
             slot,
             transport,
             guests,
-            routes: ordered.into_boxed_slice(),
+            routes: ordered,
             unrouted: None,
         })
     }
@@ -353,10 +352,10 @@ impl PhysicalListener {
 
 /// Root-owned socket facts, frozen before the framer receives any application bytes.
 pub struct AcceptedConnection {
-    peer: Box<str>,
-    local: Box<str>,
-    alpn: Box<str>,
-    sni: Box<str>,
+    peer: String,
+    local: String,
+    alpn: String,
+    sni: String,
     // Charged to the connection's account by whoever captured it; it holds its own credit.
     peer_certificate: PeerCertificate,
     // Backing fields drop first. The same facts Arc may outlive both socket and connection task.
@@ -450,7 +449,7 @@ fn text_bytes(peer: &str, local: &str, alpn: &str, sni: &str) -> Result<usize, S
         .ok_or(StorageDenied)
 }
 
-fn accepted_text(text: &str) -> Result<Box<str>, StorageDenied> {
+fn accepted_text(text: &str) -> Result<String, StorageDenied> {
     let mut owned = String::new();
     owned
         .try_reserve_exact(text.len())
@@ -459,7 +458,7 @@ fn accepted_text(text: &str) -> Result<Box<str>, StorageDenied> {
         return Err(StorageDenied);
     }
     owned.push_str(text);
-    Ok(owned.into_boxed_str())
+    Ok(owned)
 }
 
 type Streams = Arc<Mutex<HashMap<u64, Weak<StreamState>>>>;
@@ -882,7 +881,9 @@ impl RequestBinding {
     }
     pub fn check_live(&self) -> Result<(), ArrivalRefusal> {
         self.check_not_cancelled()?;
-        if self.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         Ok(())
@@ -893,7 +894,7 @@ impl RequestBinding {
     /// never across an await, and never for a check that sits behind a lock or other work.
     pub fn check_live_now(&self) -> Result<Instant, ArrivalRefusal> {
         self.check_not_cancelled()?;
-        let now = Instant::now();
+        let now = busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns());
         if self.deadline.is_some_and(|at| now >= at) {
             return Err(ArrivalRefusal::Deadline);
         }
@@ -909,7 +910,9 @@ impl RequestBinding {
         let Phase::Executing { deadline } = *phase else {
             return Err(ArrivalRefusal::Cancelled);
         };
-        if deadline.is_some_and(|at| Instant::now() >= at) {
+        if deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         Ok(())
@@ -1036,7 +1039,9 @@ impl CompletingPhysicalRequest {
             if *phase != Phase::Completing {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Executing {
@@ -1107,7 +1112,7 @@ impl CompletingPhysicalRequest {
             if *phase != Phase::Completing {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if Instant::now() >= deadline {
+            if busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= deadline {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Executing {
@@ -1152,7 +1157,9 @@ impl CompletingPhysicalRequest {
             {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Admitted;
@@ -1441,7 +1448,9 @@ impl PhysicalExecutionOwner {
         if *phase != Phase::Admitted {
             return Err(ArrivalRefusal::Cancelled);
         }
-        if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.binding.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         *phase = Phase::Executing {
