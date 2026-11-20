@@ -190,6 +190,17 @@ pub fn signing_key(
     provider().key_provider.load_private_key(key.clone_key())
 }
 
+/// Whether `key` is the private key of the leaf certificate `leaf`: the key, loaded through the provider, states
+/// exactly the leaf's SubjectPublicKeyInfo (rustls' `CertifiedKey::keys_match`). `Err` when the key does not load,
+/// the leaf does not parse, the provider cannot state the key's public half, or the two differ, so a client
+/// identity whose key is not its certificate's is never presented. The error carries no byte of the key.
+pub fn identity_keys_match(
+    leaf: &CertificateDer<'_>,
+    key: &rustls_pki_types::PrivateKeyDer<'_>,
+) -> Result<(), rustls::Error> {
+    rustls::sign::CertifiedKey::new(vec![leaf.clone().into_owned()], signing_key(key)?).keys_match()
+}
+
 /// How long before its `notBefore` a trust anchor is already held in force: five minutes of clock skew, the trust
 /// store's tolerance (BUSBAR-3137: "not yet valid (more than five minutes before `notBefore`)").
 pub const ANCHOR_NOT_BEFORE_TOLERANCE: std::time::Duration = std::time::Duration::from_secs(5 * 60);

@@ -379,7 +379,7 @@ fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, Strin
                  insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n  \
                  catalog:\n    jev-1:\n      description: \"secret-source scan fixture\"\n      \
                  release_date: \"2026-11-09\"\n  models:\n    jev-1:\n      provider: typesafe\n  \
-                 rate_card:\n    jev-1: {{ units: {{ decision: 1, input_tokens: 0, output_tokens: 0 }} }}\n",
+                 rate_card:\n    jev-1: {{ units: {{ decision: 1, request: 0, input_tokens: 0, output_tokens: 0 }} }}\n",
                 ingress = common::boot::free_port(),
             ),
         ),

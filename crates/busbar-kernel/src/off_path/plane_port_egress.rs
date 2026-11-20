@@ -198,6 +198,9 @@ fn client_identity(
         return Err(NOT_AN_IDENTITY);
     }
     let key = PrivateKeyDer::from_pem_slice(pem).map_err(|_| NOT_AN_IDENTITY)?;
+    let leaf = CertificateDer::from(cert_chain[0].as_slice());
+    busbar_contract::crypto::tls::identity_keys_match(&leaf, &key)
+        .map_err(|_| "holds a private key that is not the key of its leaf certificate")?;
     Ok(busbar_contract::transport::trust::ClientIdentity {
         cert_chain,
         private_key: key.secret_der().to_vec().into(),

@@ -767,7 +767,7 @@ internal`; no figure moves, only the status and code the caller sees change.
 > at `0`) to any one entry of the flat/`pools` card, and price the ones you bill. The
 > declared classes per plane are: `pools` (LLM) = `input`, `output`, `cache_read`, `cache_write`,
 > `search_units`, `classifications`, `web_fetch_requests`, `unitemized_tokens`, `images`, `audio_ms`, `guardrail_automated_reasoning_policies`, `guardrail_automated_reasoning_policy_units`, `guardrail_content_policy_image_units`, `guardrail_content_policy_units`, `guardrail_contextual_grounding_policy_units`, `guardrail_sensitive_information_policy_free_units`, `guardrail_sensitive_information_policy_units`, `guardrail_topic_policy_units`, `guardrail_word_policy_units`; `tools`
-> (MCP) = `tool_calls`, `bytes`; `agents` (A2A) = `bytes`; `decisions` = `decision`, `input_tokens`,
+> (MCP) = `tool_calls`, `bytes`; `agents` (A2A) = `bytes`; `decisions` = `decision`, `request`, `input_tokens`,
 > `output_tokens`; `streams` (voice) = `audio_tokens_in`, `audio_tokens_out`, `text_tokens_in`,
 > `text_tokens_out`, `audio_seconds_in`, `tool_calls`, `image_tokens_in`, `video_tokens_in`. (`cached_tokens` is reported by both duplex dialects but is
 > a SUBSET of the input token classes above, not a class beside them — pricing it too would
