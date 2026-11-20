@@ -1411,7 +1411,7 @@ async fn record_unit_is_request_id() {
     assert_eq!(stamped(&streamed), vec![canonical.clone()], "streamed");
 
     // Refused.
-    let mut refused = blocked_response(&LimitBlocked::Limit {
+    let mut refused = blocked_response(&busbar_kernel::governance::LimitBlocked::Limit {
         group: "g".into(),
         metric: "requests",
         window: None,
