@@ -22,7 +22,7 @@ async fn device_csrf_is_shared_and_spent_once_across_fresh_nodes() {
             identity,
             Some(crate::testkit::ADMIN_ORIGIN.to_string()),
             None,
-            Some(&custody as &dyn crate::issuer::KeyCustody),
+            Some(&custody),
             vec![crate::testkit::RESOURCE.to_string()],
             crate::cimd::unconnected(),
             Arc::new(crate::issuer::Carried::over(Arc::clone(&store)).unwrap()),

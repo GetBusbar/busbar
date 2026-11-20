@@ -57,8 +57,21 @@ const GRANT_KEY: &[u8] = b"grant/";
 /// The opened auth instances a caller connection can run its login through, by configured instance name. The
 /// boot's auth instances answer it; an instance that is not open answers `None` (BEGIN refuses, STATUS answers
 /// CONN_NONE).
-pub trait ConnectLogins: Send + Sync + 'static {
-    fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>>;
+pub struct ConnectLogins {
+    lookup: Box<dyn Fn(&str) -> Option<Arc<dyn AuthPort>> + Send + Sync>,
+}
+
+impl ConnectLogins {
+    /// The logins answered by `lookup`, which maps a configured instance name to its opened auth port.
+    pub fn new(lookup: impl Fn(&str) -> Option<Arc<dyn AuthPort>> + Send + Sync + 'static) -> Self {
+        Self {
+            lookup: Box::new(lookup),
+        }
+    }
+
+    fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>> {
+        (self.lookup)(instance)
+    }
 }
 
 /// AES-256-CTR + HMAC-SHA256 under keys derived from core's at-rest key.
@@ -235,7 +248,7 @@ pub struct StoreConnections<R> {
     records: R,
     seal: Seal,
     upstreams: Arc<dyn Upstreams>,
-    logins: Arc<dyn ConnectLogins>,
+    logins: Arc<ConnectLogins>,
     /// `server.public_url`, without a trailing `/`: the origin BEGIN's `redirect_uri` and `return_to` are judged on.
     public_url: Box<str>,
 }
@@ -248,7 +261,7 @@ impl<R: PluginRecords> StoreConnections<R> {
         records: R,
         at_rest_key: &[u8],
         upstreams: Arc<dyn Upstreams>,
-        logins: Arc<dyn ConnectLogins>,
+        logins: Arc<ConnectLogins>,
         public_url: &str,
     ) -> Option<Self> {
         Some(Self {

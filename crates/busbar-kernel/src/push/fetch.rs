@@ -21,10 +21,10 @@ use crate::retry::PortError;
 
 /// A queue sink that delegates network, deadline and destination authority to the root's connector bridge.
 pub struct ConnectorPushSink {
-    fetch: Arc<dyn PlaneFetch>,
+    fetch: Arc<PlaneFetch>,
 }
 impl ConnectorPushSink {
-    pub fn new(fetch: Arc<dyn PlaneFetch>) -> Self {
+    pub fn new(fetch: Arc<PlaneFetch>) -> Self {
         Self { fetch }
     }
 }
