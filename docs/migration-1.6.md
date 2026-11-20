@@ -358,12 +358,9 @@ listen_insecure_transport: { accept: [plaintext], reason: "<deployment-specific 
 admin_listen_insecure_transport: { accept: [plaintext], reason: "<deployment-specific justification>" }
 ```
 
-The reason is required (one printable line, at most 256 characters, not the `<why>` placeholder)
-and `plaintext` is the only word a listener accepts. A listener with TLS takes no acceptance:
-writing both is refused. The acceptance is file-only; the Store overlay cannot set it, and an
-overlay that sets TLS later makes a file acceptance inert (the boot warns that it can be removed).
-Each listener served in the clear under an acceptance prints an error banner at boot and writes a
-`config.insecure_transport_accepted` audit row with resource `listener:<setting>:accept=plaintext`.
+The upgrade writes this acceptance, with a reason, for each listener 1.5.5 served on the network
+without TLS. The rules for the acceptance (its reason, where it may be written, the boot banner and
+audit row) are in [Configuration: listeners without TLS](configuration.md#listeners-without-tls).
 An acceptance never implies admin mTLS: a network-exposed `admin_listen` without
 `admin_tls.client_ca` still refuses unless `admin_require_mtls: false` is set.
 
@@ -416,12 +413,8 @@ build. Update clients before accepting the upgrade.
 | `POST /signing-key/rotate` (it reported the key id and changed nothing) | None. Rotating the signing key is an operator action: replace `auth.signing_key`, restart every node in lockstep, and re-mint every key |
 
 Send the admin credential as `Authorization: Bearer <token>`, the only admin scheme in 1.6.0; the
-`x-admin-token` header is removed. A client still sending its token in `x-admin-token` (and no
-`Authorization` credential) is answered `401 unauthorized` whose message reads: the x-admin-token
-header is no longer accepted, send the token as `Authorization: Bearer <token>`. The header's value
-is never echoed, logged or audited (the admin audit log records `admin.retired_header`). A request
-carrying both is judged on `Authorization` alone. Busbar still strips `x-admin-token` from every
-forwarded request, so a token an old client sends there never reaches a plane or an upstream.
+`x-admin-token` header is removed. An old client still using it gets `401` with a message naming
+the fix; what is logged, audited and forwarded is in [Admin API: authentication](admin-api.md#authentication--scopes).
 
 Start with `GET /kinds`, then `GET /kinds/{kind}/instances`, then the instance and its advertised
 views and operations. Do not infer a kind name or operation from an artifact filename.
@@ -587,9 +580,9 @@ address is derived only from a loopback `admin_listen` (`http(s)://127.0.0.1:808
   the file. Keep the plaintext token wherever your clients read it from: Busbar no longer holds it.
 - **A reload no longer changes the admin credential.** In 1.5.5 a reload or apply that changed
   the admin token (its `token:` reference, or the secret behind it) took effect at once. In 1.6.0
-  the operator credential is bound at process start: a reload whose operator credential differs
-  from the running one, removes it, or adds one where the process started with none is refused
-  as a whole and the running credential keeps serving. Edit `config.yaml` and restart to change
+  the operator credential is bound at process start: a reload that would change, add or remove
+  the operator credential is refused and the running credential keeps serving
+  ([operator credential](operations.md#governance-and-the-admin-api)). Edit `config.yaml` and restart to change
   it.
 - **`keys` is still core's.** Virtual keys are minted only by `POST /api/v1/admin/keys` for a
   principal holding `full` admin scope. No authentication plugin mints keys.

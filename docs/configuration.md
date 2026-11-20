@@ -1166,10 +1166,10 @@ A keyword stays bare; a reference is structured (the `on_X` convention):
 
 | Value | Behavior |
 |---|---|
-| `reject` | Return `503 Service Unavailable` with a `Retry-After` header. When a member is in breaker cooldown, `Retry-After` is the soonest genuine cooldown expiry; when exhaustion is pure saturation (every member at its `max_concurrent` limit, breakers closed), it is a small saturation floor instead of `1`. This is the default when `on_exhausted` is omitted. No alias spellings. |
+| `reject` | Return `503 Service Unavailable` with a `Retry-After` header ([how it is computed](failover.md#pool-exhaustion)). This is the default when `on_exhausted` is omitted. No alias spellings. |
 | `least_bad` | Route to the member whose cooldown expires soonest **that still has a free concurrency permit**, even though it is Open. A soonest member that is itself at capacity is skipped in favour of a servable sibling (rather than a hard 503); only when no admissible member has a free permit does it fall through to `reject`. The request is likely to fail, but degraded service is preferred over a hard 503. This is logged as a degraded dispatch. No alias spellings. |
 | `{ fallback_pool: <name> }` | Route the request to another named pool and run its full selection logic. Cycles (`primary` to `overflow` back to `primary`) and self-references are detected at startup and are errors. |
-| `{ queue: { max_ms: <ms> } }` | Wait a **bounded** time for a concurrency permit to free on an at-capacity member, then dispatch on the freed lane. The waiter acquires directly on the candidate lanes' own FIFO semaphores, so a freed permit wakes **exactly one** waiter (no lost wakeup, no thundering herd). The wait is bounded by `min(max_ms, remaining failover budget)` and can never block past `failover.timeout_secs`; on winning a permit the lane's breaker is **re-checked** (a lane that tripped Open while queued is dropped and the wait continues on the rest). On deadline, a closed semaphore, or no remaining candidates it falls through to `reject`. Queueing only helps **saturation** (at-capacity) exhaustion. If every excluded member is dead / budget-exhausted / breaker-open it sheds immediately without waiting. `max_ms` is a required inner key. No alias spellings. Live park depth: `busbar_pool_queued{pool}`. |
+| `{ queue: { max_ms: <ms> } }` | Wait up to `max_ms` (never past the failover budget) for a permit on an at-capacity member, then dispatch; otherwise fall through to `reject`. It only helps saturation, never a dead or tripped pool. The waiting rules are in [pool exhaustion](failover.md#pool-exhaustion). `max_ms` is a required inner key. No alias spellings. Live park depth: `busbar_pool_queued{pool}`. |
 
 `reject` and `least_bad` are matched as exact bare strings with no alias spellings (a typo or any other spelling is an unknown-keyword boot error). `fallback_pool` and `queue` are structured mappings with no alias spellings either, and take exactly one of `fallback_pool` / `queue` (both present is an error). **Unknown keywords or a malformed structure are a fatal startup error** (not a runtime 503).
 
@@ -1430,7 +1430,7 @@ security:
 | `allow_metadata_hosts` | list<string> | — | **Retired in 1.6.0 and refused** (BUSBAR-3136). the first-boot migration removes it, naming each removed entry (BUSBAR-3411). |
 | `allow_all_metadata` | bool | — | **Retired in 1.6.0 and refused** when `true` (BUSBAR-3136). the first-boot migration removes it. |
 
-A workload that needs cloud credentials uses workload-identity federation (IRSA, AKS workload identity, GKE workload identity federation) through a projected token file, never the instance metadata endpoint.
+Cloud credentials come from workload identity (IRSA on EKS, workload identity on AKS and GKE) read from a projected token file, never the instance metadata endpoint.
 
 ---
 
