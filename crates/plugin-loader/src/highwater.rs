@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use crate::registry::PluginRegistry;
-use crate::sign::{valid_name, valid_semver, version_at_least};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +13,7 @@ pub const HIGH_WATER_FILE: &str = "plugin-highwater.json";
 pub struct HighWaterMarks {
     /// The data-dir file backing these marks, or `None` for a memory-only store (no `data_dir`).
     path: Option<PathBuf>,
-    marks: BTreeMap<String, String>,
+    pub(crate) marks: BTreeMap<String, String>,
 }
 
 impl HighWaterMarks {
@@ -37,36 +35,6 @@ impl HighWaterMarks {
     #[must_use]
     pub fn marks(&self) -> BTreeMap<String, String> {
         crate::cold::highwater::copy(&self.marks)
-    }
-
-    pub fn raise(&mut self, name: &str, version: &str) -> bool {
-        if !valid_name(name) || !valid_semver(version) {
-            return false;
-        }
-        match self.marks.get(name) {
-            Some(current) if version_at_least(current, version) => false,
-            _ => {
-                let (name, version) = crate::cold::highwater::entry(name, version);
-                self.marks.insert(name, version);
-                true
-            }
-        }
-    }
-
-    pub fn record_registry(&mut self, registry: &PluginRegistry) -> bool {
-        let mut moved = false;
-        for p in registry.loadable() {
-            if matches!(
-                p.verdict,
-                crate::sign::Verdict::Trusted {
-                    first_party: true,
-                    ..
-                }
-            ) {
-                moved |= self.raise(&p.manifest.name, &p.manifest.version);
-            }
-        }
-        moved
     }
 
     pub fn persist(&self) -> std::io::Result<()> {
