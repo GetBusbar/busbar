@@ -127,10 +127,15 @@ enum Start {
     Exited(i32, String),
 }
 
-/// Start the binary on `config` (its working directory `dir`, its output in `dir/<name>.log`)
-/// until it exits or both listeners serve; a served node is stopped the way an operator stops
-/// it, so a durable Store is left as the next start finds it.
+/// [`run`] on the in-memory Store: a served node is killed (nothing it holds outlives it).
 fn start(dir: &Path, config: &Path, name: &str) -> Start {
+    run(dir, config, name, false)
+}
+
+/// Start the binary on `config` (its working directory `dir`, its output in `dir/<name>.log`)
+/// until it exits or both listeners serve. A served node is killed, or, when `graceful` (a durable
+/// Store the next start reads), stopped the way an operator stops it, with SIGTERM.
+fn run(dir: &Path, config: &Path, name: &str, graceful: bool) -> Start {
     let log = dir.join(format!("{name}.log"));
     let out = std::fs::File::create(&log).expect("the node's log");
     let mut child = common::boot::Reap(
@@ -164,6 +169,10 @@ fn start(dir: &Path, config: &Path, name: &str) -> Start {
             read(&log)
         );
         std::thread::sleep(Duration::from_millis(50));
+    }
+    if !graceful {
+        drop(child);
+        return Start::Served(read(&log));
     }
     let _ = Command::new("kill")
         .arg("-TERM")
