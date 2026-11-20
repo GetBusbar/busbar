@@ -622,7 +622,7 @@ impl RequestAllocation {
             else {
                 break;
             };
-            if walked.iter().any(|name| *name == to) {
+            if walked.contains(&to) {
                 break;
             }
             let Ok((next, next_walk)) = routes.resolve(Some(&to)) else {
