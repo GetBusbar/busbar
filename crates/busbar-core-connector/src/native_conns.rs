@@ -1138,7 +1138,7 @@ impl super::Connector {
         // switch nor a destination entry); where it does, the dial is judged on its located addresses
         // ([`loopback_clear`], in `dial_at`).
         let credential_in_clear = require_secure && !located.secure;
-        if credential_in_clear {
+        if credential_in_clear && !desc.plaintext_accepted {
             return Err(ConnError::AuthRefused);
         }
         if let Some(declared) = declared_target {

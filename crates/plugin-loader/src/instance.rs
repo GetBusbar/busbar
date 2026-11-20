@@ -1132,6 +1132,16 @@ impl Registry {
             .map_err(|_| {
                 OpenError::Unknown(format!("{}: invalid initial listener slots", spec.name))
             })?;
+            let declares = busbar_ports::codec::transport::decode_declares(
+                opened
+                    .described
+                    .items
+                    .iter()
+                    .map(|(tag, body)| (*tag, body.as_slice())),
+            )
+            .map_err(|_| {
+                OpenError::Unknown(format!("{}: invalid transport declarations", spec.name))
+            })?;
             let adapter = crate::adapters::transport::TransportAdapter::open(
                 proxy,
                 opened.errors,

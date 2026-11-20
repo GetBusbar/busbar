@@ -12,9 +12,15 @@
 //!   identity provider: the boot refuses, and the refusal names the archive and the signature
 //!   class (`tampered`); `allow_untrusted` is off and would never admit it anyway;
 //! - signed by the publisher's own key but pinned to other bytes: the boot refuses at
-//!   `plugins.fetch`, naming the archive; the signature is not what refused it.
+//!   `plugins.fetch`, naming the archive; the signature is not what refused it;
+//! - the same wrong pin is checked first (docs/plugins.md: the pin is checked against the exact
+//!   archive bytes before the archive is used): process start refuses the archive before its
+//!   signature is checked, and no admission line or load of it precedes the refusal;
+//! - a dropped-in `kind: store` archive the configured publisher did not sign, named by
+//!   `store.module`: the refusal names the archive and the signature check;
+//! - the publisher's own signature and the exact pin: the boot serves.
 //!
-//! Neither boot ever serves.
+//! No refused boot ever serves.
 
 #![cfg(unix)]
 
@@ -31,8 +37,36 @@ const DEADLINE: Duration = Duration::from_secs(60);
 /// The dropped-in archive's plugin name (and alias), and the module an identity provider names.
 const MODULE: &str = "sigcheck-auth";
 
+/// The dropped-in `kind: store` archive's plugin name (and alias), the module `store.module` names.
+const STORE_MODULE: &str = "sigcheck-store";
+
 /// The operator token the admin listener takes.
 const ADMIN_TOKEN: &str = "e2e-plugin-signature-admin";
+
+/// The kind of the dropped-in archive, and so which setting names its module.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// `kind: auth`, named by `identity-providers.sigcheck.module`.
+    Auth,
+    /// `kind: store`, named by `store.module`.
+    Store,
+}
+
+impl Kind {
+    fn word(self) -> &'static str {
+        match self {
+            Kind::Auth => "auth",
+            Kind::Store => "store",
+        }
+    }
+
+    fn module(self) -> &'static str {
+        match self {
+            Kind::Auth => MODULE,
+            Kind::Store => STORE_MODULE,
+        }
+    }
+}
 
 /// What the archive's manifest signature is made with.
 enum Signer {
@@ -72,21 +106,28 @@ fn scratch(tag: &str) -> PathBuf {
     dir
 }
 
-/// Drop the archive in, write the deployment around it and boot the binary until it exits.
-/// `None`: it was still running at [`DEADLINE`] (it served). `Some((exit code, its whole output))`.
+/// [`boot_kind`] with a `kind: auth` archive.
 fn boot(tag: &str, signer: Signer, pin: Pin, used: Use) -> Option<(i32, String)> {
+    boot_kind(tag, Kind::Auth, signer, pin, used)
+}
+
+/// Drop the `kind` archive in, write the deployment around it and boot the binary until it exits.
+/// `None`: it served (both listeners up, or still running at [`DEADLINE`]).
+/// `Some((exit code, its whole output))`.
+fn boot_kind(tag: &str, kind: Kind, signer: Signer, pin: Pin, used: Use) -> Option<(i32, String)> {
     let dir = scratch(tag);
     let plugins_dir = dir.join("plugins");
+    let module = kind.module();
     let key = match signer {
         Signer::Publisher => common::credentials::harness_release_key(),
         Signer::Stranger => plugins::key(0x11),
     };
     std::fs::write(
-        plugins_dir.join(format!("{MODULE}.tar.gz")),
+        plugins_dir.join(format!("{module}.tar.gz")),
         plugins::signed(
             &key,
-            plugins::manifest("auth", MODULE, plugins::FIXTURE_PUBLISHER),
-            b"sigcheck auth image",
+            plugins::manifest(kind.word(), module, plugins::FIXTURE_PUBLISHER),
+            b"sigcheck image",
         ),
     )
     .expect("drop the archive in");
@@ -97,15 +138,19 @@ fn boot(tag: &str, signer: Signer, pin: Pin, used: Use) -> Option<(i32, String)>
     if let Pin::Wrong = pin {
         let wrong = plugins::sha256(b"an archive the operator never dropped in");
         trust.fetch = serde_json::from_value(serde_json::json!([{
-            "url": format!("https://distribution-fixtures.example/{MODULE}.tar.gz"),
+            "url": format!("https://distribution-fixtures.example/{module}.tar.gz"),
             "sha256": wrong,
         }]))
         .expect("the wrong pin");
     }
     let document = plugins::config_document(&trust);
-    let provider = match used {
-        Use::Named => format!("  sigcheck:\n    module: {MODULE}\n"),
-        Use::Unnamed => String::new(),
+    let (provider, store) = match (kind, used) {
+        (Kind::Auth, Use::Named) => (
+            format!("  sigcheck:\n    module: {module}\n"),
+            "memory".to_owned(),
+        ),
+        (Kind::Store, Use::Named) => (String::new(), module.to_owned()),
+        (_, Use::Unnamed) => (String::new(), "memory".to_owned()),
     };
 
     let data = common::boot::free_port();
@@ -122,7 +167,7 @@ admin_listen: "127.0.0.1:{admin}"
 listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_require_mtls: false
-store: {{module: memory}}
+store: {{module: {store}}}
 public_url: "http://127.0.0.1:{data}"
 plugins: {document}
 identity-providers:
@@ -165,7 +210,11 @@ fn run(dir: &Path, config: &Path) -> Option<(i32, String)> {
         if let Some(status) = child.try_wait().expect("poll busbar") {
             break Some(status);
         }
-        if start.elapsed() > DEADLINE {
+        if start.elapsed() > DEADLINE
+            || common::boot::log_shows_data_and_admin_listening(
+                &std::fs::read_to_string(&log).unwrap_or_default(),
+            )
+        {
             let _ = child.kill();
             let _ = child.wait();
             break None;
@@ -200,6 +249,10 @@ fn e2e_plugin_signature_a_key_its_publisher_does_not_hold_is_refused_at_boot() {
         "the refusal names `{want}`: {output}"
     );
     assert!(
+        output.contains("signature"),
+        "the refusal names the check that refused the archive: {output}"
+    );
+    assert!(
         !output.contains("plugins.fetch failed"),
         "the exact pin is not what refused it: {output}"
     );
@@ -224,4 +277,84 @@ fn e2e_plugin_signature_a_sha256_pin_naming_other_bytes_is_refused_at_boot() {
         !output.contains("was not admitted: tampered"),
         "the archive's signature is its publisher's own; only the pin refused it: {output}"
     );
+}
+
+/// The refusal process start answers for an archive whose bytes are not the pinned ones.
+const PIN_FIRST: &str = "plugins.fetch failed at process start";
+
+#[test]
+fn e2e_plugin_signature_a_wrong_pin_refuses_the_archive_before_it_is_admitted_or_loaded() {
+    // Named by an identity provider: were the archive admitted, the boot would go on to load it.
+    let output = refused(
+        "pin first",
+        boot("pin-first", Signer::Publisher, Pin::Wrong, Use::Named),
+    );
+    for want in [
+        PIN_FIRST.to_owned(),
+        "refused before its signature is checked".to_owned(),
+        format!("\"{MODULE}.tar.gz\""),
+    ] {
+        assert!(
+            output.contains(&want),
+            "the refusal names `{want}`: {output}"
+        );
+    }
+    let refusal = output
+        .find(PIN_FIRST)
+        .expect("the pin refusal is in the log");
+    let first_mention = output.find(MODULE).expect("the refusal names the archive");
+    assert!(
+        first_mention > refusal,
+        "nothing of the archive is admitted, described or loaded before the pin refuses it: {output}"
+    );
+    for never in [
+        "plugin validated",
+        "was not admitted",
+        "configured auth image is not admitted",
+    ] {
+        assert!(
+            !output.contains(never),
+            "a pin mismatch refuses the archive before its signature or any use of it (`{never}`): {output}"
+        );
+    }
+}
+
+#[test]
+fn e2e_plugin_signature_a_store_archive_its_publisher_did_not_sign_is_refused_naming_the_file_and_check(
+) {
+    let output = refused(
+        "store bad signature",
+        boot_kind(
+            "store-bad-signature",
+            Kind::Store,
+            Signer::Stranger,
+            Pin::Exact,
+            Use::Named,
+        ),
+    );
+    for want in [
+        "store.module".to_owned(),
+        format!("\"{STORE_MODULE}.tar.gz\""),
+        "signature".to_owned(),
+        "tampered".to_owned(),
+    ] {
+        assert!(
+            output.contains(&want),
+            "the refusal names `{want}`: {output}"
+        );
+    }
+    assert!(
+        !output.contains(PIN_FIRST),
+        "the exact pin is not what refused it: {output}"
+    );
+}
+
+#[test]
+fn e2e_plugin_signature_the_publishers_signature_and_the_exact_pin_boot() {
+    let outcome = boot("good", Signer::Publisher, Pin::Exact, Use::Unnamed);
+    if let Some((code, output)) = outcome {
+        panic!(
+            "the publisher's own signature and the exact pin must serve, exited {code}: {output}"
+        );
+    }
 }
