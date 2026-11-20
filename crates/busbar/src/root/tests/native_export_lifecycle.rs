@@ -182,8 +182,22 @@ impl NativeExport {
     }
 
     fn config(document: &serde_json::Value, plugins: &PluginsCfg) -> RootCfg {
-        let grammar = super::grammar(plugins).expect("actual installed-image grammar");
-        let deploy = busbar_kernel::config::deploy_from_deserializer(document, &grammar).unwrap();
+        // The document is typed under the read that holds the admitted images, as the boot types
+        // it: a dropped-in exporter's module word is judged from that read.
+        let images = crate::root::boot::images::fixture(
+            super::resources().expect("the test process loader resources"),
+            plugins,
+        )
+        .expect("actual installed-image admission");
+        let read = Arc::new(
+            images
+                .prepared_read(&busbar_kernel::config::grammar::PhaseOneIn::of(plugins))
+                .expect("the admitted images' prepared read"),
+        );
+        let mut deploy =
+            busbar_kernel::config::deploy_from_deserializer(document, read.grammar()).unwrap();
+        read.attach(&mut deploy)
+            .expect("the document parsed under this read");
         busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap()
     }
 
