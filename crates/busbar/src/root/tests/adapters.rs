@@ -151,16 +151,18 @@ fn semantic_rate_limit_preserves_the_store_ladder_without_reading_protocol_numbe
             breaker.unit.cell("semantic", dest),
             breaker.unit.cell("reference", dest),
         );
+        // A cell's cooldown deadline carries its own jitter (seeded by the cell), so the two
+        // ladders are compared by state kind, streak and window, not by the jittered deadline.
         assert_eq!(
             (
+                std::mem::discriminant(&semantic.state()),
                 semantic.streak(),
-                semantic.state(),
                 semantic.err_count(),
                 semantic.outcomes_in_window(now, window)
             ),
             (
+                std::mem::discriminant(&recorded.state()),
                 recorded.streak(),
-                recorded.state(),
                 recorded.err_count(),
                 recorded.outcomes_in_window(now, window)
             ),
