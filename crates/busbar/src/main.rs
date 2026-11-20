@@ -317,23 +317,22 @@ static WORKERS: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(config::sections::data_workers);
 
 fn main() {
-    // First, before anything touches crypto: the backend's power-on self-test gates boot (#172).
-    if let Err(e) = busbar_contract::crypto::self_test() {
-        die(e);
-    }
+    // First, before anything touches crypto: the backend's power-on self-test gates boot (#172). It runs
+    // on its own thread while the start reads and parses (option A, SPEED-BOOT): every crypto call waits
+    // for its pass, a failure seen there refuses the boot with `die`, and the boot joins it explicitly
+    // (`self_test_passed`) before every exit below and before the serving path's first crypto use.
+    busbar_contract::crypto::power_on::start(self_test_failed);
     if let Err(e) = busbar_kernel::observability::init_log_bridge() {
         eprintln!("busbar: the `log` bridge is not installed: {e}");
     }
     // The exiting arms that need no plugin state run before anything is scanned, read or
     // registered (WP1-GAP r3 §1.2, B2): only the crypto self-test above precedes them.
     if let Some(code) = root::cli::early_cli_flags() {
+        self_test_passed();
         root::exit::exit(code);
     }
 
     root::boot::install_native_load_guard().unwrap_or_else(|error| die(error));
-
-    // Force this boot's node now, so its one OS draw never lands on a request worker.
-    let _ = busbar_kernel::door::node();
 
     register_protocols();
 
@@ -342,8 +341,14 @@ fn main() {
     register_diagnostics();
 
     match root::cli::handle_cli_flags() {
-        root::cli::Parsed::Exit(code) => root::exit::exit(code),
-        root::cli::Parsed::Validate => root::exit::exit(validate_command()),
+        root::cli::Parsed::Exit(code) => {
+            self_test_passed();
+            root::exit::exit(code)
+        }
+        root::cli::Parsed::Validate => {
+            self_test_passed();
+            root::exit::exit(validate_command())
+        }
         root::cli::Parsed::Serve => {}
     }
 
@@ -722,6 +727,11 @@ async fn run(
             .unwrap_or_else(|error| die(error)),
         instances: Arc::clone(&boot_instances),
     };
+    // The power-on self-test's verdict before the serving path's first crypto use (#172): the trust
+    // store, the Store's opening and every listener come after it.
+    self_test_passed();
+    // Force this boot's node now, so its one OS draw never lands on a request worker.
+    let _ = busbar_kernel::door::node();
     let guard_judge = root::connector::dest_judge(&base_cfg);
     let boot_guard = guard_judge.guard().clone();
     let dest = BootstrapDestJudge::new(guard_judge);
