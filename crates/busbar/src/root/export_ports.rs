@@ -39,8 +39,8 @@ impl DestAppend for BoundDisk {
             .dest(self.instance, handle)
             .ok_or(AppendDenied::Foreign)?;
         let dest = DiskDest {
-            key: handle.to_string(),
-            path: bound.path.to_string(),
+            handle,
+            path: Arc::clone(&bound.path),
             rotate_at: Some(bound.rotate_mb.saturating_mul(1024 * 1024)),
             rotate: DiskRotate::declared(Some(bound.keep)),
         };
