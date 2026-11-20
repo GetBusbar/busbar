@@ -398,11 +398,25 @@ enum FileOutcome {
         reason: String,
     },
 
+    /// The sealed manifest's library digest does not match the library bytes: modified after
+    /// sealing. Refused like INVALID, but named `tampered` in the listing.
+    Tampered {
+        file: String,
+        reason: String,
+    },
+
     Outdated {
         file: String,
         reason: String,
         manifest: Manifest,
     },
+}
+
+/// True when the manifest names a well-formed sha256 that the library bytes do not hash to.
+fn library_digest_mismatch(m: &Manifest, lib_bytes: &[u8]) -> bool {
+    m.sha256.len() == 64
+        && m.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        && crate::sign::sha256_hex(lib_bytes) != m.sha256.to_ascii_lowercase()
 }
 
 fn examine(path: &Path, policy: &TrustPolicy) -> FileOutcome {
@@ -448,6 +462,9 @@ fn examine(path: &Path, policy: &TrustPolicy) -> FileOutcome {
         &supported_abi,
         HOST_IDENTITY,
     ) {
+        if library_digest_mismatch(&unpacked.manifest, &unpacked.lib_bytes) {
+            return FileOutcome::Tampered { file, reason };
+        }
         let speaks = supported_abi(&unpacked.manifest.kind);
         if matches!(crate::sign::native_stamp(&unpacked.lib_bytes), Ok(None))
             && speaks.is_some_and(|v| v != unpacked.manifest.abi_version)
@@ -649,7 +666,9 @@ pub fn scan_and_validate(dir: &Path, policy: &TrustPolicy) -> Result<PluginRegis
         match outcome {
             FileOutcome::Loadable(p) => loadable.push(p),
             FileOutcome::Skipped(s) => skipped.push(s),
-            FileOutcome::Invalid { file, reason } | FileOutcome::Outdated { file, reason, .. } => {
+            FileOutcome::Invalid { file, reason }
+            | FileOutcome::Tampered { file, reason }
+            | FileOutcome::Outdated { file, reason, .. } => {
                 errors.push(format!(
                     "invalid plugin '{}': {reason}",
                     dir.join(file).display()
@@ -739,6 +758,12 @@ pub fn inventory(dir: &Path, policy: &TrustPolicy) -> Vec<InventoryEntry> {
                     status,
                 });
             }
+            FileOutcome::Tampered { file, reason } => rows.push(InventoryEntry {
+                file,
+                manifest: None,
+                signature: "tampered".to_string(),
+                status: format!("REJECTED: {reason}"),
+            }),
             FileOutcome::Invalid { file, reason } | FileOutcome::Outdated { file, reason, .. } => {
                 rows.push(InventoryEntry {
                     file,
