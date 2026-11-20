@@ -64,22 +64,25 @@ impl Rig {
     }
 
     /// What the native drive hands the node of its unit's answer: the status the caller was
-    /// answered with, its first body write and its last frame, as readings after `ARRIVED_NS`.
+    /// answered with, its first body write and its last frame, as readings after `ARRIVED_NS`,
+    /// and the dials its walk reported making.
     fn answered(
         &self,
         key: UnitKey,
         status: u16,
         first_write_after_ns: Option<u64>,
         ended_after_ns: u64,
+        attempts: u32,
     ) {
-        // At this head the native drive hands the node nothing it measured (NEEDS 162): there is
-        // no entry to hand it to.
-        let _ = (
+        self.post.answered(
             key,
-            status,
-            first_write_after_ns,
-            ended_after_ns,
-            ARRIVED_NS,
+            Measured::of(
+                status,
+                ARRIVED_NS,
+                first_write_after_ns.map(|after| ARRIVED_NS + after),
+                ARRIVED_NS + ended_after_ns,
+            ),
+            attempts,
         );
     }
 
