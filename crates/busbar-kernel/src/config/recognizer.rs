@@ -200,21 +200,39 @@ pub fn is_core_key(key: &str) -> bool {
     core_keys().contains(key)
 }
 
-/// The audiences of the recognized plane sections that serve HTTP routes: each section's
-/// `canonical_uri`, in instance-name order. `serves_http` is the root reader's judgement of the
-/// instance's admitted routes (the loader's route records); a section that states no
-/// `canonical_uri` has no audience to protect.
+/// The audiences of the recognized plane instances that serve HTTP routes: each section's
+/// `canonical_uri` and each route audience its block binds (`<term>.routes.<id>.audience`, D6, read
+/// by `config::min3`), in instance-name order, each resource once. `serves_http` is the root
+/// reader's judgement of the instance's admitted routes (the loader's route records); an instance
+/// that states neither has no audience to protect.
 #[must_use]
 pub fn plane_audiences(
     sections: &std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
+    routes: &super::min3::RouteAudiences,
     serves_http: impl Fn(&str) -> bool,
 ) -> Vec<String> {
     use busbar_contract::yaml::ValueExt as _;
-    sections
-        .iter()
-        .filter(|(instance, _)| serves_http(instance))
-        .filter_map(|(_, section)| section.get("canonical_uri")?.as_str().map(str::to_owned))
-        .collect()
+    let mut instances: BTreeSet<&str> = sections.keys().copied().collect();
+    instances.extend(routes.keys().map(|(instance, _)| &**instance));
+    let mut audiences: Vec<String> = Vec::new();
+    for instance in instances
+        .into_iter()
+        .filter(|instance| serves_http(instance))
+    {
+        let written = sections
+            .get(instance)
+            .and_then(|section| section.get("canonical_uri")?.as_str());
+        let bound = routes
+            .iter()
+            .filter(|((owner, _), _)| **owner == *instance)
+            .map(|(_, audience)| &**audience);
+        for audience in written.into_iter().chain(bound) {
+            if !audiences.iter().any(|known| known == audience) {
+                audiences.push(audience.to_owned());
+            }
+        }
+    }
+    audiences
 }
 
 #[cfg(test)]
@@ -237,12 +255,46 @@ mod tests {
                 busbar_contract::yaml::from_str("greeting: hi\n").unwrap(),
             ),
         ]);
+        let none = super::super::min3::RouteAudiences::new();
         assert_eq!(
-            plane_audiences(&sections, |instance| instance == "mcp"),
+            plane_audiences(&sections, &none, |instance| instance == "mcp"),
             vec!["https://tools.example".to_owned()]
         );
-        assert!(plane_audiences(&sections, |_| false).is_empty());
-        assert!(plane_audiences(&sections, |instance| instance == "quiet").is_empty());
+        assert!(plane_audiences(&sections, &none, |_| false).is_empty());
+        assert!(plane_audiences(&sections, &none, |instance| instance == "quiet").is_empty());
+    }
+
+    #[test]
+    fn the_issuer_resources_include_each_route_audience_of_an_http_instance() {
+        let sections = std::collections::BTreeMap::from([
+            (
+                "llm",
+                busbar_contract::yaml::from_str("greeting: hi\n").unwrap(),
+            ),
+            (
+                "mcp",
+                busbar_contract::yaml::from_str("canonical_uri: https://tools.example\n").unwrap(),
+            ),
+        ]);
+        let routes = super::super::min3::RouteAudiences::from([
+            (("llm".into(), 2), "https://gw.example/llm".into()),
+            (("mcp".into(), 1), "https://tools.example".into()),
+            (("quiet".into(), 1), "https://quiet.example".into()),
+        ]);
+        // A route audience is a resource of its instance; one the section already states is listed once.
+        assert_eq!(
+            plane_audiences(&sections, &routes, |instance| instance != "quiet"),
+            vec![
+                "https://gw.example/llm".to_owned(),
+                "https://tools.example".to_owned()
+            ]
+        );
+        // An instance that serves no HTTP route protects nothing, its route audiences included.
+        assert_eq!(
+            plane_audiences(&sections, &routes, |instance| instance == "mcp"),
+            vec!["https://tools.example".to_owned()]
+        );
+        assert!(plane_audiences(&sections, &routes, |_| false).is_empty());
     }
 
     #[test]
