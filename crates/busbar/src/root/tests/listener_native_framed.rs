@@ -27,6 +27,10 @@ where
     F: FnOnce(std::net::SocketAddr, Arc<ObservedNativeHttp>) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    let _ = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_max_level(tracing::Level::DEBUG)
+        .try_init();
     let observed = Arc::new(std::sync::Mutex::new(None));
     let wrapped = observed.clone();
     crate::tests::native_listener::with_real_http(
@@ -507,7 +511,9 @@ fn body_piece(
 async fn an_unread_body_continuation_queues_one_refusal_without_retiring_its_sibling() {
     use busbar_kernel::auth::admission_table::Refusal;
     let (mut ingress, source) = super::tests::ingress_fixture().await;
-    ingress.body_limit = 8;
+    // The app states its own cap (32 MiB); a route bound under it is what this case reads to.
+    let bound: BodyBound = Arc::new(|_: &busbar_kernel::inbound::native::RequestBinding| Some(8));
+    ingress.bound = Some(bound);
     for stream in [3, 5] {
         assert!(ingress
             .accept(super::tests::public_head(&source, stream, false), None)
@@ -563,7 +569,9 @@ async fn abort_before_first_poll_retires_the_inflow_while_its_sibling_stays_live
     use busbar_kernel::auth::admission_table::Refusal;
     for reset in [false, true] {
         let (mut ingress, source) = super::tests::ingress_fixture().await;
-        ingress.body_limit = 1;
+        let bound: BodyBound =
+            Arc::new(|_: &busbar_kernel::inbound::native::RequestBinding| Some(1));
+        ingress.bound = Some(bound);
         for stream in [3, 5] {
             assert!(ingress
                 .accept(super::tests::public_head(&source, stream, false), None)
