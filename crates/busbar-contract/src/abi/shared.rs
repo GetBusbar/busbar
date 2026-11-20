@@ -122,18 +122,6 @@ pub mod code {
         }
     }
 
-    /// The inverse of [`status_class`]; `Err` for an unknown byte.
-    pub const fn status_class_of(b: u8) -> Result<Option<WireStatusClass>, u8> {
-        Ok(match b {
-            0 => None,
-            1 => Some(WireStatusClass::Success),
-            2 => Some(WireStatusClass::CallerFault),
-            3 => Some(WireStatusClass::FarEndFault),
-            4 => Some(WireStatusClass::Other),
-            other => return Err(other),
-        })
-    }
-
     /// Which frame carries the status, `1..=2`; `0` = none.
     #[must_use]
     pub const fn status_at(s: Option<StatusAt>) -> u8 {
@@ -183,19 +171,6 @@ pub mod code {
         SelectorForm::Alpn,
         SelectorForm::Port,
     ];
-
-    /// A selector form's code, `1..=13`.
-    #[must_use]
-    pub const fn selector_form(f: SelectorForm) -> u8 {
-        let mut i = 0;
-        while i < SELECTOR_FORMS.len() {
-            if SELECTOR_FORMS[i] as u8 == f as u8 {
-                return i as u8 + 1;
-            }
-            i += 1;
-        }
-        0
-    }
 
     /// Which end of a connection, `0..=1`.
     #[must_use]
