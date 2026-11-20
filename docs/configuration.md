@@ -59,6 +59,7 @@ Both files support `${VAR}` environment interpolation before YAML is parsed. A m
   - [Login attempt limits](#login-attempt-limits)
   - [`outbound.tls`](#advancedtls)
   - [`providers_file`](#providers_file)
+  - [`log`](#log)
 - [Migrating a 1.4.x config](#migrating-a-14x-config)
 - [Reserved names](#reserved-names)
 - [Minimal working example](#minimal-working-example)
@@ -97,8 +98,11 @@ from the launcher when convenient. An empty `BUSBAR_PROVIDERS` selects nothing a
 
 `BUSBAR_CONFIG_OVERLAY` is a separate one-time selector for the old overlay, whose contents are
 folded into `config.yaml` on upgrade; runtime configuration is persisted through the Store.
-`BUSBAR_CONFIG` (bootstrap), explicit secret `{ env: NAME }` references and `RUST_LOG` remain
-supported.
+`BUSBAR_CONFIG` (bootstrap) and explicit secret `{ env: NAME }` references remain supported.
+
+**`RUST_LOG` is not read (1.6.0).** The console log filter is [`log:`](#log) in config.yaml, or
+`--log <filter>` for one run. When `RUST_LOG` is set, the start says once that it is ignored and
+names `log:` and `--log`; its value is never read or printed.
 
 ### `config`
 

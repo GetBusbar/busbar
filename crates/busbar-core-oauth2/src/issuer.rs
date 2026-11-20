@@ -566,8 +566,7 @@ pub(crate) async fn generation<C: crate::Connections>(
     let admin_origin = match &prior {
         Some(prior) => {
             if prior.admin_origin != admin_origin {
-                diag_warn!(
-                    OAUTH_AS_EPHEMERAL_SIGNING_KEY,
+                tracing::warn!(
                     "core issuer: admin_listen or admin_tls changed; the admin listener is bound \
                      once at boot and its operator approval pages keep the address published \
                      then. Restart busbar to apply it."
