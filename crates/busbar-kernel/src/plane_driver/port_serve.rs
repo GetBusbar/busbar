@@ -696,7 +696,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             let (Some(members), Some(send)) = (drive.members.take(), drive.send.take()) else {
                 return Err(SessionError::NotDriven);
             };
-            let model = wants.model.clone().unwrap_or_default();
+            let model = wants.member.clone().unwrap_or_default();
             let seams = (drive.carrier, drive.dialect, drive.effects);
             let walked = walk(task, &wants, &model, &mut *members, &mut *send, seams).await;
             drive.members = Some(members);

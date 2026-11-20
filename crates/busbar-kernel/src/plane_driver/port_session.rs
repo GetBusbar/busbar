@@ -1539,7 +1539,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 .invocation
                 .as_ref()
                 .is_some_and(|context| context.same_unit(request.context()))
-            || !request.accepts_forward(routes, wants.model.as_deref(), wants.upstream.as_deref())
+            || !request.accepts_forward(routes, wants.member.as_deref(), wants.upstream.as_deref())
             || self.data.is_some()
         {
             return Err(SessionError::NotDriven);
@@ -1848,7 +1848,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         }
         if let (Some(forward), Some((admitted, routes))) = (&answer.forward, &self.admitted) {
             let wants = super::port_upstream::Wants::from_facts(&forward.wants);
-            if !admitted.accepts_forward(routes, wants.model.as_deref(), wants.upstream.as_deref())
+            if !admitted.accepts_forward(routes, wants.member.as_deref(), wants.upstream.as_deref())
             {
                 self.session = None;
                 return Err(SessionError::NotDriven);
