@@ -1350,9 +1350,16 @@ impl EgressFarEnd<'_> {
                 token,
             )
         {
-            self.egress
-                .telemetry
-                .breaker_trip(&read.metric_pool, read.destination);
+            // A definitive answer (on busbar's own credential) is a hard-down, named as one.
+            if hard {
+                self.egress
+                    .telemetry
+                    .breaker_hard_down(&read.metric_pool, read.destination);
+            } else {
+                self.egress
+                    .telemetry
+                    .breaker_trip(&read.metric_pool, read.destination);
+            }
         }
         if !callers_key && !matches!(classified.outcome, Outcome::RecordNothing) {
             read.probe = None;
