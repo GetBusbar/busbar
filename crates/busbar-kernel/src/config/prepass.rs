@@ -397,10 +397,7 @@ pub fn deploy_from_yaml_str(
     if let Ok(document) = busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(text) {
         reserved_key_error(&document)?;
     }
-    let mut deploy =
-        busbar_contract::yaml::with_deserializer(text, |d| deploy_from_deserializer(d, grammar))?;
-    deploy.authored_routing = super::authored_routing::capture(text, &deploy.pools);
-    Ok(deploy)
+    busbar_contract::yaml::with_deserializer(text, |d| deploy_from_deserializer(d, grammar))
 }
 
 /// THE ONE DOCUMENT READER: the deployment document under `grammar`, which the result carries, so

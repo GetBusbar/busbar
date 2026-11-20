@@ -39,7 +39,6 @@ fn secrets_block_rejects_builtin_resolver_names() {
         .expect("the actual provider catalog entry parses");
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
-        "models": {},
         "auth": { "chain": [] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -124,7 +123,6 @@ fn one_validator_refuses_in_one_order() {
     .expect("the actual provider catalog entry parses");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
-        "models": {},
         "auth": { "chain": [] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
