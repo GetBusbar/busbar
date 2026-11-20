@@ -222,7 +222,7 @@ fn only_response_tokens_out_is_retired_and_candidate_error_rate_is_live() {
     assert_eq!(Signal::ResponseTokensOut.bit(), 9);
 }
 
-/// A name that is no signal at all is still refused at load: dropping the retired two does not
+/// A name that is no signal at all is still refused at load: dropping the retired one does not
 /// make `signals:` accept a misspelling.
 #[test]
 fn a_signal_that_never_existed_is_still_refused_at_load() {
