@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use busbar_contract::response_delivery::{CarrierFault, CarrierProgress, CarrierProgressReader};
+use busbar_contract::storage::StorageSource;
+use busbar_contract::transport::wire::{ConnectionIo, SecuredIo};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 struct Progress(Mutex<CarrierProgress>);
@@ -140,6 +142,32 @@ pub fn tcp(stream: tokio::net::TcpStream) -> RawCarrier<tokio::net::TcpStream> {
 #[must_use]
 pub fn unix(stream: tokio::net::UnixStream) -> RawCarrier<tokio::net::UnixStream> {
     RawCarrier::new(stream)
+}
+
+/// The connection a listener hands to its security wrapper: `carrier` erased to the transport
+/// contract's byte stream, observed by that same carrier's progress, charged to `storage`.
+#[must_use]
+pub fn connection<S>(carrier: RawCarrier<S>, storage: StorageSource) -> ConnectionIo
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
+    use tokio_util::compat::TokioAsyncReadCompatExt;
+    let progress = carrier.progress();
+    ConnectionIo {
+        io: Box::new(carrier.compat()),
+        progress,
+        storage,
+    }
+}
+
+/// The secured stream as a connection's session drives it.
+pub type SessionIo = tokio_util::compat::Compat<SecuredIo>;
+
+/// `secured` as a connection's session drives it ([`SessionIo`]).
+#[must_use]
+pub fn session(secured: SecuredIo) -> SessionIo {
+    use tokio_util::compat::FuturesAsyncReadCompatExt;
+    secured.compat()
 }
 
 impl<S: AsyncRead + Unpin> AsyncRead for RawCarrier<S> {
