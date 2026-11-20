@@ -28,17 +28,64 @@ const MODEL: &str = "count-model";
 /// What the scripted far end counts.
 const INPUT_TOKENS: u64 = 12;
 
-/// One `rate_card:` entry: the model priced per token, every open class explicit 0.
+/// The open classes the llm plane declares beside its token classes, each priced explicitly 0 (a
+/// present rate card is complete: BUSBAR-3118).
+const OPEN_CLASSES: &[&str] = &[
+    "search_units",
+    "classifications",
+    "web_fetch_requests",
+    "unitemized_tokens",
+    "images",
+    "audio_ms",
+    "guardrail_automated_reasoning_policies",
+    "guardrail_automated_reasoning_policy_units",
+    "guardrail_content_policy_image_units",
+    "guardrail_content_policy_units",
+    "guardrail_contextual_grounding_policy_units",
+    "guardrail_sensitive_information_policy_free_units",
+    "guardrail_sensitive_information_policy_units",
+    "guardrail_topic_policy_units",
+    "guardrail_word_policy_units",
+    "cache_write_30m",
+    "cache_write_12h",
+    "code_execution_requests",
+    "image_tool_uncached_text_input_tokens",
+    "image_tool_cached_text_input_tokens",
+    "image_tool_text_input_cache_unknown_tokens",
+    "image_tool_uncached_image_input_tokens",
+    "image_tool_cached_image_input_tokens",
+    "image_tool_image_input_cache_unknown_tokens",
+    "image_tool_uncached_input_tokens",
+    "image_tool_cached_input_tokens",
+    "image_tool_input_cache_unknown_tokens",
+    "image_tool_text_output_tokens",
+    "image_tool_image_output_tokens",
+    "image_tool_output_tokens",
+    "image_generation_completed_calls",
+    "code_interpreter_completed_calls",
+    "hosted_shell_completed_calls",
+    "characters",
+    "interactions_flex_input_tokens",
+    "interactions_flex_output_tokens",
+    "interactions_flex_cache_read_tokens",
+    "interactions_priority_input_tokens",
+    "interactions_priority_output_tokens",
+    "interactions_priority_cache_read_tokens",
+];
+
+/// The model's per-token prices, in micro-units (`input_utok`, `output_utok`).
+const INPUT_UTOK: u128 = 2000;
+const OUTPUT_UTOK: u128 = 8000;
+
+/// The `rate_card:`: the model priced per token, every open class explicit 0, no flat fee.
 fn rate_card() -> String {
+    let units: Vec<String> = OPEN_CLASSES
+        .iter()
+        .map(|class| format!("{class}: 0"))
+        .collect();
     format!(
-        "rate_card:\n  {MODEL}: {{ input_utok: 2000, output_utok: 8000, units: {{ \
-         search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
-         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }}\nper_request_fee: 0\n"
+        "rate_card:\n  {MODEL}: {{ input_utok: {INPUT_UTOK}, output_utok: {OUTPUT_UTOK}, units: {{ {} }} }}\nper_request_fee: 0\n",
+        units.join(", ")
     )
 }
 

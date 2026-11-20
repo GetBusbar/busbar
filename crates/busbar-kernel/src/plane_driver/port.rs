@@ -1802,27 +1802,27 @@ async fn drive_session(
         Err(SessionError::CoreRefused(code)) => {
             let refusal = refusals.for_core(req.route, code);
             Ok(Served::Refused(Refused {
-                items: refuse(port, req, &refusal, effects),
+                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
                 decision: refusal,
             }))
         }
         Err(SessionError::SelectedRefused(error)) => {
             let refusal = selected_refusal(req.route, &error.0, refusals);
             Ok(Served::Refused(Refused {
-                items: refuse(port, req, &refusal, effects),
+                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
                 decision: refusal,
             }))
         }
         Err(SessionError::HookRefused(refusal) | SessionError::AdmissionRefused(refusal)) => {
             Ok(Served::Refused(Refused {
-                items: refuse(port, req, &refusal, effects),
+                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
                 decision: refusal,
             }))
         }
         Err(SessionError::Port(error)) => {
             let refusal = refusal_of(route, &error, refusals);
             Ok(Served::Refused(Refused {
-                items: refuse(port, req, &refusal, effects),
+                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
                 decision: refusal,
             }))
         }
@@ -1855,7 +1855,7 @@ async fn drive_session(
                 refusals,
             );
             Ok(Served::Refused(Refused {
-                items: refuse(port, req, &refusal, effects),
+                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
                 decision: refusal,
             }))
         }
