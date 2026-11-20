@@ -394,9 +394,8 @@ fn a_text_frame_crosses_each_way_as_text() {
 }
 
 #[test]
-fn a_binary_frame_crosses_each_way_as_binary_with_its_bytes() {
+fn an_unmeterable_binary_frame_is_not_relayed_to_the_provider_and_the_session_stays_metered() {
     const UP: [u8; 6] = [0x00, 0xff, 0x10, 0x80, 0x7f, 0x0a];
-    const DOWN: [u8; 6] = [0xfe, 0x00, 0x0d, 0x0a, 0x80, 0x01];
     let runtime = runtime();
     let mut provider = runtime.block_on(WsProvider::start(false));
     let node = ws_node("ws-binary", provider.port);
@@ -405,30 +404,50 @@ fn a_binary_frame_crosses_each_way_as_binary_with_its_bytes() {
     runtime.block_on(async {
         let mut caller = open(&node, &key).await.expect("a 101");
 
+        // A binary frame the engine cannot meter, then a text frame it can.
         caller
             .send(Message::binary(UP.to_vec()))
             .await
-            .expect("the caller sends");
-        let up = provider
-            .seen_where(
-                "the caller's bytes",
-                |seen| matches!(seen, Seen::Message { bytes, .. } if bytes[..] == UP),
-            )
-            .await;
-        assert!(
-            matches!(up, Seen::Message { text: false, .. }),
-            "the caller's binary frame reached the provider as {up:?}"
-        );
+            .expect("the caller sends the binary frame");
+        caller
+            .send(Message::text(r#"{"type":"response.create"}"#))
+            .await
+            .expect("the caller sends the text frame");
 
-        provider.tell(Tell::Send(Message::binary(DOWN.to_vec())));
-        let down = received(&mut caller, "the provider's bytes", |message| {
-            message.clone().into_data()[..] == DOWN
+        // Everything the provider sees up to the text frame: the binary frame is never in it.
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            match tokio::time::timeout_at(deadline, provider.seen.recv()).await {
+                Ok(Some(Seen::Message { bytes, text, .. })) => {
+                    assert!(
+                        text || bytes[..] != UP,
+                        "the unmeterable binary frame was relayed to the provider"
+                    );
+                    if text && event_type(&bytes).as_deref() == Some("response.create") {
+                        break;
+                    }
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => panic!("the provider never saw the caller's response.create"),
+            }
+        }
+
+        // The session is still live and metered: a response.done reaches the caller.
+        provider.tell(Tell::Send(Message::text(
+            json!({
+                "type": "response.done",
+                "response": {"id": "resp_e2e", "status": "completed", "usage": {
+                    "total_tokens": 3, "input_tokens": 1, "output_tokens": 2,
+                    "input_token_details": {"text_tokens": 1, "audio_tokens": 0},
+                    "output_token_details": {"text_tokens": 2, "audio_tokens": 0}
+                }}
+            })
+            .to_string(),
+        )));
+        received(&mut caller, "the provider's response.done", |message| {
+            event_type(&message.clone().into_data()).as_deref() == Some("response.done")
         })
         .await;
-        assert!(
-            down.is_binary(),
-            "the provider's binary frame reached the caller as {down:?}"
-        );
     });
 }
 

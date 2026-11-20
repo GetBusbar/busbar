@@ -87,9 +87,15 @@ impl SeatPool {
             routes.insert(
                 destination,
                 MemberRoute {
-                    connection_required: false,
+                    // A per-caller binding (its style is STYLE_CALLER, `upstream_credentials:
+                    // connection`) presents the verified caller's own grant and nothing shared: with
+                    // none presented the attempt refuses `credential_unavailable`, never sends bare.
+                    connection_required: def.auth.as_ref().is_some_and(|auth| auth.caller),
                     need: NeedId(index),
                     base_url: url.to_owned(),
+                    // The registration's shared binding is attached by the root once its auth
+                    // instance is open (`plane_seats::compose`): never its credential, only the
+                    // binding that asks the instance for it per attempt.
                     auth: None,
                     provider: busbar_contract::kept::Text::from(std::sync::Arc::<str>::from(name)),
                     keep: ResponseKeep {
@@ -147,7 +153,6 @@ impl SeatPool {
 
     /// Every need the seat's members open on: each member's own and each it rides. A need allocated
     /// beside this seat must be none of these.
-    #[must_use]
     pub fn needs(&self) -> impl Iterator<Item = NeedId> + '_ {
         self.members.iter().map(|member| member.need).chain(
             self.routes

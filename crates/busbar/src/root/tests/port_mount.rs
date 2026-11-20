@@ -1123,6 +1123,7 @@ mod native_route_plan {
                 crate::root::plane_node::node(),
             )),
             guests: Default::default(),
+            listings: Default::default(),
             frames: Mutex::default(),
         })
         .expect("the selected generation's routes build");
