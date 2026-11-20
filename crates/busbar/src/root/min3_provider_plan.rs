@@ -135,9 +135,14 @@ pub(crate) fn capture(
             continue;
         }
         let identity = files.images.identity_of(&provider.module).ok_or_else(|| {
+            // The configured `plugins:` block process start judged (RootCfg carries none).
+            let started = crate::root::boot::start_plugins();
             unadmitted_auth_refusal(
-                cfg.plugins.enabled,
-                &cfg.plugins.dir,
+                started.is_some_and(|plugins| plugins.enabled),
+                &started.map_or_else(
+                    || busbar_kernel::config::PluginsCfg::default().dir,
+                    |plugins| plugins.dir.clone(),
+                ),
                 name,
                 &provider.module,
             )
