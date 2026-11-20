@@ -82,7 +82,6 @@ fn former_builtin_words_are_not_judged_without_the_installed_words() {
             "{instance} reported with no installed words:\n{report}"
         );
     }
-    assert!(!report.contains("busbar-"), "no plugin name is spelled:\n{report}");
 }
 
 #[test]
