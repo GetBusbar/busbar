@@ -171,6 +171,25 @@ pub trait PortUpstream: Send + Sync {
     ) -> BoxFut<'a, Result<Ran, SessionError>> {
         Box::pin(async { Err(SessionError::NotDriven) })
     }
+    /// A HOST-BOUND CHILD'S TARGET (LEDGER S-R11): whether `member` (an operator member name) is a
+    /// member of the pool this walk walks: the one member a hook's child grant binds its child to,
+    /// judged before the child opens anything. Default: no member, so a walk that cannot say
+    /// serves no bound child (fail closed).
+    fn reaches_member(&self, _member: &str) -> bool {
+        false
+    }
+    /// THE WALK OF A HOST-BOUND CHILD (LEDGER S-R11): this walk confined to the one member `member`
+    /// of the pool it walks, on every pick, retry and spill. The plane's own wants (W_UPSTREAM,
+    /// affinity) and a hook's ranking only narrow it further; nothing widens it. Default: refused,
+    /// so the session is not driven and nothing is dialled (fail closed).
+    fn bound_walk<'a>(
+        &'a self,
+        _member: &'a str,
+        _facts: SessionFacts,
+        _run: SessionRun<'a>,
+    ) -> BoxFut<'a, Result<Ran, SessionError>> {
+        Box::pin(async { Err(SessionError::NotDriven) })
+    }
 }
 
 /// Who an operator egress runs for: the plane instance whose admin route stated the FORWARD and
