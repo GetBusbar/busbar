@@ -78,11 +78,12 @@ fn anthropic_far_end() -> (u16, Received) {
     (port, received)
 }
 
-/// One `rate_card:` entry: the model priced per token, every open class explicit 0, so a call is
-/// never refused for want of a price (a refusal here must be the credential's or the scope's).
+/// One `pools.rate_card:` entry: the model priced per token (an unwritten write tier at the input
+/// rate, as 1.5.5 billed it), every open class explicit 0, so a call is never refused for want of
+/// a price (a refusal here must be the credential's or the scope's).
 fn rate_entry(model: &str) -> String {
     format!(
-        "  {model}: {{ input_utok: 1, output_utok: 1, units: {{ \
+        "    {model}: {{ units: {{ input: 1, output: 1, cache_read: 0, cache_write: 1, \
          search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
          images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
          guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
@@ -101,17 +102,12 @@ fn node(tag: &str, far_end: u16) -> (Node, Key, Key) {
         .provider("anth", "anthropic", &format!("http://127.0.0.1:{far_end}"))
         .env("MOCK_KEY", PROVIDER_KEY)
         .section(&format!(
-            "models:\n  {MODEL}:\n    provider: anth\n  {OTHER_MODEL}:\n    provider: anth\n"
-        ))
-        .section(&format!(
-            "pools:\n  {GRANTED_POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
-             {OTHER_POOL}:\n    members:\n      - {{ model: {OTHER_MODEL} }}\n"
-        ))
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
-        )
-        .section(&format!(
-            "rate_card:\n{}{}per_request_fee: 0\n",
+            "pools:\n  models:\n    {MODEL}:\n      provider: anth\n    {OTHER_MODEL}:\n      \
+             provider: anth\n  \
+             {GRANTED_POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
+             {OTHER_POOL}:\n    members:\n      - {{ model: {OTHER_MODEL} }}\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+             rate_card:\n{}{}  fees: {{ per_request: 0 }}\n",
             rate_entry(MODEL),
             rate_entry(OTHER_MODEL)
         ))

@@ -484,7 +484,7 @@ fn receiving_cfg() -> RootCfg {
 
     let key = owner.key;
     resolved(&format!(
-        "providers: {{}}\nmodels: {{}}\npublic_url: \"https://busbar.example\"\n\
+        "providers: {{}}\npublic_url: \"https://busbar.example\"\n\
          {door}:\n  canonical_uri: \"https://gw.example.com/{key}\"\n  \
          authorization_servers: [\"https://login.example.com\"]\n\
          agents:\n  planner:\n    url: \"https://agent.example/planner\"\n    \
@@ -743,7 +743,6 @@ async fn r2_boot_a_plane_whose_start_errs_refuses_boot() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "store": { "module": store },
             "auth": { "chain": [] },
         }),
@@ -897,7 +896,6 @@ async fn r2_boot_a_plane_whose_hydrate_errs_refuses_boot() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "store": { "module": store },
             "auth": { "chain": [] },
         }),
@@ -1021,7 +1019,7 @@ fn build_dispatch_matches_the_hand_mounted_table() {
 #[test]
 fn a_delegation_only_multi_binding_plane_mounts_nothing() {
     let cfg = resolved(
-        "providers: {}\nmodels: {}\n\
+        "providers: {}\n\
          agents:\n  planner:\n    url: \"https://agent.example/planner\"\n    \
          pin: { mechanism: unpinned }\n",
     );

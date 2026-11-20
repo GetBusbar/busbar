@@ -315,6 +315,7 @@ async fn a_probe_writes_no_dispatch_record() {
             "p".into(),
             busbar_plugin_abi::host_side::caller::Accept::default(),
             targets,
+            crate::plane_driver::verify_step::SeatVerify::new(None, "p"),
         );
         let far = walk.probes(vec![Selected {
             destination: DestinationId::new(1),
