@@ -1142,6 +1142,12 @@ pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
     });
 }
 
+/// Declare every credential carrier one admitted auth instance reads ([`declare_carriers`]), from what its image
+/// states: its `D_CRED_HEADER*` names.
+pub fn declare_auth_carriers(port: &dyn busbar_ports::auth::AuthPort) {
+    declare_carriers(port.cred_headers().iter().map(|carrier| &**carrier));
+}
+
 /// Whether `name` is a head field a client's credential travels in: one of [`CLIENT_CREDENTIAL_FIELDS`] or a
 /// carrier an admitted auth instance declared ([`declare_carriers`]).
 #[must_use]
