@@ -376,6 +376,15 @@ impl NativeChain {
         })
     }
 
+    /// KA-F9/F45 (E02): the `WWW-Authenticate` text the first instance of the chain that states
+    /// one declares (`D_CHALLENGE`), with its `{public_url}` and `{mount}` words unwritten. The
+    /// challenge of a route's 401 comes from the instances bound to it, not from the plane.
+    pub fn challenge(&self) -> Option<&str> {
+        self.instances
+            .iter()
+            .find_map(|instance| instance.opened.port.challenge())
+    }
+
     /// Every D_CRED_HEADER its instances declare, in chain order (duplicates possible).
     pub fn carriers(&self) -> impl Iterator<Item = &str> {
         self.instances

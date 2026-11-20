@@ -81,6 +81,23 @@ struct ServeEffects<'a> {
     client: Option<Arc<dyn ClientSink>>,
     invocation: Option<crate::host_services::InvocationContext>,
     hooks: Option<super::port_hooks::Invocation>,
+    /// The deadline the route layer stated ([`ServeIn::deadline`]), whatever admitted the request.
+    deadline: Option<std::time::Instant>,
+}
+
+impl ServeEffects<'_> {
+    /// The request's own deadline (LEDGER S-C7): the earlier of a DATA binding's and the one the route
+    /// layer stated, so a non-DATA admission is bounded too. `None`: neither states one.
+    fn request_deadline(&self) -> Option<std::time::Instant> {
+        let bound = self
+            .data
+            .as_ref()
+            .and_then(|data| data.binding().deadline());
+        match (bound, self.deadline) {
+            (Some(bound), Some(stated)) => Some(bound.min(stated)),
+            (bound, stated) => bound.or(stated),
+        }
+    }
 }
 
 impl Effects for ServeEffects<'_> {
@@ -555,6 +572,7 @@ impl PortDriver {
             models,
             invocation,
             admission: pending_admission,
+            deadline,
             ..
         } = input;
         // Who the request is served as: a DATA request's verified identity, else the credentials' verified subject.
@@ -593,6 +611,7 @@ impl PortDriver {
                 hook_binder,
                 classes: Arc::clone(&self.classes),
                 now_s: arrived,
+                deadline,
             },
         );
         futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(session))
@@ -615,6 +634,44 @@ impl PortDriver {
             http,
             refusal,
         ))
+    }
+
+    /// D_REFUSAL_ENVELOPE: the plane's rendering of a refusal core decided before the caller was verified, on a
+    /// route whose plane declared it renders every refusal there. The plane is lent the route, its method and its
+    /// path alone: no header field, no query, no identity, no request id, so it renders the same answer for every
+    /// unverified caller of the route. `None`: the plane declared no envelope for the route, or could not render
+    /// (core's own answer is used).
+    #[must_use]
+    pub fn render_unverified(
+        &self,
+        route: u32,
+        method: &str,
+        path: &str,
+        refusal: &ClientRefusal,
+    ) -> Option<Vec<ToClient>> {
+        struct RenderOnly;
+        impl Effects for RenderOnly {
+            fn emit(&self, _: u64, _: &[u8]) {}
+        }
+        if !self.port.refusal_envelope(route) {
+            return None;
+        }
+        let auth = self.refusal_auth(route).ok()?;
+        let req = PlaneIn {
+            route,
+            flags: 0,
+            auth,
+            method,
+            path,
+            query: "",
+            headers: &[],
+            identity: &[],
+            request_id: 0,
+            carrier: 0,
+            work: "",
+            ticket_record: &[],
+        };
+        super::port_auth::rendered_refusal(&*self.port, &req, refusal, &RenderOnly)
     }
 
     fn refusal_auth(&self, route: u32) -> Result<u32, ServeError> {
@@ -866,6 +923,7 @@ impl Seated<'_> {
             client: None,
             invocation: None,
             hooks: None,
+            deadline: None,
         }
     }
 
@@ -1449,6 +1507,8 @@ struct Serving {
     hook_binder: Option<Arc<super::native_hook_bindings::Bindings>>,
     classes: Arc<[busbar_ports::plane::UsageClass]>,
     now_s: u64,
+    /// [`ServeIn::deadline`].
+    deadline: Option<std::time::Instant>,
 }
 
 async fn serve_session(
@@ -1474,6 +1534,7 @@ async fn serve_session(
         hook_binder,
         classes,
         now_s,
+        deadline,
     } = serving;
     // A catalog renders core's list and runs no session: no hook is bound to a listing, so it
     // needs none of what a hook runs under (`NativeDataRoute::hooks_run`).
@@ -1534,6 +1595,7 @@ async fn serve_session(
         lines,
         client,
         invocation,
+        deadline,
     };
     let headers = lent_headers(&http);
     // `records.user`: a node that keeps the end user asks the plane for its projection (PJ_END_USER).
@@ -1658,13 +1720,8 @@ async fn drive_session(
     }
     .with_route(route)
     .with_admission(effects.admission.as_deref())
-    // A LOOKUP never waits past the request's own deadline (a DATA request's binding states it).
-    .with_deadline(
-        effects
-            .data
-            .as_ref()
-            .and_then(|data| data.binding().deadline()),
-    );
+    // A LOOKUP never waits past the request's own deadline, whatever admitted it.
+    .with_deadline(effects.request_deadline());
     let session = carrier.map(|carrier| {
         carrier
             .session_with_budget(
@@ -1720,10 +1777,7 @@ async fn drive_session(
                         })
                         .unwrap_or(busbar_contract::UnitKey::new(0)),
                     pending: effects.admission.clone(),
-                    deadline: effects
-                        .data
-                        .as_ref()
-                        .and_then(|data| data.binding().deadline()),
+                    deadline: effects.request_deadline(),
                 };
                 upstream.walk(facts, run).instrument(forward.clone()).await
             }
@@ -1748,27 +1802,27 @@ async fn drive_session(
         Err(SessionError::CoreRefused(code)) => {
             let refusal = refusals.for_core(req.route, code);
             Ok(Served::Refused(Refused {
-                items: refuse(port, req, &refusal, effects),
+                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
                 decision: refusal,
             }))
         }
         Err(SessionError::SelectedRefused(error)) => {
             let refusal = selected_refusal(req.route, &error.0, refusals);
             Ok(Served::Refused(Refused {
-                items: refuse(port, req, &refusal, effects),
+                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
                 decision: refusal,
             }))
         }
         Err(SessionError::HookRefused(refusal) | SessionError::AdmissionRefused(refusal)) => {
             Ok(Served::Refused(Refused {
-                items: refuse(port, req, &refusal, effects),
+                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
                 decision: refusal,
             }))
         }
         Err(SessionError::Port(error)) => {
             let refusal = refusal_of(route, &error, refusals);
             Ok(Served::Refused(Refused {
-                items: refuse(port, req, &refusal, effects),
+                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
                 decision: refusal,
             }))
         }
@@ -1801,7 +1855,7 @@ async fn drive_session(
                 refusals,
             );
             Ok(Served::Refused(Refused {
-                items: refuse(port, req, &refusal, effects),
+                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
                 decision: refusal,
             }))
         }

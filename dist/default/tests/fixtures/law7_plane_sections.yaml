@@ -21,6 +21,6 @@ decisions:
       release_date: "2026-11-09"
   models:
     jev-1:
-      provider: mock
+      provider: decide
   rate_card:
     jev-1: { units: { decision: 1, input_tokens: 0, output_tokens: 0 } }

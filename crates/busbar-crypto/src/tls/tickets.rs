@@ -57,6 +57,7 @@ impl ListenerTickets {
     /// `busbar_core_connector::framer::now_ns`): the facade reads no OS clock of its own, and each
     /// seal or open takes one reading of it.
     pub fn new(listener: &str, now_ns: fn() -> u64) -> Result<Self, TlsRefused> {
+        crate::power_on::gate();
         let inner = b::ticketer().map_err(refused)?;
         Ok(Self(Sealed::new(inner, listener, Host(now_ns))))
     }

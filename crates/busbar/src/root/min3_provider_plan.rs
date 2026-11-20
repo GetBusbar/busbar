@@ -186,6 +186,7 @@ pub(crate) fn capture(
                 .unwrap_or_default(),
         })
         .collect();
+    let styles = files.images.outbound_styles();
     let mut providers = Vec::new();
     for (name, auth) in &selections {
         let provider = cfg
@@ -197,15 +198,19 @@ pub(crate) fn capture(
             .get("protocol")
             .and_then(|protocol| protocol.as_str())
             .ok_or("catalog provider protocol is missing")?;
+        let view = auth.as_view();
+        // NEEDS 375(2): a catalog-styled binding takes the entry's keys its style's own D_STYLE_SCHEMA names.
+        let keys = style_keys(files, &styles, &operator_views, view);
+        let keys = keys.as_deref();
         providers.push(ProviderView {
             name,
             protocol,
             base_url: Some(&provider.base_url),
-            auth: auth.as_view(),
+            auth: view,
             has_api_key: !provider.api_key.is_none(),
-            token_url: provider.token_url.as_deref(),
-            scope: provider.scope.as_deref(),
-            subject: provider.subject.as_deref(),
+            token_url: forwarded(keys, "token_url", &provider.token_url),
+            scope: forwarded(keys, "scope", &provider.scope),
+            subject: forwarded(keys, "subject", &provider.subject),
         });
     }
     let members: Vec<_> = catalogs
@@ -213,7 +218,6 @@ pub(crate) fn capture(
         .flat_map(CatalogPlan::auth_members)
         .collect();
     let rows = files.images.dialect_auth();
-    let styles = files.images.outbound_styles();
     let bindings = auth_bindings::bind_providers(&auth_bindings::ProviderPlan {
         members: &members,
         providers: &providers,
@@ -284,6 +288,57 @@ pub(crate) fn capture(
             .map(|(name, plan)| (name.clone(), plan.pools().clone()))
             .collect(),
     })
+}
+
+/// NEEDS 375(2): the binding settings keys a provider's catalog style takes, read from the style's own
+/// D_STYLE_SCHEMA (`properties`) in the admitted image that declares the style; core keeps no style table.
+/// `None` = no catalog style, or the declaring image states no schema for it (the entry's keys go as 1.5.5
+/// wrote them, and the image drops what it does not read). A schema that does not read as JSON takes no key.
+fn style_keys(
+    files: &FileImages,
+    styles: &[(&str, Vec<&str>)],
+    operators: &[OperatorAuth<'_>],
+    auth: auth_bindings::ProviderAuth<'_>,
+) -> Option<Vec<String>> {
+    let word = match auth {
+        auth_bindings::ProviderAuth::Style(word) => word,
+        // A deployment `auth` naming no authored instance but a declared style word is that style.
+        auth_bindings::ProviderAuth::Instance(word)
+            if !operators.iter().any(|op| op.name == word)
+                && styles.iter().any(|(_, words)| words.contains(&word)) =>
+        {
+            word
+        }
+        _ => return None,
+    };
+    let owner = busbar_contract::config::outbound_owner(styles, word).ok()?;
+    files.images.style_schema(owner, word).map(schema_keys)
+}
+
+/// The property names of one D_STYLE_SCHEMA (its top-level `properties`); none when it does not read as JSON.
+fn schema_keys(schema: &str) -> Vec<String> {
+    json::parse_value(schema.as_bytes())
+        .ok()
+        .and_then(|schema| {
+            schema
+                .get("properties")
+                .and_then(|p| p.as_object())
+                .map(|properties| {
+                    properties
+                        .iter()
+                        .map(|(key, _)| key.to_owned())
+                        .collect::<Vec<_>>()
+                })
+        })
+        .unwrap_or_default()
+}
+
+/// One forwarded entry key: its value when `keys` (the style's declared settings keys) names it, or when the
+/// style states no schema.
+fn forwarded<'v>(keys: Option<&[String]>, key: &str, value: &'v Option<String>) -> Option<&'v str> {
+    value
+        .as_deref()
+        .filter(|_| keys.is_none_or(|keys| keys.iter().any(|k| k == key)))
 }
 
 fn selection(
@@ -397,5 +452,27 @@ mod tests {
             &ProviderAuthSelection::Instance("shared".into())
         )
         .is_err());
+    }
+
+    /// NEEDS 375(2): a catalog-styled binding takes only the entry keys its style's own D_STYLE_SCHEMA names
+    /// (a header style naming no `token_url` is never handed one); a style with no schema takes the entry's
+    /// keys as 1.5.5 wrote them.
+    #[test]
+    fn style_settings_keys_come_from_the_style_schema() {
+        let mut keys = schema_keys(
+            r#"{"type":"object","properties":{"scope":{"type":"string"},"subject":{"type":"string"}}}"#,
+        );
+        keys.sort();
+        assert_eq!(keys, vec!["scope".to_owned(), "subject".to_owned()]);
+        let url = Some("https://idp.example/token".to_owned());
+        let scope = Some("read".to_owned());
+        assert_eq!(forwarded(Some(&keys), "token_url", &url), None);
+        assert_eq!(forwarded(Some(&keys), "scope", &scope), Some("read"));
+        assert_eq!(
+            forwarded(None, "token_url", &url),
+            Some("https://idp.example/token")
+        );
+        assert!(schema_keys("not json").is_empty());
+        assert!(schema_keys(r#"{"type":"object"}"#).is_empty());
     }
 }

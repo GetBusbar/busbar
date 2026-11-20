@@ -382,11 +382,13 @@ secrets:
 /// under its root term (`mcp` -> `tools:`, `a2a` -> `agents:`; DESIGN-REFINE G2).
 fn plane_deploy(yaml: &str, instances: &[&str]) -> crate::config::DeployCfg {
     use crate::config::grammar::{Item, ItemKind, Standing};
-    let term = |name: &str| match name {
-        "mcp" => "tools",
-        "a2a" => "agents",
-        other => other,
-    };
+    fn term(name: &str) -> &str {
+        match name {
+            "mcp" => "tools",
+            "a2a" => "agents",
+            other => other,
+        }
+    }
     let grammar = crate::config::Grammar::new(Default::default(), Default::default(), Vec::new())
         .with_items(
             instances
@@ -911,6 +913,59 @@ fn route_auth_instances_parse_by_plane_and_route_and_refuse_naming_the_path() {
         assert!(
             why.iter().any(|reason| reason.contains(path)),
             "{routes}: {why:?}"
+        );
+    }
+}
+
+/// D6 / DESIGN-REFINE §17: `<plane>.routes.<id>.audience` is core's, the form a plane's migrate writes
+/// back (plane-mcp binds the 1.5.5 `canonical_uri` on routes 2, 3 and 4). The written document must
+/// load again on the next boot (CF8-MCP-MIGRATE-REBOOT: it was refused BUSBAR-3129 `unknown field
+/// audience`), beside or without `auth_instances`; an audience no token can name is refused naming
+/// its path, never dropped.
+#[test]
+fn route_audience_is_read_by_plane_and_route_beside_auth_instances_and_refused_when_unnameable() {
+    let with = |routes: &str| {
+        let mut cfg = deploy("providers: {}\n");
+        cfg.plane_routes.insert(
+            "mcp".into(),
+            busbar_contract::yaml::from_str(routes).expect("yaml"),
+        );
+        cfg
+    };
+    const AUDIENCE: &str = "http://127.0.0.1:20100/mcp";
+    let parsed = parse_min3(&with(&format!(
+        "{{\"2\": {{audience: \"{AUDIENCE}\"}}, \"3\": {{audience: \"{AUDIENCE}\"}}, \
+         \"4\": {{audience: \"{AUDIENCE}\", auth_instances: [keys]}}}}"
+    )))
+    .expect("the migrated routes load again");
+    for route in [2, 3, 4] {
+        assert_eq!(
+            parsed
+                .route_audiences
+                .get(&(Box::from("mcp"), route))
+                .map(|a| &**a),
+            Some(AUDIENCE),
+            "route {route}"
+        );
+    }
+    assert_eq!(
+        parsed.route_auth_instances.keys().collect::<Vec<_>>(),
+        vec![&(Box::<str>::from("mcp"), 4)],
+        "a route that writes no auth_instances states no explicit chain"
+    );
+    for written in [
+        "\"\"",
+        "mcp.example/mcp",
+        "\"https:///mcp\"",
+        "\"https://mcp.example/mcp#frag\"",
+        "[a, b]",
+    ] {
+        let why = parse_min3(&with(&format!("{{\"2\": {{audience: {written}}}}}")))
+            .err()
+            .expect(written);
+        assert!(
+            why.iter().any(|reason| reason.contains("mcp.routes")),
+            "{written}: {why:?}"
         );
     }
 }

@@ -119,6 +119,13 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    /// The walk this candidate came out of, exactly as the admitted walk named it: what a
+    /// re-resolution of the same target is asked for beside [`Self::qualified_member`].
+    #[must_use]
+    pub fn walked(&self) -> &str {
+        &self.pool
+    }
+
     /// Runs `f` over the [`TargetIn`] of attempt `attempt` (from 1) to this member.
     pub fn with_target<R>(
         &self,
@@ -227,6 +234,12 @@ pub trait Members: Send {
     /// `FACT_UNSENT` value (`busbar_plugin_abi::fail::unsent`), which the exhausted piece names to the plane.
     /// `None` = an attempt left, or the walk states none (the default).
     fn unsent(&self) -> Option<u32> {
+        None
+    }
+    /// Once `next` answered `None`: the refusal (an `R_*` code) the walk's own judgement of its members
+    /// gives the unit, which the exhausted answer carries instead of "no route": `R_NOT_TRUSTED` when Verify
+    /// refused every member in hand. `None` = the walk states none (the default).
+    fn refusal(&self) -> Option<u32> {
         None
     }
 }

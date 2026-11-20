@@ -272,7 +272,15 @@ pub(crate) struct Prepared {
 /// writes the document, and [`prepare`] calls it otherwise; a later call returns the same key.
 pub(crate) fn bind_operator(plugins: &busbar_kernel::config::PluginsCfg) -> &'static str {
     static BOUND: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    BOUND.get_or_init(|| crate::root::test_plugins::bind_operator_with_plugins(plugins))
+    BOUND.get_or_init(|| {
+        // A caller that ran the start stage itself (`bind_operator_with_plugins`) bound already.
+        let bound = busbar_kernel::config::operator_provider();
+        if bound.is_empty() {
+            crate::root::test_plugins::bind_operator_with_plugins(plugins)
+        } else {
+            bound
+        }
+    })
 }
 
 /// Boot `serving` in the production order and serve it on its native listeners.
@@ -369,7 +377,12 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             .expect("the Store supports conditional configuration records")
     });
 
-    let rules = Arc::new(crate::root::door_steps::Rules::default());
+    // The deployment's one destination guard hears each committed configuration's
+    // destinations through the rules, as at boot.
+    let rules = Arc::new(crate::root::door_steps::Rules::hearing(
+        crate::root::connector::dest_judge(&cfg)
+            as Arc<dyn busbar_kernel::host_services::DestJudge>,
+    ));
     let (mut app, rotation, limits) =
         busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
             cfg: resolve().0,

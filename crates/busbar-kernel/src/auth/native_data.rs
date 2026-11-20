@@ -317,13 +317,13 @@ impl NativeDataRoute {
         if !open_chain && record.mounted_challenge(seat.public_url()).is_err() {
             return Err(NotMounted::NoPublicUrlForItsChallenge.reason());
         }
-        // A plane that states dialects (model wire protocols) walks configured models: its walk
-        // route is served only while a configured model routes to it (docs/decisions.md: "No
+        // A plane that states dialects (wire protocols) walks the members its block declares: its
+        // walk route is served only while its one walk holds a member (docs/decisions.md: "No
         // `decisions:` models means no active decision route"). With none, the walk has nothing
         // to reach; the route is not mounted and a request to it is answered as one to no route.
         if admission_of(record) == Admission::Walk
             && !seat.driver.port().dialects().is_empty()
-            && !seat.request_routes.routes_models()
+            && !seat.request_routes.walks_any_member()
         {
             return Err(NO_CONFIGURED_MODEL);
         }
@@ -465,11 +465,19 @@ impl NativeDataRoute {
         // The challenge of this route's 401, with the plane instance's public URL written in:
         // once, here, where the route is mounted on its listener. `admits` above already refused
         // a challenge that cannot be resolved, except on a chain that never answers 401.
-        let challenge = match record.mounted_challenge(seat.public_url()) {
+        let plane_challenge = match record.mounted_challenge(seat.public_url()) {
             Ok(challenge) => challenge,
             Err(_) if open => None,
             Err(_) => return Err(DataRefused::Unsupported),
         };
+        // KA-F9/F45: a chain instance that states its own challenge (D_CHALLENGE) answers the
+        // route's 401 with it; the plane's route challenge stays only where none does.
+        let challenge = owners
+            .chain
+            .challenge()
+            .filter(|_| !open)
+            .and_then(|text| instance_challenge(text, app.public_url.as_deref(), seat.public_url()))
+            .or(plane_challenge);
         if !seat.driver.caller().same_incarnation(target.caller())
             || !Arc::ptr_eq(seat.driver.core(), owners.generation.core())
             || !seat
@@ -887,6 +895,40 @@ pub(crate) fn governed_key(
         return Err(DataRefused::Disabled);
     }
     Ok(resolved)
+}
+
+/// An auth instance's `D_CHALLENGE` written for one route (KA-F9/F45): `{public_url}` becomes core's
+/// public base URL (trailing `/` dropped) and `{mount}` the route's plane mount, the part of the
+/// seat's public URL below that base (`""` at the root). `None` when the text needs a URL the
+/// operator did not configure, a written URL could break the header's quoting, or the result is not
+/// a header value: the route then keeps its plane's own challenge.
+pub(crate) fn instance_challenge(
+    text: &str,
+    public_url: Option<&str>,
+    seat_url: Option<&str>,
+) -> Option<Box<str>> {
+    let quotable = |url: &str| {
+        url.bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
+    };
+    let mut written = text.to_owned();
+    if written.contains("{public_url}") || written.contains("{mount}") {
+        let base = public_url?.trim_end_matches('/');
+        let mount = match seat_url {
+            Some(seat) => seat.trim_end_matches('/').strip_prefix(base)?,
+            None => "",
+        };
+        if !quotable(base) || !quotable(mount) {
+            return None;
+        }
+        written = written
+            .replace("{public_url}", base)
+            .replace("{mount}", mount);
+    }
+    written
+        .bytes()
+        .all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic())
+        .then(|| written.into_boxed_str())
 }
 
 /// The audience check of a plane bound to one (MCP's `canonical_uri`, RFC 8707), on the head and
@@ -2203,6 +2245,67 @@ pub async fn verify_core_key(
         key.ok_or(DataRefused::Policy)?,
         lease,
     ))
+}
+
+/// The data chain's judgement of a head no route carries (BA-F-9, the head-only judgement): a
+/// line session's credential and the token exchange's are judged here, by the same steps a
+/// plane's principal route runs before its key policy ([`NativeDataRoute::prepare`]): the sender
+/// constraint (a DPoP presentation is proven only at `proof_url`, the URL the head was received
+/// at; with none, as on a line session, every sender-constrained presentation is refused), the
+/// audience the head is bound to, core's own verifier for a core-signed token, the authorization
+/// server's standing of its own token, then the chain's instances and their verdict facts. Nothing
+/// is lent to any plane and nothing is claimed: the caller decides what the identity earns and
+/// wins its replay claim ([`PreparedNativeIdentity::claim_classified`]) as the last step of its
+/// own admission.
+pub async fn judge_head(
+    app: &App,
+    chain: &Arc<NativeChain>,
+    snapshot: Arc<crate::inbound::request_snapshot::ChargedRequestSnapshot>,
+    audience: Option<&str>,
+    proof_url: Option<&str>,
+    cx: CallCx,
+) -> Result<Arc<PreparedNativeIdentity>, DataRefused> {
+    if !chain.is_data()
+        || app.config_generation.load(Ordering::Acquire) != chain.epoch()
+        || Instant::now() >= cx.deadline
+    {
+        return Err(DataRefused::Binding);
+    }
+    let snapshot = judge_sender(app, snapshot, chain, None, proof_url, chain.admits_keys()).await?;
+    if let Some(audience) = audience {
+        refuse_foreign_audience(&snapshot, chain, audience)?;
+    }
+    let now_s = snapshot.now_s();
+    if let Some(core) = super::native_keys::judge(
+        &snapshot,
+        chain,
+        None,
+        app.governance.as_deref(),
+        audience,
+        now_s,
+    )? {
+        return Ok(chain.core_identity(cx, snapshot, core));
+    }
+    if let Some(audience) = audience {
+        super::native_keys::as_standing(app, &snapshot, chain, audience).await?;
+    }
+    let NativePreparedAnswer::Identity(prepared) = chain
+        .prepare_snapshot(cx, snapshot)
+        .await
+        .map_err(|_| DataRefused::Unavailable)?
+    else {
+        return Err(DataRefused::Credential);
+    };
+    let identity = prepared.identity();
+    let facts = super::verdict_facts::VerdictFacts {
+        audience: identity.audience(),
+        bound: identity.bound(),
+        live_until_s: identity.live_until_s(),
+    };
+    let judged_audience = audience.filter(|_| facts.audience.is_some());
+    super::verdict_facts::judge(&facts, judged_audience, now_s)
+        .map_err(|_| DataRefused::Credential)?;
+    Ok(prepared)
 }
 
 #[cfg(test)]

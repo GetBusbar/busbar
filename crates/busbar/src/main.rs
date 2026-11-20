@@ -163,6 +163,19 @@ fn die(msg: impl std::fmt::Display) -> ! {
     root::exit::exit(1);
 }
 
+/// A failed power-on self-test, wherever a crypto call first meets it: the boot is refused, as
+/// the synchronous self-test refused it (#172).
+fn self_test_failed(e: busbar_contract::crypto::Error) -> ! {
+    die(e)
+}
+
+/// The boot's join of the power-on self-test: a failure refuses the boot (#172).
+fn self_test_passed() {
+    if let Err(e) = busbar_contract::crypto::power_on::passed() {
+        die(e);
+    }
+}
+
 /// [`die`] over a list: the coded head line, then one `  - <item>` line per error, each item
 /// carrying its own code and link.
 fn die_list<T: std::fmt::Display>(head: &str, items: impl IntoIterator<Item = T>) -> ! {
@@ -318,22 +331,22 @@ static WORKERS: std::sync::LazyLock<usize> =
 
 fn main() {
     // First, before anything touches crypto: the backend's power-on self-test gates boot (#172).
-    if let Err(e) = busbar_contract::crypto::self_test() {
-        die(e);
-    }
+    // It runs on its own thread while the start reads and parses (option A, SPEED-BOOT): every
+    // crypto call waits for its pass, a failure seen there refuses the boot with `die`, and the
+    // boot joins it (`self_test_passed`) before every exit below and before the serving path's
+    // first crypto use.
+    busbar_contract::crypto::power_on::start(self_test_failed);
     if let Err(e) = busbar_kernel::observability::init_log_bridge() {
         eprintln!("busbar: the `log` bridge is not installed: {e}");
     }
     // The exiting arms that need no plugin state run before anything is scanned, read or
     // registered (WP1-GAP r3 §1.2, B2): only the crypto self-test above precedes them.
     if let Some(code) = root::cli::early_cli_flags() {
+        self_test_passed();
         root::exit::exit(code);
     }
 
     root::boot::install_native_load_guard().unwrap_or_else(|error| die(error));
-
-    // Force this boot's node now, so its one OS draw never lands on a request worker.
-    let _ = busbar_kernel::door::node();
 
     register_protocols();
 
@@ -342,8 +355,14 @@ fn main() {
     register_diagnostics();
 
     match root::cli::handle_cli_flags() {
-        root::cli::Parsed::Exit(code) => root::exit::exit(code),
-        root::cli::Parsed::Validate => root::exit::exit(validate_command()),
+        root::cli::Parsed::Exit(code) => {
+            self_test_passed();
+            root::exit::exit(code)
+        }
+        root::cli::Parsed::Validate => {
+            self_test_passed();
+            root::exit::exit(validate_command())
+        }
         root::cli::Parsed::Serve => {}
     }
 
@@ -652,7 +671,9 @@ async fn run(
         ))
     });
     let file_plugins = raw.plugins_block().unwrap_or_else(|error| die(error));
-    let file_images = root::boot::images::prepare(
+    // The start stage already prepared these images when both reads hold the same `plugins:` block and
+    // scan no directory (the linked images alone): they are taken, not verified and described again.
+    let file_images = root::boot::images::prepare_boot(
         &plugin_process,
         &config::grammar::PhaseOneIn::of(&file_plugins),
     )
@@ -720,6 +741,11 @@ async fn run(
             .unwrap_or_else(|error| die(error)),
         instances: Arc::clone(&boot_instances),
     };
+    // The power-on self-test's verdict before the serving path's first crypto use (#172): the trust
+    // store, the Store's opening and every listener come after it.
+    self_test_passed();
+    // Force this boot's node now, so its one OS draw never lands on a request worker.
+    let _ = busbar_kernel::door::node();
     let guard_judge = root::connector::dest_judge(&base_cfg);
     let boot_guard = guard_judge.guard().clone();
     let dest = BootstrapDestJudge::new(guard_judge);
