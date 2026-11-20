@@ -312,12 +312,14 @@ async fn supervise(
             .then(|| next_ready(&mut waiting))
             .flatten()
         {
-            let (native, node, connection, registrations) = (
-                native.clone(),
-                node.clone(),
-                connection.clone(),
-                registrations.clone(),
-            );
+            // A head came through the lanes, and they stay made while it is in flight.
+            let Some(registrations) = lanes.registrations().cloned() else {
+                failure.get_or_insert(InputError::Invalid);
+                input_open = false;
+                stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
+                continue;
+            };
+            let (native, node, connection) = (native.clone(), node.clone(), connection.clone());
             preparing.spawn(async move {
                 let owner = ready.owner.clone();
                 let result =
