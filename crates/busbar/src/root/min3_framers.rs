@@ -279,6 +279,24 @@ pub(crate) fn listing() -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// What the connector needs to know of a carrier's framing: whether it frames messages, and the head lines it
+/// writes itself on its opening. PHASE-1 BRIDGE (ARCH-E12): the transport kind 2.1 states both in its describe
+/// (`D_MESSAGES`, `D_OWNED_HEAD`); until the port exposes them (NEEDS, E01) they are read off the carrier the
+/// plane interface still numbers, and this function goes with `CARRIER_WEBSOCKET` in phase 2.
+fn declared_framing(carrier: u32) -> (bool, Arc<[Box<str>]>) {
+    if carrier == CARRIER_WEBSOCKET {
+        (
+            true,
+            Arc::from(
+                ["upgrade", "connection", "sec-websocket-key", "sec-websocket-version"]
+                    .map(Box::from),
+            ),
+        )
+    } else {
+        (false, Arc::from([]))
+    }
+}
+
 /// The already admitted/opened transport table. Connections retain this immutable generation through
 /// security preparation and any upgrade; publishing a new table cannot change their selected instance.
 #[derive(Clone)]

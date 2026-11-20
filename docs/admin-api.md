@@ -915,9 +915,9 @@ curl -s -H "Authorization: Bearer $TOK" http://localhost:8081/api/v1/admin/hooks
 curl -s -X DELETE -H "Authorization: Bearer $TOK" http://localhost:8081/api/v1/admin/hooks/compress
 ```
 
-### Named-definition maps: `tools`, `agents`
+### Named-definition maps: one per plane root term
 
-Each plane-owned named-definition map (`name -> {url, ...}`) has the same five operations under its
+Each plane-owned named-definition map (`name -> {url, ...}`, served under the root term the plane declares; `GET /kinds` lists the registered terms) has the same five operations under its
 own root. They are served only on a node whose config carries that section. There is no `/identity-providers` or `/export` map: read their
 instances at `/kinds/auth/instances` and `/kinds/export/instances`, and write their sections
 through `PUT /config/settings` and `POST /config/apply`.

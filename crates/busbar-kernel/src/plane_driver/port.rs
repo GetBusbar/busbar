@@ -1106,12 +1106,50 @@ pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
     "dpop",
 ];
 
-/// Whether `name` is a head field a client's credential travels in ([`CLIENT_CREDENTIAL_FIELDS`]).
+/// The credential carriers every admitted auth instance declares (its `D_CRED_HEADER*`), lowercase and once each,
+/// beside core's own fields: a head field a client's credential travels in whichever route's chain judged the
+/// request, so no plane is lent one, on a route whose chain never read it as on one that did. Additive for the
+/// process, like the stated kinds (`port_routes`): a carrier is never withdrawn, so a reload that drops an instance
+/// keeps withholding its carrier (closed, never open). Read lock-free on every lent field.
+static DECLARED_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Box<[Box<str>]>>> =
+    std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(Box::default()));
+
+/// Declare the credential carriers of one admitted auth instance (its `D_CRED_HEADER*`), before any route is
+/// served under the generation that admits it. A name that is not a header field name declares nothing.
+pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
+    let named: Vec<Box<str>> = carriers
+        .into_iter()
+        .filter_map(|carrier| http::HeaderName::from_bytes(carrier.as_bytes()).ok())
+        .map(|name| Box::from(name.as_str()))
+        .collect();
+    if named
+        .iter()
+        .all(|name| DECLARED_CARRIERS.load().contains(name))
+    {
+        return;
+    }
+    DECLARED_CARRIERS.rcu(|known| {
+        let mut grown: Vec<Box<str>> = known.iter().cloned().collect();
+        for name in &named {
+            if !grown.contains(name) {
+                grown.push(name.clone());
+            }
+        }
+        grown.into_boxed_slice()
+    });
+}
+
+/// Whether `name` is a head field a client's credential travels in: one of [`CLIENT_CREDENTIAL_FIELDS`] or a
+/// carrier an admitted auth instance declared ([`declare_carriers`]).
 #[must_use]
 pub fn is_client_credential(name: &str) -> bool {
     CLIENT_CREDENTIAL_FIELDS
         .iter()
         .any(|field| field.eq_ignore_ascii_case(name))
+        || DECLARED_CARRIERS
+            .load()
+            .iter()
+            .any(|carrier| carrier.eq_ignore_ascii_case(name))
 }
 
 /// Where a request's method, target and header fields live (see [`HttpIn`]).
