@@ -561,9 +561,10 @@ pub(crate) fn retired_header_answer() -> AdminAnswer {
     answer
 }
 
-/// Say, in the log and in the admin audit log, that the retired header was presented on `path`: its
-/// name only, never its value.
-fn note_retired_header(path: &str) {
+/// Say, in the log and in the admin audit log (stamped `at_s`, the request's own wall reading), that
+/// the retired header was presented on `path`: its name only, never its value.
+fn note_retired_header(path: &str, at_s: u64) {
+    use busbar_contract::json;
     let path = path.split('?').next().unwrap_or("");
     tracing::warn!(
         path,
@@ -572,20 +573,29 @@ fn note_retired_header(path: &str) {
          credential; refused 401 (send the token as Authorization: Bearer)"
     );
     let data = json::json!({ "header": RETIRED_ADMIN_HEADER });
-    busbar_kernel::audit_ring::AUDIT.record_row(busbar_kernel::audit::auditlog::AuditRowInput {
-        action: "admin.retired_header".to_string(),
-        resource: path.to_string(),
-        outcome: busbar_kernel::audit_ring::OUTCOME_REJECTED.to_string(),
-        principal: "anonymous".to_string(),
-        severity: "warning".to_string(),
-        message: RETIRED_HEADER_MESSAGE.to_string(),
-        data: json::to_string(&data)
-            .ok()
-            .and_then(|text| busbar_kernel::audit_ring::AuditData::from_json(&text).ok())
-            .unwrap_or_default(),
-        ..Default::default()
-    });
+    busbar_kernel::audit_ring::AUDIT.record_row_at(
+        busbar_kernel::audit::auditlog::AuditRowInput {
+            action: RETIRED_HEADER_ACTION.to_string(),
+            resource: path.to_string(),
+            outcome: busbar_kernel::audit_ring::OUTCOME_REJECTED.to_string(),
+            principal: RETIRED_HEADER_PRINCIPAL.to_string(),
+            severity: "warning".to_string(),
+            message: RETIRED_HEADER_MESSAGE.to_string(),
+            data: json::to_string(&data)
+                .ok()
+                .and_then(|text| busbar_kernel::audit_ring::AuditData::from_json(&text).ok())
+                .unwrap_or_default(),
+            ..Default::default()
+        },
+        at_s.saturating_mul(1_000),
+    );
 }
+
+/// The admin audit action of a refused request that presented only the retired header.
+pub(crate) const RETIRED_HEADER_ACTION: &str = "admin.retired_header";
+
+/// Its principal: the request was identified by no one.
+pub(crate) const RETIRED_HEADER_PRINCIPAL: &str = "anonymous";
 
 /// Refuse a decoded request that presents only the retired header, at Authenticate, before any
 /// verdict is asked for: the refusal this unit expects, answered by [`refused_answer`].
