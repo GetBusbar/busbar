@@ -23,6 +23,7 @@ fn every_declared_dialect_style_row_reaches_the_provider_binding() {
     )
     .unwrap_or_else(|refusal| panic!("the linked images prepare: {}", refusal.0));
     let rows = files.images.dialect_auth();
+    let mut probe = Vec::new();
     for (identity, _) in &files.aliases {
         let Some(described) = files.images.described(identity) else {
             continue;
@@ -44,11 +45,7 @@ fn every_declared_dialect_style_row_reaches_the_provider_binding() {
             .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
             .map(str::to_owned)
             .collect();
-        assert!(
-            false,
-            "PROBE {identity}: dialects {dialects:?} declared {declared} reached {reached:?} items {:?}",
-            described.items.iter().map(|(tag, _)| *tag).collect::<Vec<_>>()
-        );
+        probe.push(format!("PROBE {identity}: dialects {dialects:?} declared {declared} reached {reached:?}"));
         assert_eq!(
             reached.len(),
             declared,
@@ -56,4 +53,5 @@ fn every_declared_dialect_style_row_reaches_the_provider_binding() {
             reached.len()
         );
     }
+    assert!(probe.is_empty(), "{}", probe.join("\n"));
 }
