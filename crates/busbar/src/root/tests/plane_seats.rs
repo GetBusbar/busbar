@@ -803,6 +803,148 @@ fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides(
     );
 }
 
+/// OWED-095 F:47 (cut-root/TESTS.tsv:316): the configured `limits.upstream_error_body_max_bytes`
+/// reaches the seat's far-end egress (`Egress::error_body_max`) when its generation is composed,
+/// and a reload's new value reaches the next generation's egress. Each generation is composed
+/// under its own candidate's limits (`BuildScope`, thread-local), as `build_app_native` composes
+/// it; nothing process-wide is installed.
+#[test]
+fn the_configured_error_body_cap_reaches_both_egress_constructors() {
+    use busbar_kernel::config::limits::{BuildScope, LimitsResolved};
+    let pool = SeatPool::of("mcp", &upstreams()).unwrap();
+    let compose = |cap: usize| {
+        let _scope = BuildScope::enter(&LimitsResolved {
+            upstream_error_body_max_bytes: cap,
+            ..LimitsResolved::default()
+        });
+        let table = Arc::new(Table::default());
+        egress_of(
+            "mcp",
+            seat_owner(7),
+            &ConnTable {
+                declared: table.clone(),
+                conns: table,
+            },
+            &pool,
+            None,
+            &BTreeMap::new(),
+            0,
+        )
+        .expect("the egress composes")
+        .error_body_max
+    };
+    assert_ne!(
+        busbar_kernel::plane_driver::DEFAULT_ERROR_BODY_MAX,
+        4_321,
+        "guards the assertions below: the configured cap is not the default"
+    );
+    assert_eq!(
+        compose(4_321),
+        4_321,
+        "the configured cap reaches the generation's egress"
+    );
+    assert_eq!(
+        compose(1_234),
+        1_234,
+        "a reload's new cap reaches the next generation's egress"
+    );
+}
+
+/// OWED-095 G:35 (cut-root/TESTS.tsv:490): a fault on a route naming a model directly is recorded
+/// on the lane's default breaker cell. Natively a direct model route walks its own walk key (the
+/// catalog's `DirectModel` domain), whose cell is configured with the default ladder, never a named
+/// pool's: the seat's real walk dials the direct route's member, the dial fails, and the fault
+/// lands on that cell (it trips), while the named pool's cell, with its own configured ladder, is
+/// untouched.
+#[tokio::test]
+async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
+    use busbar_contract::caps::Route;
+    use busbar_kernel::plane_driver::{FarEnd, OutboundRequest, Pick, UnitRoute};
+    let (catalog, fast, _) = catalog().await;
+    let direct = catalog
+        .plan
+        .select("m")
+        .expect("the configured model is a direct route")
+        .to_owned();
+    assert_ne!(direct, fast, "the direct route is no named pool");
+    let mut pool = SeatPool::of("mcp", &upstreams()).unwrap();
+    extend_catalog("mcp", &mut pool, &catalog).unwrap();
+    let policy = breaker_policy(&pool, Some(&catalog), &BTreeMap::new());
+    assert_eq!(
+        policy.for_pool(&direct),
+        Some(&busbar_kernel::store::pool_breaker_cfg(None)),
+        "the direct route's cell takes the default ladder"
+    );
+    assert_ne!(
+        policy.for_pool(&fast),
+        policy.for_pool(&direct),
+        "the named pool keeps its own configured ladder"
+    );
+    let table = Arc::new(Table::default());
+    let egress = egress_of(
+        "mcp",
+        seat_owner(7),
+        &ConnTable {
+            declared: table.clone(),
+            conns: table.clone(),
+        },
+        &pool,
+        Some(&catalog),
+        &BTreeMap::new(),
+        0,
+    )
+    .unwrap();
+    let lane = pool.pools[direct.as_str()].members[0].destination;
+    let pooled = pool.pools[fast.as_str()].members[0].destination;
+    let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
+    let breaker = (egress.breaker)();
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    assert!(
+        breaker.ready(&direct, lane, now(), &token),
+        "the lane's default cell starts ready"
+    );
+    let far = egress.unit(UnitRoute {
+        pool: busbar_contract::kept::Text::from(Arc::<str>::from(direct.as_str())),
+        ..UnitRoute::default()
+    });
+    let Pick::Member { name, .. } = far.member(&token, 1).await else {
+        panic!("the direct route picks its member");
+    };
+    assert_eq!(
+        name.as_str(),
+        pool.pools[direct.as_str()].members[0].name.as_str()
+    );
+    let request = OutboundRequest {
+        text: false,
+        member: busbar_contract::kept::Text::EMPTY,
+        pool: busbar_contract::kept::Text::EMPTY,
+        attempt_no: 1,
+        verb: b"POST".to_vec(),
+        target: b"/invoke".to_vec(),
+        fields: vec![(b"content-type".to_vec(), b"application/json".to_vec())],
+        body: b"{}".to_vec(),
+        need: 0,
+        scope: None,
+        no_member_auth: false,
+    };
+    assert!(!far.send(&token, request).await, "the dial fails");
+    drop(far);
+    let at = now();
+    assert!(
+        breaker.cooldown_remaining(&direct, lane, at, &token) > 0,
+        "the direct route's fault is recorded on the lane's default cell (it holds the lane off)"
+    );
+    assert!(
+        breaker.ready(&fast, pooled, at, &token),
+        "the named pool's cell took nothing"
+    );
+}
+
 #[tokio::test]
 async fn a_member_binds_every_need_its_style_names_one_per_transport() {
     let (catalog, _, _) = catalog().await;

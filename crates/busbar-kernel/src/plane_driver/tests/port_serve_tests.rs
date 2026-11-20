@@ -124,6 +124,8 @@ type PieceLog = Mutex<Vec<(u32, u32, u32, Vec<u8>)>>;
 #[derive(Default)]
 struct Plane {
     usage_facts: u64,
+    /// The usage classes the plane declared at describe: the only ones a session keeps.
+    classes: &'static [&'static str],
     resource_scoped: bool,
     request: Vec<It>,
     upstream: Mutex<VecDeque<Vec<It>>>,
@@ -147,7 +149,16 @@ impl Calls for Plane {
     type Session = Live;
 
     fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>) {
-        (self.usage_facts, Arc::default(), Arc::default())
+        let classes: Vec<busbar_ports::plane::UsageClass> = self
+            .classes
+            .iter()
+            .map(|class| busbar_ports::plane::UsageClass {
+                class: (*class).into(),
+                unit: 0,
+                expected_units: None,
+            })
+            .collect();
+        (self.usage_facts, classes.into(), Arc::default())
     }
 
     fn resource_scoped(&self, _: u32) -> bool {
@@ -584,6 +595,7 @@ fn a_local_answer_is_served_with_its_audit_rows_and_billed_as_an_end() {
     let plane = Plane {
         request: vec![It::Respond(201), It::Body(b"x"), It::End],
         end: vec![It::Usage("tokens", 5), It::Audit("did_it")],
+        classes: &["tokens"],
         ..Plane::default()
     };
     let books = Log::default();
