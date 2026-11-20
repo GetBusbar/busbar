@@ -1055,34 +1055,47 @@ fn an_anonymous_binding_grants_only_the_kinds_a_loaded_plane_image_states() {
         callers: CALLERS_DISTINCT,
         walk_kind: "anon_e2e_server",
     };
-    let granted =
-        "{ allowed_pools: [], allowed_anon_e2e_servers: [github], allowed_anon_e2e_tools: [search] }";
+    // The plane's one grant is `allowed_<root term>`: it grants both kinds its describe states.
+    let granted = "{ allowed_pools: [], allowed_anon_e2e: [github, search] }";
 
-    // Before the image is described, neither kind is declared: refused.
-    refuses(granted, "allowed_anon_e2e_servers");
-    refuses(granted, "allowed_anon_e2e_tools");
+    // Before the image is described, its root term names no grant: refused.
+    refuses(granted, "allowed_anon_e2e");
 
     // A describe whose route states no admission declares nothing.
     declare_described_kinds(
+        Some("anon_e2e"),
         &[route(1, &["anon_e2e_tool"]), route(2, &[])],
         &[walks_and_selects],
         &[],
     );
-    refuses(granted, "allowed_anon_e2e_servers");
+    refuses(granted, "allowed_anon_e2e");
 
     // The loaded image's describe states the walk kind and the selected kind: both grantable.
-    declare_described_kinds(&[route(1, &["anon_e2e_tool"])], &[walks_and_selects], &[]);
+    declare_described_kinds(
+        Some("anon_e2e"),
+        &[route(1, &["anon_e2e_tool"])],
+        &[walks_and_selects],
+        &[],
+    );
     assert!(
         judged(granted).is_ok(),
         "the kinds a loaded plane image states are grantable: {:?}",
         judged(granted)
     );
 
-    // A kind no described route states stays refused, as does core's `pool` as a plane kind.
-    refuses(
-        "{ allowed_pools: [], allowed_anon_e2e_agents: [a] }",
+    // A name that is not the root term stays refused (a kind with `s` appended, another term), as
+    // does core's `pool` as a plane kind.
+    for misspelt in [
+        "allowed_anon_e2e_servers",
+        "allowed_anon_e2e_tools",
+        "allowed_anon_e2es",
         "allowed_anon_e2e_agents",
-    );
+    ] {
+        refuses(
+            &format!("{{ allowed_pools: [], {misspelt}: [a] }}"),
+            misspelt,
+        );
+    }
     assert!(!crate::governance::plane_declares_kind("pool"));
 }
 
@@ -1135,27 +1148,33 @@ fn role_binding_plane_scope_a_checked_kind_is_grantable_before_mount() {
         walk_kind: "toolkind_server",
     };
     let checked: [Box<str>; 2] = ["toolkind_tool".into(), "pool".into()];
-    let granted = "{ allowed_pools: [], allowed_toolkind_servers: [github], \
-                   allowed_toolkind_tools: [github_search] }";
+    // One list under the root term grants the walk kind and the checked kind, per name.
+    let granted = "{ allowed_pools: [], allowed_toolkind: [github, github_search] }";
 
-    refuses(granted, "allowed_toolkind_tools");
+    refuses(granted, "allowed_toolkind");
 
     // A describe refused for a route without admission declares none of its checked kinds.
-    declare_described_kinds(&[route(1), route(2)], &[walks], &checked);
-    refuses(granted, "allowed_toolkind_tools");
+    declare_described_kinds(Some("toolkind"), &[route(1), route(2)], &[walks], &checked);
+    refuses(granted, "allowed_toolkind");
 
     // The whole describe: the walk kind and the checked kind are both grantable, per name.
-    declare_described_kinds(&[route(1)], &[walks], &checked);
+    declare_described_kinds(Some("toolkind"), &[route(1)], &[walks], &checked);
+    assert_eq!(
+        crate::governance::plane_grant_kinds("allowed_toolkind"),
+        Some(vec!["toolkind_server".to_owned(), "toolkind_tool".to_owned()]),
+        "the root term grants every kind its plane declares, and never `pool`"
+    );
     assert!(
         judged(granted).is_ok(),
         "a kind the loaded plane checks is grantable: {:?}",
         judged(granted)
     );
 
-    // A kind no describe names stays refused; `pool` stated as checked is not a plane kind.
+    // A kind with `s` appended is not a grant name and stays refused; `pool` stated as checked is
+    // not a plane kind.
     refuses(
-        "{ allowed_pools: [], allowed_toolkind_prompts: [p] }",
-        "allowed_toolkind_prompts",
+        "{ allowed_pools: [], allowed_toolkind_tools: [p] }",
+        "allowed_toolkind_tools",
     );
     assert!(!crate::governance::plane_declares_kind("pool"));
 }
