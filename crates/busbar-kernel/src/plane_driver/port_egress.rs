@@ -1256,3 +1256,7 @@ impl ProbeFar for EgressProbes {
 #[cfg(test)]
 #[path = "tests/port_egress_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/port_attempt_timing_tests.rs"]
+mod attempt_timing_tests;
