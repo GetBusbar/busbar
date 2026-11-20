@@ -796,6 +796,12 @@ pub type PlaneInsecureTransport = std::collections::BTreeMap<String, busbar_cont
 /// sees them, and judged by [`min3::parse_min3`].
 pub type PlaneRoutes = std::collections::BTreeMap<String, busbar_contract::yaml::Value>;
 
+/// Each registration's own `hooks:` attach list, by instance name and then `<term>/<member>`
+/// ([`min3::RegistrationHooks`]): lifted off every registration at the pointers the plane declares
+/// (`D_UPSTREAM_PATH`) by the pre-pass, so the plane never sees the word, and judged by [`resolve`]
+/// against the top-level `hooks:` map like the block's section-level `hooks`.
+pub type PlaneRegistrationHooks = std::collections::BTreeMap<&'static str, min3::RegistrationHooks>;
+
 /// A plane section's reserved `fees:` (#44: `{ per_request | per_session }`), in minor units; an
 /// absent key is a fee of 0. Never rounded, never divided — each is one flat fee per unit.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -955,6 +961,10 @@ pub struct DeployCfg {
     /// `insecure_transport`. [`min3::parse_min3`] judges it into [`RootCfg::min3`].
     #[serde(skip)]
     pub plane_routes: PlaneRoutes,
+    /// Every registration's own `hooks` (DESIGN-REVIEW M4): core's word, lifted off each
+    /// registration of a plane section like the section's `routes`. [`resolve`] judges each name.
+    #[serde(skip)]
+    pub plane_registration_hooks: PlaneRegistrationHooks,
     /// THE RECOGNIZER MAP: each admitted plane instance's section by instance name
     /// ([`recognizer`], WP1-GAP-plane-sections r3), with its core-owned `rate_card`, `fees` and
     /// `insecure_transport` lifted off into [`DeployCfg::plane_rate_cards`],
@@ -1866,8 +1876,25 @@ pub fn resolve_with_provider_planes(
     }
 
     // A-C2: the section-level `hooks` of every recognized plane section is core vocabulary, so
-    // core judges its references against the top-level `hooks:` map. Per-entry `hooks` stay with
-    // the plane's own check over the ABI.
+    // core judges its references against the top-level `hooks:` map. So is each registration's
+    // own `hooks` (DESIGN-REVIEW M4): the read took it off at the plane's declared registration
+    // pointers, already held to bare names on no other section; here each name must be defined.
+    for attached in deploy.plane_registration_hooks.values() {
+        for (registration, listed) in attached {
+            for hook in listed
+                .iter()
+                .filter(|hook| !deploy.hooks.contains_key(*hook))
+            {
+                errors.push(
+                    coded::config_hook_invalid(format!(
+                        "{registration}: `hooks:` names `{hook}`, which is not defined in the \
+                         top-level `hooks:` map. Define it there, or remove the reference."
+                    ))
+                    .into(),
+                );
+            }
+        }
+    }
     let instance_names: Vec<&'static str> = deploy.instance_sections.keys().copied().collect();
     for (instance, written) in &deploy.instance_sections {
         let Some(listed) = busbar_contract::yaml::ValueExt::get(written, "hooks") else {
@@ -2437,6 +2464,7 @@ impl std::fmt::Debug for DeployCfg {
             .field("plane_fees", &self.plane_fees)
             .field("plane_insecure_transport", &self.plane_insecure_transport)
             .field("plane_routes", &self.plane_routes)
+            .field("plane_registration_hooks", &self.plane_registration_hooks)
             .field("instance_sections", &self.instance_sections)
             .field("store", &self.store)
             .field("secrets", &self.secrets)

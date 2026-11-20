@@ -159,7 +159,11 @@ crate::kind! {
         /// next entry of the host chain named by `key`; core assigns the sequence (1, 2, ...), frames it
         /// length-prefixed, links it into the chain's hash under the instance's namespace and scope, and
         /// seals it, exactly as kernel host_chains.rs does today; ttl_s must be 0 (else P_STORE_FAILED). Not
-        /// allowed inside COMMIT. A DELETE of a key drops its plain record and its chain.
+        /// allowed inside COMMIT. A DELETE of a key drops its plain record and its chain. 1.6 growth, LK_RETAIN
+        /// (never with LK_CHAIN): the record is one of the instance's retained records (a finished one); core
+        /// keeps at most the plane's D_RETAIN_MAX of them across every caller scope, and a retained STORE past
+        /// the bound deletes the oldest-written one's plain record in the same commit. A plane that states no
+        /// D_RETAIN_MAX gets P_STORE_FAILED for it.
         pub struct StoreRec {
             pub flags: u32,
             pub key_len: u32,
@@ -882,6 +886,11 @@ crate::kind! {
             /// D_ROUTE; `forward` and `forward_once` are core's own spans and are DescribeInvalid. Absent: the
             /// route opens no entry span (core's `forward` alone). A describe written without it still loads.
             D_ROUTE_SPAN = 0x01AB;
+            /// 1.6 growth, describe: U64Rec, at most once, 1..=u64::MAX: how many records stored with LK_RETAIN
+            /// core keeps for one instance of this plane, across every caller scope, the oldest-written out
+            /// first (the number the plane's own documentation states). Absent: an LK_RETAIN STORE fails. A
+            /// describe written without it still loads.
+            D_RETAIN_MAX = 0x01AC;
             /// 1.6 growth (OBS-HEADER-ENTRY), describe: one head-field rule of the entry-span choice, which
             /// reads head fields first, then the path (docs/observability.md). Nested, in order: HS_FIELD
             /// (TEXT: a head field name, `[a-z0-9-]`, 1..=128 bytes), HS_PREFIX? (TEXT, 1..=128 bytes: the
@@ -893,11 +902,11 @@ crate::kind! {
             /// D_ROUTE_SPAN; no rule deciding, the route's D_ROUTE_SPAN. Core reads no word of a name, field
             /// or prefix, and records no field of a rule's span. At most 64. A describe written without it
             /// still loads, and its routes open their D_ROUTE_SPAN alone.
-            D_HEAD_SPAN = 0x01AC;
-            HS_FIELD = 0x01AD;
-            HS_PREFIX = 0x01AE;
-            HS_SPAN = 0x01AF;
-            HS_ROUTE = 0x01B0;
+            D_HEAD_SPAN = 0x01AD;
+            HS_FIELD = 0x01AE;
+            HS_PREFIX = 0x01AF;
+            HS_SPAN = 0x01B0;
+            HS_ROUTE = 0x01B1;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1070,6 +1079,7 @@ crate::kind! {
             LK_PREFIX: u32 = 1;
             LK_CALLER: u32 = 2;
             LK_CHAIN: u32 = 4;
+            LK_RETAIN: u32 = 8;
             RENDER_REFUSAL: u32 = 1;
             RENDER_CATALOG: u32 = 2;
             RV_ACCEPT: u32 = 1;
