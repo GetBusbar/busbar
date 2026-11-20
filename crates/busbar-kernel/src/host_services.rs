@@ -13,7 +13,7 @@ use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::RecordBytes;
 use busbar_contract::records::Retention;
 use busbar_contract::services::{
-    merge_list, Caller, CredentialRead, DiskDest, HookAsk, HostServices, Later, NestAsk, Ran,
+    merge_list, Caller, CredentialRead, DiskDest, HookAsk, Later, NestAsk, Ran,
     Reading, RecordsList, Stored,
 };
 
@@ -3034,7 +3034,8 @@ impl KernelServices {
     ) -> bool {
         self.observation_output_allowed(caller, ticket, unit)
     }
-    fn usage_observation_retire(
+    /// Retire observation authority when the owning invocation ends.
+    pub fn usage_observation_retire(
         &self,
         caller: &Caller,
         ticket: busbar_contract::abi::mechanism::ticket::Ticket,
@@ -3042,7 +3043,8 @@ impl KernelServices {
     ) {
         self.observation_retire(caller, ticket, unit);
     }
-    fn usage_observation_input(
+    /// Host-only input for a plane's observation extension. No grant is the default.
+    pub fn usage_observation_input(
         &self,
         caller: &Caller,
         ticket: busbar_contract::abi::mechanism::ticket::Ticket,
@@ -3050,7 +3052,8 @@ impl KernelServices {
     ) -> Option<Vec<u8>> {
         self.observation_input(caller, ticket, unit)
     }
-    fn usage_observation_submit(
+    /// Submit a plane observation under its invocation authority.
+    pub fn usage_observation_submit(
         &self,
         caller: &Caller,
         ticket: busbar_contract::abi::mechanism::ticket::Ticket,
@@ -3060,7 +3063,8 @@ impl KernelServices {
     ) -> Result<(), &'static str> {
         self.observation_submit(caller, ticket, unit, observation, done)
     }
-    fn usage_observation_scope(
+    /// Bind or create a durable observation scope under this invocation.
+    pub fn usage_observation_scope(
         &self,
         caller: &Caller,
         ticket: busbar_contract::abi::mechanism::ticket::Ticket,

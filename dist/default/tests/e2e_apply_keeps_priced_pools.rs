@@ -18,9 +18,9 @@ mod e2e_support;
 
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{JsonValueTrait as _, Value};
-use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Key, Node, Reply, Scripted};
+use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Node, Reply, Scripted};
 use e2e_support::{ADMIN_TOKEN, WAIT};
+use serde_json::Value;
 
 /// The model the rate card prices: the only lane any call here may be billed under.
 const MODEL: &str = "apply-priced-model";
