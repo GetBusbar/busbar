@@ -5463,3 +5463,38 @@ async fn an_attempt_moves_its_fields_into_the_head_and_copies_no_value() {
         "the far end copied the fields' values ({extra} bytes over {values} for one copy): {sent:?}"
     );
 }
+
+/// A provider's `base_url` is a prefix, not the API root: the far end's URL is `base_url` (less its
+/// trailing `/`s) followed by the plane's own path, which always begins `/v1/<operation>` for an
+/// OpenAI-protocol provider. This is v1.5.5's composition, kept for upgrades; docs/providers.md says
+/// so and its examples carry no `/v1`.
+#[test]
+fn test_base_url_is_a_prefix_the_plane_appends_its_v1_path_to() {
+    let url = |base: &str, target: &str| {
+        let mut out = String::new();
+        join_into(&mut out, base, target.as_bytes());
+        out
+    };
+    for (base, target, want) in [
+        ("http://h", "/v1/chat/completions", "http://h/v1/chat/completions"),
+        ("http://h/", "/v1/chat/completions", "http://h/v1/chat/completions"),
+        (
+            "http://h/prefix",
+            "/v1/chat/completions",
+            "http://h/prefix/v1/chat/completions",
+        ),
+        (
+            "http://h/prefix/",
+            "/v1/audio/speech",
+            "http://h/prefix/v1/audio/speech",
+        ),
+        // A base_url that already ends /v1 is a prefix like any other: the path doubles.
+        (
+            "http://h/v1",
+            "/v1/chat/completions",
+            "http://h/v1/v1/chat/completions",
+        ),
+    ] {
+        assert_eq!(url(base, target), want, "{base} + {target}");
+    }
+}
