@@ -1106,6 +1106,15 @@ pub(crate) fn mount(
                     busbar_core_admin::admin_codec::verbs::resolve(req.method().as_str(), path)
                         .is_some_and(|resolved| served_here(&resolved));
                 if !claimed || !declared {
+                    if claimed
+                        && presents_retired_header_only(
+                            req.headers()
+                                .iter()
+                                .map(|(name, value)| (name.as_str(), value.as_bytes())),
+                        )
+                    {
+                        return refuse_retired_route(&node, req).await;
+                    }
                     return through_inner(&node, inner, req).await;
                 }
 
