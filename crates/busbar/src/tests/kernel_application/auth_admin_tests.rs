@@ -807,7 +807,7 @@ fn actual_operator_requests_keep_credentials_out_of_core_logs() {
                 settings.is_object(),
                 "the actual store settings are an object"
             );
-            let operator = busbar_kernel::config::operator_provider();
+            let operator = crate::root::test_plugins::bind_operator();
             assert!(!operator.is_empty(), "the actual root registers its operator product");
             let credential = directory.join("operator-credential");
             std::fs::write(&credential, EXPECTED).expect("write the normal operator secret file");
