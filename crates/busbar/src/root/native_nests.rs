@@ -96,11 +96,28 @@ impl NativeNests {
         else {
             return NestReply::Unserved(NEST_PARENT_GONE);
         };
-        // PortUpstream currently has no checked target-binding/spend-cap input. Never turn a
-        // configured hook grant into an unconstrained ordinary request or try legacy fallback.
-        if nest.constraints.is_some() {
-            return NestReply::Unserved(CONSTRAINTS_UNAVAILABLE);
-        }
+        // A host-bound child (a hook's child grant, LEDGER S-R11) walks only the grant's target: its
+        // seat's walk confined to that one member of its pool, its spend capped at the grant's
+        // budget. A target the walk cannot reach, or a seat that forwards nothing, serves it
+        // nothing: never the whole pool, never an unconstrained ordinary request.
+        let bound = match &nest.constraints {
+            None => None,
+            Some(constraints) => {
+                let grant = &constraints.grant;
+                let Some(walk) = seat
+                    .upstream
+                    .as_ref()
+                    .filter(|walk| walk.reaches_member(&grant.target_binding))
+                else {
+                    return NestReply::Unserved(CONSTRAINTS_UNAVAILABLE);
+                };
+                let walk: Arc<dyn PortUpstream> = Arc::new(BoundWalk {
+                    inner: Arc::clone(walk),
+                    member: grant.target_binding.as_str().into(),
+                });
+                Some((walk, grant.max_budget_micros))
+            }
+        };
         let Some(billing) = &snapshot.served.billing else {
             return NestReply::Unserved(PARENT_ADMISSION);
         };

@@ -636,6 +636,44 @@ impl PortDriver {
         ))
     }
 
+    /// D_REFUSAL_ENVELOPE: the plane's rendering of a refusal core decided before the caller was verified, on a
+    /// route whose plane declared it renders every refusal there. The plane is lent the route, its method and its
+    /// path alone: no header field, no query, no identity, no request id, so it renders the same answer for every
+    /// unverified caller of the route. `None`: the plane declared no envelope for the route, or could not render
+    /// (core's own answer is used).
+    #[must_use]
+    pub fn render_unverified(
+        &self,
+        route: u32,
+        method: &str,
+        path: &str,
+        refusal: &ClientRefusal,
+    ) -> Option<Vec<ToClient>> {
+        struct RenderOnly;
+        impl Effects for RenderOnly {
+            fn emit(&self, _: u64, _: &[u8]) {}
+        }
+        if !self.port.refusal_envelope(route) {
+            return None;
+        }
+        let auth = self.refusal_auth(route).ok()?;
+        let req = PlaneIn {
+            route,
+            flags: 0,
+            auth,
+            method,
+            path,
+            query: "",
+            headers: &[],
+            identity: &[],
+            request_id: 0,
+            carrier: 0,
+            work: "",
+            ticket_record: &[],
+        };
+        super::port_auth::rendered_refusal(&*self.port, &req, refusal, &RenderOnly)
+    }
+
     fn refusal_auth(&self, route: u32) -> Result<u32, ServeError> {
         let mounted = self.mounted.get(&route).ok_or(ServeError::NoRoute)?;
         Ok(mounted.effective & mounted.effective.wrapping_neg())
