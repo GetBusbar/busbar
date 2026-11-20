@@ -141,6 +141,32 @@ pub(crate) fn report_operator_tokens(
 /// [`operator_tokens`] refuses; VERIFY when the writer cannot keep the operator's text. Nothing is
 /// written.
 pub(crate) fn digest_operator_tokens(text: &str, facts: &Facts) -> Result<String, Refusal> {
+    rewrite_operator_tokens(text, facts, &facts.operator.digest)
+}
+
+/// The digest `--validate` judges an operator definition with: 64 zeros, a well-formed digest of no
+/// token. `--validate` binds no secret instance and resolves no reference, so it cannot read the
+/// token; the document it judges has the shape boot's write gives it (`settings: {sha256}`), and
+/// boot, which opens the secret instances first, refuses a reference that does not resolve.
+const VALIDATE_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// [`digest_operator_tokens`] for a plan `--validate` judges in memory (nothing is written, no
+/// secret instance is open): each operator `token:` becomes `settings: {sha256: <VALIDATE_DIGEST>}`
+/// without resolving the reference.
+///
+/// # Errors
+/// As [`digest_operator_tokens`] for what is not about resolving the reference.
+pub(crate) fn judge_operator_tokens(text: &str, facts: &Facts) -> Result<String, Refusal> {
+    rewrite_operator_tokens(text, facts, &|_| Ok(VALIDATE_DIGEST.to_owned()))
+}
+
+/// The one rewrite: each operator `token:` is replaced, at its position, by the digest `digest_of`
+/// gives for its reference.
+fn rewrite_operator_tokens(
+    text: &str,
+    facts: &Facts,
+    digest_of: &dyn Fn(&Value) -> Result<String, String>,
+) -> Result<String, Refusal> {
     let template = Template::read(text, facts.env, "config.yaml")?;
     let found = operator_tokens(template.resolved(), &facts.operator)?;
     if found.is_empty() {
@@ -148,7 +174,7 @@ pub(crate) fn digest_operator_tokens(text: &str, facts: &Facts) -> Result<String
     }
     let mut after = template.tree().clone();
     for (name, token) in found {
-        let digest = (facts.operator.digest)(token).map_err(|why| {
+        let digest = digest_of(token).map_err(|why| {
             Refusal::Config(format!(
                 "{SECTION}.{name}.{TOKEN_KEY}: the upgrade could not resolve the 1.5.5 admin \
                  token reference to write its SHA-256 digest ({why}); nothing was written. Make \
