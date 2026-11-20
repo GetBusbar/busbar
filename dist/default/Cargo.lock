@@ -780,7 +780,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=93543d38026b99647b28103e4526e55ee2190d2b#93543d38026b99647b28103e4526e55ee2190d2b"
+source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=c7c4b99f6b11fa60961225928aacfa440308acf0#c7c4b99f6b11fa60961225928aacfa440308acf0"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
