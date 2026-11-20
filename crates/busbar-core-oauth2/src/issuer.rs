@@ -264,11 +264,12 @@ impl Issuer {
     ) -> Result<Self, AsBuildError> {
         let carried = Carried::over(crate::testkit::memory_store().await)
             .expect("the in-memory store opens the oauth-as scope");
+        let custody = crate::testkit::custody();
         Self::build_carrying(
             identity,
             Some(crate::testkit::ADMIN_ORIGIN.to_string()),
             key_material,
-            Some(&crate::testkit::custody()),
+            Some(&custody as &dyn KeyCustody),
             resources,
             fetch,
             Arc::new(carried),
