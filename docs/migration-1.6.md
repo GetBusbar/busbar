@@ -232,10 +232,11 @@ that lack that binding. This explicitly preserves access 1.5.5 admitted without 
 prints a warning. Review and narrow it: the empty binding grants every pool without a group
 or budget. Keep any deliberately configured per-role restrictions.
 
-A binding or stored key that states `allowed_pools` is scoped: a scoped grant reaches only the kinds it
-states. To keep the reach 1.5.5 gave it, the migrator writes `allowed_<kind>s: ["*"]` for every other
-kind 1.5.5 served to it (one warning per binding; the report gives the count and kinds). A key or
-binding with no `allowed_*` stays unscoped (everything). See the grant rule in
+Key access is deny by default in 1.6.0: a key or binding reaches only the kinds it is granted, and one
+that states no `allowed_*` reaches nothing. 1.5.5 had only the model plane, so the upgrade gives every
+1.5.5 key and role binding `allowed_pools` exactly as it had it, and a key or binding with no
+`allowed_pools` gets `allowed_pools: ["*"]` (the same reach as 1.5.5). It writes nothing else: a plane
+installed later is reachable by no migrated key until you grant it. See the grant rule in
 [configuration](configuration.md#authrole_bindings-provider-scoped-role-policy).
 
 Hook definitions use `module:` and `phase: [...]`. Old overlay hooks are converted from

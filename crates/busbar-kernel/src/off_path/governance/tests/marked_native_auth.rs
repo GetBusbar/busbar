@@ -72,7 +72,9 @@ fn providers() -> IdentityProviders {
 /// A dropped-in native image (bound to its archive) whose schema carries `annotation`.
 fn image(annotation: Option<&str>) -> NativeAuthImage {
     let schema = match annotation {
-        Some(format) => format!(r#"{{"type":"object","{FORMAT_ANNOTATION}":"{format}"}}"#),
+        Some(format) => format!(
+            r#"{{"type":"object","{FORMAT_ANNOTATION}":"{format}","{DOMAIN_ANNOTATION}":[{{"pointer":"/tenant","required":false}}]}}"#
+        ),
         None => r#"{"type":"object"}"#.to_owned(),
     };
     NativeAuthImage {
