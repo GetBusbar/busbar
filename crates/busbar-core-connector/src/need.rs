@@ -1101,6 +1101,17 @@ where
         self.directory.apply(cx, n, res).await
     }
 
+    async fn child(
+        &self,
+        cx: &Caller<'_>,
+        payload: &[u8],
+        res: &mut NeedOut<'_>,
+    ) -> Result<(), NeedErr> {
+        let answer = child_answer(cx, payload).await?;
+        res.set(u64::from(answer.status), 0);
+        res.put0(&answer.body)
+    }
+
     fn release(&self, cx: &Caller<'_>) {
         // Close (non-reusably) every conn this chain still holds, and only those.
         drop(self.table.release(cx.instance, cx.chain));
