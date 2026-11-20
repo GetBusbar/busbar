@@ -140,7 +140,7 @@ fn barrier(node: &Node, tag: &str) {
 }
 
 /// The refusal's `Retry-After`: whole seconds, at least one, never past the window's roll.
-fn retry_after_within_the_day(refused: &Reply) -> u64 {
+fn retry_after_within_the_day(refused: &Reply, sent: u64, answered: u64) -> u64 {
     let header = refused.header("retry-after").unwrap_or_else(|| {
         panic!(
             "a windowed refusal states Retry-After: {:?}",
@@ -154,7 +154,29 @@ fn retry_after_within_the_day(refused: &Reply) -> u64 {
         (1..=DAY_SECS).contains(&seconds),
         "Retry-After waits for the day window's roll, no longer: {seconds}"
     );
+    // Exact: the `day` window rolls at the next UTC midnight, so the wait is the whole seconds
+    // from the request's own second to that midnight. The request was made between `sent` and
+    // `answered`, so the wait lies between the figure at `answered` and the figure at `sent`.
+    // Across a midnight inside that span the two figures straddle a roll: only the range holds.
+    let to_roll = |unix: u64| DAY_SECS - unix % DAY_SECS;
+    if sent / DAY_SECS == answered / DAY_SECS {
+        assert!(
+            (to_roll(answered)..=to_roll(sent)).contains(&seconds),
+            "Retry-After is the seconds to the UTC-midnight roll: {seconds} not within {}..={} \
+             (sent {sent}, answered {answered})",
+            to_roll(answered),
+            to_roll(sent)
+        );
+    }
     seconds
+}
+
+/// Whole seconds since the Unix epoch now.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after the epoch")
+        .as_secs()
 }
 
 /// The shared tail of a windowed cap: `served` calls were made and charged; the next is refused
@@ -172,7 +194,9 @@ fn refused_before_dispatch(node: &Node, upstream: &Scripted, key: &Key, served: 
         "the served calls' exact price: {before:?}"
     );
 
+    let sent = unix_now();
     let refused = post_json(node.data, "/v1/chat/completions", &key.token, &chat());
+    let answered = unix_now();
 
     assert_eq!(refused.status, 429, "over the cap: {}", refused.text());
     assert!(
@@ -180,7 +204,7 @@ fn refused_before_dispatch(node: &Node, upstream: &Scripted, key: &Key, served: 
         "the refusal names the bucket `{bucket}`: {}",
         refused.text()
     );
-    retry_after_within_the_day(&refused);
+    retry_after_within_the_day(&refused, sent, answered);
     assert_eq!(
         upstream.posts("chat/completions") as u64,
         served,

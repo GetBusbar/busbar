@@ -217,3 +217,68 @@ fn upgrade_name_and_leftover_remain_funded_after_callback_returns() {
     drop(bytes);
     assert_eq!(account.used(), (0, 0));
 }
+
+// ---- the idle release (owner's ruling: keep while active, release when idle) ----
+
+/// Between answers the output buffer is kept (the next answer reuses it); at the idle point it goes:
+/// the block wiped before it is freed, then its whole charge, and the next answer makes one again.
+#[test]
+fn output_release_idle_frees_the_kept_block_wiped_and_returns_its_whole_charge() {
+    let account = ProcessAdmission::with_limits(2, 1 << 20, 512);
+    let source = account.connection_storage(AdmissionClass::Data);
+    let mut out = Output::new(&source).expect("owner");
+    out.append(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+        .expect("answer");
+    out.clear();
+    assert!(out.is_made(), "an emptied block is kept between answers");
+    assert_eq!(account.used().1, OUTPUT_MIN, "and stays charged");
+    let block = out.allocation().expect("block");
+    let (pointer, len) = (block.as_ptr(), block.len());
+    let (released, wiped, _) = crate::support::observe_wipe(pointer, len, || out.release_idle());
+    assert_eq!(released, Ok(()));
+    assert_eq!(wiped, Some(true), "the freed block was all zero");
+    assert!(!out.is_made(), "no block while idle");
+    assert_eq!(account.used(), (0, 0), "the whole charge went with it");
+    // The next answer makes its block again, charged first.
+    let next = out.append(b"again").expect("the next answer");
+    assert_eq!(out.unwritten(next), b"again");
+    assert_eq!(account.used().1, OUTPUT_MIN);
+}
+
+/// An idle release never cuts an answer: a buffer that still holds bytes is kept whole.
+#[test]
+fn output_release_idle_with_bytes_held_keeps_them_and_their_charge() {
+    let account = ProcessAdmission::with_limits(2, 1 << 20, 512);
+    let source = account.connection_storage(AdmissionClass::Data);
+    let mut out = Output::new(&source).expect("owner");
+    let held = out.append(b"unwritten").expect("held");
+    assert_eq!(out.release_idle(), Err(Held));
+    assert_eq!(out.unwritten(held), b"unwritten");
+    assert_eq!(account.used().1, OUTPUT_MIN);
+    // Never made: nothing to let go, nothing charged.
+    let mut fresh = Output::new(&source).expect("owner");
+    assert_eq!(fresh.release_idle(), Ok(()));
+    assert!(!fresh.is_made());
+}
+
+/// The session's action array: kept emptied between answers, let go with its charge at the idle
+/// point, and refused while it holds actions.
+#[test]
+fn items_release_idle_frees_an_emptied_array_and_its_charge_and_keeps_a_full_one() {
+    let account = ProcessAdmission::with_limits(2, 1 << 20, 512);
+    let source = account.connection_storage(AdmissionClass::Data);
+    let mut items: Items<u64> = Items::new(&source).expect("owner");
+    for n in 0..3 {
+        items.push(n).expect("an item");
+    }
+    assert_eq!(items.release_idle(), Err(Held), "items still held");
+    assert_eq!(items.as_slice(), &[0, 1, 2]);
+    items.clear();
+    let charged = account.used();
+    assert_eq!(charged.1, items.capacity() * std::mem::size_of::<u64>());
+    assert_eq!(items.release_idle(), Ok(()));
+    assert_eq!(items.capacity(), 0, "the array is gone");
+    assert_eq!(account.used(), (0, 0), "with its charge");
+    items.push(7).expect("made again");
+    assert_eq!(items.as_slice(), &[7]);
+}

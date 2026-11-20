@@ -142,7 +142,7 @@ impl std::fmt::Debug for Name {
 const OUTPUT_KEPT: usize = 4 * 16 * 1024;
 
 /// The smallest output buffer made: a response head and a small body piece fit without a second growth.
-const OUTPUT_MIN: usize = 1024;
+pub(super) const OUTPUT_MIN: usize = 1024;
 
 /// Where one WRITE's or WIRE_PART's bytes are in the session's output buffer: two offsets counted from the
 /// buffer's last clear, never a pointer into it.

@@ -1257,20 +1257,22 @@ pub(crate) fn classify_against(
         .iter()
         .filter(|row| row.manifest.kind == "plane" && !known.iter().any(|name| row.is_module(name)))
     {
+        // Every admitted plane image this process did not register at start is judged, whatever
+        // names it: a MIN-3 image is named by its stamp and carries no door Statement, so gating on
+        // a Statement would let a first section of a dropped-in native plane escape the restart
+        // refusal.
         let image = row.archive_sha256.clone().unwrap_or_default();
-        if let Ok(Some(_)) = row.candidate() {
-            let instance = match row.manifest.alias.as_str() {
-                "" => row.manifest.name.clone(),
-                alias => alias.to_owned(),
-            };
-            push(
-                ItemKind::Section,
-                vec![instance],
-                &row.manifest.name,
-                &image,
-                &Standing::Unregistered,
-            );
-        }
+        let instance = match row.manifest.alias.as_str() {
+            "" => row.manifest.name.clone(),
+            alias => alias.to_owned(),
+        };
+        push(
+            ItemKind::Section,
+            vec![instance],
+            &row.manifest.name,
+            &image,
+            &Standing::Unregistered,
+        );
     }
     items
 }

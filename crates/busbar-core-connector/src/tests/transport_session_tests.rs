@@ -3813,3 +3813,250 @@ async fn a_reset_stream_s_late_body_does_not_close_the_window_of_an_accepted_con
         "{given:?}"
     );
 }
+
+// ---- THE IDLE POINT (owner's ruling: keep while active, release when idle) ----
+
+/// A kept-alive connection answered one request, then read nothing for a whole housekeeping tick:
+/// at the idle point the session lets go of the answer storage the request made (its output block,
+/// wiped, and its action array), not only of a read block.
+#[test]
+fn a_kept_alive_connection_gone_idle_lets_its_answer_storage_go() {
+    use futures::FutureExt;
+    use tokio::io::AsyncReadExt as _;
+    let runtime = custody_runtime();
+    let _entered = runtime.enter();
+    let waker = futures::task::noop_waker();
+    let mut cx = std::task::Context::from_waker(&waker);
+    let parts = accept_parts(answer_kept_alive);
+    let holders = Arc::clone(&parts.holders);
+    let (mut driven, mut kept) = parts.task(accepted_ledger());
+    assert!(driven.as_mut().poll(&mut cx).is_pending());
+    // A small request: it fits the task's own room, so no read block is made.
+    kept.peer
+        .write_all(&request_of(64))
+        .now_or_never()
+        .expect("room in the pipe")
+        .expect("written");
+    assert!(driven.as_mut().poll(&mut cx).is_pending());
+    let mut answer = [0u8; 256];
+    let got = kept
+        .peer
+        .read(&mut answer)
+        .now_or_never()
+        .expect("answered")
+        .expect("read");
+    assert_eq!(&answer[..got], HEALTHZ_RESPONSE);
+    assert_eq!(
+        holders.len(),
+        1,
+        "a connection that read bytes is walked, block or none"
+    );
+    let active = crate::support::held_bytes();
+    assert_eq!(holders.walk(), 0, "a tick that saw bytes keeps everything");
+    assert!(driven.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(crate::support::held_bytes(), active, "kept while active");
+    assert_eq!(holders.walk(), 1, "a tick that saw none asks");
+    assert!(driven.as_mut().poll(&mut cx).is_pending());
+    let freed = active - crate::support::held_bytes();
+    let answer_storage =
+        isize::try_from(storage::OUTPUT_MIN + std::mem::size_of::<Act>()).unwrap_or(isize::MAX);
+    assert!(
+        freed >= answer_storage,
+        "the idle point let go of {freed} bytes; the output block and the action array are \
+         {answer_storage}"
+    );
+    assert!(
+        holders.is_empty(),
+        "out of the tick's list until bytes arrive again"
+    );
+    // Served again: the storage is made again by the next answer.
+    kept.peer
+        .write_all(&request_of(64))
+        .now_or_never()
+        .expect("room in the pipe")
+        .expect("written");
+    assert!(driven.as_mut().poll(&mut cx).is_pending());
+    let got = kept
+        .peer
+        .read(&mut answer)
+        .now_or_never()
+        .expect("answered again")
+        .expect("read");
+    assert_eq!(&answer[..got], HEALTHZ_RESPONSE);
+    assert_eq!(holders.len(), 1, "walked again");
+    drop((driven, kept));
+}
+
+/// THE LANES ARE MADE AT FIRST USE AND LET GO WHEN IDLE: an accepted connection's lanes to core
+/// hold no channel until its first stream item; they serve the request; at the idle point the
+/// session lets its ends go, core's ends follow, and the transport that stated D_IDLE is told once
+/// (E_IDLE on stream 0). The next request makes the lanes again.
+#[tokio::test]
+async fn the_lanes_are_made_at_first_use_and_let_go_at_the_idle_point_with_one_idle_notice() {
+    use busbar_contract::response_delivery::DeliveryTerminal;
+    use busbar_plugin_abi::transport::E_IDLE;
+    let mut s = scripted(Box::new(serving), None, false);
+    if let Some(Backend::Script(script)) = s.conn.backend.as_mut() {
+        script.idle_notice = true;
+    }
+    let (mut core, session_lanes) = lanes();
+    assert!(!core.is_made(), "nothing made at accept");
+    let mut r = rig();
+    r.wiring.lanes = session_lanes;
+    let holders = Arc::new(ReadHolders::default());
+    r.wiring.read_holders = Some(Arc::clone(&holders));
+    let (mut peer, server) = tokio::io::duplex(64);
+    let close = r.close;
+    let log = Arc::clone(&s.seen);
+    let idle_notices = move || {
+        seen(&log)
+            .iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    Seen::Emit {
+                        stream: 0,
+                        piece: E_IDLE,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    let body = async move {
+        peer.write_all(b"open").await.unwrap();
+        assert_eq!(core.next_input().await, Some(head(1)));
+        assert!(core.is_made(), "made by the first stream item");
+        let key = response_key(1);
+        let (admitted, acknowledged) = oneshot::channel();
+        core.registrations()
+            .expect("made")
+            .send(RegisterResponse { key, admitted })
+            .await
+            .unwrap();
+        let handles = acknowledged.await.unwrap().unwrap();
+        let (pieces, receiver) = mpsc::channel(1);
+        core.feeds()
+            .expect("made")
+            .send(Feed {
+                stream: 1,
+                pieces: receiver,
+                opened: None,
+            })
+            .await
+            .unwrap();
+        pieces.send(piece(E_HEAD, b"head")).await.unwrap();
+        read_exactly(&mut peer, b"H").await;
+        handles.release.freeze(key, 1).unwrap();
+        handles.release.publish(key, 1).unwrap();
+        pieces.send(piece(E_END, b"")).await.unwrap();
+        handles.input.producer_ended();
+        read_exactly(&mut peer, b"E").await;
+        let snapshot = handles.watch.terminal().await;
+        assert_eq!(snapshot.terminal, Some(DeliveryTerminal::Complete));
+        drop(pieces);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(idle_notices(), 0, "never while active");
+        // Two ticks: the first saw bytes, the second saw none.
+        assert_eq!(holders.walk(), 0);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(holders.walk(), 1);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), core.next_input())
+                .await
+                .is_err(),
+            "the lanes went with the idle point: no item, and the session goes on"
+        );
+        assert!(!core.is_made(), "core's ends went with the session's");
+        assert_eq!(idle_notices(), 1, "the transport is told once");
+        // More quiet ticks: the same idle spell, nothing more is sent.
+        holders.walk();
+        holders.walk();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(idle_notices(), 1, "once per idle spell");
+        // The next request makes the lanes again.
+        peer.write_all(b"open").await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), core.next_input())
+                .await
+                .expect("the next request reaches core"),
+            Some(head(1))
+        );
+        assert!(core.is_made());
+        close.send(CR_NORMAL).unwrap();
+        (peer, core)
+    };
+    let (outcome, _kept) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(Box::pin(drive(s.conn, Vec::new(), server, r.wiring)), body)
+    })
+    .await
+    .expect("the session runs through its idle point");
+    assert!(
+        matches!(outcome, Outcome::CoreClosed(CR_NORMAL)),
+        "{outcome:?}"
+    );
+    assert!(s.charges.lock().unwrap().is_empty(), "nothing charged");
+}
+
+/// The idle notice goes only to an image that stated D_IDLE, and its answer carries no record: one
+/// that writes is FAULT BadRecords (the instance charged, the session ended).
+#[tokio::test]
+async fn the_idle_notice_goes_only_to_an_image_that_stated_d_idle_and_takes_no_record() {
+    use busbar_plugin_abi::transport::E_IDLE;
+    for takes in [false, true] {
+        let mut s = scripted(
+            Box::new(|call: &Seen| match call {
+                Seen::Emit { piece: E_IDLE, .. } => vec![Out::Write(b"no")],
+                _ => Vec::new(),
+            }),
+            None,
+            false,
+        );
+        if let Some(Backend::Script(script)) = s.conn.backend.as_mut() {
+            script.idle_notice = takes;
+        }
+        let mut r = rig();
+        let holders = Arc::new(ReadHolders::default());
+        r.wiring.read_holders = Some(Arc::clone(&holders));
+        let (mut peer, server) = tokio::io::duplex(64);
+        let close = r.close;
+        let body = async move {
+            peer.write_all(b"x").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            holders.walk();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            holders.walk();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let _ = close.send(CR_NORMAL);
+            peer
+        };
+        let (outcome, _peer) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(Box::pin(drive(s.conn, Vec::new(), server, r.wiring)), body)
+        })
+        .await
+        .expect("the session ends");
+        let notices = seen(&s.seen)
+            .iter()
+            .filter(|call| matches!(call, Seen::Emit { piece: E_IDLE, .. }))
+            .count();
+        if takes {
+            assert_eq!(notices, 1);
+            assert!(
+                matches!(outcome, Outcome::Ended(Ended::Fault(GRAMMAR))),
+                "{outcome:?}"
+            );
+            assert_eq!(*s.charges.lock().unwrap(), vec![GRAMMAR]);
+        } else {
+            assert_eq!(
+                notices, 0,
+                "an image that did not state D_IDLE is never sent it"
+            );
+            assert!(
+                matches!(outcome, Outcome::CoreClosed(CR_NORMAL)),
+                "{outcome:?}"
+            );
+            assert!(s.charges.lock().unwrap().is_empty());
+        }
+    }
+}
