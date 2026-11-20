@@ -36,6 +36,25 @@ pub enum CustodyDenied {
     Unavailable,
     Denied,
 }
+
+/// A kernel-internal resolve's refusal ([`Custody::resolve_ref_reasoned`]): the denial and, when the secret
+/// source itself answered REFUSED or FAILED, that answer's kind and its scrubbed, value-free text (the host
+/// passes a secret plugin's refusal text through unchanged, `busbar_contract::secret::SecretRefused`). It
+/// never reaches a plugin: a plugin-facing resolve keeps only [`Self::denied`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceRefusal {
+    pub denied: CustodyDenied,
+    pub reason: Option<busbar_contract::secret::SecretRefused>,
+}
+
+impl From<CustodyDenied> for SourceRefusal {
+    fn from(denied: CustodyDenied) -> Self {
+        Self {
+            denied,
+            reason: None,
+        }
+    }
+}
 /// SECRET Needs (by handle) and every secret the kernel itself needs (mTLS certs, upstream keys).
 /// 1. Resolve `handle` in `bindings.secret(who.instance, handle)` (§12.7). None => ForeignHandle, audited
 ///    `secret_handle_foreign` with the instance's kind and configured name (§12.20 attribution rule) (C-SECRET-FOREIGN).
@@ -491,7 +510,11 @@ impl<H: CustodyHost> Custody<H> {
             mono_ns: crate::store::monotonic_ns(),
         };
         let seeded = lock(&self.seeds).get(&key.instance).cloned();
-        let resolved = self.resolved(cx, &binding, seeded.as_deref()).await?;
+        // Plugin-facing: the denial only, never the source's text (step 4).
+        let resolved = self
+            .resolved(cx, &binding, seeded.as_deref())
+            .await
+            .map_err(|refusal| refusal.denied)?;
         let mut values: Vec<&[u8]> = Vec::with_capacity(1 + resolved.fills.len());
         values.push(resolved.value.as_slice());
         values.extend(resolved.fills.iter().map(|fill| fill.as_slice()));
@@ -523,14 +546,29 @@ impl<H: CustodyHost> Custody<H> {
         Ok(held)
     }
 
+    /// [`SecretCustody::resolve_ref`] for a kernel-internal reader that reports why a reference did not
+    /// resolve (a boot refusal names the source's own reason): the same resolve and source-level cache, and
+    /// the refusal keeps the source's value-free answer ([`SourceRefusal`]). Never handed to a plugin.
+    pub async fn resolve_ref_reasoned(
+        &self,
+        cx: CallCx,
+        r: &SecretRef,
+    ) -> Result<Leased, SourceRefusal> {
+        let resolved = self.resolved(cx, r, None).await?;
+        Ok(Leased {
+            value: SecureVec::from(resolved.value.as_slice()),
+            until: resolved.until,
+        })
+    }
+
     async fn resolved(
         &self,
         cx: CallCx,
         binding: &SecretRef,
         seeded: Option<&RoundValues>,
-    ) -> Result<Resolved, CustodyDenied> {
+    ) -> Result<Resolved, SourceRefusal> {
         match binding {
-            SecretRef::None => Err(CustodyDenied::NotFound),
+            SecretRef::None => Err(CustodyDenied::NotFound.into()),
             SecretRef::Source(source) => {
                 let held = self.fetch(cx, source, seeded).await?;
                 Ok(Resolved {
@@ -551,13 +589,13 @@ impl<H: CustodyHost> Custody<H> {
         cx: CallCx,
         source: &SourceReference,
         seeded: Option<&RoundValues>,
-    ) -> Result<Held, CustodyDenied> {
+    ) -> Result<Held, SourceRefusal> {
         let target = self
             .host
             .source(&source.module)
             .ok_or(CustodyDenied::NoSuchSecretSource)?;
         if holds(&cx.stack, target.instance) {
-            return Err(CustodyDenied::Cycle);
+            return Err(CustodyDenied::Cycle.into());
         }
         let encoded = source
             .settings
@@ -595,7 +633,7 @@ impl<H: CustodyHost> Custody<H> {
         cx: CallCx,
         template: &SecretRef,
         seeded: Option<&RoundValues>,
-    ) -> Result<Resolved, CustodyDenied> {
+    ) -> Result<Resolved, SourceRefusal> {
         let wanted = {
             let wanted = RefCell::new(Vec::new());
             let asked = |fill: &SecretRef| -> Result<Secret<String>, CustodyDenied> {
@@ -676,11 +714,9 @@ impl<H: CustodyHost> SecretCustody for Custody<H> {
         r: &'a SecretRef,
     ) -> BoxFut<'a, Result<Leased, CustodyDenied>> {
         Box::pin(async move {
-            let resolved = self.resolved(cx, r, None).await?;
-            Ok(Leased {
-                value: SecureVec::from(resolved.value.as_slice()),
-                until: resolved.until,
-            })
+            self.resolve_ref_reasoned(cx, r)
+                .await
+                .map_err(|refusal| refusal.denied)
         })
     }
 
@@ -740,12 +776,41 @@ fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
     }
 }
 
-/// Every refusal maps to a variant with no text (step 4): nothing names the source.
-fn denied(error: PortError) -> CustodyDenied {
+/// Every refusal maps to a variant with no text (step 4): nothing names the source to a plugin. A REFUSED or
+/// FAILED answer also keeps its kind and its text, already scrubbed by the secret adapter and value-free by
+/// the secret contract, for a kernel-internal reader only ([`SourceRefusal`]); a call fault keeps none.
+fn denied(error: PortError) -> SourceRefusal {
+    use busbar_contract::secret::codes::{
+        ERROR_KIND_DENIED, ERROR_KIND_INTERNAL, ERROR_KIND_INVALID, ERROR_KIND_NOT_FOUND,
+    };
+    use busbar_plugin_abi::fail::refused::{R_CONFIG, R_DENIED, R_INVALID};
+    let reason = |error_kind: u32, text: Box<str>| {
+        Some(busbar_contract::secret::SecretRefused {
+            error_kind,
+            text: text.into_string(),
+        })
+    };
     match error {
-        PortError::Refused { code, .. } if code == R_NOT_FOUND => CustodyDenied::NotFound,
-        PortError::Refused { .. } => CustodyDenied::Denied,
-        PortError::Failed { .. } | PortError::Call(_) => CustodyDenied::Unavailable,
+        PortError::Refused { code, text, .. } if code == R_NOT_FOUND => SourceRefusal {
+            denied: CustodyDenied::NotFound,
+            reason: reason(ERROR_KIND_NOT_FOUND, text),
+        },
+        PortError::Refused { code, text, .. } => SourceRefusal {
+            denied: CustodyDenied::Denied,
+            reason: reason(
+                match code {
+                    R_DENIED => ERROR_KIND_DENIED,
+                    R_INVALID | R_CONFIG => ERROR_KIND_INVALID,
+                    _ => ERROR_KIND_INTERNAL,
+                },
+                text,
+            ),
+        },
+        PortError::Failed { text, .. } => SourceRefusal {
+            denied: CustodyDenied::Unavailable,
+            reason: reason(ERROR_KIND_INTERNAL, text),
+        },
+        PortError::Call(_) => CustodyDenied::Unavailable.into(),
     }
 }
 

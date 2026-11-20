@@ -13,7 +13,7 @@ use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::custody::{
     Custody, CustodyDenied, CustodyEvent, CustodyHost, CustodyKey, HeldView, Leased, RoundValues,
-    SecretCustody, SecretSource,
+    SecretCustody, SecretSource, SourceRefusal,
 };
 use busbar_kernel::plugin_config::{ConfigBinder, RefSource};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
@@ -142,7 +142,8 @@ impl BootSecrets {
 
     /// One reference, resolved for a synchronous reader: dispatched onto `runtime` (the owned I/O executor, which
     /// progresses even when the reader runs on a current-thread runtime) and awaited up to the core secret
-    /// deadline. A refusal names no source and carries no value.
+    /// deadline. A refusal carries no value: it is the source's own value-free answer (its kind and text, as
+    /// `SecretRefused` passes them through) when the source answered, else a fixed text.
     pub(crate) fn resolve_blocking(
         self: &Arc<Self>,
         runtime: &tokio::runtime::Handle,
@@ -156,7 +157,7 @@ impl BootSecrets {
         let prefix = Arc::clone(self);
         let task = runtime.spawn(async move {
             let result = prefix
-                .resolve_ref(mono_ns, super::min3_boot::CORE_SECRET_DEADLINE, &reference)
+                .resolve_reasoned(mono_ns, super::min3_boot::CORE_SECRET_DEADLINE, &reference)
                 .await;
             let _ = send.send(result);
         });
@@ -164,6 +165,11 @@ impl BootSecrets {
         task.abort();
         match result {
             Ok(Ok(value)) => Ok(busbar_contract::redacted::Secret::new(value.into_vec())),
+            // The source's own value-free answer, passed through unchanged (SecretRefused).
+            Ok(Err(SourceRefusal {
+                reason: Some(reason),
+                ..
+            })) => Err(reason),
             _ => Err(busbar_kernel::config::secret::SecretRefused {
                 error_kind: busbar_contract::secret::codes::ERROR_KIND_INTERNAL,
                 text: "the configured secret source did not resolve".to_owned(),
@@ -243,6 +249,19 @@ impl BootSecrets {
         timeout: std::time::Duration,
         reference: &SecretRef,
     ) -> Result<SecureVec, CustodyDenied> {
+        self.resolve_reasoned(mono_ns, timeout, reference)
+            .await
+            .map_err(|refusal| refusal.denied)
+    }
+
+    /// [`Self::resolve_ref`], keeping the secret source's own value-free refusal ([`SourceRefusal`]) for a
+    /// boot reader that names why a reference did not resolve.
+    pub(crate) async fn resolve_reasoned(
+        &self,
+        mono_ns: u64,
+        timeout: std::time::Duration,
+        reference: &SecretRef,
+    ) -> Result<SecureVec, SourceRefusal> {
         let cx = CallCx {
             deadline: busbar_contract::mono_instant::instant_at(mono_ns) + timeout,
             request_id: 0,
@@ -250,7 +269,7 @@ impl BootSecrets {
             mono_ns,
         };
         self.custody
-            .resolve_ref(cx, reference)
+            .resolve_ref_reasoned(cx, reference)
             .await
             .map(|leased| leased.value)
     }
