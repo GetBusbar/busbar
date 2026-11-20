@@ -204,7 +204,10 @@ fn refused(case: &str, outcome: Start) -> String {
 
 fn contains_all(case: &str, log: &str, wants: &[&str]) {
     for want in wants {
-        assert!(log.contains(want), "{case}: the refusal names `{want}`:\n{log}");
+        assert!(
+            log.contains(want),
+            "{case}: the refusal names `{want}`:\n{log}"
+        );
     }
 }
 
@@ -262,7 +265,11 @@ fn c26_a_network_exposed_admin_listen_without_admin_tls_client_ca_refuses_to_boo
     contains_all(
         "C26",
         &log,
-        &["BUSBAR-3130", names_the_bind.as_str(), "admin_tls.client_ca"],
+        &[
+            "BUSBAR-3130",
+            names_the_bind.as_str(),
+            "admin_tls.client_ca",
+        ],
     );
     assert!(
         nothing_listens(admin) && nothing_listens(data),
@@ -765,8 +772,9 @@ fn c24_an_image_below_plugins_min_versions_is_refused() {
         "a boot naming an image below plugins.min_versions",
         start(&dir, &below, "node"),
     );
-    let not_admitted =
-        format!("\"{file}\" (kind auth) was not admitted: below its version floor (anti-downgrade)");
+    let not_admitted = format!(
+        "\"{file}\" (kind auth) was not admitted: below its version floor (anti-downgrade)"
+    );
     contains_all("C24 min_versions", &log, &[not_admitted.as_str()]);
     let _ = std::fs::remove_dir_all(&dir);
 }
