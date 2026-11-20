@@ -266,6 +266,10 @@ where
     busbar_core_admin::install();
     // The operator credential's binding, installed as the production boot installs it.
     busbar_kernel::preflight::install_operator(root::auth_bindings::operator_binding());
+    // A present rate card is judged against the billable classes the admitted plane images
+    // declare, as `main.rs` (`register_root`) installs it: the fixture boots only a card
+    // production accepts.
+    busbar_kernel::config_validate::install_declared_units(root::migrate::declared_units);
     root::connector::install_io_reactor();
 
     let library = root::test_plugins::application_store_library();
@@ -761,22 +765,74 @@ const POOL: &str = "fixture";
 /// flat fee.
 fn plane_card() -> RateCard {
     RateCard {
-        lanes: serde_json::json!({ MODEL: {
-            "units": {
-                "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000,
-                "search_units": 0, "classifications": 0, "web_fetch_requests": 0,
-                "unitemized_tokens": 0, "images": 0, "audio_ms": 0,
-                "guardrail_automated_reasoning_policies": 0,
-                "guardrail_automated_reasoning_policy_units": 0,
-                "guardrail_content_policy_image_units": 0, "guardrail_content_policy_units": 0,
-                "guardrail_contextual_grounding_policy_units": 0,
-                "guardrail_sensitive_information_policy_free_units": 0,
-                "guardrail_sensitive_information_policy_units": 0,
-                "guardrail_topic_policy_units": 0, "guardrail_word_policy_units": 0,
-            },
-        } }),
+        lanes: serde_json::json!({ MODEL: { "units": llm_lane_units(2000, 8000, 0, 2000) } }),
         per_request_fee: 0,
     }
+}
+
+/// The billable classes the linked LLM plane image declares beyond the four token classes. A
+/// present card is the whole card (`config_validate::judge_declared_units`, installed by the
+/// fixture as `main.rs` installs it): a lane silent on any of them is refused at boot.
+const LLM_DECLARED_EXTRA_CLASSES: &[&str] = &[
+    "search_units",
+    "classifications",
+    "web_fetch_requests",
+    "unitemized_tokens",
+    "images",
+    "audio_ms",
+    "guardrail_automated_reasoning_policies",
+    "guardrail_automated_reasoning_policy_units",
+    "guardrail_content_policy_image_units",
+    "guardrail_content_policy_units",
+    "guardrail_contextual_grounding_policy_units",
+    "guardrail_sensitive_information_policy_free_units",
+    "guardrail_sensitive_information_policy_units",
+    "guardrail_topic_policy_units",
+    "guardrail_word_policy_units",
+    "cache_write_30m",
+    "cache_write_12h",
+    "code_execution_requests",
+    "image_tool_uncached_text_input_tokens",
+    "image_tool_cached_text_input_tokens",
+    "image_tool_text_input_cache_unknown_tokens",
+    "image_tool_uncached_image_input_tokens",
+    "image_tool_cached_image_input_tokens",
+    "image_tool_image_input_cache_unknown_tokens",
+    "image_tool_uncached_input_tokens",
+    "image_tool_cached_input_tokens",
+    "image_tool_input_cache_unknown_tokens",
+    "image_tool_text_output_tokens",
+    "image_tool_image_output_tokens",
+    "image_tool_output_tokens",
+    "image_generation_completed_calls",
+    "code_interpreter_completed_calls",
+    "hosted_shell_completed_calls",
+    "characters",
+    "interactions_flex_input_tokens",
+    "interactions_flex_output_tokens",
+    "interactions_flex_cache_read_tokens",
+    "interactions_priority_input_tokens",
+    "interactions_priority_output_tokens",
+    "interactions_priority_cache_read_tokens",
+];
+
+/// One whole `units:` entry of an llm lane, as production accepts it: the four token classes at
+/// the stated prices and every other class the plane declares stated explicitly free (0).
+pub(crate) fn llm_lane_units(
+    input: i64,
+    output: i64,
+    cache_read: i64,
+    cache_write: i64,
+) -> serde_json::Value {
+    let mut units = serde_json::Map::new();
+    units.insert("input".into(), input.into());
+    units.insert("output".into(), output.into());
+    units.insert("cache_read".into(), cache_read.into());
+    units.insert("cache_write".into(), cache_write.into());
+    for class in LLM_DECLARED_EXTRA_CLASSES {
+        units.insert((*class).into(), 0.into());
+    }
+    serde_json::Value::Object(units)
 }
 
 /// One configured instance of the linked LLM plane (OpenAI dialect), its block under its root term
@@ -844,9 +900,15 @@ pub(crate) async fn with_native_fixture_serving<F, Fut>(
         card,
         model,
         upstream,
+        // `keys` on the data chain needs an admin credential that can mint (BUSBAR-3115): the
+        // first-party operator credential, named in `auth.admin_auth` with its 1.6 settings.
         &format!(
-            "auth:\n  chain: [keys]\n  signing_key: {{ file: {:?} }}\n",
-            signing_key.display().to_string()
+            "identity-providers:\n  {operator}: {{ module: {operator}, settings: {{ sha256: \
+             {digest:?} }} }}\nauth:\n  chain: [keys]\n  admin_auth: [{operator}]\n  \
+             signing_key: {{ file: {key:?} }}\n",
+            operator = busbar_kernel::test_hooks::operator::PROVIDER,
+            digest = busbar_kernel::test_hooks::operator::SETTINGS_SHA256,
+            key = signing_key.display().to_string()
         ),
         "",
     );

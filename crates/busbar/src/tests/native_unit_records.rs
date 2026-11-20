@@ -24,7 +24,9 @@
 
 use super::*;
 
-use crate::native_listener_fixture::{with_native_fixture_serving, NativeFixture, RateCard};
+use crate::native_listener_fixture::{
+    llm_lane_units, with_native_fixture_serving, NativeFixture, RateCard,
+};
 use crate::root::units_admin::{AuditView, NodeAudit};
 use busbar_contract::caps::{Abort, Outcome, ReasonCode};
 use busbar_kernel_audit::AuditRecord;
@@ -62,30 +64,45 @@ fn sealed_for<'a>(
         .collect()
 }
 
-/// Pulse the node until no native unit is installed; panics if it never empties.
+/// Pulse the node until no native unit is installed and its terminal book is empty; panics if
+/// it never empties. The served seats' own ticks pulse it too.
 async fn retire_all(fixture: &NativeFixture) {
     let mut cursor = None;
     for _ in 0..PULSES {
-        if fixture.node.native_pending() == 0 {
+        if fixture.node.native_pending() == 0 && fixture.node.terminal_pending() == 0 {
             return;
         }
         fixture.node.drive_native(&mut cursor).await;
-        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     panic!(
-        "{} native units never retired in {PULSES} pulses",
-        fixture.node.native_pending()
+        "the units never retired in {PULSES} pulses: {} installed, {} in the terminal book",
+        fixture.node.native_pending(),
+        fixture.node.terminal_pending()
     );
 }
 
+/// The chain once a unit's record had its bound to land (`before` is the length it grows from):
+/// then a settle, so a second record cannot hide behind the first.
+async fn chain_after(fixture: &NativeFixture, before: usize) -> Vec<AuditRecord> {
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while chain(fixture).len() <= before {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    chain(fixture)
+}
+
 /// The one record sealed for `request_id`, asserted unique and contiguous on the chain.
-fn exactly_one(
+async fn exactly_one(
     fixture: &NativeFixture,
     before: usize,
     request_id: &str,
     case: &str,
 ) -> AuditRecord {
-    let records = chain(fixture);
+    let records = chain_after(fixture, before).await;
     assert_eq!(
         records.len(),
         before + 1,
@@ -236,7 +253,7 @@ async fn served(fixture: &NativeFixture, addr: std::net::SocketAddr, key: &str) 
     let id = request_id(&response);
     response.bytes().await.expect("the whole answer reads");
     retire_all(fixture).await;
-    let record = exactly_one(fixture, before, &id, "served");
+    let record = exactly_one(fixture, before, &id, "served").await;
     assert_eq!(record.outcome.unit_end, Outcome::Completed);
     let billing = record
         .unit
@@ -264,7 +281,7 @@ async fn failed_upstream(fixture: &NativeFixture, addr: std::net::SocketAddr, ke
     let id = request_id(&response);
     let _ = response.bytes().await;
     retire_all(fixture).await;
-    let record = exactly_one(fixture, before, &id, "failed upstream");
+    let record = exactly_one(fixture, before, &id, "failed upstream").await;
     assert!(
         !matches!(record.outcome.unit_end, Outcome::Completed),
         "a failed unit's record says it failed: {:?}",
@@ -288,7 +305,7 @@ async fn client_gone(fixture: &NativeFixture, addr: std::net::SocketAddr, key: &
         .expect("the stream carries its first event");
     drop(response);
     retire_all(fixture).await;
-    let record = exactly_one(fixture, before, &id, "client gone");
+    let record = exactly_one(fixture, before, &id, "client gone").await;
     assert_eq!(
         record.outcome.unit_end,
         Outcome::Aborted(Abort::Kernel {
@@ -356,7 +373,7 @@ async fn seals_exactly_one_record() {
     let mode = Arc::new(std::sync::Mutex::new(Upstream::Answer));
     let (url, upstream_task) = upstream(Arc::clone(&mode)).await;
     let card = RateCard {
-        lanes: serde_json::json!({ MODEL: { "units": { "input": 1, "output": 1, "cache_read": 0, "cache_write": 1 } } }),
+        lanes: serde_json::json!({ MODEL: { "units": llm_lane_units(1, 1, 0, 1) } }),
         per_request_fee: PER_REQUEST_FEE,
     };
     with_native_fixture_serving(card, MODEL, &url, |fixture| async move {
