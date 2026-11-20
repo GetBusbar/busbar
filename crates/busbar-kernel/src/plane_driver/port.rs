@@ -691,6 +691,13 @@ impl PortDriver {
         session_ceiling_secs(self.port.as_ref())
     }
 
+    /// D_RETAIN_MAX: how many LK_RETAIN records core keeps for this instance; `0` = the plane states
+    /// none (an LK_RETAIN STORE then fails).
+    #[must_use]
+    pub fn retain_max(&self) -> u64 {
+        self.port.retain_max().unwrap_or(0)
+    }
+
     /// One `admin(ADMIN_TICK)` (§8.6): the plane's EMITs are written to their carriers at once (an ended carrier,
     /// or one another instance owns, drops it and counts), and its PUSHes are returned for the push queue, which
     /// belongs to the caller (it enqueues them under the instance's namespace, §12.9).
