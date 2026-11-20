@@ -9,6 +9,7 @@ use std::sync::Arc;
 use busbar_contract::count::{Count, COUNT_SCALE};
 use busbar_contract::kept::Text;
 
+use crate::governance::exact_debt::ExactUsageDelta;
 use crate::governance::{LimitBlocked, MeterKey, UsageDelta};
 
 /// `mod`: an owned-message error's text, rendered once on the failure path (`rendered_error`).
@@ -87,7 +88,7 @@ pub(crate) fn state_observation_first(
 
 /// `state`: the one fee a failed request takes back from a window its cell already rolled past.
 #[cold]
-pub(crate) fn state_refund_delta(lane: Option<(&str, &str)>) -> UsageDelta {
+fn state_refund_delta(lane: Option<(&str, &str)>) -> UsageDelta {
     match lane {
         None => UsageDelta {
             billable_requests: -1,
@@ -106,6 +107,21 @@ pub(crate) fn state_refund_delta(lane: Option<(&str, &str)>) -> UsageDelta {
             }
         }
     }
+}
+
+/// `state`: that refund as the exact debts a rolled window parks: the plain debt and its twin
+/// dated to `era`, each made exact once, here, on the failed request's path.
+#[cold]
+pub(crate) fn state_refund_debt(
+    lane: Option<(&str, &str)>,
+    era: busbar_kernel_ledger::cost::RawRateEra,
+) -> (ExactUsageDelta, ExactUsageDelta) {
+    let taken_back = state_refund_delta(lane);
+    let dated = crate::off_path::governance::state::mod_dated_delta(&taken_back, era);
+    (
+        ExactUsageDelta::from_signed(&taken_back),
+        ExactUsageDelta::from_signed(&dated),
+    )
 }
 
 /// `signing`: the signed token text, `prefix` + base64url(payload) + `.` + base64url(signature),

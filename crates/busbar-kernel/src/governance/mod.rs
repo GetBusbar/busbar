@@ -264,10 +264,9 @@ impl BudgetCell {
     }
 
     // `mutate` runs its closure on the cell and, when a correction branch exists, once more on
-    // the branch's copy, so the delta cannot move into the closure. It is converted here, once,
-    // by moving its names; the branch's run gets a copy made only when a branch exists.
-    fn park(&mut self, window: u64, delta: UsageDelta) {
-        let exact = ExactUsageDelta::from_signed_owned(delta);
+    // the branch's copy, so the debt cannot move into the closure: the branch's run gets a copy
+    // made only when a branch exists. The debt arrives exact, as its caller built it.
+    fn park(&mut self, window: u64, exact: ExactUsageDelta) {
         let mut branch_copy = self.correction.is_some().then(|| exact.clone());
         let mut first = Some(exact);
         self.mutate(|cell| {
@@ -277,8 +276,7 @@ impl BudgetCell {
         });
     }
 
-    fn park_eras(&mut self, window: u64, delta: UsageDelta) {
-        let exact = ExactUsageDelta::from_signed_owned(delta);
+    fn park_eras(&mut self, window: u64, exact: ExactUsageDelta) {
         let mut branch_copy = self.correction.is_some().then(|| exact.clone());
         let mut first = Some(exact);
         self.mutate(|cell| {
@@ -513,6 +511,7 @@ pub(crate) fn era_model(era: RawRateEra, model: &str) -> String {
     era_text(format_args!("{}{ERA_MODEL_SEP}{model}", EraTag(era)))
 }
 
+#[cfg(test)]
 fn dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta {
     crate::off_path::governance::state::mod_dated_delta(delta, era)
 }
