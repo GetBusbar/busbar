@@ -550,10 +550,12 @@ impl GovState {
             return Err(error("running unit custody requires usage recovery"));
         }
         let mut recovered = sink.replay().await?;
-        let persisted_versions: BTreeMap<_, _> = recovered
-            .iter()
-            .map(|snapshot| (snapshot.id, snapshot.revision))
-            .collect();
+        let mut persisted_versions: BTreeMap<_, _> = BTreeMap::new();
+        persisted_versions.extend(
+            recovered
+                .iter()
+                .map(|snapshot| (snapshot.id, snapshot.revision)),
+        );
         for snapshot in &mut recovered {
             snapshot.validate()?;
             if let Some(partitions) = &mut snapshot.partitions {
@@ -852,12 +854,16 @@ impl GovState {
         }
 
         // P: persist every item whose revision is not yet persisted.
-        let moved: Vec<usize> = (0..items.len())
-            .filter(|&at| items[at].persisted != Some(items[at].snapshot.revision))
-            .collect();
+        // Each moved item's position, and its snapshot in the batch's slice, in one pass.
+        let mut moved: Vec<usize> = Vec::new();
+        let mut snapshots: Vec<UnitCheckpoint> = Vec::new();
+        for (at, item) in items.iter().enumerate() {
+            if item.persisted != Some(item.snapshot.revision) {
+                moved.push(at);
+                snapshots.push(item.snapshot.clone());
+            }
+        }
         if !moved.is_empty() {
-            let snapshots: Vec<UnitCheckpoint> =
-                moved.iter().map(|&at| items[at].snapshot.clone()).collect();
             let mut results = sink.persist_batch(&snapshots).await.into_iter();
             for &at in &moved {
                 let item = &mut items[at];
@@ -897,32 +903,37 @@ impl GovState {
                 }
             }
         }
-        intents.retain(|(at, _)| items[*at].failed.is_none());
-        if !intents.is_empty() {
-            let events: Vec<RecoveryEvent> =
-                intents.iter().map(|(_, event)| event.clone()).collect();
+        // Only the intents of items still in the batch are kept, moved into the keep's slice with
+        // their item's position beside them, in order.
+        let mut kept_at: Vec<usize> = Vec::with_capacity(intents.len());
+        let mut events: Vec<RecoveryEvent> = Vec::with_capacity(intents.len());
+        for (at, event) in intents {
+            if items[at].failed.is_none() {
+                kept_at.push(at);
+                events.push(event);
+            }
+        }
+        if !events.is_empty() {
             let results = self.keep_recovery_events(&events).await;
-            for ((at, _), result) in intents.iter().zip(results) {
+            for (at, result) in kept_at.iter().zip(results) {
                 if let Err(why) = result {
                     items[*at].failed.get_or_insert(why);
                 }
             }
         }
         // V-K2: drive every selected operation of the batch to Settled, in lockstep.
+        // Each operation beside its item, and the operation ids alone (the drive's slice), in one pass.
         let mut operations: Vec<(usize, [u8; 16])> = Vec::new();
+        let mut ids: Vec<[u8; 16]> = Vec::new();
         for (at, item) in items.iter().enumerate() {
             if item.failed.is_none() {
-                operations.extend(
-                    item.snapshot
-                        .terminal
-                        .iter()
-                        .flatten()
-                        .map(|initial| (at, initial.operation_id)),
-                );
+                for initial in item.snapshot.terminal.iter().flatten() {
+                    operations.push((at, initial.operation_id));
+                    ids.push(initial.operation_id);
+                }
             }
         }
         if !operations.is_empty() {
-            let ids: Vec<[u8; 16]> = operations.iter().map(|(_, id)| *id).collect();
             let results = self.drive_raw_recoveries(&ids).await;
             // One ambiguous operation does not strand its siblings; a unit is settled only when
             // all of its operations are.
@@ -959,13 +970,11 @@ impl GovState {
             return failed;
         }
         let results = {
-            let removals: Vec<UnitRemoval<'_>> = items
-                .iter()
-                .map(|item| UnitRemoval {
-                    snapshot: &item.snapshot,
-                    audit: self.unit_checkpoint_audit_hint(&item.id),
-                })
-                .collect();
+            let mut removals: Vec<UnitRemoval<'_>> = Vec::with_capacity(items.len());
+            removals.extend(items.iter().map(|item| UnitRemoval {
+                snapshot: &item.snapshot,
+                audit: self.unit_checkpoint_audit_hint(&item.id),
+            }));
             sink.remove_batch(&removals).await
         };
         let mut results = results.into_iter();
