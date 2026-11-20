@@ -8,11 +8,11 @@ use axum::extract::State;
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 
+use super::native_data::DataRefused;
 use super::self_keys::{
     admit_self_mint, issue_key, DeterministicEd25519Keys, ExchangeError, HandleProvisioner,
     IssuedKey, SelfMint,
 };
-use super::native_data::DataRefused;
 use crate::diagnostics::{diag_error, TOKEN_EXCHANGE_MINT_FAILED};
 
 pub(crate) const AUTH_TOKEN_PATH: &str = "/auth/token";
@@ -32,8 +32,7 @@ pub(crate) async fn exchange(
     // sender-constrained presentation no proof can help (no authorization server), or a bound
     // token presented as a bearer, is refused here and told why; a DPoP presentation this
     // deployment can prove is proven once, by the data chain's judgement below.
-    let provable =
-        app.oauth_as.is_some() && crate::auth::dpop::dpop_token(req.headers()).is_some();
+    let provable = app.oauth_as.is_some() && crate::auth::dpop::dpop_token(req.headers()).is_some();
     if !provable {
         if let crate::auth::dpop::SenderConstraint::Refused(reason) = crate::auth::dpop::judge(
             &app,
