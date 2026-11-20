@@ -414,10 +414,17 @@ pub fn decode_describe(
                 let (bad, list, cap) = if rec.tag == t::D_WANT_KEY {
                     (DescribeInvalid("describe.want_key"), &mut d.want_keys, 32)
                 } else {
-                    (DescribeInvalid("describe.project_key"), &mut d.project_keys, 64)
+                    (
+                        DescribeInvalid("describe.project_key"),
+                        &mut d.project_keys,
+                        64,
+                    )
                 };
                 let name = rec.text().map_err(|_| bad)?;
-                if !name_ok(name, 64, b"_.") || list.len() == cap || list.iter().any(|k| k.as_ref() == name) {
+                if !name_ok(name, 64, b"_.")
+                    || list.len() == cap
+                    || list.iter().any(|k| k.as_ref() == name)
+                {
                     return Err(bad);
                 }
                 list.push(name.into());
@@ -430,7 +437,9 @@ pub fn decode_describe(
                     || k.flags & !(p::FK_TEXT | p::FK_LABEL) != 0
                     || !name_ok(name, 64, b"_.")
                     || d.fact_keys.len() == 64
-                    || d.fact_keys.iter().any(|(key, _, n)| *key == k.key || n.as_ref() == name)
+                    || d.fact_keys
+                        .iter()
+                        .any(|(key, _, n)| *key == k.key || n.as_ref() == name)
                 {
                     return Err(bad);
                 }
@@ -450,11 +459,16 @@ pub fn decode_describe(
                 let b = name.as_bytes();
                 let ok = (1..=64).contains(&b.len())
                     && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-                    && b.iter()
-                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b".+-".contains(c));
+                    && b.iter().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || b".+-".contains(c)
+                    });
                 if !ok || d.content_type.replace(name.into()).is_some() {
                     return Err(bad);
                 }
+            }
+            // D9: a retired number is a fault for ever, never read as what it once meant.
+            tag if p::RETIRED_TAGS.contains(&tag) => {
+                return Err(DescribeInvalid("describe.retired"))
             }
             tag if tag < 0x0100 => {}
             _ => return Err(DescribeInvalid("describe")),

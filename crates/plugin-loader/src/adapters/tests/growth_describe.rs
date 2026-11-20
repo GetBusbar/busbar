@@ -21,9 +21,15 @@ fn admission(route: u32, scope: u32, money: u32, callers: u32, walk: &str) -> Ve
 
 /// One data route, its admission (scope walk, money unit, shared callers, walk kind `pool`) and its mask.
 fn route(r: &mut Reply, auth: u32) {
-    let rec = p::RouteRec { route: 1, methods: POST, flags: 0, auth };
+    let rec = p::RouteRec {
+        route: 1,
+        methods: POST,
+        flags: 0,
+        auth,
+    };
     r.put_pod_tail(t::D_ROUTE, &rec, b"/v1/x").unwrap();
-    r.put(t::D_ROUTE_ADMISSION, &admission(1, 2, 2, 1, "pool")).unwrap();
+    r.put(t::D_ROUTE_ADMISSION, &admission(1, 2, 2, 1, "pool"))
+        .unwrap();
 }
 
 fn describe(r: &Reply) -> Result<PlaneDescribe, DescribeInvalid> {
@@ -36,27 +42,56 @@ fn every_new_plane_item_is_accepted_and_kept() {
     route(&mut r, 0);
     r.put_text(t::D_ROOT_TERM, "pools").unwrap();
     let mut adopt = Reply::new();
-    adopt.put_text(t::AR_FROM, "limits.default_max_tokens").unwrap();
-    adopt.put_text(t::AR_INTO, "limits.default_max_tokens").unwrap();
-    r.put(t::D_ADOPTS_ROOT, adopt.as_bytes()).unwrap();
-    r.put_pod(t::D_ROUTE_CALLER, &p::RouteCallerRec { route: 1, class: p::CALLER_HOLDER }).unwrap();
-    r.put_text(t::D_WANT_KEY, "context_window").unwrap();
-    r.put_pod_tail(t::D_FACT_KEY, &p::KeyDeclRec { key: 0x300, flags: p::FK_TEXT | p::FK_LABEL }, b"member")
+    adopt
+        .put_text(t::AR_FROM, "limits.default_max_tokens")
         .unwrap();
-    r.put_pod(t::D_REFUSAL_ENVELOPE, &p::RouteHeaderRec { route: 1, _r: 0 }).unwrap();
+    adopt
+        .put_text(t::AR_INTO, "limits.default_max_tokens")
+        .unwrap();
+    r.put(t::D_ADOPTS_ROOT, adopt.as_bytes()).unwrap();
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route: 1,
+            class: p::CALLER_HOLDER,
+        },
+    )
+    .unwrap();
+    r.put_text(t::D_WANT_KEY, "context_window").unwrap();
+    r.put_pod_tail(
+        t::D_FACT_KEY,
+        &p::KeyDeclRec {
+            key: 0x300,
+            flags: p::FK_TEXT | p::FK_LABEL,
+        },
+        b"member",
+    )
+    .unwrap();
+    r.put_pod(
+        t::D_REFUSAL_ENVELOPE,
+        &p::RouteHeaderRec { route: 1, _r: 0 },
+    )
+    .unwrap();
     r.put_text(t::D_PROJECT_KEY, "system_chars").unwrap();
-    r.put_text(t::D_CONTENT_TYPE, "busbar.conversation.v2").unwrap();
+    r.put_text(t::D_CONTENT_TYPE, "busbar.conversation.v2")
+        .unwrap();
     let d = describe(&r).expect("every 1.6 item loads");
     assert_eq!(d.root_term.as_deref(), Some("pools"));
     assert_eq!(
         d.adopts_roots,
-        [(Box::from("limits.default_max_tokens"), Box::from("limits.default_max_tokens"))]
+        [(
+            Box::from("limits.default_max_tokens"),
+            Box::from("limits.default_max_tokens")
+        )]
     );
     assert_eq!(d.route_callers, [(1, p::CALLER_HOLDER)]);
     // Mask 0 with a stated class: the route carries the mask its class stands for.
     assert_eq!(d.routes[0].auth, p::AUTH_PRINCIPAL);
     assert_eq!(d.want_keys, [Box::from("context_window")]);
-    assert_eq!(d.fact_keys, [(0x300, p::FK_TEXT | p::FK_LABEL, Box::from("member"))]);
+    assert_eq!(
+        d.fact_keys,
+        [(0x300, p::FK_TEXT | p::FK_LABEL, Box::from("member"))]
+    );
     assert_eq!(d.refusal_envelope_routes, [1]);
     assert_eq!(d.project_keys, [Box::from("system_chars")]);
     assert_eq!(d.content_type.as_deref(), Some("busbar.conversation.v2"));
@@ -70,11 +105,22 @@ fn a_caller_class_stands_for_its_mask() {
         (p::CALLER_SIGNED, p::AUTH_SIGNED_INGRESS),
     ] {
         let mut r = Reply::new();
-        let rec = p::RouteRec { route: 1, methods: POST, flags: 0, auth: 0 };
+        let rec = p::RouteRec {
+            route: 1,
+            methods: POST,
+            flags: 0,
+            auth: 0,
+        };
         r.put_pod_tail(t::D_ROUTE, &rec, b"/v1/x").unwrap();
-        r.put(t::D_ROUTE_ADMISSION, &admission(1, 1, 1, 1, "")).unwrap();
-        r.put_pod(t::D_ROUTE_CALLER, &p::RouteCallerRec { route: 1, class }).unwrap();
-        assert_eq!(describe(&r).expect("loads").routes[0].auth, mask, "class {class}");
+        r.put(t::D_ROUTE_ADMISSION, &admission(1, 1, 1, 1, ""))
+            .unwrap();
+        r.put_pod(t::D_ROUTE_CALLER, &p::RouteCallerRec { route: 1, class })
+            .unwrap();
+        assert_eq!(
+            describe(&r).expect("loads").routes[0].auth,
+            mask,
+            "class {class}"
+        );
     }
 }
 
@@ -83,22 +129,49 @@ fn a_bad_or_unrouted_growth_item_is_refused() {
     // Mask 0 and no caller class: who may call is unstated.
     let mut r = Reply::new();
     route(&mut r, 0);
-    assert_eq!(describe(&r).unwrap_err(), DescribeInvalid("describe.route.auth"));
+    assert_eq!(
+        describe(&r).unwrap_err(),
+        DescribeInvalid("describe.route.auth")
+    );
     // A class for no declared route.
     let mut r = Reply::new();
     route(&mut r, p::AUTH_PRINCIPAL);
-    r.put_pod(t::D_ROUTE_CALLER, &p::RouteCallerRec { route: 9, class: p::CALLER_HOLDER }).unwrap();
-    assert_eq!(describe(&r).unwrap_err(), DescribeInvalid("describe.route_caller"));
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route: 9,
+            class: p::CALLER_HOLDER,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        describe(&r).unwrap_err(),
+        DescribeInvalid("describe.route_caller")
+    );
     // A class that contradicts the mask.
     let mut r = Reply::new();
     route(&mut r, p::AUTH_PRINCIPAL);
-    r.put_pod(t::D_ROUTE_CALLER, &p::RouteCallerRec { route: 1, class: p::CALLER_ANYONE }).unwrap();
-    assert_eq!(describe(&r).unwrap_err(), DescribeInvalid("describe.route_caller"));
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route: 1,
+            class: p::CALLER_ANYONE,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        describe(&r).unwrap_err(),
+        DescribeInvalid("describe.route_caller")
+    );
     // An unknown class.
     let mut r = Reply::new();
     route(&mut r, p::AUTH_PRINCIPAL);
-    r.put_pod(t::D_ROUTE_CALLER, &p::RouteCallerRec { route: 1, class: 4 }).unwrap();
-    assert_eq!(describe(&r).unwrap_err(), DescribeInvalid("describe.route_caller"));
+    r.put_pod(t::D_ROUTE_CALLER, &p::RouteCallerRec { route: 1, class: 4 })
+        .unwrap();
+    assert_eq!(
+        describe(&r).unwrap_err(),
+        DescribeInvalid("describe.route_caller")
+    );
     // Two root terms, and a term outside the grammar.
     for terms in [&["pools", "tools"][..], &["Pools"][..]] {
         let mut r = Reply::new();
@@ -106,16 +179,37 @@ fn a_bad_or_unrouted_growth_item_is_refused() {
         for term in terms {
             r.put_text(t::D_ROOT_TERM, term).unwrap();
         }
-        assert_eq!(describe(&r).unwrap_err(), DescribeInvalid("describe.root_term"));
+        assert_eq!(
+            describe(&r).unwrap_err(),
+            DescribeInvalid("describe.root_term")
+        );
     }
     // A fact key outside the plane fact range.
     let mut r = Reply::new();
     route(&mut r, p::AUTH_PRINCIPAL);
-    r.put_pod_tail(t::D_FACT_KEY, &p::KeyDeclRec { key: 0x200, flags: 0 }, b"model").unwrap();
-    assert_eq!(describe(&r).unwrap_err(), DescribeInvalid("describe.fact_key"));
+    r.put_pod_tail(
+        t::D_FACT_KEY,
+        &p::KeyDeclRec {
+            key: 0x200,
+            flags: 0,
+        },
+        b"model",
+    )
+    .unwrap();
+    assert_eq!(
+        describe(&r).unwrap_err(),
+        DescribeInvalid("describe.fact_key")
+    );
     // An envelope for no declared route.
     let mut r = Reply::new();
     route(&mut r, p::AUTH_PRINCIPAL);
-    r.put_pod(t::D_REFUSAL_ENVELOPE, &p::RouteHeaderRec { route: 2, _r: 0 }).unwrap();
-    assert_eq!(describe(&r).unwrap_err(), DescribeInvalid("describe.refusal_envelope"));
+    r.put_pod(
+        t::D_REFUSAL_ENVELOPE,
+        &p::RouteHeaderRec { route: 2, _r: 0 },
+    )
+    .unwrap();
+    assert_eq!(
+        describe(&r).unwrap_err(),
+        DescribeInvalid("describe.refusal_envelope")
+    );
 }
