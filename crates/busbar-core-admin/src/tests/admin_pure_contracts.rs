@@ -56,6 +56,39 @@ fn key_replay_names_match_the_actual_http_controls() {
     );
 }
 
+/// A mint names the issued kind an admitted auth plugin declares, never a plugin-specific field
+/// (CC-37): the kind is judged against the declaration, and the 1.5.5 spelling means "the admitted
+/// kind" without core naming it.
+#[test]
+fn a_mint_issues_only_the_kind_an_admitted_auth_plugin_declares() {
+    let req = |body: serde_json::Value| -> super::CreateKeyReq {
+        serde_json::from_value(body).unwrap()
+    };
+    let plain = req(serde_json::json!({"name": "plain"}));
+    assert_eq!(plain.issued_kind(Some("planted-kind")), Ok(None));
+    assert_eq!(plain.issued_kind(None), Ok(None));
+
+    let named = req(serde_json::json!({"name": "n", "issue": ["planted-kind"]}));
+    assert_eq!(named.issued_kind(Some("planted-kind")), Ok(Some("planted-kind")));
+    assert!(named.issued_kind(Some("other-kind")).is_err());
+    assert!(named.issued_kind(None).is_err());
+
+    let legacy = req(serde_json::json!({"name": "l", "issue_aws_credential": true}));
+    assert_eq!(legacy.issued_kind(Some("planted-kind")), Ok(Some("planted-kind")));
+    assert!(legacy.issued_kind(None).is_err());
+
+    for refused in [
+        serde_json::json!({"name": "two", "issue": ["planted-kind", "planted-kind"]}),
+        serde_json::json!({"name": "both", "issue": ["planted-kind"], "issue_aws_credential": true}),
+    ] {
+        assert!(req(refused).issued_kind(Some("planted-kind")).is_err());
+    }
+    let audience = req(serde_json::json!({
+        "name": "a", "audience": "https://gateway.example/x", "issue": ["planted-kind"]
+    }));
+    assert!(audience.validate_audience().is_err());
+}
+
 #[test]
 fn audience_key_mint_validates_explicit_scope_without_changing_default_requests() {
     for body in [
