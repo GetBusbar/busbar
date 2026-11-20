@@ -141,8 +141,10 @@ fn validate(dir: &Path) -> (i32, String, String) {
     )
 }
 
-/// Boot the node with `config.yaml` and wait until its data listener answers `/healthz` or it exits.
-/// `Ok(log)` when it answered (the node is stopped again), `Err((exit code, log))` when it exited first.
+/// Boot the node with `config.yaml` and wait until its data listener answers `/livez` 200 (every instance
+/// opened, the listener serving) or it exits. Lane health (`/healthz`) is not this file's subject: it judges the
+/// upstream lanes, not whether boot resolved the credential. `Ok(log)` when it answered (the node is stopped
+/// again), `Err((exit code, log))` when it exited first.
 fn boot(dir: &Path, data: u16) -> Result<String, (Option<i32>, String)> {
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
