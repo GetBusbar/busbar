@@ -13,6 +13,7 @@ use busbar_ports::auth::Identity;
 use crate::plugin_records::RecordsDenied;
 
 mod entitle;
+pub mod grant;
 mod refresh;
 mod signer;
 mod tickets;
