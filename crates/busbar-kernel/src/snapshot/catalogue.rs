@@ -300,14 +300,14 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         Gauge,
         &["key"],
         Some(Unit::Count),
-        "Per-virtual-key accumulated spend in cents for the current budget window, plus the key's mint labels (scrape-time)",
+        "Per-virtual-key accumulated all-time spend in cents (all-time attribution bucket), plus the key's mint labels (scrape-time)",
     ),
     row(
         KEY_TOKENS_TOTAL,
         Gauge,
         &["key"],
         Some(Unit::Count),
-        "Per-virtual-key accumulated tokens consumed in the current budget window, plus the key's mint labels (scrape-time)",
+        "Per-virtual-key accumulated all-time tokens consumed (all-time attribution bucket), plus the key's mint labels (scrape-time)",
     ),
     row(
         BUCKET_TOKENS,
