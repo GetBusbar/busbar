@@ -182,7 +182,10 @@ fn module_words_are_left_as_written() {
         let path = scratch.deployment(&source);
         let planned = plan(&Inputs::new(&path, &facts(), &check))
             .unwrap_or_else(|refusal| panic!("{module}: {refusal}"));
-        assert_eq!(planned.planned(), format!("config_version: 1\n{source}"));
+        assert_eq!(
+            planned.planned(),
+            format!("config_version: 1\n{CARRIED_LISTEN}{source}")
+        );
         assert_eq!(seen.borrow().as_deref(), Some(planned.planned()));
     }
 }
