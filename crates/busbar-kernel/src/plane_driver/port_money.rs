@@ -36,7 +36,7 @@ pub const ACTION_UNDECLARED: &str = "plane_usage_undeclared";
 
 /// The audit action of a USAGE report the session refused because its class is not one the plane declared
 /// at describe (NEEDS 142): the session's unit ends refused and nothing of that report is priced.
-pub const ACTION_USAGE_CLASS_UNDECLARED: &str = "usage_class_undeclared";
+const ACTION_USAGE_CLASS_UNDECLARED: &str = "usage_class_undeclared";
 
 /// The audit action of a USAGE quantity rounded past micro-units (diagnostic [`PLANE_USAGE_ROUNDED`]).
 pub const ACTION_ROUNDED: &str = "plane_usage_rounded";

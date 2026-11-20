@@ -35,11 +35,11 @@ pub(crate) use derived::Derived;
 use handin::handin_state_matches;
 use tables::{Adoptions, ByFraming, Units};
 
-pub const NO_LIST: &str = "the kernel holds no guest list for this listener at this generation";
+const NO_LIST: &str = "the kernel holds no guest list for this listener at this generation";
 
 pub(crate) const NO_LINE: &str = "the handle names no line of this listener's list";
 
-pub const LINE_OPEN: &str = "the line's auth is none: it has no auth to call";
+const LINE_OPEN: &str = "the line's auth is none: it has no auth to call";
 
 pub(crate) const POINT_UNNEEDED: &str = "the line's auth needs no call at this point";
 
@@ -50,7 +50,7 @@ pub const PEER_CONNECTIONS_MAX: usize = 65_536;
 pub const PEER_TABLE_FULL: &str =
     "the kernel holds the most connection verdicts it may; this connection's peer call is refused";
 
-pub const OVER_GATE: &str = "the body passes the line's size gate";
+const OVER_GATE: &str = "the body passes the line's size gate";
 
 pub const UNIT_FOREIGN: &str = "the unit is not one the kernel minted for this request";
 
@@ -2017,7 +2017,7 @@ impl Inbound {
 
     /// The unit's credential while it waits for its claim. The claim moves it into the claimed
     /// request (SP-AU6), so a claimed unit lends nothing here.
-    pub fn with_credential<R>(&self, unit: u64, f: impl FnOnce(&Secret<String>) -> R) -> Option<R> {
+    fn with_credential<R>(&self, unit: u64, f: impl FnOnce(&Secret<String>) -> R) -> Option<R> {
         self.units()
             .get(&unit)
             .and_then(|u| u.credential.as_ref())
@@ -2788,7 +2788,7 @@ impl Inbound {
         self.hand_in_with_deadline(h, None)
     }
 
-    pub fn hand_in_with_deadline(
+    fn hand_in_with_deadline(
         &self,
         h: HandIn,
         deadline: Option<std::time::Instant>,

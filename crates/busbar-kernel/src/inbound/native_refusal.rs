@@ -266,17 +266,6 @@ impl CompletingPhysicalRequest {
         })
     }
 
-    /// Durability is unavailable (design 2, A8): refuse a request that would create a record
-    /// before any preparation, so it is answered with the catalogue's refusal, never closed.
-    pub fn refuse_unavailable(mut self) -> Result<PhysicalRefusal, ArrivalRefusal> {
-        self.enter_refusal(Some(PreparationState::Unused))?;
-        self.cancel_on_drop = false;
-        Ok(PhysicalRefusal {
-            binding: self.binding.clone(),
-            _provenance: RefusalProvenance::Unavailable,
-        })
-    }
-
     /// Core's answer before any 101 on this exact upgrade request (a 400 for a request that does not
     /// ask for the route's upgrade, a 501 when no admitted transport can carry it). Only an
     /// authorization of this same request can produce it: no upgrade refusal is written before the
