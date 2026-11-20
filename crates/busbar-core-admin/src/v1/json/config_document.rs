@@ -947,12 +947,14 @@ mod tests {
             json!({"document_patch": {}, "listen": "127.0.0.1:8080"}),
             json!({"document_patch": {}, "persist": false}),
             json!({"admin_require_mtls": "true"}),
-            // The card and fee are the plane block's (ROOT-TERM-CUT): the root settings name neither.
-            json!({"per_request_fee": 42}),
-            json!({"rate_card": {}}),
         ] {
             assert!(!validator.is_valid(&bad), "{bad}");
             assert!(!parses(&bad), "{bad}");
+        }
+        // The card and fee are the plane block's (ROOT-TERM-CUT): the wire schema names neither (a
+        // stored overlay's are still read, and `put_config_settings` refuses a request naming one).
+        for retired in [json!({"per_request_fee": 42}), json!({"rate_card": {}})] {
+            assert!(!validator.is_valid(&retired), "{retired}");
         }
         assert!(
             schema["components"]["schemas"]["ConfigSettingsView"]["properties"]
