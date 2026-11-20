@@ -130,27 +130,59 @@ pub struct MintRequest<'a> {
     pub requested_mode: Option<&'a str>,
 }
 
+impl<'a> MintRequest<'a> {
+    /// A mint request: the caller's roles, the requested scopes of every kind (`None` = the mint
+    /// names no `allowed_<kind>s`, i.e. every grant), the lifetime asked for and whether it was
+    /// stated, and the binding mode.
+    #[must_use]
+    pub fn new(
+        roles: &'a [String],
+        requested_scopes: Option<&'a [busbar_contract::records::ScopeRef]>,
+        requested_ttl_secs: u64,
+        explicit_ttl: bool,
+        requested_mode: Option<&'a str>,
+    ) -> Self {
+        Self {
+            roles,
+            requested_pools: requested_scopes,
+            grants_other_kinds: false,
+            requested_ttl_secs,
+            explicit_ttl,
+            requested_mode,
+        }
+    }
+}
+
+/// What a refusal lists from the held role ceilings: their binding modes, the values one kind's
+/// cap allows, or every kind's cap.
+#[derive(Clone, Copy)]
+enum Pick<'p> {
+    Modes,
+    Kind(&'p str),
+    Grants,
+}
+
 /// The union (first-seen order, de-duplicated) of one list across the held role ceilings, rendered
-/// `a, b, c` for a refusal message. Formats straight from the policy; nothing is merged or copied.
+/// `a, b, c` for a refusal message (every kind's cap: `kind [a, b], kind [c]`). Formats straight
+/// from the policy; nothing is merged or copied.
 struct HeldUnion<'p> {
     ceilings: &'p std::collections::BTreeMap<String, RoleCeiling>,
     roles: &'p [String],
-    pick: fn(&RoleCeiling) -> Option<&Vec<String>>,
+    pick: Pick<'p>,
 }
 
-impl std::fmt::Display for HeldUnion<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let HeldUnion {
-            ceilings,
-            roles,
-            pick,
-        } = *self;
-        let items = || {
-            roles
-                .iter()
-                .filter_map(|r| ceilings.get(r))
-                .flat_map(move |c| pick(c).into_iter().flatten())
-        };
+impl HeldUnion<'_> {
+    fn held(&self) -> impl Iterator<Item = &RoleCeiling> {
+        self.roles.iter().filter_map(|r| self.ceilings.get(r))
+    }
+
+    /// The de-duplicated values of one list across the held ceilings, `a, b, c`.
+    fn write_values(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+        list: impl Fn(&RoleCeiling) -> Option<&[String]>,
+    ) -> std::fmt::Result {
+        let items = || self.held().flat_map(|c| list(c).into_iter().flatten());
         let mut first = true;
         for (i, item) in items().enumerate() {
             if items().take(i).any(|seen| seen == item) {
@@ -163,6 +195,32 @@ impl std::fmt::Display for HeldUnion<'_> {
             f.write_str(item)?;
         }
         Ok(())
+    }
+}
+
+impl std::fmt::Display for HeldUnion<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.pick {
+            Pick::Modes => self.write_values(f, |c| c.binding_modes.as_deref()),
+            Pick::Kind(kind) => self.write_values(f, |c| c.cap(kind)),
+            Pick::Grants => {
+                let kinds = || self.held().flat_map(|c| c.caps().map(|(kind, _)| kind));
+                let mut first = true;
+                for (i, kind) in kinds().enumerate() {
+                    if kinds().take(i).any(|seen| seen == kind) {
+                        continue;
+                    }
+                    if !first {
+                        f.write_str(", ")?;
+                    }
+                    first = false;
+                    write!(f, "{kind} [")?;
+                    self.write_values(f, |c| c.cap(&kind))?;
+                    f.write_str("]")?;
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -182,14 +240,6 @@ impl std::fmt::Display for Listed<'_> {
     }
 }
 
-fn pick_pools(c: &RoleCeiling) -> Option<&Vec<String>> {
-    c.allowed_pools.as_ref()
-}
-
-fn pick_modes(c: &RoleCeiling) -> Option<&Vec<String>> {
-    c.binding_modes.as_ref()
-}
-
 impl MintPolicy {
     pub fn from_auth(auth: Option<&crate::config::AuthCfg>) -> Self {
         crate::off_path::governance::runtime::mint_policy_from_auth(auth)
@@ -205,14 +255,7 @@ impl MintPolicy {
         // capped only when EVERY held ceiling caps it (one uncapped role lifts that cap), and then
         // the cap is the union / maximum across them. No held ceiling ⇒ no role cap at all.
         let any_held = self.held(req.roles).next().is_some();
-        let capped = |pick: fn(&RoleCeiling) -> Option<&Vec<String>>| {
-            any_held && self.held(req.roles).all(|c| pick(c).is_some())
-        };
-        let held_allows = |pick: fn(&RoleCeiling) -> Option<&Vec<String>>, v: &str| {
-            self.held(req.roles)
-                .any(|c| pick(c).is_some_and(|list| list.iter().any(|a| a == v)))
-        };
-        let union = |pick: fn(&RoleCeiling) -> Option<&Vec<String>>| HeldUnion {
+        let union = |pick: Pick<'_>| HeldUnion {
             ceilings: &self.ceilings,
             roles: req.roles,
             pick,

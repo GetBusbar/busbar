@@ -1044,6 +1044,37 @@ impl TrustBook {
         }
     }
 
+    /// THE DESTINATION AS A WHOLE, as core's Verify step reads it (ONE-PATH step 2,
+    /// `plane_driver::verify_step`): whether the operator approved routing to `counterparty` of
+    /// `instance` at all. [`Distrust::Unknown`] when the instance declares no such counterparty
+    /// (the record is not this book's). A quarantined, revoked or pending counterparty is refused.
+    /// An approved catalogue serves; so does a counterparty with an item approval (written in
+    /// config or decided by the operator), whose items the plane's own Approve judges one by one.
+    /// Anything else was never approved: [`Distrust::Unsighted`] before its first sighting,
+    /// [`Distrust::NotApproved`] after it.
+    pub fn verify_destination(&self, instance: &str, counterparty: &str) -> Result<(), Distrust> {
+        let map = self.lock();
+        let book = map.get(instance).ok_or(Distrust::Unknown)?;
+        let (entry, s) = book.subject(counterparty).ok_or(Distrust::Unknown)?;
+        if s.quarantined {
+            return Err(Distrust::Quarantined);
+        }
+        if s.revoked || s.pending {
+            return Err(Distrust::NotApproved);
+        }
+        let item_approved = s.granted.values().any(Option::is_some)
+            || entry
+                .approved
+                .keys()
+                .any(|item| !matches!(s.granted.get(item), Some(None)));
+        match (&s.pinned, &s.last_seen) {
+            (Some(_), _) => Ok(()),
+            _ if item_approved => Ok(()),
+            (None, None) => Err(Distrust::Unsighted),
+            (None, Some(_)) => Err(Distrust::NotApproved),
+        }
+    }
+
     #[must_use]
     pub fn due(&self, instance: &str) -> Option<Vec<String>> {
         self.lock().get(instance).map(|_| Vec::new())

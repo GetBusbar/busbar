@@ -1089,3 +1089,7 @@ fn an_unrelated_same_name_entry_keeps_its_primary_grant_boundary() {
         "the command's grant is no grant of the same-named catalog model"
     );
 }
+
+/// ONE-PATH Route: one walk over registered members (ARCH-PLAN E10).
+#[path = "one_walk.rs"]
+mod one_walk;
