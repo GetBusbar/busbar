@@ -479,9 +479,11 @@ impl Inner {
         answer: Result<OutboundAnswer, PortError>,
     ) -> Shared {
         let now = clock();
-        let shared = answer.map(Arc::new);
+        let mut shared = answer.map(Arc::new);
         let mut told = None;
         let mut outcome = None;
+        // A first mint's definitive answer, in core's words, for the leader and its waiters too.
+        let mut refused = None;
         {
             let mut map = self.write(key.auth_instance);
             if let Some(entry) = map.get_mut(&key).filter(|entry| entry.minting(flight)) {
