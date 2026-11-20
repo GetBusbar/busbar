@@ -220,12 +220,6 @@ pub struct Ops {
     pub serve: Option<Op>,
 }
 
-/// One requested/reported signal, in push (insertion) order: a signal bag in fixed layout.
-pub mod signal {
-    /// The response's output tokens.
-    pub const RESPONSE_TOKENS_OUT: u32 = 9;
-}
-
 /// One signal's value, tagged by [`SignalEntry::tag`] (not every signal is a number: the routing
 /// policy and the requested model are strings, so the ABI carries a real tag rather than coercing
 /// every signal to `f64`). 16 bytes, the same
