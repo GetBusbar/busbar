@@ -617,6 +617,7 @@ fn forward_order() {
     assert_eq!(
         decide_forward(
             Money::Unit,
+            true,
             &ForwardFacts {
                 unit: Unit::Unwritable,
                 ..ok
