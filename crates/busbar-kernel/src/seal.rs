@@ -7,7 +7,7 @@
 //!
 //! This module is public, so every crate that lists `busbar-kernel` can obtain a seal through it:
 //! the composition roots (`busbar`, `busbar-default`), core's own crates (`busbar-core-admin`,
-//! `busbar-core-connector`, `busbar-core-oauth2`, `busbar-migrate`) and the test harnesses. That
+//! `busbar-core-*` crates, `busbar-migrate`) and the test harnesses. That
 //! list is closed by the `busbar-kernel` row of `deny.toml` and the same `tools/ci-checks` test.
 
 use busbar_contract::caps::KernelSeal;
