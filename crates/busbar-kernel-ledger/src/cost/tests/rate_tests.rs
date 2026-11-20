@@ -205,12 +205,8 @@ fn a_report_is_priced_by_the_spend_fold_and_a_silent_class_refuses() {
 /// **A CORRECTED CARD IS THE CARD WITH THE NAMED CELLS SET** (#79): every other lane,
 #[test]
 fn a_corrected_card_keeps_everything_it_does_not_name() {
-    use crate::cost::TierRates;
-    let tiers = |input: u64, output: u64| TierRates {
-        input: Some(input),
-        output: Some(output),
-        ..TierRates::default()
-    };
+    let tiers =
+        |input: u64, output: u64| super::units4(Some(input), Some(output), Some(0), Some(0));
     let card = RateCard::from_config(
         Some([
             ("lane-g", tiers(2_000, 8_000)),
@@ -286,26 +282,16 @@ fn a_corrected_card_keeps_everything_it_does_not_name() {
 /// **A CORRECTED CELL IS NO LONGER A REFUSED ONE** (#79, #42). A card that could not represent
 #[test]
 fn a_correction_that_prices_a_refused_cell_takes_it_off_the_refused_list() {
-    use crate::cost::TierRates;
-
     let unrepresentable = crate::cost::representable_nano_rate(0.0001);
     let card = RateCard::from_config(
         Some([
             (
                 "lane-g",
-                TierRates {
-                    input: unrepresentable,
-                    output: unrepresentable,
-                    ..TierRates::default()
-                },
+                super::units4(unrepresentable, unrepresentable, Some(0), Some(0)),
             ),
             (
                 "plane-b\u{1f}search",
-                TierRates {
-                    input: unrepresentable,
-                    output: Some(1_000),
-                    ..TierRates::default()
-                },
+                super::units4(unrepresentable, Some(1_000), Some(0), Some(0)),
             ),
         ]),
         0,

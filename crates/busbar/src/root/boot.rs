@@ -1518,7 +1518,8 @@ impl BookPreparation {
             deployment_id,
         );
         // ADMIN-API-1.6 17: the node announces itself in the audit feed, naming the explicit open
-        // posture (`auth: { chain: [] }`) it booted in (#358).
+        // posture (`auth: { chain: [anonymous] }`: the built-in `anonymous` member alone; an
+        // empty chain is refused at load) it booted in (#358).
         let mut posture: Vec<&str> = Vec::new();
         if app.auth.is_open() {
             posture.push("open_relay");

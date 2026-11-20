@@ -386,10 +386,7 @@ fn per_plane_card_with_fee(flat: bool, plane: bool, fee: i64) -> RateCard {
     use std::collections::BTreeMap;
     let flat_card = BTreeMap::from([(
         LANE.to_string(),
-        (
-            super::units4(Some(3_000), Some(0), Some(0), Some(0)),
-            None,
-        ),
+        (super::units4(Some(3_000), Some(0), Some(0), Some(0)), None),
     )]);
     let plane_card = BTreeMap::from([(LANE.to_string(), (super::zero4(), Some(7_000)))]);
     let planes = if plane {
@@ -399,8 +396,10 @@ fn per_plane_card_with_fee(flat: bool, plane: bool, fee: i64) -> RateCard {
     };
     let map = compose_plane_cards(flat.then_some(&flat_card), &planes);
     let card = RateCard::from_config(
-        map.as_ref()
-            .map(|m| m.iter().map(|(lane, (tiers, _))| (lane.as_str(), tiers.clone()))),
+        map.as_ref().map(|m| {
+            m.iter()
+                .map(|(lane, (tiers, _))| (lane.as_str(), tiers.clone()))
+        }),
         fee,
     );
     card.with_unit_rates(map.iter().flatten().filter_map(|(lane, (_, calls))| {
@@ -492,10 +491,7 @@ fn a_flat_card_alone_composes_to_itself() {
     let card = RateCard::from_config(
         crate::cost::compose_plane_cards(Some(&empty), &none)
             .as_ref()
-            .map(|m| {
-                m.keys()
-                    .map(|k| (k.as_str(), super::zero4()))
-            }),
+            .map(|m| m.keys().map(|k| (k.as_str(), super::zero4()))),
         0,
     );
     assert!(
