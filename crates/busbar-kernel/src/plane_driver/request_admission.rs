@@ -338,8 +338,8 @@ impl RequestRoutes {
         }
     }
 
-    /// The key's own grant of `name` in this seat's declared kind. With no declared kind,
-    /// only an unscoped key holds it.
+    /// The key's own grant of `name` in this seat's declared kind. With no declared kind, no
+    /// key holds it.
     fn key_admits(&self, key: &VirtualKey, name: &str) -> bool {
         approves(key, self.scope_kind.as_deref(), name)
     }
