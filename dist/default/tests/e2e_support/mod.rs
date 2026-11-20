@@ -683,7 +683,8 @@ pub fn llm(tag: &str, upstream: &Scripted, gate: Option<&Scripted>) -> Deploymen
 pub fn gate_hook(target: &Scripted) -> String {
     format!(
         "hooks:\n  gate:\n    module: webrequest\n    kind: gate\n    prompt: ro\n    \
-         timeout_ms: 2000\n    on_error: reject\n    settings: {{ url: \"{}\" }}\n",
+         timeout_ms: 2000\n    on_error: reject\n    settings: {{ url: \"{}\" }}\n    \
+         insecure_transport: {{ accept: plaintext, reason: \"loopback test gate\" }}\n",
         target.url("/decide")
     )
 }
