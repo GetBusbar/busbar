@@ -1816,7 +1816,6 @@ fn rate_limit_doc_table_matches_classifier() {
         for (key, _) in item.as_object().expect("a path item") {
             let method = key.to_ascii_uppercase();
             if matches!(method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE")
-                && !answered_by_loop(&method, rel)
                 && classify_mutation(rel) == MutationClass::Config
             {
                 code_config.insert((method, rel.to_string()));
