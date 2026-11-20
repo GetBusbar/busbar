@@ -17,17 +17,19 @@ use crate::plane_driver::{MemberRoute, ResponseKeep};
 
 impl SeatPool {
     /// The pool `instance` walks over `upstreams`, each upstream's `tls.client_identity` resolved through the
-    /// process's secret custody (the live secret axis the root installs: by reference, under the core secret
-    /// deadline, exactly as every core secret resolves).
+    /// process's secret custody (by reference, under the core secret deadline, exactly as every core secret
+    /// resolves), read under `sugars`: the secret shorthand of the generation this pool is composed for, never
+    /// what the last admission left on the live secret axis.
     ///
     /// # Errors
     /// As [`Self::presenting`].
     pub fn of(
         instance: &str,
         upstreams: &crate::upstreams::ConfiguredUpstreams,
+        sugars: &busbar_contract::secret_ref::Sugars,
     ) -> Result<Self, String> {
-        let custody = crate::config::secret::SecretResolver::builtins_only()
-            .with_sources(crate::config::secret::admitted_sugars());
+        let custody =
+            crate::config::secret::SecretResolver::builtins_only().with_sources(sugars.clone());
         Self::presenting(instance, upstreams, &custody)
     }
 
@@ -204,7 +206,7 @@ fn client_identity(
         .map_err(|_| NOT_ITS_KEY)?;
     Ok(busbar_contract::transport::trust::ClientIdentity {
         cert_chain,
-        private_key: key.secret_der().to_vec().into(),
+        private_key: busbar_contract::Secret::new(key.secret_der().to_vec()),
     })
 }
 

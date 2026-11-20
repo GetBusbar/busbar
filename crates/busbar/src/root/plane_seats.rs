@@ -133,6 +133,8 @@ pub(crate) struct SeatShared {
     pub(crate) table: Option<ConnTable>,
     /// Each instance's section `pools:` (members, fallback, `member_granted`), walked natively (#108).
     pub(crate) section_pools: SectionPoolsByInstance,
+    /// This generation's secret shorthand: what a seat's registrations' secret references are read under.
+    pub(crate) sugars: busbar_contract::secret_ref::Sugars,
 }
 
 /// What one seat runs over.
@@ -1430,7 +1432,7 @@ pub(crate) fn compose(
     let upstreams = shared.upstreams.get(instance).ok_or_else(|| {
         format!("plane {instance}: no declared registration table was built for this generation")
     })?;
-    let registration = Arc::new(SeatPool::of(instance, upstreams)?);
+    let registration = Arc::new(SeatPool::of(instance, upstreams, &shared.sugars)?);
     let catalog = shared.catalogs.get(instance);
     let mut pool = SeatPool {
         pool: registration.pool.clone(),
