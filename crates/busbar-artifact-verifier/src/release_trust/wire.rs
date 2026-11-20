@@ -12,15 +12,61 @@ const KEYS_TYPE: &str = "busbar-keys";
 
 const TARGETS_TYPE: &str = "targets";
 
-/// The canonical (OLPC) bytes of a release document, written by olpc-cjson's sonic-rs formatter
-/// (DEPENDENCY-LADDER C16, SERDE-JSON-EXIT r2 §2) over the subset both sides sign: non-negative
-/// integers and printable ASCII.
+/// The canonical (OLPC) bytes of a release document over the subset both sides sign: non-negative
+/// integers and printable ASCII. Objects are written with keys in byte order; `\` and `"` are the
+/// only escapes the subset needs. Keys holding a space, `!` or `"` are refused by
+/// `in_canonical_subset`, so raw byte order equals the Python (securesystemslib) order.
 pub fn canonical(v: &Value) -> Result<Vec<u8>, String> {
     in_canonical_subset(v)?;
-    let mut ser =
-        sonic_rs::Serializer::with_formatter(Vec::new(), olpc_cjson::CanonicalFormatter::new());
-    serde::Serialize::serialize(v, &mut ser).map_err(|e| e.to_string())?;
-    Ok(ser.into_inner())
+    let mut out = Vec::new();
+    write_canonical(v, &mut out)?;
+    Ok(out)
+}
+
+fn write_canonical(v: &Value, out: &mut Vec<u8>) -> Result<(), String> {
+    if let Some(items) = v.as_array() {
+        out.push(b'[');
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                out.push(b',');
+            }
+            write_canonical(item, out)?;
+        }
+        out.push(b']');
+    } else if let Some(map) = v.as_object() {
+        let sorted: BTreeMap<&str, &Value> = map.iter().map(|(k, v)| (&*k, v)).collect();
+        out.push(b'{');
+        for (i, (k, v)) in sorted.into_iter().enumerate() {
+            if i > 0 {
+                out.push(b',');
+            }
+            write_string(k, out);
+            out.push(b':');
+            write_canonical(v, out)?;
+        }
+        out.push(b'}');
+    } else if let Some(s) = v.as_str() {
+        write_string(s, out);
+    } else if let Some(b) = v.as_bool() {
+        out.extend_from_slice(if b { b"true" } else { b"false" });
+    } else if v.is_null() {
+        out.extend_from_slice(b"null");
+    } else {
+        let n = whole(v).ok_or_else(|| format!("number {v} is not a non-negative integer"))?;
+        out.extend_from_slice(n.to_string().as_bytes());
+    }
+    Ok(())
+}
+
+fn write_string(s: &str, out: &mut Vec<u8>) {
+    out.push(b'"');
+    for b in s.bytes() {
+        if b == b'\\' || b == b'"' {
+            out.push(b'\\');
+        }
+        out.push(b);
+    }
+    out.push(b'"');
 }
 
 fn in_canonical_subset(v: &Value) -> Result<(), String> {
@@ -30,8 +76,8 @@ fn in_canonical_subset(v: &Value) -> Result<(), String> {
     if let Some(map) = v.as_object() {
         return map.iter().try_for_each(|(k, v)| {
             printable_ascii(k)?;
-            // olpc-cjson orders keys by their escaped bytes; these are the only keys for which
-            // that differs from the Python (securesystemslib) order.
+            // Keys are written in raw byte order; these are the only keys for which escaped-byte order
+            // would differ from the Python (securesystemslib) order.
             if k.contains([' ', '!', '"']) {
                 return Err(format!(
                     "key {k:?} holds a space, '!' or '\"', outside the canonical key set"
