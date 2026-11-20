@@ -292,11 +292,17 @@ fn listing(node: &Node) -> Listing {
             .as_str()
             .unwrap_or_else(|| panic!("a plane kind row names its root term: {kind}"))
             .to_owned();
-        let routes = out.entry(term).or_default();
-        for instance in items(&read(
+        // A plane kind the build links but the config does not reference has no instance: it is
+        // not served and is not listed (no section, no plane).
+        let instances = items(&read(
             node,
             &format!("/api/v1/admin/kinds/{name}/instances"),
-        )) {
+        ));
+        if instances.is_empty() {
+            continue;
+        }
+        let routes = out.entry(term).or_default();
+        for instance in instances {
             let id = instance["id"]
                 .as_str()
                 .unwrap_or_else(|| panic!("an instance row names its id: {instance}"));
