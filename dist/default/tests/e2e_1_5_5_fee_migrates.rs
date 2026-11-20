@@ -164,7 +164,8 @@ fn a_1_5_5_fee_boots_migrated_and_one_request_is_charged_its_tokens_plus_the_fee
         }
         assert!(
             Instant::now() < deadline,
-            "the request was never counted: {total}\nlog:\n{}",
+            "the request was never priced: total {total}\nfull usage view: {}\nlog:\n{}",
+            gateway.admin("GET", "/api/v1/admin/usage", None).1,
             gateway.log()
         );
         std::thread::sleep(Duration::from_millis(100));
