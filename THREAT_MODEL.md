@@ -21,7 +21,7 @@ endpoints. The binary is a thin **kernel** (crates `busbar-kernel*`, `busbar-con
 kinds: store, secret, auth, hook, export, **plane** (a family of protocols: llm, mcp, a2a, decisions,
 streaming) and **transport** (how bytes move). Every plugin, whether compiled into the binary or
 dropped into the plugins directory, talks to the kernel over the same `repr(C)` memory ABI and is
-loaded and validated by the same code (`crates/plugin-loader/src/dispatch/load.rs`). The kernel holds
+loaded and validated by the same code (`crates/plugin-loader/src/admit.rs`). The kernel holds
 the credentials, enforces authentication, routing, failover, rate and budget governance and TLS, and
 owns every outbound connection through one connector. Busbar has **no hosted tier**; it dials only
 destinations your configuration names (providers, tool servers, agents, identity providers, hook and
@@ -105,15 +105,15 @@ traffic there. **Mitigation, two layers:**
   slip an internal address past the check. Cloud metadata and IPv6 link-local are refused in every
   egress class unless an IP or CIDR allowlist entry names them; private addresses are refused for
   provider dials and request-derived destinations while `block_private_addresses` holds.
-- The connector never follows a redirect (test `an_answer_naming_another_place_is_handed_up_and_never_dialled`,
-  `crates/busbar-core-connector/src/tests/connector_tests.rs`).
+- The connector never follows a redirect (test `a_redirect_is_the_answer_and_is_not_followed`,
+  `crates/busbar-core-connector/src/tests/need_exchange_tests.rs`).
 
 **Limit:** an export plugin's webhook URL that the guard refuses disables that exporter with a
 diagnostic rather than refusing boot. Plugin fetch allows plain `http` to loopback and private hosts.
 
 ### T2: Front-door authentication bypass (boundary 1)
 **Mitigation:** the auth chain fails **closed**: a request no auth method accepts is denied
-(`crates/busbar-kernel-identity/src/chain.rs`). Empty or absent credentials are rejected before any
+(`crates/busbar-kernel/src/auth/mod.rs`). Empty or absent credentials are rejected before any
 lookup. Virtual keys are Ed25519-signed tokens checked by signature, expiry, revocation and
 generation (`crates/busbar-kernel/src/governance/signing.rs`); plane tokens are audience-bound.
 Admin token comparison is constant-time over SHA-256 digests, folding both carriers without a
@@ -131,7 +131,7 @@ for the operator: the one-time 1.5.5 upgrade reports a missing `auth:` block as 
 with the refusal's remedy and writes nothing (`crates/busbar-migrate/src/migrate_1_6.rs`). It is
 bannered on stderr, logged at ERROR at every boot (`crates/busbar-kernel/src/appbuild.rs`) and
 named as `open_relay` in the `node.boot` audit event. The MCP plane refuses to boot behind an
-empty chain (`crates/busbar/tests/mcp_open_front_door.rs`).
+empty chain (`dist/default/tests/mcp_open_front_door.rs`).
 
 **Unauthenticated by design:** `/healthz` on both listeners; `/.well-known/oauth-protected-resource`;
 `/auth/token`, whose handler runs the auth chain itself; and, when `oauth_as:` is configured, the
@@ -149,18 +149,18 @@ OAuth mint failures report the status and at most 200 characters of the token en
 never the assertion or secret (`busbar-auth-oauth` plugin). Credential-type headers from the caller
 are stripped before any plane sees the request (`crates/busbar-contract/src/abi/host/conn/connector.rs`,
 `NEVER_KEPT`), so a caller's credential is never relayed upstream. On cross-dialect routes upstream
-errors are re-enveloped, not relayed (`crates/busbar-plane-llm/src/exchange/reply/failure.rs`).
+errors are re-enveloped, not relayed (the `busbar-plane-llm` repository, `plane-llm/src/exchange/reply/failure.rs`).
 
 **Limits:** on same-dialect LLM routes, and on the decisions plane, caller headers other than
 credential headers and Busbar's governed set are forwarded upstream so Busbar stays transparent
-(`crates/busbar-plane-llm/src/exchange/attempt.rs`); a same-dialect client error is relayed
+(`busbar-plane-llm` repository, `plane-llm/src/exchange/attempt.rs`); a same-dialect client error is relayed
 verbatim. Plugins receive the credentials they are configured with as plaintext (see T10).
 
 ### T4: Outbound-signing correctness (boundary 2)
 A mis-signed AWS request is a functional and trust failure. **Mitigation:** the SigV4 signer
 (`busbar-auth-sigv4` plugin) signs the wire target the LLM plane sends, and the end-to-end test
 recomputes the signature from the bytes the upstream actually received, the way AWS does, and
-asserts it matches (`crates/busbar/tests/sigv4_both_ways.rs`,
+asserts it matches (`dist/default/tests/sigv4_both_ways.rs`,
 `sigv4_is_verified_inbound_and_signed_outbound`). **Limit:** that test covers a Bedrock model id
 containing `:` and no query string; it is not a general fuzz of path encodings.
 
@@ -170,9 +170,9 @@ The control plane must not be reachable from the data port and must not be silen
 admin listener (`crates/busbar/src/main.rs`, `crates/busbar-kernel/src/router.rs`). Boot is refused
 when the admin listener binds anything but loopback or `localhost` without `admin_tls.client_ca`,
 unless `admin_require_mtls: false` is set explicitly; the retired `admin_insecure` key is refused and
-the first-boot migration rewrites it (`crates/busbar-kernel/src/config/mod.rs`, `config/migrate.rs`). A hostname is treated as exposed without resolving
+the first-boot migration rewrites it (`crates/busbar-kernel/src/config/mod.rs`, `crates/busbar-migrate/src/legacy_markers.rs`). A hostname is treated as exposed without resolving
 it. The admin scope a request needs is derived from method and path only, never the body
-(`crates/busbar-kernel-scope/src/lib.rs`, `admin_required_scope`): `GET` and `HEAD` need read-only,
+(`crates/busbar-kernel/src/admin/scope.rs`, `admin_required_scope`): `GET` and `HEAD` need read-only,
 every other method outside two named dry-run paths needs full.
 
 **Limit:** the OAuth2 authorization server's consent screen (`GET`/`POST` on its consent path)
@@ -197,7 +197,7 @@ transform failure can retain the original content; `on_error: reject` converts a
 failure to refusal. A returned rewrite that cannot be projected onto the protocol is refused,
 not silently replaced by the original body. A not-applicable transform or content omitted from
 the hook's view is a separate case: it does not establish that redaction occurred
-(`crates/busbar-kernel/src/hooks/mod.rs`, `plane_driver/gated.rs`). Mandatory redaction must
+(`crates/busbar-kernel/src/hooks/mod.rs`, `crates/busbar-kernel/src/plane_driver/hooks.rs`). Mandatory redaction must
 select rejection on failure and cover every content path it intends to protect.
 
 ### T7: Denial of service (boundaries 1, 2, availability)
@@ -206,7 +206,7 @@ select rejection on failure and cover every content path it intends to protect.
 `crates/busbar-kernel/src/auth/mod.rs`); upstream error reads (256 KiB,
 `crates/busbar-kernel/src/plane_driver/far_end.rs`); the cross-protocol translate buffer (32 MiB,
 500 on overflow, `crates/busbar-kernel-egress/src/upstream.rs`); stream reassembly (16 MiB,
-`crates/busbar-plane-llm/src/codec/`); the usage-tap buffer; the A2A card fetch (512 KiB, 10 s);
+`busbar-plane-llm` repository, `plane-llm/src/codec/`); the usage-tap buffer; the A2A card fetch (512 KiB, 10 s);
 plugin fetch (256 MiB). No request-path regex; JSON depth is capped at 128; the runtime client does
 no decompression. Tap fan-out is semaphore-capped and drops on saturation
 (`crates/busbar-kernel/src/hooks/taps.rs`); export deliveries pass a per-instance admission gate.
@@ -235,7 +235,7 @@ deadline and the drain grace. Tests: `a_peer_that_stops_reading_is_closed_at_the
 (`crates/busbar-core-connector/src/tests/transport_session_tests.rs`).
 
 ### T8: Supply-chain tampering (boundary 7)
-A backdoored binary, image or plugin must be detectable. **Mitigation in this tree:** release artifacts are signed by the release pipeline, never by a GitHub workflow or a CI-held key (a source
+A backdoored binary, image or plugin must be detectable. **Mitigation in this tree:** release signing is designed to run in the release pipeline, never in a GitHub workflow or with a CI-held key (a source
 rule, `crates/busbar-contract/tests/source_rules/workflows.rs`, prevents GitHub Actions from returning);
 dropped-in plugins are signature-checked before they load (see the plugin threat below).
 Dependency checks use `deny.toml` through internal CI. GitHub is a public source mirror only.
@@ -273,7 +273,7 @@ code-execution foothold. **Mitigation:**
   and never loads a pre-existing file (`crates/plugin-loader/src/stage.rs`).
 - **Strict ABI admission.** A plugin built for another ABI version, newer or older, is refused; a
   1.5.5 JSON-contract plugin is refused with a message naming the rebuild. The door's magic, version,
-  table slot count and size are checked before any call (`crates/plugin-loader/src/dispatch/load.rs`).
+  table slot count and size are checked before any call (`crates/plugin-loader/src/admit.rs`).
 - **Plugin fetch** (`plugins.fetch`) runs only when plugins are enabled, never under `--validate`;
   it requires https for public hosts, refuses redirects and metadata hosts, caps the download, checks
   an optional sha256 pin before writing, and the result still passes the signature check above
@@ -292,7 +292,7 @@ needs a credential, and a plugin may be code someone else wrote. **Mitigation in
 setting a plugin declares secret is taken out of its settings and handed to the plugin's `open` call
 as bytes that are wiped after the call (`crates/plugin-loader/src/boot.rs`); a settings value that
 fails to decode is reported without quoting it. A central canary harness measures where a canary
-credential crosses the ABI (`crates/busbar/tests/canary/`).
+credential crosses the ABI (`dist/default/tests/abi_crossings.rs`).
 
 **At-rest protection is implemented separately from plugin isolation.** Newly minted
 recoverable credentials are sealed before they are written to the configured store; a missing
@@ -316,7 +316,7 @@ fingerprint is quarantined, and a fetch that fails serves nothing
 `verify_on_call`; `busbar-plane-a2a`, `agent_door.rs`, `verify_agent_on_call`). A clock that moved
 backwards counts as stale (`crates/busbar-kernel/src/trust/reverify.rs`). An A2A registration with
 `pin.mechanism: unpinned` has no authenticity root and cannot be approved. See
-[Tool and agent trust](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/tool-and-agent-trust.md).
+[Tool and agent trust](https://getbusbar.com/docs/tool-and-agent-trust/).
 
 **Limits:** verification checks the advertised surface, not what the upstream does when called. The
 MCP plane coalesces concurrent tool-list refreshes per server and catalogue generation within the process. This does not coordinate refreshes across nodes or detect malicious behavior hidden behind an unchanged advertised definition.
@@ -358,7 +358,7 @@ independent of transport policy.
 **Limits:** this gate is not evidence that every runtime socket and carrier has passed the same
 end-to-end check. `PinnedKeyVerifier` layers a pin over chain/name verification; it is not a
 pin-only verifier (`crates/busbar-core-connector/src/tls/client.rs`). A listener with no TLS config
-currently gets identity/plaintext connection security (`off_path/tls.rs`, `prepare`). A TLS-capable
+currently gets identity/plaintext connection security (`crates/busbar-core-connector/src/off_path/tls.rs`, `prepare`). A TLS-capable
 adapter, valid TLS config and a crypto backend are not evidence that a live socket performed
 the required handshake.
 
