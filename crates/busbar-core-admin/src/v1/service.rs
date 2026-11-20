@@ -813,8 +813,8 @@ pub fn build_with_hook(current: &App, name: &str, cfg: HookCfg) -> Result<App, A
 
     if busbar_kernel::config::is_reserved_hook_name(name) {
         return Err(AdminError::Validation(format!(
-            "hook name `{name}` is reserved (a built-in ranking strategy, auth module, or on_error \
-             terminal); pick another name"
+            "hook name `{name}` is reserved (an on_error terminal, the operator's auth word, or a \
+             word an admitted hook image declares); pick another name"
         )));
     }
 
