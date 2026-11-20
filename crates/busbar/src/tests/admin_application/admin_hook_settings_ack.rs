@@ -138,7 +138,7 @@ async fn test_admin_v1_hook_settings_patch_commit_on_ack_and_schema() {
         .body(
             json::json!({
                 "name": "cfg-hook",
-                "config": {"kind": "gate", "module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}}
+                "config": {"kind": "gate", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook"}, "settings": {"url": "http://127.0.0.1:1/"}}
             })
             .to_string(),
         )

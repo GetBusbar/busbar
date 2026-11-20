@@ -141,7 +141,7 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
 
     let body = json::json!({
         "name": "rbk",
-        "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}}
+        "config": {"kind": "tap", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook"}, "settings": {"url":"http://127.0.0.1:1/"}}
     });
     let created = admin(client.post(format!("http://{addr}/api/v1/admin/hooks")))
         .header("content-type", "application/json")
@@ -167,10 +167,12 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
     let list = versions["items"].as_array().unwrap();
     assert_eq!(list.len(), 3, "boot + register + delete: {versions}");
     assert_eq!(list[0]["version"], 2);
-    assert!(list[0]["summary"]
-        .as_str()
-        .unwrap()
-        .contains("hook.delete hook:rbk"));
+    assert!(
+        list[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("hook.delete hook:rbk")
+    );
     assert_eq!(list[0]["principal"], "admin");
 
     let diff: json::Value = admin(client.get(format!(
@@ -384,9 +386,13 @@ async fn test_admin_v1_config_plane_golden_path() {
             .len(),
         0
     );
-    let info0 = get("/api/v1/admin/info".into()).await;
-    assert_eq!(info0["config_version"], 0);
-    assert_eq!(info0["config_persistence"], true);
+    // docs/admin-api.md (The two config counters): config_version is not in GET /info; GET /config
+    // reports it as `version`. Persistence is the core/durability state (docs/migration-1.6.md).
+    assert_eq!(get("/api/v1/admin/config".into()).await["version"], 0);
+    assert_eq!(
+        get("/api/v1/admin/kinds/core/instances/durability".into()).await["state"]["store"]["persistence"],
+        true
+    );
 
     let created = c
         .post(format!("{base}/api/v1/admin/hooks"))
@@ -394,7 +400,7 @@ async fn test_admin_v1_config_plane_golden_path() {
         .header("content-type", "application/json")
         .body(
             json::json!({"name": name, "config":
-                    {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "global": true}})
+                    {"kind": "gate", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook"}, "settings": {"url":"http://127.0.0.1:1/"}, "global": true}})
             .to_string(),
         )
         .send()
@@ -402,18 +408,21 @@ async fn test_admin_v1_config_plane_golden_path() {
         .unwrap();
     assert_eq!(created.status().as_u16(), 201);
 
-    assert!(get("/api/v1/admin/hooks".into()).await["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|h| h["name"] == name));
-    assert_eq!(get("/api/v1/admin/info".into()).await["config_version"], 1);
+    assert!(
+        get("/api/v1/admin/hooks".into()).await["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["name"] == name)
+    );
     assert_eq!(get("/api/v1/admin/config".into()).await["version"], 1);
-    assert!(busbar_kernel::config::overlay::read_async(&overlay)
-        .await
-        .unwrap()
-        .hooks
-        .contains_key(name));
+    assert!(
+        busbar_kernel::config::overlay::read_async(&overlay)
+            .await
+            .unwrap()
+            .hooks
+            .contains_key(name)
+    );
 
     assert!(
         get(format!("/api/v1/admin/audit?resource=hook:{name}")).await["items"]
@@ -438,12 +447,14 @@ async fn test_admin_v1_config_plane_golden_path() {
             .len(),
         0
     );
-    assert_eq!(get("/api/v1/admin/info".into()).await["config_version"], 2);
-    assert!(!busbar_kernel::config::overlay::read_async(&overlay)
-        .await
-        .unwrap()
-        .hooks
-        .contains_key(name));
+    assert_eq!(get("/api/v1/admin/config".into()).await["version"], 2);
+    assert!(
+        !busbar_kernel::config::overlay::read_async(&overlay)
+            .await
+            .unwrap()
+            .hooks
+            .contains_key(name)
+    );
 
     handle.abort();
     handle.abort();
