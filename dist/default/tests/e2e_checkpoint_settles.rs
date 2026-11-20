@@ -133,7 +133,11 @@ fn every_request_class_settles_its_money_checkpoint_and_the_budget_holds_exactly
         CALL_MICROS,
         "the fixture's own arithmetic"
     );
-    assert_eq!(CALL_MICROS, CALL_CENTS * 10_000, "the fixture's own arithmetic");
+    assert_eq!(
+        CALL_MICROS,
+        CALL_CENTS * 10_000,
+        "the fixture's own arithmetic"
+    );
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
     let node = Deployment::new("checkpoint-settles")
         .keyless_provider("open", "openai", &upstream.url(""))
@@ -169,15 +173,29 @@ fn every_request_class_settles_its_money_checkpoint_and_the_budget_holds_exactly
     let catalog_key = node.mint(&json!({ "name": "ckpt-catalog", "allowed_pools": ["*"] }));
 
     // SERVED: the provider answers; the unit seals one completed record.
-    let served = post_json(node.data, "/v1/chat/completions", &served_key.token, &chat(SERVED));
+    let served = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &served_key.token,
+        &chat(SERVED),
+    );
     assert_eq!(served.status, 200, "served: {}", served.text());
     let records = sealed(&node, &served_key, 1, "served");
-    assert_eq!(records.len(), 1, "served: one unit, one record: {records:?}");
+    assert_eq!(
+        records.len(),
+        1,
+        "served: one unit, one record: {records:?}"
+    );
     settles(&node, "served");
 
     // REFUSED (403): the key's grant names nothing the request reaches. A unit it opened seals
     // one refused record with zero usage; it never seals more.
-    let refused = post_json(node.data, "/v1/chat/completions", &refused_key.token, &chat(SERVED));
+    let refused = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &refused_key.token,
+        &chat(SERVED),
+    );
     assert_eq!(refused.status, 403, "refused: {}", refused.text());
     settles(&node, "refused (403)");
     let records = node.records_of(&refused_key);
@@ -209,10 +227,19 @@ fn every_request_class_settles_its_money_checkpoint_and_the_budget_holds_exactly
 
     // NO UPSTREAM (503): admitted, then no member can take it. The unit ran and ended refused:
     // it seals its one record with zero usage before its checkpoint is judged.
-    let locked = post_json(node.data, "/v1/chat/completions", &locked_key.token, &chat(LOCKED));
+    let locked = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &locked_key.token,
+        &chat(LOCKED),
+    );
     assert_eq!(locked.status, 503, "no upstream: {}", locked.text());
     let records = sealed(&node, &locked_key, 1, "no upstream (503)");
-    assert_eq!(records.len(), 1, "no upstream (503): one unit, one record: {records:?}");
+    assert_eq!(
+        records.len(),
+        1,
+        "no upstream (503): one unit, one record: {records:?}"
+    );
     assert_eq!(
         records[0]["usage"]["fee_count"], 0,
         "no upstream (503): nothing billed: {records:?}"
@@ -227,7 +254,12 @@ fn every_request_class_settles_its_money_checkpoint_and_the_budget_holds_exactly
 
     // MONEY: what the group's budget holds is exactly what settled: the one served call.
     let usage = node.operator("GET", "/api/v1/admin/groups/metered/usage", None);
-    assert_eq!(usage.status, 200, "the group's usage read: {}", usage.text());
+    assert_eq!(
+        usage.status,
+        200,
+        "the group's usage read: {}",
+        usage.text()
+    );
     let usage = usage.json();
     let buckets = usage["buckets"]
         .as_array()
@@ -246,7 +278,11 @@ fn every_request_class_settles_its_money_checkpoint_and_the_budget_holds_exactly
         Some(BUDGET_CENTS - CALL_CENTS),
         "{usage}"
     );
-    for (key, cents) in [(&served_key, CALL_CENTS), (&refused_key, 0), (&locked_key, 0)] {
+    for (key, cents) in [
+        (&served_key, CALL_CENTS),
+        (&refused_key, 0),
+        (&locked_key, 0),
+    ] {
         let reply = node.operator("GET", &format!("/api/v1/admin/keys/{}/usage", key.id), None);
         assert_eq!(reply.status, 200, "the key's usage read: {}", reply.text());
         let charged = reply.json();
