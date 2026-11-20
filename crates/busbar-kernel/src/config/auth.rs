@@ -856,6 +856,28 @@ impl AuthCfg {
             .and_then(|e| e.token.as_ref())
     }
 
+    /// The request fields core's built-in `keys` reader takes a core-issued key from: the data
+    /// chain's `keys` entry's `settings.carriers` (a list of lowercase field names, operator config),
+    /// or [`crate::issued::KeyCarriers::default`] when the chain has no `keys` entry or it names
+    /// none. A malformed list is refused, never narrowed or widened.
+    pub fn key_carriers(&self) -> Result<crate::issued::KeyCarriers, String> {
+        let Some(entry) = self.chain.iter().find(|e| e.module == KEYS_MODULE) else {
+            return Ok(crate::issued::KeyCarriers::default());
+        };
+        let at = format!("identity-providers.{}.settings.carriers", entry.name);
+        let seal = crate::seal::acquire();
+        let doc = serde_json::to_value(entry.settings.authoring(&seal))
+            .map_err(|error| format!("{at}: {error}"))?;
+        let Some(listed) = doc.get("carriers") else {
+            return Ok(crate::issued::KeyCarriers::default());
+        };
+        let names = listed
+            .as_array()
+            .and_then(|items| items.iter().map(|item| item.as_str()).collect::<Option<Vec<_>>>())
+            .ok_or_else(|| format!("{at} must be a list of field names"))?;
+        crate::issued::KeyCarriers::configured(&names).map_err(|error| format!("{at}: {error}"))
+    }
+
     pub fn usable_mint_path(&self) -> bool {
         self.admin_auth.iter().any(|e| {
             let operator = names_operator(&e.module);
