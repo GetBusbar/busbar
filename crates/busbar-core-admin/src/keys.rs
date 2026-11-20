@@ -1273,6 +1273,7 @@ async fn create_key_owned(
     };
 
     let audience = req.audience;
+    let issued_kind = issued.as_ref().map(|(kind, _)| kind.clone());
     let want_group = req.group.clone();
     let want_parent = req.parent.clone();
     let gov = gov.clone();
@@ -1355,17 +1356,9 @@ async fn create_key_owned(
                 if let Some((group, n)) = check_key_cap(&gov, cap, cap_group.as_deref(), None).await? {
                     return Ok(MintOutcome::AtCap { group, n, cap });
                 }
-                if let Some(issued) = &issued {
-
-
-
-                    let Some((kind, shape)) = issued else {
-                        return Err(busbar_kernel::governance::RecordStoreError::fixed(
-                            "no linked auth plugin states the shape of the credential to issue",
-                        ).into());
-                    };
+                if let Some((kind, shape)) = &issued {
                     gov.mint_signed_with_credential_claimed_async(spec, exp, now, kind, shape, &identity_guard).await
-                        .map(|m| MintOutcome::Aws(Box::new(m)))
+                        .map(|m| MintOutcome::Issued(Box::new(m)))
                 } else {
                     match audience.as_deref() {
                         Some(audience) => gov.mint_signed_for_audience_claimed_async(spec, exp, now, audience, &identity_guard).await,
