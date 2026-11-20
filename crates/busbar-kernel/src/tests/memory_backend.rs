@@ -321,6 +321,32 @@ impl PersistenceBackend for MemoryBackend {
     }
 }
 
+/// A consistent point-in-time copy of the whole dataset, as a backend's own backup tooling takes
+/// it: every row, every generation record and every writer's slot rows. The dataset identity and
+/// the store clock are not in it, exactly as a real restore keeps the database and its clock.
+pub(crate) struct Backup(State);
+
+impl MemoryBackend {
+    /// Take a [`Backup`] of the dataset as it stands now.
+    pub(crate) fn backup(&self) -> Backup {
+        let state = self.state();
+        Backup(State {
+            rows: state.rows.clone(),
+            generations: state.generations.clone(),
+            slots: state.slots.clone(),
+        })
+    }
+
+    /// Restore `backup` over the dataset, off-node, as an operator does with the backend's own
+    /// tooling: everything written after the backup is gone.
+    pub(crate) fn restore(&self, backup: &Backup) {
+        let mut state = self.state();
+        state.rows = backup.0.rows.clone();
+        state.generations = backup.0.generations.clone();
+        state.slots = backup.0.slots.clone();
+    }
+}
+
 /// The shared Store v4 conformance cases run against this store as against every store.
 impl busbar_contract::persistence::conformance::Subject for MemoryBackend {
     fn backend(&self) -> &dyn PersistenceBackend {
