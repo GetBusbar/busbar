@@ -49,8 +49,8 @@ struct Flight {
 /// THE RACE over one name's admitted addresses.
 #[derive(Debug)]
 pub(crate) struct Race {
-    /// The addresses not yet tried, in the resolver's order.
-    left: Vec<SocketAddr>,
+    /// The addresses not yet tried, in the resolver's order (held inline for the few a name answers).
+    left: smallvec::SmallVec<[SocketAddr; 8]>,
     /// The open deadline.
     deadline: u64,
     /// When the other family may start; `None` once it has, or when there is no other family.
@@ -68,9 +68,11 @@ impl Race {
     pub(crate) fn new(addrs: &[SocketAddr], now: u64, deadline: u64) -> Self {
         let first_v4 = addrs.first().is_some_and(SocketAddr::is_ipv4);
         let both = addrs.iter().any(|addr| addr.is_ipv4() != first_v4);
+        // Kept reversed: the next address is popped off the end.
+        let mut left = smallvec::SmallVec::new();
+        left.extend(addrs.iter().rev().copied());
         Self {
-            // Kept reversed: the next address is popped off the end.
-            left: addrs.iter().rev().copied().collect(),
+            left,
             deadline,
             family_at: both.then(|| now.saturating_add(FAMILY_DELAY_NS)),
             first_v4,
