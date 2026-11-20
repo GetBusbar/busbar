@@ -156,6 +156,17 @@ pub enum PlaneOut<'o> {
         prefix: Option<&'o str>,
         record: Option<&'o [u8]>,
     },
+    /// 1.6 growth, I_ISSUE_FOR_RESOURCE (BA-E8): core issues, seals and stores a credential for the verified
+    /// caller, good only for `resource` (IR_RESOURCE `<kind>:<value>`); `flags` = ISSUE_ONCE?, `ttl_s` is clamped
+    /// by core, `record` = IR_RECORD (≤ MAX_ISSUED_RECORD). Answered by I_ISSUED in `piece(FROM_CORE, 0,
+    /// P_ISSUED)`.
+    IssueForResource {
+        check: u32,
+        flags: u32,
+        ttl_s: u64,
+        resource: &'o str,
+        record: Option<&'o [u8]>,
+    },
     Sign {
         check: u32,
         flags: u32,
