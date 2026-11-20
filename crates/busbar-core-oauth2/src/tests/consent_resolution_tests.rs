@@ -84,4 +84,9 @@ async fn a_request_without_a_redirect_uri_names_the_registered_destination() {
         pending.redirect_host, "app.example.com",
         "the consent screen must name the registered destination the credential is sent to"
     );
+    assert_eq!(
+        pending.client_name.as_deref(),
+        Some("Look-alike Tool"),
+        "the consent screen names the client by the name it registered (self-asserted)"
+    );
 }

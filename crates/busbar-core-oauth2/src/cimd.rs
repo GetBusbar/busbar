@@ -415,7 +415,7 @@ fn is_absolute_uri(value: &str) -> bool {
 
 /// Network callbacks use TLS, except for loopback receivers. Native callbacks
 /// use a reverse-domain private scheme (RFC 8252 section 7.1).
-fn is_safe_redirect_scheme(value: &str) -> bool {
+pub(crate) fn is_safe_redirect_scheme(value: &str) -> bool {
     let Some((scheme, _)) = value.split_once(':') else {
         return false;
     };
