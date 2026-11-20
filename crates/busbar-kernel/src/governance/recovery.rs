@@ -254,17 +254,18 @@ impl RecoveryEvent {
     pub fn fingerprint(&self) -> Result<[u8; 32], RecoveryError> {
         #[cfg(test)]
         FINGERPRINTS.with(|count| count.set(count.get().wrapping_add(1)));
-        let mut digest = crate::hashing::Sha256::new();
-        digest.update(b"busbar.usage-recovery.event.v1\0");
-        busbar_contract::json::to_writer(super::DigestWriter(&mut digest), self).map_err(
-            |error| {
-                super::rendered_error(
-                    RecoveryError::Invalid,
-                    format_args!("invalid recovery event: {error}"),
-                )
-            },
-        )?;
-        Ok(digest.finalize())
+        // Each payload byte is written as at most three digits and a comma.
+        super::json_digest(
+            b"busbar.usage-recovery.event.v1\0",
+            self,
+            self.payload.len().saturating_mul(4),
+        )
+        .map_err(|error| {
+            super::rendered_error(
+                RecoveryError::Invalid,
+                format_args!("invalid recovery event: {error}"),
+            )
+        })
     }
 
     pub(super) fn checkpoint(
@@ -272,17 +273,18 @@ impl RecoveryEvent {
         state: RecoveryState,
         payload: Vec<u8>,
     ) -> Result<Self, RecoveryError> {
+        let digest = self.fingerprint()?;
         let next = Self {
             revision: self
                 .revision
                 .checked_add(1)
                 .ok_or_else(|| RecoveryError::Invalid("recovery revision exhausted".into()))?,
-            previous_event: Some(self.fingerprint()?),
+            previous_event: Some(digest),
             state,
             payload,
             ..self.clone()
         };
-        next.follows(Some(self))?;
+        RecoveryLink::from_event(&next).follows_digested(self, digest)?;
         Ok(next)
     }
 
@@ -318,7 +320,6 @@ impl RecoveryLink {
     }
 
     pub fn follows(&self, previous: Option<&RecoveryEvent>) -> Result<(), RecoveryError> {
-        let invalid = || RecoveryError::Invalid("invalid recovery transition chain".into());
         let Some(previous) = previous else {
             return if self.revision == 0
                 && self.previous_event.is_none()
@@ -326,15 +327,28 @@ impl RecoveryLink {
             {
                 Ok(())
             } else {
-                Err(invalid())
+                Err(RecoveryError::Invalid(
+                    "invalid recovery transition chain".into(),
+                ))
             };
         };
+        self.follows_digested(previous, previous.fingerprint()?)
+    }
+
+    /// [`Self::follows`] a previous event whose fingerprint the caller already holds (`digest`
+    /// is `previous.fingerprint()`, proved where the caller took it).
+    pub fn follows_digested(
+        &self,
+        previous: &RecoveryEvent,
+        digest: [u8; 32],
+    ) -> Result<(), RecoveryError> {
+        let invalid = || RecoveryError::Invalid("invalid recovery transition chain".into());
         if self.operation_id != previous.operation_id
             || self.kind != previous.kind
             || self.body_fingerprint != previous.body_fingerprint
             || self.first_sent_at_ms != previous.first_sent_at_ms
             || previous.revision.checked_add(1) != Some(self.revision)
-            || self.previous_event != Some(previous.fingerprint()?)
+            || self.previous_event != Some(digest)
         {
             return Err(invalid());
         }
@@ -500,27 +514,35 @@ impl RecoveryBook {
     ) -> Result<RecoveryEvent, RecoveryError> {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         let entry = entries.entry(operation_id).or_default();
+        // The selected event is fingerprinted once: its digest names it in the new event and
+        // proves the new event follows it.
+        let previous = entry
+            .selected
+            .as_ref()
+            .map(|selected| selected.fingerprint().map(|digest| (selected, digest)))
+            .transpose()?;
         let event = RecoveryEvent {
             operation_id,
-            revision: match entry.selected.as_ref() {
-                Some(previous) => previous
+            revision: match previous {
+                Some((previous, _)) => previous
                     .revision
                     .checked_add(1)
                     .ok_or_else(|| RecoveryError::Invalid("recovery revision exhausted".into()))?,
                 None => 0,
             },
-            previous_event: entry
-                .selected
-                .as_ref()
-                .map(RecoveryEvent::fingerprint)
-                .transpose()?,
+            previous_event: previous.map(|(_, digest)| digest),
             kind,
             body_fingerprint,
             state,
             first_sent_at_ms,
             payload,
         };
-        event.follows(entry.selected.as_ref())?;
+        match previous {
+            Some((previous, digest)) => {
+                RecoveryLink::from_event(&event).follows_digested(previous, digest)?
+            }
+            None => event.follows(None)?,
+        }
         if event.revision == 0 && event.first_sent_at_ms.is_some() {
             entry.sent_here = true;
         }
