@@ -132,11 +132,16 @@ store: {store}
 
 fn governed_config(dir: &Path, bindings_and_more: &str) -> String {
     let settings = common::credentials::issuer_settings_yaml(canonical(), 6);
+    // The battery's identity provider is a loopback JWKS: the one allowance 1.6.0 has for a
+    // private identity provider is the private-address refusal off (docs/configuration.md
+    // `outbound.block_private_addresses`).
     format!(
         r#"plugins: {plugins}
+outbound:
+  block_private_addresses: false
 identity-providers:
   idp:
-    module: e2e-idp-module
+    module: {module}
     settings:
 {settings}auth:
   chain: [idp]
