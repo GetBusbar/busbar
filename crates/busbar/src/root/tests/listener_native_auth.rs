@@ -1658,3 +1658,356 @@ async fn actual_inbound_refusals_preserve_builder_bytes_unit_retirement_and_real
         "the delivered refusal's request stays retired"
     );
 }
+
+// ----------------------------------------------------------------------------------------------
+// THE TERMINAL BOOK AT THE NATIVE ENTRY (OWED-095 G:122, G:123, G:124; cut-root/TESTS.tsv:577-579).
+//
+// `Node::install_native` is the one place a native data unit enters the node's terminal book. Each
+// case drives it with an allocation the rig's keyed route really authorized (the Store minted the
+// key, the slot's data completion verified it, the physical arrival joined it), on a node bound to
+// the application Store's money book as the boot binds it (`boot::book`, `bind_book`,
+// `bind_native_notary`), with the serving generation's billing (`min3_candidate::native_served`).
+// The node's terminal book is funded from its own process accounts, separate from the requests'
+// budget, so every byte either side holds is read exactly.
+
+/// The bytes of the node accounts' Data class (`with_limits(_, NODE_BYTES, NODE_OPERATOR)`).
+const NODE_BYTES: u32 = 1 << 22;
+const NODE_OPERATOR: u32 = 1 << 21;
+const NODE_DATA: usize = (NODE_BYTES - NODE_OPERATOR) as usize;
+
+/// The node a served generation posts native units to and the generation's billing.
+struct Installer {
+    node: Arc<crate::root::plane_node::Node>,
+    post: Arc<crate::root::plane_node::NodeEndPost>,
+    billing: busbar_kernel::plane_driver::port_billing::PortBilling,
+    /// The process accounts the node's terminal book is funded from.
+    storage: Arc<ProcessAdmission>,
+    _book: crate::root::durability::NodeBook,
+}
+
+impl Installer {
+    /// `node`'s terminal book is funded from fresh process accounts (when it has a book at all) and
+    /// it is bound to the application Store's money book before any unit enters, as at boot.
+    async fn new(rig: &Rig, node: crate::root::plane_node::Node) -> Self {
+        use crate::root::test_plugins as plugins;
+        let module = plugins::native_manifest(
+            "store",
+            &plugins::application_store_library(),
+            plugins::FIXTURE_PUBLISHER,
+        )
+        .name;
+        let app = rig.handle.load();
+        let book = crate::root::boot::book(&app, &module)
+            .await
+            .expect("the application Store binds the money book");
+        let storage = ProcessAdmission::with_limits(64, NODE_BYTES, NODE_OPERATOR);
+        let node = Arc::new(node);
+        if node.dial_storage().is_some() {
+            node.rebind_terminal_storage(&storage);
+        }
+        node.bind_book(Arc::clone(&book.durability));
+        node.bind_native_notary()
+            .expect("bind the native audit notary to the money book");
+        let post = Arc::new(crate::root::plane_node::NodeEndPost::new(Arc::clone(&node)));
+        let money = Arc::new(busbar_kernel::plane_driver::PlaneMoney::new(
+            Arc::clone(&rig.gov),
+            Arc::clone(&post) as Arc<dyn busbar_kernel::plane_driver::EndPost>,
+        ));
+        node.bind_native_money(&money);
+        let billing = busbar_kernel::plane_driver::port_billing::PortBilling::new(
+            money,
+            Arc::clone(&rig.gov),
+            node.kernel_and_keys().1,
+            Arc::new(busbar_kernel::plane_driver::CoreAudit),
+        )
+        .with_journal(Arc::clone(&post) as Arc<dyn busbar_kernel::plane_driver::HookJournal>);
+        Self {
+            node,
+            post,
+            billing,
+            storage,
+            _book: book,
+        }
+    }
+
+    /// Everything the node holds for native units: terminal entries, native entries, in-flight
+    /// owners, open records-to-be, and the bytes its process accounts lend (total, Data).
+    fn held(&self) -> (usize, usize, usize, usize, (usize, usize)) {
+        (
+            self.node.terminal_pending(),
+            self.node.native_pending(),
+            self.node.inflight.len(),
+            self.post.open_units(),
+            self.storage.used(),
+        )
+    }
+}
+
+/// One request on the keyed route, authorized by the Store-minted `token` and registered as the
+/// listener registers it (`listener_native_data`), with the stream owner and the plane's classes.
+struct Authorized {
+    allocation: busbar_kernel::auth::native_data::NativeDataAllocation,
+    stream: Arc<StreamOwner>,
+    classes: Arc<[String]>,
+}
+
+async fn authorized(
+    connection: &PhysicalConnection,
+    budget: &Arc<ProcessAdmission>,
+    class: AdmissionClass,
+    stream: u64,
+    token: &str,
+    installer: &Installer,
+    rig: &Rig,
+) -> Authorized {
+    let (mut request, owner) =
+        Rig::arrive_classed(connection, budget, class, stream, KEYED, bearer(token));
+    let authorization = match verify(&mut request).await {
+        Ok(authorization) => authorization,
+        Err(failed) => panic!("the keyed route refused stream {stream}: {failed:?}"),
+    };
+    let classes = rig.seat_of(&request).driver.usage_classes();
+    let authorized = request
+        .complete(authorization)
+        .unwrap_or_else(|_| panic!("stream {stream}: the authorization joins its arrival"));
+    let allocation = busbar_kernel::auth::native_data::NativeDataAllocation::register(authorized)
+        .unwrap_or_else(|refused| panic!("stream {stream}: the allocation registers: {refused:?}"))
+        .with_downgrades(installer.billing.governance());
+    Authorized {
+        allocation,
+        stream: Arc::new(owner),
+        classes,
+    }
+}
+
+impl Authorized {
+    fn install(
+        &mut self,
+        installer: &Installer,
+    ) -> Result<
+        crate::root::plane_node::native::NativeNodeHandle,
+        (InputError, Option<crate::root::plane_node::native::NativeNodeHandle>),
+    > {
+        installer
+            .node
+            .install_native(
+                &mut self.allocation,
+                Arc::clone(&self.stream),
+                Arc::clone(&installer.post),
+                &installer.billing,
+                Arc::clone(&self.classes),
+            )
+            .map(|(handle, _unit, _ordinary)| handle)
+    }
+}
+
+/// An Operator-class listener on the rig's same slot, its connection and its request budget: the
+/// dedicated operator listener's class, assigned by boot assembly, never by the request.
+fn operator_door(rig: &Rig) -> (PhysicalListener, PhysicalConnection, Arc<ProcessAdmission>) {
+    let listener = PhysicalListener::new(
+        Arc::clone(&rig.handle),
+        "listen".into(),
+        Arc::clone(&rig.transport),
+        AdmissionClass::Operator,
+        Arc::new(|app, name| {
+            crate::root::serve::native_slot(app, name).map(|slot| slot.prepared().clone())
+        }),
+    )
+    .expect("the operator listener selects the installed slot");
+    let budget = ProcessAdmission::with_limits(64, 1 << 22, 1 << 21);
+    let connection = listener.connect(
+        AcceptedConnection::capture(
+            &budget.connection_storage(AdmissionClass::Operator),
+            "192.0.2.1",
+            "192.0.2.2",
+            "http/1.1",
+            &[],
+        )
+        .expect("the operator connection facts are captured"),
+    );
+    (listener, connection, budget)
+}
+
+/// OWED-095 G:122 (cut-root/TESTS.tsv:577). A native unit enters the terminal book under its
+/// request's admission class: a Data request's entry is charged to the node's Data account and to
+/// nothing else. An entry the book refuses (its Data partition full) leaves nothing behind: no
+/// terminal or native entry, no in-flight owner, no open record-to-be, not one byte more on the
+/// node's accounts and not one byte more on the request's own budget (the receipt credit and the
+/// ordinary terminal slot reserved before the entry are returned).
+#[tokio::test]
+async fn reservation_uses_the_request_class_and_unwinds_before_effects() {
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("terminal-class").await;
+    assert_eq!(installer.held(), (0, 0, 0, 0, (0, 0)), "nothing entered yet");
+
+    let mut first = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        1,
+        &token,
+        &installer,
+        &rig,
+    )
+    .await;
+    let _entered = match first.install(&installer) {
+        Ok(handle) => handle,
+        Err((error, _)) => panic!("an authorized Data unit enters the book: {error:?}"),
+    };
+    let (pending, native, inflight, open, (total, data)) = installer.held();
+    assert_eq!((pending, native, inflight, open), (1, 1, 1, 1), "one entry, one owner, one record-to-be");
+    assert!(data > 0, "the Data unit's entry is charged to the node's Data account");
+    assert_eq!(total, data, "a Data unit's entry is charged to no Operator byte");
+
+    // Fill the node's Data partition: the next Data entry cannot be backed.
+    let _full = installer
+        .storage
+        .connection_storage(AdmissionClass::Data)
+        .try_reserve(NODE_DATA - data)
+        .expect("the rest of the node's Data account is held");
+    let mut refused = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        3,
+        &token,
+        &installer,
+        &rig,
+    )
+    .await;
+    let before = installer.held();
+    let request_before = rig.budget.used();
+    match refused.install(&installer) {
+        Ok(_) => panic!("a Data entry the full partition cannot back is admitted"),
+        Err((error, handle)) => {
+            assert!(matches!(error, InputError::Capacity), "refused for capacity: {error:?}");
+            assert!(handle.is_none(), "a refused entry leaves no handle to a book entry");
+        }
+    }
+    assert_eq!(installer.held(), before, "the refused entry leaves the node exactly as it was");
+    assert_eq!(
+        rig.budget.used(),
+        request_before,
+        "the refused entry returns every byte it reserved from its request"
+    );
+}
+
+/// OWED-095 G:123 (cut-root/TESTS.tsv:578). On a node with no bound terminal book (production's
+/// node before the boot binds its terminal storage), `install_native` refuses an authorized native
+/// unit with `Invalid`, before any effect: no entry, no in-flight owner, no record-to-be, and every
+/// byte reserved from the request returned. The same node, once its terminal storage is bound,
+/// admits the next authorized unit: the refusal was the unbound book's, not another gate's.
+#[tokio::test]
+async fn unbound_terminal_storage_refuses_before_effects() {
+    let rig = Rig::new().await;
+    let installer = Installer::new(
+        &rig,
+        crate::root::plane_node::Node::without_terminal_storage(),
+    )
+    .await;
+    assert!(installer.node.dial_storage().is_none(), "the node has no terminal book");
+    let (_, token) = rig.mint("terminal-unbound").await;
+    let mut unit = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        1,
+        &token,
+        &installer,
+        &rig,
+    )
+    .await;
+    let request_before = rig.budget.used();
+    match unit.install(&installer) {
+        Ok(_) => panic!("a node with no terminal book admits a native unit"),
+        Err((error, handle)) => {
+            assert!(matches!(error, InputError::Invalid), "refused as invalid: {error:?}");
+            assert!(handle.is_none(), "no entry was made");
+        }
+    }
+    assert_eq!(
+        installer.held(),
+        (0, 0, 0, 0, (0, 0)),
+        "nothing entered, nothing is owned or open"
+    );
+    assert_eq!(
+        rig.budget.used(),
+        request_before,
+        "every byte reserved from the request is returned"
+    );
+
+    installer.node.rebind_terminal_storage(&installer.storage);
+    let mut next = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        3,
+        &token,
+        &installer,
+        &rig,
+    )
+    .await;
+    assert!(
+        next.install(&installer).is_ok(),
+        "with its terminal storage bound the same node admits the next unit"
+    );
+    assert_eq!(installer.node.terminal_pending(), 1);
+}
+
+/// OWED-095 G:124 (cut-root/TESTS.tsv:579). With the node's Data storage saturated,
+/// `install_native` refuses a Data unit (Capacity, nothing entered) and still admits an Operator
+/// unit: the Operator reserve is the operator's, never lent to Data.
+#[tokio::test]
+async fn saturated_data_terminal_storage_keeps_operator_reservations() {
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("terminal-saturated").await;
+    let _full = installer
+        .storage
+        .connection_storage(AdmissionClass::Data)
+        .try_reserve(NODE_DATA)
+        .expect("the node's whole Data account is held");
+    let saturated = installer.held();
+
+    let mut data = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        1,
+        &token,
+        &installer,
+        &rig,
+    )
+    .await;
+    match data.install(&installer) {
+        Ok(_) => panic!("a Data unit enters a saturated Data partition"),
+        Err((error, handle)) => {
+            assert!(matches!(error, InputError::Capacity), "refused for capacity: {error:?}");
+            assert!(handle.is_none(), "no entry was made");
+        }
+    }
+    assert_eq!(installer.held(), saturated, "the refused Data unit leaves nothing");
+
+    let (_listener, connection, budget) = operator_door(&rig);
+    let mut operator = authorized(
+        &connection,
+        &budget,
+        AdmissionClass::Operator,
+        1,
+        &token,
+        &installer,
+        &rig,
+    )
+    .await;
+    if let Err((error, _)) = operator.install(&installer) {
+        panic!("an Operator unit keeps its reserve while Data is saturated: {error:?}");
+    }
+    let (pending, native, _, _, (total, data_bytes)) = installer.held();
+    assert_eq!((pending, native), (1, 1), "the Operator unit entered the book");
+    assert_eq!(data_bytes, NODE_DATA, "no Data byte moved");
+    assert!(
+        total > saturated.4 .0,
+        "the Operator unit's entry is charged to the Operator reserve"
+    );
+}
