@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use busbar_contract::abi::mechanism::endpoint::{EndpointRequest, EndpointResponse};
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 use busbar_contract::route::{Route, RouteAuth, RouteMethod};
-use busbar_kernel::plugin_routes::{build_route_table, PluginHttpDispatch, RouteDecl, RouteKind};
+use busbar_kernel::plugin_routes::{PluginHttpDispatch, RouteDecl, RouteKind};
 
 const PATHS: [&str; 2] = ["/metrics", "/metrics/hooks"];
 
@@ -41,30 +41,24 @@ fn exposition(path: &str) -> Vec<u8> {
     format!("sink_scrape{{path=\"{path}\"}} 1\n").into_bytes()
 }
 
-fn scrape_table(
-    auth: RouteAuth,
-    sink: &Arc<ScrapeSink>,
-) -> busbar_kernel::plugin_routes::PluginRouteTable {
-    build_route_table(
-        PATHS
-            .iter()
-            .map(|path| RouteDecl {
-                owner: "metrics".into(),
-                source_instance: "metrics".into(),
-                dispatch_available: true,
-                kind: RouteKind::Export,
-                route: Route {
-                    path: (*path).into(),
-                    method: RouteMethod::Get,
-                    auth,
-                },
-                scrape: true,
-                persistent: false,
-                dispatch: sink.clone(),
-            })
-            .collect(),
-    )
-    .unwrap()
+fn scrape_routes(auth: RouteAuth, sink: &Arc<ScrapeSink>) -> Vec<RouteDecl> {
+    PATHS
+        .iter()
+        .map(|path| RouteDecl {
+            owner: "metrics".into(),
+            source_instance: "metrics".into(),
+            dispatch_available: true,
+            kind: RouteKind::Export,
+            route: Route {
+                path: (*path).into(),
+                method: RouteMethod::Get,
+                auth,
+            },
+            scrape: true,
+            persistent: false,
+            dispatch: sink.clone(),
+        })
+        .collect()
 }
 
 /// Admission is core's admin route, unchanged: a missing or invalid credential is refused before
@@ -101,13 +95,22 @@ async fn the_admitted_scrape_route_answers_the_served_admin_text_scrape() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     let sink = Arc::new(ScrapeSink::default());
-    let table = scrape_table(RouteAuth::Admin, &sink);
+    let routes = scrape_routes(RouteAuth::Admin, &sink);
     let served = crate::distribution::rig::native_admin::serve(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
         )
-        .edit(move |app| app.plugin_routes = Arc::new(table)),
+        // Stated as the admitted export instance would declare it: assembled with the export
+        // routes (`assemble_routes`), over the routes the boot already holds.
+        .edit_routes(move |app| {
+            let table = app
+                .plugin_routes
+                .with_export_routes(routes)
+                .expect("the scrape routes assemble");
+            app.boot_route_paths = Arc::new(table.paths());
+            app.plugin_routes = Arc::new(table);
+        }),
     )
     .await;
     let addr = served.addr;

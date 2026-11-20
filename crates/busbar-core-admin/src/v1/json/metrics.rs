@@ -70,12 +70,8 @@ pub(crate) async fn get(
         return missing_lease();
     };
     let app = handle.load();
-    let representation = negotiate(&headers);
-    if let Some(scraped) = admitted_text_scrape(&app, "/metrics", representation, &headers).await {
-        return scraped;
-    }
     match busbar_kernel::export::app_families_budgeted(&app, &request).await {
-        Ok(families) => render(families, representation),
+        Ok(families) => render(families, negotiate(&headers)),
         Err(BudgetedScrapeRefusal::Source(refusal)) => refused(refusal),
         Err(BudgetedScrapeRefusal::Output(error)) => output_refused(error),
     }
@@ -90,36 +86,10 @@ pub(crate) async fn get_hooks(
         return missing_lease();
     };
     let app = handle.load();
-    let representation = negotiate(&headers);
-    if let Some(scraped) =
-        admitted_text_scrape(&app, "/metrics/hooks", representation, &headers).await
-    {
-        return scraped;
-    }
     match busbar_kernel::export::hook_families_budgeted(&app, &request) {
-        Ok(families) => render(families, representation),
+        Ok(families) => render(families, negotiate(&headers)),
         Err(error) => output_refused(error),
     }
-}
-
-/// CC-40: a text scrape the admitted scrape route answers on this listener (the caller was already
-/// admitted by the admin chain and the named verb, as for core's encoder); `None` leaves it to core.
-/// The JSON form is always core's.
-async fn admitted_text_scrape(
-    app: &Arc<busbar_kernel::state::App>,
-    path: &'static str,
-    representation: Representation,
-    headers: &HeaderMap,
-) -> Option<Response> {
-    if representation == Representation::Json {
-        return None;
-    }
-    busbar_kernel::plugin_routes::admin_text_scrape(
-        Arc::clone(app),
-        path,
-        headers.get(header::ACCEPT),
-    )
-    .await
 }
 
 fn missing_lease() -> Response {
