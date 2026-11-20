@@ -494,6 +494,8 @@ impl Inner {
                             outcome = Some(CredOutcome::Recovered);
                         }
                         entry.pending = None;
+                        entry.revoked = false;
+                        entry.resolved = true;
                         entry.stop_lapse();
                         entry.streak = 0;
                         entry.failed_until = None;
@@ -524,6 +526,10 @@ impl Inner {
                         entry.failure = Some(error.clone());
                         told = Some(CredEvent::Backoff);
                         entry.degraded = true;
+                        // Never resolved: an outage breaks a run of definitive answers (it confirms nothing).
+                        if !entry.resolved {
+                            entry.pending = None;
+                        }
                         let code = match error {
                             PortError::Failed { code, .. } => *code,
                             _ => F_TIMEOUT,
@@ -611,6 +617,9 @@ impl Inner {
                     Err(_) => {}
                 }
             }
+        }
+        if let Some(refused) = refused {
+            shared = Err(refused);
         }
         if let Some(event) = told {
             (self.audit)(key, event);
