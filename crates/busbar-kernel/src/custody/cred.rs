@@ -561,9 +561,12 @@ impl Inner {
                             }
                         }
                     }
-                    // Not found with no value held (never resolved, or already gone): nothing is presented, the
-                    // operator is told which member (BUSBAR-8026, as an outage) and the window opens (rule 4), so
-                    // a missing value costs one source read per window, never one per request.
+                    // A definitive answer (`R_NOT_FOUND`/`R_DENIED`) to a key no mint ever resolved: nothing is
+                    // presented and the window opens (rule 4), so the source is read once per window, never once
+                    // per request. The first answer is BUSBAR-8026 naming the member; the same answer on a read
+                    // at least CONFIRM_AFTER later is the revocation rule's 8027 state, reported once; an outage
+                    // or a different answer between starts the run afresh. The caller gets core's text, never
+                    // the source's.
                     Err(PortError::Refused { code, error, .. })
                         if (*code == R_NOT_FOUND || *code == R_DENIED) && !entry.resolved =>
                     {
