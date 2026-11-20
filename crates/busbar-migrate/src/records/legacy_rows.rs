@@ -552,7 +552,12 @@ pub(super) struct Totals {
 }
 
 impl Totals {
-    fn add(&mut self, requests: u64, billable: u64, classes: &[(String, u64)]) -> Result<(), Refusal> {
+    fn add(
+        &mut self,
+        requests: u64,
+        billable: u64,
+        classes: &[(String, u64)],
+    ) -> Result<(), Refusal> {
         let over = || {
             Refusal::Bounds(
                 "the legacy rows' totals exceed what core can add; nothing native was written"
@@ -586,9 +591,11 @@ impl Totals {
     /// BOUNDS when a total cannot be added.
     pub(super) fn add_native(&mut self, native: &Native) -> Result<(), Refusal> {
         match native {
-            Native::Metering(row) => {
-                self.add(row.units.requests, row.units.billable_requests, &row.classes)
-            }
+            Native::Metering(row) => self.add(
+                row.units.requests,
+                row.units.billable_requests,
+                &row.classes,
+            ),
             Native::Usage(cell) => {
                 self.add(cell.head.requests, cell.head.billable_requests, &[])?;
                 for ((_, units), classes) in cell.models.iter().zip(&cell.classes) {

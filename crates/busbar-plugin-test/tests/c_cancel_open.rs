@@ -211,8 +211,9 @@ fn observe(event: PoolEvent<'_>) {
 /// once, all zero, while the slot is still leased; the lease goes last.
 #[test]
 fn buffers_are_released_zeroed_after_cancel_returns_and_the_lease_last() {
-    observe_pool(observe);
     let me = std::thread::current().id();
+    assert!(OWNER.set(me).is_ok(), "one watching test per process");
+    observe_pool(observe);
     let needs = Arc::new(ParkNeeds::default());
     let registry: &'static Registry = Box::leak(Box::new(fx::registry(
         Arc::clone(&needs),
