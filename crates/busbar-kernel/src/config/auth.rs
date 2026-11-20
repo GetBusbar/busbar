@@ -588,9 +588,9 @@ pub struct AuthDeployCfg {
     /// Core-owned outbound credential custody policy (IF §12.18).
     #[serde(default)]
     pub outbound: OutboundCredentialCfg,
-    /// The bounds on unredeemed tickets (see [`TicketCapsCfg`]). Absent: the defaults.
+    /// The bounds on unused one-time tokens (see [`OneTimeTokensCfg`]). Absent: the defaults.
     #[serde(default)]
-    pub tickets: TicketCapsCfg,
+    pub one_time_tokens: OneTimeTokensCfg,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -629,33 +629,33 @@ impl OutboundCredentialCfg {
     }
 }
 
-/// `auth.tickets`: the bounds on unredeemed tickets core's native ticket issuer holds. The bound
+/// `auth.one_time_tokens`: the bounds on unused one-time tokens core's native issuer holds. The bound
 /// always applies; the defaults (256 per key, 4,096 per node) are the 1.6 ticket custody's
 /// (ed9b07727e). Checked at load: each at least 1, the per-key bound within the per-node one.
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
-pub struct TicketCapsCfg {
-    /// The most unredeemed tickets one issuer key holds on one node.
-    pub max_outstanding_per_key: u32,
-    /// The most unredeemed tickets one node holds across every key.
-    pub max_outstanding_per_node: u32,
+pub struct OneTimeTokensCfg {
+    /// The most unused one-time tokens one issuer key holds on one node.
+    pub max_unused_per_key: u32,
+    /// The most unused one-time tokens one node holds across every key.
+    pub max_unused_per_node: u32,
 }
 
-impl Default for TicketCapsCfg {
+impl Default for OneTimeTokensCfg {
     fn default() -> Self {
         let caps = crate::auth::native_ticket::TicketCaps::DEFAULT;
         Self {
-            max_outstanding_per_key: u32::try_from(caps.per_key).unwrap_or(u32::MAX),
-            max_outstanding_per_node: u32::try_from(caps.per_node).unwrap_or(u32::MAX),
+            max_unused_per_key: u32::try_from(caps.per_key).unwrap_or(u32::MAX),
+            max_unused_per_node: u32::try_from(caps.per_node).unwrap_or(u32::MAX),
         }
     }
 }
 
-impl TicketCapsCfg {
+impl OneTimeTokensCfg {
     pub fn resolve(self) -> Result<crate::auth::native_ticket::TicketCaps, &'static str> {
         crate::auth::native_ticket::TicketCaps {
-            per_key: usize::try_from(self.max_outstanding_per_key).unwrap_or(usize::MAX),
-            per_node: usize::try_from(self.max_outstanding_per_node).unwrap_or(usize::MAX),
+            per_key: usize::try_from(self.max_unused_per_key).unwrap_or(usize::MAX),
+            per_node: usize::try_from(self.max_unused_per_node).unwrap_or(usize::MAX),
         }
         .checked()
     }
@@ -766,7 +766,7 @@ impl Default for AuthDeployCfg {
             login_limits: LoginLimitsCfg::default(),
             verdict_cache: VerdictCacheCfg::default(),
             outbound: OutboundCredentialCfg::default(),
-            tickets: TicketCapsCfg::default(),
+            one_time_tokens: OneTimeTokensCfg::default(),
         }
     }
 }
@@ -780,8 +780,8 @@ pub struct AuthCfg {
     pub unknown_key_refresh_s: u64,
     /// The authored native verifier cache policy, retained for config round trips.
     pub verdict_cache: VerdictCacheCfg,
-    /// `auth.tickets` as written, retained for config round trips (checked into `Min3Config`).
-    pub tickets: TicketCapsCfg,
+    /// `auth.one_time_tokens` as written, retained for config round trips (checked into `Min3Config`).
+    pub one_time_tokens: OneTimeTokensCfg,
     /// Whether guarded admin mutations require `If-Match`; copied from the direct `auth` key.
     pub require_if_match: Option<bool>,
     /// The key-signing key: a SECRET REFERENCE resolving to the ed25519 signing key busbar
@@ -824,7 +824,7 @@ impl AuthCfg {
             outbound: &'a OutboundCredentialCfg,
             unknown_key_refresh_s: u64,
             verdict_cache: &'a VerdictCacheCfg,
-            tickets: &'a TicketCapsCfg,
+            one_time_tokens: &'a OneTimeTokensCfg,
             require_if_match: &'a Option<bool>,
             signing_key: F0,
             chain: F1,
@@ -838,7 +838,7 @@ impl AuthCfg {
             outbound: &self.outbound,
             unknown_key_refresh_s: self.unknown_key_refresh_s,
             verdict_cache: &self.verdict_cache,
-            tickets: &self.tickets,
+            one_time_tokens: &self.one_time_tokens,
             require_if_match: &self.require_if_match,
             signing_key: self.signing_key.as_ref().map(|value| value.authoring(seal)),
             chain: self
@@ -869,7 +869,7 @@ impl AuthCfg {
             outbound: OutboundCredentialCfg::default(),
             unknown_key_refresh_s: 30,
             verdict_cache: VerdictCacheCfg::default(),
-            tickets: TicketCapsCfg::default(),
+            one_time_tokens: OneTimeTokensCfg::default(),
             require_if_match: None,
             signing_key: None,
             chain: vec![],

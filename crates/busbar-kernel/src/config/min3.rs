@@ -34,7 +34,7 @@ pub struct Min3Config {
     pub issued_kinds: BTreeMap<Box<str>, BTreeSet<Box<str>>>,
     /// The checked core-owned `auth.verdict_cache` policy (IF §12.28).
     pub verdict_cache: crate::auth::verdicts::VerdictPolicy,
-    /// The checked `auth.tickets` bounds on unredeemed tickets.
+    /// The checked `auth.one_time_tokens` bounds on unused one-time tokens.
     pub ticket_caps: crate::auth::native_ticket::TicketCaps,
     /// `identity-providers.<name>.provisioning`, by configured auth instance name (IF §12.29).
     pub provisioning: BTreeMap<Box<str>, ProvisioningCfg>,
@@ -239,7 +239,7 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
         deploy
             .auth
             .as_ref()
-            .map_or_else(Default::default, |auth| auth.tickets)
+            .map_or_else(Default::default, |auth| auth.one_time_tokens)
             .resolve()
             .map_err(|why| vec![why.to_owned()]),
         &mut refused,
