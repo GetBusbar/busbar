@@ -10,9 +10,11 @@
 //! it: never unauthenticated, never another instance.
 //!
 //! Which door is signed comes from the installed planes' declarations ([`SignedRoute`]), never from
-//! a table here. Only the instances the chain named, of that module and variant, are bound (an
-//! instance of another variant never verified a Twilio request). Nothing is written when no
-//! installed plane declares a signed door, or when more than one does (the upgrade does not guess
+//! a table here; the Twilio signature rode a WebSocket upgrade (media stream), so only a signed door
+//! that is an upgrade route (`ROUTE_UPGRADE`) is bound, never a signed webhook POST route. Only the instances the chain named, of
+//! that module and variant, are bound (an instance of another variant never verified a Twilio
+//! request). Nothing is written when no installed plane declares a signed upgrade door, or when more
+//! than one does (the upgrade does not guess
 //! which door the instance verified: the doors stay unserved, never open, and the report says to bind
 //! them). A binding the operator already wrote is theirs and is kept.
 
@@ -45,6 +47,9 @@ pub struct SignedRoute {
     pub term: String,
     /// The route's `D_ROUTE` id.
     pub route: u32,
+    /// Whether the route is a WebSocket upgrade route (`ROUTE_UPGRADE` of its `D_ROUTE`): the kind of
+    /// door 1.5.5 verified a Twilio media-stream signature on, as against a signed webhook POST.
+    pub upgrade: bool,
 }
 
 /// The chain's instances (in chain order) that 1.5.5 ran as the telephony door's signature verifier:
@@ -128,13 +133,14 @@ pub(crate) fn bind_signed_route(
         .map(|name| escape_control(name))
         .collect::<Vec<_>>()
         .join(", ");
-    let door = match signed {
+    let upgrades: Vec<&SignedRoute> = signed.iter().filter(|door| door.upgrade).collect();
+    let door = match upgrades.as_slice() {
         [] => return Ok(()),
-        [door] => door,
+        [door] => *door,
         doors => {
             report.push(format!(
                 "auth.chain: {shown_names} verified the 1.5.5 Twilio request signature, and the \
-                 installed planes declare {} signed routes ({}); the upgrade binds none of them, so \
+                 installed planes declare {} signed upgrade routes ({}); the upgrade binds none of them, so \
                  each stays unserved until `<term>.routes.<id>.{ROUTE_AUTH_INSTANCES}` binds it to \
                  the instances that verify its signature",
                 doors.len(),
