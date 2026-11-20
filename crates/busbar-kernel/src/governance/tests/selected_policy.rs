@@ -251,7 +251,7 @@ fn groups(amount: u64) -> BTreeMap<String, GroupCfg> {
 fn target(resource: Option<&str>, tokens: bool) -> SelectedTargetConfig<'_> {
     SelectedTargetConfig {
         instance: "p",
-        pool: "actual-pool",
+        walk: "actual-pool",
         member: "p\u{1f}member",
         kind: SelectedTargetKind::Model,
         resource,

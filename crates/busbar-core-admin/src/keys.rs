@@ -1232,16 +1232,13 @@ async fn create_key_owned(
 
     let requested_scopes =
         busbar_kernel::governance::grant_scopes(req.allowed_pools.clone(), plane_scopes.clone());
-    let (requested_pools, grants_other_kinds) =
-        busbar_kernel::governance::mint_policy::requested_grant(requested_scopes.as_deref());
-    let mint_req = MintRequest {
-        roles: caller_roles,
-        requested_pools: requested_pools.as_deref(),
-        grants_other_kinds,
-        requested_ttl_secs: requested_ttl,
-        explicit_ttl: explicit,
-        requested_mode: Some(requested_binding_mode),
-    };
+    let mint_req = MintRequest::new(
+        caller_roles,
+        requested_scopes.as_deref(),
+        requested_ttl,
+        explicit,
+        Some(requested_binding_mode),
+    );
     let exp = match app.mint_policy.check_mint(&mint_req) {
         Ok(ttl) => now.saturating_add(ttl),
         Err(msg) => return key_err(who, &AdminError::Validation(msg), Cond::KeyExpiryFields),
@@ -2044,16 +2041,13 @@ async fn rotate_key_owned(
         else {
             return Ok(RotateOutcome::Unknown);
         };
-        let (pools, grants_other_kinds) =
-            busbar_kernel::governance::mint_policy::requested_grant(key.allowed_scopes.as_deref());
-        let ttl = match policy.check_mint(&MintRequest {
-            roles: &caller_roles,
-            requested_pools: pools.as_deref(),
-            grants_other_kinds,
-            requested_ttl_secs: DEFAULT_KEY_TTL_SECS,
-            explicit_ttl: false,
-            requested_mode: key.binding_mode.as_deref(),
-        }) {
+        let ttl = match policy.check_mint(&MintRequest::new(
+            &caller_roles,
+            key.allowed_scopes.as_deref(),
+            DEFAULT_KEY_TTL_SECS,
+            false,
+            key.binding_mode.as_deref(),
+        )) {
             Ok(ttl) => ttl,
             Err(msg) => return Ok(RotateOutcome::PastCeiling(msg)),
         };
