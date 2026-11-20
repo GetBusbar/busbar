@@ -678,11 +678,6 @@ impl Ledger {
             .map(|entry| entry.last_end)
     }
 
-    /// Bytes the socket has taken.
-    pub(crate) const fn taken(&self) -> u64 {
-        self.accepted
-    }
-
     fn find(&mut self, stream: u64) -> Option<usize> {
         if self
             .entries

@@ -243,9 +243,12 @@ async fn test_chain_identifies_with_module_and_principal() {
 #[tokio::test]
 async fn test_nonempty_chain_fails_closed_on_all_pass() {
     let module = oidc_module();
-    let opened = open(
+    // No credential presented here is a token of this issuer: the refusals hold whatever key set
+    // the instance holds, so the case does not take the key-set precondition.
+    let opened = open_with(
         "auth-ordinary-chain-test_nonempty_chain_fails_closed_on_all_pass",
         vec![(module.as_str(), common::credentials::settings(AUDIENCE))],
+        false,
     )
     .await;
     let chain = opened
@@ -438,9 +441,11 @@ async fn test_auth_middleware_debug_redacts_tokens() {
 #[tokio::test]
 async fn a_keys_only_chain_is_not_an_open_front_door() {
     let module = oidc_module();
-    let opened = open(
+    // No token is verified here: the case does not take the key-set precondition.
+    let opened = open_with(
         "auth-ordinary-chain-a_keys_only_chain_is_not_an_open_front_door",
         vec![(module.as_str(), common::credentials::settings(AUDIENCE))],
+        false,
     )
     .await;
     let keys = opened

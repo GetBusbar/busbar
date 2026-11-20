@@ -71,7 +71,6 @@ static TELEMETRY_PLANE: crate::plane_driver::registry::PlaneDecl =
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     };
 
@@ -1069,7 +1068,6 @@ static TELEMETRY_MOUNTED_PHASE: crate::plane_driver::registry::PlaneDecl =
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     };
 

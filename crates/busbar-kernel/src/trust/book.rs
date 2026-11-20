@@ -418,7 +418,7 @@ impl Drop for DecisionPermit {
     }
 }
 
-pub(crate) struct DecisionSnapshot(HashMap<Arc<str>, BTreeMap<String, Arc<()>>>);
+pub(crate) struct RulingSnapshot(HashMap<Arc<str>, BTreeMap<String, Arc<()>>>);
 
 impl Book {
     fn subject(&self, name: &str) -> Option<(&TrustEntry, Cow<'_, Subject>)> {
@@ -534,8 +534,8 @@ impl TrustBook {
         })
     }
 
-    pub(crate) fn decision_snapshot(&self) -> DecisionSnapshot {
-        DecisionSnapshot(
+    pub(crate) fn ruling_snapshot(&self) -> RulingSnapshot {
+        RulingSnapshot(
             self.lock()
                 .iter()
                 .map(|(instance, book)| {
@@ -551,7 +551,7 @@ impl TrustBook {
         )
     }
 
-    pub(crate) fn resync_decided(&self, snapshot: &DecisionSnapshot, rows: &[RulingRow]) {
+    pub(crate) fn resync_decided(&self, snapshot: &RulingSnapshot, rows: &[RulingRow]) {
         let mut map = self.lock();
         for row in rows {
             let Some(book) = map.get_mut(row.instance.as_str()) else {
@@ -601,7 +601,7 @@ impl TrustBook {
         entries: impl IntoIterator<Item = (String, TrustEntry)>,
         demoted: impl IntoIterator<Item = (&'a str, u64)>,
         decided: &[RulingRow],
-        read_at: Option<&DecisionSnapshot>,
+        read_at: Option<&RulingSnapshot>,
     ) {
         let entries: BTreeMap<String, TrustEntry> = entries.into_iter().collect();
         let mut map = self.lock();

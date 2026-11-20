@@ -14,8 +14,8 @@
 //!   is served; a moved key or a wrong host is refused, and never sent a request byte, on every
 //!   plane alike; a configured registration of a checked-kind plane still needs the operator's
 //!   approval.
-//! - `approve_same_grammar_every_plane`: one grant grammar, `allowed_<kind>s` over the kinds the
-//!   planes declare; absent grants nothing, on every plane alike.
+//! - `approve_same_grammar_every_plane`: one grant grammar, `allowed_<root term>` over the terms the
+//!   planes declare (read from their describe); absent grants nothing, on every plane alike.
 //! - `admit_audit_same_row_every_plane`: one unit record shape, usage as (unit, count).
 //! - `route_one_walk_every_plane`: one member walk; the lane is `<plane>/<member>`, a direct
 //!   member request and a named-group request alike.
@@ -42,10 +42,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
     bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES,
 };
-use serde_json::{json, Value};
 
 /// The operator's token, and its SHA-256 as the admin-tokens plugin's settings state it (the pair
 /// `anonymous_profile.rs` boots with).
@@ -143,7 +143,7 @@ struct Shape<'a> {
 }
 
 fn yaml_text(text: &str) -> String {
-    serde_json::to_string(text).expect("a YAML-compatible string")
+    busbar_contract::json::to_string(text).expect("a YAML-compatible string")
 }
 
 /// The TLS identity of a destination as core's upstream grammar writes it, the same keys for every
@@ -176,7 +176,7 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
         base.url("")
     );
     let mut keyed = "  mock:\n    api_key: { env: MOCK_KEY }\n".to_owned();
-    let mut models = "  test-model:\n    provider: mock\n".to_owned();
+    let mut models = "    test-model:\n      provider: mock\n".to_owned();
     let mut pools = "  e2e:\n    members:\n      - { model: test-model }\n  other:\n    members:\n      - { model: test-model }\n".to_owned();
     for d in shape.providers {
         catalog.push_str(&format!(
@@ -191,7 +191,7 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
             tls = tls_block("    ", d),
         ));
         models.push_str(&format!(
-            "  {name}-model:\n    provider: {name}\n",
+            "    {name}-model:\n      provider: {name}\n",
             name = d.name
         ));
         pools.push_str(&format!(
@@ -203,11 +203,29 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
 
     let digest = tool_digest(TOOL, TOOL_DESCRIPTION, &ping_schema());
     let mut tools = String::new();
+    let mut approvals = String::new();
     for d in shape.tools {
         tools.push_str(&registration("  ", d, "/mcp"));
+        // The MCP plane's own word for how the far end is known (docs/mcp.md `pin.mechanism`, required and never
+        // inferred); the key itself is core's `tls.pin_spki` above.
+        let mechanism = if d.pin.is_some() {
+            "cert_spki"
+        } else {
+            "unpinned"
+        };
         tools.push_str(&format!(
-            "    verify_ttl: \"0s\"\n    tools_allow:\n      {TOOL}:\n        schema_hash: \"{digest}\"\n        description: \"{TOOL_DESCRIPTION}\"\n"
+            "    pin: {{ mechanism: {mechanism} }}\n    verify_ttl: \"0s\"\n    tools_allow:\n      {TOOL}:\n        description: \"{TOOL_DESCRIPTION}\"\n"
         ));
+        // `UNAPPROVED` is configured and never approved: core's trust holds no approval for it.
+        if d.name != UNAPPROVED {
+            approvals.push_str(&format!(
+                "    {name}:\n      items:\n        {TOOL}: \"{digest}\"\n",
+                name = d.name
+            ));
+        }
+    }
+    if !approvals.is_empty() {
+        tools.push_str(&format!("trust:\n  tools:\n{approvals}"));
     }
     let tools = if tools.is_empty() {
         String::new()
@@ -243,11 +261,10 @@ auth:
   chain: {chain}
   admin_auth: [admin-tokens]
 {bindings}providers:
-{keyed}models:
-{models}pools:
-{pools}# The base upstream is plaintext loopback: only the llm plane's own audited acceptance admits that dial.
-llm:
-  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
+{keyed}# The llm plane's block: its models, its pools, and the audited acceptance of the plaintext loopback base upstream.
+pools:
+  models:
+{models}{pools}  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 {streams}{tools}{agents}"#,
             chain = shape.chain,
             bindings = if shape.binding.is_empty() {
@@ -412,8 +429,10 @@ fn succeeded(reply: &Reply) -> bool {
     if !(200..300).contains(&reply.status) {
         return false;
     }
-    let body: Value = serde_json::from_str(&reply.text()).unwrap_or(Value::Null);
-    body.get("error").is_none() && body.pointer("/result/isError") != Some(&Value::Bool(true))
+    let body = busbar_contract::json::parse_value(reply.text().as_bytes()).unwrap_or_default();
+    body.get("error").is_none()
+        && busbar_contract::json::pointer(&body, "/result/isError").and_then(Value::as_bool)
+            != Some(true)
 }
 
 // ── TLS destinations: one CA, leaf keys the test chooses ─────────────────────────────────────
@@ -545,7 +564,7 @@ fn answer(
     if conn.read_exact(&mut body).is_err() {
         return;
     }
-    let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let req: Value = busbar_contract::json::parse_value(&body).unwrap_or_default();
     let request_line = line
         .rsplit_once(' ')
         .map_or(line.clone(), |(l, _)| l.to_owned());
@@ -567,7 +586,7 @@ fn answer(
             "kind": "message", "role": "agent", "messageId": "r1",
             "parts": [{ "kind": "text", "text": "ok" }],
         } }),
-        None => serde_json::from_str(&chat_answer(1, 1).to_string()).unwrap_or_default(),
+        None => chat_answer(1, 1),
     };
     let raw = answer.to_string();
     let _ = write!(
@@ -589,11 +608,11 @@ fn ping_schema() -> Value {
 
 fn canonical(value: &Value) -> String {
     if let Some(map) = value.as_object() {
-        let mut members: Vec<(&String, &Value)> = map.iter().collect();
+        let mut members: Vec<(&str, &Value)> = map.iter().collect();
         members.sort_by(|a, b| a.0.cmp(b.0));
         let body: Vec<String> = members
             .into_iter()
-            .map(|(k, v)| format!("{}:{}", Value::from(k.as_str()), canonical(v)))
+            .map(|(k, v)| format!("{}:{}", Value::from(k), canonical(v)))
             .collect();
         format!("{{{}}}", body.join(","))
     } else if let Some(items) = value.as_array() {
@@ -604,7 +623,7 @@ fn canonical(value: &Value) -> String {
     }
 }
 
-/// The approval digest of a tool (`tools.<server>.tools_allow.<tool>.schema_hash`).
+/// The approval digest of a tool (`trust.tools.<server>.items.<tool>`).
 fn tool_digest(name: &str, description: &str, schema: &Value) -> String {
     let mut h = busbar_contract::crypto::Sha256::new();
     for part in [name, description, &canonical(schema)] {
@@ -616,7 +635,7 @@ fn tool_digest(name: &str, description: &str, schema: &Value) -> String {
 
 /// The grant naming every target the cases use, by the kind each plane declares.
 const FULL_BINDING: &str =
-    "{ allowed_pools: [e2e, good, renewed, moved, elsewhere], allowed_agents: [conformance-agent, good, renewed, moved, elsewhere, unapproved], allowed_tools: [probe, good, renewed, moved, elsewhere, unapproved] }";
+    "{ allowed_pools: [e2e, good, renewed, moved, elsewhere], allowed_agents: [conformance-agent, good, renewed, moved, elsewhere, unapproved], allowed_tools: [probe, good, renewed, moved, elsewhere, unapproved], allowed_decisions: [\"*\"], allowed_streams: [\"*\"] }";
 
 /// The registration of a checked-kind plane the operator never approves (Verify case).
 const UNAPPROVED: &str = "unapproved";
@@ -817,46 +836,98 @@ fn verify_every_plane() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// APPROVE: one grant grammar. Each plane is granted by the `allowed_<kind>s` of the kind it
-/// declares and by nothing else: a binding that leaves one kind out refuses exactly the planes of
-/// that kind and serves the others, the same way for every kind.
+/// The items a plane's grant names in the standard node, as the list an operator writes. The
+/// decisions and streaming planes name their own item (a model entry of their own section), so
+/// the whole kind is granted; the others name the one target of the standard node.
+fn grant_items(plane: &str) -> &'static str {
+    match plane {
+        "a2a" => "[conformance-agent]",
+        "mcp" => "[probe]",
+        "llm" => "[e2e]",
+        _ => "[\"*\"]",
+    }
+}
+
+/// The root term each plane declares, read from the running node's `describe` (the admin API's
+/// `/kinds` rows of the plane category: one per registered plane, naming its `root_term`). The
+/// grant of a plane is `allowed_<root term>`; this test writes no term of its own.
+fn root_terms(node: &Node) -> Vec<(&'static str, String)> {
+    let reply = node.operator("GET", "/api/v1/admin/kinds?category=plane");
+    assert_eq!(reply.status, 200, "the kinds: {}", reply.text());
+    let page: Value = serde_json::from_str(&reply.text()).expect("the kinds are JSON");
+    let rows = page["items"].as_array().cloned().unwrap_or_default();
+    PLANES
+        .iter()
+        .map(|plane| {
+            let term = rows
+                .iter()
+                .find(|row| row["kind"].as_str() == Some(*plane))
+                .and_then(|row| row["root_term"].as_str())
+                .unwrap_or_else(|| panic!("plane `{plane}` declares no root term: {page}"));
+            (*plane, term.to_owned())
+        })
+        .collect()
+}
+
+/// APPROVE: one grant grammar. Each plane is granted by `allowed_<root term>` of the term it
+/// declares (read from its describe) and by nothing else: a binding that leaves one term out
+/// refuses exactly the planes of that term and serves the others, the same way for every plane.
 #[test]
 fn approve_same_grammar_every_plane() {
     let base = Scripted::start(200, &chat_answer(1, 1));
-    let kinds: [(&str, &str, &[&str]); 3] = [
-        (
-            "allowed_pools: [e2e]",
-            "pool",
-            &["llm", "decisions", "streaming"],
-        ),
-        ("allowed_agents: [conformance-agent]", "agent", &["a2a"]),
-        ("allowed_tools: [probe]", "mcp_server", &["mcp"]),
-    ];
+    let (probe, _far) = standard("approve-describe", &base, FULL_BINDING);
+    let terms = root_terms(&probe);
+    drop(probe);
+    // One row per distinct term, in plane order: the grant it states and the planes it grants.
+    let mut rows: Vec<(String, Vec<&'static str>)> = Vec::new();
+    for (plane, term) in &terms {
+        match rows.iter_mut().find(|(known, _)| known == term) {
+            Some((_, planes)) => planes.push(*plane),
+            None => rows.push((term.clone(), vec![*plane])),
+        }
+    }
+    assert!(
+        rows.len() >= 2,
+        "the planes declare one term between them: {terms:?}"
+    );
+    let grant = |term: &str, planes: &[&str]| {
+        let items: Vec<&str> = planes.iter().map(|plane| grant_items(plane)).collect();
+        // The planes of one term share one list; each names its own target in it.
+        let names: Vec<&str> = items
+            .iter()
+            .flat_map(|list| list.trim_matches(['[', ']']).split(", "))
+            .collect();
+        let names = if names.contains(&"\"*\"") {
+            "[\"*\"]".to_owned()
+        } else {
+            format!("[{}]", names.join(", "))
+        };
+        format!("allowed_{term}: {names}")
+    };
     let mut failures = Vec::new();
-    for (left_out, kind, planes_of_kind) in kinds {
+    for (left_out, planes_of_term) in &rows {
         let binding = format!(
             "{{ {} }}",
-            kinds
-                .iter()
-                .filter(|(grant, _, _)| *grant != left_out)
-                .map(|(grant, _, _)| *grant)
+            rows.iter()
+                .filter(|(term, _)| term != left_out)
+                .map(|(term, planes)| grant(term, planes))
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        let (node, _far) = standard(&format!("approve-no-{kind}"), &base, &binding);
+        let (node, _far) = standard(&format!("approve-no-{left_out}"), &base, &binding);
         for plane in PLANES {
             let reply = request(&node, plane, target(plane));
-            let of_kind = planes_of_kind.contains(&plane);
-            if of_kind && succeeded(&reply) {
+            let of_term = planes_of_term.contains(&plane);
+            if of_term && succeeded(&reply) {
                 failures.push(format!(
-                    "{plane}: served with no `allowed_{kind}s` grant ({binding}): {} {}",
+                    "{plane}: served with no `allowed_{left_out}` grant ({binding}): {} {}",
                     reply.status,
                     reply.text()
                 ));
             }
-            if !of_kind && admission_refused(&reply) {
+            if !of_term && admission_refused(&reply) {
                 failures.push(format!(
-                    "{plane}: refused when only `allowed_{kind}s` is left out ({binding}): {} {}",
+                    "{plane}: refused when only `allowed_{left_out}` is left out ({binding}): {} {}",
                     reply.status,
                     reply.text()
                 ));
@@ -871,8 +942,12 @@ fn records(node: &Node, planes: &[&str]) -> Result<Vec<Value>, String> {
     let deadline = Instant::now() + e2e_support::WAIT;
     loop {
         let reply = node.operator("GET", "/api/v1/admin/records?limit=1000");
-        let page: Value = serde_json::from_str(&reply.text()).unwrap_or(Value::Null);
-        let items = page["items"].as_array().cloned().unwrap_or_default();
+        let page: Value =
+            busbar_contract::json::parse_value(reply.text().as_bytes()).unwrap_or_default();
+        let items = page["items"]
+            .as_array()
+            .map(|items| items.to_vec())
+            .unwrap_or_default();
         let missing: Vec<&str> = planes
             .iter()
             .copied()
@@ -896,7 +971,7 @@ fn records(node: &Node, planes: &[&str]) -> Result<Vec<Value>, String> {
 fn keys(record: &Value) -> BTreeSet<String> {
     record
         .as_object()
-        .map(|map| map.keys().cloned().collect())
+        .map(|map| map.iter().map(|(key, _)| key.to_owned()).collect())
         .unwrap_or_default()
 }
 
@@ -924,12 +999,15 @@ fn admit_audit_same_row_every_plane() {
                     "{plane}: the record has a `model` column: {record}"
                 ));
             }
-            let pairs = record["usage"].as_array().cloned().unwrap_or_default();
+            let pairs = record["usage"]
+                .as_array()
+                .map(|pairs| pairs.to_vec())
+                .unwrap_or_default();
             let unit_count = |u: &Value| {
                 u.as_object().is_some_and(|m| {
                     m.len() == 2
-                        && m.get("unit").is_some_and(Value::is_string)
-                        && m.get("count").is_some_and(Value::is_u64)
+                        && m.get(&"unit").is_some_and(Value::is_str)
+                        && m.get(&"count").is_some_and(Value::is_u64)
                 })
             };
             if record["usage"].as_array().is_none() || !pairs.iter().all(unit_count) {

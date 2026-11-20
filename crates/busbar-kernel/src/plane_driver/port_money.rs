@@ -34,6 +34,10 @@ use crate::teller::UnitCtx;
 /// The audit action of a USAGE class the plane never declared (diagnostic [`PLANE_USAGE_UNDECLARED`], §12.20).
 pub const ACTION_UNDECLARED: &str = "plane_usage_undeclared";
 
+/// The audit action of a USAGE report the session refused because its class is not one the plane declared
+/// at describe (NEEDS 142): the session's unit ends refused and nothing of that report is priced.
+pub const ACTION_USAGE_CLASS_UNDECLARED: &str = "usage_class_undeclared";
+
 /// The audit action of a USAGE quantity rounded past micro-units (diagnostic [`PLANE_USAGE_ROUNDED`]).
 pub const ACTION_ROUNDED: &str = "plane_usage_rounded";
 
@@ -101,6 +105,7 @@ const fn units_source(source: u32) -> Option<u32> {
 
 /// What a `plane-usage-unread` row states: the final report the money could not price, or why the session
 /// refused the report.
+#[derive(Clone, Copy)]
 enum Unread<'a> {
     Stated(&'a SessionUsage),
     Refused(UsageInvalid),
@@ -328,8 +333,29 @@ impl PortMoney {
     }
 
     /// The session refused a USAGE the plane stated (`why`): that report is never billed; it is audited
-    /// `plane-usage-unread` and the unit is left unread (P087B, old K0b).
-    pub fn refused(&self, ctx: &UnitCtx, why: UsageInvalid, principal: Option<&str>) {
+    /// `plane-usage-unread` and the unit is left unread (P087B, old K0b). A class the plane did not declare
+    /// (NEEDS 142) is first audited `usage_class_undeclared`, naming the unit, the plane the unit is served
+    /// under and the class (already cut to the describe's name limit); the session ends at its first
+    /// refusal, so this row is written once per session.
+    pub fn refused(
+        &self,
+        ctx: &UnitCtx,
+        why: UsageInvalid,
+        usage: &SessionUsage,
+        principal: Option<&str>,
+    ) {
+        if let (UsageInvalid::Class, Some(class)) = (why, usage.undeclared()) {
+            let lane = self.seam.lane(ctx).unwrap_or_default();
+            let plane = busbar_kernel_ledger::cost::split_plane_lane(&lane).0;
+            let resource = format!("unit:{} plane:{plane} class:{class}", ctx.key.get());
+            let anonymous = PrincipalId::anonymous();
+            self.audit.record(
+                ACTION_USAGE_CLASS_UNDECLARED,
+                &resource,
+                OUTCOME_REJECTED,
+                principal.unwrap_or_else(|| anonymous.as_str()),
+            );
+        }
         self.unread(ctx, Unread::Refused(why), principal);
     }
 
