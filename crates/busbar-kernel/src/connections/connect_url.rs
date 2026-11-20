@@ -184,12 +184,15 @@ impl Minted {
 /// the login over its own upstream table.
 pub struct ConnectSeats<R> {
     seats: BTreeMap<Box<str>, (Box<str>, Arc<StoreConnections<R>>)>,
+    /// Every configured upstream's `connect_callback` path, once each: the paths core mounts the callback on.
+    callbacks: BTreeSet<Box<str>>,
 }
 
 impl<R> Default for ConnectSeats<R> {
     fn default() -> Self {
         Self {
             seats: BTreeMap::new(),
+            callbacks: BTreeSet::new(),
         }
     }
 }
@@ -199,6 +202,16 @@ impl<R: PluginRecords> ConnectSeats<R> {
     pub fn insert(&mut self, plugin: &str, instance: &str, connections: Arc<StoreConnections<R>>) {
         self.seats
             .insert(instance.into(), (plugin.into(), connections));
+    }
+
+    /// A configured upstream's `connect_callback` path.
+    pub fn add_callback(&mut self, path: &str) {
+        self.callbacks.insert(path.into());
+    }
+
+    /// The callback paths, each once, in order.
+    pub fn callbacks(&self) -> impl Iterator<Item = &str> {
+        self.callbacks.iter().map(|path| &**path)
     }
 
     #[must_use]
