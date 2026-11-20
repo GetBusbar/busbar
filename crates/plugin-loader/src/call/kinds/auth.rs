@@ -6,13 +6,12 @@
 
 use busbar_plugin_abi::auth::AuthReq;
 use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::answer::Answer;
+use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
 use busbar_plugin_abi::host_side::pool::PooledOut;
 use zerocopy::{Immutable, IntoBytes};
 
-use super::Chained;
 use crate::call::frame::pairs;
 use crate::call::{self, Frame, Mono};
 
@@ -81,7 +80,7 @@ impl Proxy {
         at: Mono,
         input: PooledOut,
         step: u32,
-    ) -> impl Chained<'a> {
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, LOGIN, at, LoginHead { step }, input, true)
     }
 
@@ -91,7 +90,7 @@ impl Proxy {
         drv: &'a mut Driver<'a, N>,
         at: Mono,
         req: PooledOut,
-    ) -> impl Chained<'a> {
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, OUTBOUND, at, (), req, true)
     }
 
@@ -101,7 +100,7 @@ impl Proxy {
         drv: &'a mut Driver<'a, N>,
         at: Mono,
         work: PooledOut,
-    ) -> impl Chained<'a> {
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, REFRESH, at, (), work, false)
     }
 
@@ -111,7 +110,7 @@ impl Proxy {
         drv: &'a mut Driver<'a, N>,
         at: Mono,
         req: PooledOut,
-    ) -> impl Chained<'a> {
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, SERVE, at, (), req, true)
     }
 }

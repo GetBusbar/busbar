@@ -592,10 +592,10 @@ members = ["."]
 
 [workspace.dependencies]
 busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "75db3557ccfc6570cb362de9b1bdf888e69db84f" }
-busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "4a26450608f9637ac81e94adbfeebd1c3f9ad373" }
+busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "d9175b68f01b9387b0603c5d417f23f98f44d7d2" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
-busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "d0ff1880c2c38911ead060ef46cf6e3f603ceb83" }
+busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "d0f9e28cf0e101f374d0328ecb7a310ec25dee7b" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "46414579bd5d01c0b98e0e2e87cb5ab2e4f4b071" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "46414579bd5d01c0b98e0e2e87cb5ab2e4f4b071" }
@@ -665,20 +665,20 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "ec8f403c00b4887da45d0f6dd32b398be5a1ff7f" }
 # Published MIN-3 MCP implementation, linked through its PLUGIN header.
-busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "2103b7361439f290e9899893842f396076caa63c" }
+busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "bda6b36db127a22136b2003f0a9a7b6b9bf0ea1c" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
-busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "0d08509fc641cef2db51ece80f8db6420e3d2eed" }
+busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "9b53b62822a51d169b6573ced091023d75dad107" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header.
 busbar-plane-a2a = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "31bc7b05c31b0649268fe30afc8d88246b5cca3a" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact.
-busbar-plane-streaming = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "f130b9fe1409eb004a76b8df630f07ef58f407ec" }
+busbar-plane-streaming = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "5a789bf326463d47beb529b5abcafcbf19c5fd77" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
 # (`cargo build -p busbar-plane-streaming-plugin`), so the dropped door is compiled against the host's
 # busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
 # lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
 # leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
-busbar-plane-streaming-plugin = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "f130b9fe1409eb004a76b8df630f07ef58f407ec" }
+busbar-plane-streaming-plugin = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "5a789bf326463d47beb529b5abcafcbf19c5fd77" }
 arc-swap = "1"
 foldhash = "0.2"
 async-trait = "0.1"
@@ -906,10 +906,6 @@ busbar-contract = { path = "../../crates/busbar-contract" }
 rustls = { git = "https://github.com/MattJackson/rustls", rev = "02181ad51e81f9cb33a0648117b03039274716a3" }
 # Dependency patches are effective only at the consuming workspace root.
 postgres-protocol = { git = "https://github.com/MattJackson/rust-postgres", rev = "247b38d60748e6b6157cdd3a8d9ee271fed6b16c" }
-aws-lc-sys = { git = "https://github.com/MattJackson/aws-lc-sys", rev = "3469edb189e0cc2fab40e88f551713a828a5d867" }
-jobserver = { git = "https://github.com/MattJackson/jobserver-rs", rev = "fbe3efc1acc11add04854cc093f97876e439e129" }
-stringprep = { git = "https://github.com/MattJackson/rust-stringprep", rev = "e81fc4b8a718e5a80bbdf87e5d183565dd5e66cf" }
-dunce = { git = "https://github.com/MattJackson/dunce", rev = "bb4757b8dffd9bdc619ce1fda1a147bd53e7b29d" }
 # Native HTTP allocation projection and serializer provenance (adopted transport cohort).
 http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
 h2 = { git = "https://github.com/MattJackson/h2", rev = "345627cc8d7616135be7662cb02dbe020053a0cb" }
@@ -924,9 +920,6 @@ granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6
 # JSON (SERDE-NUMBERS r17 P0-P3): sonic-rs 0.5.11 plus exact numbers through foreign deserializers
 # (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
-# Canonical JSON: olpc-cjson 0.1.4 with serde_json optional and a sonic-rs Formatter, offered upstream
-# (awslabs/tough). busbar's workspace row turns its default (serde_json) off and takes the sonic-rs formatter.
-olpc-cjson = { git = "https://github.com/MattJackson/olpc-cjson", rev = "0a96a65b1122a2bbb93fd36cae3b36dd2b045c7e" }
 # The webrtc image's media stack random source (IF §8.7 round 18, §15.4 rule 4): str0m-proto gains `set_fill`, which
 # the plugin points at the host in `open`, so every ICE credential is Host-random. One fork of the str0m workspace at
 # its 0.24.1 tag plus that commit (not yet proposed upstream to algesten/str0m); the same three rows and revision the
@@ -942,6 +935,16 @@ is = { git = "https://github.com/MattJackson/str0m", rev = "36833da71bb86b5dfc9a
 # panics and backtraces; debug assertions, overflow checks and every test are unchanged. Release
 # and the certified build use their own profiles.
 debug = "line-tables-only"
+
+# Test builds run the code this binary links as the shipped build compiles it: optimised, as the
+# root workspace's own tests do (its `[profile.dev.package."*"]`; cargo reads only this manifest's
+# profiles for this workspace, so that one never reached here). Every package but this one is
+# outside this workspace, so the core crates beside it are optimised in tests too: the end-to-end
+# tests run the real binary, and their speed cases (e2e_keepalive_latency) time a build optimised
+# as the release is, not one at opt-level 0. Debug assertions and overflow checks stay on; this
+# package keeps opt-level 0. `test` only: `cargo build` (build-check's binary) keeps `dev` as it is.
+[profile.test.package."*"]
+opt-level = 3
 
 [profile.release]
 # Tuned for the shipped "deploy-and-done" binary: max optimization and smallest size,

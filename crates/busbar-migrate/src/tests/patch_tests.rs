@@ -56,11 +56,11 @@ fn module(word: &str) -> Value {
 /// schema orders before it, at the siblings' indentation; nothing else moves.
 #[test]
 fn an_added_key_lands_at_the_schema_position() {
-    let source = "# keys\nlisten: x\nmodels: {}   # none yet\n\nsecurity: {}\n";
+    let source = "# keys\nlisten: x\nadmin_listen: y   # none yet\n\nsecurity: {}\n";
     let out = patched(source, |root| schema_insert(root, "store", module("m"))).unwrap();
     assert_eq!(
         out,
-        "# keys\nlisten: x\nmodels: {}   # none yet\nstore:\n  module: m\n\nsecurity: {}\n"
+        "# keys\nlisten: x\nadmin_listen: y   # none yet\nstore:\n  module: m\n\nsecurity: {}\n"
     );
     // A nested entry lands after its preceding sibling, at that sibling's indentation.
     let source = "auth:\n    chain: [sso]   # one\n\nmodels: {}\n";
@@ -168,6 +168,206 @@ fn an_edit_the_writer_cannot_place_is_refused_verify() {
     .unwrap_err();
     assert_eq!(refused.word(), "VERIFY", "{refused}");
     assert!(refused.to_string().contains("`pools.0`"), "{refused}");
+}
+
+/// RULES A6 (migrate, never refuse; TABLE-47): a flow mapping written as an item of a block
+/// sequence (`- { model: m }`, the 1.5.5 member spelling) whose keys the chain changes is
+/// re-emitted in place in flow style, its unchanged scalars copied from their source slices; every
+/// other line keeps its bytes.
+#[test]
+fn a_flow_item_of_a_block_sequence_is_rewritten_in_place() {
+    let source = "\
+models:
+  test-model:
+    provider: mock
+pools:
+  pool-a:   # the one pool
+    members:
+      - { model: test-model }
+      - { model: other, weight: 'w 2' }   # second
+      - plain
+";
+    let mut planned = None;
+    let out = patched(source, |root| {
+        let Some(Value::Map(pools)) = root.get_key_mut("pools") else {
+            panic!("pools")
+        };
+        let Some(Value::Map(pool)) = pools.get_key_mut("pool-a") else {
+            panic!("pool-a")
+        };
+        let Some(Value::Array(members)) = pool.get_key_mut("members") else {
+            panic!("members")
+        };
+        for member in members.iter_mut() {
+            let Some(fields) = member.as_mapping_mut() else {
+                continue;
+            };
+            for (key, _) in fields.iter_mut() {
+                if key.as_str() == Some("model") {
+                    *key = Value::from("name");
+                }
+            }
+        }
+        planned = Some(Value::Map(root.clone()));
+    })
+    .unwrap();
+    assert_eq!(
+        out,
+        "\
+models:
+  test-model:
+    provider: mock
+pools:
+  pool-a:   # the one pool
+    members:
+      - {name: test-model}
+      - {name: other, weight: 'w 2'}   # second
+      - plain
+"
+    );
+    let reread: Value = yaml::from_str(&out).unwrap();
+    assert!(yaml::same_tree(&reread, &planned.unwrap()), "proof one");
+}
+
+/// RULES A6 (migrate, never refuse; UPG-TRIAGE2, upgrade-1-6 job 71248: every baseline boot refused
+/// VERIFY at `pools.oracle-unused.members.0`): a block mapping written as an item of a block
+/// sequence (`- model: m`, the 1.5.5 member spelling) whose key the chain renames in place has that
+/// key's text replaced where it is written; its value, its other keys, comments and every other
+/// line keep their bytes.
+#[test]
+fn a_block_item_key_renamed_in_place_keeps_its_text() {
+    let source = "\
+pools:
+  oracle-unused:
+    members:
+      - model: m-openai-chat
+  pool-a:   # the one pool
+    members:
+      - model: other   # first
+        weight: 'w 2'
+      - tier: 1
+        model: third
+";
+    let mut planned = None;
+    let out = patched(source, |root| {
+        let Some(Value::Map(pools)) = root.get_key_mut("pools") else {
+            panic!("pools")
+        };
+        for (_, pool) in pools.iter_mut() {
+            let Value::Map(pool) = pool else {
+                panic!("pool")
+            };
+            let Some(Value::Array(members)) = pool.get_key_mut("members") else {
+                panic!("members")
+            };
+            for member in members.iter_mut() {
+                let Some(fields) = member.as_mapping_mut() else {
+                    continue;
+                };
+                for (key, _) in fields.iter_mut() {
+                    if key.as_str() == Some("model") {
+                        *key = Value::from("member");
+                    }
+                }
+            }
+        }
+        planned = Some(Value::Map(root.clone()));
+    })
+    .unwrap();
+    assert_eq!(
+        out,
+        "\
+pools:
+  oracle-unused:
+    members:
+      - member: m-openai-chat
+  pool-a:   # the one pool
+    members:
+      - member: other   # first
+        weight: 'w 2'
+      - tier: 1
+        member: third
+"
+    );
+    let reread: Value = yaml::from_str(&out).unwrap();
+    assert!(yaml::same_tree(&reread, &planned.unwrap()), "proof one");
+}
+
+/// RULES A6 (migrate, never refuse; LINE-T4, card R32 job 72805: a 1.5.5 document refused VERIFY at
+/// `models.test-model.provider`): the chain removes root `models:` and `pools:` and adds the plane
+/// block that holds them at `models:`'s position. That is a removal and an addition, not a rename
+/// of `models:`: the removed entries take their lines, the block lands after `providers:`, and
+/// every other line keeps its bytes.
+#[test]
+fn a_root_moved_into_a_plane_block_at_its_position_is_removed_and_added() {
+    let source = "\
+listen: x   # data
+providers:
+  mock:
+    api_key: none
+models:
+  test-model:
+    provider: mock
+pools:
+  pool-a:
+    members:
+      - model: test-model
+";
+    let before = tree_of(source);
+    let planned = tree_of(
+        "\
+listen: x
+providers:
+  mock:
+    api_key: none
+llm:
+  models:
+    test-model:
+      provider: mock
+  pools:
+    pool-a:
+      members:
+        - name: test-model
+",
+    );
+    let written = rewrite(source, &before, &planned, "config.yaml").unwrap();
+    assert!(yaml::same_tree(&tree_of(&written), &planned), "{written}");
+    assert!(
+        written.starts_with("listen: x   # data\nproviders:\n  mock:\n    api_key: none\nllm:\n"),
+        "{written}"
+    );
+}
+
+/// RULES A6 (LINE-T4, card R32 job 72805: the stamped default config refused VERIFY at
+/// `tools.authorization_servers`): a key the chain moves into a new sibling written at its position
+/// (`authorization_servers:` under `resource:`) is removed and the sibling added; the kept key and
+/// its comment keep their bytes.
+#[test]
+fn a_key_moved_into_a_new_sibling_at_its_position_is_removed_and_added() {
+    let source = "\
+tools:
+  canonical_uri: \"http://127.0.0.1:1/mcp\"   # the audience
+  authorization_servers: [\"http://127.0.0.1:2\"]
+agents: {}
+";
+    let before = tree_of(source);
+    let planned = tree_of(
+        "\
+tools:
+  canonical_uri: \"http://127.0.0.1:1/mcp\"
+  resource:
+    authorization_servers: [\"http://127.0.0.1:2\"]
+agents: {}
+",
+    );
+    let written = rewrite(source, &before, &planned, "config.yaml").unwrap();
+    assert!(yaml::same_tree(&tree_of(&written), &planned), "{written}");
+    assert!(
+        written
+            .starts_with("tools:\n  canonical_uri: \"http://127.0.0.1:1/mcp\"   # the audience\n"),
+        "{written}"
+    );
+    assert!(written.ends_with("agents: {}\n"), "{written}");
 }
 
 // ---- rewrite: the operator's text edited to a planned tree --------------------------------------
