@@ -262,7 +262,7 @@ tls:
   client_ca: { file: /etc/busbar/tls/ca.pem }
 ```
 
-See [Configuration → `tls`](configuration.md#tls) and [operations.md](operations.md#inbound-tls--mutual-tls-mtls).
+See [Configuration → `tls`](configuration.md#tls) and [Inbound TLS and mutual TLS](tls.md).
 
 ---
 
