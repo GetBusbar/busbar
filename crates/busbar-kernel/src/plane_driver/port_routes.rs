@@ -29,7 +29,7 @@ use busbar_ports::plane::{PlaneIn, PlanePort, RouteInfo};
 use busbar_ports::{CallCx, PortError};
 
 use super::port_auth::effective_classes;
-use crate::auth::route_record::{wire, PlaneMethods, RecordRefused, RouteRecord, KIND_POOL};
+use crate::auth::route_record::{wire, PlaneMethods, RecordRefused, RouteRecord};
 
 /// How long the plane has to answer one admin call.
 const ADMIN_GRACE: Duration = Duration::from_secs(30);
@@ -237,8 +237,8 @@ pub fn plan(
 }
 
 /// The scope kinds the records of every plane mounted in this process state (their walk kind and
-/// their selected kinds), core's `pool` aside. A MIN-3 plane declares its kinds here and nowhere
-/// else, so these are the kinds a key may be granted beside the declared planes' own
+/// their selected kinds), every kind alike: none is core's. A MIN-3 plane declares its kinds here
+/// and nowhere else, so these are the kinds a key may be granted beside the declared planes' own
 /// (`governance::plane_declares_kind`). Additive for the process: a kind is never withdrawn, and
 /// a grant of a kind no mounted route states matches no route.
 static STATED_KINDS: std::sync::RwLock<std::collections::BTreeSet<Box<str>>> =
@@ -272,7 +272,7 @@ fn declare_kind_names<'a>(names: impl Iterator<Item = &'a str>) {
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for kind in names {
-        if kind != KIND_POOL && !kinds.contains(kind) {
+        if !kinds.contains(kind) {
             kinds.insert(kind.into());
         }
     }
