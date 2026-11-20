@@ -56,3 +56,52 @@ fn refusal_text_equal_precedence_offers_no_unavailable_socket_remedy() {
     assert!(!text.contains("ingress.listen"));
     assert!(!text.contains("different socket"));
 }
+
+/// PLUG-NEEDS-2 r4 (P077, `auth::tag::D_JUDGE_CREDENTIAL`): the auth image's refusal of a resolved credential at
+/// `--validate` is BUSBAR config_provider_credential_invalid, naming the provider, the style and the reference as
+/// the operator wrote it, with the image's text verbatim; any other judging error keeps the binding's own words.
+#[test]
+fn refusal_text_a_judged_credential_is_config_provider_credential_invalid_with_the_image_text() {
+    let image =
+        "credential: service-account JSON is invalid: not a service-account key (no client_email)";
+    let error = OpenError::Config {
+        code: 5,
+        text: image.into(),
+        error: None,
+    };
+    let text = super::judged_credential_refusal(
+        "vertex",
+        "jwt-bearer",
+        "file:/keys/sa.json",
+        "vertex-outbound",
+        &error,
+    );
+    let code = format!(
+        "BUSBAR-{}",
+        busbar_kernel::diagnostics::CONFIG_PROVIDER_CREDENTIAL_INVALID.code
+    );
+    assert!(text.contains(&code), "{text}");
+    assert!(
+        text.contains(&format!(
+            "provider 'vertex' jwt-bearer credential (from file:/keys/sa.json) is invalid: {image}"
+        )),
+        "the image's text verbatim: {text}"
+    );
+    assert!(!text.contains("Config {"));
+
+    let fault =
+        OpenError::Unknown("vertex-outbound: no admitted plugin answers to module x".into());
+    let text = super::judged_credential_refusal(
+        "vertex",
+        "jwt-bearer",
+        "file:/keys/sa.json",
+        "vertex-outbound",
+        &fault,
+    );
+    assert!(
+        !text.contains(&code),
+        "only the image's refusal is a credential verdict: {text}"
+    );
+    assert!(text
+        .starts_with("provider 'vertex' jwt-bearer binding `auth.vertex-outbound` was refused: "));
+}

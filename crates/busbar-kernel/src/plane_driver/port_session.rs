@@ -80,7 +80,7 @@ impl<T> Owned<T> {
 
 use busbar_plugin_abi::plane::{
     UsageRec, ATT_DECLINE, ATT_OK, ATT_RELAY, ATT_RETRY, AUDIT_APPLIED, AUDIT_DEGRADED,
-    AUDIT_REJECTED, FROM_CORE, FROM_UPSTREAM, JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE,
+    AUDIT_REJECTED, FROM_CORE, FROM_UPSTREAM, JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, W_NEEDS,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, PlanePort, PlaneSession, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
@@ -905,7 +905,10 @@ impl Answer {
                 });
             }
             PlaneOut::Want(key, value) => {
-                if !matches!(origin, Origin::Request | Origin::Piece(FROM_CORE)) {
+                // The one want an upstream reply's answer may state is W_NEEDS: the need an
+                // FC_RETRY_ELSEWHERE failure raises for the later members (kept with its facts).
+                let raised = key == W_NEEDS && origin == Origin::Piece(FROM_UPSTREAM);
+                if !raised && !matches!(origin, Origin::Request | Origin::Piece(FROM_CORE)) {
                     return Err(Violation::ForwardOutOfPlace(origin));
                 }
                 let value = fact_val(value);
