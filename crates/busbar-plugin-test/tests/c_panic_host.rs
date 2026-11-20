@@ -22,12 +22,44 @@ fn panicking_sink(slot: Option<u32>, level: u32, error: u32, msg: &str) {
     panic!("C-PANIC-HOST: the sink panics on {slot:?} {level} {error} {msg}");
 }
 
+/// Names the one test a child process of this binary runs (the child runs `arm` itself).
+const OWN_PROCESS: &str = "BUSBAR_C_PANIC_HOST_OWN_PROCESS";
+
+/// Runs `arm` in a fresh process of this test binary that runs only the test `name`: the log sink is the
+/// process's one (first install wins), so another test's sink must not stand in front of this one. The parent
+/// passes only when that child ran exactly this one test and it passed.
+fn own_process(name: &str, arm: impl FnOnce()) {
+    if std::env::var_os(OWN_PROCESS).is_some_and(|child| child == name) {
+        arm();
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", name, "--test-threads=1", "--nocapture"])
+        .env(OWN_PROCESS, name)
+        .output()
+        .expect("run this test in its own process");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        out.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed"),
+        "{name} in its own process: {}\n{stdout}\n{stderr}",
+        out.status
+    );
+}
+
 #[test]
 fn a_panicking_log_sink_is_contained_and_counted_once() {
-    set_log_sink(panicking_sink);
-    let before = HOST_FAULTS[HOST_PANIC].load(Relaxed);
-    vt::log(level::WARN, 0, "contained");
-    assert_eq!(HOST_FAULTS[HOST_PANIC].load(Relaxed), before + 1);
+    own_process(
+        "c_panic_host::a_panicking_log_sink_is_contained_and_counted_once",
+        || {
+            set_log_sink(panicking_sink);
+            let before = HOST_FAULTS[HOST_PANIC].load(Relaxed);
+            vt::log(level::WARN, 0, "contained");
+            assert_eq!(HOST_FAULTS[HOST_PANIC].load(Relaxed), before + 1);
+        },
+    );
 }
 
 #[test]
