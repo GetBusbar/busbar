@@ -499,6 +499,10 @@ async fn actual_root_flusher_resumes_not_landed_using_the_current_cost_without_b
     let blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let in_worker = blocked.clone();
     *journal.before_write.lock().unwrap() = Some((entered_tx, release_rx, in_worker));
+    // The process default flush interval is what this flusher wants: this body runs only in the
+    // child process the test re-executes itself into (CHILD above), which installs no limits, and
+    // the kernel's test-only limits installer is not visible to this crate, so nothing here can
+    // inherit another test's interval.
     let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel(1);
     let flusher = busbar_kernel::governance::spawn_budget_flusher(
         gov.clone(),

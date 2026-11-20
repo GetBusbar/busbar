@@ -29,7 +29,7 @@ mod e2e_support;
 
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use e2e_support::{chat_answer, post_json, send, Deployment, Key, Node, Scripted, WAIT};
 
 /// The fixture's own `advanced.usage_flush_interval_ms`: the unit checkpoint flusher's tick.
