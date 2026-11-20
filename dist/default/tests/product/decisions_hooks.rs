@@ -410,10 +410,12 @@ mod decisions_hooks {
                 "the gate is attached to every walk"
             );
         }
-        // Key access is deny by default: the caller's key is granted the one decisions model.
+        // Key access is deny by default: the caller's key is granted the decisions plane. The
+        // caller's request names no model (the node's one model serves it), so the grant is the
+        // plane's every item, `["*"]`: a list naming `jev-1` alone does not cover an unnamed one.
         let key = node.mint(&json!({
             "name": format!("decisions-hooks-{tag}"),
-            "allowed_decisions": ["jev-1"],
+            "allowed_decisions": ["*"],
         }));
         Served {
             node,
