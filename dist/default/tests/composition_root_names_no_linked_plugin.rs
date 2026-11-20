@@ -217,10 +217,10 @@ three = "busbar-third"
 four = "busbar-fourth"
 
 [package.metadata.busbar.linked-axes]
-one = "plane-door protocols"
-two = "plane-door egress"
-three = "plane-door diagnostics egress"
-four = "plane-door"
+one = "min3-images"
+two = "min3-images egress"
+three = "min3-images egress"
+four = "min3-images"
 
 [package.metadata.busbar.linked-entry]
 busbar-third = "crate::root::third_half"
@@ -231,33 +231,33 @@ unit-b = "beta"
 "#;
     let enabled = |f: &str| matches!(f, "one" | "three" | "four" | "unit-b");
     let (out, cfgs) = linked_source(manifest, &enabled);
+    let admit = |entry: &str| format!("admit_linked(&{entry}::PLUGIN)");
     let first = out
-        .find("extern crate busbar_first as _;")
-        .expect("the first row");
+        .find(&admit("busbar_first"))
+        .expect("the first row is in the image table");
     let third = out
-        .find("extern crate busbar_third as _;")
-        .expect("the third row");
-    assert!(first < third, "manifest order: {out}");
+        .find(&admit("crate::root::third_half"))
+        .expect("the third row is in the image table, under its entry override");
+    let fourth = out
+        .find(&admit("busbar_fourth"))
+        .expect("the fourth row is in the image table");
+    assert!(first < third && third < fourth, "manifest order: {out}");
     assert!(
         !out.contains("busbar_second"),
         "a disabled row is emitted: {out}"
+    );
+    assert_eq!(
+        out.matches("crate::root::linked::LinkedImage {").count(),
+        3,
+        "one image row per enabled row: {out}"
     );
     assert!(
         !out.contains("protocols:") && !out.contains("::PROTOCOLS"),
         "executable codec declarations must not enter the shipping linked table: {out}"
     );
-    assert!(out.contains("    diagnostics: &[crate::root::third_half::DIAGNOSTICS, ],\n"));
     assert!(
-        out.contains("    plane_doors: &[busbar_first::linked::door, crate::root::third_half::door, busbar_fourth::linked::door, ],\n"),
-        "the enabled doors retain manifest order and the entry override: {out}"
-    );
-    assert!(
-        !out.contains("hot_planes"),
-        "the HOT plane lane is deleted: no LINKED table carries it: {out}"
-    );
-    assert!(
-        out.contains("    compose: &[],\n"),
-        "an axis nobody lists is empty: {out}"
+        !out.contains("plane_doors") && !out.contains("hot_planes"),
+        "no door or HOT plane lane remains in the linked table: {out}"
     );
     assert!(out.contains("    &crate::root::beta::ROOT_UNIT,\n];"));
     assert!(
@@ -272,12 +272,9 @@ unit-b = "beta"
 
     for broken in [
         manifest.replace("three = []\n", ""),
-        manifest.replace("three = \"plane-door diagnostics egress\"\n", ""),
-        manifest.replace(
-            "plane-door diagnostics egress",
-            "plane-door diagnostics teleport",
-        ),
-        manifest.replace("four = \"plane-door\"", "four = \"hot-plane\""),
+        manifest.replace("three = \"min3-images egress\"\n", ""),
+        manifest.replace("min3-images egress\"\nfour", "min3-images teleport\"\nfour"),
+        manifest.replace("four = \"min3-images\"", "four = \"hot-plane\""),
     ] {
         let refused = std::panic::catch_unwind(|| linked_source(&broken, &enabled));
         assert!(refused.is_err(), "must be refused:\n{broken}");
