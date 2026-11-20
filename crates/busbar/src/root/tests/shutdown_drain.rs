@@ -210,7 +210,7 @@ async fn unflushed_metering_or_a_dirty_cell_at_the_deadline_exits_70() {
 async fn a_second_signal_ends_the_drain_at_once() {
     let fixture = Fixture::new(16).await;
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
-    let (mut post, _seen) = fixture.post(false, None, &shutdown_tx, None);
+    let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
     // A graceful serve future that never ends: one connection is still in flight.
     post.admin = Some(Box::pin(std::future::pending::<()>()));
     let clock = DrainClock::new(Duration::from_secs(20));
@@ -259,7 +259,7 @@ impl Drop for DroppedFlag {
 async fn a_stalled_work_recovery_is_cut_at_c1_and_never_cancelled() {
     let fixture = Fixture::new(16).await;
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
-    let (mut post, _seen) = fixture.post(false, None, &shutdown_tx, None);
+    let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
     let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = DroppedFlag(Arc::clone(&dropped));
     post.work_recovery = tokio::spawn(async move {
@@ -288,7 +288,7 @@ async fn a_stalled_work_recovery_is_cut_at_c1_and_never_cancelled() {
 async fn serving_longer_than_the_budget_cuts_nothing_before_the_first_signal() {
     let fixture = Fixture::new(16).await;
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
-    let (mut post, _seen) = fixture.post(false, None, &shutdown_tx, None);
+    let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
     let budget = Duration::from_secs(3);
     post.admin = Some(Box::pin(async move {
         tokio::time::sleep(budget + Duration::from_secs(1)).await;
