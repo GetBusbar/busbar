@@ -167,7 +167,7 @@ pub struct Dialled<C> {
     pub resumed: bool,
     /// The far end's channel binding (RFC 5929 section 4.1 `tls-server-end-point`: its leaf
     /// certificate hashed with the certificate's signature hash); empty in the clear.
-    pub channel_binding: Box<[u8]>,
+    pub channel_binding: crate::tls::client::EndPointBinding,
 }
 
 /// A FETCH, decided and judged by the handler; the transport only carries it.
