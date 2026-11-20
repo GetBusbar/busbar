@@ -191,6 +191,46 @@ pub fn installed_carrier_rows(manifest: &str) -> Vec<(String, &'static str, Stri
     out
 }
 
+/// The manifest table that names the exporters 1.5.5 linked in that this distribution ships as SEPARATELY
+/// INSTALLED plugins (owner ruling: former built-ins are separate plugins; UD-36, UD-64).
+pub const INSTALLED_EXPORTERS_TABLE: &str = "package.metadata.busbar.installed-exporters";
+
+/// THE INSTALLED EXPORTER TABLE: `(identity, the 1.5.5 module words)` for each row of
+/// [`INSTALLED_EXPORTERS_TABLE`], in manifest order. A row is `<identity> = "<word> <word> ..."`: the export
+/// image's identity (its manifest name), which the deployment installs beside the binary, and the `module:`
+/// words a 1.5.5 config named it by. The 1.6.0 upgrade carries a 1.5.5 instance naming one of the words as
+/// `uninstalled` and names the identity to install. Refused: an empty identity or word list, a row that names a
+/// linked row (a linked exporter is no separately installed one), and one word under two rows.
+pub fn installed_exporter_rows(manifest: &str) -> Vec<(String, Vec<String>)> {
+    let plugins = metadata_map(manifest, "package.metadata.busbar.linked");
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for (identity, spelled) in metadata_map(manifest, INSTALLED_EXPORTERS_TABLE) {
+        assert!(
+            !identity.is_empty(),
+            "Cargo.toml: `[{INSTALLED_EXPORTERS_TABLE}]` has a row with no identity"
+        );
+        let words: Vec<String> = spelled.split_whitespace().map(str::to_string).collect();
+        assert!(
+            !words.is_empty(),
+            "Cargo.toml: `[{INSTALLED_EXPORTERS_TABLE}]` exporter `{identity}` names no 1.5.5 word"
+        );
+        assert!(
+            !plugins
+                .iter()
+                .any(|(feature, krate)| *feature == identity || *krate == identity),
+            "Cargo.toml: installed exporter `{identity}` is a linked row: a linked exporter is not separately installed"
+        );
+        for word in &words {
+            assert!(
+                !out.iter().any(|(_, known)| known.contains(word)),
+                "Cargo.toml: `{word}` is a word of two installed exporters"
+            );
+        }
+        out.push((identity, words));
+    }
+    out
+}
+
 /// The manifest table that names the plugins this distribution RETIRED (decision 16): what they did is now the
 /// engine's own, so a deployment that still names one is told so and is otherwise unaffected.
 pub const RETIRED_TABLE: &str = "package.metadata.busbar.retired-plugins";
@@ -544,6 +584,20 @@ pub fn linked_source(
         out.push_str(&format!(
             "    crate::root::min3_framers::InstalledCarrier {{ carrier: ::busbar_plugin_abi::plane::{constant}, \
              identity: {identity:?} }},\n"
+        ));
+    }
+    out.push_str("];\n");
+
+    // THE INSTALLED EXPORTER TABLE: in every build (a 1.5.5 config may name a former built-in exporter whatever
+    // this build links).
+    out.push_str(
+        "/// The exporters 1.5.5 linked in that this distribution ships as separately installed plugins\n\
+         /// (`[package.metadata.busbar.installed-exporters]`): each one's identity and its 1.5.5 words.\n\
+         static INSTALLED_EXPORTERS: &[crate::root::migrate::InstalledExporter] = &[\n",
+    );
+    for (identity, words) in installed_exporter_rows(manifest) {
+        out.push_str(&format!(
+            "    crate::root::migrate::InstalledExporter {{ identity: {identity:?}, words: &{words:?} }},\n"
         ));
     }
     out.push_str("];\n");
