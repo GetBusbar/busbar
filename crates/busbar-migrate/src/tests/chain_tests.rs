@@ -721,3 +721,29 @@ fn a_1_x_config_no_step_reads_is_refused_in_the_same_words() {
     assert_eq!(refusal.to_string(), expected);
     assert_eq!(scratch.names(), ["config.yaml", "providers.yaml"]);
 }
+
+/// MIGRATE-ARCH-CHAIN: version detection is one place. A stamped file is its stamp's format and
+/// its shape is never read (a 1.x marker under a stamp is the strict parse's to refuse); an
+/// unstamped file is format 0 unless a registered shape finds its markers.
+#[test]
+fn version_detection_names_each_grammar() {
+    let env = facts().env;
+    let grammar = |text: &str, stamped: u64| {
+        crate::version::detect(text, stamped, env)
+            .unwrap_or_else(|refusal| panic!("{refusal}"))
+            .grammar
+    };
+    assert_eq!(grammar(FIXTURE_1_X, 0), OLDER);
+    assert_eq!(grammar(&fixture_as_1_5_5(), 0), Grammar::Format(0));
+    assert_eq!(
+        grammar("config_version: 1\ngovernance: {}\n", 1),
+        Grammar::Format(1)
+    );
+    assert_eq!(
+        crate::version::SHAPES
+            .iter()
+            .map(|shape| shape.name)
+            .collect::<Vec<_>>(),
+        ["1.x"]
+    );
+}

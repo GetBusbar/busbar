@@ -166,8 +166,9 @@ pub(crate) const STEPS: [Step; 1] = [Step {
     run: v0,
 }];
 
-/// 1.5.5 -> 1, in §A3's order: 1t reads the template and its interpolation; 1a refuses a pre-1.5.5
-/// document; 1b and 1c fold the 1.5.5 overlay 1b read into the operator's text (itself a patch
+/// 1.5.5 -> 1, in §A3's order: 1t reads the template and its interpolation; 1a refuses what no 1.5.5
+/// document held (a pre-1.5.5 document never reaches this step: detection names it the 1.x shape,
+/// [`crate::version::detect`]); 1b and 1c fold the 1.5.5 overlay 1b read into the operator's text (itself a patch
 /// edit, checked by proof one), so core's passes read the folded document as template and
 /// interpolation alike; 1d runs core's own passes, the boundary moves the installed plugins declare
 /// ([`crate::moves`]), writes the store 1.5.5 implied, reports a missing `auth:` block without
