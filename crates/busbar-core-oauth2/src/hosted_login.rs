@@ -906,3 +906,7 @@ pub(crate) const SEAM: LoginSeam = LoginSeam {
 #[cfg(test)]
 #[path = "tests/hosted_login_tests.rs"]
 mod hosted_login_tests;
+
+#[cfg(test)]
+#[path = "tests/hosted_login_challenge_tests.rs"]
+mod hosted_login_challenge_tests;

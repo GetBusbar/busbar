@@ -42,19 +42,16 @@ const CARRIER_MANIFEST: &str = r#"
 [dependencies]
 busbar-wire-a = "1"
 busbar-wire-b = "1"
-busbar-door = "1"
 [features]
 wire-c = []
 [package.metadata.busbar.linked]
 wire-a = "busbar-wire-a"
 wire-b = "busbar-wire-b"
 wire-c = "busbar-wire-c"
-door = "busbar-door"
 [package.metadata.busbar.linked-axes]
 wire-a = "min3-images"
 wire-b = "min3-images"
 wire-c = "min3-images"
-door = "transport transport-door"
 [package.metadata.busbar.linked-entry]
 wire-b = "busbar_wire_b::image"
 [package.metadata.busbar.carriers]
@@ -302,152 +299,94 @@ plane = "plane-door body-ingress"
 }
 
 #[test]
-fn the_generator_folds_the_transport_and_claims_axes() {
-    let manifest = r#"
-[dependencies]
-busbar-wire = { path = "../busbar-wire" }
-busbar-plane-host = { path = "../busbar-plane-host", optional = true }
-
-[features]
-host = ["dep:busbar-plane-host"]
-
-[package.metadata.busbar.linked]
-host = "busbar-plane-host"
-wire-low = "busbar-wire"
-wire-high = "busbar-wire"
-
-[package.metadata.busbar.linked-axes]
-host = "plane claims"
-wire-low = "transport transport-door"
-wire-high = "transport transport-door"
-
-[package.metadata.busbar.linked-entry]
-wire-high = "busbar_wire::linked::high"
-
-[package.metadata.busbar.root-units]
-host = "unit"
-"#;
-    let (out, _) = linked_source(manifest, &|f: &str| f == "host");
-    assert_eq!(
-        out.matches("extern crate busbar_wire as _;").count(),
-        1,
-        "two rows on one crate link it once: {out}"
-    );
-
+fn the_generator_refuses_every_retired_axis() {
     assert!(
-        out.contains(
-            "    transports: &[crate::root::linked::linked_transport!(busbar_wire::linked::door), \
-             crate::root::linked::linked_transport!(busbar_wire::linked::high::door), ],"
-        ),
-        "{out}"
+        !generator::RETIRED_AXES.contains(&"min3-images"),
+        "the one live axis is never retired"
     );
-
-    for constant in ["::KEY", "::COMPOSES_OVER", "::SESSION"] {
-        assert!(!out.contains(constant), "a row names `{constant}`: {out}");
-    }
-
-    assert!(
-        out.contains("&[busbar_wire::linked::door, busbar_wire::linked::high::door, ];"),
-        "{out}"
-    );
-    assert!(
-        out.contains(".map(|door| (crate::root::doors::row_facts(*door).key, *door))"),
-        "{out}"
-    );
-
-    let at_root = manifest.replace(
-        "wire-high = \"busbar_wire::linked::high\"",
-        "wire-high = \"busbar_wire\"",
-    );
-    let (rooted, _) = linked_source(&at_root, &|f: &str| f == "host");
-    assert!(
-        rooted.contains("crate::root::linked::linked_transport!(busbar_wire::door), "),
-        "{rooted}"
-    );
-    assert!(out.contains("::std::sync::Arc::new(busbar_plane_host::linked::PLANE), claims: busbar_plane_host::linked::CLAIMS"), "{out}");
-
-    let (off, _) = linked_source(manifest, &|_: &str| false);
-    assert!(
-        off.contains("crate::root::linked::linked_transport!(busbar_wire::linked::door)"),
-        "a required crate's row is always linked: {off}"
-    );
-    assert!(
-        !off.contains("busbar_plane_host"),
-        "an optional crate's row follows its feature: {off}"
-    );
-
-    for broken in [
-        manifest.replace(
-            "wire-low = \"busbar-wire\"",
-            "wire-low = \"busbar-plane-host\"",
-        ),
-        manifest.replace("host = \"plane claims\"", "host = \"claims\""),
-        manifest.replace(
-            "wire-low = \"transport transport-door\"",
-            "wire-low = \"transport\"",
-        ),
-    ] {
-        let refused = std::panic::catch_unwind(|| linked_source(&broken, &|f: &str| f == "host"));
-        assert!(refused.is_err(), "must be refused:\n{broken}");
+    for axis in generator::RETIRED_AXES {
+        let manifest = format!(
+            "[features]\nrow = []\n[package.metadata.busbar.linked]\nrow = \"busbar-example\"\n\
+             [package.metadata.busbar.linked-axes]\nrow = \"min3-images {axis}\"\n"
+        );
+        let refused = std::panic::catch_unwind(|| linked_source(&manifest, &|_| true))
+            .expect_err(&format!("a row on the retired `{axis}` axis must be refused"));
+        let message = refused
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| refused.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            .unwrap_or_default();
+        assert!(
+            message.contains("`row`") && message.contains(&format!("`{axis}`")),
+            "the refusal names the row and the axis `{axis}`: {message}"
+        );
     }
 }
 
-#[test]
-fn the_generator_folds_the_plane_door_axis() {
-    let manifest = r#"
-[dependencies]
-busbar-plane-door = { path = "../busbar-plane-door", optional = true }
-
-[features]
-door = ["dep:busbar-plane-door"]
-
-[package.metadata.busbar.linked]
-door = "busbar-plane-door"
-
-[package.metadata.busbar.linked-axes]
-door = "plane-door"
-
-[package.metadata.busbar.linked-entry]
-door = "busbar_plane_door::plane_door"
-
-[package.metadata.busbar.root-units]
-door = "unit"
-"#;
-    let (on, _) = linked_source(manifest, &|f: &str| f == "door");
-    assert!(
-        on.contains("plane_doors: &[busbar_plane_door::plane_door::door, ],"),
-        "{on}"
-    );
-    let (off, _) = linked_source(manifest, &|_: &str| false);
-    assert!(off.contains("plane_doors: &[],"), "{off}");
-}
-
+/// Every plane the manifest links is a MIN-3 image: its row is on `min3-images` and its entry is in the generated
+/// image table. The source states no plane-door table.
 #[test]
 fn the_manifest_links_a_plane_through_its_door() {
     let manifest = read("Cargo.toml");
-    let (all, _) = linked_source(&manifest, &|_: &str| true);
-    let doors = all
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("plane_doors: &["))
-        .unwrap_or_else(|| panic!("no plane_doors table generated:\n{all}"));
     assert!(
-        doors.contains("::door, "),
-        "no build of this manifest links a plane door: plane_doors = [{doors}"
+        !manifest.contains("plane_doors"),
+        "the manifest still names a plane-door table"
     );
+    let (all, _) = linked_source(&manifest, &|_: &str| true);
+    assert!(
+        !all.contains("plane_doors"),
+        "the generated source carries a plane-door table:\n{all}"
+    );
+    let sections = generator::metadata_map(&manifest, "package.metadata.busbar.linked-section");
+    assert!(!sections.is_empty(), "no linked plane declares a section");
+    for (row, section) in sections {
+        let admit = linked_admit(&manifest, &row);
+        assert!(
+            all.contains(&admit),
+            "the plane `{row}` (section `{section}`) is not in the generated image table (wanted `{admit}`):\n{all}"
+        );
+    }
+}
+
+/// The generated image-table admission of one linked row.
+fn linked_admit(manifest: &str, row: &str) -> String {
+    let plugins = generator::metadata_map(manifest, "package.metadata.busbar.linked");
+    let axes = generator::metadata_map(manifest, "package.metadata.busbar.linked-axes");
+    let entries = generator::metadata_map(manifest, "package.metadata.busbar.linked-entry");
+    let krate = plugins
+        .iter()
+        .find(|(feature, _)| feature == row)
+        .map(|(_, krate)| krate.clone())
+        .unwrap_or_else(|| panic!("`{row}` has no linked row"));
+    assert!(
+        axes.iter().any(|(feature, list)| feature == row
+            && list.split_whitespace().any(|axis| axis == "min3-images")),
+        "`{row}` is not a `min3-images` row"
+    );
+    let entry = entries
+        .iter()
+        .find(|(key, _)| key == row)
+        .or_else(|| entries.iter().find(|(key, _)| *key == krate))
+        .map_or_else(|| generator::ident(&krate), |(_, path)| path.clone());
+    format!("admit_linked(&{entry}::PLUGIN)")
 }
 
 #[test]
-fn no_fold_switch_remains_and_the_default_build_links_every_plane_door() {
+fn no_fold_switch_remains_and_the_default_build_links_every_plane() {
     let manifest = read("Cargo.toml");
+    // A manifest with no `default = [` line states the empty default set: the build links its required
+    // dependencies' rows only.
     let default: Vec<String> = manifest
         .lines()
         .find_map(|l| l.trim().strip_prefix("default = ["))
-        .expect("the manifest states a default feature set")
-        .split('"')
-        .skip(1)
-        .step_by(2)
-        .map(str::to_string)
-        .collect();
+        .map(|list| {
+            list.split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     let switches: Vec<String> = manifest
         .lines()
         .filter_map(|l| l.trim().split_once(" = ["))
@@ -458,18 +397,6 @@ fn no_fold_switch_remains_and_the_default_build_links_every_plane_door() {
         switches.is_empty(),
         "a development-only fold switch is still stated: {switches:?}"
     );
-    let doors_of = |on: &dyn Fn(&str) -> bool| -> Vec<String> {
-        let (src, _) = linked_source(&manifest, on);
-        let table = src
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("plane_doors: &[").map(str::to_string))
-            .unwrap_or_else(|| panic!("no plane_doors table generated:\n{src}"));
-        table
-            .split(", ")
-            .filter(|d| d.ends_with("::door"))
-            .map(str::to_string)
-            .collect()
-    };
 
     let rows: Vec<(String, Vec<String>)> = manifest
         .split("\n[features]\n")
@@ -500,13 +427,17 @@ fn no_fold_switch_remains_and_the_default_build_links_every_plane_door() {
         resolved.extend(implied);
         at += 1;
     }
-    let every = doors_of(&|_: &str| true);
-    let shipped = doors_of(&|f: &str| resolved.iter().any(|d| d == f));
-    assert!(!every.is_empty(), "no feature links a plane door");
-    let missing: Vec<&String> = every.iter().filter(|d| !shipped.contains(d)).collect();
+    let (shipped, _) = linked_source(&manifest, &|f: &str| resolved.iter().any(|d| d == f));
+    let sections = generator::metadata_map(&manifest, "package.metadata.busbar.linked-section");
+    assert!(!sections.is_empty(), "no linked plane declares a section");
+    let missing: Vec<&String> = sections
+        .iter()
+        .map(|(row, _)| row)
+        .filter(|row| !shipped.contains(&linked_admit(&manifest, row)))
+        .collect();
     assert!(
         missing.is_empty(),
-        "the default build does not link these plane doors: {missing:?} (shipped = {shipped:?})"
+        "the default build does not link these planes: {missing:?}"
     );
 }
 
