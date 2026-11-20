@@ -77,7 +77,7 @@ impl RequestRoutes {
     /// Whether `key` may route over section pool `name` (`DoorPools::pool_granted`): an ordinary
     /// pool on its own name; a member-granted pool on any member the key grants, never on its
     /// name (#108, R5).
-    fn section_pool_admits(
+    pub(super) fn section_pool_admits(
         &self,
         key: &VirtualKey,
         selection: Option<&SelectedResources>,
@@ -213,8 +213,19 @@ pub fn group_entries<'b>(
     group_paths: &[&str],
     upstream_paths: &[&str],
 ) -> Result<Vec<(String, String, &'b busbar_contract::yaml::Value)>, String> {
-    use busbar_contract::section::{PLANE_RESERVED_WORDS, POOL_MEMBERS_KEY, RESERVED_POOLS_KEY};
+    use busbar_contract::section::{
+        PLANE_INSECURE_TRANSPORT_KEY, PLANE_ROUTES_KEY, POOL_MEMBERS_KEY, RESERVED_POOLS_KEY,
+        RESERVED_SECTION_KEYS,
+    };
     use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
+    // The words core holds at a block's top level: its section words and the ones it lifts off the
+    // block. A group's own settings (`breaker`, `tier`, `work`, ...) are words inside a group, so a
+    // group may take one as its name, as a 1.5.5 pool could.
+    let core_word = |name: &str| {
+        RESERVED_SECTION_KEYS.contains(&name)
+            || crate::config::prepass::PLANE_CARD_KEYS.contains(&name)
+            || [PLANE_ROUTES_KEY, PLANE_INSECURE_TRANSPORT_KEY].contains(&name)
+    };
     let parents = if group_paths.is_empty() {
         vec![vec![RESERVED_POOLS_KEY.to_owned()]]
     } else {
@@ -254,7 +265,7 @@ pub fn group_entries<'b>(
             let Some(name) = name.as_str() else {
                 continue;
             };
-            if (parent.is_empty() && PLANE_RESERVED_WORDS.contains(&name))
+            if (parent.is_empty() && core_word(name))
                 || leads_to_registrations(name)
                 || entry.get(POOL_MEMBERS_KEY).is_none()
             {

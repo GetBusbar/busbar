@@ -52,10 +52,9 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
     let operator = busbar_kernel::config::operator_provider();
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
-        "rate_card": BTreeMap::from([(LANE, busbar_kernel::config::RateEntryCfg {
+        "pools": {"rate_card": BTreeMap::from([(LANE, busbar_kernel::config::RateEntryCfg {
             input_utok: RATE_EARNED, output_utok: 0.0, ..Default::default()
-        })]),
+        })])},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -101,7 +100,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    document["rate_card"] = serde_json::to_value(BTreeMap::from([(
+    document["pools"]["rate_card"] = serde_json::to_value(BTreeMap::from([(
         LANE,
         busbar_kernel::config::RateEntryCfg {
             input_utok: RATE_CURRENT,
@@ -167,6 +166,8 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         .put_key(&key)
         .await
         .expect("the actual Store persists the key");
+    // A priced llm unit is metered, served and corrected on the LLM plane's qualified lane.
+    let lane = super::admin_usage_history::llm_lane(LANE);
     store
         .ledger()
         .add_metering(&busbar_contract::records::MeteringDelta {
@@ -174,7 +175,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
             scale: 0,
             key_id: ADJUSTED_KEY.into(),
             bucket: day,
-            model: LANE.into(),
+            model: lane.clone(),
             provider: PROVIDER.into(),
             tokens_input: i128::from(TOKENS),
             tokens_output: 0,
@@ -196,7 +197,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         &cost,
         &key,
         "",
-        LANE,
+        &lane,
         None,
         &units,
         served_at,
@@ -237,6 +238,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
     let adjust = |key_id: &'static str, by: i64| {
         let gov = gov.clone();
         let cost = cost.clone();
+        let lane = lane.clone();
         async move {
             let delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.to_string(), by)]);
             gov.adjust_usage_async(
@@ -244,7 +246,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
                 &Adjustment {
                     key_id,
                     pool: "",
-                    model: LANE,
+                    model: &lane,
                     entry_era: 0,
                     entry_id: None,
                     card_epoch_ms: served_at * 1_000,

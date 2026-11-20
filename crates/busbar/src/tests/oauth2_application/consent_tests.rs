@@ -38,7 +38,7 @@ pub(super) async fn serve_at(
         ..Default::default()
     };
     let mut document = serde_json::json!({
-        "providers": {}, "models": {},
+        "providers": {},
         "public_url": origin,
         "oauth_as": oauth.authoring(&busbar_kernel::seal::acquire()),
         "auth": {"chain":[],"admin_auth":[]},

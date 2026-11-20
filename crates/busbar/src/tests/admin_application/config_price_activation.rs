@@ -14,11 +14,30 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 const BASE_FEE: i64 = 0;
 const CANDIDATE_BODY_CAP: usize = 5_000_123;
+/// The LLM plane's instance name: what its card and fees are keyed by.
+const LLM: &str = "llm";
 use crate::root::test_plugins as plugins;
+/// A price and a non-price change in one settings PUT. ROOT-TERM-CUT: the per-request fee is the
+/// LLM plane's own (`pools.fees.per_request`), so it changes only through a document edit of the
+/// plane block; root settings carry no fee.
+fn price_edit(fee: i64) -> json::Value {
+    json::json!({"document_patch": {"set": {
+        "/pools/fees/per_request": fee,
+        "/limits/request_body_max_bytes": CANDIDATE_BODY_CAP,
+    }}})
+}
 async fn put(addr: std::net::SocketAddr, fee: i64) -> reqwest::Response {
-    crate::root::test_plugins::operator_client().put(format!("http://{addr}/api/v1/admin/config/settings"))
-        .json(&json::json!({"per_request_fee": fee, "limits": {"request_body_max_bytes": CANDIDATE_BODY_CAP}}))
-        .send().await.unwrap()
+    crate::root::test_plugins::operator_client()
+        .put(format!("http://{addr}/api/v1/admin/config/settings"))
+        .json(&price_edit(fee))
+        .send()
+        .await
+        .unwrap()
+}
+/// The per-request fee a card charges for the LLM plane; a card that states no plane fees charges
+/// none.
+fn llm_fee(card: &busbar_kernel::config::card::CardFields) -> i64 {
+    card.plane_fees.get(LLM).map_or(0, |fees| fees.per_request)
 }
 async fn reload(addr: std::net::SocketAddr) -> reqwest::Response {
     crate::root::test_plugins::operator_client()
@@ -27,13 +46,21 @@ async fn reload(addr: std::net::SocketAddr) -> reqwest::Response {
         .await
         .unwrap()
 }
-async fn stored_fee(backend: &OverlayStore) -> Option<i64> {
-    backend
+/// The LLM plane's per-request fee the stored document edit writes over the operator file at
+/// `base`: the durable desired fee, read the way a boot composes it.
+async fn stored_fee(backend: &OverlayStore, base: &std::path::Path) -> Option<i64> {
+    let patch = backend
         .read_required_async()
         .await
         .unwrap()
-        .and_then(|doc| doc.root)
-        .and_then(|root| root.per_request_fee)
+        .and_then(|doc| doc.document_patch)?;
+    let text = patch
+        .patched_text(&std::fs::read_to_string(base).unwrap(), |_| Ok(()))
+        .expect("the stored document edit composes onto the operator file");
+    let deploy =
+        busbar_kernel::config::deploy_from_yaml_str(&text, &crate::root::boot::axis_test_grammar())
+            .expect("the composed document parses as boot reads it");
+    deploy.plane_fees.get(LLM).map(|fees| fees.per_request)
 }
 #[tokio::test]
 async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler() {
@@ -63,7 +90,6 @@ async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
@@ -92,6 +118,13 @@ async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler
     std::fs::write(&providers_path, "{}\n").unwrap();
     app.config_path = Some(config_path.clone());
     app.providers_path = Some(providers_path);
+    // A document edit binds to the operator sources the installed generation was read from.
+    app.document_source_fingerprints = Some(
+        busbar_kernel::config::document_patch::SourceFingerprints::from_sources(
+            &busbar_contract::yaml::to_string(&document).unwrap(),
+            "{}\n",
+        ),
+    );
     let calls = app
         .governance
         .as_ref()
@@ -114,7 +147,7 @@ async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler
     let before = handle.load();
     assert_eq!(put(addr, BASE_FEE).await.status(), StatusCode::OK);
     assert!(!Arc::ptr_eq(&handle.load(), &before));
-    assert_eq!(stored_fee(&overlay).await, Some(BASE_FEE));
+    assert_eq!(stored_fee(&overlay, &config_path).await, Some(BASE_FEE));
     assert_eq!(
         busbar_kernel::config::limits::installed().map(|limits| limits.request_body_max_bytes),
         Some(CANDIDATE_BODY_CAP)
@@ -157,7 +190,6 @@ async fn reload_refuses_a_root_yaml_zero_cache_write() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
@@ -226,6 +258,8 @@ async fn reload_refuses_a_root_yaml_zero_cache_write() {
         "the running card prices a write at input_utok"
     );
 
+    // A root `rate_card:` is the 1.5.5 shape this refusal exists for (a plane block's card is not a
+    // 1.5.5 shape): a runtime edit that pastes one back is refused by name, never made free.
     let mut edited = document.clone();
     edited["rate_card"] = json::json!({
         "test-model": {"input_utok": 2.5, "output_utok": 10, "cache_write_utok": 0}
@@ -420,7 +454,6 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
         );
         let mut document = json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -449,6 +482,13 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
         std::fs::write(&providers_path, "{}\n").unwrap();
         app.config_path = Some(config_path.clone());
         app.providers_path = Some(providers_path);
+        // A document edit binds to the operator sources the installed generation was read from.
+        app.document_source_fingerprints = Some(
+            busbar_kernel::config::document_patch::SourceFingerprints::from_sources(
+                &busbar_contract::yaml::to_string(&document).unwrap(),
+                "{}\n",
+            ),
+        );
 
         let price_faults = PriceStoreFaults::new(false).await;
         crate::root::kernel::ROOT_CARD
@@ -465,7 +505,7 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
         let _opening = book
             .entries()
             .into_iter()
-            .find(|entry| entry.card.per_request_fee == BASE_FEE)
+            .find(|entry| llm_fee(&entry.card) == BASE_FEE)
             .expect("actual opening card");
         let candidate_tag = b'E';
         let activation_tag = b'S';
@@ -503,7 +543,7 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
                 .map(|limits| limits.request_body_max_bytes)
         );
         assert_eq!(
-            stored_fee(&overlay).await,
+            stored_fee(&overlay, &config_path).await,
             Some(fee),
             "config and prices can use different Stores"
         );
@@ -630,7 +670,7 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
         let entries = book.entries();
         let confirmed_entry = entries
             .iter()
-            .find(|entry| entry.card.per_request_fee == fee)
+            .find(|entry| llm_fee(&entry.card) == fee)
             .expect("actual candidate published");
         assert_eq!(
             confirmed_entry.key, candidate,
@@ -639,14 +679,14 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
         assert_eq!(
             entries
                 .iter()
-                .filter(|entry| entry.card.per_request_fee == fee)
+                .filter(|entry| llm_fee(&entry.card) == fee)
                 .count(),
             1
         );
         assert_eq!(
             confirmed_entry.actor,
             format!(
-                "config/settings by {}",
+                "config/settings document patch by {}",
                 busbar_kernel::auth::AuthPrincipal(None).actor_id()
             )
         );
@@ -764,7 +804,6 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
         );
         let mut document = json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -793,6 +832,13 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
         std::fs::write(&providers_path, "{}\n").unwrap();
         app.config_path = Some(config_path.clone());
         app.providers_path = Some(providers_path);
+        // A document edit binds to the operator sources the installed generation was read from.
+        app.document_source_fingerprints = Some(
+            busbar_kernel::config::document_patch::SourceFingerprints::from_sources(
+                &busbar_contract::yaml::to_string(&document).unwrap(),
+                "{}\n",
+            ),
+        );
 
         let price_faults = PriceStoreFaults::new(false).await;
         crate::root::kernel::ROOT_CARD
@@ -809,7 +855,7 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
         let _opening = book
             .entries()
             .into_iter()
-            .find(|entry| entry.card.per_request_fee == BASE_FEE)
+            .find(|entry| llm_fee(&entry.card) == BASE_FEE)
             .expect("actual opening card");
         let candidate_tag = b'E';
         let activation_tag = b'S';
@@ -925,7 +971,6 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
@@ -954,6 +999,13 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
     std::fs::write(&providers_path, "{}\n").unwrap();
     app.config_path = Some(config_path.clone());
     app.providers_path = Some(providers_path);
+    // A document edit binds to the operator sources the installed generation was read from.
+    app.document_source_fingerprints = Some(
+        busbar_kernel::config::document_patch::SourceFingerprints::from_sources(
+            &busbar_contract::yaml::to_string(&document).unwrap(),
+            "{}\n",
+        ),
+    );
 
     let price_faults = PriceStoreFaults::new(false).await;
     crate::root::kernel::ROOT_CARD
@@ -970,7 +1022,7 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
     let _opening = book
         .entries()
         .into_iter()
-        .find(|entry| entry.card.per_request_fee == BASE_FEE)
+        .find(|entry| llm_fee(&entry.card) == BASE_FEE)
         .expect("actual opening card");
     let _candidate_tag = b'E';
     let activation_tag = b'S';
@@ -994,11 +1046,7 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
             .put(format!("http://{addr}/api/v1/admin/config/settings"))
             .header("authorization", "Bearer admintok")
             .header("content-type", "application/json")
-            .body(
-                json::json!({"per_request_fee": PENDING_ACTIVATION_FEE,
-                "limits": {"request_body_max_bytes": CANDIDATE_BODY_CAP}})
-                .to_string(),
-            )
+            .body(price_edit(PENDING_ACTIVATION_FEE).to_string())
             .send()
             .await
     });
@@ -1116,7 +1164,7 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
     assert_eq!(
         book.entries()
             .iter()
-            .filter(|entry| entry.card.per_request_fee == PENDING_ACTIVATION_FEE)
+            .filter(|entry| llm_fee(&entry.card) == PENDING_ACTIVATION_FEE)
             .count(),
         1,
         "physical replay publishes one logical activation"
@@ -1208,7 +1256,6 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
@@ -1237,6 +1284,13 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
     std::fs::write(&providers_path, "{}\n").unwrap();
     app.config_path = Some(config_path.clone());
     app.providers_path = Some(providers_path);
+    // A document edit binds to the operator sources the installed generation was read from.
+    app.document_source_fingerprints = Some(
+        busbar_kernel::config::document_patch::SourceFingerprints::from_sources(
+            &busbar_contract::yaml::to_string(&document).unwrap(),
+            "{}\n",
+        ),
+    );
 
     let price_faults = PriceStoreFaults::new(false).await;
     crate::root::kernel::ROOT_CARD
@@ -1253,7 +1307,7 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
     let _opening = book
         .entries()
         .into_iter()
-        .find(|entry| entry.card.per_request_fee == BASE_FEE)
+        .find(|entry| llm_fee(&entry.card) == BASE_FEE)
         .expect("actual opening card");
     let candidate_tag = b'E';
     let _activation_tag = b'S';
@@ -1336,7 +1390,10 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
                 epoch: 1
             }
         );
-        assert_eq!(stored_fee(&overlay).await, Some(POST_PUBLICATION_PANIC_FEE));
+        assert_eq!(
+            stored_fee(&overlay, &config_path).await,
+            Some(POST_PUBLICATION_PANIC_FEE)
+        );
         assert_eq!(
             put(addr, POST_PUBLICATION_PANIC_FEE).await.status(),
             StatusCode::OK
@@ -1360,7 +1417,7 @@ fn status_phase(bytes: &[u8]) -> String {
 }
 fn live_price(book: &crate::root::card_history::PriceTableStore) -> LivePrice {
     LivePrice {
-        fee: book.in_force().expect("actual active card").per_request_fee,
+        fee: llm_fee(&book.in_force().expect("actual active card")),
         epoch: book
             .node_history()
             .expect("actual published node history")

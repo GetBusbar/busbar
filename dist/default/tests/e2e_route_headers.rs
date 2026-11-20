@@ -27,9 +27,9 @@ mod e2e_support;
 
 use std::path::{Path, PathBuf};
 
+use busbar_contract::json::json;
 use busbar_contract::yaml::prelude::{MappingExt as _, Value as Yaml, ValueExt as _};
 use e2e_support::{chat_answer, post_json, Deployment, Key, Node, Reply, Scripted};
-use serde_json::json;
 
 const POLICY: &str = "x-busbar-route-policy";
 const TARGET: &str = "x-busbar-route-target";
@@ -45,19 +45,10 @@ const OTHER_POOL: &str = "route-hdr-other-pool";
 /// `-`): a header that echoed any part of it is caught byte by byte.
 const PROVIDER_KEY: &str = "SK_QZWXYV_JPQ_ACGBFINS";
 
-/// One `rate_card:` entry: the model priced per token, every open class explicit 0, so a call is
-/// never refused for want of a price.
+/// One `pools.rate_card:` entry: the model priced per token, every declared class at the figure
+/// 1.5.5 billed it at (`common::llm_card`), so a call is never refused for want of a price.
 fn rate_entry(model: &str) -> String {
-    format!(
-        "  {model}: {{ input_utok: 1, output_utok: 1, units: {{ \
-         search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
-         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }}\n"
-    )
+    common::llm_card::lane(model, 1, 1)
 }
 
 /// A keys-chain node over two OpenAI providers at `upstream`, two pools each routing its own
@@ -71,17 +62,12 @@ fn node(tag: &str, upstream: &Scripted, headers: Option<&str>) -> (Node, Key, Ke
         .provider("keyed", "openai", &upstream.url(""))
         .env("MOCK_KEY", PROVIDER_KEY)
         .section(&format!(
-            "models:\n  {MODEL}:\n    provider: mock\n  {OTHER_MODEL}:\n    provider: keyed\n"
-        ))
-        .section(&format!(
-            "pools:\n  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
-             {OTHER_POOL}:\n    members:\n      - {{ model: {OTHER_MODEL} }}\n"
-        ))
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
-        )
-        .section(&format!(
-            "rate_card:\n{}{}per_request_fee: 0\n",
+            "pools:\n  models:\n    {MODEL}:\n      provider: mock\n    {OTHER_MODEL}:\n      \
+             provider: keyed\n  \
+             {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
+             {OTHER_POOL}:\n    members:\n      - {{ model: {OTHER_MODEL} }}\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+             rate_card:\n{}{}  fees: {{ per_request: 0 }}\n",
             rate_entry(MODEL),
             rate_entry(OTHER_MODEL)
         ));
@@ -186,7 +172,6 @@ fn boot_1_5_5(dir: &Path, upstream: &Scripted) -> common::chat_spend::Gateway {
              admin_auth: [admin-tokens]\n\
              providers:\n  mock:\n    api_key: none\n\
              models:\n  test-model:\n    provider: mock\n\
-             llm:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n\
              per_request_fee: 0\n\
              rate_card:\n  test-model: {{ input_utok: 3.0, output_utok: 15.0 }}\n\
              advanced:\n  response_headers:\n    route_policy: true\n",
