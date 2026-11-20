@@ -324,7 +324,8 @@ impl Fixture {
 
     async fn admits(&self, webhook: &Webhook) -> bool {
         let request = self.request(webhook);
-        matches!(self.ingress.admit(&request).await, Ok(_))
+        let admitted = self.ingress.admit(&request).await.is_ok();
+        admitted
     }
 }
 
