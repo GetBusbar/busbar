@@ -993,12 +993,18 @@ fn a_planes_inbound_need_binds_at_the_listen_its_block_states() {
         "a-section.quiet.listen: not set"
     );
     assert_eq!(
-        plan(&doc, &plane_with(vec![need(DIRECTION_INBOUND, "lone-t", "elsewhere")]))
-            .unwrap_err(),
+        plan(
+            &doc,
+            &plane_with(vec![need(DIRECTION_INBOUND, "lone-t", "elsewhere")])
+        )
+        .unwrap_err(),
         "a-section.elsewhere: not set; an inbound listener needs `listen`"
     );
-    let undeclared = plan(&doc, &plane_with(vec![need(DIRECTION_INBOUND, "bare-t", "")]))
-        .unwrap_err();
+    let undeclared = plan(
+        &doc,
+        &plane_with(vec![need(DIRECTION_INBOUND, "bare-t", "")]),
+    )
+    .unwrap_err();
     assert!(
         undeclared.starts_with("a-section.") && undeclared.contains("names no settings block"),
         "{undeclared}"
@@ -1020,7 +1026,10 @@ fn a_first_section_of_an_unloaded_plane_is_refused_whole_and_served_after_a_rest
     let policy = test_plugins::release_policy(&release);
     let dir = test_plugins::scratch("unloaded-plane-first-section");
     let first_start = test_plugins::boot_with(&dir, &policy);
-    assert!(first_start.loadable().is_empty(), "nothing to load at start");
+    assert!(
+        first_start.loadable().is_empty(),
+        "nothing to load at start"
+    );
     let running = crate::root::boot::Registered {
         planes: Vec::new(),
         start: Some(&first_start),

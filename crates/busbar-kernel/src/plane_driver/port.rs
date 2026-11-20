@@ -1569,7 +1569,8 @@ async fn serve_session(
         }
     };
     if route.catalog {
-        // A ROUTE_CATALOG route lists models: the plane renders core's list in its dialect, no session runs.
+        // A ROUTE_CATALOG route lists the granted members of its walk kind: the plane renders core's list in its
+        // dialect, no session runs.
         let mut names: smallvec::SmallVec<[&str; 32]> = smallvec::SmallVec::new();
         names.extend(models.iter().map(String::as_str));
         return match catalog(port, &req, &names, &effects) {
