@@ -125,17 +125,7 @@ fn shared(name: &str) -> Text {
 
 /// `members` of `instance` by their qualified names, in order: made once, as the routes are built.
 fn lanes_of<'m>(instance: &str, members: impl Iterator<Item = &'m str>) -> Arc<[Text]> {
-    let mut lanes = Vec::with_capacity(members.size_hint().0);
-    // Each qualified name is spelled in one buffer, then shared.
-    let mut name = String::new();
-    for member in members {
-        name.clear();
-        name.push_str(instance);
-        name.push(PLANE_LANE_SEP);
-        name.push_str(member);
-        lanes.push(shared(&name));
-    }
-    Arc::from(lanes)
+    crate::cold::plane_driver::qualified_lanes(instance, members)
 }
 
 /// `lanes` less the ones `keep` drops, in order. When none is dropped it is the routes' own
@@ -213,24 +203,18 @@ impl RequestRoutes {
                 return Err(AdmissionError::Route);
             }
         }
-        // The lanes are made once, here, as the routes are built.
-        let mut catalog_lanes: Vec<WalkLanes> = Vec::new();
-        if let Some(plan) = catalog.as_ref() {
-            catalog_lanes.reserve_exact(plan.pools().len());
-            catalog_lanes.extend(plan.pools().iter().map(|(walk, pool)| {
-                let members = pool.config.members.iter().map(|member| member.name());
-                (shared(walk), lanes_of(instance, members))
-            }));
-        }
+        let catalog_lanes = catalog.as_ref().map_or_else(Vec::new, |plan| {
+            crate::cold::plane_driver::catalog_lanes(instance, plan)
+        });
         let registration_lanes = registration.as_ref().map(|seat| {
             let members = seat.members.iter().map(|member| &*member.upstream);
             (shared(&seat.pool), lanes_of(instance, members))
         });
-        let mut member_lanes: Vec<Arc<[Text]>> = Vec::new();
-        if let Some((_, lanes)) = registration_lanes.as_ref() {
-            member_lanes.reserve_exact(lanes.len());
-            member_lanes.extend(lanes.iter().map(|lane| Arc::from([lane.clone()])));
-        }
+        let member_lanes = registration_lanes
+            .as_ref()
+            .map_or_else(Vec::new, |(_, lanes)| {
+                crate::cold::plane_driver::member_lanes(lanes)
+            });
         Ok(Self {
             identity: Arc::new(()),
             instance: instance.into(),
