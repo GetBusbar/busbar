@@ -740,6 +740,7 @@ async fn run(
             .protect(&base_cfg)
             .unwrap_or_else(|error| die(error)),
         instances: Arc::clone(&boot_instances),
+        booted: Default::default(),
     };
     // The power-on self-test's verdict before the serving path's first crypto use (#172): the trust
     // store, the Store's opening and every listener come after it.
