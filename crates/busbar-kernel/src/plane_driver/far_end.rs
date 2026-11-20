@@ -2702,6 +2702,8 @@ impl EgressFarEnd<'_> {
                     {
                         return fail_over();
                     }
+                    // A success-class answer reads as a success, as on the request path.
+                    w.probe_read = Some(Outcome::Success);
                     let mut live = w.live.take();
                     if let Some(live) = live.as_mut() {
                         live.ended = true;
@@ -2714,13 +2716,20 @@ impl EgressFarEnd<'_> {
                     retirement.live.probe = None;
                     retirement.finish();
                 }
-            } else if let Some(live) = self
-                .lock()
-                .live
-                .as_mut()
-                .filter(|l| (l.record.attempt, l.member.destination) == target)
-            {
-                live.ended = true;
+            } else {
+                // The transport's reading, classified as the request path classifies it, is held for the
+                // probe service; nothing is recorded here.
+                let read = self.breaker().classify(target.1, status).outcome;
+                let mut guard = self.lock();
+                let w = &mut *guard;
+                if let Some(live) = w
+                    .live
+                    .as_mut()
+                    .filter(|l| (l.record.attempt, l.member.destination) == target)
+                {
+                    live.ended = true;
+                    w.probe_read = Some(read);
+                }
             }
             return FarPiece {
                 bytes,
@@ -3226,6 +3235,13 @@ impl FarEnd for EgressFarEnd<'_> {
 
     fn failure(&self, _token: &Pass<Route>) -> Option<&'static str> {
         self.lock().failed
+    }
+
+    /// A probe's far end: its own reading of the probe's answer, by the request path's table (`None`
+    /// before an answer, and on every far end that is no probe's). The probe service reports it as the
+    /// round's one finding where the plane states no reading of that answer.
+    pub(crate) fn probe_read(&self) -> Option<Outcome> {
+        self.lock().probe_read
     }
 
     fn unsent(&self, _token: &Pass<Route>) -> Option<RefusalCode> {
