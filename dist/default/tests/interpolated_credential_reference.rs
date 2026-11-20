@@ -206,7 +206,8 @@ auth:
 providers:
   {PROVIDER}:
     api_key: {api_key}
-models:
+pools:
+  models:
 "#,
             data = self.data,
             admin = self.admin,
@@ -214,7 +215,7 @@ models:
             signing = self.signing.display(),
         );
         for model in models {
-            text.push_str(&format!("  {model}:\n    provider: {PROVIDER}\n"));
+            text.push_str(&format!("    {model}:\n      provider: {PROVIDER}\n"));
         }
         assert!(
             !text.contains(SECRET),

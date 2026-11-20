@@ -122,9 +122,9 @@ impl Boot<'_> {
         };
         let served = if self.far_end.is_some() {
             format!(
-                "pools:\n  e2e:\n    members:\n      - {{ model: test-model }}\n\
-                 llm:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback far end\" }}\n\
-                 rate_card:\n{}per_request_fee: 0\n",
+                "  e2e:\n    members:\n      - {{ model: test-model }}\n\
+                 \x20 insecure_transport: {{ accept: plaintext, reason: \"loopback far end\" }}\n\
+                 \x20 rate_card:\n{}  fees: {{ per_request: 0 }}\n",
                 rate_entry("test-model")
             )
         } else {
@@ -153,9 +153,10 @@ identity-providers:
 {idps}{auth}{signing_key}providers:
   mock:
     api_key: {api_key}
-models:
-  test-model:
-    provider: mock
+pools:
+  models:
+    test-model:
+      provider: mock
 {served}"#,
                 operator = self.operator,
                 idps = self.idps,
@@ -534,11 +535,12 @@ const RETIRED_HEADER: &str = "x-admin-token";
 /// The admin audit action a refused retired-header request is recorded under.
 const RETIRED_ACTION: &str = "admin.retired_header";
 
-/// One `rate_card:` entry: the model priced per token, every open class explicit 0, so a call is
-/// never refused for want of a price.
+/// One `pools.rate_card:` entry: the model priced per token (an unwritten write tier at the input
+/// rate, as 1.5.5 billed it), every open class explicit 0, so a call is never refused for want of
+/// a price.
 fn rate_entry(model: &str) -> String {
     format!(
-        "  {model}: {{ input_utok: 1, output_utok: 1, units: {{ \
+        "    {model}: {{ units: {{ input: 1, output: 1, cache_read: 0, cache_write: 1, \
          search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
          images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
          guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \

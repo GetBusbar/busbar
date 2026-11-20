@@ -531,12 +531,12 @@ fn a_key_over_its_budget_is_refused_before_any_101_and_the_provider_is_never_dia
         .provider("mock", "openai", &chat.url(""))
         .staged_image("transport", WS_TRANSPORT_IMAGE)
         .section(
-            "models:\n  chat-model:\n    provider: mock\n  test-model:\n    provider: rt\n\
-             pools:\n  e2e:\n    members:\n      \
-             - { model: chat-model }\nper_request_fee: 100\nrate_card:\n  \
-             chat-model: { input_utok: 0, output_utok: 0 }\n  \
-             test-model: { input_utok: 0, output_utok: 0 }\ngroups:\n  tight:\n    limits:\n      \
-             - { budget: 100, per: total }\n",
+            "pools:\n  models:\n    chat-model:\n      provider: mock\n    test-model:\n      \
+             provider: rt\n  e2e:\n    members:\n      \
+             - { model: chat-model }\n  fees: { per_request: 100 }\n  rate_card:\n    \
+             chat-model: { units: { input: 0, output: 0, cache_read: 0, cache_write: 0 } }\n    \
+             test-model: { units: { input: 0, output: 0, cache_read: 0, cache_write: 0 } }\n\
+             groups:\n  tight:\n    limits:\n      - { budget: 100, per: total }\n",
         )
         .section(&streams_section(""))
         .boot();
