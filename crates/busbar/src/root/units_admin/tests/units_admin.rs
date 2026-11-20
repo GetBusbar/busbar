@@ -1067,6 +1067,8 @@ async fn one_admin_unit_seals_exactly_one_entry_on_the_one_ring_and_a_read_seals
         settings.is_object(),
         "the actual Store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &json::json!({
             "providers": {},
@@ -1702,6 +1704,8 @@ async fn answer_over_counts(
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the actual wire provider has its catalog declaration");
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(&json::json!({
         "providers": {"wire": {"protocol": dialect, "base_url": "http://127.0.0.1:9", "api_key": "none"}},
         // ROOT-TERM-CUT: the model and its card are the llm plane's own, in its block (term `pools`).

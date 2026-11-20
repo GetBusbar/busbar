@@ -37,13 +37,15 @@ async fn deployment(
         settings.is_object(),
         "the actual store settings are an object"
     );
+    // 1.6.0 always needs an admin credential, and a `keys` chain mints through it: the operator
+    // with its `settings`.
     let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
+        crate::root::test_plugins::with_operator(serde_json::json!({
             "providers": {},
             "auth": auth(&directory),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
-        }),
+        })),
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the product deployment parses");

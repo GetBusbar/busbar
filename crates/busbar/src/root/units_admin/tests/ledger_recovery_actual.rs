@@ -131,24 +131,25 @@ async fn actual_retained_usage_resolution(compatibility_history: bool) {
         committed: Mutex::new(Vec::new()),
     });
     let inner = crate::root::real_store::core_over(boundary.clone()).await;
-    let config = busbar_kernel::config::deploy_from_deserializer(&json!({
-        "providers": {}, "auth": {"chain": [], "admin_auth": [busbar_kernel::config::operator_provider()]},
-        "store": {"module": module, "settings": {}}
-    }), &crate::root::boot::axis_test_grammar())
-    .unwrap();
-    let mut config = busbar_kernel::config::resolve(&config, &Default::default()).unwrap();
-    let token_directory = crate::root::test_plugins::scratch("ledger-recovery-operator");
-    let token_file = token_directory.join("operator-token");
-    std::fs::write(&token_file, ADMIN_TOKEN).unwrap();
-    config.auth.as_mut().unwrap().admin_auth[0].token = Some({
-        crate::root::native_secrets::linked_for_tests()
-            .sugars()
-            .reference_for_role(
-                busbar_contract::plugin_settings::sugar_words::SUGAR_ROLE_PATH,
-                token_file.to_string_lossy(),
-            )
-            .expect("the admitted source declares the path role")
+    // The operator credential in its 1.6 form (docs/migration-1.6.md#operator-credential): the
+    // linked operator bound at start, its entry's `settings` the SHA-256 of the admin token. The
+    // 1.5 `token:` is refused.
+    let operator = crate::root::test_plugins::bind_operator();
+    let mut document = json!({
+        "providers": {}, "auth": {"chain": [], "admin_auth": [operator]},
+        "store": {"module": module, "settings": {}},
+        "identity-providers": {},
     });
+    document["identity-providers"][operator] = json!({
+        "module": operator,
+        "settings": {"sha256": crate::root::test_plugins::sha256(ADMIN_TOKEN.as_bytes())},
+    });
+    let config = busbar_kernel::config::deploy_from_deserializer(
+        &document,
+        &crate::root::boot::axis_test_grammar(),
+    )
+    .unwrap();
+    let config = busbar_kernel::config::resolve(&config, &Default::default()).unwrap();
     let rules: Arc<dyn busbar_kernel::appbuild::RootRules> =
         Arc::new(crate::root::door_steps::Rules::default());
     let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
@@ -165,8 +166,6 @@ async fn actual_retained_usage_resolution(compatibility_history: bool) {
     )
     .await
     .expect("the normal product builder owns the supplied actual Store");
-    std::fs::remove_file(token_file).unwrap();
-    std::fs::remove_dir(token_directory).unwrap();
     limits.stage_boot();
     let book = crate::root::boot::book(&app, &module)
         .await

@@ -29,6 +29,8 @@ async fn lane_less_app(opening: Option<bool>) -> Arc<kernel::state::App> {
         settings.is_object(),
         "the actual store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},

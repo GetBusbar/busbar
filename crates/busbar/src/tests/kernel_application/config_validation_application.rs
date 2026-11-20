@@ -29,6 +29,7 @@ const MAX_DURATION_MS: u64 = MAX_DURATION_SECS * 1_000;
 /// plane's (its `pools:` block, ROOT-TERM-CUT); a case that needs them reads a [`Doc`].
 pub(crate) fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     config::RootCfg {
         login_limits: Default::default(),
         plane_defs: Default::default(),
@@ -278,6 +279,7 @@ pub(crate) fn linked_provider_planes(
 /// catalogs its plane blocks resolve to (the llm plane's models and pools are served from them).
 pub(crate) fn boot_read(document: serde_json::Value) -> Result<config::DeployCfg, Vec<String>> {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     let process = crate::root::boot::images::process().expect("the process plugin resources");
     let plugins = config::PluginsCfg {
         enabled: false,
@@ -316,6 +318,7 @@ impl Doc {
     /// acceptance (#359 SEC-L1), the explicit open auth posture (#358) and the linked store.
     pub(crate) fn new() -> Self {
         crate::dist_root_install::install();
+        crate::root::test_plugins::bind_operator();
         let plaintext = serde_json::json!({
             "accept": ["plaintext"], "reason": "test fixture listener"
         });
@@ -2495,6 +2498,7 @@ fn test_hook_on_error_terminating_chain_ok() {
 #[test]
 fn test_hook_reserved_name_rejected() {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     for reserved in [
         "weighted",
         "cheapest",
@@ -3660,6 +3664,7 @@ fn test_validate_role_binding_reserved_role_name_rejected() {
 /// `yaml` read as boot reads config.yaml (the linked grammar).
 fn read_yaml(yaml: &str) -> Result<config::DeployCfg, Vec<String>> {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     config::deploy_from_yaml_str(yaml, &crate::root::boot::axis_test_grammar())
         .map_err(|e| vec![e.to_string()])
 }

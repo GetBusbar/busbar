@@ -104,6 +104,8 @@ async fn application(core: Arc<CoreStore>) -> Arc<busbar_kernel::state::App> {
     std::fs::write(directory.0.join("store.tar.gz"), archive)
         .expect("the actual store archive is staged");
     let settings = crate::root::test_plugins::application_store_settings(&directory.0);
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &json::json!({
             "providers": {},

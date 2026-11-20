@@ -62,6 +62,8 @@ const IMDS: &str = "169.254.169.254";
 
 fn deployment(providers: &[(&str, &str, &[&str])], security: &str) -> RootCfg {
     crate::root::linked::register_stores();
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let mut defs = std::collections::HashMap::new();
     let mut yaml = String::from("store: {module: memory}\nauth: {chain: [anonymous]}\nproviders:");
     yaml.push_str(if providers.is_empty() { " {}\n" } else { "\n" });
