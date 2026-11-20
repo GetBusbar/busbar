@@ -682,7 +682,7 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
         }
         None => {
             let walked = run_attempts(task, wants, dialect, model, members, send, effects).await?;
-            Ok((walked, WalkEnd::of(members)))
+            Ok((walked, WalkEnd::of(&*members)))
         }
     }
 }
