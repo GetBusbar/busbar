@@ -97,6 +97,60 @@ fn exact(value: &Value) -> Option<u128> {
         .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
 }
 
+/// The key's usage row once it carries `requests` calls (filed on the flush interval).
+fn filed(node: &e2e_support::Node, key: &str, requests: u128) -> Value {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let reply = node.operator("GET", "/api/v1/admin/usage", None);
+        assert_eq!(reply.status, 200, "the usage read: {}", reply.text());
+        let usage = reply.json();
+        let row = usage["by_key"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == key))
+            .cloned();
+        if row.as_ref().and_then(|row| exact(&row["requests"])) == Some(requests) {
+            return row.expect("the key's row");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the engine never filed {requests} request(s) for the key: {usage}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// The boot proof beside the count: a plain chat call on the same priced card is served and billed at
+/// the card's exact price.
+#[test]
+fn e2e_count_tokens_beside_a_plain_chat_billed_at_the_exact_price() {
+    let upstream = Scripted::start(200, &chat_answer(7, 3));
+    let node = Deployment::new("count-tokens-chat")
+        .keyless_provider("mock", "openai", &upstream.url(""))
+        .section(&format!("models:\n  {MODEL}:\n    provider: mock\n"))
+        .section(
+            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
+        )
+        .section(&rate_card())
+        .boot();
+    let key = node.mint(&json!({ "name": "count-tokens-chat" }));
+    let chat =
+        json!({ "model": MODEL, "messages": [{ "role": "user", "content": "ping" }] }).to_string();
+    let reply = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &key.token,
+        chat.as_bytes(),
+    );
+    assert_eq!(reply.status, 200, "the chat is served: {}", reply.text());
+    assert_eq!(upstream.posts("chat/completions"), 1);
+    let row = filed(&node, key.id.as_str(), 1);
+    assert_eq!(
+        exact(&row["spend_micros"]),
+        Some(7 * INPUT_UTOK + 3 * OUTPUT_UTOK),
+        "the chat is billed at the card's exact price: {row}"
+    );
+}
+
 #[test]
 fn e2e_count_tokens_is_served_counted_and_never_billed() {
     let upstream = Scripted::start(200, &json!({ "input_tokens": INPUT_TOKENS }));
