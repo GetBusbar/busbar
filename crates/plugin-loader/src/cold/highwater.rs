@@ -75,12 +75,6 @@ pub(crate) fn copy(marks: &BTreeMap<String, String>) -> BTreeMap<String, String>
     marks.clone()
 }
 
-/// The owned entry a first-party plugin load raises its floor to.
-#[cold]
-pub(crate) fn entry(name: &str, version: &str) -> (String, String) {
-    (name.to_string(), version.to_string())
-}
-
 /// The floor's file body, persisted after a registry load raises it.
 #[cold]
 pub(crate) fn body(marks: &BTreeMap<String, String>) -> std::io::Result<Vec<u8>> {

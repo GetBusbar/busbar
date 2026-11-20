@@ -1968,7 +1968,8 @@ fn locate_provider_destination_with(
     installed: &[crate::root::min3_framers::InstalledCarrier],
     present: &dyn Fn(&str) -> bool,
 ) -> Result<busbar_kernel::config_validate::ProviderDestination, String> {
-    let located = busbar_core_connector::native_dial::locate(target)?;
+    let located = busbar_core_connector::native_dial::locate(target)
+        .map_err(|refused| refused.to_string())?;
     let carriers = crate::root::min3_framers::assignment(assigned, installed, present)?;
     carriers
         .get(located.carrier)
