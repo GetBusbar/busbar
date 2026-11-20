@@ -223,14 +223,31 @@ pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
         .filter_map(|carrier| http::HeaderName::from_bytes(carrier.as_bytes()).ok())
         .map(|name| Box::from(name.as_str()))
         .collect();
-    let known = crate::plane_driver::port::DECLARED_CARRIERS.load();
+    grow(&crate::plane_driver::port::DECLARED_CARRIERS, &named);
+}
+
+/// Declare the query carriers of one admitted auth instance (its `CF_QUERY` `D_CARRIER` fields): a query
+/// parameter no plane is lent, whichever route's chain judged the request. An empty name declares nothing.
+/// Off the request path, like [`declare_carriers`].
+pub(crate) fn declare_query_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
+    let named: Vec<Box<str>> = carriers
+        .into_iter()
+        .filter(|carrier| !carrier.is_empty())
+        .map(Box::from)
+        .collect();
+    grow(&crate::plane_driver::port::DECLARED_QUERY_CARRIERS, &named);
+}
+
+/// Add `named` to a process's declared carriers, once each: never withdrawn (closed, never open).
+fn grow(declared: &arc_swap::ArcSwap<Box<[Box<str>]>>, named: &[Box<str>]) {
+    let known = declared.load();
     if named.iter().all(|name| known.contains(name)) {
         return;
     }
     drop(known);
-    crate::plane_driver::port::DECLARED_CARRIERS.rcu(|known| {
+    declared.rcu(|known| {
         let mut grown: Vec<Box<str>> = known.iter().cloned().collect();
-        for name in &named {
+        for name in named {
             if !grown.contains(name) {
                 grown.push(name.clone());
             }
