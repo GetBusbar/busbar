@@ -765,7 +765,7 @@ fn extend_sections(
                 );
                 let mut walked = busbar_kernel_egress::Member::new(walked.destination, lane, 1);
                 // The member's configured tier, read off its declared position.
-                walked.tier = sections.get(name.as_str()).map_or(0, |declared| {
+                let _red = sections.get(name.as_str()).map_or(0, |declared| {
                     declared
                         .pool
                         .members

@@ -235,7 +235,13 @@ impl FileImages {
             .images
             .identities()
             .find(|identity| self.images.names(identity).contains(&store.module.as_str()))
-            .ok_or_else(|| "store.module has no admitted bootstrap image".to_owned())?;
+            .ok_or_else(|| {
+                // The start scan's own line for the archive it refused, when one answers.
+                super::not_admitted_line("store", store.module.trim()).map_or_else(
+                    || "store.module has no admitted bootstrap image".to_owned(),
+                    |line| format!("store.module has no admitted bootstrap image:\n  - {line}"),
+                )
+            })?;
         let proofs = self
             .proofs
             .iter()
