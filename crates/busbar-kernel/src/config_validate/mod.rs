@@ -2325,19 +2325,6 @@ fn grant_list_refusal(at: &str, list: &[String]) -> Option<String> {
     })
 }
 
-/// THE HOST'S TRANSPORT RULE FOR A TOKEN ENDPOINT: the client secret is POSTed there, so plaintext
-/// http is refused for every host. SEC-2 (#297 model A): no private or loopback host is exempt. The
-/// endpoint's own syntax (and any other scheme) stays the auth owner's to judge.
-fn token_url_plaintext_refusal(token_url: &str) -> Option<String> {
-    use busbar_contract::net::scheme_is;
-    scheme_is(token_url, http::uri::Scheme::HTTP.as_str()).then(|| {
-        let token_url = busbar_kernel_egress::trust::net::redact_userinfo(token_url);
-        format!(
-            "token_url must use https (got '{token_url}'); it carries the client secret, and no private or loopback host is exempt"
-        )
-    })
-}
-
 #[cfg(test)]
 fn validate_provider_protocol_with(
     known: &[&str],

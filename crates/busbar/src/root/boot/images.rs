@@ -519,20 +519,19 @@ fn scans_no_directory(input: &PhaseOneIn<'_>) -> bool {
 
 /// The boot's prepare of its configuration read: the start stage's result when both reads have the
 /// same `plugins:` block and scan no directory (the same linked images, already verified and
-/// described in this process), else [`prepare`] itself.
+/// described in this process), else [`prepare`] itself. The start stage's result is taken by the
+/// first call, so no later read (a reload) is ever answered from it.
 pub(crate) fn prepare_boot(
     process: &ProcessResources,
     input: &PhaseOneIn<'_>,
 ) -> Result<FileImages, GrammarRefusal> {
-    if scans_no_directory(input) {
-        let start = START_PREPARED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some((plugins, prepared)) = start {
-            if &plugins == input.plugins {
-                return Ok(prepared);
-            }
+    let start = START_PREPARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some((plugins, prepared)) = start {
+        if scans_no_directory(input) && &plugins == input.plugins {
+            return Ok(prepared);
         }
     }
     prepare(process, input)
