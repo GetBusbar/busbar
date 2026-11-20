@@ -607,6 +607,35 @@ impl DeliveryLedger {
         if self.retired || self.lost || self.written != self.queued {
             return Err(Fault::Queue);
         }
+        self.turn = Some(self.written);
+        self.place(items, tail)
+    }
+
+    /// ONE TURN, ONE WRITE: the next answer of the turn [`Self::answer`] began, checked whole on its
+    /// own, exactly as that one was (the engine's emit it answers is the last the driver was told
+    /// of), and placed after the turn's runs, which the connection has not been given yet. The caller
+    /// gives the connection every run of the turn, in order, in one write ([`Self::give_runs`]).
+    ///
+    /// # Errors
+    /// As [`Self::answer`]; [`Fault::Queue`] also when no turn is open, or when the connection has
+    /// taken a byte since it began (a run placed now would no longer be given in the same write).
+    pub(crate) fn answer_next<'a>(
+        &mut self,
+        items: &[Out],
+        tail: impl Fn(usize) -> &'a [u8],
+    ) -> Result<Checked, Fault> {
+        if self.retired || self.lost || self.turn != Some(self.written) {
+            return Err(Fault::Queue);
+        }
+        self.place(items, tail)
+    }
+
+    /// The answer checked whole and its run placed after everything placed before it.
+    fn place<'a>(
+        &mut self,
+        items: &[Out],
+        tail: impl Fn(usize) -> &'a [u8],
+    ) -> Result<Checked, Fault> {
         let mut checked = self.wire.check(items, tail, self.queued)?;
         self.queued += checked.bytes();
         let outcome = &mut checked.outcome;
