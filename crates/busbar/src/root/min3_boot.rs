@@ -289,12 +289,8 @@ pub(crate) struct Booted {
     pub(crate) config_version: u64,
     pub(crate) seats: Vec<PortSeat>,
     pub(crate) core: Arc<CoreSecrets>,
-    /// The secret kind the boot opened its secret instances into (webhook secrets resolve through it).
-    pub(crate) secrets: Arc<BootSecrets>,
     pub(crate) resolver: Arc<busbar_kernel::config::secret::SecretResolver>,
     pub(crate) deployment: [u8; 16],
-    /// The records the signed-ingress replay claims are written through.
-    records: Records,
     /// Durable WORK of every seat: what the recovery scheduler scans ([`recover_ports`]).
     work: Arc<StoreWork>,
 }
@@ -2940,7 +2936,6 @@ pub(super) async fn finish_with_store(
             .collect(),
         images: images.transport_images(),
     };
-    let secrets = steps.prefix();
     let core = core_secrets;
     let seats = steps
         .seats
@@ -2985,10 +2980,8 @@ pub(super) async fn finish_with_store(
         config_version: environment.app.config_version,
         seats,
         core,
-        secrets,
         deployment: walked.deployment,
         work: Arc::clone(&shared.work),
-        records,
     });
     // Retain dormant maintenance until root has published the serving routes.
     let mut workers = super::boot::workers::PreparedWorkers::new();
