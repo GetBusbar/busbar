@@ -360,10 +360,9 @@ plugin's own documentation. See [hooks.md](hooks.md) for how hooks are wired.
 A plugin's manifest may carry `settings_schema`: a JSON Schema (draft 2020-12) document describing
 the shape of its `settings:` block, embedded and signed alongside everything else. It powers `GET
 /plugins/{file}/schema`. A UI can render an install/config form for a plugin **without ever
-loading it**, because the schema comes from the signed manifest, not a runtime `describe` call
-(store/secret/auth plugins have no such call). A `kind: hook` plugin's live `describe`
-narrows this baseline when the plugin is loaded and answers; the manifest schema is what every kind
-gets, including one that has never run.
+loading it**, because the schema comes from the signed manifest, not from running the plugin. When the
+manifest also carries the signed Statement (rendered from the plugin's `describe` at pack time),
+the Statement's schema takes precedence over `settings_schema`.
 
 Pass `--settings-schema-file <path.json>` to `busbar-plugin-pack pack`. The file is validated,
 never generated, at pack time:
