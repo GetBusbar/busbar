@@ -159,7 +159,7 @@ fn plan_text(
         Stamp::Current => Ok(None),
         Stamp::Older(_) => {
             busbar_contract::upgrade::mark_unstamped();
-            let facts = facts();
+            let facts = facts()?;
             let listeners = RefCell::new(Vec::new());
             let check = |text: &str, catalog: Option<&str>| -> Result<(), String> {
                 *listeners.borrow_mut() = parse(text)?;
@@ -441,22 +441,25 @@ pub(crate) fn config_dir(config: &Path) -> PathBuf {
 }
 
 /// What the migration needs from the gateway's installed state (§3 1, kind-level only; no plane
-/// or plugin is named): the fallback plane's billable classes it does not bill as fees, without the
-/// reserved units (the units a 1.5.5 `rate_card` lane priced at nothing), and every key the 1.6.0
-/// providers catalog reads (the catalog grammar's and the installed planes' declared keys).
-fn facts() -> busbar_migrate::Facts {
-    let planes = busbar_kernel::plane_driver::registry::plane_decls();
+/// or plugin is named): the open classes (neither a fee unit nor a reserved token class) of the
+/// plane an unqualified 1.5.5 lane belongs to, as its admitted image DECLARED them at describe (the
+/// units a 1.5.5 `rate_card` lane priced at nothing), and every key the 1.6.0 providers catalog
+/// reads (the catalog grammar's and the installed planes' declared keys).
+///
+/// The images are the linked ones, prepared as the start stage prepares them: a 1.5.5 deployment
+/// carries no 1.6 native plane image (a 1.5.5 plugin is refused at boot), so its unqualified lanes
+/// belong to the linked plane that declares legacy names. `Err`: the images could not be read, and
+/// nothing is planned (an open unit is never dropped by default).
+fn facts() -> Result<busbar_migrate::Facts, String> {
     let mut open_units: Vec<String> = Vec::new();
-    for plane in planes.iter().filter(|plane| plane.fallback) {
-        for billable in plane.billable_classes.iter() {
-            let class = billable.class;
-            let open = !plane.fee_units.contains(&class)
-                && !busbar_contract::records::RESERVED_UNITS.contains(&class);
-            if open && !open_units.iter().any(|unit| unit == class) {
+    for plane in linked_plane_units()?.iter().filter(|plane| plane.legacy) {
+        for class in plane.open_classes() {
+            if !open_units.iter().any(|unit| unit == class) {
                 open_units.push(class.to_owned());
             }
         }
     }
+    let planes = busbar_kernel::plane_driver::registry::plane_decls();
     let mut catalog_keys: Vec<String> = busbar_kernel::config::providers::catalog_grammar_keys()
         .iter()
         .map(|key| (*key).to_owned())
@@ -464,7 +467,64 @@ fn facts() -> busbar_migrate::Facts {
     if let Some(declared) = busbar_kernel::plane_driver::door::provider_keys(planes) {
         catalog_keys.extend(declared.catalog.keys.iter().map(|key| key.name.clone()));
     }
-    busbar_migrate::Facts::of_process(open_units, catalog_keys)
+    Ok(busbar_migrate::Facts::of_process(open_units, catalog_keys))
+}
+
+/// The billable classes each plane image of `files` declared at describe (`D_USAGE_CLASS`), under
+/// the instance name it is admitted as, and whether it declared legacy names (`D_LEGACY_CLASS`):
+/// the plane an unqualified card lane belongs to. Read from the admitted images, never a table.
+pub(crate) fn plane_units(
+    files: &crate::root::boot::images::FileImages,
+) -> Vec<busbar_kernel::config_validate::PlaneUnits> {
+    files
+        .aliases
+        .iter()
+        .filter_map(|(identity, alias)| {
+            let describe = files.images.described(identity)?.plane_describe()?;
+            Some(busbar_kernel::config_validate::PlaneUnits {
+                instance: if alias.is_empty() {
+                    identity.clone()
+                } else {
+                    alias.clone()
+                },
+                classes: describe
+                    .usage_classes
+                    .iter()
+                    .map(|class| class.class.to_string())
+                    .collect(),
+                legacy: !describe.legacy_classes.is_empty(),
+            })
+        })
+        .collect()
+}
+
+/// [`plane_units`] of the linked images, prepared as the start stage prepares them with no
+/// readable `plugins:` block (verified, read and described; no instance opens).
+fn linked_plane_units() -> Result<Vec<busbar_kernel::config_validate::PlaneUnits>, String> {
+    let process = crate::root::boot::images::process()?;
+    let plugins = busbar_kernel::config::PluginsCfg {
+        enabled: false,
+        ..Default::default()
+    };
+    let files = crate::root::boot::images::prepare(
+        &process,
+        &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
+    )
+    .map_err(|refusal| refusal.0)?;
+    Ok(plane_units(&files))
+}
+
+/// The composition root's [`busbar_kernel::config_validate::DeclaredUnits`]: the units the plane
+/// images of the read's own admission declared (its root context), else those of the linked images.
+pub(crate) fn declared_units(
+    context: Option<&(dyn std::any::Any + Send + Sync)>,
+) -> Result<Vec<busbar_kernel::config_validate::PlaneUnits>, String> {
+    match context.and_then(|context| {
+        context.downcast_ref::<crate::root::boot::images::FileImages>()
+    }) {
+        Some(files) => Ok(plane_units(files)),
+        None => linked_plane_units(),
+    }
 }
 
 /// The boot's own strict parse of a planned document (CHECK, §A3 1), under the start grammar. The

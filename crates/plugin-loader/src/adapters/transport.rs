@@ -60,6 +60,8 @@ pub struct TransportAdapter {
     /// The image's D_PROTOCOL names (the UPGRADE targets it serves), from describe.
     protocols: Box<[Box<str>]>,
     listener_slots: Box<[Box<str>]>,
+    /// 1.6 growth: the image's declared schemes, upgrade words, message framing and owned head fields.
+    declares: busbar_ports::transport::TransportDeclares,
     offers: Offers,
 }
 
@@ -85,6 +87,7 @@ impl TransportAdapter {
             facts,
             protocols,
             listener_slots,
+            declares: busbar_ports::transport::TransportDeclares::default(),
             offers: Offers::default(),
         };
         for role in declared_roles(facts) {
@@ -92,6 +95,13 @@ impl TransportAdapter {
             adapter.offers.set(role, offer);
         }
         Ok(adapter)
+    }
+
+    /// 1.6 growth: the declarations `codec::transport::decode_declares` judged at open.
+    #[must_use]
+    pub fn with_declares(mut self, declares: busbar_ports::transport::TransportDeclares) -> Self {
+        self.declares = declares;
+        self
     }
 
     pub fn proxy(&self) -> &Proxy {
@@ -190,6 +200,18 @@ impl TransportPort for TransportAdapter {
 
     fn listener_slots(&self) -> &[Box<str>] {
         &self.listener_slots
+    }
+    fn schemes(&self) -> &[busbar_ports::transport::DeclaredScheme] {
+        &self.declares.schemes
+    }
+    fn upgrade_words(&self) -> &[Box<str>] {
+        &self.declares.upgrade_words
+    }
+    fn messages(&self) -> bool {
+        self.declares.messages
+    }
+    fn owned_head(&self) -> &[Box<str>] {
+        &self.declares.owned_head
     }
 
     fn facts(&self) -> u64 {

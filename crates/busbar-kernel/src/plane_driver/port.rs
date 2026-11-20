@@ -1804,3 +1804,7 @@ mod unkeyed_unit_and_nest_cap;
 #[cfg(test)]
 #[path = "tests/strip_declared_carriers.rs"]
 mod strip_declared_carriers;
+
+#[cfg(test)]
+#[path = "tests/begin_lent_carriers.rs"]
+mod begin_lent_carriers;
