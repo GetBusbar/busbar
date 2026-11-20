@@ -145,9 +145,37 @@ impl Serving {
         block: Option<&crate::config::OauthAsCfg>,
         store: std::sync::Arc<busbar_kernel::persistence::facade::CoreStore>,
     ) -> Self {
-        let handle = generation(awake(block, vec![RESOURCE.to_string()], None, store)).await;
+        Self::naming(block, &[RESOURCE], store).await
+    }
+
+    /// [`Serving::over`] with the routes' audiences `resources`.
+    pub(crate) async fn naming(
+        block: Option<&crate::config::OauthAsCfg>,
+        resources: &[&str],
+        store: std::sync::Arc<busbar_kernel::persistence::facade::CoreStore>,
+    ) -> Self {
+        let resources = resources.iter().map(|r| (*r).to_string()).collect();
+        let handle = generation(awake(block, resources, None, store)).await;
         serving_of(&handle);
         Self(handle)
+    }
+
+    /// What core's one question gets about `fields` presented with `method` at `url`.
+    pub(crate) async fn judge(
+        &self,
+        method: &str,
+        url: &str,
+        fields: &[(&str, &str)],
+    ) -> busbar_kernel::issuer::seam::IssuerVerdict {
+        crate::issuer::seam_judge(
+            &self.0,
+            busbar_kernel::issuer::seam::Presentation {
+                method,
+                url,
+                fields,
+            },
+        )
+        .await
     }
 
     /// Core's handle of this generation, for the seam's own functions.
