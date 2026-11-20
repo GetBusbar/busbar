@@ -336,16 +336,18 @@ pub(crate) async fn reload_plugins(
                 let view = AdminService::new(snapshot).reload_store_plugins()?;
                 return Ok(Outcome::Value((None, Ok(view))));
             }
-            // The failure text can be a plugin's own words (an instance open it refused): it
-            // rides in `details`, never in the message (ADMIN-API-1.6 section 1.3).
+            // Configuration files that do not read are the host's own judgment: invalid config,
+            // nothing changed. A build refused after a clean read can be a plugin's own words (an
+            // instance open it refused): it rides in `details`, never in the message
+            // (ADMIN-API-1.6 section 1.3).
             let (next, gov_rotate, limits) =
-                Box::pin(rebuild_app_from_disk(&snapshot, "plugins.reload"))
+                Box::pin(rebuild_app_from_disk_staged(&snapshot, "plugins.reload"))
                     .await
-                    .map_err(|error| match error {
-                        AdminError::Validation(text) => {
+                    .map_err(|failure| match failure {
+                        RebuildFailure::Read(error) => error,
+                        RebuildFailure::Build(text) => {
                             AdminError::plugin_text(Cond::PluginRejected, Some(text), None, None)
                         }
-                        other => other,
                     })?;
             let installed = Arc::new(next);
 
@@ -390,9 +392,27 @@ pub(crate) async fn reload_plugins(
                 );
                 ok_json(StatusCode::OK, &view)
             }
-            Err(e) => reject("plugin.reload", "plugin:dir", &actor, &e),
+            Err(e) => reject_reload(&actor, &e),
         },
-        Err(e) => reject("plugin.reload", "plugin:dir", &actor, &e),
+        Err(e) => reject_reload(&actor, &e),
+    }
+}
+
+/// A refused plugin reload, audited. A validation refusal of the host's own (configuration files
+/// that do not read, a plugins: block that cannot be judged) is the declared `invalid_config`:
+/// nothing changed. A plugin's own words keep their `plugin_rejected` condition.
+fn reject_reload(actor: &str, e: &AdminError) -> Response {
+    match e {
+        AdminError::Validation(_) => {
+            audit::AUDIT.record_by(
+                "plugin.reload",
+                "plugin:dir",
+                audit::OUTCOME_REJECTED,
+                actor,
+            );
+            err_json_cond(e, Cond::InvalidConfig)
+        }
+        _ => reject("plugin.reload", "plugin:dir", actor, e),
     }
 }
 
@@ -2244,27 +2264,51 @@ fn credential_flush_response(
     ok_json(StatusCode::OK, &json!({ "flushed": flushed }))
 }
 
+/// What a disk rebuild yields: the next App, its credential rotation and its limits.
+type Rebuilt = (
+    busbar_kernel::state::App,
+    Option<busbar_kernel::GovCredentialRotation>,
+    busbar_kernel::InstalledLimits,
+);
+
+/// Where a disk rebuild stopped: reading the configuration files (the host's own judgment of
+/// them), or building the App from a document that read clean (where an instance a plugin opens
+/// can refuse in its own words).
+pub(crate) enum RebuildFailure {
+    Read(AdminError),
+    Build(String),
+}
+
 #[cold]
 #[inline(never)]
 pub(crate) async fn rebuild_app_from_disk(
     current: &Arc<busbar_kernel::state::App>,
     operation: &'static str,
-) -> Result<
-    (
-        busbar_kernel::state::App,
-        Option<busbar_kernel::GovCredentialRotation>,
-        busbar_kernel::InstalledLimits,
-    ),
-    AdminError,
-> {
+) -> Result<Rebuilt, AdminError> {
+    Box::pin(rebuild_app_from_disk_staged(current, operation))
+        .await
+        .map_err(|failure| match failure {
+            RebuildFailure::Read(error) => error,
+            RebuildFailure::Build(text) => AdminError::Validation(text),
+        })
+}
+
+/// [`rebuild_app_from_disk`], telling a configuration that does not read from one whose build
+/// was refused.
+#[cold]
+#[inline(never)]
+pub(crate) async fn rebuild_app_from_disk_staged(
+    current: &Arc<busbar_kernel::state::App>,
+    operation: &'static str,
+) -> Result<Rebuilt, RebuildFailure> {
     let (Some(config_path), Some(_)) =
         (current.config_path.clone(), current.providers_path.clone())
     else {
-        return Err(AdminError::Validation(
+        return Err(RebuildFailure::Read(AdminError::Validation(
             "this busbar was started without config files (ephemeral mode); reload has no \
                     disk truth to read"
                 .into(),
-        ));
+        )));
     };
 
     // The Store this read reopens: the serving generation's, else the one governance opened. A
@@ -2285,9 +2329,13 @@ pub(crate) async fn rebuild_app_from_disk(
             .and_then(busbar_kernel::config::overlay::OverlayStore::from_core),
     };
     let mut loaded =
-        crate::v1::service::read_disk_generation(current, &config_path, overlay, operation).await?;
+        crate::v1::service::read_disk_generation(current, &config_path, overlay, operation)
+            .await
+            .map_err(RebuildFailure::Read)?;
 
-    let mut cfg = loaded.disk_candidate().map_err(AdminError::Validation)?;
+    let mut cfg = loaded
+        .disk_candidate()
+        .map_err(|text| RebuildFailure::Read(AdminError::Validation(text)))?;
 
     let base_hook_names = loaded.resource_ownership.hook_names().clone();
     let base_group_names = loaded.resource_ownership.group_names().clone();
@@ -2306,7 +2354,7 @@ pub(crate) async fn rebuild_app_from_disk(
         &current.root_rules,
     ))
     .await
-    .map_err(AdminError::Validation)
+    .map_err(RebuildFailure::Build)
     .map(|(mut app, rotate, limits)| {
         busbar_kernel::config::readback::ConfiguredView::capture_documents(
             &mut app,

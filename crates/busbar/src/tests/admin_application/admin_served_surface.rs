@@ -693,7 +693,14 @@ async fn every_admin_error_surface_answers_its_declared_status() {
 
 /// The declared responses no case of [`surface_cases`] reaches, each with what reaching it needs.
 /// An entry here that the operation no longer declares fails the census, so the list cannot rot.
-const UNREACHED: &[(&str, &str, &str, &str)] = &[];
+const UNREACHED: &[(&str, &str, &str, &str)] = &[(
+    "POST",
+    "/plugins/reload",
+    "plugin_rejected",
+    "a reload whose configuration files read clean and whose rebuild an admitted plugin then \
+     refuses in its own words (an instance open it answers with a refusal); no fixture image \
+     of this build refuses its own open",
+)];
 
 #[tokio::test]
 async fn admin_error_surface_witnesses_every_declared_response() {
