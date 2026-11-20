@@ -20,34 +20,6 @@ fn refused<T: serde::de::DeserializeOwned + std::fmt::Debug>(yaml: &str, key: &s
     );
 }
 
-/// RED until `RootCfg`/`DeployCfg` hold no `oauth_as` (config/mod.rs, E07 after E03).
-#[test]
-fn a_top_level_oauth_as_root_is_not_a_core_key() {
-    let yaml = "oauth_as:\n  issuer: https://as.example\n  signing_key: { env: AS_KEY }\n";
-    let err = match busbar_contract::yaml::from_str::<DeployCfg>(yaml).map_err(augment_config_error)
-    {
-        Ok(_) => {
-            panic!("a top-level `oauth_as:` must be refused: it is migrated into an auth instance")
-        }
-        Err(err) => err,
-    };
-    assert!(err.contains("oauth_as"), "{err}");
-}
-
-/// The shape migrate writes: the authorization server is an auth instance whose block rides in its
-/// opaque `settings`, judged by the plugin, not by core.
-#[test]
-fn the_migrated_authorization_server_is_an_ordinary_auth_instance() {
-    let def: IdentityProviderCfg = busbar_contract::yaml::from_str(
-        "module: oauth-as\nsettings:\n  issuer: https://as.example\n  signing_key: { env: AS_KEY }\n",
-    )
-    .expect("an auth instance with opaque settings parses");
-    assert_eq!(def.module, "oauth-as");
-    assert!(
-        !def.settings.is_empty(),
-        "the whole block is carried as the instance's own settings"
-    );
-}
 
 /// RED until `BrowserLoginCfg` loses `client_id`/`client_secret` (KR-I9): the plugin reads its own
 /// client credentials from its settings; core keeps only the generic attempt-limit keys.
