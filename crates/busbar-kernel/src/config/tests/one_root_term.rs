@@ -244,3 +244,95 @@ fn the_core_document_names_no_plane_key() {
         );
     }
 }
+
+/// A plane stating dialects, as its admitted image states them: `member_paths` is its
+/// D_UPSTREAM_PATH, `group_paths` its D_GROUP_PATH.
+fn provider_plane(
+    instance: &str,
+    member_paths: &[&str],
+    group_paths: &[&str],
+) -> crate::plane_driver::provider_catalog::ProviderPlane {
+    crate::plane_driver::provider_catalog::ProviderPlane {
+        instance: instance.to_owned(),
+        image: format!("stub-{instance}"),
+        dialects: ["wire-a".to_owned()].into(),
+        schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
+        member_paths: member_paths.iter().map(|p| (*p).to_owned()).collect(),
+        group_paths: group_paths.iter().map(|p| (*p).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn a_planes_own_members_feed_its_catalog_alone() {
+    // ROOT-TERM-CUT G4 (CM-1): a plane that states dialects keeps its members where it declares
+    // them in its own block; core reads each with its member grammar, and its groups with its
+    // group grammar, and serves them on that plane only. No core section names them.
+    let grammar = grammar(&["dec", "other"]);
+    let definitions = crate::config::providers::catalog_from_str(
+        "p:\n  protocol: wire-a\n  base_url: https://upstream.example/api\n",
+        &grammar,
+    )
+    .expect("catalog core grammar");
+    let deploy = deploy_from_yaml_str(
+        "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\n\
+         dec:\n  models:\n    m1: { provider: p, upstream_model: wire-1, max_requests: 3 }\n    \
+         m2: { provider: p }\n  pools:\n    both:\n      members: [m1, {name: m2, weight: 4}]\n\
+         other: {}\n",
+        &grammar,
+    )
+    .expect("a plane block with its own members parses");
+    let planes = [
+        provider_plane("dec", &["/models/*"], &[]),
+        provider_plane("other", &[], &[]),
+    ];
+    let resolved = resolve_with_provider_planes(&deploy, &definitions, &planes)
+        .unwrap_or_else(|errors| panic!("{errors:?}"));
+    let plan = &resolved.catalogs["dec"];
+    let direct = plan
+        .select("m1")
+        .expect("the plane's own member routes on it");
+    let target = plan.target(direct, "dec\u{1f}m1").expect("its target");
+    assert_eq!(
+        (&*target.wire_model, &*target.dialect),
+        ("wire-1", "wire-a")
+    );
+    assert_eq!(target.max_requests, 3, "core's member key is the member's");
+    let both = plan
+        .select("both")
+        .expect("the plane's own group routes on it");
+    assert!(plan.target(both, "dec\u{1f}m1").is_some());
+    assert!(plan.target(both, "dec\u{1f}m2").is_some());
+    let other = &resolved.catalogs["other"];
+    assert!(
+        other.select("m1").is_none() && other.select("both").is_none(),
+        "another plane speaking the same dialect never serves this plane's members"
+    );
+}
+
+#[test]
+fn a_planes_own_member_naming_a_dialect_it_does_not_state_is_refused() {
+    let grammar = grammar(&["dec"]);
+    let definitions = crate::config::providers::catalog_from_str(
+        "p:\n  protocol: wire-z\n  base_url: https://upstream.example/api\n",
+        &grammar,
+    )
+    .expect("catalog core grammar");
+    let deploy = deploy_from_yaml_str(
+        "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\n\
+         dec:\n  models:\n    m1: { provider: p }\n",
+        &grammar,
+    )
+    .expect("parses");
+    let errors = resolve_with_provider_planes(
+        &deploy,
+        &definitions,
+        &[provider_plane("dec", &["/models/*"], &[])],
+    )
+    .err()
+    .expect("a member whose dialect its plane does not state is refused")
+    .join("\n");
+    assert!(
+        errors.contains("dec.m1"),
+        "the refusal names the member: {errors}"
+    );
+}
