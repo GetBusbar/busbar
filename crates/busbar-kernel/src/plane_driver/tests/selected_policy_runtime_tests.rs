@@ -532,7 +532,8 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
     let kernel = crate::teller::Kernel::new();
     let route = Pass::mint(kernel.seal());
     let make = |_: &Wants, _: Option<&RequestPoolReceipt>| NoSend;
-    let walk = EgressWalk::new(&make, &route, &*targets);
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &route, &*targets, &verify);
     let (mut task, prepared, _walk) = rt
         .block_on(prepare_fixture(
             &script,
@@ -929,7 +930,8 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
         let walk = walk_key.clone();
         move |_: &Wants, _: Option<&RequestPoolReceipt>| CatalogNoSend { walk: walk.clone() }
     };
-    let walk = EgressWalk::new(&make, &route, &*targets);
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &route, &*targets, &verify);
     let (_task, prepared, _walk) = rt
         .block_on(prepare_fixture(
             &script,

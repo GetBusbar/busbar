@@ -502,7 +502,9 @@ pub(crate) fn stamp_request_id(headers: &mut HeaderMap, unit: Option<busbar_kern
     }
 }
 
-fn retry_header(response: &mut PlaneResponse, retry_after: Option<u64>) {
+/// Stamp `Retry-After: <seconds>` on `response` when a wait is stated: the one place a plane answer's
+/// retry wait becomes a header, for the mounted and the native listener alike.
+pub(crate) fn retry_header(response: &mut PlaneResponse, retry_after: Option<u64>) {
     if let Some(seconds) = retry_after {
         if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
             response.headers_mut().insert(header::RETRY_AFTER, value);

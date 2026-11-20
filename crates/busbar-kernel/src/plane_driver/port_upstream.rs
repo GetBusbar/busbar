@@ -229,6 +229,12 @@ pub trait Members: Send {
     fn unsent(&self) -> Option<u32> {
         None
     }
+    /// Once `next` answered `None`: the refusal (an `R_*` code) the walk's own judgement of its members
+    /// gives the unit, which the exhausted answer carries instead of "no route": `R_NOT_TRUSTED` when Verify
+    /// refused every member in hand. `None` = the walk states none (the default).
+    fn refusal(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// The far end's reply to an exchange, whole.

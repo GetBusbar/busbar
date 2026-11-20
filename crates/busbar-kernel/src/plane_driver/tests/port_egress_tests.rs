@@ -927,6 +927,7 @@ fn probe_walk(rig: &crate::plane_driver::far_end::tests::ProbeEgress) -> super::
         "p".into(),
         Accept::default(),
         targets,
+        crate::plane_driver::verify_step::SeatVerify::new(None, "p"),
     )
     .probes(vec![super::ProbeTarget {
         destination: busbar_kernel_egress::ports::DestinationId::new(1),
@@ -1531,6 +1532,7 @@ mod walked_breaker {
             POOL.into(),
             Accept::default(),
             targets,
+            crate::plane_driver::verify_step::SeatVerify::new(None, POOL),
         )
         .probes(
             pools

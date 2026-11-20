@@ -58,14 +58,13 @@ auth:
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
-models:
-  test-model-backend:
-    provider: mock
 pools:
+  models:
+    test-model-backend:
+      provider: mock
   test-model:
     members:
       - {{ model: test-model-backend }}
-llm:
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 "#
         ),

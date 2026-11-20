@@ -448,11 +448,13 @@ pub(crate) fn config_dir(config: &Path) -> PathBuf {
 ///
 /// The images are the linked ones, prepared as the start stage prepares them: a 1.5.5 deployment
 /// carries no 1.6 native plane image (a 1.5.5 plugin is refused at boot), so its unqualified lanes
-/// belong to the linked plane that declares legacy names. `Err`: the images could not be read, and
+/// belong to the linked plane that declares legacy names. The same images state the boundary moves
+/// ([`moves_of`]). `Err`: the images could not be read, or their moves contradict each other, and
 /// nothing is planned (an open unit is never dropped by default).
 fn facts() -> Result<busbar_migrate::Facts, String> {
+    let files = linked_files()?;
     let mut open_units: Vec<String> = Vec::new();
-    for plane in linked_plane_units()?.iter().filter(|plane| plane.legacy) {
+    for plane in plane_units(&files).iter().filter(|plane| plane.legacy) {
         for class in plane.open_classes() {
             if !open_units.iter().any(|unit| unit == class) {
                 open_units.push(class.to_owned());
@@ -467,7 +469,93 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
     if let Some(declared) = busbar_kernel::plane_driver::door::provider_keys(planes) {
         catalog_keys.extend(declared.catalog.keys.iter().map(|key| key.name.clone()));
     }
-    Ok(busbar_migrate::Facts::of_process(open_units, catalog_keys))
+    let mut facts = busbar_migrate::Facts::of_process(open_units, catalog_keys);
+    facts.moves = moves_of(&files)?;
+    Ok(facts)
+}
+
+/// The boundary moves the plane images of `files` declare (ARCH-PLAN E16, ROOT-TERM-CUT G3), read
+/// from the admitted images and never from a table: every root term (`D_ROOT_TERM`); every legacy
+/// root a plane adopts (`D_ADOPTS_ROOT`, its dotted paths split into keys); the one plane that
+/// declares legacy names, with its map (`D_LEGACY_CLASS`, as [`legacy_map`] reads it); and where each
+/// plane keeps its member groups and registrations in its block (`D_GROUP_PATH`, `D_UPSTREAM_PATH`).
+///
+/// # Errors
+/// [`legacy_map`]'s refusals, and CONFIG for a plane that adopts a legacy root and declares no root
+/// term to move it under (the value would have nowhere to go, and is never dropped).
+pub(crate) fn moves_of(
+    files: &crate::root::boot::images::FileImages,
+) -> Result<busbar_migrate::Moves, String> {
+    fn split(dotted: &str) -> Vec<String> {
+        dotted.split('.').map(str::to_owned).collect()
+    }
+    let mut moves = busbar_migrate::Moves {
+        legacy: legacy_map(files)?.map(|map| busbar_migrate::LegacyPlane {
+            term: map.term,
+            classes: map.columns,
+        }),
+        ..busbar_migrate::Moves::default()
+    };
+    for (identity, _) in &files.aliases {
+        let Some(described) = files.images.described(identity) else {
+            continue;
+        };
+        let Some(describe) = described.plane_describe() else {
+            continue;
+        };
+        let Some(term) = describe.root_term.as_deref() else {
+            if let Some((from, _)) = describe.adopts_roots.first() {
+                return Err(format!(
+                    "CONFIG: the plane `{identity}` adopts the 1.5.5 root `{from}` and declares no \
+                     root term to move it under"
+                ));
+            }
+            continue;
+        };
+        if !moves.terms.iter().any(|known| known == term) {
+            moves.terms.push(term.to_owned());
+        }
+        moves
+            .adopted
+            .extend(
+                describe
+                    .adopts_roots
+                    .iter()
+                    .map(|(from, into)| busbar_migrate::Adopted {
+                        from: split(from),
+                        term: term.to_owned(),
+                        into: split(into),
+                    }),
+            );
+        moves.groups.push(busbar_migrate::GroupPaths {
+            term: term.to_owned(),
+            groups: describe
+                .group_paths
+                .iter()
+                .map(|path| path.to_string())
+                .collect(),
+            upstreams: described
+                .paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+                .map(str::to_owned)
+                .collect(),
+        });
+    }
+    Ok(moves)
+}
+
+/// The linked images, prepared as the start stage prepares them with no readable `plugins:` block
+/// (verified, read and described; no instance opens).
+fn linked_files() -> Result<crate::root::boot::images::FileImages, String> {
+    let process = crate::root::boot::images::process()?;
+    let plugins = busbar_kernel::config::PluginsCfg {
+        enabled: false,
+        ..Default::default()
+    };
+    crate::root::boot::images::prepare(
+        &process,
+        &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
+    )
+    .map_err(|refusal| refusal.0)
 }
 
 /// The billable classes each plane image of `files` declared at describe (`D_USAGE_CLASS`), under
@@ -501,17 +589,7 @@ pub(crate) fn plane_units(
 /// [`plane_units`] of the linked images, prepared as the start stage prepares them with no
 /// readable `plugins:` block (verified, read and described; no instance opens).
 fn linked_plane_units() -> Result<Vec<busbar_kernel::config_validate::PlaneUnits>, String> {
-    let process = crate::root::boot::images::process()?;
-    let plugins = busbar_kernel::config::PluginsCfg {
-        enabled: false,
-        ..Default::default()
-    };
-    let files = crate::root::boot::images::prepare(
-        &process,
-        &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
-    )
-    .map_err(|refusal| refusal.0)?;
-    Ok(plane_units(&files))
+    Ok(plane_units(&linked_files()?))
 }
 
 /// The one admitted plane's map from the 1.5.5 count columns it owned to its declared classes
@@ -575,17 +653,7 @@ fn legacy_map(files: &crate::root::boot::images::FileImages) -> Result<Option<Le
 
 /// [`legacy_map`] of the linked images, prepared as [`linked_plane_units`] prepares them.
 pub(crate) fn linked_legacy_map() -> Result<Option<LegacyMap>, String> {
-    let process = crate::root::boot::images::process()?;
-    let plugins = busbar_kernel::config::PluginsCfg {
-        enabled: false,
-        ..Default::default()
-    };
-    let files = crate::root::boot::images::prepare(
-        &process,
-        &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
-    )
-    .map_err(|refusal| refusal.0)?;
-    legacy_map(&files)
+    legacy_map(&linked_files()?)
 }
 
 /// The composition root's [`busbar_kernel::config_validate::DeclaredUnits`]: the units the plane
@@ -795,6 +863,10 @@ fn close_on_exec_from_3() {
 #[cfg(test)]
 #[path = "tests/migrate_seam.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/migrate_moves.rs"]
+mod migrate_moves;
 
 /// Read before canonical instances open, so normalization never overwrites a later operator edit.
 pub(crate) fn normalization_source() -> Result<Option<(PathBuf, SecureString)>, String> {

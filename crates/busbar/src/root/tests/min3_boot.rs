@@ -255,6 +255,52 @@ fn an_audience_that_is_not_an_absolute_http_uri_without_fragment_is_refused() {
     }
 }
 
+/// D6 `routes.<id>.audience` binds the seat: a migrated block that states its audience on routes only
+/// is bound to it, an equal written section audience is a restatement, and two different resources
+/// for one instance refuse the boot.
+#[test]
+fn route_audiences_bind_the_seat_and_one_instance_keeps_one_audience() {
+    let routes = |pairs: &[(u32, &str)]| -> busbar_kernel::config::min3::RouteAudiences {
+        pairs
+            .iter()
+            .map(|(route, audience)| ((Box::from("mcp"), *route), Box::from(*audience)))
+            .collect()
+    };
+    let bound = with_route_audiences(
+        Default::default(),
+        &routes(&[
+            (2, "https://tools.example/mcp"),
+            (3, "https://tools.example/mcp"),
+        ]),
+    )
+    .expect("one audience on every route");
+    assert_eq!(
+        bound.get("mcp").map(String::as_str),
+        Some("https://tools.example/mcp")
+    );
+    let written = std::collections::BTreeMap::from([(
+        "mcp".to_owned(),
+        "https://tools.example/mcp".to_owned(),
+    )]);
+    assert_eq!(
+        with_route_audiences(
+            written.clone(),
+            &routes(&[(2, "https://tools.example/mcp")])
+        ),
+        Ok(written.clone())
+    );
+    for clash in [
+        routes(&[
+            (2, "https://tools.example/mcp"),
+            (3, "https://other.example/mcp"),
+        ]),
+        routes(&[(2, "https://other.example/mcp")]),
+    ] {
+        let refused = with_route_audiences(written.clone(), &clash).expect_err("two audiences");
+        assert!(refused.contains("one audience"), "{refused}");
+    }
+}
+
 #[test]
 fn two_plane_images_answering_one_instance_name_are_refused() {
     let refusal = plane_instances(

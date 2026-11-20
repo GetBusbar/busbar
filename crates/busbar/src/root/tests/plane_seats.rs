@@ -269,6 +269,7 @@ fn shared(table: Option<ConnTable>) -> SeatShared {
         kernel: Arc::new(Kernel::new()),
         table,
         section_pools: BTreeMap::new(),
+        trust: None,
     }
 }
 

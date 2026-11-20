@@ -1073,6 +1073,47 @@ pub(crate) async fn delete_hook(
 
 pub(crate) use busbar_kernel::governance::group_provision::plan_mint_group;
 
+/// Publish a group change: `groups` is the whole tree the change leaves (already judged on a copy
+/// of the serving App), built as a fresh configuration generation over disk and the Store overlay
+/// ([`crate::v1::service::build_with_groups`]), persisted by `persist`, then published with its
+/// rate card. A refused build or persist answers its coded error and publishes nothing.
+fn group_generation<T, P, Fut, V>(
+    snapshot: Arc<busbar_kernel::state::App>,
+    groups: std::collections::BTreeMap<String, busbar_kernel::config::GroupCfg>,
+    operation: &'static str,
+    origin: String,
+    persist: P,
+    value: V,
+) -> Outcome<T, AdminError>
+where
+    T: Send + 'static,
+    P: FnOnce(Arc<busbar_kernel::state::App>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    V: FnOnce(Arc<busbar_kernel::state::App>) -> T + Send + 'static,
+{
+    Outcome::asynchronous(async move {
+        let (next, rotate, limits) = Box::pin(crate::v1::service::build_with_groups(
+            &snapshot, groups, operation,
+        ))
+        .await?;
+        let installed = Arc::new(next);
+        let persisted = persist(installed.clone());
+        let value = value(installed.clone());
+        Ok(Outcome::commit_rates_async_then(
+            installed,
+            persisted,
+            limits,
+            origin,
+            async move {
+                if let Some(rotate) = rotate {
+                    rotate.await;
+                }
+                Ok(Outcome::Value(value))
+            },
+        ))
+    })
+}
+
 pub(crate) async fn register_group(
     State(handle): State<Arc<AppHandle>>,
     axum::Extension(principal): axum::Extension<busbar_kernel::auth::AuthPrincipal>,
@@ -1086,6 +1127,7 @@ pub(crate) async fn register_group(
     let resource = format!("group:{name}");
     let cfg = req.config;
     let txn_name = name.clone();
+    let origin = format!("group.create by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
 
@@ -1096,13 +1138,14 @@ pub(crate) async fn register_group(
             return Err(e);
         }
         let existed = current.groups_registry.contains_key(&txn_name);
-        let installed = Arc::new(build_with_group(current, &txn_name, cfg)?);
-
-        let p = installed.clone();
-        Ok(txn.commit_async(
-            installed.clone(),
-            async move { persist_group(&p, &txn_name).await },
-            (installed, existed),
+        let groups = build_with_group(current, &txn_name, cfg)?.groups_registry;
+        Ok(group_generation(
+            current.clone(),
+            groups,
+            "group.create",
+            origin,
+            move |p| async move { persist_group(&p, &txn_name).await },
+            move |installed| (installed, existed),
         ))
     })
     .await;
@@ -1141,6 +1184,7 @@ pub(crate) async fn put_group(
     let resource = format!("group:{name}");
     let cfg = req.config;
     let txn_name = name.clone();
+    let origin = format!("group.replace by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         if !current.groups_registry.contains_key(&txn_name) {
@@ -1152,13 +1196,14 @@ pub(crate) async fn put_group(
         if let Some(e) = stale_if_match(expected, current.config_version) {
             return Err(e);
         }
-        let installed = Arc::new(build_with_group(current, &txn_name, cfg)?);
-
-        let p = installed.clone();
-        Ok(txn.commit_async(
-            installed.clone(),
-            async move { persist_group(&p, &txn_name).await },
-            installed,
+        let groups = build_with_group(current, &txn_name, cfg)?.groups_registry;
+        Ok(group_generation(
+            current.clone(),
+            groups,
+            "group.replace",
+            origin,
+            move |p| async move { persist_group(&p, &txn_name).await },
+            |installed| installed,
         ))
     })
     .await;
@@ -1200,6 +1245,7 @@ pub(crate) async fn patch_group(
     };
     let resource = format!("group:{name}");
     let txn_name = name.clone();
+    let origin = format!("group.patch by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         let Some(existing) = current.groups_registry.get(&txn_name) else {
@@ -1213,13 +1259,14 @@ pub(crate) async fn patch_group(
         }
 
         let merged = req.apply(existing.clone())?;
-        let installed = Arc::new(build_with_group(current, &txn_name, merged)?);
-
-        let p = installed.clone();
-        Ok(txn.commit_async(
-            installed.clone(),
-            async move { persist_group(&p, &txn_name).await },
-            installed,
+        let groups = build_with_group(current, &txn_name, merged)?.groups_registry;
+        Ok(group_generation(
+            current.clone(),
+            groups,
+            "group.patch",
+            origin,
+            move |p| async move { persist_group(&p, &txn_name).await },
+            |installed| installed,
         ))
     })
     .await;

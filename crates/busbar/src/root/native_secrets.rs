@@ -32,7 +32,7 @@ struct Admitted {
     linked: BTreeSet<String>,
     /// The names and aliases of the secret images that declare module-level settings (a describe
     /// D_SCHEMA for their `secrets.<module>` block), linked and dropped-in alike.
-    settings: BTreeSet<String>,
+    declaring_schema: BTreeSet<String>,
 }
 
 /// The opened secret instances and the executor their synchronous readers dispatch onto.
@@ -75,7 +75,7 @@ impl NativeSecrets {
             sugars: grammar.sugars.clone(),
             sources: grammar.secret_sources.clone(),
             linked: names_of(linked.collect()),
-            settings: names_of(settings.collect()),
+            declaring_schema: names_of(settings.collect()),
         })));
     }
 
@@ -150,7 +150,7 @@ impl SecretAxis for NativeSecrets {
         self.admitted
             .load()
             .as_ref()
-            .is_some_and(|admitted| admitted.settings.contains(module))
+            .is_some_and(|admitted| admitted.declaring_schema.contains(module))
     }
 
     /// A reference's settings against the image's reference schema (D_REF_SCHEMA), before anything resolves.
