@@ -353,6 +353,14 @@ struct Report {
     unserved: Vec<String>,
 }
 
+/// A temp directory of this process alone for the port claims and the deployment: a shared
+/// one may hold files an earlier namespaced (root) run left, which this user cannot open.
+fn private_tmp() {
+    let dir = std::env::temp_dir().join(format!("busbar-e2e-nph-own-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("this process's temp directory");
+    std::env::set_var("TMPDIR", &dir);
+}
+
 fn work_dir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!(
         "busbar-e2e-no-phone-home-{tag}-{}-{}",
@@ -1062,6 +1070,7 @@ fn air_gap_boots_serves_every_plane_and_stops_clean() {
 
 #[test]
 fn no_unasked_dial_through_boot_sixty_requests_and_an_idle_minute() {
+    private_tmp();
     let far = Far::start();
     let catch_all = CatchAll::start();
     let report = scenario(
@@ -1111,6 +1120,7 @@ fn no_unasked_dial_through_boot_sixty_requests_and_an_idle_minute() {
 
 #[test]
 fn the_binary_links_only_the_c_library_and_boots_one_process() {
+    private_tmp();
     let exe = common::boot::exe();
     let ldd = Command::new("ldd")
         .arg(exe)
