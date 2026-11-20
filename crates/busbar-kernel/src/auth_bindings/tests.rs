@@ -464,7 +464,10 @@ fn a_deployment_style_word_binds_the_style_as_the_catalog_style_does() {
     let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();
     assert_eq!(got.implicit.len(), 1);
     let one = &got.implicit[0];
-    assert_eq!((&*one.name, &*one.module, &*one.style), ("p-outbound", "hdr", "bearer"));
+    assert_eq!(
+        (&*one.name, &*one.module, &*one.style),
+        ("p-outbound", "hdr", "bearer")
+    );
     assert!(matches!(&one.credential, CredentialFrom::ProviderApiKey(name) if &**name == "p"));
     assert_eq!(
         got.by_attempt.values().map(|v| &**v).collect::<Vec<_>>(),
