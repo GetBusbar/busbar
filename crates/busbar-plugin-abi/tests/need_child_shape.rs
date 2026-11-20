@@ -3,7 +3,9 @@
 
 //! DESIGN-REFINE section 23: the CHILD Need's shape. `flags` = the op only; `a`, `b`, `secret`, `trust` = 0;
 //! arg0 = the payload, args 1..=3 empty. The plugin names no plane, route, member, credential or URL: any other
-//! field set is INVALID before a handler runs. Only a hook chain may ask it.
+//! field set is INVALID before a handler runs. Only a hook chain may ask it. The decode table is core's side
+//! (`host` feature), as `json_document.rs` is the `json` feature's.
+#![cfg(feature = "host")]
 
 use busbar_plugin_abi::host_side::driver::{Need, NeedRow, decode_need};
 use busbar_plugin_abi::need::need::NeedErr;
