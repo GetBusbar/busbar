@@ -10,11 +10,11 @@ slug: docs/1.6/errors/BUSBAR-3116
 
 ## What it means
 
-RETIRED. Nothing emits this code: auth is plane-agnostic, and no plane has a refusal of its own. An empty `auth.chain` is refused for every plane alike ("auth.chain is empty: no verifier, so nobody could be admitted"); an open deployment names `auth: { chain: [anonymous] }` and is narrowed by `role_bindings.anonymous` on every plane (MCP and A2A included).
+RETIRED. Nothing emits this code: auth is plane-agnostic, and no plane has a refusal of its own. An empty `auth.chain` is refused for every plane alike ("auth.chain is empty: no verifier, so nobody could be admitted"); an open deployment names `auth: { chain: [anonymous] }` and is narrowed by `role_bindings.anonymous`.
 
 ## How to fix it
 
-Nothing emits this code. To serve callers that present no credential, write `auth: { chain: [anonymous] }` and grant them under `role_bindings.anonymous`; see docs/mcp.md.
+Nothing emits this code. To serve callers that present no credential, write `auth: { chain: [anonymous] }` and grant them under `role_bindings.anonymous`; see the auth chapter of docs/configuration.md.
 
 ---
 

@@ -2230,6 +2230,103 @@ async fn peer_eof_with_nothing_left_ends_the_session_with_no_e_close() {
     drop((feeds, inbound, close));
 }
 
+/// How long after its answer the framer of [`an_idle_framed_stream_drives_its_timer_and_wakes_the_unit`]
+/// asks to be woken.
+const WAKE_IN: Duration = Duration::from_millis(80);
+
+/// PROOF-093-E:3 (cut-root/TESTS.tsv:86, owed by P095): a native transport session whose framer
+/// answered WAKE_AT and then sees no I/O has `timer` called at that time (not before it), and the
+/// timer's answer is applied like any other (its bytes reach the peer); a timer answer that fails
+/// ends the session with the call's own error.
+#[tokio::test]
+async fn an_idle_framed_stream_drives_its_timer_and_wakes_the_unit() {
+    // The timer is called once the wake time passed, with no read and no feed in between, and what
+    // it answers is written.
+    let s = scripted(
+        Box::new(|call: &Seen| match call {
+            Seen::Ingest(bytes) if bytes == b"arm" => vec![Out::WakeIn(WAKE_IN)],
+            Seen::Timer => vec![Out::Write(b"woke"), Out::Close(false)],
+            _ => Vec::new(),
+        }),
+        None,
+        false,
+    );
+    let Rig {
+        feeds,
+        inbound,
+        close,
+        counters: _,
+        wiring,
+    } = rig();
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let body = async move {
+        let armed = Instant::now();
+        client.write_all(b"arm").await.expect("write");
+        let mut got = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut got))
+            .await
+            .expect("the idle session was woken in time")
+            .expect("read");
+        assert_eq!(got, b"woke", "the timer's answer is written");
+        assert!(
+            armed.elapsed() >= WAKE_IN,
+            "the timer is not called before the time the framer asked for"
+        );
+        (feeds, inbound, close, client)
+    };
+    let (outcome, _keep) = tokio::join!(drive(s.conn, Vec::new(), server, wiring), body);
+    assert!(matches!(outcome, Outcome::Closed), "{outcome:?}");
+    assert_eq!(
+        seen(&s.seen),
+        vec![Seen::Ingest(b"arm".to_vec()), Seen::Timer],
+        "the idle session's one call after the wake is its timer"
+    );
+
+    // A timer answer that fails ends the session with that failure as its reason.
+    let s = scripted(
+        Box::new(|call: &Seen| match call {
+            Seen::Ingest(bytes) if bytes == b"arm" => vec![Out::WakeIn(WAKE_IN)],
+            Seen::Timer => vec![Out::Fails("the framer's timer failed")],
+            _ => Vec::new(),
+        }),
+        None,
+        false,
+    );
+    let Rig {
+        feeds,
+        inbound,
+        close,
+        counters: _,
+        wiring,
+    } = rig();
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let body = async move {
+        client.write_all(b"arm").await.expect("write");
+        (feeds, inbound, close, client)
+    };
+    let (outcome, _keep) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(drive(s.conn, Vec::new(), server, wiring), body)
+    })
+    .await
+    .expect("the failed timer ended the session in time");
+    assert!(
+        matches!(
+            &outcome,
+            Outcome::Ended(Ended::Port(PortError::Failed { text, .. }))
+                if &**text == "the framer's timer failed"
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        seen(&s.seen),
+        vec![Seen::Ingest(b"arm".to_vec()), Seen::Timer]
+    );
+    assert!(
+        s.charges.lock().unwrap_or_else(PoisonError::into_inner).is_empty(),
+        "a failed call is the call's own error, not a grammar breach charged to the instance"
+    );
+}
+
 #[tokio::test]
 async fn a_client_opening_learns_its_stream_and_its_later_pieces_go_on_it() {
     let s = scripted(
