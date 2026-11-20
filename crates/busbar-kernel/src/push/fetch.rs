@@ -116,7 +116,8 @@ impl ConnectorPushSink {
                 429 | 500..=599 => Err(PortError::Failed {
                     code: F_UPSTREAM,
                     text: "callback did not accept the delivery".into(),
-                    retry_after_s: None,
+                    // The receiver's own Retry-After (delta-seconds), which the retry policy never undercuts.
+                    retry_after_s: retry_after(&answer.headers),
                     backend_status: Some(u64::from(answer.status)),
                     error: None,
                 }),
@@ -128,4 +129,16 @@ impl ConnectorPushSink {
             }
         })
     }
+}
+
+/// A `Retry-After` the receiver stated as delta-seconds (RFC 9110 §10.2.3); an HTTP-date or anything else is none.
+fn retry_after(headers: &[(Box<str>, busbar_contract::secure::SecureVec)]) -> Option<u64> {
+    let (_, value) = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))?;
+    let text = std::str::from_utf8(value.as_slice()).ok()?.trim();
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
