@@ -137,9 +137,57 @@ fn no_stamp_name_reaches_a_config_view_or_need_result() {
     );
 }
 
+/// The pump adds no identity of its own: the line sets a port is delivered and the snapshot it is lent to render
+/// hold only what core projected, never an image's stamp name or former name, nor the instance label.
 #[test]
 fn no_stamp_name_reaches_a_deliver_batch_or_render_snapshot() {
-    todo!("owner: W1-K8C (C-BLIND)")
+    use busbar_contract::export_calls::{ExportCalls, Family, Sample};
+    use busbar_plugin_abi::kinds::export::export as x;
+    use std::sync::Arc;
+
+    use crate::export_door::{await_custody, next, open, send, Disk, Double};
+
+    let (port, rx) = Double::new(&[x::STREAM_LOGS, x::STREAM_METRICS], false, None);
+    let door = open("blind-export", port.clone(), Arc::new(Disk::default()));
+    let words = [ALIAS, ALIAS_WORDS[0], ALIAS_WORDS[1], PROBE, PROBE_FORMER];
+
+    send(&door, x::STREAM_LOGS, r#"{"msg":"a line core projected"}"#);
+    let call = next(&rx);
+    await_custody(&door, x::STREAM_LOGS, x::CUSTODY_ACCEPTED, 1);
+    for line in &call.lines {
+        for word in words {
+            assert!(
+                !contains(line, word.as_bytes()),
+                "a batch line holds {word}"
+            );
+        }
+        assert!(
+            !contains(line, b"blind-export"),
+            "a batch line names the instance"
+        );
+    }
+
+    let families = [Family {
+        name: "busbar_requests_total".into(),
+        help: None,
+        unit: None,
+        kind: busbar_contract::export_calls::codes::SCRAPE_KIND_COUNTER,
+        samples: vec![Sample {
+            name: "busbar_requests_total".into(),
+            labels: vec![("pool".into(), "main".into())],
+            value: "3".into(),
+        }],
+    }];
+    door.render_scope(x::SCOPE_METRICS, &families)
+        .expect("the declared scope renders");
+    let seen = port.rendered_words();
+    assert!(!seen.is_empty(), "the port was lent the snapshot");
+    for text in &seen {
+        for word in words {
+            assert!(!text.contains(word), "the snapshot holds {word}: {text}");
+        }
+        assert!(!text.contains("blind-export"));
+    }
 }
 
 /// Round 34: a stamp name appears only inside `plugin_diag` (the code core wrote beside the text); the plugin's

@@ -161,16 +161,6 @@ fn custody_answer_rules() {
     assert!(delivered_from(1, Some((3, &b""[..])), None, 2).is_err());
 }
 
-#[test]
-fn delivery_ids_resends_and_acks() {
-    todo!("owner: W1-K8C (C-EXPORT-DELIVERY)")
-}
-
-#[test]
-fn backoff_waits_and_breaker() {
-    todo!("owner: W1-K3 (C-EXPORT-DELIVERY)")
-}
-
 // Sibling arms: the parts of (d) and (e) that run on the kernel's own delivery types (K8C and K3 landed
 // `busbar_kernel::export::delivery`; the pump that drives them is open MR !2645).
 mod kernel_types {
@@ -268,5 +258,93 @@ mod kernel_types {
             stops.record(NOW, Outcome::NotHealth);
         }
         assert_eq!(stops.admit(NOW), Admit::Ready);
+    }
+}
+
+mod pump {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use busbar_plugin_abi::kinds::export::export as x;
+    use busbar_plugin_loader::export_pump::{DELIVER_ATTEMPTS, RESEND_BASE, RETRY_AFTER_CLAMP_S};
+    use busbar_ports::export::{Custody, Delivered};
+    use busbar_ports::PortError;
+
+    use crate::export_door::{await_custody, next, open, send, Disk, Double, ACCEPTED};
+
+    fn down() -> Result<Delivered, PortError> {
+        Err(PortError::Failed {
+            code: 1,
+            text: "down".into(),
+            retry_after_s: None,
+            backend_status: None,
+            error: None,
+        })
+    }
+
+    /// The pump mints a non-zero id per line set; a resend keeps it with attempt + 1; the unaccepted rest of a
+    /// partial ACK is a new line set; an answer stating CUSTODY{DURABLE, 10} is counted and neither confirmed
+    /// nor paused (the next line goes straight out); the instance's ceiling is readable.
+    #[test]
+    fn delivery_ids_resends_and_acks() {
+        let (port, rx) = Double::new(&[x::STREAM_LOGS], false, Some(x::CUSTODY_DURABLE));
+        port.answer(down());
+        port.answer(Ok(Delivered::Acked {
+            accepted: 1,
+            custody: Custody {
+                level: x::CUSTODY_DURABLE,
+                recheck_s: 10,
+            },
+        }));
+        let door = open("c-delivery", port, Arc::new(Disk::default()));
+        assert_eq!(door.custody_ceiling(), Some(x::CUSTODY_DURABLE));
+
+        send(&door, x::STREAM_LOGS, "one");
+        let first = next(&rx);
+        assert_eq!(
+            (first.attempt, first.lines.clone()),
+            (1, vec![b"one".to_vec()])
+        );
+        assert_ne!(first.delivery, 0);
+        let again = next(&rx);
+        assert_eq!(
+            again.delivery, first.delivery,
+            "a resend keeps its delivery"
+        );
+        assert_eq!(again.attempt, 2);
+        await_custody(&door, x::STREAM_LOGS, x::CUSTODY_DURABLE, 1);
+
+        send(&door, x::STREAM_LOGS, "two");
+        let second = next(&rx);
+        assert_ne!(
+            second.delivery, first.delivery,
+            "a new line set has its own id"
+        );
+        assert_eq!(second.attempt, 1);
+        await_custody(&door, x::STREAM_LOGS, x::CUSTODY_ACCEPTED, 1);
+        assert_eq!(ACCEPTED.level, x::CUSTODY_ACCEPTED);
+    }
+
+    /// A non-content delivery stops after attempt 3 (lines dropped and counted, never offered a fourth time);
+    /// the waits between attempts are the host backoff, and a Retry-After is clamped at 300 s.
+    #[test]
+    fn backoff_waits_and_breaker() {
+        assert_eq!(DELIVER_ATTEMPTS, 3);
+        assert_eq!(RETRY_AFTER_CLAMP_S, 300);
+        assert!(RESEND_BASE >= Duration::from_millis(100));
+        let (port, rx) = Double::new(&[x::STREAM_LOGS], false, None);
+        for _ in 0..3 {
+            port.answer(down());
+        }
+        let door = open("c-backoff", port, Arc::new(Disk::default()));
+        send(&door, x::STREAM_LOGS, "x");
+        let calls = [next(&rx), next(&rx), next(&rx)];
+        assert_eq!(
+            calls.iter().map(|c| c.attempt).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        assert!(calls.iter().all(|c| c.delivery == calls[0].delivery));
+        assert!(rx.recv_timeout(Duration::from_millis(1500)).is_err());
+        assert_eq!(door.dropped(), 1);
     }
 }

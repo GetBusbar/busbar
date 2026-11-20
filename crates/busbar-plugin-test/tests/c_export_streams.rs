@@ -74,7 +74,30 @@ fn bad_d_streams_bodies_are_describe_invalid() {
     );
 }
 
+/// Core routes a line only to an instance that declared its stream: the declared ones reach the port tagged
+/// with their stream id; an undeclared one (and an id past STREAM_COUNT) is shed, never delivered, and counted
+/// nowhere as custody.
 #[test]
 fn stream_routing_and_refusals() {
-    todo!("owner: W1-K8C (C-EXPORT-STREAMS)")
+    use crate::export_door::{next, open, send, Disk, Double};
+    use busbar_contract::export_calls::{Delivered as Queued, ExportCalls};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let (port, rx) = Double::new(&[STREAM_LOGS, STREAM_EVENTS], false, None);
+    let door = open("c-streams", port, Arc::new(Disk::default()));
+    assert_eq!(door.streams(), &[STREAM_LOGS as u8, STREAM_EVENTS as u8]);
+    for stream in [STREAM_LOGS, STREAM_EVENTS] {
+        send(&door, stream, "{}");
+        assert_eq!(next(&rx).stream, stream);
+    }
+    for undeclared in [STREAM_METRICS, STREAM_TRACES, STREAM_CONTENT, STREAM_COUNT] {
+        assert_eq!(
+            door.deliver(undeclared as u8, b"{}".to_vec(), Box::new(())),
+            Queued::Shed,
+            "stream {undeclared} is not declared"
+        );
+    }
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    assert_eq!(door.custody_total(STREAM_METRICS, 1), 0);
 }
