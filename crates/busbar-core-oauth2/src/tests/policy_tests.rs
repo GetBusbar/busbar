@@ -5,11 +5,13 @@ use oauth_as::registration::{ClientMetadata, RegistrationFailure};
 
 use crate::config::{AsIdentity, OauthAsCfg};
 
-use crate::plane::AsPlane;
+use crate::issuer::Issuer;
 
-async fn plane(grant: &[&str]) -> AsPlane {
+const PUBLIC_URL: &str = "https://gw.example.com";
+
+async fn issuer(grant: &[&str]) -> Issuer {
     let cfg = OauthAsCfg {
-        issuer: "https://gw.example.com".to_string(),
+        issuer: None,
         signing_key: None,
         key_id: None,
         default_grant: grant.iter().map(|s| (*s).to_string()).collect(),
@@ -18,15 +20,15 @@ async fn plane(grant: &[&str]) -> AsPlane {
         fapi2: false,
         clients: Vec::new(),
     };
-    let identity = AsIdentity::from_cfg(&cfg).expect("a valid oauth_as block");
-    AsPlane::build(
+    let identity = AsIdentity::from_cfg(&cfg, PUBLIC_URL).expect("a valid oauth_as block");
+    Issuer::build(
         identity,
         None,
         vec!["https://gw.example.com/rpc".to_string()],
         crate::cimd::unconnected(),
     )
     .await
-    .expect("the plane builds")
+    .expect("the issuer builds")
 }
 
 fn attempt(scope: Option<&str>, grant_types: Option<Vec<&str>>) -> ClientMetadata {
@@ -35,7 +37,7 @@ fn attempt(scope: Option<&str>, grant_types: Option<Vec<&str>>) -> ClientMetadat
         token_endpoint_auth_method: Some("none".to_string()),
         grant_types: grant_types.map(|g| g.into_iter().map(str::to_string).collect::<Vec<_>>()),
         response_types: Some(vec!["code".to_string()]),
-        client_name: Some("an agent".to_string()),
+        client_name: Some("a client".to_string()),
         scope: scope.map(str::to_string),
         software_statement: None,
     }
@@ -43,15 +45,15 @@ fn attempt(scope: Option<&str>, grant_types: Option<Vec<&str>>) -> ClientMetadat
 
 #[tokio::test]
 async fn a_self_registered_client_cannot_ask_for_more_than_the_default_grant() {
-    let plane = plane(&["tools:read"]).await;
-    let refusal = plane
+    let issuer = issuer(&["tools:read"]).await;
+    let refusal = issuer
         .server()
         .register_dynamic_client(&attempt(Some("tools:read tools:write admin"), None), None)
         .await
         .expect_err(
             "registering with `admin` succeeded. A client that can name its own scope at \
              registration has converted \"I exist\" into \"I am authorised\", which is the whole \
-             defect this plane was built not to have.",
+             defect this issuer was built not to have.",
         );
     assert!(
         matches!(refusal, RegistrationFailure::Invalid(_)),
@@ -61,8 +63,8 @@ async fn a_self_registered_client_cannot_ask_for_more_than_the_default_grant() {
 
 #[tokio::test]
 async fn with_no_default_grant_configured_every_requested_scope_is_refused() {
-    let plane = plane(&[]).await;
-    let refusal = plane
+    let issuer = issuer(&[]).await;
+    let refusal = issuer
         .server()
         .register_dynamic_client(&attempt(Some("tools:read"), None), None)
         .await
@@ -72,8 +74,8 @@ async fn with_no_default_grant_configured_every_requested_scope_is_refused() {
 
 #[tokio::test]
 async fn a_registration_within_the_default_grant_is_accepted() {
-    let plane = plane(&["tools:read"]).await;
-    let info = plane
+    let issuer = issuer(&["tools:read"]).await;
+    let info = issuer
         .server()
         .register_dynamic_client(&attempt(Some("tools:read"), None), None)
         .await
@@ -83,11 +85,11 @@ async fn a_registration_within_the_default_grant_is_accepted() {
 
 #[tokio::test]
 async fn a_self_registered_client_cannot_ask_for_the_client_credentials_grant() {
-    let plane = plane(&["tools:read"]).await;
+    let issuer = issuer(&["tools:read"]).await;
 
     let mut metadata = attempt(Some("tools:read"), Some(vec!["client_credentials"]));
     metadata.token_endpoint_auth_method = Some("client_secret_basic".to_string());
-    let refusal = plane
+    let refusal = issuer
         .server()
         .register_dynamic_client(&metadata, None)
         .await
@@ -100,10 +102,10 @@ async fn a_self_registered_client_cannot_ask_for_the_client_credentials_grant() 
 
 #[tokio::test]
 async fn a_client_that_names_itself_after_the_deployment_is_refused() {
-    let plane = plane(&["tools:read"]).await;
+    let issuer = issuer(&["tools:read"]).await;
     let mut metadata = attempt(Some("tools:read"), None);
     metadata.client_name = Some("Busbar Gateway".to_string());
-    let refusal = plane
+    let refusal = issuer
         .server()
         .register_dynamic_client(&metadata, None)
         .await
@@ -112,9 +114,9 @@ async fn a_client_that_names_itself_after_the_deployment_is_refused() {
 }
 
 #[tokio::test]
-async fn registration_is_on_whenever_the_plane_is() {
+async fn registration_is_on_whenever_the_issuer_is() {
     let cfg = OauthAsCfg {
-        issuer: "https://gw.example.com".to_string(),
+        issuer: None,
         signing_key: None,
         key_id: None,
         default_grant: vec!["tools:read".to_string()],
@@ -123,13 +125,13 @@ async fn registration_is_on_whenever_the_plane_is() {
         fapi2: false,
         clients: Vec::new(),
     };
-    let identity = AsIdentity::from_cfg(&cfg).expect("valid");
+    let identity = AsIdentity::from_cfg(&cfg, PUBLIC_URL).expect("valid");
     assert_eq!(
         identity.register_path(),
         "/register",
         "every validated identity derives the registration path; there is nothing to switch"
     );
-    let plane = AsPlane::build(
+    let issuer = Issuer::build(
         identity,
         None,
         vec!["https://gw.example.com/rpc".into()],
@@ -138,11 +140,11 @@ async fn registration_is_on_whenever_the_plane_is() {
     .await
     .expect("builds");
     assert_eq!(
-        plane.server().metadata().registration_endpoint.as_deref(),
+        issuer.server().metadata().registration_endpoint.as_deref(),
         Some("https://gw.example.com/register"),
         "the metadata document must advertise the endpoint, or `oauth-as` will not route it"
     );
-    plane
+    issuer
         .server()
         .register_dynamic_client(&attempt(None, None), None)
         .await
@@ -151,15 +153,15 @@ async fn registration_is_on_whenever_the_plane_is() {
 
 #[tokio::test]
 async fn open_registration_is_throttled() {
-    let plane = plane(&[]).await;
+    let issuer = issuer(&[]).await;
     for n in 0..oauth_as::rate_limit::DEFAULT_CLIENT_REGISTRATION_CAPACITY {
-        plane
+        issuer
             .server()
             .register_dynamic_client(&attempt(None, None), None)
             .await
             .unwrap_or_else(|e| panic!("registration {n} inside the budget was refused: {e:?}"));
     }
-    let refused = plane
+    let refused = issuer
         .server()
         .register_dynamic_client(&attempt(None, None), None)
         .await
@@ -174,9 +176,9 @@ async fn open_registration_is_throttled() {
 async fn an_idle_self_registered_client_is_reclaimed_and_a_busy_one_kept() {
     use oauth_as::client::ClientId;
     use oauth_as::store::Storage as _;
-    async fn register(plane: &AsPlane) -> ClientId {
+    async fn register(issuer: &Issuer) -> ClientId {
         ClientId::new(
-            plane
+            issuer
                 .server()
                 .register_dynamic_client(&attempt(None, None), None)
                 .await
@@ -184,10 +186,10 @@ async fn an_idle_self_registered_client_is_reclaimed_and_a_busy_one_kept() {
                 .client_id,
         )
     }
-    let plane = plane(&[]).await;
-    let store = plane.server().store();
-    let idle = register(&plane).await;
-    let busy = register(&plane).await;
+    let issuer = issuer(&[]).await;
+    let store = issuer.server().store();
+    let idle = register(&issuer).await;
+    let busy = register(&issuer).await;
     let now = std::time::SystemTime::now();
     let past_idle =
         now + crate::policy::REGISTERED_CLIENT_IDLE + std::time::Duration::from_secs(60);

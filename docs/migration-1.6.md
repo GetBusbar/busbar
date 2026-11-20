@@ -305,11 +305,33 @@ assume a code emitted by one implementation applies to another.
 ### Listeners without TLS
 
 1.5.5 served the data listener (`listen`) and the admin listener (`admin_listen`) in plaintext
-whenever `tls:` / `admin_tls:` was absent, with no acceptance and no audit. 1.6.0 refuses to boot
-a listener without TLS unless its plaintext is accepted explicitly (BUSBAR-3172). No address is
-exempt: the default loopback admin listener needs its acceptance too, so this affects almost every
-1.5.5 configuration. The upgrader does not write the acceptance for you; the refusal names each
-listener and its one-line remedy. Add TLS, or accept the plaintext deliberately in config.yaml:
+whenever `tls:` / `admin_tls:` was absent, with no acceptance and no audit. 1.6.0 judges each
+listener on the address it binds:
+
+- **Bound only to loopback** (`127.0.0.0/8`, `[::1]`, an IPv4-mapped loopback): it serves this host
+  alone, so it boots without TLS and without an acceptance, and the boot logs one warning line for
+  it. The default admin listener (`127.0.0.1:8081`) is one: nothing changes for it.
+- **Any other address** (`0.0.0.0`, `[::]`, a private or link-local address, or a host name,
+  `localhost` included, which is never judged loopback by its spelling): refused without TLS
+  (BUSBAR-3172) unless its plaintext is accepted explicitly, with a reason.
+
+**The upgrade writes that acceptance for you** for each listener 1.5.5 served to the network without
+TLS (the default `listen`, `0.0.0.0:8080`, is one), so a migrated deployment keeps serving as it did:
+
+```yaml
+listen_insecure_transport:
+  accept:
+  - plaintext
+  reason: carried from 1.5.5 by the 1.6.0 upgrade because 1.5.5 served this listener without TLS
+```
+
+Each one is reported as a BUSBAR-3172 warning in the upgrade's log, and the boot that writes
+config.yaml records one `migrate.insecure_transport_accepted` audit row per listener, with resource
+`listener:<setting>:accept=plaintext`. Nothing is written for a listener with TLS (a 1.5.5 overlay
+`tls` folded by the upgrade included), one whose acceptance you wrote, or one bound only to
+loopback. The acceptance the upgrade writes keeps 1.5.5's exposure: replace it with TLS, or bind
+the listener to loopback, and remove the key. To accept the plaintext deliberately in your own
+words, replace the reason:
 
 ```yaml
 listen_insecure_transport: { accept: [plaintext], reason: "<deployment-specific justification>" }
@@ -318,11 +340,12 @@ admin_listen_insecure_transport: { accept: [plaintext], reason: "<deployment-spe
 
 The reason is required (one printable line, at most 256 characters, not the `<why>` placeholder)
 and `plaintext` is the only word a listener accepts. A listener with TLS takes no acceptance:
-writing both is refused. The acceptance is file-only; the Store overlay cannot set it. A 1.5.5
-overlay `tls` folded by the upgrade satisfies the rule, and an overlay that sets TLS later makes a
-file acceptance inert (the boot warns that it can be removed). Each listener served in the clear
-prints an error banner at boot and writes a `config.insecure_transport_accepted` audit row with
-resource `listener:<setting>:accept=plaintext`.
+writing both is refused. The acceptance is file-only; the Store overlay cannot set it, and an
+overlay that sets TLS later makes a file acceptance inert (the boot warns that it can be removed).
+Each listener served in the clear under an acceptance prints an error banner at boot and writes a
+`config.insecure_transport_accepted` audit row with resource `listener:<setting>:accept=plaintext`.
+An acceptance never implies admin mTLS: a network-exposed `admin_listen` without
+`admin_tls.client_ca` still refuses unless `admin_require_mtls: false` is set.
 
 ## HTTP endpoints and spend refusals
 
@@ -548,14 +571,14 @@ Core owns the whole command line; no plugin of any kind defines a flag.
 
 ### Listener TLS
 
-A listener without TLS refuses boot unless the operator sets an explicit, audited acceptance.
-There is no loopback exception, and the upgrade does not write the acceptance for you. The
-refusal names the one-line fix. The data listener's acceptance is `listen_insecure_transport`
-and the admin listener's is `admin_listen_insecure_transport`; each is stated with a reason, like
-the outbound `insecure_transport` setting under [transport security](#transport-security).
-Because 1.5.5's default admin listener is plaintext on loopback, a 1.5.5 configuration that
-relied on it refuses its first 1.6.0 boot until you either configure TLS for that listener
-or record the acceptance.
+A listener without TLS that is not bound only to loopback refuses boot unless the operator sets an
+explicit, audited acceptance; a loopback listener boots without one, with a warning. The refusal
+names the one-line fix. The data listener's acceptance is `listen_insecure_transport` and the admin
+listener's is `admin_listen_insecure_transport`; each is stated with a reason, like the outbound
+`insecure_transport` setting under [transport security](#transport-security). The upgrade writes
+the acceptance for each listener 1.5.5 served to the network without TLS, with a warning and an
+audit row (see [Listeners without TLS](#listeners-without-tls)); 1.5.5's default loopback admin
+listener needs nothing.
 
 `oauth_as:` serves its operator approval pages (`/oauth/device` and `/oauth/consent`) on the admin
 listener, never on `listen`, and publishes the admin listener's address for them. In 1.6.0 that
