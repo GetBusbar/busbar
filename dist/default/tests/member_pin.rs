@@ -39,7 +39,6 @@ use busbar_kernel::plane_driver::port_egress::SeatPool;
 use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
-use busbar_ports::transport::TransportPort as _;
 
 /// The plane instance the registrations are split for.
 const INSTANCE: &str = "p";
