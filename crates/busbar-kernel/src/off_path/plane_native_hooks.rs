@@ -849,6 +849,7 @@ impl Bound {
             on_error: c.on_error.clone(),
             on_empty: c.on_empty.clone(),
             strategy: c.strategy.clone(),
+            child_dispatch: c.child_dispatch.clone(),
             fallbacks: c
                 .fallbacks
                 .iter()
