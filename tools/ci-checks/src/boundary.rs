@@ -17,6 +17,9 @@
 //!   block (it absorbs busbar-contract's `plane_agnostic_auth`, whose plane words S2 now covers everywhere);
 //! - S5 abi-kind-neutral: the plane kind's ABI items carry no authn word outside the `retired {}` list;
 //! - S6 one-authn-impl: a chain runner (`run_chain*`) is called only from `busbar-kernel/src/auth/native_*`.
+//! - S11 one-arrival: outside the loader's image-arrival code (archive fetch, unpacking, signature check), no
+//!   branch (`if`, `while`, `match` and its guards, `matches!`) reads whether a plugin was linked or dropped in
+//!   (owner, ONE-PATH.md: "core <> 7 kinds <> drop in or compiled in (same thing)").
 //!
 //! Over a plugin repository (`plugin-boundary <repo-dir>`, run from the plugin's CI):
 //! - S7 planes-no-auth: a plane names no authn item or word outside a third-party payload module;
@@ -748,6 +751,98 @@ impl<'ast> Visit<'ast> for ChainCalls {
     }
 }
 
+// ---- S11: linked or dropped in is the same plugin ------------------------------------------------------------------
+
+/// The words of an image's arrival (owner, ONE-PATH.md: "drop in or compiled in (same thing)").
+const ARRIVAL_WORDS: [&str; 5] = ["linked", "dropped_in", "drop_in", "dropin", "compiled_in"];
+/// The loader's image-arrival code (archive fetch, unpacking and signature check): the only place that may
+/// tell a linked image from a dropped-in one. A path, or a directory prefix ending in `/`.
+const ARRIVAL_CODE: [&str; 5] = [
+    "crates/plugin-loader/src/fetch.rs",
+    "crates/plugin-loader/src/tarball.rs",
+    "crates/plugin-loader/src/verification.rs",
+    "crates/plugin-loader/src/sign.rs",
+    "crates/plugin-loader/src/release_trust/",
+];
+
+struct ArrivalBranches {
+    words: BTreeMap<String, String>,
+    hits: Vec<(usize, String)>,
+}
+
+impl ArrivalBranches {
+    /// A branch whose condition reads an arrival word (an identifier, a field, a method or a literal).
+    fn condition(&mut self, expr: &Expr, site: &str) {
+        let mut text = Vec::new();
+        live_tokens(expr.to_token_stream(), &mut text);
+        for (line, token) in text {
+            for word in listed_in(&words_of(&token), &self.words) {
+                self.hits
+                    .push((line, format!("`{word}` in {site} (`{token}`)")));
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for ArrivalBranches {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !is_test(item_attrs(item)) {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        if !is_test(&node.attrs) {
+            visit::visit_impl_item_fn(self, node);
+        }
+    }
+
+    fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
+        self.condition(&node.cond, "an `if`");
+        visit::visit_expr_if(self, node);
+    }
+
+    fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
+        self.condition(&node.cond, "a `while`");
+        visit::visit_expr_while(self, node);
+    }
+
+    fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
+        self.condition(&node.expr, "a `match`");
+        for arm in &node.arms {
+            if let Some((_, guard)) = &arm.guard {
+                self.condition(guard, "a match guard");
+            }
+        }
+        visit::visit_expr_match(self, node);
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        if node.path.segments.last().is_some_and(|s| s.ident == "matches") {
+            if let Ok(scrutinee) = node.parse_body_with(|input: ParseStream| {
+                let scrutinee: Expr = input.parse()?;
+                let _: TokenStream = input.parse()?;
+                Ok(scrutinee)
+            }) {
+                self.condition(&scrutinee, "`matches!`");
+            }
+        }
+        visit::visit_macro(self, node);
+    }
+}
+
+/// S11 over one parsed file outside the loader's arrival code: no branch on linked versus dropped in.
+pub(crate) fn arrival_branch_hits(file: &syn::File) -> Vec<(usize, String)> {
+    let mut scan = ArrivalBranches {
+        words: word_list(&ARRIVAL_WORDS),
+        hits: Vec::new(),
+    };
+    scan.visit_file(file);
+    scan.hits.sort();
+    scan.hits.dedup();
+    scan.hits
+}
+
 /// S6 over one parsed file outside the chain's home.
 pub(crate) fn chain_call_hits(file: &syn::File) -> Vec<(usize, String)> {
     let mut scan = ChainCalls { hits: Vec::new() };
@@ -828,6 +923,15 @@ pub(crate) fn core_file_findings(rel: &str, text: &str, vocab: &Vocab) -> Vec<St
                 chain_call_hits(file),
                 "S6 one-authn-impl",
                 "a second chain runner: ",
+            );
+        }
+        if !ARRIVAL_CODE.iter().any(|path| rel == *path || rel.starts_with(path)) {
+            emit(
+                &mut findings,
+                rel,
+                arrival_branch_hits(file),
+                "S11 one-arrival",
+                "core branches on how a plugin arrived: ",
             );
         }
     }
