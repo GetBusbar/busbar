@@ -583,6 +583,12 @@ path = "tests/e2e_1_5_5_fee_migrates.rs"
 name = "default_config_no_outbound"
 path = "tests/default_config_no_outbound.rs"
 
+# The site's no-phone-home promise on the real binary: an air-gapped boot serving every plane, no
+# unasked dial over boot, 60 requests and an idle minute, and a binary linking only the C library.
+[[test]]
+name = "e2e_no_phone_home"
+path = "tests/e2e_no_phone_home.rs"
+
 [workspace]
 # THE DISTRIBUTION WORKSPACE. The shipped binary is core (path crates beside this one) plus the
 # plugins pinned below. This is the only workspace that names a plugin; the upgrade tests run the
