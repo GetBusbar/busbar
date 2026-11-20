@@ -2085,6 +2085,7 @@ pub(crate) async fn put_auth(
         .contains(crate::v1::contract::Scope::Full)
     };
     let judged = judged.config_version;
+    let origin = format!("auth.admin_chain_put by {}", principal.actor_id());
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         if let Some(e) = stale_if_match(expected, current.config_version) {
@@ -2121,10 +2122,6 @@ pub(crate) async fn put_auth(
         }
         // An empty chain is refused by the kernel's one admission policy (409 conflict) at commit:
         // 1.6.0 has no open admin posture (ADMIN-API-1.6-ONE-MODEL §8.1).
-        let mut next = (**current).clone();
-        next.config_version = current.config_version.wrapping_add(1);
-        next.admin_chain = req.admin_auth;
-
         if !survives {
             return Err(AdminError::Conflict(
                 "the new admin_auth chain would not grant THIS caller full scope — refusing to lock \
@@ -2134,9 +2131,30 @@ pub(crate) async fn put_auth(
             ));
         }
 
-
-        let installed = Arc::new(next);
-        Ok(txn.live_swap(installed.clone(), installed))
+        // A fresh configuration generation, never a clone of the serving App (its native admin
+        // chains are the serving generation's). Live only: nothing is persisted, so the next
+        // reload or restart returns to disk truth.
+        let snapshot = current.clone();
+        let admin_auth = req.admin_auth;
+        Ok(Outcome::asynchronous(async move {
+            let (next, rotate, limits) = Box::pin(crate::v1::service::build_with_admin_auth(
+                &snapshot, admin_auth,
+            ))
+            .await?;
+            let installed = Arc::new(next);
+            Ok(Outcome::commit_rates_async_then(
+                installed.clone(),
+                std::future::ready(Ok(())),
+                limits,
+                origin,
+                async move {
+                    if let Some(rotate) = rotate {
+                        rotate.await;
+                    }
+                    Ok(Outcome::Value(installed))
+                },
+            ))
+        }))
     })
     .await;
     let installed = match out {
