@@ -146,3 +146,215 @@ fn e2e_count_tokens_is_served_counted_and_never_billed() {
         "a count is never billed: {row}"
     );
 }
+
+/// MONEY-DECLARED-UNITS: the model a key spends its budget on, beside [`MODEL`], on its own far end.
+const SPEND_MODEL: &str = "spend-model";
+/// What the spend model's far end reports for one message: three input and two output tokens, at
+/// [`INPUT_UTOK`] and [`OUTPUT_UTOK`] 6,000 + 16,000 micro-units, 2.2 minor units: past the budget.
+const SPEND_INPUT: u64 = 3;
+const SPEND_OUTPUT: u64 = 2;
+
+/// One Anthropic call to `path` on the data port with `body`.
+fn anthropic(
+    node: &e2e_support::Node,
+    path: &str,
+    token: &str,
+    body: &Value,
+) -> e2e_support::Reply {
+    let authorization = bearer(token);
+    send(
+        node.data,
+        "POST",
+        path,
+        &[
+            ("Authorization", authorization.as_str()),
+            ("Content-Type", "application/json"),
+            ("anthropic-version", "2023-06-01"),
+        ],
+        body.to_string().as_bytes(),
+    )
+}
+
+/// A message (or a count of one) naming `model`.
+fn message(model: &str) -> Value {
+    json!({ "model": model, "max_tokens": 16, "messages": [{ "role": "user", "content": "hi" }] })
+}
+
+/// The key's own usage, as the operator reads it: its requests and its spend in minor units.
+fn key_usage(node: &e2e_support::Node, id: &str) -> (Option<u128>, Option<u128>) {
+    let reply = node.operator("GET", &format!("/api/v1/admin/keys/{id}/usage"), None);
+    assert_eq!(reply.status, 200, "the key's usage read: {}", reply.text());
+    let usage = reply.json();
+    (exact(&usage["requests"]), exact(&usage["spend_cents"]))
+}
+
+/// The key's usage once it carries `requests` requests (usage lands after the answer).
+fn key_usage_after(
+    node: &e2e_support::Node,
+    id: &str,
+    requests: u128,
+) -> (Option<u128>, Option<u128>) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let now = key_usage(node, id);
+        if now.0.is_some_and(|filed| filed >= requests) {
+            return now;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the key's {requests} request(s) never landed in its usage: {now:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Two models on two far ends, both priced on the card, a per-request fee, and the group `capped`
+/// holding `cap`: the deployment the declared-units proofs boot.
+fn capped(tag: &str, count: &Scripted, spend: &Scripted, cap: &str) -> e2e_support::Node {
+    Deployment::new(tag)
+        .keyless_provider("counter", "anthropic", &count.url(""))
+        .keyless_provider("spender", "anthropic", &spend.url(""))
+        .section(&format!(
+            "pools:\n  models:\n    {MODEL}:\n      provider: counter\n    {SPEND_MODEL}:\n      \
+             provider: spender\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+             rate_card:\n{}{}  fees: {{ per_request: 1 }}\n",
+            common::llm_card::lane(MODEL, INPUT_UTOK, OUTPUT_UTOK),
+            common::llm_card::lane(SPEND_MODEL, INPUT_UTOK, OUTPUT_UTOK)
+        ))
+        .section(&format!("groups:\n  capped:\n    limits:\n      - {cap}\n"))
+        .boot()
+}
+
+/// MONEY-DECLARED-UNITS (DESIGN-REFINE point 4): a route that declares no money unit is never
+/// refused for money. Once a key's budget is spent, its token count is still served (counted as one
+/// request, billed nothing, its fee included), while a message on the same model is refused with
+/// the budget's code before any byte reaches the provider.
+#[test]
+fn e2e_count_tokens_on_a_spent_budget_is_served_and_never_billed_while_a_message_is_refused() {
+    let count = Scripted::start(200, &json!({ "input_tokens": INPUT_TOKENS }));
+    let spend = Scripted::start(
+        200,
+        &json!({
+            "id": "msg_spend", "type": "message", "role": "assistant", "model": SPEND_MODEL,
+            "content": [{ "type": "text", "text": "spent" }],
+            "stop_reason": "end_turn", "stop_sequence": null,
+            "usage": { "input_tokens": SPEND_INPUT, "output_tokens": SPEND_OUTPUT }
+        }),
+    );
+    // A budget of two minor units: the one message (2.2 units and its fee of 1) spends it.
+    let node = capped(
+        "count-tokens-spent",
+        &count,
+        &spend,
+        "{ budget: 2, per: day }",
+    );
+    let key = node.mint(&json!({
+        "name": "count-tokens-spent",
+        "allowed_pools": [MODEL, SPEND_MODEL],
+        "group": "capped"
+    }));
+
+    let spent = anthropic(&node, "/v1/messages", &key.token, &message(SPEND_MODEL));
+    assert_eq!(
+        spent.status,
+        200,
+        "the message that spends the budget: {}",
+        spent.text()
+    );
+    let (requests, before) = key_usage_after(&node, key.id.as_str(), 1);
+    assert_eq!(requests, Some(1));
+    assert!(
+        before.is_some_and(|cents| cents >= 2),
+        "the budget is spent: {before:?}"
+    );
+
+    let counted = anthropic(
+        &node,
+        "/v1/messages/count_tokens",
+        &key.token,
+        &message(MODEL),
+    );
+    assert_eq!(
+        counted.status,
+        200,
+        "a count is never refused for money: {}",
+        counted.text()
+    );
+    assert_eq!(
+        exact(&counted.json()["input_tokens"]),
+        Some(u128::from(INPUT_TOKENS)),
+        "{}",
+        counted.text()
+    );
+    assert_eq!(
+        count.posts("count_tokens"),
+        1,
+        "the count reached the provider once"
+    );
+    assert_eq!(
+        key_usage_after(&node, key.id.as_str(), 2),
+        (Some(2), before),
+        "the count is one more request of the key and billed nothing, not even the fee"
+    );
+
+    let refused = anthropic(&node, "/v1/messages", &key.token, &message(MODEL));
+    assert_ne!(
+        refused.status, 200,
+        "a message on a spent budget is refused"
+    );
+    assert!(
+        refused.text().contains("budget"),
+        "the refusal names the budget: {}",
+        refused.text()
+    );
+    assert_eq!(
+        count.posts("/v1/messages"),
+        1,
+        "the refused message never reached the provider (its one request is the count)"
+    );
+}
+
+/// A route that declares no money unit is still a counted unit: the group's request rate refuses a
+/// count past it, as it would any request (DESIGN-REFINE point 2: grant, limits and audit always).
+#[test]
+fn e2e_count_tokens_past_a_request_cap_is_refused_like_any_request() {
+    let count = Scripted::start(200, &json!({ "input_tokens": INPUT_TOKENS }));
+    let spend = Scripted::start(200, &json!({}));
+    let node = capped(
+        "count-tokens-rate",
+        &count,
+        &spend,
+        "{ requests: 1, per: day }",
+    );
+    let key = node.mint(&json!({
+        "name": "count-tokens-rate",
+        "allowed_pools": [MODEL],
+        "group": "capped"
+    }));
+
+    let first = anthropic(
+        &node,
+        "/v1/messages/count_tokens",
+        &key.token,
+        &message(MODEL),
+    );
+    assert_eq!(first.status, 200, "the key's one request: {}", first.text());
+    let second = anthropic(
+        &node,
+        "/v1/messages/count_tokens",
+        &key.token,
+        &message(MODEL),
+    );
+    assert_eq!(
+        second.status,
+        429,
+        "past the request cap: {}",
+        second.text()
+    );
+    assert_eq!(
+        count.posts("count_tokens"),
+        1,
+        "the refused count never reached the provider"
+    );
+}
