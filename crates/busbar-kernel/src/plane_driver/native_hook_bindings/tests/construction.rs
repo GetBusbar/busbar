@@ -861,13 +861,6 @@ fn captured_config() -> RootCfg {
     let mut hook = definition();
     hook.groups = vec!["team".into()];
     cfg.hooks.insert("guard".into(), hook);
-    cfg.pools.insert(
-        "seat".into(),
-        crate::config::PoolCfg {
-            gates: vec!["guard".into()],
-            ..Default::default()
-        },
-    );
     cfg.groups.insert(
         "child".into(),
         crate::config::groups::GroupCfg {
@@ -878,15 +871,45 @@ fn captured_config() -> RootCfg {
     cfg
 }
 
+/// The seat's own provider catalog with its pool named like the seat (gate `guard`): what the
+/// seat's registration walk takes its pool configuration from (ROOT-TERM-CUT: a plane's pools are
+/// its own).
+fn registration_catalog() -> crate::plane_driver::provider_catalog::CatalogPlan {
+    use crate::plane_driver::provider_catalog::{CatalogPlan, CatalogPool, RouteKind};
+    CatalogPlan {
+        instance: "seat".into(),
+        image: "plane-image".into(),
+        pools: BTreeMap::from([(
+            "walk:pool:seat".to_owned(),
+            CatalogPool {
+                kind: RouteKind::NamedPool("seat".into()),
+                config: crate::config::PoolCfg {
+                    gates: vec!["guard".into()],
+                    ..Default::default()
+                },
+            },
+        )]),
+        selectors: BTreeMap::new(),
+        targets: BTreeMap::new(),
+    }
+}
+
 #[tokio::test]
 async fn owned_capture_survives_consumed_config_and_binds_only_late_candidate_services() {
     fn transferable<T: Send>(value: T) -> T {
         value
     }
     let mut cfg = captured_config();
-    let inputs = transferable(Inputs::capture(&cfg, "seat".into(), Some("seat".into())).unwrap());
+    let mut catalog = registration_catalog();
+    let inputs = transferable(
+        Inputs::capture_walking(&cfg, "seat".into(), Some("seat".into()), Some(&catalog)).unwrap(),
+    );
     cfg.hooks.get_mut("guard").unwrap().on_error = "first".into();
-    cfg.pools.get_mut("seat").unwrap().gates.clear();
+    // The seat catalog's pool the registration walk read is consumed too: the capture keeps its copy.
+    for pool in catalog.pools.values_mut() {
+        pool.config.gates.clear();
+    }
+    drop(catalog);
     cfg.groups.get_mut("child").unwrap().parent = None;
     drop(cfg);
     let governance = Arc::new(

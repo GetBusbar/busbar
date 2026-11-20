@@ -86,7 +86,6 @@ async fn list_groups_projects_the_limit_tree() {
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": groups,
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -179,7 +178,6 @@ async fn list_groups_is_cursor_paginated() {
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": groups,
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -296,7 +294,6 @@ async fn get_group_by_name_and_not_found() {
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": groups,
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -377,7 +374,6 @@ async fn build_with_group_creates_leaf_and_rebuilds_cost() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "groups": groups,
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
@@ -466,7 +462,6 @@ async fn build_with_group_rejects_dangling_parent() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "groups": groups,
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
@@ -550,7 +545,6 @@ async fn build_with_group_rejects_empty_name() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "groups": groups,
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
@@ -630,7 +624,6 @@ async fn build_with_group_name_length_boundary_is_exact() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "groups": groups,
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
@@ -711,7 +704,6 @@ async fn healthz_returns_a_real_response_not_the_default() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "groups": groups,
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
