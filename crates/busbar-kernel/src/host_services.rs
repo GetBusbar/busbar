@@ -1602,7 +1602,7 @@ impl KernelServices {
     }
 
     #[must_use]
-    pub fn work_bounds_of(&self, instance: &str) -> WorkBounds {
+    fn work_bounds_of(&self, instance: &str) -> WorkBounds {
         self.bounds_of
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1655,7 +1655,7 @@ impl KernelServices {
         self
     }
 
-    pub fn native_first_start(&self) -> Option<Arc<crate::persistence::first_start::FirstStart>> {
+    fn native_first_start(&self) -> Option<Arc<crate::persistence::first_start::FirstStart>> {
         self.persistence
             .as_ref()
             .and_then(|store| store.first_start())
@@ -2159,7 +2159,7 @@ impl KernelServices {
         }) else {
             return Resolution::Unknown;
         };
-        let snapshot = self.trust.decision_snapshot();
+        let snapshot = self.trust.ruling_snapshot();
         self.trust
             .resync_decided(&snapshot, std::slice::from_ref(&row));
         let in_force = self.trust.rows().into_iter().find(|current| {
@@ -2737,7 +2737,7 @@ impl KernelServices {
         let upkeep = Upkeep::admit(&self.upkeep);
         pool.run_async(Box::pin(async move {
             let (_resync, _upkeep) = (resync, upkeep);
-            let snapshot = trust.decision_snapshot();
+            let snapshot = trust.ruling_snapshot();
             match record.rulings().await {
                 Ok(rows) => trust.resync_decided(&snapshot, &rows),
                 Err(why) => crate::diagnostics::diag_warn!(
@@ -3025,24 +3025,6 @@ pub fn claim_token(instance: &str, kind: &str, key: &[u8]) -> String {
 /// THE HOST SERVICES, as the kernel serves them: one inherent method per service, called by the
 /// loader's dispatcher for every instance it opened.
 impl KernelServices {
-    /// Publication waits until an accepted observation has its durable acknowledgement.
-    pub fn usage_observation_output_allowed(
-        &self,
-        caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
-        unit: Option<u64>,
-    ) -> bool {
-        self.observation_output_allowed(caller, ticket, unit)
-    }
-    /// Retire observation authority when the owning invocation ends.
-    pub fn usage_observation_retire(
-        &self,
-        caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
-        unit: Option<u64>,
-    ) {
-        self.observation_retire(caller, ticket, unit);
-    }
     /// Host-only input for a plane's observation extension. No grant is the default.
     pub fn usage_observation_input(
         &self,
@@ -3073,17 +3055,6 @@ impl KernelServices {
         done: busbar_contract::services::ObservationDone,
     ) -> Result<(), &'static str> {
         self.observation_scope_request(caller, ticket, unit, request, done)
-    }
-
-    /// Submit an immutable logical candidate. Once accepted, custody belongs to the host.
-    pub fn conditional_record_transaction(
-        &self,
-        caller: &Caller,
-        unit: Option<u64>,
-        candidate: crate::host_records::ConditionalCandidate,
-        acked: crate::host_records::ConditionalAcked,
-    ) -> Result<(), &'static str> {
-        self.record_transaction(caller, unit, candidate, acked)
     }
 
     /// Negotiated generic host observations (work handles, carrier sessions) of `caller`.

@@ -39,8 +39,8 @@ pub struct SecurityCfg {
 
 /// The top-level `store:` block: the durable store as `{ module, settings }` - the same
 /// module/settings shape as every other plugin instance. `settings` is the store module's OWN
-/// config, passed through verbatim (the built-in sqlite plugin reads `db_path` /
-/// `busy_timeout_ms`; postgres/valkey read `url`). Required: exactly one store resolves
+/// config, passed through verbatim (each store module declares and judges its own keys).
+/// Required: exactly one store resolves
 /// from config — a config with no `store:` block is refused
 /// with [`store_required`], and no linked row stands in as a default.
 ///
@@ -374,7 +374,7 @@ pub struct ClientAddressCfg {
 
 /// The `advanced` keys that moved to their own section: the old key (under `advanced`) and its new
 /// home. The one place a move is worded ([`moved_advanced_line`]).
-pub const MOVED_ADVANCED: [(&str, &str); 9] = [
+const MOVED_ADVANCED: [(&str, &str); 9] = [
     ("shutdown.deregister_delay", "shutdown.deregister_delay"),
     ("trusted_proxies", "client_address.trusted_proxies"),
     ("forwarded_header", "client_address.header"),
@@ -617,7 +617,7 @@ impl<'de> serde::de::Visitor<'de> for WorkerThreadsCount {
 /// The `advanced` keys that are no longer settings, each with what the engine does instead: the
 /// one place that is worded. An old configuration carrying one still loads (the configuration
 /// file, a settings patch, a document edit), and `config::resolve` says this line once per key.
-pub const REMOVED_ADVANCED: [(&str, &str); 2] = [
+const REMOVED_ADVANCED: [(&str, &str); 2] = [
     (
         "allow_destinations",
         "a private address is reached only by a registration that sets its own allow_private, \
@@ -705,8 +705,8 @@ pub fn default_response_headers_server_timing() -> bool {
 
 /// `x-busbar-route-policy` / `x-busbar-route-target` are suppressed by default (the same
 /// fingerprinting concern as `server_timing`); operators opt in.
-pub const DEFAULT_RESPONSE_HEADERS_ROUTE_POLICY: bool = false;
-pub fn default_response_headers_route_policy() -> bool {
+const DEFAULT_RESPONSE_HEADERS_ROUTE_POLICY: bool = false;
+fn default_response_headers_route_policy() -> bool {
     DEFAULT_RESPONSE_HEADERS_ROUTE_POLICY
 }
 
@@ -835,8 +835,8 @@ impl TryFrom<RecordsDoc> for RecordsCfg {
 /// boundary: [`RateEntryCfg::raw_tier_rates`] converts them ONCE, exactly, to integer nano-units per
 /// token, and nothing past it carries a float.
 ///
-/// `units:` prices the OPEN meter classes a plane declares on this lane — a rerank's
-/// `search_units`, an a2a `hops` — keyed by the class string, each rate in micro-units per unit like
+/// `units:` prices the OPEN meter classes a plane declares on this lane (for example
+/// `search_units`, `hops`), keyed by the class string, each rate in micro-units per unit like
 /// the four above but parsed EXACTLY, with no float, straight into the card's integer nano-unit
 /// representation ([`UnitRate`]). Absent ⇒ no open class is priced
 /// here, and a hit on one refuses (#42). A reserved class named under `units:` is refused at boot
@@ -864,7 +864,70 @@ impl RateEntryCfg {
         self.cache_write_utok.unwrap_or(self.input_utok)
     }
 
+    /// Whether this lane prices the token classes under `units` (the 1.6.0 card, ROOT-TERM-CUT:
+    /// `units.{input,output,cache_read,cache_write}`): it names one of them there. Such a lane
+    /// prices each token class only by `units`, and one it leaves out is UNPRICED, never 0. Any other
+    /// lane keeps the 1.5.5 reading of the four `*_utok` fields (an omitted tier prices at 0).
+    #[must_use]
+    pub fn prices_tokens_by_units(&self) -> bool {
+        busbar_contract::records::RESERVED_UNITS
+            .iter()
+            .any(|class| self.units.contains_key(*class))
+    }
+
+    /// The token classes this lane prices twice: a `units` lane ([`Self::prices_tokens_by_units`])
+    /// that also writes a `*_utok` field. Each such class is named (`input` for `input_utok`);
+    /// a lane that prices nothing twice names none.
+    #[must_use]
+    pub fn priced_twice(&self) -> Vec<&'static str> {
+        if !self.prices_tokens_by_units() {
+            return Vec::new();
+        }
+        let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS;
+        [
+            (input, self.input_utok != 0.0),
+            (output, self.output_utok != 0.0),
+            (cache_read, self.cache_read_utok != 0.0),
+            (cache_write, self.cache_write_utok.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(class, written)| written.then_some(class))
+        .collect()
+    }
+
+    /// The micro-unit rate of one token class as this lane prices it: its `units` rate on a
+    /// [`Self::prices_tokens_by_units`] lane (`None` when it leaves the class out), else the
+    /// 1.5.5 field. Routing reads this; money reads [`Self::raw_tier_rates`].
+    #[must_use]
+    pub fn token_micro_rate(&self, class: &str) -> Option<f64> {
+        let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS;
+        if self.prices_tokens_by_units() {
+            return self
+                .units
+                .get(class)
+                .map(|rate| rate.nanos_per_unit() as f64 / 1_000.0);
+        }
+        match class {
+            c if c == input => Some(self.input_utok),
+            c if c == output => Some(self.output_utok),
+            c if c == cache_read => Some(self.cache_read_utok),
+            c if c == cache_write => Some(self.cache_write_rate()),
+            _ => None,
+        }
+    }
+
     pub fn raw_tier_rates(&self) -> busbar_contract::billing::RawTierRates {
+        if self.prices_tokens_by_units() {
+            // Exact: each rate is the integer nano-units the card parsed, never a float.
+            let unit = |class: &str| self.units.get(class).map(|rate| rate.nanos_per_unit());
+            let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS;
+            return busbar_contract::billing::RawTierRates {
+                input: unit(input),
+                output: unit(output),
+                cache_read: unit(cache_read),
+                cache_write: unit(cache_write),
+            };
+        }
         let nanos = busbar_kernel_ledger::cost::representable_nano_rate;
         busbar_contract::billing::RawTierRates {
             input: nanos(self.input_utok),
@@ -899,8 +962,13 @@ pub fn zero_cache_write_models(root: &busbar_contract::yaml::Pairs) -> Vec<Strin
         .collect()
 }
 
+/// The lane's routing price: the mean of its input and output token rates, in micro-units per
+/// token, as the lane prices them ([`RateEntryCfg::token_micro_rate`]; a class it leaves unpriced
+/// counts 0 here, for ordering only, never for money).
 pub fn rate_entry_per_mtok(r: &RateEntryCfg) -> f64 {
-    (r.input_utok + r.output_utok) / 2.0
+    let [input, output, ..] = busbar_contract::records::RESERVED_UNITS;
+    let micro = |class| r.token_micro_rate(class).unwrap_or(0.0);
+    (micro(input) + micro(output)) / 2.0
 }
 
 /// One entry in the top-level `export:` NAMED-DEFINITION map (1.5.3). The map KEY is the

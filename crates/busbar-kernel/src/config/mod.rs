@@ -21,7 +21,6 @@ pub mod bootstrap;
 pub mod grammar;
 mod grammar_fields;
 
-mod authored_routing;
 pub mod document_patch;
 pub mod named_map;
 pub mod operator_file;
@@ -358,14 +357,12 @@ fn mapping_key_repr(key: &busbar_contract::yaml::Value) -> String {
 pub type ResolvedProviders = foldhash::HashMap<String, ResolvedProvider>;
 
 /// The issuer settings block its owner ACCEPTED ([`crate::issuer::seam::IssuerSeam::check`]), carried
-/// by `RootCfg`: the opaque block itself, the secret references the owner listed in it, and the
-/// admin listener's origin (or why busbar cannot know it, which the owner judges: it is not a
-/// configuration error). `resolve` makes one only from a block that passed.
+/// by `RootCfg`: the opaque block itself and the secret references the owner listed in it.
+/// `resolve` makes one only from a block that passed.
 #[derive(Debug)]
 pub struct CheckedIssuance {
     pub block: busbar_contract::yaml::Value,
     pub secret_refs: Vec<(String, SecretRef)>,
-    pub admin_origin: Result<String, String>,
 }
 
 /// The fully-resolved runtime config. NOT deserialized from YAML: the on-disk shape is `DeployCfg`
@@ -430,12 +427,6 @@ pub struct RootCfg {
     /// The resolved providers: each catalog definition merged with its deployment, the kernel-owned
     /// keys typed and the plane's an opaque table ([`ResolvedProvider`]).
     pub providers: ResolvedProviders,
-    pub models: HashMap<String, ModelCfg>,
-    pub pools: HashMap<String, PoolCfg>,
-    /// The ALL-POOLS `upstream_credentials:` default, resolved from the reserved
-    /// `pools.upstream_credentials:` key (1.5.3 — moved off the retired `auth.upstream_credentials:`).
-    /// A pool's own `upstream_credentials:` OVERRIDES this (SCALAR combine rule).
-    pub upstream_credentials: crate::auth::UpstreamCreds,
     /// The RUNTIME hook registry, LOWERED by `resolve` from the top-level `hooks:` NAMED-DEFINITION
     /// map (1.5.3: [`DeployCfg::hooks`] — a hook is DEFINED once and REFERENCED by bare name from
     /// `pools.hooks:` / `pools.<p>.hooks:`). Admin-registered hooks land here too.
@@ -446,12 +437,11 @@ pub struct RootCfg {
     pub admin_auth: Vec<String>,
     /// The top-level `groups:` limit tree.
     pub groups: std::collections::BTreeMap<String, GroupCfg>,
-    /// The legacy top-level `rate_card:`. See `DeployCfg::rate_card`. Every other
-    /// plane's own card rides in it under plane-qualified keys
-    /// (`busbar_kernel_ledger::cost::compose_plane_cards`); with none, it is `rate_card:` verbatim.
+    /// THE CORE PRICE TABLE: every plane's own card (its block's `rate_card`, lifted into
+    /// [`DeployCfg::plane_rate_cards`]) composed under plane-qualified lanes
+    /// (`busbar_kernel_ledger::cost::compose_plane_cards`), the lanes the provider catalog qualifies its
+    /// members by. `None`: no plane writes a card (usage pricing off). There is no flat root card.
     pub rate_card: Option<std::collections::BTreeMap<String, RateEntryCfg>>,
-    /// Flat cents charged per request (default 0).
-    pub per_request_fee: i64,
     /// Every other plane's own fees, by plane registry key. See `DeployCfg::plane_fees`.
     pub plane_fees: PlaneFeesMap,
     /// The `store:` block as configured; `None` = the block was ABSENT, which `--validate` and boot
@@ -461,9 +451,9 @@ pub struct RootCfg {
     /// `secrets:` block). Empty = every secret plugin opens with `{}` (the prior behavior). The
     /// built-in `env` / `file` modules take no config and must not appear here.
     pub secrets: std::collections::BTreeMap<String, SecretModuleCfg>,
-    /// Names of hooks that fire on EVERY request — the registry names lowered from the reserved
-    /// all-pools attach key `pools.hooks:` (1.5.3), in order. RUNTIME-only: there is no
-    /// config-facing `global_hooks:` key any more.
+    /// Names of hooks that fire on EVERY walk of every plane, in order: core's every-walk attach, fed
+    /// only by the admin overlay's `global_hooks` ([`overlay`]). There is no config-facing key: a
+    /// plane block's own section `hooks` fire on that plane's walks.
     pub global_hooks: Vec<String>,
     /// Operator-supplied additions to the hardcoded cloud-metadata denylist (see
     /// [`SecurityCfg::blocked_metadata_hosts`]). Resolved from `DeployCfg.security`; empty when no
@@ -602,6 +592,20 @@ pub fn resolve_auth(
                      member for callers that present no credential; no identity provider may be \
                      named or be a module called `{ANONYMOUS_MEMBER}`. Write `{ANONYMOUS_MEMBER}` \
                      in auth.chain and grant it under role_bindings.{ANONYMOUS_MEMBER}."
+                ))
+                .into(),
+            );
+        }
+        // The issued credentials' reserved provider name: a provider answering to it would earn
+        // the scopes bound under `role_bindings.oauth_as`.
+        let issued = crate::auth::native_chain::ISSUED;
+        if name == issued || def.module.trim() == issued {
+            errors.push(
+                coded::config_auth_chain_invalid(format!(
+                    "identity-providers.{name}: `{issued}` is the reserved provider name of the \
+                     credentials core's issuer issues (their scopes are bound under \
+                     role_bindings.{issued}); no identity provider may be named or be a module \
+                     called `{issued}`. Name `keys` in auth.chain to admit those credentials."
                 ))
                 .into(),
             );
@@ -751,52 +755,6 @@ pub use busbar_kernel::config::pools::{
 
 pub use busbar_kernel::config::auth::{default_admin_auth, default_admin_auth_names};
 
-/// The top-level `pools:` map (1.5.3), which carries the two reserved section keys
-/// ([`busbar_contract::section::RESERVED_SECTION_KEYS`]) alongside the
-/// pools themselves. Every key that is NOT one of those two reserved words is a pool. A pool may NOT be
-/// named `hooks` or `upstream_credentials` — both are REJECTED at parse with a clear error. The custom
-/// `Deserialize` lifts the reserved keys out first, then parses the remainder as the pool map.
-#[derive(Debug, Clone, Default)]
-pub struct PoolsCfg {
-    /// The ALL-POOLS attach list — hook names that fire for EVERY pool (the reserved `pools.hooks:`
-    /// key). Empty when absent. Firing order: these fire BEFORE a pool's own hooks. LIST ⇒ ADDITIVE
-    /// a pool's own `hooks:` are appended to this, deduped by name (see
-    /// [`combine_hook_refs`]).
-    pub all_pool_hooks: Vec<String>,
-    /// The ALL-POOLS `upstream_credentials:` default (the reserved `pools.upstream_credentials:`
-    /// key). SCALAR ⇒ OVERRIDE: a pool's own value REPLACES this. `None` = absent ⇒ the
-    /// built-in default (`own`).
-    pub all_pool_upstream_credentials: Option<crate::auth::UpstreamCreds>,
-    /// The real pools, keyed by name (every top-level key except the two reserved section keys).
-    pub pools: HashMap<String, PoolCfg>,
-}
-
-/// The core `pools:` section's key and the noun its refusals name an entry by.
-const POOLS_SECTION: &str = "pools";
-const POOL_NOUN: &str = "pool";
-
-impl<'de> Deserialize<'de> for PoolsCfg {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        // `pools:` is a core section (WP1-GAP-plane-sections r3 §2.2 rule 1): core types it with
-        // no plane registered, and the native provider catalog resolves its members.
-        let section = busbar_contract::section::split_section::<D, PoolCfg>(
-            deserializer,
-            POOLS_SECTION,
-            POOL_NOUN,
-            |_, _| Ok(()),
-        )?;
-        Ok(PoolsCfg {
-            all_pool_hooks: section.hooks,
-            all_pool_upstream_credentials: section.upstream_credentials,
-
-            pools: section.entries.into_iter().collect::<HashMap<_, _>>(),
-        })
-    }
-}
-
 pub fn combine_hook_refs(section: &[String], entity: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(section.len() + entity.len());
     for name in section.iter().chain(entity.iter()) {
@@ -852,6 +810,12 @@ pub type PlaneInsecureTransport = std::collections::BTreeMap<String, busbar_cont
 /// sees them, and judged by [`min3::parse_min3`].
 pub type PlaneRoutes = std::collections::BTreeMap<String, busbar_contract::yaml::Value>;
 
+/// Each registration's own `hooks:` attach list, by instance name and then `<term>/<member>`
+/// ([`min3::RegistrationHooks`]): lifted off every registration at the pointers the plane declares
+/// (`D_UPSTREAM_PATH`) by the pre-pass, so the plane never sees the word, and judged by [`resolve`]
+/// against the top-level `hooks:` map like the block's section-level `hooks`.
+pub type PlaneRegistrationHooks = std::collections::BTreeMap<&'static str, min3::RegistrationHooks>;
+
 /// A plane section's reserved `fees:` (#44: `{ per_request | per_session }`), in minor units; an
 /// absent key is a fee of 0. Never rounded, never divided — each is one flat fee per unit.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -882,9 +846,6 @@ pub struct DeployCfg {
     /// Set by the document reader when the operator supplies a listen address.
     #[serde(skip)]
     pub listen_explicit: bool,
-    /// Optional public routing source projection; absent for programmatic inputs without source.
-    #[serde(skip)]
-    pub authored_routing: Option<readback::AuthoredRouting>,
     /// Exact consumed operator-source binding for indexed admin writes; never wire config.
     #[serde(skip)]
     pub document_source_fingerprints: Option<document_patch::SourceFingerprints>,
@@ -980,47 +941,29 @@ pub struct DeployCfg {
     /// ([`builtin_identity_providers`]) are referenceable.
     #[serde(default, rename = "identity-providers")]
     pub identity_providers: IdentityProviders,
-    /// `providers:` and `models:` are REQUIRED only when a registered plane declares it requires
-    /// them (`PlaneDeclaration::required_config_sections`); the pre-pass refuses such a document
-    /// with serde's own missing-field message. No such plane: an omitted section reads empty.
+    /// `providers:` is REQUIRED only when a registered plane declares it requires it
+    /// (`PlaneDeclaration::required_config_sections`); the pre-pass refuses such a document with
+    /// serde's own missing-field message. No such plane: an omitted section reads empty.
     /// Each entry's keys beyond busbar's own are its options, read aside
     /// ([`providers::deployments`]) for the plane that speaks its dialect to judge.
     #[serde(default, deserialize_with = "providers::deployments")]
     pub providers: HashMap<String, ProviderDeploy>,
-    #[serde(default)]
-    pub models: HashMap<String, ModelCfg>,
-    /// Pools are optional: a deployment can route to models directly (`/<model>/v1/messages`)
-    /// without defining any pool. Carries the reserved `pools.hooks:` all-pools attach key (1.5.3);
-    /// see [`PoolsCfg`].
-    #[serde(default)]
-    pub pools: PoolsCfg,
     /// The top-level `hooks:` NAMED-DEFINITION map (1.5.3): instance name → [`HookDefCfg`]. This
     /// REPLACES the removed `global_hooks:` list — hooks are DEFINED here once (which plugin backs
-    /// each, its `groups:`/`phase:` scope, its role/projection) and REFERENCED by bare name from the
-    /// all-pools `pools.hooks:` list or a per-pool `hooks:` list. Absent ⇒ no hooks.
+    /// each, its `groups:`/`phase:` scope, its role/projection) and REFERENCED by bare name from a
+    /// plane block's section `hooks:` list or one of its groups' `hooks:` lists. Absent ⇒ no hooks.
     #[serde(default)]
     pub hooks: HookDefs,
     /// The top-level `groups:` block - THE one limit tree. Optional; absent = no groups.
     #[serde(default)]
     pub groups: std::collections::BTreeMap<String, GroupCfg>,
-    /// The legacy model rate card. Plugins report quantities; the host
-    /// prices them by model and declared unit. Absent disables legacy usage-based pricing. A
-    /// present card must name every configured model (boot, `--validate` and apply refuse
-    /// otherwise, with a paste-ready stub); a named model missing an open-unit rate warns and that
-    /// class stays unpriced on a present card; explicit zero rates are free. Usage quantities are retained independently of pricing.
-    /// The numbers are ABSTRACT cost units (no currency, no FX).
-    #[serde(default)]
-    pub rate_card: Option<std::collections::BTreeMap<String, RateEntryCfg>>,
-    /// Flat cents (abstract minor units) charged per request for budget accounting. Default 0.
-    #[serde(default = "default_per_request_fee")]
-    pub per_request_fee: i64,
-    /// Every OTHER plane's own card (#47), keyed by plane registry key: the reserved `rate_card:`
-    /// sub-key of that plane's section, stripped off it before the plane parses the rest (#43).
-    /// A lifted CARRIER, like the plane sections below; [`resolve`] composes it beside `rate_card:`.
+    /// Every plane's own card (#47), keyed by instance name: the reserved `rate_card:` sub-key of
+    /// that plane's section, stripped off it before the plane parses the rest (#43). A lifted
+    /// CARRIER, like the plane sections below; [`resolve`] composes them into [`RootCfg::rate_card`].
     #[serde(skip)]
     pub plane_rate_cards: PlaneRateCards,
-    /// Every OTHER plane's own fees (#47): the reserved `fees:` sub-key of that plane's section,
-    /// lifted like its card. The pools plane's fee is `per_request_fee:`.
+    /// Every plane's own fees (#47): the reserved `fees:` sub-key of that plane's section, lifted
+    /// like its card.
     #[serde(skip)]
     pub plane_fees: PlaneFeesMap,
     /// Every plane section's `insecure_transport` (TRANSPORT-SECURITY-POLICY §4): core's key, lifted off
@@ -1032,6 +975,10 @@ pub struct DeployCfg {
     /// `insecure_transport`. [`min3::parse_min3`] judges it into [`RootCfg::min3`].
     #[serde(skip)]
     pub plane_routes: PlaneRoutes,
+    /// Every registration's own `hooks` (DESIGN-REVIEW M4): core's word, lifted off each
+    /// registration of a plane section like the section's `routes`. [`resolve`] judges each name.
+    #[serde(skip)]
+    pub plane_registration_hooks: PlaneRegistrationHooks,
     /// THE RECOGNIZER MAP: each admitted plane instance's section by instance name
     /// ([`recognizer`], WP1-GAP-plane-sections r3), with its core-owned `rate_card`, `fees` and
     /// `insecure_transport` lifted off into [`DeployCfg::plane_rate_cards`],
@@ -1611,10 +1558,6 @@ pub use busbar_kernel::config::sections::{
     RateEntryCfg,
 };
 
-fn default_per_request_fee() -> i64 {
-    0
-}
-
 /// The RESOLVED `export:` block: the typed, per-module projection [`resolve_export`] lowers the named
 /// definition map into, and the shape every runtime consumer reads. NOT deserialized from YAML (the
 /// on-disk shape is [`ExportDefs`]).
@@ -1782,23 +1725,20 @@ pub fn resolve_export_in(
 }
 
 pub use busbar_kernel::config::limits::{
-    default_default_max_tokens, default_hard_down_cooldown_secs, default_key_gauge_limit,
-    default_max_auto_provisioned_groups, default_max_honored_retry_after_secs,
-    default_max_inbound_concurrent, default_max_keys_per_principal, default_pool_idle_timeout_secs,
-    default_pool_max_idle_per_host, default_probe_interval_secs, default_probe_timeout_secs,
-    default_reasoning_high, default_reasoning_low, default_reasoning_medium,
-    default_reasoning_minimal, default_request_body_max_bytes,
+    default_hard_down_cooldown_secs, default_key_gauge_limit, default_max_auto_provisioned_groups,
+    default_max_honored_retry_after_secs, default_max_inbound_concurrent,
+    default_max_keys_per_principal, default_pool_idle_timeout_secs, default_pool_max_idle_per_host,
+    default_probe_interval_secs, default_probe_timeout_secs, default_request_body_max_bytes,
     default_request_body_read_timeout_secs, default_tls_handshake_timeout_secs,
     default_upstream_error_body_max_bytes, default_upstream_request_timeout_secs,
     default_usage_flush_interval_ms, ExportLimits, HealthDefaultsCfg, LimitsCfg, LimitsResolved,
-    ReasoningEffortBudgets, RoutingCfg, TelemetryCfg, DEFAULT_DEFAULT_MAX_TOKENS,
-    DEFAULT_HARD_DOWN_COOLDOWN_SECS, DEFAULT_KEY_GAUGE_LIMIT, DEFAULT_MAX_HONORED_RETRY_AFTER_SECS,
-    DEFAULT_MAX_INBOUND_CONCURRENT, DEFAULT_PLUGIN_FETCH_MAX_BYTES, DEFAULT_POOL_IDLE_TIMEOUT_SECS,
-    DEFAULT_POOL_MAX_IDLE_PER_HOST, DEFAULT_PROBE_INTERVAL_SECS, DEFAULT_PROBE_TIMEOUT_SECS,
-    DEFAULT_REQUEST_BODY_MAX_BYTES, DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECS,
-    DEFAULT_TLS_HANDSHAKE_TIMEOUT_SECS, DEFAULT_UPSTREAM_ERROR_BODY_MAX_BYTES,
-    DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECS, DEFAULT_USAGE_FLUSH_INTERVAL_MS,
-    REQUEST_BODY_MAX_BYTES_CEIL, REQUEST_BODY_MAX_BYTES_FLOOR,
+    RoutingCfg, TelemetryCfg, DEFAULT_HARD_DOWN_COOLDOWN_SECS, DEFAULT_KEY_GAUGE_LIMIT,
+    DEFAULT_MAX_HONORED_RETRY_AFTER_SECS, DEFAULT_MAX_INBOUND_CONCURRENT,
+    DEFAULT_PLUGIN_FETCH_MAX_BYTES, DEFAULT_POOL_IDLE_TIMEOUT_SECS, DEFAULT_POOL_MAX_IDLE_PER_HOST,
+    DEFAULT_PROBE_INTERVAL_SECS, DEFAULT_PROBE_TIMEOUT_SECS, DEFAULT_REQUEST_BODY_MAX_BYTES,
+    DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECS, DEFAULT_TLS_HANDSHAKE_TIMEOUT_SECS,
+    DEFAULT_UPSTREAM_ERROR_BODY_MAX_BYTES, DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECS,
+    DEFAULT_USAGE_FLUSH_INTERVAL_MS, REQUEST_BODY_MAX_BYTES_CEIL, REQUEST_BODY_MAX_BYTES_FLOOR,
 };
 
 fn default_plugins_dir() -> String {
@@ -1884,19 +1824,12 @@ pub fn resolve_with_provider_planes(
     for line in &deploy.carried {
         tracing::warn!("{line}");
     }
-    for name in deploy
-        .rate_card
-        .iter()
-        .flat_map(|card| card.keys())
-        .chain(deploy.models.keys())
-        .chain(deploy.plane_rate_cards.keys())
-        .chain(
-            deploy
-                .plane_rate_cards
-                .values()
-                .flat_map(|card| card.keys()),
-        )
-    {
+    for name in deploy.plane_rate_cards.keys().chain(
+        deploy
+            .plane_rate_cards
+            .values()
+            .flat_map(|card| card.keys()),
+    ) {
         if name.chars().any(char::is_control) {
             errors
                 .push("rate_card lane and plane names must not contain control characters".into());
@@ -1924,31 +1857,18 @@ pub fn resolve_with_provider_planes(
         };
 
         let merged = merge_provider_fallback(def, deploy_cfg);
+        // The provider's own plaintext acceptance is for a loopback token endpoint alone.
+        if deploy_cfg.insecure_transport.is_some() {
+            if let Some(refusal) =
+                min3::provider_acceptance_refusal(deploy_name, merged.token_url.as_deref())
+            {
+                errors.push(refusal.into());
+            }
+        }
         resolved_providers.insert(deploy_name.clone(), merged);
     }
 
     let mut hooks_registry: HashMap<String, HookCfg> = HashMap::new();
-    let mut pools = deploy.pools.pools.clone();
-
-    for pool in pools.values_mut() {
-        pool.gates = entity_only_hook_refs(&deploy.pools.all_pool_hooks, &pool.gates);
-    }
-
-    for pool in pools.values_mut() {
-        for m in pool.members.iter_mut() {
-            if let Some(&w) = pool.weights.get(&m.model) {
-                if m.weight == default_weight() {
-                    m.weight = w;
-                }
-            }
-            if m.tier.is_none() {
-                m.tier.clone_from(&pool.tier);
-            }
-            if m.attempt_timeout_ms.is_none() {
-                m.attempt_timeout_ms = pool.attempt_timeout_ms;
-            }
-        }
-    }
 
     for (name, def) in &deploy.hooks {
         if is_reserved_hook_name(name) {
@@ -1969,16 +1889,36 @@ pub fn resolve_with_provider_planes(
         }
     }
 
-    let global_hook_names: Vec<String> = deploy.pools.all_pool_hooks.clone();
-
     // A-C2: the section-level `hooks` of every recognized plane section is core vocabulary, so
-    // core judges its references against the top-level `hooks:` map. Per-entry `hooks` stay with
-    // the plane's own check over the ABI.
+    // core judges its references against the top-level `hooks:` map. So is each registration's
+    // own `hooks` (DESIGN-REVIEW M4): the read took it off at the plane's declared registration
+    // pointers, already held to bare names on no other section; here each name must be defined.
+    for attached in deploy.plane_registration_hooks.values() {
+        for (registration, listed) in attached {
+            for hook in listed
+                .iter()
+                .filter(|hook| !deploy.hooks.contains_key(*hook))
+            {
+                errors.push(
+                    coded::config_hook_invalid(format!(
+                        "{registration}: `hooks:` names `{hook}`, which is not defined in the \
+                         top-level `hooks:` map. Define it there, or remove the reference."
+                    ))
+                    .into(),
+                );
+            }
+        }
+    }
     let instance_names: Vec<&'static str> = deploy.instance_sections.keys().copied().collect();
-    for (section, written) in &deploy.instance_sections {
+    for (instance, written) in &deploy.instance_sections {
         let Some(listed) = busbar_contract::yaml::ValueExt::get(written, "hooks") else {
             continue;
         };
+        // A refusal names the block's key as written (its root term, G2), never the instance.
+        let section = deploy
+            .grammar
+            .get()
+            .map_or(*instance, |grammar| grammar.section_key_of(instance));
         match busbar_contract::yaml::from_value::<Vec<String>>(listed.clone()) {
             Ok(listed) => {
                 if let Err(e) = crate::config::plane_sections::validate_section_hooks(
@@ -2176,17 +2116,7 @@ pub fn resolve_with_provider_planes(
                 return None;
             };
             match (seam.check)(&block) {
-                Ok(secret_refs) => Some(CheckedIssuance {
-                    block,
-                    secret_refs,
-                    // #140: the operator approval pages live on the admin listener, whose address
-                    // busbar knows only when it is loopback. An unknown one is the owner's to
-                    // judge (it refuses the flows that need the pages), never a boot refusal.
-                    admin_origin: crate::issuer::seam::admin_origin(
-                        &deploy.admin_listen,
-                        deploy.admin_tls.is_some(),
-                    ),
-                }),
+                Ok(secret_refs) => Some(CheckedIssuance { block, secret_refs }),
                 Err(refused) => {
                     errors.push(coded::config_section_invalid(refused).into());
                     None
@@ -2216,14 +2146,7 @@ pub fn resolve_with_provider_planes(
     // here, against the planes this read admitted, because this is the one place every serving
     // configuration is resolved with them; core keeps no list of its own.
     let supported = supported_provider_dialects(planes);
-    let mut reached: Vec<&str> = deploy
-        .models
-        .values()
-        .map(|m| m.provider.as_str())
-        .collect();
-    reached.sort();
-    reached.dedup();
-    for name in reached {
+    for name in crate::plane_driver::provider_catalog::reached_providers(deploy, planes) {
         let Some(provider) = resolved_providers.get(name) else {
             continue;
         };
@@ -2235,18 +2158,14 @@ pub fn resolve_with_provider_planes(
             errors.push(coded::config_provider_protocol_unknown(refusal).into());
         }
     }
-    let catalogs = match crate::plane_driver::provider_catalog::resolve(
-        deploy,
-        &resolved_providers,
-        &pools,
-        planes,
-    ) {
-        Ok(catalogs) => catalogs,
-        Err(refused) => {
-            errors.extend(refused);
-            Default::default()
-        }
-    };
+    let catalogs =
+        match crate::plane_driver::provider_catalog::resolve(deploy, &resolved_providers, planes) {
+            Ok(catalogs) => catalogs,
+            Err(refused) => {
+                errors.extend(refused);
+                Default::default()
+            }
+        };
 
     if errors.is_empty() {
         let security = deploy.security.clone().unwrap_or_default();
@@ -2274,22 +2193,17 @@ pub fn resolve_with_provider_planes(
                 listener_acceptances,
                 auth: resolved_auth,
                 providers: resolved_providers,
-                models: deploy.models.clone(),
-                pools,
-                upstream_credentials: deploy
-                    .pools
-                    .all_pool_upstream_credentials
-                    .unwrap_or_default(),
                 hooks: hooks_registry,
 
                 admin_auth: admin_auth_names,
                 groups: deploy.groups.clone(),
-                rate_card: compose_plane_cards(deploy.rate_card.as_ref(), &deploy.plane_rate_cards),
-                per_request_fee: deploy.per_request_fee,
+                rate_card: compose_plane_cards(None, &deploy.plane_rate_cards),
                 plane_fees: deploy.plane_fees.clone(),
                 store: deploy.store.clone(),
                 secrets: deploy.secrets.clone(),
-                global_hooks: global_hook_names,
+                // Core's every-walk attach comes only from the admin overlay (`overlay`), applied
+                // after resolve; a plane block's section `hooks` are that plane's.
+                global_hooks: Vec::new(),
                 blocked_metadata_hosts: security.blocked_metadata_hosts,
                 allow_metadata_hosts: security.allow_metadata_hosts,
                 allow_all_metadata: security.allow_all_metadata,
@@ -2505,14 +2419,10 @@ impl std::fmt::Debug for RootCfg {
             .field("listener_acceptances", &self.listener_acceptances)
             .field("auth", &self.auth)
             .field("providers", &self.providers)
-            .field("models", &self.models)
-            .field("pools", &self.pools)
-            .field("upstream_credentials", &self.upstream_credentials)
             .field("hooks", &self.hooks)
             .field("admin_auth", &self.admin_auth)
             .field("groups", &self.groups)
             .field("rate_card", &self.rate_card)
-            .field("per_request_fee", &self.per_request_fee)
             .field("plane_fees", &self.plane_fees)
             .field("store", &self.store)
             .field("secrets", &self.secrets)
@@ -2536,7 +2446,6 @@ impl std::fmt::Debug for DeployCfg {
         f.debug_struct("DeployCfg")
             .field("config_version", &self.config_version)
             .field("listen_explicit", &self.listen_explicit)
-            .field("authored_routing", &self.authored_routing)
             .field(
                 "document_source_fingerprints",
                 &self.document_source_fingerprints,
@@ -2563,16 +2472,13 @@ impl std::fmt::Debug for DeployCfg {
             .field("auth", &self.auth)
             .field("identity_providers", &self.identity_providers)
             .field("providers", &self.providers)
-            .field("models", &self.models)
-            .field("pools", &self.pools)
             .field("hooks", &self.hooks)
             .field("groups", &self.groups)
-            .field("rate_card", &self.rate_card)
-            .field("per_request_fee", &self.per_request_fee)
             .field("plane_rate_cards", &self.plane_rate_cards)
             .field("plane_fees", &self.plane_fees)
             .field("plane_insecure_transport", &self.plane_insecure_transport)
             .field("plane_routes", &self.plane_routes)
+            .field("plane_registration_hooks", &self.plane_registration_hooks)
             .field("instance_sections", &self.instance_sections)
             .field("store", &self.store)
             .field("secrets", &self.secrets)

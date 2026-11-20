@@ -284,7 +284,7 @@ impl Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::call::frame::{Frame, Head, Mono};
+    use crate::call::frame::{Frame, Mono};
     use crate::call::kinds;
     use crate::call::record::{Place, Recorder, Seen, Who};
 
@@ -320,7 +320,7 @@ mod tests {
     }
 
     /// One call toward `to`: `head` as the method's numbers, `blob` as its one byte argument.
-    fn cross<H: Head>(
+    fn cross<H: zerocopy::IntoBytes + zerocopy::Immutable>(
         rec: &Crossings,
         to: &Who<'_>,
         method: u8,

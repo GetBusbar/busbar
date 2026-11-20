@@ -140,6 +140,31 @@ fn default_hook(hooks: &HookRegistry) -> Result<Option<&str>, String> {
     Ok(defaults.first().map(|(name, _)| name.as_str()))
 }
 
+/// The section-level `hooks` list of the raw plane section `section` (one the kernel carries as
+/// `(instance, block)` among the endpoint resources, with no typed grammar), or none when the
+/// section is not carried raw or states no `hooks`. A `hooks` that is not a list of names is
+/// refused (`resolve` refuses it first; a seat never binds a list it cannot read).
+fn raw_section_hooks(cfg: &RootCfg, section: &str) -> Result<Vec<String>, String> {
+    let listed = cfg
+        .endpoint_resources
+        .values()
+        .filter_map(|resource| {
+            resource.downcast_ref::<(&'static str, busbar_contract::yaml::Value)>()
+        })
+        .find(|(instance, _)| *instance == section)
+        .and_then(|(_, written)| busbar_contract::yaml::ValueExt::get(written, "hooks"));
+    match listed {
+        None => Ok(Vec::new()),
+        Some(listed) => {
+            busbar_contract::yaml::from_value::<Vec<String>>(listed.clone()).map_err(|e| {
+                format!(
+                    "native seat `{section}`: `{section}.hooks:` must be a list of hook names: {e}"
+                )
+            })
+        }
+    }
+}
+
 impl WalkBinding {
     fn scope(&self) -> (&str, &str) {
         match self {
@@ -340,14 +365,27 @@ impl Inputs {
                 ));
             }
         }
-        let section_names = section_cfg
-            .as_ref()
-            .map_or(&[][..], |s| s.section_hooks.as_slice());
+        // A typed plane section states its section-level `hooks` itself; a section the kernel
+        // carries raw (e.g. the `pools:` block, where a 1.5.5 all-pools `pools.hooks` gate now
+        // lives) states them as its top-level `hooks` list, judged by `resolve` like the typed one.
+        let section_names = match &section_cfg {
+            Some(section_cfg) => section_cfg.section_hooks.clone(),
+            None => raw_section_hooks(cfg, &section)?,
+        };
+        // The registration pool's configuration is the seat catalog's pool of that name, if the
+        // plane configures one (ROOT-TERM-CUT: a plane's pools are its own); else the default.
         let walks = pool
             .as_ref()
             .map(|pool| WalkBinding::Registration {
                 pool: pool.clone(),
-                config: cfg.pools.get(pool).cloned().unwrap_or_default(),
+                config: catalog
+                    .and_then(|plan| {
+                        plan.pools().values().find(|walked| {
+                            matches!(&walked.kind, crate::plane_driver::provider_catalog::RouteKind::NamedPool(name) if name == pool)
+                        })
+                    })
+                    .map(|walked| walked.config.clone())
+                    .unwrap_or_default(),
             })
             .into_iter()
             .chain(catalog.map(WalkBinding::catalog).unwrap_or_default())
@@ -355,7 +393,7 @@ impl Inputs {
         Ok(Self {
             section,
             pool,
-            plan: WalkPlan::new(cfg.global_hooks.clone(), section_names.to_vec(), walks)?,
+            plan: WalkPlan::new(cfg.global_hooks.clone(), section_names, walks)?,
             hooks: cfg.hooks.clone(),
             groups: cfg.groups.clone(),
         })
@@ -482,6 +520,7 @@ impl Calls<'_> {
             on_empty: gate_on_empty(hook),
             fallbacks: Vec::new(),
             strategy: None,
+            child_dispatch: hook.child_dispatch.clone().map(Arc::new),
         })
     }
 
@@ -575,6 +614,11 @@ impl Calls<'_> {
             on_empty: PolicyOnError::Reject,
             fallbacks: Vec::new(),
             strategy: Some(Arc::from(word)),
+            child_dispatch: self
+                .hooks
+                .get(binding.instance)
+                .and_then(|hook| hook.child_dispatch.clone())
+                .map(Arc::new),
         }))
     }
 }
@@ -805,6 +849,7 @@ impl Bound {
             on_error: c.on_error.clone(),
             on_empty: c.on_empty.clone(),
             strategy: c.strategy.clone(),
+            child_dispatch: c.child_dispatch.clone(),
             fallbacks: c
                 .fallbacks
                 .iter()
