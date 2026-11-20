@@ -170,28 +170,6 @@ impl CompletingPhysicalRequest {
         })
     }
 
-    /// Answer a refusal decided after this route's authorization on a route that moves money,
-    /// before any unit exists (the key is disabled, the caller is shared on a route that keeps
-    /// state per caller). The authorization is consumed: nothing can be served from it.
-    pub fn refuse_authorized(
-        mut self,
-        authorization: DataAuthorization,
-    ) -> Result<PhysicalUnbilledExecution, ArrivalRefusal> {
-        if !Arc::ptr_eq(&self.binding, authorization.binding())
-            || !Arc::ptr_eq(&self.binding, authorization.preparation().binding())
-        {
-            return Err(ArrivalRefusal::ForeignInput);
-        }
-        self.enter_unbilled(PreparationState::Authorized)?;
-        self.cancel_on_drop = false;
-        Ok(PhysicalUnbilledExecution {
-            binding: self.binding.clone(),
-            proof: UnbilledProof::Verified {
-                _authorization: authorization,
-            },
-        })
-    }
-
     /// Complete a plane route whose record admits a caller that presents nothing: a public route,
     /// or an optional route on a request with no credential. The route's own declared auth mask is
     /// the proof; no other route can enter here.
