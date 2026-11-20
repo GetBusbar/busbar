@@ -10,7 +10,8 @@ use busbar_contract::yaml::{Value, ValueExt as _};
 use super::validate;
 
 /// The stub plane's refusal: core must report exactly this line.
-const STUB_REFUSAL: &str = "stub plane: group 'chat' names member 'ghost', which its block does not define";
+const STUB_REFUSAL: &str =
+    "stub plane: group 'chat' names member 'ghost', which its block does not define";
 
 /// The term the stub plane declared. Core never spells it: the test hands it in.
 const TERM: &str = "pools";
@@ -89,7 +90,9 @@ fn a_plane_block_reaches_the_plane_check_whole_and_its_refusal_is_the_planes() {
         "the refusal is the plane's own line, reported as the plane wrote it: {errors:?}"
     );
     assert!(
-        !errors.iter().any(|line| line.contains("ghost") && line != STUB_REFUSAL),
+        !errors
+            .iter()
+            .any(|line| line.contains("ghost") && line != STUB_REFUSAL),
         "core says nothing of its own about the plane's block: {errors:?}"
     );
     let seen = SEEN

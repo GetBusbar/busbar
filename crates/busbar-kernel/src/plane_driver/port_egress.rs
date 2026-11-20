@@ -851,8 +851,10 @@ impl<F: FarEnd> UpChunks for Chunks<'_, F> {
         while !self.done {
             let Some(piece) = self.far.next(self.token).await else {
                 self.done = true;
+                ran_out(self.attempt);
                 break;
             };
+            observe(self.attempt, &piece);
             if piece.last {
                 self.done = true;
                 if piece.cut {
@@ -935,25 +937,54 @@ async fn whole_body<R: UpChunks>(rest: &mut R) -> Result<Vec<u8>, SendFailed> {
     Ok(body.unwrap_or_default())
 }
 
-/// Sends `exchange` through `far` and reads the reply's head.
+/// Sends `exchange` through `far` and reads the reply's head. `attempt`: the walk's attempt in flight, which
+/// observes the reply (`None` on a probe, which is no request's attempt).
 async fn open_on<'a, F: FarEnd>(
     far: &'a F,
     token: &'a Pass<Route>,
     request: OutboundRequest,
+    attempt: Option<&'a Owned<Option<AttemptTiming>>>,
 ) -> Result<UpOpen<Chunks<'a, F>>, SendFailed> {
     if !far.send(token, request).await {
+        failed_over(far, token, attempt);
         return Err(SendFailed);
     }
-    read_open(far, token).await
+    read_open(far, token, attempt).await
+}
+
+/// The far end refused the send, or its walk's own table failed it over: the attempt ends as a retry, for the
+/// reason the far end names.
+fn failed_over<F: FarEnd>(
+    far: &F,
+    token: &Pass<Route>,
+    attempt: Option<&Owned<Option<AttemptTiming>>>,
+) {
+    if let Some(attempt) = attempt {
+        let reason = far.failure(token);
+        attempt.with(|attempt| {
+            if let Some(attempt) = attempt.as_mut() {
+                attempt.retry(reason);
+            }
+        });
+    }
 }
 
 async fn read_open<'a, F: FarEnd>(
     far: &'a F,
     token: &'a Pass<Route>,
+    attempt: Option<&'a Owned<Option<AttemptTiming>>>,
 ) -> Result<UpOpen<Chunks<'a, F>>, SendFailed> {
-    let first = far.next(token).await.ok_or(SendFailed)?;
+    let Some(first) = far.next(token).await else {
+        ran_out(attempt);
+        return Err(SendFailed);
+    };
+    observe(attempt, &first);
     // The walk's own status table failed this attempt over before the plane could see it.
-    if first.fail_over || (first.last && first.cut) {
+    if first.fail_over {
+        failed_over(far, token, attempt);
+        return Err(SendFailed);
+    }
+    if first.last && first.cut {
         return Err(SendFailed);
     }
     let (code, _class) = first.status.ok_or(SendFailed)?;
@@ -979,6 +1010,7 @@ async fn read_open<'a, F: FarEnd>(
             done: first.last,
             queued: Vec::new(),
             closed: None,
+            attempt,
         },
     })
 }

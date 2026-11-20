@@ -195,12 +195,7 @@ fn named_pool_and_direct_model_have_distinct_admitted_scope() {
     for (unit, selector, domain, pool) in [
         (11, "p", RequestDomain::Named("p".into()), "seat\u{1f}p"),
         (12, "q", RequestDomain::Named("q".into()), "seat\u{1f}q"),
-        (
-            13,
-            "m",
-            RequestDomain::Named("m".into()),
-            "seat\u{1f}m",
-        ),
+        (13, "m", RequestDomain::Named("m".into()), "seat\u{1f}m"),
     ] {
         let (ctx, _lease) = context(unit);
         let walk = RequestWalk::new(&ctx).unwrap();
@@ -543,10 +538,7 @@ fn command_registration_retains_the_real_definition_without_a_url_walk() {
         receipt.registered_command().unwrap(),
         &definition
     ));
-    assert_eq!(
-        receipt.domain(),
-        &RequestDomain::Named("command".into())
-    );
+    assert_eq!(receipt.domain(), &RequestDomain::Named("command".into()));
     assert!(
         receipt.walk_key().is_none(),
         "a command cannot masquerade as an HTTP exchange"

@@ -138,13 +138,10 @@ pub(crate) fn split(
             (Value::from("module"), Value::from(module.as_str())),
             (Value::from("settings"), Value::Map(settings)),
         ]);
-        if !root.contains_key(AUTH_INSTANCES)
-            || root.get_key(AUTH_INSTANCES).is_some_and(Value::is_null)
-        {
-            if root.contains_key(AUTH_INSTANCES) {
-                remove_kept(root, AUTH_INSTANCES);
-            }
-            crate::patch::schema_insert(root, AUTH_INSTANCES, Value::Map(Pairs::new()));
+        match root.get_key_mut(AUTH_INSTANCES) {
+            None => crate::patch::schema_insert(root, AUTH_INSTANCES, Value::Map(Pairs::new())),
+            Some(slot) if slot.is_null() => *slot = Value::Map(Pairs::new()),
+            Some(_) => {}
         }
         let Some(Value::Map(instances)) = root.get_key_mut(AUTH_INSTANCES) else {
             return Err(Refusal::Config(format!(

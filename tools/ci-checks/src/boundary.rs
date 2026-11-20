@@ -751,6 +751,13 @@ pub(crate) fn chain_call_hits(file: &syn::File) -> Vec<(usize, String)> {
 
 // ---- core's tree ---------------------------------------------------------------------------------------------
 
+/// One finding line per hit: `<rel>:<line>: <what><note> (<rule>)`.
+fn emit(findings: &mut Vec<String>, rel: &str, hits: Vec<(usize, String)>, rule: &str, what: &str) {
+    for (line, note) in hits {
+        findings.push(format!("{rel}:{line}: {what}{note} ({rule})"));
+    }
+}
+
 /// Every rule S1-S6 over one core source file (`rel` from the repository root).
 pub(crate) fn core_file_findings(rel: &str, text: &str, vocab: &Vocab) -> Vec<String> {
     let mut findings = Vec::new();
@@ -765,14 +772,9 @@ pub(crate) fn core_file_findings(rel: &str, text: &str, vocab: &Vocab) -> Vec<St
             None
         }
     };
-    let mut push = |hits: Vec<(usize, String)>, rule: &str, what: &str| {
-        for (line, note) in hits {
-            findings.push(format!("{rel}:{line}: {what}{note} ({rule})"));
-        }
-    };
     if file.is_some() {
         match identity_hits(text, &vocab.identity) {
-            Ok(hits) => push(hits, "S1, §15 rule 8", ""),
+            Ok(hits) => emit(&mut findings, rel, hits, "S1, §15 rule 8", ""),
             Err(error) => findings.push(format!("{rel}: {error}")),
         }
     }
@@ -780,29 +782,37 @@ pub(crate) fn core_file_findings(rel: &str, text: &str, vocab: &Vocab) -> Vec<St
         .into_iter()
         .map(|(line, word)| (line, format!("`{word}`")))
         .collect();
-    push(concept, "S2 concept-words", "the plugin concept word ");
+    emit(&mut findings, rel, concept, "S2 concept-words", "the plugin concept word ");
     if let Some(file) = file {
-        push(
+        emit(
+            &mut findings,
+            rel,
             branch_hits(file, &vocab.branch),
             "S3 no-plane-string-branch",
             "core branches on a plugin word: ",
         );
         if in_s4_scope(rel) {
-            push(
+            emit(
+                &mut findings,
+                rel,
                 block_read_hits(file),
                 "S4 auth-reads-no-plane-block",
                 "authn/ingress code ",
             );
         }
         if in_plane_abi(rel) {
-            push(
+            emit(
+                &mut findings,
+                rel,
                 plane_abi_hits(file),
                 "S5 abi-kind-neutral",
                 "the plane kind's ABI carries ",
             );
         }
         if !rel.starts_with(CHAIN_HOME) {
-            push(
+            emit(
+                &mut findings,
+                rel,
                 chain_call_hits(file),
                 "S6 one-authn-impl",
                 "a second chain runner: ",

@@ -81,9 +81,10 @@ pub struct Moves {
     pub strategy_words: Vec<String>,
     /// The keys instance's carriers; `None` while core's key reader has its own.
     pub keys_carriers: Option<KeysCarriers>,
-    /// Whether a provider's outbound credential is bound by an explicit auth instance named in
-    /// `providers.<p>.auth` ([`crate::provider_bindings`]); `false` keeps the 1.5.5 entry shape.
-    pub provider_bindings: bool,
+    /// `(module word, D_OUTBOUND_STYLE words)` per installed auth plugin, when a provider's outbound
+    /// credential is bound by an explicit auth instance named in `providers.<p>.auth`
+    /// ([`crate::provider_bindings`]); `None` keeps the 1.5.5 entry shape and core's implicit binding.
+    pub outbound_styles: Option<Vec<(String, Vec<String>)>>,
     /// Every module word an installed plugin answers to (identities and `former_names`); `None`
     /// when the boot cannot list them, and no line is reported.
     pub modules: Option<Vec<String>>,
