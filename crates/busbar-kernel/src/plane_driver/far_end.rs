@@ -125,6 +125,10 @@ pub struct MemberRoute {
     /// by that framer); a need not listed dials [`Self::base_url`]. Composed where the route is built
     /// ([`Self::ride_websocket`]), from core's scheme table.
     pub spelled: Vec<(NeedId, String)>,
+    /// The member's connection's own `insecure_transport.accept` (`UpstreamDef::insecure_transport`): what
+    /// every dial to this member is judged by in place of the unit's ([`UnitRoute::accept`], its plane
+    /// section's). `None` = the connection states none, and the unit's acceptance judges the dial.
+    pub accept: Option<busbar_plugin_abi::host_side::caller::Accept>,
 }
 
 /// The need a far request opens on: its id, its keep rule and the base URL it dials.

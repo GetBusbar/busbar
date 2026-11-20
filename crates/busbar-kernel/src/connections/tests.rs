@@ -160,6 +160,7 @@ fn upstream(name: &str, auth: Option<UpstreamAuth>) -> Arc<UpstreamDef> {
         name: name.into(),
         resource: None,
         allow_private: false,
+        insecure_transport: None,
         url: Some(format!("https://{name}.example").into()),
         command: None,
         tls: UpstreamTls {

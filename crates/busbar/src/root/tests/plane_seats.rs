@@ -1077,6 +1077,7 @@ fn stdio(argv: &[&str]) -> UpstreamDef {
     UpstreamDef {
         resource: None,
         allow_private: false,
+        insecure_transport: None,
         name: "files".into(),
         url: None,
         command: Some(StdioCommand {

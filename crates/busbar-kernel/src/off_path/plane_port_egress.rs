@@ -111,6 +111,7 @@ impl SeatPool {
                     },
                     ride_anchors: Vec::new(),
                     spelled: Vec::new(),
+                    accept: None,
                 },
             );
             members.push(SeatMember {
