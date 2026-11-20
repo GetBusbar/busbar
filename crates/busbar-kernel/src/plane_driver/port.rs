@@ -1835,7 +1835,12 @@ async fn drive_session(
             .as_deref()
             .and_then(super::port_admission::Pending::admitted)
         {
-            let pool = admitted.request.pool();
+            // The admission key is plane-qualified (`<plane>\x1f<pool>`); the span carries the
+            // pool as the operator named it.
+            let qualified = admitted.request.pool();
+            let pool = qualified
+                .split_once(crate::telemetry::KEY_SEP)
+                .map_or(qualified, |(_, pool)| pool);
             if !pool.is_empty() {
                 forward.record("pool", pool);
             }

@@ -70,8 +70,14 @@ fn served(tag: &str, upstream: &Scripted, block: &str) -> Deployment {
 /// A node serving the LLM plane at `upstream`, with the OTLP image dropped in and one sink posting
 /// to the collector on `collector` at `/v1/traces`.
 fn otlp_node(tag: &str, upstream: &Scripted, collector: u16, block: &str) -> Node {
+    otlp_on(served(tag, upstream, block), collector)
+}
+
+/// `deployment` with the OTLP image dropped in and one sink posting to the collector on
+/// `collector` at `/v1/traces`.
+fn otlp_on(deployment: Deployment, collector: u16) -> Node {
     image(OTLP_IMAGE);
-    served(tag, upstream, block)
+    deployment
         .staged_image("export", OTLP_IMAGE)
         .section(&format!(
             "export:\n{}",
@@ -220,11 +226,18 @@ fn under(spans: &[Span], span: &Span, names: &[&str]) -> bool {
 fn the_request_paths_spans_reach_the_collector_as_1_5_5_named_them() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let (collector, seen) = common::otlp::collector();
-    let node = otlp_node(
-        "otlp-span-names",
-        &upstream,
+    // The Bedrock routes carry their caller's credential in `authorization` (D_ROUTE_CRED_HEADER):
+    // 1.6 serves such a route only once an auth instance reads that header, so the chain holds the
+    // linked `sigv4` verifier beside `keys` (as sigv4_both_ways.rs does); a Bearer key is admitted.
+    let node = otlp_on(
+        served(
+            "otlp-span-names",
+            &upstream,
+            "  span-pool:\n    members:\n      - { model: test-model }\n",
+        )
+        .identity("aws", "{ module: sigv4, issued_kinds: [sigv4] }")
+        .chain("[keys, aws]"),
         collector,
-        "  span-pool:\n    members:\n      - { model: test-model }\n",
     );
     let token = key(&node, "otlp-span-names");
     let authorization = bearer(&token);
