@@ -117,6 +117,8 @@ fn carrier(carrier: u32) -> NativeCarrier {
         port: Arc::new(Unbegun),
         carrier,
         stall_ms: None,
+        messages: false,
+        owned_head: Arc::from([]),
     }
 }
 
@@ -955,6 +957,8 @@ mod pool_posture_and_joins {
             }),
             carrier: CARRIER_HTTP,
             stall_ms: None,
+            messages: false,
+            owned_head: Arc::from([]),
         };
         let mut conn = NativeConnection::dial(
             observed,
