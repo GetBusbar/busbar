@@ -268,7 +268,7 @@ fn the_far_end_is_built_from_the_wants_the_plane_forwarded_with() {
     let wants = Wants {
         stream: true,
         upstream: Some("pinned".into()),
-        affinity: Some("k".into()),
+        sticky: Some("k".into()),
         ..Wants::default()
     };
     let _ = finish(walk.members().next(&wants));
@@ -675,7 +675,7 @@ fn the_route_a_session_walks_under_states_the_wants_and_the_acceptance() {
     let wants = Wants {
         stream: true,
         upstream: Some("pinned".into()),
-        affinity: Some("k".into()),
+        sticky: Some("k".into()),
         ..Wants::default()
     };
     let key = busbar_contract::UnitKey::new(7);

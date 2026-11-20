@@ -1112,7 +1112,7 @@ fn route_of(
         allowed_member: wants.upstream.as_deref().map(str::to_owned),
         unit,
         pool,
-        affinity: wants.affinity.as_deref().map(affinity_of),
+        affinity: wants.sticky.as_deref().map(affinity_of),
         wants_stream: wants.stream,
         accept,
         ..UnitRoute::default()
