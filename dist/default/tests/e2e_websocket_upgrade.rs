@@ -535,7 +535,8 @@ fn a_key_over_its_budget_is_refused_before_any_101_and_the_provider_is_never_dia
     let chat = Scripted::start(200, &chat_answer(1, 1));
     // Every chat request costs its group 100 minor units, and the group `tight` may spend 100 in
     // all. The chat model is the llm plane's member (its `pools:` block); the session's model is
-    // the streaming plane's own (its `streams:` section, [`realtime_section`]).
+    // the streaming plane's own (its `streams:` section, [`realtime_section`]). Both upstreams are
+    // plaintext loopback, so each plane states its own audited acceptance.
     let node = realtime(
         Deployment::new("ws-over-budget"),
         &format!("ws://127.0.0.1:{}", provider.port),
@@ -544,7 +545,7 @@ fn a_key_over_its_budget_is_refused_before_any_101_and_the_provider_is_never_dia
     .staged_image("transport", WS_TRANSPORT_IMAGE)
     .section(&format!(
         "pools:\n  models:\n    chat-model:\n      provider: mock\n  e2e:\n    members:\n      \
-         - {{ model: chat-model }}\n  fees: {{ per_request: 100 }}\n  rate_card:\n{}\
+         - {{ model: chat-model }}\n  fees: {{ per_request: 100 }}\n{LOOPBACK}  rate_card:\n{}\
          groups:\n  tight:\n    limits:\n      - {{ budget: 100, per: total }}\n",
         common::llm_card::lane("chat-model", 0, 0)
     ))
