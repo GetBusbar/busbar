@@ -40,7 +40,7 @@ pub use fake_needs::{ConnScript, FakeNeeds};
 /// call stack and no clock reading handed to the plugin (`mono_ns` 0, as the engine's own tests set it).
 /// Another id: `CallCx { request_id: n, ..call_cx(d) }`.
 #[must_use]
-pub fn call_cx(within: std::time::Duration) -> CallCx {
+fn call_cx(within: std::time::Duration) -> CallCx {
     CallCx {
         deadline: std::time::Instant::now() + within,
         request_id: 1,
