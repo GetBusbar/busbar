@@ -130,8 +130,7 @@ fn verify_step_the_book_outranks_config_for_a_subject_it_holds() {
     );
     assert_eq!(audited, vec![AUDIT_DESTINATION_UNVERIFIED.to_owned()]);
 
-    held.decide("alpha", "up", None, Ruling::Approve, None)
-        .expect("the operator approves");
+    approve(&held, "up");
     assert_eq!(
         run(&held, &upstreams, "alpha", "up", 0),
         (Ok(Origin::Approved), Vec::new())
