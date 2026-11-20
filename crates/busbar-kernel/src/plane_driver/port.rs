@@ -1200,8 +1200,9 @@ pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
 /// request, so no plane is lent one, on a route whose chain never read it as on one that did. Additive for the
 /// process, like the stated kinds (`port_routes`): a carrier is never withdrawn, so a reload that drops an instance
 /// keeps withholding its carrier (closed, never open). Read lock-free on every lent field.
-static DECLARED_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Box<[Box<str>]>>> =
-    std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(Box::default()));
+static DECLARED_CARRIERS: std::sync::LazyLock<
+    arc_swap::ArcSwap<std::collections::HashSet<Box<str>>>,
+> = std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(std::collections::HashSet::new()));
 
 /// Declare the credential carriers of one admitted auth instance (its `D_CRED_HEADER*`), before any route is
 /// served under the generation that admits it. A name that is not a header field name declares nothing.
@@ -1217,13 +1218,9 @@ pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
     }
     drop(known);
     DECLARED_CARRIERS.rcu(|known| {
-        let mut grown: Vec<Box<str>> = known.iter().cloned().collect();
-        for name in &named {
-            if !grown.contains(name) {
-                grown.push(name.clone());
-            }
-        }
-        grown.into_boxed_slice()
+        let mut grown: std::collections::HashSet<Box<str>> = known.iter().cloned().collect();
+        grown.extend(named.iter().cloned());
+        grown
     });
 }
 
@@ -1252,10 +1249,8 @@ pub fn is_client_credential(name: &str) -> bool {
     CLIENT_CREDENTIAL_FIELDS
         .iter()
         .any(|field| field.eq_ignore_ascii_case(name))
-        || DECLARED_CARRIERS
-            .load()
-            .iter()
-            .any(|carrier| carrier.eq_ignore_ascii_case(name))
+        || http::HeaderName::from_bytes(name.as_bytes())
+            .is_ok_and(|carrier| DECLARED_CARRIERS.load().contains(carrier.as_str()))
 }
 
 /// Where a request's method, target and header fields live (see [`HttpIn`]).

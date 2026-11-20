@@ -116,6 +116,8 @@ pub struct NativeDataRoute {
     cost: Arc<crate::cost::CostModel>,
     /// The carriers every request on this route withholds from the plane ([`withheld_carriers`]).
     withheld: Arc<[Box<str>]>,
+    /// The same carriers, to ask by name in any case.
+    withheld_names: super::native_chain::HeaderNames,
     /// The audience the route's plane is bound to (its `canonical_uri`): a bearer that states an
     /// audience must state this one.
     audience: Option<Arc<str>>,
@@ -517,6 +519,9 @@ impl NativeDataRoute {
             binding,
             owners,
             cost: Arc::clone(&app.cost),
+            withheld_names: super::native_chain::HeaderNames::of(
+                withheld.iter().map(|carrier| &**carrier),
+            ),
             withheld,
             audience: seat.audience.as_deref().map(Arc::from),
             public_url: seat.public_url().map(Arc::from),
@@ -752,10 +757,7 @@ impl NativeDataRoute {
                 TicketPresented::Ticket(_)
                     if snapshot.headers().any(|(name, _)| {
                         !name.eq_ignore_ascii_case("authorization")
-                            && self
-                                .withheld
-                                .iter()
-                                .any(|carrier| carrier.eq_ignore_ascii_case(name))
+                            && self.withheld_names.contains(name)
                     }) =>
                 {
                     tracing::info!(reason = TicketRefused::Ambiguous.reason(), "ticket refused");
@@ -999,20 +1001,14 @@ pub(crate) fn refuse_foreign_audience(
 /// D_ROUTE_CRED_HEADER. Built once when the route is bound and kept by the route's completion (released
 /// with its slot); every request on the route withholds exactly these from the plane.
 pub fn withheld_carriers(chain: &NativeChain, cred_header: Option<&str>) -> Arc<[Box<str>]> {
-    let mut carriers: Vec<Box<str>> = Vec::new();
-    for name in std::iter::once("authorization")
+    let mut seen = super::native_chain::HeaderNames::default();
+    std::iter::once("authorization")
         .chain(chain.carriers())
         .chain(chain.key_carriers())
         .chain(cred_header)
-    {
-        if !carriers
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(name))
-        {
-            carriers.push(name.to_ascii_lowercase().into_boxed_str());
-        }
-    }
-    carriers.into()
+        .filter(|name| seen.insert(name))
+        .map(|name| name.to_ascii_lowercase().into_boxed_str())
+        .collect()
 }
 
 /// The restrictive scan of every credential carrier a native route reads (`authorization`, the

@@ -183,6 +183,13 @@ pub struct RequestRoutes {
     /// The section pools, in `section_pools` order, each with its members' qualified names
     /// (index for index with the pool's `members`).
     section_lanes: Vec<WalkLanes>,
+    /// Each registered member's operator name with its place in the registration walk, the first
+    /// of a name held twice.
+    member_at: BTreeMap<String, usize>,
+    /// Whether the catalog or the registration walk holds a member to route to.
+    seat_walks_member: bool,
+    /// Whether a section pool holds a member to route to.
+    section_walks_member: bool,
 }
 impl RequestRoutes {
     pub fn new(
@@ -223,6 +230,17 @@ impl RequestRoutes {
             .map_or_else(Vec::new, |(_, lanes)| {
                 lanes.iter().map(|lane| Arc::from([lane.clone()])).collect()
             });
+        let mut member_at = BTreeMap::new();
+        for (at, member) in registration
+            .iter()
+            .flat_map(|seat| seat.members.iter())
+            .enumerate()
+        {
+            member_at.entry(member.upstream.to_string()).or_insert(at);
+        }
+        let held = |lanes: &Arc<[Text]>| !lanes.is_empty();
+        let seat_walks_member = catalog_lanes.iter().any(|(_, lanes)| held(lanes))
+            || registration_lanes.iter().any(|(_, lanes)| held(lanes));
         Ok(Self {
             identity: Arc::new(()),
             instance: instance.into(),
@@ -235,6 +253,9 @@ impl RequestRoutes {
             registration_lanes,
             member_lanes,
             section_lanes: Vec::new(),
+            member_at,
+            seat_walks_member,
+            section_walks_member: false,
         })
     }
 
@@ -258,11 +279,8 @@ impl RequestRoutes {
         if self.section_pools.contains_key(name) {
             return Some(Held::Section);
         }
-        registration?
-            .members
-            .iter()
-            .position(|member| &*member.upstream == name)
-            .map(Held::Member)
+        registration?;
+        self.member_at.get(name).copied().map(Held::Member)
     }
 
     /// The key's grants with the walk resolved for `domain` as that walk reaches it: a member
@@ -300,36 +318,31 @@ impl RequestRoutes {
     /// routes (a member group gated on its members, R5, is listed when any member is granted).
     #[must_use]
     pub fn listed_for(&self, key: &VirtualKey) -> Vec<String> {
-        let mut names: Vec<String> = Vec::new();
-        if let Some(catalog) = &self.catalog {
-            names.extend(
-                catalog
-                    .pools()
-                    .values()
-                    .map(|pool| catalog_name(&pool.kind))
-                    .filter(|name| self.key_admits(key, name))
-                    .map(str::to_owned),
-            );
-        }
-        if let Some(registration) = &self.registration {
-            if self.key_admits(key, &registration.pool) {
-                names.push(registration.pool.clone());
-            }
-            names.extend(
-                registration
-                    .members
-                    .iter()
-                    .map(|member| &*member.upstream)
-                    .filter(|name| self.key_admits(key, name))
-                    .map(str::to_owned),
-            );
-        }
-        names.extend(
-            self.section_pools
-                .keys()
-                .filter(|name| self.section_pool_admits(key, None, name))
-                .cloned(),
-        );
+        let catalog = self
+            .catalog
+            .iter()
+            .flat_map(|catalog| catalog.pools().values())
+            .map(|pool| catalog_name(&pool.kind))
+            .filter(|name| self.key_admits(key, name))
+            .map(str::to_owned);
+        let registration = self.registration.iter().flat_map(|registration| {
+            let pool = self
+                .key_admits(key, &registration.pool)
+                .then(|| registration.pool.clone());
+            let members = registration
+                .members
+                .iter()
+                .map(|member| &*member.upstream)
+                .filter(move |name| self.key_admits(key, name))
+                .map(str::to_owned);
+            pool.into_iter().chain(members)
+        });
+        let sections = self
+            .section_pools
+            .keys()
+            .filter(|name| self.section_pool_admits(key, None, name))
+            .cloned();
+        let mut names: Vec<String> = catalog.chain(registration).chain(sections).collect();
         names.sort();
         names.dedup();
         names
@@ -340,10 +353,7 @@ impl RequestRoutes {
     /// catalog its declared members feed).
     #[must_use]
     pub fn walks_any_member(&self) -> bool {
-        let held = |lanes: &Arc<[Text]>| !lanes.is_empty();
-        self.catalog_lanes.iter().any(|(_, lanes)| held(lanes))
-            || self.registration_lanes.iter().any(|(_, lanes)| held(lanes))
-            || self.section_lanes.iter().any(|(_, lanes)| held(lanes))
+        self.seat_walks_member || self.section_walks_member
     }
 
     /// Whether `key` may use the operator domain `name` (K2). A declared kind checks the

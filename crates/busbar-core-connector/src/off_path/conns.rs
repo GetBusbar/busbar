@@ -213,6 +213,14 @@ impl crate::conns::Connector {
         carriers: Vec<crate::native_dial::NativeCarrier>,
         storage: busbar_contract::storage::StorageSource,
     ) -> Result<(), String> {
+        // The first instance assigned a carrier serves it.
+        let carriers =
+            carriers
+                .into_iter()
+                .fold(std::collections::BTreeMap::new(), |mut held, one| {
+                    held.entry(one.carrier).or_insert(one);
+                    held
+                });
         self.native
             .set(crate::conns::native_conns::Natives { carriers, storage })
             .map_err(|_| "the native carriers are set once, at boot".to_owned())

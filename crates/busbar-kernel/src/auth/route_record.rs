@@ -349,7 +349,6 @@ fn tchar(byte: u8) -> bool {
 /// challenge is sent on the one 401, to a caller that presented nothing as to one whose credential
 /// failed, so it may state neither.
 fn states_a_check(challenge: &str) -> bool {
-    const NAMES: [&str; 3] = ["error", "error_description", "error_uri"];
     let bytes = challenge.as_bytes();
     let (mut quoted, mut escaped, mut in_token) = (false, false, false);
     let mut token: Option<(usize, usize)> = None;
@@ -376,7 +375,10 @@ fn states_a_check(challenge: &str) -> bool {
             b'=' => {
                 if let Some((start, end)) = token.take() {
                     let name = &challenge[start..end];
-                    if NAMES.iter().any(|known| name.eq_ignore_ascii_case(known)) {
+                    if name.eq_ignore_ascii_case("error")
+                        || name.eq_ignore_ascii_case("error_description")
+                        || name.eq_ignore_ascii_case("error_uri")
+                    {
                         return true;
                     }
                 }
@@ -424,12 +426,11 @@ impl RouteRecord {
         if self.scope.is_none() && !self.scope_stated {
             return Err(RecordRefused::ScopeNotStated);
         }
-        let mut seen: Vec<&str> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for kind in self.scope.kinds() {
-            if !plain_kind(kind) || seen.contains(&kind) {
+            if !plain_kind(kind) || !seen.insert(kind) {
                 return Err(RecordRefused::Kind(kind.into()));
             }
-            seen.push(kind);
         }
         // Operator and admin go together, alone, and carry neither scope kind nor money.
         if who.has(Who::OPERATOR) != (self.class == RouteClass::Admin) {
@@ -613,10 +614,10 @@ pub mod wire {
 
     /// The body of a `D_ROUTE_ADMISSION` item.
     pub fn encode_admission(item: &AdmissionItem<'_>) -> Vec<u8> {
-        let mut body = Vec::with_capacity(ADMISSION_FIXED + item.walk_kind.len());
-        for word in [item.route, item.scope, item.money, item.callers] {
-            body.extend_from_slice(&word.to_le_bytes());
-        }
+        let mut body = [item.route, item.scope, item.money, item.callers]
+            .map(u32::to_le_bytes)
+            .concat();
+        body.reserve(item.walk_kind.len());
         body.extend_from_slice(item.walk_kind.as_bytes());
         body
     }

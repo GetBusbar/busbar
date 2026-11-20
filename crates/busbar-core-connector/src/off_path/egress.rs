@@ -446,7 +446,7 @@ pub(crate) mod guard {
     /// addresses the listeners are bound to, built once per configuration commit.
     pub fn own_node(ports: &[u16], bound: &[IpAddr]) -> crate::guard::OwnNode {
         let mut node = crate::guard::OwnNode::default();
-        node.ports.extend_from_slice(ports);
+        node.ports.extend(ports.iter().copied());
         node.ips.extend(bound.iter().copied().map(canonical));
         node
     }

@@ -45,40 +45,37 @@ fn export_image(
 /// the instance's own and are judged by its open, as for every other kind.
 fn probed(instance: &str, described: &busbar_plugin_loader::instance::Described) -> Probed {
     use busbar_plugin_abi::kinds::export::export::{tag, RecorderRec};
-    let mut problems = Vec::new();
     let streams = described
         .items
         .iter()
         .find(|(t, _)| *t == tag::D_STREAMS)
         .map(|(_, body)| body.clone())
         .unwrap_or_default();
-    let recorder = described
+    let declared = described
         .items
         .iter()
         .find(|(t, _)| *t == tag::D_RECORDER)
-        .and_then(|(t, body)| {
+        .map(|(t, body)| -> Result<busbar_contract::export_calls::RecorderRequirements, String> {
             let rec = busbar_plugin_abi::records::Rec { tag: *t, body };
-            let needs = match rec.pod::<RecorderRec>() {
-                Ok(needs) => needs,
-                Err(e) => {
-                    problems.push(format!("export.{instance}: the exporter's recorder declaration: {e:?}"));
-                    return None;
-                }
-            };
+            let needs = rec.pod::<RecorderRec>().map_err(|e| {
+                format!("export.{instance}: the exporter's recorder declaration: {e:?}")
+            })?;
             match usize::try_from(needs.key_gauge_limit) {
-                Ok(key_gauge_limit) => Some(busbar_contract::export_calls::RecorderRequirements {
+                Ok(key_gauge_limit) => Ok(busbar_contract::export_calls::RecorderRequirements {
                     retention_seconds: needs.retention_s,
                     key_gauge_limit,
                 }),
-                Err(_) => {
-                    problems.push(format!(
-                        "export.{instance}: the exporter's recorder key_gauge_limit {} does not fit this host",
-                        needs.key_gauge_limit
-                    ));
-                    None
-                }
+                Err(_) => Err(format!(
+                    "export.{instance}: the exporter's recorder key_gauge_limit {} does not fit this host",
+                    needs.key_gauge_limit
+                )),
             }
         });
+    let (recorder, problems) = match declared {
+        None => (None, Vec::new()),
+        Some(Ok(requirements)) => (Some(requirements), Vec::new()),
+        Some(Err(problem)) => (None, vec![problem]),
+    };
     (Some(streams), problems, recorder)
 }
 

@@ -70,6 +70,7 @@ pub(crate) fn declared(sha256_hex: &str, wanted: u16) -> Vec<String> {
 /// The `.`-joined settings path an RFC 6901 pointer names (`/hosts/*/password` -> `hosts.*.password`),
 /// the form a Statement's slots take. `None` for the whole document, an empty token or a token holding
 /// a `.`, which no settings path can name: a reference there is not admitted by this answer.
+#[cold]
 fn settings_path(pointer: &str) -> Option<String> {
     let tokens = crate::upstream_paths::tokens(pointer)?;
     (!tokens.is_empty() && tokens.iter().all(|t| !t.is_empty() && !t.contains('.')))

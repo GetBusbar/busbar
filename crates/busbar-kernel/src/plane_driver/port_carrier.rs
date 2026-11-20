@@ -338,12 +338,12 @@ impl CarrierSession {
                 if held.is_empty() {
                     return std::future::pending::<Event>().await;
                 }
-                let mut futures: Vec<BoxFut<'_, (u32, Option<ChannelMsg>)>> =
-                    Vec::with_capacity(held.len());
-                for (exchange, channel) in held.iter_mut() {
+                let futures = held.iter_mut().map(|(exchange, channel)| {
                     let exchange = *exchange;
-                    futures.push(Box::pin(async move { (exchange, channel.recv().await) }));
-                }
+                    let waiting: BoxFut<'_, (u32, Option<ChannelMsg>)> =
+                        Box::pin(async move { (exchange, channel.recv().await) });
+                    waiting
+                });
                 let ((exchange, message), _, _) = futures::future::select_all(futures).await;
                 Event::Channel(exchange, message)
             };

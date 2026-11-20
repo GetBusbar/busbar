@@ -16,7 +16,7 @@
 //!   repeats the 30-day expiry warning once a day, and warns when an anchor file changed on disk.
 
 use std::borrow::Cow;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
@@ -74,6 +74,81 @@ impl Matcher {
             }
             (Self::Net(net, len), Dialled::Ip(ip)) => covers(*net, *len, *ip),
             _ => false,
+        }
+    }
+}
+
+/// The TLS entries that carry a client identity, by what each matches: exact names, `*.domain`
+/// suffixes (with their leading dot) and CIDRs (masked, by prefix length). It answers what
+/// [`Matcher::matches`] answers over those entries, without a walk of them.
+#[derive(Debug, Default)]
+pub(crate) struct IdentityIndex {
+    hosts: HashSet<String>,
+    under: HashSet<String>,
+    nets: HashSet<(IpAddr, u8)>,
+}
+
+impl IdentityIndex {
+    /// The index of the encrypted entries of `entries` that hold an identity.
+    pub(crate) fn of(entries: &[Entry]) -> Self {
+        let mut index = Self::default();
+        for entry in entries {
+            if entry.plaintext || entry.identity.is_none() {
+                continue;
+            }
+            match &entry.matcher {
+                Matcher::Host(name) => {
+                    index.hosts.insert(name.clone());
+                }
+                Matcher::Under(domain) => {
+                    index.under.insert(domain.clone());
+                }
+                Matcher::Net(net, len) => {
+                    index.nets.insert((masked(*net, *len), *len));
+                }
+            }
+        }
+        index
+    }
+
+    /// Whether an indexed entry matches `host`.
+    fn matches(&self, host: &Dialled<'_>) -> bool {
+        match host {
+            Dialled::Name(name) => {
+                let mut buf = [0u8; NAME_MAX];
+                lowered(&mut buf, name).is_some_and(|name| {
+                    self.hosts.contains(name)
+                        || name
+                            .match_indices('.')
+                            .any(|(at, _)| self.under.contains(&name[at..]))
+                })
+            }
+            Dialled::Ip(ip) => {
+                let bits = if ip.is_ipv4() { 32 } else { 128 };
+                (0..=bits).any(|len| self.nets.contains(&(masked(*ip, len), len)))
+            }
+        }
+    }
+}
+
+/// `ip` with all but its first `len` bits cleared.
+fn masked(ip: IpAddr, len: u8) -> IpAddr {
+    match ip {
+        IpAddr::V4(a) => {
+            let mask = if len == 0 {
+                0
+            } else {
+                u32::MAX << (32 - u32::from(len))
+            };
+            IpAddr::V4(Ipv4Addr::from(u32::from(a) & mask))
+        }
+        IpAddr::V6(a) => {
+            let mask = if len == 0 {
+                0
+            } else {
+                u128::MAX << (128 - u32::from(len))
+            };
+            IpAddr::V6(Ipv6Addr::from(u128::from(a) & mask))
         }
     }
 }
@@ -184,6 +259,8 @@ pub struct TrustStore {
     pub(crate) plain_names: HashSet<String>,
     /// The exact IPs plaintext is admitted to (an index of the plaintext entries).
     pub(crate) plain_ips: HashSet<IpAddr>,
+    /// The TLS entries that carry a client identity, indexed by what they match.
+    pub(crate) identity: IdentityIndex,
     pub(crate) withdrawn: RwLock<HashSet<[u8; 32]>>,
     pub(crate) generation: std::sync::atomic::AtomicU64,
     pub(crate) cache: Mutex<ConfigCache>,
@@ -210,11 +287,7 @@ impl TrustStore {
     /// Whether operator policy supplies a client identity to this logical destination.
     #[must_use]
     pub fn has_client_identity(&self, host: &str) -> bool {
-        dialled(host).is_some_and(|host| {
-            self.entries.iter().any(|entry| {
-                !entry.plaintext && entry.matcher.matches(&host) && entry.identity.is_some()
-            })
-        })
+        dialled(host).is_some_and(|host| self.identity.matches(&host))
     }
 
     /// Whether the deployment wrote nothing: dials use the connector's bundled-roots config, so

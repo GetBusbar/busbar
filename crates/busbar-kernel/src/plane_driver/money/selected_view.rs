@@ -200,15 +200,19 @@ impl UsageFold {
             .ok()?
             .project()
             .ok()?;
-        let mut counts = Vec::new();
-        let mut by_class = BTreeMap::<u32, Option<Count>>::new();
-        for partition in projection.partitions {
-            for (class, count) in partition.billed_counts() {
+        let counts = projection
+            .partitions
+            .into_iter()
+            .flat_map(|partition| partition.billed_counts())
+            .map(|(class, count)| {
                 let class = u32::try_from(classes.iter().position(|name| *name == class)?).ok()?;
-                counts.push((class, count));
-                let sum = by_class.entry(class).or_insert(Some(Count::ZERO));
-                *sum = sum.and_then(|held| held.checked_add(count).ok());
-            }
+                Some((class, count))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut by_class = BTreeMap::<u32, Option<Count>>::new();
+        for &(class, count) in &counts {
+            let sum = by_class.entry(class).or_insert(Some(Count::ZERO));
+            *sum = sum.and_then(|held| held.checked_add(count).ok());
         }
         Some(Self { counts, by_class })
     }

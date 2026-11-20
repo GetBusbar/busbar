@@ -125,7 +125,9 @@ pub(crate) struct Node {
     /// The money seams of the native serving generations, held weakly: what the exit walk reads
     /// for its open-units report (SHUTDOWN-HANG F4). A generation that a reload replaced stays
     /// listed while one of its units is still open and drops out when its seam is destroyed.
-    native_money: Mutex<Vec<std::sync::Weak<busbar_kernel::plane_driver::PlaneMoney>>>,
+    native_money: Mutex<
+        std::collections::BTreeMap<usize, std::sync::Weak<busbar_kernel::plane_driver::PlaneMoney>>,
+    >,
 
     /// The clock a unit's arrival is read from: once, at the door, and every window it is
     /// admitted and billed in is the one that reading names.
@@ -189,7 +191,7 @@ impl Node {
             next_key: Arc::default(),
             lost: Arc::new(RetainedBook(Mutex::new(Self::fixture_terminal_book()))),
             mono: AtomicU64::new(0),
-            native_money: Mutex::new(Vec::new()),
+            native_money: Mutex::new(std::collections::BTreeMap::new()),
             clock: Arc::new(busbar_kernel::WallClock),
             cards: Arc::new(|| crate::root::kernel::ROOT_CARD.pin()),
         }
@@ -495,7 +497,6 @@ impl Node {
         // the next flush, and nothing of this pull is settled. A line is never dropped, so a later
         // commit can never settle the waiter of a line it does not hold.
         let mut refused = false;
-        let mut unstaged = Vec::new();
         {
             let mut held = book
                 .lock()
@@ -513,7 +514,7 @@ impl Node {
             }
             for (core, inputs) in std::mem::take(&mut pulled.lines) {
                 if refused {
-                    unstaged.push((core, inputs));
+                    pulled.lines.push((core, inputs));
                     continue;
                 }
                 let prepared = held.prepare_line(inputs);
@@ -537,8 +538,7 @@ impl Node {
         }
         let flushed = journal.flush().await;
         if refused || !pulled.refusals.is_empty() {
-            let kept = pulled.kept.len() + unstaged.len();
-            pulled.lines = unstaged;
+            let kept = pulled.kept.len() + pulled.lines.len();
             self.cores.carry(pulled);
             return Err(format!(
                 "audit staging refused ({kept} lines kept for the next flush)"

@@ -333,36 +333,41 @@ fn refuse_conflicts<'a>(mounted: impl Iterator<Item = &'a Mounted>) -> Result<()
 
 /// Whether two distinct route patterns collide in the router's path tree (see [`refuse_conflicts`]).
 fn patterns_conflict(a: &str, b: &str) -> bool {
-    enum Seg {
-        Literal(String),
+    enum Seg<'a> {
+        Literal(&'a str),
         Param,
         CatchAll,
     }
-    /// One segment with every `{name}` inside it written `{}`, as the router keys it.
-    fn seg(s: &str) -> Seg {
+    /// The characters of one segment with every `{name}` inside it written `{}`, as the router keys it.
+    fn normalized(s: &str) -> impl Iterator<Item = char> + '_ {
+        let mut rest = s;
+        let mut pending = None;
+        std::iter::from_fn(move || {
+            if let Some(c) = pending.take() {
+                return Some(c);
+            }
+            let mut chars = rest.chars();
+            let c = chars.next()?;
+            if c == '{' {
+                if let Some(close) = rest.find('}') {
+                    pending = Some('}');
+                    rest = &rest[close + 1..];
+                    return Some('{');
+                }
+            }
+            rest = chars.as_str();
+            Some(c)
+        })
+    }
+    /// One segment: a catch-all, a lone parameter, or a literal (compared as the router keys it).
+    fn seg(s: &str) -> Seg<'_> {
         if s.starts_with("{*") && s.ends_with('}') {
             return Seg::CatchAll;
         }
-        let mut normal = String::with_capacity(s.len());
-        let mut rest = s;
-        while let Some(open) = rest.find('{') {
-            normal.push_str(&rest[..open]);
-            match rest[open..].find('}') {
-                Some(close) => {
-                    normal.push_str("{}");
-                    rest = &rest[open + close + 1..];
-                }
-                None => {
-                    rest = &rest[open..];
-                    break;
-                }
-            }
-        }
-        normal.push_str(rest);
-        if normal == "{}" {
+        if normalized(s).eq("{}".chars()) {
             Seg::Param
         } else {
-            Seg::Literal(normal)
+            Seg::Literal(s)
         }
     }
     let (mut x, mut y) = (a.split('/'), b.split('/'));
@@ -370,7 +375,7 @@ fn patterns_conflict(a: &str, b: &str) -> bool {
         match (x.next(), y.next()) {
             (Some(p), Some(q)) => match (seg(p), seg(q)) {
                 (Seg::Literal(p), Seg::Literal(q)) => {
-                    if p != q {
+                    if normalized(p).ne(normalized(q)) {
                         return false;
                     }
                 }
@@ -403,12 +408,12 @@ fn declared_rates(
         .fold(0, |bits, verb| bits | method_bit(verb));
     let fragment =
         openapi.and_then(|text| busbar_contract::json::parse_value(text.as_bytes()).ok());
-    let mut rates: Vec<AdminRate> = Vec::new();
+    let mut rates = std::collections::BTreeMap::<u32, u32>::new();
     let Some(paths) = fragment
         .as_ref()
         .and_then(busbar_contract::json::Value::as_object)
     else {
-        return Ok(rates);
+        return Ok(Vec::new());
     };
     for (pattern, item) in paths {
         let Some(item) = item.as_object() else {
@@ -429,17 +434,17 @@ fn declared_rates(
                 .iter()
                 .find(|m| &*m.pattern == pattern && m.methods & bit != 0)
                 .ok_or_else(refused)?;
-            match rates.iter_mut().find(|rate| rate.route == route.route) {
-                Some(rate) => rate.methods |= bit,
-                None => rates.push(AdminRate {
-                    route: route.route,
-                    methods: bit,
-                    class: MutationClass::Config,
-                }),
-            }
+            *rates.entry(route.route).or_default() |= bit;
         }
     }
-    Ok(rates)
+    Ok(rates
+        .into_iter()
+        .map(|(route, methods)| AdminRate {
+            route,
+            methods,
+            class: MutationClass::Config,
+        })
+        .collect())
 }
 
 /// The scope kinds the records of every plane mounted in this process state (their walk kind and
@@ -501,23 +506,23 @@ pub fn declare_described_kinds(
     admissions: &[wire::AdmissionItem<'_>],
     checked: &[Box<str>],
 ) {
-    let mut records = Vec::with_capacity(routes.len());
-    for route in routes {
-        let Some(admission) = admissions.iter().find(|item| item.route == route.route) else {
-            return;
-        };
-        let Some(record) = RouteRecord::from_wire(
-            route.flags,
-            route.auth,
-            route.cred_header.as_deref(),
-            &route.resource_kinds,
-            admission,
-            None,
-        ) else {
-            return;
-        };
-        records.push(record);
-    }
+    let Some(records) = routes
+        .iter()
+        .map(|route| {
+            let admission = admissions.iter().find(|item| item.route == route.route)?;
+            RouteRecord::from_wire(
+                route.flags,
+                route.auth,
+                route.cred_header.as_deref(),
+                &route.resource_kinds,
+                admission,
+                None,
+            )
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
     declare_kinds(records.iter());
     declare_checked_kinds(checked);
     if let Some(term) = root_term {

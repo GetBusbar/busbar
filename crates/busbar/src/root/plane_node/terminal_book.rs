@@ -72,9 +72,7 @@ impl Partition {
             "pinned allocation cohort changed"
         );
         // The new allocation and old allocation remain charged during movement.
-        for entry in self.entries.drain(..) {
-            replacement.push(entry);
-        }
+        replacement.append(&mut self.entries);
         let old = std::mem::replace(&mut self.entries, replacement);
         drop(old);
         self.credit = Some(credit);

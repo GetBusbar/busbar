@@ -259,6 +259,8 @@ struct Pending {
     state: tokio::sync::Mutex<PendingState>,
     request: Arc<scoped::Request>,
     addresses: Vec<(String, Vec<u8>)>,
+    /// Its place in the submission order.
+    seq: u64,
 }
 
 #[derive(Default)]
@@ -300,7 +302,10 @@ impl Drop for ClaimLease<'_> {
 
 pub(crate) struct Shared {
     pub(crate) store: Arc<ScopedStore>,
-    pending: Mutex<Vec<Arc<Pending>>>,
+    /// The submissions not yet decided, by each (schema, key or prefix) they address.
+    pending: Mutex<BTreeMap<(String, Vec<u8>), BTreeMap<u64, Arc<Pending>>>>,
+    /// The submission order: the number each submission is held under.
+    submitted: std::sync::atomic::AtomicU64,
     claims: ClaimEntries,
 }
 
@@ -308,7 +313,8 @@ impl Shared {
     pub(crate) fn new(store: Arc<ScopedStore>) -> Self {
         Self {
             store,
-            pending: Mutex::new(Vec::new()),
+            pending: Mutex::new(BTreeMap::new()),
+            submitted: std::sync::atomic::AtomicU64::new(0),
             claims: Mutex::new(BTreeMap::new()),
         }
     }
@@ -371,11 +377,18 @@ impl Shared {
             state: tokio::sync::Mutex::new(PendingState::default()),
             request,
             addresses,
+            seq: self
+                .submitted
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         });
-        self.pending
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(pending.clone());
+        {
+            let mut held = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+            for address in &pending.addresses {
+                held.entry(address.clone())
+                    .or_default()
+                    .insert(pending.seq, pending.clone());
+            }
+        }
         self.submit_pending(pending).await
     }
 
@@ -398,29 +411,38 @@ impl Shared {
             scoped::Outcome::Busy(None) => {}
             _ => {
                 state.decision = Self::decision(outcome).ok();
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .retain(|p| !Arc::ptr_eq(p, &pending));
+                let mut held = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+                for address in &pending.addresses {
+                    if let Some(waiting) = held.get_mut(address) {
+                        waiting.remove(&pending.seq);
+                        if waiting.is_empty() {
+                            held.remove(address);
+                        }
+                    }
+                }
             }
         }
         Self::decision(outcome)
     }
 
     async fn settle(&self, schema: &str, key: Option<&[u8]>) -> Result<(), StorageError> {
-        let pending: Vec<_> = self
-            .pending
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .filter(|p| {
-                p.addresses
-                    .iter()
-                    .any(|(s, k)| s == schema && key.is_none_or(|key| k == key))
-            })
-            .cloned()
-            .collect();
-        for pending in pending {
+        // In submission order. One key: its own entry. Every key of the schema: the entries from the
+        // schema's first address on, while the schema holds. A submission addressing several of them
+        // is settled once.
+        let pending: BTreeMap<u64, Arc<Pending>> = {
+            let held = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+            let from = (
+                schema.to_owned(),
+                key.map(<[u8]>::to_vec).unwrap_or_default(),
+            );
+            let due: BTreeMap<u64, Arc<Pending>> = held
+                .range(from..)
+                .take_while(|((s, k), _)| s == schema && key.is_none_or(|key| k.as_slice() == key))
+                .flat_map(|(_, waiting)| waiting.iter().map(|(seq, p)| (*seq, p.clone())))
+                .collect();
+            due
+        };
+        for pending in pending.into_values() {
             self.submit_pending(pending).await?;
         }
         Ok(())
