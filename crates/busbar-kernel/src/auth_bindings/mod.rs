@@ -243,14 +243,18 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
                     .or_default()
                     .insert(m.plane);
             }
-            ProviderAuth::Style(_) | ProviderAuth::Instance(_)
-                if style_word(p.auth, plan.styles, plan.operator).is_some() =>
-            {
+            ProviderAuth::Style(_) => {
                 styled.insert(p.name);
                 out.by_attempt
                     .insert(attempt, format!("{}-outbound", p.name).into());
             }
-            ProviderAuth::Style(_) => {}
+            // A deployment `auth` that names no authored instance but a declared style word is that
+            // style (docs/configuration.md, "Per-provider deployment overrides").
+            ProviderAuth::Instance(_) if style_word(p.auth, plan.styles, plan.operator).is_some() => {
+                styled.insert(p.name);
+                out.by_attempt
+                    .insert(attempt, format!("{}-outbound", p.name).into());
+            }
             ProviderAuth::Instance(name) => {
                 out.by_attempt.insert(attempt, name.into());
                 let (Some(op), Some(row)) =
