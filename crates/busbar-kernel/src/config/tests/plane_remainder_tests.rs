@@ -268,7 +268,7 @@ fn a_plane_entry_named_after_a_reserved_key_is_refused_at_its_position() {
         assert_eq!(
             err.to_string(),
             format!(
-                "tools.{key}: {} at line 6 column 5",
+                "tools.{key}: {} at line 5 column 5",
                 reserved_name_refusal("tools", "card thing", key)
             )
         );
