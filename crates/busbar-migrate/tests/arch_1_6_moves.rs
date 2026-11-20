@@ -764,12 +764,11 @@ fn unknown_legacy_column_refused() {
     assert!(store.written.borrow().is_empty(), "nothing written");
 }
 
-// GS-3 (DESIGN-REFINE GRANT-SCOPE): no 1.5.5 key or binding changes what it can reach. Proven at tag
-// v1.5.5 (`crates/api/src/store.rs` `VirtualKey::scope_allowed`, pinned by
-// `scope_allowed_cross_kind_is_fail_closed`): an explicit list is exhaustive ACROSS ALL KINDS, so a
-// pool-restricted key or binding reached no other kind (and the only judged kind was `pool`,
-// `governance/mod.rs:804`). Every other kind is one 1.5.5 refused, so the upgrade writes no
-// `allowed_<kind>s: ["*"]` for any: a wildcard would widen access.
+// KEY ACCESS = DENY BY DEFAULT (owner, ARCH-DECISIONS.md §7): in 1.6.0 a key or binding with no
+// `allowed_*` reaches nothing. 1.5.5 had only the LLM plane, and there an omitted `allowed_pools` was
+// every pool (v1.5.5 `crates/api/src/store.rs` `scope_allowed`: `None` = all). So the upgrade keeps
+// every 1.5.5 grant's reach: a stated `allowed_pools` is kept exactly; an omitted one becomes
+// `allowed_pools: ["*"]`, with one warning line; nothing is written for any other kind.
 
 const BINDINGS: &str = "\
 listen: 0.0.0.0:8080
@@ -797,54 +796,51 @@ fn grant_members<'v>(doc: &'v Value, role: &str) -> Vec<&'v str> {
         .unwrap_or_default()
 }
 
-#[test]
-fn scoped_binding_keeps_1_5_5_reach() {
+fn planned_bindings() -> (Value, Vec<String>) {
     let dir = Dir::new();
     let path = dir.deployment(BINDINGS);
     let facts = declared(&LEGACY);
     let planned = plan(&Inputs::new(&path, &facts, &accept)).expect("plans");
-    let doc: Value = yaml::from_str(planned.planned()).expect("parses");
+    (
+        yaml::from_str(planned.planned()).expect("parses"),
+        planned.report().to_vec(),
+    )
+}
+
+#[test]
+fn scoped_binding_keeps_1_5_5_reach() {
+    let (doc, _) = planned_bindings();
+    assert_eq!(grant_members(&doc, "dev"), ["allowed_pools"], "no kind widened");
     assert_eq!(
-        grant_members(&doc, "dev"),
-        ["allowed_pools"],
-        "no kind widened"
-    );
-    assert_eq!(
-        at(
-            &doc,
-            &["auth", "role_bindings", "sso", "dev", "allowed_pools"]
-        ),
+        at(&doc, &["auth", "role_bindings", "sso", "dev", "allowed_pools"]),
         Some(&yaml::from_str::<Value>("[fast]").unwrap())
     );
 }
 
+/// A 1.5.5 binding with no `allowed_pools` reached every pool; deny by default would leave it none.
 #[test]
-fn unscoped_untouched() {
-    let dir = Dir::new();
-    let path = dir.deployment(BINDINGS);
-    let facts = declared(&LEGACY);
-    let planned = plan(&Inputs::new(&path, &facts, &accept)).expect("plans");
-    let doc: Value = yaml::from_str(planned.planned()).expect("parses");
-    assert!(
-        grant_members(&doc, "ops").is_empty(),
-        "an unscoped binding stays unscoped"
+fn unscoped_binding_keeps_every_pool() {
+    let (doc, report) = planned_bindings();
+    assert_eq!(grant_members(&doc, "ops"), ["allowed_pools"], "pools only");
+    assert_eq!(
+        at(&doc, &["auth", "role_bindings", "sso", "ops", "allowed_pools"]),
+        Some(&yaml::from_str::<Value>("['*']").unwrap())
     );
+    let warned: Vec<&String> = report
+        .iter()
+        .filter(|line| line.contains("allowed_pools: [\"*\"]"))
+        .collect();
+    assert_eq!(warned.len(), 1, "one warning line: {report:?}");
+    assert!(warned[0].contains("sso.ops"), "{}", warned[0]);
 }
 
-/// A kind no installed plane declares at the migration boot is never written, on a binding or on a
-/// stored key; neither is any kind 1.5.5 refused (all but the one each grant lists).
+/// Only pools are written: no grant for any other kind, declared now or later.
 #[test]
 fn kind_absent_at_migration_not_written() {
-    let dir = Dir::new();
-    let path = dir.deployment(BINDINGS);
-    let mut facts = declared(&LEGACY);
-    facts.moves.terms.push("later".to_owned());
-    let planned = plan(&Inputs::new(&path, &facts, &accept)).expect("plans");
-    assert!(
-        !planned.planned().contains("[\"*\"]") && !planned.planned().contains("['*']"),
-        "no wildcard written:\n{}",
-        planned.planned()
-    );
+    let (doc, _) = planned_bindings();
+    for role in ["dev", "ops"] {
+        assert_eq!(grant_members(&doc, role), ["allowed_pools"], "{role}");
+    }
 }
 
 const KEY_NAMES: [&str; 12] = [
@@ -909,5 +905,9 @@ fn scoped_key_row_keeps_1_5_5_reach() {
         Some(vec![("pool".to_owned(), "fast".to_owned())]),
         "the pool list only: no other kind written"
     );
-    assert_eq!(keys["vk_open"], None, "an unscoped key stays unscoped");
+    assert_eq!(
+        keys["vk_open"],
+        Some(vec![("pool".to_owned(), "*".to_owned())]),
+        "a 1.5.5 key with no allowed_pools still reaches every pool (deny by default in 1.6.0)"
+    );
 }

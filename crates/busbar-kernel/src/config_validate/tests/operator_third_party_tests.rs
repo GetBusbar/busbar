@@ -48,27 +48,7 @@ fn errors_of(yaml: &str) -> Vec<String> {
 /// fresh child process of this test binary that runs only that test (`own_process`), never serialised,
 /// reset or relaxed. `name` is the test's own name inside this module.
 fn own_process(name: &str, walk: impl FnOnce()) {
-    const OWN_PROCESS: &str = "BUSBAR_OPERATOR_THIRD_PARTY_OWN_PROCESS";
-    let path = module_path!().split_once("::").map_or("", |(_, rest)| rest);
-    let full = format!("{path}::{name}");
-    if std::env::var_os(OWN_PROCESS).is_some_and(|child| *child == *full) {
-        walk();
-        return;
-    }
-    let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
-        .args(["--exact", &full, "--test-threads=1", "--nocapture"])
-        .env(OWN_PROCESS, &full)
-        .output()
-        .expect("run this test in its own process");
-    let (stdout, stderr) = (
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-    assert!(
-        out.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed"),
-        "{full} in its own process: {}\n{stdout}\n{stderr}",
-        out.status
-    );
+    super::own_process::own_process(module_path!(), name, walk);
 }
 
 #[test]
