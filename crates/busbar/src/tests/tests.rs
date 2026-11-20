@@ -1036,3 +1036,7 @@ fn stdio_selects_line_serving_through_mains_cli_path() {
 
 #[path = "openapi_evolution.rs"]
 mod openapi_evolution;
+
+/// DOCS160-GUARD: every docs term exists in what the 1.6.0 binary declares.
+#[path = "docs_terms.rs"]
+mod docs_terms;
