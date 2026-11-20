@@ -237,12 +237,13 @@ pub const RECORDER_SETTING: &str = "x-busbar-recorder";
 ///
 /// # Errors
 /// A mark on a setting that is not declared public, or a mark that is not a string.
-pub fn recorder_marks(schema: &serde_json::Value) -> Result<Vec<(String, String)>, String> {
+pub fn recorder_marks(schema: &crate::json::Value) -> Result<Vec<(String, String)>, String> {
+    use crate::json::{JsonContainerTrait as _, JsonValueTrait as _};
     let mut marks = Vec::new();
     let properties = schema
         .get("properties")
-        .and_then(serde_json::Value::as_object);
-    for (setting, property) in properties.into_iter().flatten() {
+        .and_then(crate::json::Value::as_object);
+    for (setting, property) in properties.into_iter().flat_map(|members| members.iter()) {
         let Some(mark) = property.get(RECORDER_SETTING) else {
             continue;
         };
@@ -251,14 +252,17 @@ pub fn recorder_marks(schema: &serde_json::Value) -> Result<Vec<(String, String)
                 "its settings schema: {RECORDER_SETTING} on '{setting}' is not a field name"
             ));
         };
-        if property.get(crate::settings_public::PUBLIC_MARK) != Some(&serde_json::Value::Bool(true))
+        if property
+            .get(crate::settings_public::PUBLIC_MARK)
+            .and_then(crate::json::Value::as_bool)
+            != Some(true)
         {
             return Err(format!(
                 "its settings schema: {RECORDER_SETTING} on '{setting}' marks a setting that is not \
                  declared public"
             ));
         }
-        marks.push((setting.clone(), field.to_owned()));
+        marks.push((setting.to_owned(), field.to_owned()));
     }
     Ok(marks)
 }
@@ -294,8 +298,9 @@ impl RecorderRequirements {
     pub fn with_settings(
         mut self,
         marks: &[(String, String)],
-        settings: &serde_json::Map<String, serde_json::Value>,
+        settings: &crate::json::Map,
     ) -> Result<Self, String> {
+        use crate::json::JsonValueTrait as _;
         for (setting, field) in marks {
             let Some(value) = settings.get(setting) else {
                 continue;

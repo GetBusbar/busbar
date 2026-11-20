@@ -80,6 +80,11 @@ impl CoreKey {
         self.authority.original_key()
     }
 
+    /// The token's expiry (`exp`, Unix seconds).
+    pub(crate) fn expires_at(&self) -> u64 {
+        self.authority.expires_at()
+    }
+
     /// The key as it stands now, re-judged with no verifier call: the token unexpired, its
     /// audience still the route's, its signer still this engine's, the key not revoked, not held,
     /// not expired, not rotated and not deleted. Disabled is a verified caller whose key the
@@ -302,7 +307,7 @@ pub(crate) async fn as_standing(
     chain: &NativeChain,
     audience: &str,
 ) -> Result<bool, DataRefused> {
-    let Some(issuer) = app.oauth_as.as_ref() else {
+    let Some(issuer) = app.issuer.as_ref() else {
         return Ok(false);
     };
     if chain.is_open() {

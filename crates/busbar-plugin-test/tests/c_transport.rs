@@ -257,9 +257,8 @@ fn transport_setting_validation() {
     use busbar_kernel::config::{deploy_from_yaml_str, resolve, Grammar};
     use busbar_plugin_abi::host_side::caller::Accept;
     let deploy = |block: &str| {
-        let yaml = format!(
-            "providers: {{}}\nmodels: {{}}\nstore:\n  module: postgres\n  insecure_transport: {block}\n"
-        );
+        let yaml =
+            format!("providers: {{}}\nstore:\n  module: postgres\n  insecure_transport: {block}\n");
         deploy_from_yaml_str(&yaml, &Grammar::empty())
             .unwrap_or_else(|e| panic!("{block}: `insecure_transport` is config grammar: {e}"))
     };

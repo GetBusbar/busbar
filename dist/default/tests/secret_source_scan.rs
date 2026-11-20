@@ -34,11 +34,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
 use busbar_contract::crypto::ed25519::SigningKey;
-use busbar_contract::json::{JsonValueTrait as _, Value, json};
-use e2e_support::{Deployment, Node, Reply, post_json};
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use e2e_support::{post_json, Deployment, Node, Reply};
 
 /// Each linked secret source owner's `tests/source_scan_needles.json`, as the build script found
 /// them (a platform path list, read at run time).
