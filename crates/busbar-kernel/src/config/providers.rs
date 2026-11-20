@@ -1444,12 +1444,17 @@ pub fn resolve_connection(
                     ));
                 }
             }
-            (Some(name.to_owned()), format!("providers.{name}"), entry.clone())
+            (
+                Some(name.to_owned()),
+                format!("providers.{name}"),
+                entry.clone(),
+            )
         }
     };
     for (key, value) in written.iter() {
         // A reference's restated core keys were refused above; never let one through.
-        if key == LIBRARY_REFERENCE_KEY || (provider.is_some() && LIBRARY_CORE_KEYS.contains(&key)) {
+        if key == LIBRARY_REFERENCE_KEY || (provider.is_some() && LIBRARY_CORE_KEYS.contains(&key))
+        {
             continue;
         }
         entry.insert(&key, value.clone());
