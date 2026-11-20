@@ -1454,11 +1454,19 @@ pub fn validate_bootstrap_artifacts(
     dependencies: &std::collections::BTreeSet<String>,
     plugins: &config::PluginsCfg,
 ) -> Result<(), String> {
+    // The archive pin is arrival verification: it judges the bytes of an archive that arrived in
+    // the plugins directory, nothing after loading. The rows that arrived that way are the
+    // directory's admitted rows; an image with no archive arrival has no archive bytes to pin, and
+    // past arrival every image is judged alike.
+    let arrived = registry.loadable();
     for name in dependencies {
         let Some(row) = registry.resolve(name) else {
             continue;
         };
-        if row.linked {
+        if !arrived
+            .iter()
+            .any(|archive| archive.name == row.name && archive.file == row.file)
+        {
             continue;
         }
         let actual = registry.archive_sha256(&row.name);
