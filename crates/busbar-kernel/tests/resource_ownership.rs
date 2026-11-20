@@ -10,6 +10,57 @@ use busbar_kernel::config::document_patch::DocumentPatch;
 use busbar_kernel::config::named_map::NamedMapSection;
 use busbar_kernel::config::overlay::{OverlayDoc, OverlaySection};
 use busbar_kernel::config::EnvSubst;
+use busbar_kernel::plane_driver::registry::{publish_planes, PlaneDecl, PlaneDeclaration};
+
+/// The llm plane as its image declares the 1.5.5 usage classes (`D_LEGACY_CLASS`, the registry's
+/// fallback plane): the plane the stored root fee lands on (ROOT-TERM-CUT, E07 P6). This kernel-only
+/// binary links no plane image.
+static LEGACY_CLASS_PLANE: PlaneDecl = PlaneDecl {
+    declaration: PlaneDeclaration {
+        key: "llm",
+        fallback: true,
+        config_section: "pools",
+        scope_kinds: &[],
+        subject_noun: "model",
+        admin_noun: "model",
+        audit_kind: "model",
+        signing_domain: None,
+        signing_kid_prefix: None,
+        owned_config_sections: &[],
+        billable_classes: &[],
+        class_parents: &[],
+        fee_units: &[],
+        metric_families: &[],
+        record_kinds: &[],
+        required_config_sections: &[],
+        trust_keys: &[],
+        served_op_classes: &[],
+        caller_credential_refusal: None,
+    },
+    wire_format_names: |_| &[],
+    provider_dialects: |_| &[],
+    claims: |_| Vec::new(),
+    admission: |_| None,
+    build: |_, _| None,
+    routes: None,
+    openapi: None,
+    hydrate: None,
+    start: None,
+    config_validate: None,
+    named_def_list: None,
+    named_def_get: None,
+    registry_contains: None,
+    openapi_schemas: None,
+    on_swap: None,
+    parse_section: None,
+    parse_endpoint: None,
+    lower_endpoint: None,
+    build_runtime: None,
+    viewer: None,
+    retain_verify_gates: None,
+    default_section: None,
+    door: None,
+};
 
 struct Source(std::path::PathBuf);
 
@@ -72,8 +123,14 @@ fn disk_candidate_refuses_named_collisions_before_applying_any_overlay() {
                 !error.contains("other-module"),
                 "no definition contents: {error}"
             );
+            // ROOT-TERM-CUT: the overlay's root fee applies to the llm plane's fees (E07 P6).
             assert_eq!(
-                loaded.deploy.per_request_fee, 0,
+                loaded
+                    .deploy
+                    .plane_fees
+                    .get("llm")
+                    .map_or(0, |f| f.per_request),
+                0,
                 "preflight precedes root mutation"
             );
         }
@@ -82,6 +139,7 @@ fn disk_candidate_refuses_named_collisions_before_applying_any_overlay() {
 
 #[test]
 fn disk_candidate_allows_clearing_the_conflicting_section_before_admission() {
+    publish_planes(&[&LEGACY_CLASS_PLANE]);
     let source = Source::new("reset");
     let mut loaded = source.load("identity-providers");
     let mut doc = collision(
@@ -95,7 +153,8 @@ fn disk_candidate_allows_clearing_the_conflicting_section_before_admission() {
         candidate.identity_providers["same"].module,
         "fixture-module"
     );
-    assert_eq!(candidate.per_request_fee, 77);
+    // ROOT-TERM-CUT: the overlay's root fee applies to the llm plane's fees (E07 P6).
+    assert_eq!(candidate.plane_fees["llm"].per_request, 77);
 }
 
 #[test]
@@ -187,5 +246,13 @@ fn clearing_one_section_does_not_admit_a_collision_in_another() {
     loaded.overlay_doc = Some(doc);
     let error = loaded.disk_candidate().map(|_| ()).unwrap_err();
     assert!(error.contains("export.same"), "{error}");
-    assert_eq!(loaded.deploy.per_request_fee, 0);
+    // ROOT-TERM-CUT: the overlay's root fee applies to the llm plane's fees (E07 P6).
+    assert_eq!(
+        loaded
+            .deploy
+            .plane_fees
+            .get("llm")
+            .map_or(0, |f| f.per_request),
+        0
+    );
 }

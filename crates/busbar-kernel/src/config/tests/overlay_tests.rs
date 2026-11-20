@@ -14,7 +14,7 @@ fn gate() -> HookCfg {
 
 fn minimal_cfg() -> RootCfg {
     let deploy: super::super::DeployCfg =
-        serde_json::from_value(serde_json::json!({"providers": {}, "models": {}})).unwrap();
+        serde_json::from_value(serde_json::json!({"providers": {}})).unwrap();
     super::super::resolve(&deploy, &HashMap::new()).expect("minimal config resolves")
 }
 
@@ -157,7 +157,71 @@ fn section_is_empty_tracks_entries_and_tombstones() {
 }
 
 fn minimal_deploy() -> DeployCfg {
-    busbar_contract::yaml::from_str("providers: {}\nmodels: {}\n").expect("minimal deploy parses")
+    busbar_contract::yaml::from_str("providers: {}\n").expect("minimal deploy parses")
+}
+
+/// The llm plane as its image declares the 1.5.5 usage classes (`D_LEGACY_CLASS`, the registry's
+/// fallback plane): the plane a stored 1.5.5 root card and fee belong to (ROOT-TERM-CUT, E07 P6).
+static LEGACY_CLASS_PLANE: crate::plane_driver::registry::PlaneDecl =
+    crate::plane_driver::registry::PlaneDecl {
+        declaration: crate::plane_driver::registry::PlaneDeclaration {
+            key: crate::tests::LLM,
+            fallback: true,
+            config_section: crate::tests::POOLS,
+            scope_kinds: &[],
+            subject_noun: "model",
+            admin_noun: "model",
+            audit_kind: "model",
+            signing_domain: None,
+            signing_kid_prefix: None,
+            owned_config_sections: &[],
+            billable_classes: &[],
+            class_parents: &[],
+            fee_units: &[],
+            metric_families: &[],
+            record_kinds: &[],
+            required_config_sections: &[],
+            trust_keys: &[],
+            served_op_classes: &[],
+            caller_credential_refusal: None,
+        },
+        wire_format_names: |_| &[],
+        provider_dialects: |_| &[],
+        claims: |_| Vec::new(),
+        admission: |_| None,
+        build: |_, _| None,
+        routes: None,
+        openapi: None,
+        hydrate: None,
+        start: None,
+        config_validate: None,
+        named_def_list: None,
+        named_def_get: None,
+        registry_contains: None,
+        openapi_schemas: None,
+        on_swap: None,
+        parse_section: None,
+        parse_endpoint: None,
+        lower_endpoint: None,
+        build_runtime: None,
+        viewer: None,
+        retain_verify_gates: None,
+        default_section: None,
+        door: None,
+    };
+
+#[test]
+fn a_stored_root_card_with_no_legacy_class_plane_is_refused_never_dropped() {
+    // No admitted plane declares the 1.5.5 classes: the stored fee has nowhere to land.
+    crate::plane_driver::registry::publish_planes(&[]);
+    let mut deploy = minimal_deploy();
+    let doc = OverlayDoc {
+        root: Some(sample_root()),
+        ..Default::default()
+    };
+    let error = apply_root_to_deploy(&mut deploy, &doc).expect_err("no plane carries the fee");
+    assert!(error.contains("1.5.5 usage classes"), "{error}");
+    assert!(deploy.plane_fees.is_empty(), "nothing applied: {deploy:?}");
 }
 
 fn sample_root() -> RootSettings {
@@ -172,6 +236,7 @@ fn sample_root() -> RootSettings {
 
 #[test]
 fn root_apply_overwrites_only_named_fields() {
+    crate::plane_driver::registry::publish_planes(&[&LEGACY_CLASS_PLANE]);
     let mut deploy = minimal_deploy();
     let base_admin_listen = deploy.admin_listen.clone();
 
@@ -187,15 +252,20 @@ fn root_apply_overwrites_only_named_fields() {
         "including a deliberately tightened body cap"
     );
     assert_eq!(deploy.listen, "0.0.0.0:9000", "listen overridden");
-    assert_eq!(deploy.per_request_fee, 7, "fee overridden");
+    // ROOT-TERM-CUT: the overlay's root fee and card apply to the llm plane's (E07 P6).
+    assert_eq!(
+        deploy.plane_fees[crate::tests::LLM].per_request,
+        7,
+        "fee overridden"
+    );
     assert_eq!(
         deploy.limits.max_inbound_concurrent, 512,
         "a limits field overridden"
     );
     assert!(
         deploy
-            .rate_card
-            .as_ref()
+            .plane_rate_cards
+            .get(crate::tests::LLM)
             .is_some_and(|rc| rc.contains_key("m0")),
         "rate_card overridden"
     );
@@ -233,18 +303,23 @@ fn clear_root_section_only() {
 
 #[test]
 fn apply_root_to_deploy_noop_and_active() {
+    crate::plane_driver::registry::publish_planes(&[&LEGACY_CLASS_PLANE]);
     let mut deploy = minimal_deploy();
     apply_root_to_deploy(&mut deploy, &OverlayDoc::default()).expect("the overlay applies");
-    assert_eq!(
-        deploy.per_request_fee, 0,
-        "no root override → base unchanged"
-    );
+    // ROOT-TERM-CUT: the overlay's root fee applies to the llm plane's fees (E07 P6).
+    let fee = |deploy: &DeployCfg| {
+        deploy
+            .plane_fees
+            .get(crate::tests::LLM)
+            .map_or(0, |fees| fees.per_request)
+    };
+    assert_eq!(fee(&deploy), 0, "no root override → base unchanged");
     let doc = OverlayDoc {
         root: Some(sample_root()),
         ..Default::default()
     };
     apply_root_to_deploy(&mut deploy, &doc).expect("the overlay applies");
-    assert_eq!(deploy.per_request_fee, 7, "root override applied");
+    assert_eq!(fee(&deploy), 7, "root override applied");
 }
 
 #[test]

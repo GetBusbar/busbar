@@ -113,7 +113,6 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -306,7 +305,6 @@ async fn existing_self_leaf_refuses_a_changed_team_before_issue_or_refresh() {
             .expect("write the actual configured signing key");
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {
                 "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
             },
@@ -463,7 +461,6 @@ async fn existing_self_leaf_with_matching_team_reuses_the_snapshot_without_persi
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -608,7 +605,6 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
             .expect("write the actual configured signing key");
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
             "providers": {},
-            "models": {},
             "outbound": { "block_private_addresses": false },
             "identity-providers": {
                 "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
@@ -848,7 +844,6 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                 .expect("write the actual configured signing key");
             let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
                 "providers": {},
-                "models": {},
             "outbound": { "block_private_addresses": false },
                 "identity-providers": {
                     "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }

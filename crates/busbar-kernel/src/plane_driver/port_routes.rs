@@ -76,7 +76,7 @@ pub struct PortRoutes {
 /// admin gate. Its one value is the config class's label (`"config"`): a plane may hold its own
 /// verb to the tighter config budget (a trust verb that reaches an operator-named endpoint and
 /// replaces the recorded observation), never loosen one. Absent: the path's class.
-pub const RATE_CLASS_EXTENSION: &str = "x-busbar-rate-class";
+const RATE_CLASS_EXTENSION: &str = "x-busbar-rate-class";
 
 /// One admin route's DECLARED mutation budget class, for the methods whose operation declares it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +112,9 @@ pub enum RouteRefused {
     AdminRate { pattern: Box<str> },
     /// More than one ROUTE_LINE route.
     TwoLines,
+    /// A data or upgrade route on a path core reserves for its issuer of credentials
+    /// (`issuer::seam::public_paths`): the plane would answer in the issuer's place.
+    Reserved { route: u32, pattern: Box<str> },
     /// Two routes of one mounted surface that the core router cannot both mount: it would panic at
     /// mount. Both patterns, as the plane declared them.
     Conflict { first: Box<str>, second: Box<str> },
@@ -140,6 +143,10 @@ impl std::fmt::Display for RouteRefused {
                  only `config`, on a mutating operation of one of the plane's admin routes"
             ),
             Self::TwoLines => f.write_str("more than one line route"),
+            Self::Reserved { route, pattern } => write!(
+                f,
+                "route {route} claims {pattern}, a path core reserves for its issuer of credentials"
+            ),
             Self::Conflict { first, second } => write!(
                 f,
                 "route pattern {first} conflicts with {second}: the router cannot mount both"
@@ -266,6 +273,10 @@ pub fn plan(
     if any_admin && admin_openapi.is_none() {
         return Err(RouteRefused::AdminWithoutOpenapi);
     }
+    refuse_reserved(
+        table.data.iter().chain(&table.upgrade),
+        &crate::issuer::seam::public_paths(),
+    )?;
     refuse_conflicts(table.data.iter().chain(&table.upgrade))?;
     refuse_conflicts(table.admin.iter())?;
     table.admin_rates = declared_rates(&table.admin, admin_openapi)?;
@@ -274,12 +285,32 @@ pub fn plan(
     Ok(table)
 }
 
+/// Refuses a data or upgrade route on a path core reserves (`reserved`, the issuer's exact paths),
+/// whatever its method: the path is core's, so a plane serving any verb there would answer beside
+/// (or, where the methods meet, instead of) core. The reserved paths hold no parameter, and the
+/// router prefers a literal to a parameter, so only an equal pattern lands on one.
+fn refuse_reserved<'a>(
+    mounted: impl Iterator<Item = &'a Mounted>,
+    reserved: &[String],
+) -> Result<(), RouteRefused> {
+    for m in mounted {
+        if reserved.iter().any(|path| path.as_str() == &*m.pattern) {
+            return Err(RouteRefused::Reserved {
+                route: m.route,
+                pattern: m.pattern.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Refuses a surface whose routes the router cannot all mount, so the mount never panics. The
-/// router (matchit) holds one path tree. Walking two patterns segment by segment, equal literals
-/// continue, and differing literals, or a literal beside a parameter or catch-all (a literal wins),
-/// diverge without conflict; two parameters of different names, a parameter beside a catch-all, or
-/// two catch-alls conflict. One pattern declared twice is a conflict only when the routes share a
-/// method (distinct methods merge on one path).
+/// router (matchit 0.8) holds one path tree and normalises parameter names before inserting. Walking
+/// two patterns segment by segment with their parameters normalised, equal segments continue, and
+/// differing literals, or a literal beside a parameter or catch-all (a literal wins), diverge without
+/// conflict; a parameter beside a catch-all, or two catch-alls, conflict. Two different patterns that
+/// normalise to one route (they differ only by a parameter's name) conflict. One pattern declared
+/// twice is a conflict only when the routes share a method (distinct methods merge on one path).
 fn refuse_conflicts<'a>(mounted: impl Iterator<Item = &'a Mounted>) -> Result<(), RouteRefused> {
     let seen: Vec<&Mounted> = mounted.collect();
     for (i, a) in seen.iter().enumerate() {
@@ -302,37 +333,56 @@ fn refuse_conflicts<'a>(mounted: impl Iterator<Item = &'a Mounted>) -> Result<()
 
 /// Whether two distinct route patterns collide in the router's path tree (see [`refuse_conflicts`]).
 fn patterns_conflict(a: &str, b: &str) -> bool {
-    enum Seg<'s> {
-        Literal(&'s str),
-        Param(&'s str),
+    enum Seg {
+        Literal(String),
+        Param,
         CatchAll,
     }
-    fn seg(s: &str) -> Seg<'_> {
+    /// One segment with every `{name}` inside it written `{}`, as the router keys it.
+    fn seg(s: &str) -> Seg {
         if s.starts_with("{*") && s.ends_with('}') {
-            Seg::CatchAll
-        } else if s.starts_with('{') && s.ends_with('}') {
-            Seg::Param(s)
+            return Seg::CatchAll;
+        }
+        let mut normal = String::with_capacity(s.len());
+        let mut rest = s;
+        while let Some(open) = rest.find('{') {
+            normal.push_str(&rest[..open]);
+            match rest[open..].find('}') {
+                Some(close) => {
+                    normal.push_str("{}");
+                    rest = &rest[open + close + 1..];
+                }
+                None => {
+                    rest = &rest[open..];
+                    break;
+                }
+            }
+        }
+        normal.push_str(rest);
+        if normal == "{}" {
+            Seg::Param
         } else {
-            Seg::Literal(s)
+            Seg::Literal(normal)
         }
     }
-    for (x, y) in a.split('/').zip(b.split('/')) {
-        match (seg(x), seg(y)) {
-            (Seg::Literal(p), Seg::Literal(q)) => {
-                if p != q {
-                    return false;
+    let (mut x, mut y) = (a.split('/'), b.split('/'));
+    loop {
+        match (x.next(), y.next()) {
+            (Some(p), Some(q)) => match (seg(p), seg(q)) {
+                (Seg::Literal(p), Seg::Literal(q)) => {
+                    if p != q {
+                        return false;
+                    }
                 }
-            }
-            (Seg::Literal(_), _) | (_, Seg::Literal(_)) => return false,
-            (Seg::Param(p), Seg::Param(q)) => {
-                if p != q {
-                    return true;
-                }
-            }
-            _ => return true,
+                (Seg::Literal(_), _) | (_, Seg::Literal(_)) => return false,
+                (Seg::Param, Seg::Param) => {}
+                _ => return true,
+            },
+            // One route once normalised: the two differ only by a parameter's name.
+            (None, None) => return true,
+            _ => return false,
         }
     }
-    false
 }
 
 /// The budget class each of `admin`'s operations declares in the plane's admin fragment `openapi`
@@ -346,13 +396,18 @@ fn declared_rates(
     openapi: Option<&str>,
 ) -> Result<Vec<AdminRate>, RouteRefused> {
     use crate::ratelimit::MutationClass;
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
     use busbar_contract::route::method_bit;
     let mutating = ["POST", "PUT", "PATCH", "DELETE"]
         .into_iter()
         .fold(0, |bits, verb| bits | method_bit(verb));
-    let fragment = openapi.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    let fragment =
+        openapi.and_then(|text| busbar_contract::json::parse_value(text.as_bytes()).ok());
     let mut rates: Vec<AdminRate> = Vec::new();
-    let Some(paths) = fragment.as_ref().and_then(serde_json::Value::as_object) else {
+    let Some(paths) = fragment
+        .as_ref()
+        .and_then(busbar_contract::json::Value::as_object)
+    else {
         return Ok(rates);
     };
     for (pattern, item) in paths {
@@ -364,7 +419,7 @@ fn declared_rates(
                 continue;
             };
             let refused = || RouteRefused::AdminRate {
-                pattern: pattern.as_str().into(),
+                pattern: pattern.into(),
             };
             let bit = method_bit(&op.to_ascii_uppercase());
             if bit & mutating == 0 || declared.as_str() != Some(MutationClass::Config.label()) {
@@ -372,7 +427,7 @@ fn declared_rates(
             }
             let route = admin
                 .iter()
-                .find(|m| &*m.pattern == pattern.as_str() && m.methods & bit != 0)
+                .find(|m| &*m.pattern == pattern && m.methods & bit != 0)
                 .ok_or_else(refused)?;
             match rates.iter_mut().find(|rate| rate.route == route.route) {
                 Some(rate) => rate.methods |= bit,
