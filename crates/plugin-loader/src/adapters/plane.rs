@@ -2074,6 +2074,18 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         PlaneAdapter::route_challenge(self, route)
     }
 
+    fn route_span(&self, route: u32) -> Option<&str> {
+        self.describe
+            .route_spans
+            .iter()
+            .find(|(declared, _)| *declared == route)
+            .map(|(_, name)| &**name)
+    }
+
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        &self.describe.fact_keys
+    }
+
     fn route_caller(&self, route: u32) -> Option<u32> {
         self.describe
             .route_callers
