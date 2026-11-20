@@ -4,6 +4,7 @@
 //! THE DESTINATION GUARD: the one check every outbound connection asks, whatever dials it. It is
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use arc_swap::ArcSwap;
@@ -189,6 +190,25 @@ pub(crate) fn norm(host: &str) -> Option<String> {
 pub(crate) struct Metadata {
     /// `security.blocked_metadata_hosts`.
     pub(crate) blocked: Vec<Entry>,
+}
+
+/// THE GUARD'S PUBLICATION GENERATION: bumped by every [`Guard::publish`] that changes the lists in force, after
+/// they are in force. A native connection kept idle or shared records the generation its dial was judged under and
+/// is never lent under a later one (`native_conns::Idle`): an operator's addition holds at the very next exchange,
+/// not only at the next dial. The process holds one deployment guard, so one counter serves it; a publication of
+/// any guard retires every kept connection, which costs a fresh dial and never admits one.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// The publication generation in force now ([`GENERATION`]): one atomic read.
+#[must_use]
+pub(crate) fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
+}
+
+/// A publication changed the lists in force: every connection judged before it is never lent again. Called with
+/// the new lists already in force, so an open that reads the new generation judges by them.
+pub(crate) fn published() {
+    GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
 /// THE GUARD, built at boot from a deployment's [`Destinations`](busbar_kernel::config::Destinations); its metadata lists are

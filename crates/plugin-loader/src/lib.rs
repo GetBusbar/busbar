@@ -271,6 +271,11 @@ mod both_ways;
 #[path = "tests/ordinary_plane_registry.rs"]
 mod ordinary_plane_registry;
 
+#[cfg(test)]
+#[path = "tests/work_tally_tests.rs"]
+#[deny(unsafe_code)]
+mod work_tally_tests;
+
 /// Process-owned MIN-3 resources.
 pub mod process;
 
