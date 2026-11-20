@@ -287,7 +287,7 @@ impl CoreTrustBook {
         if !self.record.bound() {
             return Err(RecordsDenied::Unavailable);
         }
-        let read_at = self.book.decision_snapshot();
+        let read_at = self.book.ruling_snapshot();
         let kept = self.record.snapshot().await.map_err(unkept)?;
         let prefix = demotion_key(plane_name, "");
         let demoted = kept.demotions.iter().filter_map(|row| {

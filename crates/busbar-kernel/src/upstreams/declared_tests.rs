@@ -312,7 +312,12 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
         "remote-lib": {"url": "https://lib.test/api", "auth": "lib-auth", "region": "r1"},
         "plain-lib": {"url": "https://plain.test"},
     });
-    let library = library.as_object().unwrap().clone();
+    let deployed = library.as_object().unwrap().clone();
+    let shipped = busbar_contract::json::Map::new();
+    let library = crate::config::providers::Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
     let table = Table {
         name: None,
         deny_unknown: true,
@@ -328,6 +333,17 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
         deployment: table.clone(),
         entry: table,
     };
+    // The registering plane declares one dialect word, so an entry stating no `protocol` is its own.
+    let plane = crate::config::providers::LibraryPlane {
+        block: "p",
+        dialects: &["tool-wire"],
+        schema: Some(&schema),
+    };
+    let admitted = [plane];
+    let referrer = crate::config::providers::Referrer {
+        plane,
+        admitted: &admitted,
+    };
     let config = json!({"servers": {
         "s": {"provider": "remote-lib", "custom": "kept"},
         "inline": {"url": "https://inline.test"},
@@ -337,7 +353,7 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
         &config,
         &["/servers/*"],
         &library,
-        Some(&schema),
+        Some(&referrer),
         &anchor,
     )
     .unwrap();
@@ -373,7 +389,7 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
         &redirect,
         &["/servers/*"],
         &library,
-        Some(&schema),
+        Some(&referrer),
         &anchor,
     )
     .err()
@@ -381,7 +397,7 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
     assert!(refused.iter().any(|e| e.contains("url")), "{refused:?}");
     assert!(!refused.iter().any(|e| e.contains("evil")), "{refused:?}");
 
-    // The library's plane keys are judged by the plane's schema: no schema, no plane key.
+    // The library's plane keys are judged by the owning plane's schema: read without the planes, no plane key.
     assert!(declared_with_library("p", &config, &["/servers/*"], &library, None, &anchor).is_err());
     let plain = json!({"servers": {"s": {"provider": "plain-lib"}}});
     assert!(declared_with_library("p", &plain, &["/servers/*"], &library, None, &anchor).is_ok());

@@ -86,8 +86,7 @@ async fn test_open_door_regardless_of_upstream_creds() {
         .await
         .expect("the actual product builds the door deployment");
 
-        assert!(app.auth.validate_token(None));
-        assert!(app.auth.validate_token(Some("anything")));
+        assert!(app.auth.is_open(), "an empty chain is the open relay");
         assert_eq!(app.upstream_creds(), upstream_creds);
         drop(limits);
         drop(rotate);

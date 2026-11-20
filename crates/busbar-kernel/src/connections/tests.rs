@@ -149,14 +149,6 @@ impl AuthPort for FakeOauth {
     }
 }
 
-struct Logins(BTreeMap<&'static str, Arc<dyn AuthPort>>);
-
-impl ConnectLogins for Logins {
-    fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>> {
-        self.0.get(instance).cloned()
-    }
-}
-
 struct Table(BTreeMap<&'static str, Arc<UpstreamDef>>);
 
 impl Upstreams for Table {
@@ -211,7 +203,7 @@ fn plane() -> Caller<'static> {
 struct Rig {
     store: Arc<crate::persistence::facade::CoreStore>,
     upstreams: Arc<dyn Upstreams>,
-    logins: Arc<dyn ConnectLogins>,
+    logins: Arc<ConnectLogins>,
     seen: Arc<Mutex<Seen>>,
 }
 
@@ -246,7 +238,7 @@ impl Rig {
         Self {
             store: crate::real_store::core().await,
             upstreams: Arc::new(Table(table)),
-            logins: Arc::new(Logins(ports)),
+            logins: Arc::new(ConnectLogins::new(ports)),
             seen,
         }
     }
