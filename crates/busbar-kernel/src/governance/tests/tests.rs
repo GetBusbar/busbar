@@ -2143,7 +2143,11 @@ async fn test_poisoned_by_hash_lock_recovers_not_panics() {
     assert_eq!(gov.lookup_by_sub("k1").unwrap().id, "k1");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// The writer's wait reads the process-wide `advanced.usage_flush_interval_ms`, which a concurrent
+/// test may have set to an hour (`an_applied_flush_interval_reaches_the_running_writer`). The test
+/// drives time itself (paused, auto-advancing when idle), so the first tick comes whatever that
+/// wait is; the admits still land while the parked flush is in flight.
+#[tokio::test(start_paused = true)]
 async fn test_write_behind_flush_serializes_and_counts_exactly_once() {
     crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
