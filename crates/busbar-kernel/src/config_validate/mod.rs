@@ -242,6 +242,11 @@ fn judge_with_plugins(
 
     errors.extend(instance_ids::instance_id_collisions(cfg));
 
+    // Core validates only core: each plane's root block goes whole and unread to that plane's own
+    // check, and its refusals are reported in the plane's words.
+    let blocks = cfg.instance_sections();
+    plane_blocks::plane_block_refusals(blocks.iter().map(|(term, block)| (*term, block)), &mut errors);
+
     let provider_names: HashSet<&str> = cfg.providers.keys().map(|s| s.as_str()).collect();
 
     let mut model_protocols: HashMap<&str, &str> = HashMap::new();

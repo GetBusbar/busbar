@@ -1070,7 +1070,7 @@ fn an_unrelated_same_name_entry_keeps_its_primary_grant_boundary() {
     };
     assert_eq!(
         model(80, granted("pool")),
-        Ok(RequestDomain::DirectModel("m".into())),
+        Ok(RequestDomain::Named("m".into())),
         "the catalog model's own grant reaches it"
     );
     assert_eq!(
@@ -1080,7 +1080,7 @@ fn an_unrelated_same_name_entry_keeps_its_primary_grant_boundary() {
     );
     assert_eq!(
         command(82, granted("server")),
-        Ok(RequestDomain::Registration("m".into())),
+        Ok(RequestDomain::Named("m".into())),
         "the command's own grant reaches it"
     );
     assert_eq!(

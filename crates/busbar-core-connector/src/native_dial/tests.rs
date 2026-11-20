@@ -328,7 +328,6 @@ mod native_exchange {
 /// deadlines, its TLS end, and its clock, with a framer whose answers the test states (`TransportConn::lean`)
 /// put in place of the session `begin` makes.
 mod driven {
-    use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc;

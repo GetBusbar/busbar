@@ -34,6 +34,7 @@ pub mod native_signed;
 pub mod native_signed_route;
 pub mod native_ticket;
 pub mod native_upgrade;
+pub mod verdict_facts;
 pub mod verdicts;
 #[cfg(test)]
 use crate::off_path::auth::chain::admin_head;
