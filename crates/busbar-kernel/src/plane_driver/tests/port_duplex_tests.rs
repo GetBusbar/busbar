@@ -123,6 +123,19 @@ fn failed() -> PortError {
 impl Calls for Plane {
     type Session = ();
 
+    /// The usage classes this plane declared at describe: the only ones a session keeps.
+    fn usage_metadata(&self) -> crate::plane_driver::port_session::UsageMetadata {
+        let classes: Vec<busbar_ports::plane::UsageClass> = ["requests", "text_tokens_in"]
+            .into_iter()
+            .map(|class| busbar_ports::plane::UsageClass {
+                class: class.into(),
+                unit: 0,
+                expected_units: None,
+            })
+            .collect();
+        (0, classes.into(), Arc::default())
+    }
+
     fn request(
         &self,
         _: &PlaneIn<'_>,

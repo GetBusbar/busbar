@@ -17,7 +17,7 @@
 mod common;
 mod e2e_support;
 
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
     abstain, chat_answer, gate_hook, llm, post_json, realtime, reject, streams_section, Deployment,
     Scripted, CHAT, WEBREQUEST_HOOK_IMAGE,
