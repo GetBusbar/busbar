@@ -7,7 +7,7 @@
 use super::*;
 use crate::config::document_patch::DocumentPatch;
 
-const BASE: &str = "providers: {}\nmodels: {}\n";
+const BASE: &str = "providers: {}\n";
 
 #[test]
 fn plugins_trust_operator_in_config_yaml_is_refused_by_code() {

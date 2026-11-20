@@ -461,7 +461,7 @@ fn configured_secret_instances_use_bound_image_and_implicit_empty_settings() {
     let grammar = busbar_kernel::config::Grammar::new(sugars, BTreeMap::new(), Vec::new())
         .with_secret_sources(BTreeMap::from([("fixture-secret".into(), source)]));
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "store: {module: fixture-store, settings: {}}\nproviders: {}\nmodels: {}\n",
+        "store: {module: fixture-store, settings: {}}\nproviders: {}\n",
         &grammar,
     )
     .unwrap();
@@ -490,7 +490,7 @@ fn configured_hooks_join_the_typed_plan_with_their_exact_settings() {
     let grammar =
         busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new());
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "store: {module: fixture-store, settings: {}}\nproviders: {}\nmodels: {}\n",
+        "store: {module: fixture-store, settings: {}}\nproviders: {}\n",
         &grammar,
     )
     .unwrap();
@@ -521,7 +521,7 @@ fn configured_auth_uses_the_named_instance_and_only_its_plugin_settings() {
     let grammar =
         busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new());
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "store: {module: fixture-store, settings: {}}\nproviders: {}\nmodels: {}\n",
+        "store: {module: fixture-store, settings: {}}\nproviders: {}\n",
         &grammar,
     )
     .unwrap();
@@ -564,7 +564,7 @@ fn the_operator_row_with_settings_enters_the_boot_plan_as_a_native_auth_instance
     let grammar =
         busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new());
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "store: {module: fixture-store, settings: {}}\nproviders: {}\nmodels: {}\n",
+        "store: {module: fixture-store, settings: {}}\nproviders: {}\n",
         &grammar,
     )
     .unwrap();
@@ -610,7 +610,7 @@ fn every_named_export_enters_the_reserved_instance_plan_with_authoring_settings(
     let grammar =
         busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new());
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "store: {module: fixture-store, settings: {}}\nproviders: {}\nmodels: {}\n",
+        "store: {module: fixture-store, settings: {}}\nproviders: {}\n",
         &grammar,
     )
     .unwrap();

@@ -377,7 +377,10 @@ pub fn ingress_error(proto: &str, status: StatusCode, kind: &str, message: &str)
 
 pub mod protocols;
 pub mod replay;
-pub mod signed_ingress;
+
+#[cfg(test)]
+#[path = "tests/standard_webhooks.rs"]
+pub(crate) mod standard_webhooks;
 
 #[cfg(test)]
 #[path = "tests/terminal_tests.rs"]

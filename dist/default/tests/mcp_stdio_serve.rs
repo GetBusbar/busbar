@@ -112,7 +112,8 @@ fn write_configs_serving(dir: &Path, extra: &str, servers: &str) {
     // The provider is only the catalog a linked llm plane requires; no stdio case dials it, so it
     // holds no credential (none could go to its cleartext origin).
     let providers = if provider_lanes {
-        "providers:\n  mock:\n    api_key: none\nmodels:\n  test-model:\n    provider: mock\n"
+        "providers:\n  mock:\n    api_key: none\npools:\n  models:\n    test-model:\n      \
+         provider: mock\n"
     } else {
         ""
     };
