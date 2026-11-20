@@ -58,7 +58,7 @@ fn boot(tag: &str, provider: &Scripted) -> Node {
 /// A key granted exactly `model` under the streaming plane's one grant, `allowed_streams` (its
 /// root term): the grant the mint's ENTITLE asks as `streams:<model>`.
 fn key_for(node: &Node, name: &str, model: &str) -> String {
-    node.mint(&json!({ "name": name, "allowed_streams": [model] }))
+    node.mint(&json!({ "name": name, "allowed_streamss": [model] }))
         .token
 }
 
