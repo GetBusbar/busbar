@@ -935,6 +935,20 @@ impl Answer {
                 self.exchanges[at].carrier = carrier;
                 self.exchanges[at].outbound = outbound;
             }
+            // T_PROTOCOL (E01): the exchange just opened on CARRIER_DEFAULT rides the carrier whose transport
+            // declares this word, read from core's declared table (no word is core's own); a word no assigned
+            // transport declares leaves it UNCARRIED, so it is never dialled as the default stream. Stated
+            // anywhere but right after its opener on CARRIER_DEFAULT (the adapter's order rule), or twice, it
+            // did not read back.
+            PlaneOut::UpProtocol(word) => {
+                upstream_placed(origin)?;
+                let at = self.up_open.ok_or(Violation::BadRecords)?;
+                if self.exchanges[at].carrier != busbar_plugin_abi::plane::CARRIER_DEFAULT {
+                    return Err(Violation::BadRecords);
+                }
+                self.exchanges[at].carrier =
+                    crate::config_validate::schemes::carrier_of_protocol(word);
+            }
             PlaneOut::UpMethod(method) => {
                 upstream_placed(origin)?;
                 let at = self.open_exchange();
