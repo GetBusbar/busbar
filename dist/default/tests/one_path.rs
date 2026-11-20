@@ -120,18 +120,10 @@ struct Destination {
     /// The host the URL is written with (the far end's certificate names `127.0.0.1`).
     host: &'static str,
     port: u16,
-    /// The key pin written with it, `None` for an entry anchored only by its CA. Always the
-    /// operator's configured pin, never a leaf the node observed.
-    pin: Option<Pin>,
+    /// The key pin written with it (`sha256:<64 hex>`), `None` for an entry anchored only by its
+    /// CA. Always the operator's configured pin, never a leaf the node observed.
+    pin: Option<String>,
     ca_pem: String,
-}
-
-#[derive(Clone)]
-struct Pin {
-    /// The registration pin (`cert_spki`): `sha256/<base64>` of the SubjectPublicKeyInfo.
-    tagged: String,
-    /// The same key as core's `tls.pin_spki` writes it: `sha256:<64 hex>`.
-    spki: String,
 }
 
 /// What one deployment writes: the chain, the anonymous caller's grant, and the destinations of
@@ -157,7 +149,7 @@ fn yaml_text(text: &str) -> String {
 /// (`tls.trust`) and, when written, the key pin (`tls.pin_spki`).
 fn tls_block(indent: &str, d: &Destination) -> String {
     let pin = d.pin.as_ref().map_or_else(String::new, |pin| {
-        format!("{indent}  pin_spki: [\"{}\"]\n", pin.spki)
+        format!("{indent}  pin_spki: [\"{pin}\"]\n")
     });
     format!(
         "{indent}tls:\n{pin}{indent}  trust: {ca}\n",
@@ -470,7 +462,7 @@ impl Ca {
 /// A leaf key for `127.0.0.1` and its key pin (the SHA-256 of its SubjectPublicKeyInfo).
 struct Leaf {
     key: rcgen::KeyPair,
-    pin: String,
+    /// The key as core's `tls.pin_spki` writes it: `sha256:<64 hex>` of the SubjectPublicKeyInfo.
     spki: String,
 }
 
@@ -478,12 +470,10 @@ impl Leaf {
     fn new() -> Leaf {
         use rcgen::PublicKeyData as _;
         let key = rcgen::KeyPair::generate().expect("a leaf key");
-        let der = key.subject_public_key_info();
-        let pin = busbar_contract::transport::trust::key_pin(&der);
         let mut h = busbar_contract::crypto::Sha256::new();
-        h.update(&der);
+        h.update(&key.subject_public_key_info());
         let spki = format!("sha256:{}", hex::encode(h.finish()));
-        Leaf { key, pin, spki }
+        Leaf { key, spki }
     }
 }
 
@@ -532,10 +522,7 @@ impl TlsServer {
     /// This far end written as `name`, pinned to `pinned`'s key.
     fn destination(&self, name: &'static str, pinned: &Leaf, ca: &Ca) -> Destination {
         Destination {
-            pin: Some(Pin {
-                tagged: pinned.pin.clone(),
-                spki: pinned.spki.clone(),
-            }),
+            pin: Some(pinned.spki.clone()),
             ..self.anchored(name, "127.0.0.1", ca)
         }
     }
