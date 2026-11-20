@@ -260,7 +260,7 @@ impl ExecutionAdmission {
 
     /// The original invocation this admission was completed for: its generation, request and
     /// call context. `None` for a legacy admission.
-    pub fn invocation(&self) -> Option<&Invocation> {
+    pub(super) fn invocation(&self) -> Option<&Invocation> {
         self.origin.as_ref()
     }
 
