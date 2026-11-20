@@ -613,13 +613,13 @@ fn an_interpolated_credential_reference_reaches_the_plane_as_a_handle_at_open_an
     let _dump = common::boot::DumpOnPanic(&fixture.log());
     let mut node = serve(&fixture);
     assert_handed_references(&fixture, "boot", false);
-    read_config_surfaces(fixture.admin, "at open", &[RECORDING], &[]);
+    read_config_surfaces(fixture.admin, "at open", &[], &[]);
 
     fixture.write_recording(&plugins, "refresh", Extra::Nothing);
     let status = reload(fixture.admin, "of the referenced block");
     assert!(status < 300, "the reload is accepted: {status}");
     assert_handed_references(&fixture, "refresh", false);
-    read_config_surfaces(fixture.admin, "after the refresh", &[RECORDING], &[]);
+    read_config_surfaces(fixture.admin, "after the refresh", &[], &[]);
 
     assert_never_handed(&fixture, &mut node, "stray", Extra::UndeclaredReference);
     assert_no_record_holds_a_secret(&fixture, "at the end");
@@ -634,13 +634,13 @@ fn an_interpolated_credential_at_a_declared_secret_position_reaches_the_plane_as
     let _dump = common::boot::DumpOnPanic(&fixture.log());
     let node = serve(&fixture);
     assert_handed_references(&fixture, "boot", true);
-    read_config_surfaces(fixture.admin, "at open", &[RECORDING], &[]);
+    read_config_surfaces(fixture.admin, "at open", &[], &[]);
 
     fixture.write_recording(&plugins, "refresh", Extra::DeclaredInterpolated);
     let status = reload(fixture.admin, "of the interpolated block");
     assert!(status < 300, "the reload is accepted: {status}");
     assert_handed_references(&fixture, "refresh", true);
-    read_config_surfaces(fixture.admin, "after the refresh", &[RECORDING], &[]);
+    read_config_surfaces(fixture.admin, "after the refresh", &[], &[]);
     assert_no_record_holds_a_secret(&fixture, "at the end");
     stop(&fixture, node);
 }
@@ -660,12 +660,7 @@ fn an_interpolated_credential_at_an_undeclared_position_never_reaches_the_plane(
         "undeclared",
         Extra::UndeclaredInterpolated,
     );
-    read_config_surfaces(
-        fixture.admin,
-        "after the undeclared reload",
-        &[RECORDING],
-        &[],
-    );
+    read_config_surfaces(fixture.admin, "after the undeclared reload", &[], &[]);
     assert_no_record_holds_a_secret(&fixture, "at the end");
     stop(&fixture, node);
 }

@@ -392,8 +392,12 @@ auth:
     );
 }
 
+/// KR-I9: the OAuth confidential-client secret is the auth instance's own settings secret, never a
+/// core key. Written under `browser_login:` it is REFUSED at parse, naming the key, so it can never
+/// be silently skipped by validation (the original defect); under `settings:` core resolves it as a
+/// plugin-declared secret slot.
 #[test]
-fn browser_login_client_secret_is_enumerated() {
+fn browser_login_client_secret_is_refused_never_skipped() {
     let yaml = r#"
 listen: "127.0.0.1:8080"
 public_url: "https://busbar.example.com"
@@ -403,24 +407,31 @@ identity-providers:
   corp-oidc:
     module: oidc
     browser_login:
-      client_id: busbar-web
       client_secret: { module: fixture-source, settings: { slot: BUSBAR_TEST_OIDC_CLIENT_SECRET } }
 auth:
   chain: []
 "#;
+    let err = busbar_contract::yaml::from_str::<crate::config::DeployCfg>(yaml)
+        .expect_err("a client_secret under browser_login is not a core key");
+    assert!(
+        err.to_string().contains("client_secret"),
+        "the refusal names the key: {err}"
+    );
+    let moved = yaml.replace(
+        "    browser_login:\n      client_secret:",
+        "    browser_login: {}\n    settings:\n      client_secret:",
+    );
     let deploy: crate::config::DeployCfg =
-        busbar_contract::yaml::from_str(yaml).expect("the fixture DeployCfg yaml must parse");
+        busbar_contract::yaml::from_str(&moved).expect("the moved fixture DeployCfg must parse");
     let cfg = crate::config::resolve(&deploy, &std::collections::HashMap::new())
         .expect("the fixture config must resolve");
-
     let paths: Vec<String> = super::secret_refs(&cfg)
         .into_iter()
         .map(|(p, _)| p)
         .collect();
     assert!(
-        paths.contains(&"identity-providers.corp-oidc.browser_login.client_secret".to_string()),
-        "secret_refs did not enumerate the OAuth confidential-client secret; --validate would \
-         report `ok: config valid` for a config whose client_secret cannot resolve. Got: {paths:?}"
+        paths.iter().all(|p| !p.contains("browser_login")),
+        "browser_login holds no secret: {paths:?}"
     );
 }
 

@@ -15,10 +15,19 @@
 //!
 //! The carrier numbers are `busbar_plugin_abi::plane`'s; the number a row resolves to is what `Carriers::get` in
 //! the root takes.
+//!
+//! The same table answers which carrier a plane's exchange rides when the plane names a PROTOCOL WORD instead of
+//! a carrier number (plane `T_PROTOCOL` with `CARRIER_DEFAULT`, E01): the carrier whose transport declares that
+//! word (transport `D_PROTOCOL`, [`SchemeTable::with_protocols`]). Core holds no protocol word of its own either.
 
 use std::sync::{Arc, OnceLock};
 
 use busbar_plugin_abi::plane::CARRIER_DEFAULT;
+
+/// The carrier of an exchange whose plane named a protocol word (`T_PROTOCOL`) no assigned transport declares
+/// ([`carrier_of_protocol`]): no transport carries it, so the exchange is never dialled (fail closed), exactly as
+/// an exchange on a carrier no transport supplies is not. It is never a slot of the root's carrier table.
+pub const UNCARRIED: u32 = u32::MAX;
 
 /// One scheme a transport declares (`D_SCHEME`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +110,9 @@ pub struct SchemeTable {
     rows: Vec<DialScheme>,
     /// The accepted schemes as the refusal text names them (`` `a`, `b` and `c` ``; "no scheme" when empty).
     accepted: Arc<str>,
+    /// The protocol words the assigned transports declare (`D_PROTOCOL`, lower case), each with the carrier of
+    /// the transport that declares it ([`Self::with_protocols`]).
+    protocols: Vec<(Arc<str>, u32)>,
 }
 
 /// A scheme word a transport may declare: `[a-z][a-z0-9+.-]{0,31}` (RFC 3986 section 3.1, lower case).
@@ -176,7 +188,55 @@ impl SchemeTable {
         Ok(Self {
             rows,
             accepted: Arc::from(accepted),
+            protocols: Vec::new(),
         })
+    }
+
+    /// This table with the protocol words each assigned carrier's transport declares (its `D_PROTOCOL` items):
+    /// the words a plane's `T_PROTOCOL` names, so the transport an exchange rides is picked by what the transports
+    /// declare and never by a word of core's. Words compare without case. A declared word that is not a protocol
+    /// word a plane can state (`[a-z][a-z0-9+.-]{0,31}`) can never be named and is no row. Refused: a carrier of
+    /// `CARRIER_DEFAULT`, and one word declared by two carriers (one word, one transport: never a choice made at
+    /// request time).
+    ///
+    /// # Errors
+    /// The refusal, naming the word or the carrier.
+    pub fn with_protocols<'w>(
+        mut self,
+        declared: impl IntoIterator<Item = (u32, &'w [Box<str>])>,
+    ) -> Result<Self, String> {
+        for (carrier, words) in declared {
+            if carrier == CARRIER_DEFAULT {
+                return Err("a carrier of number 0 cannot declare a protocol".to_owned());
+            }
+            for word in words {
+                let word = word.to_ascii_lowercase();
+                if !valid_word(&word) {
+                    continue;
+                }
+                match self.protocols.iter().find(|(held, _)| **held == *word) {
+                    Some((_, held)) if *held == carrier => {}
+                    Some((_, held)) => {
+                        return Err(format!(
+                            "protocol `{word}` is declared by carrier {held} and carrier {carrier}: one protocol, \
+                             one transport"
+                        ));
+                    }
+                    None => self.protocols.push((Arc::from(word), carrier)),
+                }
+            }
+        }
+        Ok(self)
+    }
+
+    /// The carrier whose transport declares protocol `word` (a plane's `T_PROTOCOL`), compared without case;
+    /// `None` = no assigned transport declares it.
+    #[must_use]
+    pub fn carrier_of_protocol(&self, word: &str) -> Option<u32> {
+        self.protocols
+            .iter()
+            .find(|(held, _)| word.eq_ignore_ascii_case(held))
+            .map(|(_, carrier)| *carrier)
     }
 
     /// The row for a scheme word, or the refusal. Schemes compare case-insensitively (the same rule as an
@@ -317,6 +377,7 @@ fn bridge() -> SchemeTable {
     SchemeTable::from_declared(&declared).unwrap_or_else(|_| SchemeTable {
         rows: Vec::new(),
         accepted: Arc::from("no scheme"),
+        protocols: Vec::new(),
     })
 }
 
@@ -334,6 +395,14 @@ pub fn dial_scheme(scheme: &str) -> Result<DialScheme, SchemeRefused> {
 /// [`SchemeRefused::Missing`] or [`SchemeRefused::Unknown`].
 pub fn dial_scheme_of_url(url: &str) -> Result<DialScheme, SchemeRefused> {
     table().dial_scheme_of_url(url)
+}
+
+/// The carrier a plane's exchange rides when the plane states `T_PROTOCOL` `word` (with `CARRIER_DEFAULT`): the
+/// carrier whose assigned transport declares the word, by the process table; [`UNCARRIED`] when none does. The
+/// phase-1 bridge names no protocol, so until the root installs the declared table every word is uncarried.
+#[must_use]
+pub fn carrier_of_protocol(word: &str) -> u32 {
+    table().carrier_of_protocol(word).unwrap_or(UNCARRIED)
 }
 
 /// The same destination spelled for the plane interface's message carrier (phase 1: `CARRIER_WEBSOCKET`, which

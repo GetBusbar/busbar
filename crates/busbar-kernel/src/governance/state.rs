@@ -1459,7 +1459,7 @@ impl GovState {
                     group: groups[gi].name.clone(),
                     metric: "concurrent",
                     window: None,
-                    pool: None,
+                    scope: None,
                     downgrade_to: None,
                     retry_after: None,
                 });
