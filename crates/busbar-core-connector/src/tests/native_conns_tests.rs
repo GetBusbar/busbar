@@ -2304,9 +2304,6 @@ impl busbar_contract::auth_calls::Fielding for Unanswered {
 }
 
 impl busbar_contract::auth_calls::OutboundAuth for Unasked {
-    fn open_outbound(&self, _: &str, _: &[u8], _: &serde_json::Value) -> Result<u64, String> {
-        Err("never opened in these tests".to_owned())
-    }
     fn fields_now(
         &self,
         _: u64,
