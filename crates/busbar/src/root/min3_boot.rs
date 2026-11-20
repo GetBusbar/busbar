@@ -1338,6 +1338,7 @@ impl Steps<'_> {
             who.clone(),
         )
         .with_work(Arc::new(DurableDecider::new(work, recovers)))
+        .with_retain_max(driver.retain_max())
         .with_services(entitle::install(
             plane_services(
                 &self.shared.observations,
