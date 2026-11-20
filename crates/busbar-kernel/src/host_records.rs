@@ -70,7 +70,7 @@ pub fn record_scope_len(instance: &str) -> usize {
 
 /// One unacknowledged write: its sequence and its bytes, the same bytes its [`Write`] carries to
 /// the store (shared, never copied).
-type Queued = (u64, Arc<RecordBytes>);
+pub(crate) type Queued = (u64, Arc<RecordBytes>);
 
 /// One instance's unacknowledged writes, by record kind and then key: a lookup borrows both. A
 /// kind is named by its schema's own fixed name.
@@ -111,9 +111,7 @@ impl PendingRecords {
         let keys = kinds.entry(kind).or_default();
         match keys.get_mut(key) {
             Some(queued) => *queued = (seq, Arc::clone(value)),
-            None => {
-                keys.insert(key.to_vec(), (seq, Arc::clone(value)));
-            }
+            None => crate::cold::host::records_first_queued(keys, key, (seq, Arc::clone(value))),
         }
         seq
     }

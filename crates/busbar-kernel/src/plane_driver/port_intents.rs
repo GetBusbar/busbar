@@ -1265,7 +1265,7 @@ impl<'h> Resolver<'h> {
             RV_REMOTE => match held.get_mut(&exchange) {
                 Some(bridge) => match bridge.remote(description).await {
                     Ok(()) => None,
-                    Err(denied) => Some(rv_failed(exchange, &denied, bridge.refusal().as_deref())),
+                    Err(denied) => Some(rv_failed(exchange, &denied, bridge.refusal())),
                 },
                 None => Some(rv_failed(exchange, &RecordsDenied::Invalid, None)),
             },
