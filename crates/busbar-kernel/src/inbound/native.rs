@@ -1374,6 +1374,7 @@ impl PhysicalPublicExecution {
             .map_err(|_| ArrivalRefusal::Capacity)?
             .into_request(axum::body::Body::from(snapshot.body_bytes()));
         request.extensions_mut().insert(self.binding.app.clone());
+        request.extensions_mut().insert(snapshot);
         Ok(self
             .binding
             .prepared_router()

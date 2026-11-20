@@ -142,8 +142,8 @@ fn audited<T>(body: impl FnOnce() -> T) -> (T, Vec<String>) {
 #[tokio::test]
 async fn a_configured_root_verifies_its_own_signature_and_no_other() {
     let issuer = key(7);
-    let entries =
-        counterparties("agents", ["billing"], Some(&approvals(&issuer))).expect("the approval reads");
+    let entries = counterparties("agents", ["billing"], Some(&approvals(&issuer)))
+        .expect("the approval reads");
     let book = admitted(entries).await;
     let mut named = String::new();
     assert_eq!(

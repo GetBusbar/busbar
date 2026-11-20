@@ -1410,7 +1410,7 @@ fn a_governance_block_is_answered_by_its_row() {
         group: "g".into(),
         metric,
         window: retry_after.map(|_| "minute"),
-        pool: None,
+        scope: None,
         downgrade_to: None,
         retry_after,
     };

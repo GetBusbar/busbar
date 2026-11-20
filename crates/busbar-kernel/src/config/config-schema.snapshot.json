@@ -304,13 +304,13 @@
     "BrowserLoginCfg": {
       "deny_unknown_fields": true,
       "fields": {
-        "client_id": {
+        "failure_window": {
           "optional": true,
           "type": "String"
         },
-        "client_secret": {
+        "max_failures": {
           "optional": true,
-          "type": "SecretRef"
+          "type": "u32"
         }
       },
       "kind": "struct",
@@ -2034,6 +2034,10 @@
     "ResponseHeadersCfg": {
       "deny_unknown_fields": true,
       "fields": {
+        "route_policy": {
+          "optional": true,
+          "type": "bool"
+        },
         "server_timing": {
           "optional": true,
           "type": "bool"

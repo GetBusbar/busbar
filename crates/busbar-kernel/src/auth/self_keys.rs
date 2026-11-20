@@ -324,16 +324,14 @@ fn admit_resolved<'a>(
     policy: &crate::governance::mint_policy::MintPolicy,
     default_ttl_secs: u64,
 ) -> Result<SelfMint<'a>, ExchangeError> {
-    let (pools, other_kinds) = crate::governance::mint_policy::requested_grant(scopes.as_deref());
     let ttl_secs = policy
-        .check_mint(&crate::governance::mint_policy::MintRequest {
-            roles: &principal.roles,
-            requested_pools: pools.as_deref(),
-            grants_other_kinds: other_kinds,
-            requested_ttl_secs: default_ttl_secs,
-            explicit_ttl: false,
-            requested_mode: Some(crate::governance::SELF_KEY_BINDING_MODE),
-        })
+        .check_mint(&crate::governance::mint_policy::MintRequest::new(
+            &principal.roles,
+            scopes.as_deref(),
+            default_ttl_secs,
+            false,
+            Some(crate::governance::SELF_KEY_BINDING_MODE),
+        ))
         .map_err(ExchangeError::OverCeiling)?;
     Ok(SelfMint {
         principal,

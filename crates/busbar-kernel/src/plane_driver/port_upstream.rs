@@ -119,6 +119,13 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    /// The walk this candidate came out of, exactly as the admitted walk named it: what a
+    /// re-resolution of the same target is asked for beside [`Self::qualified_member`].
+    #[must_use]
+    pub fn walked(&self) -> &str {
+        &self.pool
+    }
+
     /// Runs `f` over the [`TargetIn`] of attempt `attempt` (from 1) to this member.
     pub fn with_target<R>(
         &self,

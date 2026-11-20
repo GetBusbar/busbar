@@ -143,10 +143,7 @@ impl IdentityProviderCfg {
             module: &self.module,
             max_admin_scope: &self.max_admin_scope,
             token: self.token.as_ref().map(|value| value.authoring(seal)),
-            browser_login: self
-                .browser_login
-                .as_ref()
-                .map(|value| value.authoring(seal)),
+            browser_login: self.browser_login.as_ref(),
             settings: self.settings.authoring(seal),
             insecure_transport: self.insecure_transport.as_ref(),
             provisioning: self.provisioning.as_ref(),
@@ -460,50 +457,24 @@ pub struct AuthPolicyCfg {
 /// this block is what makes a provider show a button on the hosted login page; a provider WITHOUT it
 /// is headless-only (still usable via `POST /auth/token`). `deny_unknown_fields`: a typo here must
 /// fail boot, not silently disable the button.
-#[derive(Debug, Deserialize, Clone, PartialEq)]
+///
+/// The login client's own credentials (`client_id`, `client_secret`) are NOT core keys (KR-I9,
+/// KA-F49): they are the auth instance's settings (`identity-providers.<name>.settings`), which the
+/// plugin declares and core resolves like any other settings secret. A `client_id`/`client_secret`
+/// written here is refused as an unknown field naming the key; the upgrade from 1.5.5 moves both into
+/// the definition's `settings`.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserLoginCfg {
-    /// The login client's secret, a SECRET REFERENCE.
-    #[serde(default)]
-    pub client_secret: Option<SecretRef>,
-    /// The login client id.
-    #[serde(default)]
-    pub client_id: Option<String>,
     /// This provider's per-account failure ceiling for credential sign-in (1..=100), overriding
     /// `auth.login_limits.per_account.max_failures`. Set it below the directory's lockout
     /// threshold: `max_failures × ceil(directory reset window / failure_window) < threshold`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_failures: Option<u32>,
     /// This provider's failure window (`15m`, `1h`; 1m..=24h), overriding
     /// `auth.login_limits.per_account.window`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_window: Option<String>,
-}
-impl BrowserLoginCfg {
-    /// Borrow the exact authoring representation under concrete kernel authority.
-    pub fn authoring<'a>(
-        &'a self,
-        seal: &'a busbar_contract::caps::KernelSeal,
-    ) -> impl Serialize + 'a {
-        #[derive(Serialize)]
-        struct View<'a, F0: Serialize> {
-            client_secret: F0,
-            client_id: &'a Option<String>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            max_failures: &'a Option<u32>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            failure_window: &'a Option<String>,
-        }
-        View {
-            client_secret: self
-                .client_secret
-                .as_ref()
-                .map(|value| value.authoring(seal)),
-            client_id: &self.client_id,
-            max_failures: &self.max_failures,
-            failure_window: &self.failure_window,
-        }
-    }
 }
 
 /// One RESOLVED hosted-login method — the projection of an `identity-providers:` definition that
@@ -535,10 +506,7 @@ impl AuthMethodCfg {
         }
         View {
             module: &self.module,
-            browser_login: self
-                .browser_login
-                .as_ref()
-                .map(|value| value.authoring(seal)),
+            browser_login: self.browser_login.as_ref(),
             settings: self.settings.authoring(seal),
         }
     }

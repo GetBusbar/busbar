@@ -59,7 +59,7 @@ pub(crate) fn state_limit_blocked(
         group: group.to_owned(),
         metric,
         window,
-        pool: scope.map(|s| s.value.clone()),
+        scope: scope.map(|s| s.value.clone()),
         downgrade_to: downgrade_to.map(|s| s.value.clone()),
         retry_after,
     }
