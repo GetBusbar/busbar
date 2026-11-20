@@ -12,6 +12,10 @@
 #   release_gate / gate: historical release-check metadata.
 #
 # Optional fields:
+#   vocabulary:    the concept words this plugin owns (its root term, resource kinds, units, protocol, vendor
+#                  and dialect words), inline list. Core may not name them (busbar-ci-checks core-scan S2/S3:
+#                  core speaks only the 7 kinds). Every plane entry has one; no word is claimed twice or is
+#                  a kind name or a core word (fleet-manifest).
 #   checkout_dir:  local sibling/checkout directory name when it differs from `repo`
 #                  (no entry needs it today; kept for the next repo rename)
 #   checkout_ref: git ref used by registry consumers [dev].
