@@ -139,7 +139,7 @@ impl CreateKeyReq {
                 .is_some_and(|pools| !pools.is_empty());
         if mixed {
             return Err(
-                "an `admin` key carries no other grant: no group, audience, pool or plane grant, and no AWS credential"
+                "an `admin` key carries no other grant: no group, audience, pool or plane grant, and no issued credential"
                     .into(),
             );
         }

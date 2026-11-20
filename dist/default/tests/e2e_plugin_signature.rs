@@ -211,7 +211,10 @@ fn e2e_plugin_signature_a_sha256_pin_naming_other_bytes_is_refused_at_boot() {
         "wrong pin",
         boot("wrong-pin", Signer::Publisher, Pin::Wrong, Use::Unnamed),
     );
-    for want in ["plugins.fetch failed".to_owned(), format!("{MODULE}.tar.gz")] {
+    for want in [
+        "plugins.fetch failed".to_owned(),
+        format!("{MODULE}.tar.gz"),
+    ] {
         assert!(
             output.contains(&want),
             "the refusal names `{want}`: {output}"

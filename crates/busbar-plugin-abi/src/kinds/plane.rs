@@ -1155,6 +1155,36 @@ crate::kind! {
             M_DEMUX: u64 = 1 << 8;
             M_SELECT_RESOURCES: u64 = 1 << 9;
             M_CHANNEL: u64 = 1 << 10;
+        /// 1.6 growth, RouteCallerRec.class (D6): HOLDER = a verified credential holder (core-issued
+        /// credentials included); ANYONE = verified when a credential is presented, else the anonymous
+        /// principal; SIGNED = a signed sender, served only once core config binds the route to auth
+        /// instances, and verified by core before the plane sees a byte.
+            CALLER_HOLDER: u32 = 1;
+            CALLER_ANYONE: u32 = 2;
+            CALLER_SIGNED: u32 = 3;
+        /// 1.6 growth, IssueRec.flags, the record bound and the FROM_CORE flag carrying I_ISSUED*.
+            ISSUE_ONCE: u32 = 1;
+            MAX_ISSUED_RECORD: u64 = 65_536;
+            P_ISSUED: u32 = 0x400_0000;
+        /// 1.6 growth, KeyDeclRec.flags: FK_TEXT = the value is FACT_TEXT (else FACT); FK_LABEL = core may
+        /// copy the fact, opaque, into audit, usage and export attributes under its declared name.
+            FK_TEXT: u32 = 1;
+            FK_LABEL: u32 = 2;
+            FACT_KEY_FIRST: u32 = 0x300;
+            FACT_KEY_LAST: u32 = 0x3FF;
+        /// 1.6 growth, wants. W_MEMBER (FACT_TEXT): the member of the route's walk kind the request names.
+        /// W_NEEDS (FACT_TEXT `<want-key>=<decimal u64>`, repeatable): the member must carry the tag
+        /// `capacity.<want-key>` at or above the value; with FORWARD the first need, with an ATTEMPT of
+        /// FC_RETRY_ELSEWHERE the raised need for later members. W_STICKY (FACT_TEXT ≤ 256 bytes): the
+        /// sticky-routing key, stated only with RQ_AFFINITY.
+            W_MEMBER: u32 = 0x106;
+            W_NEEDS: u32 = 0x107;
+            W_STICKY: u32 = 0x108;
+        /// 1.6 growth, failure classes: RETRY_ELSEWHERE = this member cannot serve this request and another
+        /// may (with W_NEEDS when the plane knows what it needs); MEMBER_DOWN = the member is unusable for every
+        /// request until its breaker recovers.
+            FC_RETRY_ELSEWHERE: u32 = 11;
+            FC_MEMBER_DOWN: u32 = 12;
         }
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
         /// (answered locally); FORWARD + wants (core picks candidates, then calls `upstream`); intents alone
