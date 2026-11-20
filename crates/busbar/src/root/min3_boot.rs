@@ -3306,8 +3306,11 @@ impl ValidateOpened {
         let seal = busbar_kernel::seal::lend();
         let mut refusals = Vec::new();
         for (name, def) in &cfg.export_defs {
+            let Some(identity) = registry.identity_of(&def.module) else {
+                continue;
+            };
             if !registry
-                .described(&def.module)
+                .described(&identity)
                 .is_some_and(|described| described.kind == KindCode::Export)
             {
                 continue;
@@ -3322,7 +3325,7 @@ impl ValidateOpened {
             let spec = InstanceSpec {
                 store_migration: None,
                 purpose: busbar_plugin_loader::instance::OpenPurpose::Canonical,
-                identity: &def.module,
+                identity: &identity,
                 name,
                 config_json: &config,
                 limits: instance_limits(cfg, "export", name),
