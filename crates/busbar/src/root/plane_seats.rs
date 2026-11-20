@@ -1210,11 +1210,14 @@ fn extend_catalog(
                     .associations
                     .get(&(name.clone(), qualified.clone()))
                     .ok_or("catalog pool member has no sealed association")?;
+                // The member's capacities (`capacity.<name>=<decimal>` tags) are what a plane's
+                // needs (W_NEEDS) are met by; a capacity tag core cannot read refuses the pool.
                 let mut walked = busbar_kernel_egress::Member::new(
                     association.destination,
                     qualified,
                     member.weight,
-                );
+                )
+                .with_capacity_tags(member.tags.iter().map(String::as_str))?;
                 walked.attempt_timeout_ms = association.attempt_timeout_ms;
                 walked.context_max = association.context_max.map(|limit| limit as u64);
                 walked.passthrough = association.credential_mode
