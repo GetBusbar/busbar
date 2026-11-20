@@ -10,6 +10,7 @@ use crate::diagnostics::{
     PLUGINS_FETCH_RELOAD_MISS, PROVIDER_API_KEY_UNRESOLVABLE, STATEFUL_PLANE_EPHEMERAL_STORE,
     STORE_SECRET_REF_UNRESOLVED,
 };
+use crate::plane_driver::provider_catalog::{ProviderCatalogs, ResolvedMember, RouteKind};
 use crate::preflight::resolve_signing_key;
 use crate::router::project_auth_scope_caps;
 use crate::state::App;
@@ -71,11 +72,11 @@ fn on_exhausted_input_of(o: &config::OnExhausted) -> OnExhaustedInput {
     }
 }
 
-pub fn resolve_model_context_max(
-    pools: &HashMap<String, config::PoolCfg>,
+pub fn resolve_model_context_max<'p, K>(
+    pools: impl IntoIterator<Item = (K, &'p config::PoolCfg)>,
 ) -> Result<HashMap<String, Option<usize>>, String> {
     let mut resolved: HashMap<String, Option<usize>> = HashMap::new();
-    for pool in pools.values() {
+    for (_, pool) in pools {
         for m in &pool.members {
             match resolved.get(&m.model) {
                 None => {
@@ -98,6 +99,99 @@ pub fn resolve_model_context_max(
         }
     }
     Ok(resolved)
+}
+
+/// One lane per member model across every plane's provider catalog (ROOT-TERM-CUT: each plane
+/// configures its own members in its own block), in model order. A model two planes configure
+/// with a different provider or different limits cannot share one lane, so it is refused rather
+/// than either plane's facts silently winning.
+fn catalog_lanes(
+    catalogs: &ProviderCatalogs,
+) -> Result<std::collections::BTreeMap<&str, &ResolvedMember>, String> {
+    use std::collections::btree_map::Entry;
+    let mut lanes = std::collections::BTreeMap::<&str, (&str, &ResolvedMember)>::new();
+    for (instance, plan) in catalogs {
+        for member in plan.targets().values() {
+            match lanes.entry(member.model.as_str()) {
+                Entry::Vacant(slot) => {
+                    slot.insert((instance.as_str(), member));
+                }
+                Entry::Occupied(held) => {
+                    let (other, first) = *held.get();
+                    if first.provider != member.provider
+                        || first.max_concurrent != member.max_concurrent
+                        || first.max_requests != member.max_requests
+                    {
+                        return Err(format!(
+                            "model '{}' is configured by planes '{other}' and '{instance}' with a different provider or limits; a model maps to one lane and must state one provider, max_concurrent and max_requests",
+                            member.model
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(lanes
+        .into_iter()
+        .map(|(model, (_, member))| (model, member))
+        .collect())
+}
+
+/// Every named pool of every plane's provider catalog, by its configured name, in name order. The
+/// lane tables (and every reader of them: the money path's unpriced-model refusal, group budget
+/// references, `/stats`, `/metrics`) know a pool by that name alone, so two planes configuring one
+/// name are refused rather than merged.
+fn catalog_pools(catalogs: &ProviderCatalogs) -> Result<Vec<(&str, &config::PoolCfg)>, String> {
+    let mut pools = std::collections::BTreeMap::<&str, (&str, &config::PoolCfg)>::new();
+    for (instance, plan) in catalogs {
+        for pool in plan.pools().values() {
+            let RouteKind::NamedPool(name) = &pool.kind else {
+                continue;
+            };
+            if let Some((other, _)) = pools.insert(name.as_str(), (instance.as_str(), &pool.config))
+            {
+                return Err(format!(
+                    "pool '{name}' is configured by planes '{other}' and '{instance}'; a pool name must be unique across planes"
+                ));
+            }
+        }
+    }
+    Ok(pools
+        .into_iter()
+        .map(|(name, (_, pool))| (name, pool))
+        .collect())
+}
+
+/// The all-pools upstream-credential default the lane tables report (`App::upstream_creds`: the
+/// keys-versus-passthrough boot warning and the admin auth view). It is each plane's block default,
+/// which that plane's direct-model walks carry (a direct model has no pool of its own to override
+/// it). Planes stating different defaults report the one that forwards or binds caller
+/// credentials, so neither reader hides it: passthrough if any plane states it, else connection if
+/// any does, else own.
+fn catalog_upstream_credentials(
+    catalogs: &ProviderCatalogs,
+) -> busbar_contract::config::UpstreamCreds {
+    use busbar_contract::config::UpstreamCreds;
+    let defaults: Vec<UpstreamCreds> = catalogs
+        .values()
+        .flat_map(|plan| {
+            plan.targets()
+                .iter()
+                .filter(|((walk, _), _)| {
+                    plan.pools()
+                        .get(walk)
+                        .is_some_and(|pool| matches!(pool.kind, RouteKind::DirectModel(_)))
+                })
+                .map(|(_, member)| member.credential_mode)
+        })
+        .collect();
+    if defaults.contains(&UpstreamCreds::Passthrough) {
+        UpstreamCreds::Passthrough
+    } else if defaults.contains(&UpstreamCreds::Connection) {
+        UpstreamCreds::Connection
+    } else {
+        UpstreamCreds::Own
+    }
 }
 
 const SESSION_STORE_CAPACITY: usize = 65_536;
@@ -1939,11 +2033,9 @@ async fn build_app_native(
     let mut lane_provider_cfgs: Vec<&config::ResolvedProvider> = Vec::new();
     let mut by_model = HashMap::new();
 
-    let cost = crate::cost::CostModel::resolve_parts(
-        cfg.rate_card.as_ref(),
-        cfg.per_request_fee,
-        &cfg.groups,
-    );
+    // Core charges no flat fee of its own (ROOT-TERM-CUT): a plane's per-request fee is that
+    // plane's (`plane_fees`, applied below), so the root card's flat figure is the absent fee, 0.
+    let cost = crate::cost::CostModel::resolve_parts(cfg.rate_card.as_ref(), 0, &cfg.groups);
     let cost = Arc::new(cost.with_plane_fees(&cfg.plane_fees));
 
     let (mut lanes, mut units) = (Vec::new(), Vec::new());
@@ -1956,12 +2048,11 @@ async fn build_app_native(
     let resolved_rates = config::card::CardRates {
         lanes,
         units,
-        flat_minor: cfg.per_request_fee,
+        flat_minor: 0,
         present: cfg.rate_card.is_some(),
         plane_fees: cfg.plane_fees.clone(),
     };
-    // #359 SEC-L1: a root listener served in the clear under its acceptance is bannered and audited
-    // (before `cfg.models` moves out below).
+    // #359 SEC-L1: a root listener served in the clear under its acceptance is bannered and audited.
     crate::config::listener_acceptance::announce(&cfg);
     let plaintext_listeners: Vec<&'static str> = crate::config::listener_acceptance::accepted(&cfg)
         .into_iter()
@@ -1970,30 +2061,31 @@ async fn build_app_native(
 
     provider_credentials_resolve(&cfg.providers, &secret_resolver)?;
 
-    let mut sorted_models: Vec<_> = cfg.models.into_iter().collect();
-    sorted_models.sort_by(|a, b| a.0.cmp(&b.0));
-    for (model, mc) in sorted_models {
-        let Some(provider_cfg) = cfg.providers.get(&mc.provider) else {
+    // The lane tables are read from the provider catalogs this configuration resolved (each
+    // plane's own members and pools, ROOT-TERM-CUT G4), the same plan the seat egress walks.
+    let catalogs = cfg.grammar.provider_catalogs().cloned().unwrap_or_default();
+    for (model, member) in catalog_lanes(&catalogs)? {
+        let Some(provider_cfg) = cfg.providers.get(&member.provider) else {
             return Err(format!(
                 "model '{model}' references unknown provider '{}'",
-                mc.provider
+                member.provider
             ));
         };
 
-        let limited = mc.max_requests >= 0;
+        let limited = member.max_requests >= 0;
 
-        let max_concurrent = mc
+        let max_concurrent = member
             .max_concurrent
             .unwrap_or(tokio::sync::Semaphore::MAX_PERMITS);
-        by_model.insert(model.clone(), lanes_data.len());
+        by_model.insert(model.to_owned(), lanes_data.len());
         lane_provider_cfgs.push(provider_cfg);
         lanes_data.push(LaneData {
-            member: model.clone(),
-            route: mc.provider.clone(),
+            member: model.to_owned(),
+            route: member.provider.clone(),
             max: max_concurrent,
             sem: std::sync::Arc::new(tokio::sync::Semaphore::new(max_concurrent)),
             limited,
-            budget: if limited { mc.max_requests } else { -1 },
+            budget: if limited { member.max_requests } else { -1 },
             cooldown_until: 0,
             streak: 0,
             dead: false,
@@ -2006,25 +2098,27 @@ async fn build_app_native(
         eprintln!(
             "  model {} via {} ({}) max {}{}",
             model,
-            mc.provider,
+            member.provider,
             busbar_kernel_egress::trust::net::strip_userinfo(
                 provider_cfg.base_url.trim_end_matches('/')
             ),
             // Show the operator-facing form: an omitted cap reads "unbounded", not 2^60.
-            match mc.max_concurrent {
+            match member.max_concurrent {
                 Some(n) => n.to_string(),
                 None => "unbounded".to_string(),
             },
             // Surface the alias→wire-id indirection at boot so an operator can see this lane sends a
             // different model string upstream than the config key it's filed under.
-            match &mc.upstream_model {
-                Some(u) => format!(" → upstream {u}"),
-                None => String::new(),
+            if member.wire_model == model {
+                String::new()
+            } else {
+                format!(" → upstream {}", member.wire_model)
             }
         );
     }
 
-    resolve_model_context_max(&cfg.pools)?;
+    let named_pools = catalog_pools(&catalogs)?;
+    resolve_model_context_max(named_pools.iter().copied())?;
 
     // Each lane's provider protocol was judged against the admitted planes when the
     // configuration was resolved (`config::resolve_with_provider_planes`).
@@ -2044,8 +2138,8 @@ async fn build_app_native(
         });
     }
 
-    let mut pool_inputs: Vec<PoolInput> = Vec::with_capacity(cfg.pools.len());
-    for (name, pool) in &cfg.pools {
+    let mut pool_inputs: Vec<PoolInput> = Vec::with_capacity(named_pools.len());
+    for &(name, pool) in &named_pools {
         let mut members: Vec<PoolMemberInput> = Vec::with_capacity(pool.members.len());
         for m in pool.members.iter() {
             let Some(&lane_idx) = by_model.get(&m.model) else {
@@ -2065,7 +2159,7 @@ async fn build_app_native(
         }
 
         pool_inputs.push(PoolInput {
-            name: name.clone(),
+            name: name.to_owned(),
             members,
             on_exhausted: pool
                 .on_exhausted
@@ -2370,7 +2464,7 @@ async fn build_app_native(
         &lane_inputs,
         &pool_inputs,
         &by_model,
-        cfg.upstream_credentials,
+        catalog_upstream_credentials(&catalogs),
     ));
 
     let fallback = crate::plane_driver::dispatch::fallback_decl();
