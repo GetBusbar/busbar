@@ -386,4 +386,3 @@ pub const REJECT_MESSAGE_DEFAULT: &str = "Request rejected by the routing policy
 pub fn sanitize_reject_message(raw: &str) -> String {
     sanitize_reject_message_counted(raw).0
 }
-
