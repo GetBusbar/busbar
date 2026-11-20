@@ -66,12 +66,9 @@ fn the_production_pgo_trainer_configuration_validates() {
 /// (`gateways/busbar/{config,providers}.gen.yaml.tmpl` at 725ded1e0d; it may not be changed): a catalog
 /// entry states only `protocol` and `base_url`, which is all docs/providers.md requires (`error_map`
 /// and `auth` are optional), and the keys come from `config.yaml` `providers.<name>.api_key {env}`.
-/// The catalog is accepted as written. The deployment writes no `auth:` block, the open relay 1.5.5
-/// ran: boot refuses it (BUSBAR-8014, a security refusal the upgrade never writes around) and so
-/// does `--validate`; that is the one refusal, and it names the fix.
 #[cfg(all(unix, linked_section_pools))]
 #[test]
-fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
+fn the_published_benchmark_configuration_validates() {
     let dir = fixture_dir("benchmark-busbar");
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/benchmark-busbar");
@@ -100,20 +97,12 @@ fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
         .expect("validate the benchmark's deployment");
     let stdout = String::from_utf8_lossy(&validated.stdout);
     let stderr = String::from_utf8_lossy(&validated.stderr);
-    assert_eq!(
-        validated.status.code(),
-        Some(1),
+    assert!(
+        validated.status.success(),
         "stdout={stdout} stderr={stderr}"
     );
-    assert!(
-        !stderr.contains("schema /required") && !stderr.contains("error_map"),
-        "the catalog is accepted as written: {stderr}"
-    );
-    let refusals: Vec<&str> = stderr.lines().filter(|l| l.starts_with("  - ")).collect();
-    assert!(
-        refusals.len() == 1 && refusals[0].contains("BUSBAR-8014"),
-        "the one refusal is the open relay: {stderr}"
-    );
+    assert!(!stderr.contains("schema /required"), "{stderr}");
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -127,10 +116,7 @@ fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
     let dir = fixture_dir("validate-migrates-1-5-5");
     let golden =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/no_store_1_5_5.yaml");
-    // The golden document plus the `auth:` a 1.5.5 deployment states (an omitted one is the open
-    // relay boot refuses, BUSBAR-8014).
-    let authored = std::fs::read_to_string(golden).expect("the 1.5.5 golden config")
-        + "auth:\n  chain: [anonymous]\n";
+    let authored = std::fs::read_to_string(golden).expect("the 1.5.5 golden config");
     std::fs::write(dir.join("config.yaml"), &authored).unwrap();
     std::fs::write(
         dir.join("providers.yaml"),
@@ -146,6 +132,43 @@ fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
     assert!(
         stdout.contains("migration: ") && stdout.contains("predates 1.6.0"),
         "the plan is said: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
+        authored,
+        "--validate writes nothing"
+    );
+    assert!(
+        !dir.join("config.yaml.1.5.5").exists(),
+        "no backup is kept by --validate"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// UD-66 (UD-22): a 1.5.5 config whose data listener 1.5.5 served to the network in plaintext is
+/// judged as boot upgrades it, with the reasoned plaintext acceptance the upgrade writes for that
+/// listener, so `--validate` does not refuse BUSBAR-3172 a config that boots. Nothing is written.
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_judges_a_1_5_5_network_listener_with_the_acceptance_boot_writes() {
+    let dir = fixture_dir("validate-migrates-1-5-5-listener");
+    std::fs::write(
+        dir.join("providers.yaml"),
+        "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
+    )
+    .unwrap();
+    let authored = "listen: \"0.0.0.0:0\"\nproviders:\n  mock:\n    api_key: { env: MOCK_KEY }\n\
+                    models:\n  test-model:\n    provider: mock\n";
+    std::fs::write(dir.join("config.yaml"), authored).unwrap();
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_eq!(
+        code, 0,
+        "a 1.5.5 network listener boot carries validates: stdout={stdout} stderr={stderr}"
+    );
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
+    assert!(
+        stdout.contains("migration: ") && stdout.contains("listen_insecure_transport"),
+        "the carried acceptance is said: {stdout}"
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
@@ -191,17 +214,6 @@ fn store_unless_written(extra: &str) -> &'static str {
     }
 }
 
-/// A deployment states its `auth:`: an omitted one is the open relay 1.5.5 ran, which boot (and so
-/// `--validate`, which judges the document boot's upgrade plans) refuses (BUSBAR-8014). A fixture that
-/// writes none serves callers that present no credential, explicitly.
-fn auth_unless_written(extra: &str) -> &'static str {
-    if extra.lines().any(|l| l.starts_with("auth:")) {
-        ""
-    } else {
-        "auth: { chain: [anonymous] }\n"
-    }
-}
-
 fn write_configs(dir: &Path, extra: &str) {
     std::fs::write(
         dir.join("providers.yaml"),
@@ -221,9 +233,8 @@ providers:
 models:
   test-model:
     provider: mock
-{}{}{extra}"#,
-            store_unless_written(extra),
-            auth_unless_written(extra)
+{}{extra}"#,
+            store_unless_written(extra)
         ),
     )
     .unwrap();
@@ -240,9 +251,8 @@ fn write_tools_only_configs(dir: &Path, extra: &str) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            "listen: \"127.0.0.1:0\"\n{catalog}{}{}{extra}",
-            store_unless_written(extra),
-            auth_unless_written(extra)
+            "listen: \"127.0.0.1:0\"\n{catalog}{}{extra}",
+            store_unless_written(extra)
         ),
     )
     .unwrap();
@@ -369,8 +379,7 @@ fn commands_after_boot_options_exit_without_starting_the_gateway() {
     std::fs::write(
         &config,
         format!(
-            // Current documents: `--providers` is a 1.6 flag the one-time upgrade refuses.
-            "config_version: 1\nlisten: '127.0.0.1:0'\nstore: {{module: memory}}\nauth:\n  chain: [anonymous]\n{catalog}"
+            "listen: '127.0.0.1:0'\nstore: {{module: memory}}\nauth:\n  chain: [anonymous]\n{catalog}"
         ),
     )
     .unwrap();
@@ -827,6 +836,51 @@ fn list_plugins_reports_statuses_without_loading() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// UD-66: old settings are migrated, never refused. `--list-plugins` inventories an unstamped 1.5.5
+/// config.yaml as boot runs it, the document boot's migration plans in memory: 1.5.5's
+/// `plugins.trust.allow_unsigned` / `allow_third_party` (both true) is `allow_untrusted: true` there,
+/// so the unsigned store archive the config selects is ready and LOADS. Nothing is written: no stamp,
+/// no backup.
+#[test]
+fn list_plugins_inventories_an_unstamped_1_5_5_config_as_boot_migrates_it() {
+    let dir = fixture_dir("list-migrates-1-5-5");
+    write_tarball(
+        &dir,
+        "docstore.tar.gz",
+        "busbar-store-docstore",
+        "docstore",
+        b"d",
+    );
+    write_configs(
+        &dir,
+        &format!(
+            "plugins:\n  enabled: true\n  dir: '{}'\n  trust:\n    allow_unsigned: true\n    \
+             allow_third_party: true\nstore:\n  module: docstore\n",
+            dir.join("plugins").display()
+        ),
+    );
+    let authored = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+    let (code, stdout, stderr) = run_busbar(&dir, &["--list-plugins"]);
+    assert_eq!(
+        code, 0,
+        "a 1.5.5 config boot migrates is inventoried: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("LOADS (store.module: docstore)"),
+        "the selected store row, under the migrated trust policy: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
+        authored,
+        "--list-plugins writes nothing"
+    );
+    assert!(
+        !dir.join("config.yaml.1.5.5").exists(),
+        "no backup is kept by --list-plugins"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `--list-plugins`'s "selected" row is `plugins.enabled && row.status == "ready" && (name ==
 /// store_ref || alias == store_ref)` — every conjunct actually gates selection, not just the
 /// alias-match branch the sibling test above happens to exercise (there, alias == store_ref but
@@ -1247,10 +1301,6 @@ fn validate_deprecated_overlay_env_does_not_override_or_mutate_the_store_only_ro
 #[test]
 fn validate_fails_on_unresolvable_browser_login_client_secret() {
     const UNSET_VAR: &str = "BUSBAR_TEST_B1_OIDC_CLIENT_SECRET_NEVER_SET";
-    // The 1.6 operator credential (docs/migration-1.6.md#operator-credential): the SHA-256 of
-    // "test-admin-token", so the refusal under test is the browser_login secret alone.
-    const OPERATOR_DIGEST: &str =
-        "17d6bfe05d1b1fb7bc499f8e3f639c7b3eda4c40f321eef8887a0c04c89a99c5";
     let dir = fixture_dir("b1-browser-login-secret");
     write_configs(
         &dir,
@@ -1259,7 +1309,7 @@ fn validate_fails_on_unresolvable_browser_login_client_secret() {
              identity-providers:\n\
              \x20 admin-tokens:\n\
              \x20   module: admin-tokens\n\
-             \x20   settings: {{ sha256: \"{OPERATOR_DIGEST}\" }}\n\
+             \x20   token: {{ env: BUSBAR_ADMIN_TOKEN }}\n\
              \x20   browser_login:\n\
              \x20     client_secret: {{ env: {UNSET_VAR} }}\n\
              auth:\n\
@@ -1460,11 +1510,7 @@ fn providers_flag_overrides_providers_file_and_default() {
     let config = cfgdir.join("config.yaml");
     std::fs::write(
         &config,
-        // `--providers` is a 1.6 flag: the document is current (`config_version: 1`); a 1.5.5 one is
-        // upgraded from the catalog 1.5.5 read and refuses the flag (busbar-migrate PROVIDERS_TEXT).
-        "config_version: 1\n\
-         listen: \"127.0.0.1:0\"\n\
-         auth: { chain: [anonymous] }\n\
+        "listen: \"127.0.0.1:0\"\n\
          store: {module: memory}\n\
          providers:\n\
          \x20 mock:\n\
@@ -2167,57 +2213,119 @@ fn validate_refuses_a_selected_plugin_built_for_another_host() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// One `--validate` of provider `entra` (`auth: oauth-client-credentials`, a well-formed `client_id:client_secret`
+/// pair from a file) whose `token_url` is `token_url`. `stamped`: a 1.6 document (`config_version: 1`, nothing
+/// is converted); else a 1.5.5 document the upgrade converts first. `acceptance`: the entry carries
+/// `insecure_transport: { accept: plaintext, reason }`. Answers the exit code and stdout+stderr, with no
+/// credential value in it.
+#[cfg(linked_section_pools)]
+fn validate_token_url(token_url: &str, stamped: bool, acceptance: bool) -> (i32, String) {
+    let dir = fixture_dir("token-url");
+    std::fs::write(
+        dir.join("providers.yaml"),
+        "entra:\n  protocol: openai\n  base_url: \"https://res.example.com\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pair.txt"),
+        format!("client-id:{LANE_PAIR_SECRET}"),
+    )
+    .unwrap();
+    let accepted = if acceptance {
+        "    insecure_transport: { accept: plaintext, reason: \"token sidecar on this host\" }\n"
+    } else {
+        ""
+    };
+    let (head, models) = if stamped {
+        (
+            "config_version: 1\nauth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \
+             \"*\": { allowed_pools: [test-model] }\n",
+            "pools:\n  models:\n    test-model:\n      provider: entra\n",
+        )
+    } else {
+        (
+            // 1.5.5 had no deny-by-default chain; an empty one is what validate_lane writes too.
+            "auth: { chain: [] }\n",
+            "models:\n  test-model:\n    provider: entra\n",
+        )
+    };
+    std::fs::write(
+        dir.join("config.yaml"),
+        format!(
+            "{head}listen: \"127.0.0.1:0\"\nstore: {{module: memory}}\nproviders:\n  entra:\n    \
+             api_key: {{ file: \"{}\" }}\n    auth: oauth-client-credentials\n    token_url: \
+             \"{token_url}\"\n    scope: \"api://x/.default\"\n{accepted}{models}",
+            dir.join("pair.txt").display()
+        ),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = format!("stdout={stdout} stderr={stderr}");
+    assert_no_lane_credential(&out);
+    (code, out)
+}
+
+/// No address is exempt (SEC-2): a plaintext `token_url` without an acceptance is refused (BUSBAR-3160), on a
+/// public host and on loopback. The one carried case is a 1.5.5 document's loopback `token_url`, for which the
+/// upgrade writes the audited acceptance (UD-60, UPG-FIX-5); a public one gets none and stays refused.
 #[cfg(linked_section_pools)]
 #[test]
 fn validate_refuses_an_http_token_url_on_any_host() {
-    let run = |token_url: &str| {
-        let dir = fixture_dir("mint-scheme");
-        std::fs::write(
-            dir.join("providers.yaml"),
-            r#"entra:
-  protocol: openai
-  base_url: "https://res.example.com"
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("config.yaml"),
-            format!(
-                r#"listen: "127.0.0.1:0"
-store: {{module: memory}}
-providers:
-  entra:
-    api_key: {{ env: MOCK_KEY }}
-    auth: oauth-client-credentials
-    token_url: "{token_url}"
-    scope: "api://x/.default"
-models:
-  test-model:
-    provider: entra
-"#
-            ),
-        )
-        .unwrap();
-        let out = run_busbar(&dir, &["--validate"]);
-        let _ = std::fs::remove_dir_all(&dir);
-        out
-    };
-    let refused = |stdout: &str, stderr: &str| {
-        format!("{stdout}{stderr}").contains("token_url must use https")
-    };
-    let (code, stdout, stderr) = run("http://token.example.com/oauth2/token");
-    assert_ne!(code, 0, "stdout={stdout} stderr={stderr}");
+    for stamped in [true, false] {
+        let (code, out) = validate_token_url("http://token.example.com/oauth2/token", stamped, false);
+        assert_ne!(code, 0, "stamped={stamped}: {out}");
+        assert!(
+            out.contains("BUSBAR-3160"),
+            "an http token_url on a public host is refused at --validate: {out}"
+        );
+    }
+    let (code, out) = validate_token_url("http://127.0.0.1:9/oauth2/token", true, false);
+    assert_ne!(code, 0, "{out}");
     assert!(
-        refused(&stdout, &stderr),
-        "an http token_url on a public host is refused at --validate: stdout={stdout} stderr={stderr}"
+        out.contains("BUSBAR-3160"),
+        "loopback is not exempt without an acceptance: {out}"
     );
-    // SEC-2 (#297 model A): loopback is not exempt.
-    let (code, stdout, stderr) = run("http://127.0.0.1:9/oauth2/token");
-    assert_ne!(code, 0, "stdout={stdout} stderr={stderr}");
-    assert!(
-        refused(&stdout, &stderr),
-        "an http token_url on loopback is refused at --validate: stdout={stdout} stderr={stderr}"
-    );
+}
+
+/// OAUTH-LOOPBACK-KEY: `providers.<p>.insecure_transport` is the acceptance of the outbound binding core opens
+/// for the provider, so its loopback plaintext token endpoint validates; a 1.5.5 document gets it written by
+/// the upgrade.
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_accepts_a_loopback_http_token_url_under_the_providers_acceptance() {
+    for url in [
+        "http://127.0.0.1:9/oauth2/token",
+        "http://localhost:9/oauth2/token",
+    ] {
+        let (code, out) = validate_token_url(url, true, true);
+        assert_eq!(code, 0, "{url}: the provider's acceptance admits it: {out}");
+        let (code, out) = validate_token_url(url, false, false);
+        assert_eq!(code, 0, "{url}: the upgrade carries 1.5.5's loopback token_url: {out}");
+    }
+}
+
+/// Plaintext toward a host that is not loopback is never accepted for a token endpoint, whatever the entry
+/// says: the acceptance itself is refused (BUSBAR-3163), on a private and on a public host.
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_refuses_a_providers_acceptance_toward_a_host_that_is_not_loopback() {
+    for url in [
+        "http://10.0.0.5/oauth2/token",
+        "http://token.example.com/oauth2/token",
+    ] {
+        for stamped in [true, false] {
+            let (code, out) = validate_token_url(url, stamped, true);
+            assert_ne!(code, 0, "{url} stamped={stamped}: {out}");
+            assert!(
+                out.contains(
+                    "BUSBAR-3163: providers.entra.insecure_transport is set, but the provider's \
+                     token_url is not on a loopback host"
+                ),
+                "{url} stamped={stamped}: the acceptance is refused: {out}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2446,6 +2554,13 @@ fn lane_fixture(tag: &str, api_key: &str, style: &str, extra: &str, stamp: &str)
         format!("client-id:{LANE_PAIR_SECRET}"),
     )
     .unwrap();
+    // A 1.5.5 document writes its models at the root (the upgrade moves them); a stamped 1.6 one
+    // writes them in the llm plane's `pools:` block.
+    let models = if stamp.is_empty() {
+        "models:\n  test-model:\n    provider: mock\n"
+    } else {
+        "pools:\n  models:\n    test-model:\n      provider: mock\n"
+    };
     std::fs::write(
         dir.join("config.yaml"),
         format!(
@@ -2453,8 +2568,7 @@ fn lane_fixture(tag: &str, api_key: &str, style: &str, extra: &str, stamp: &str)
              listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
              admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
              auth: {{ chain: [] }}\nstore: {{module: memory}}\nproviders:\n  mock:\n    \
-             api_key: {api_key}\n    auth: {style}\n{extra}models:\n  test-model:\n    \
-             provider: mock\n"
+             api_key: {api_key}\n    auth: {style}\n{extra}{models}"
         ),
     )
     .unwrap();

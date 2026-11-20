@@ -82,7 +82,7 @@ fn counted_in_then_released_by_the_gate(
     let handed = std::sync::atomic::AtomicUsize::new(0);
     move |mut task| {
         let counted_in = Arc::clone(&counted_in);
-        let arrives_last = (handed.fetch_add(1, Ordering::SeqCst) + 1) % racers == 0;
+        let arrives_last = (handed.fetch_add(1, Ordering::SeqCst) + 1).is_multiple_of(racers);
         tokio::spawn(async move {
             if arrives_last {
                 counted_in.wait().await;
@@ -303,7 +303,7 @@ async fn a_stake_spends_with_a_written_nonce_and_refuses_an_overlong_one() {
     let shared = shared(crate::testkit::memory_store().await);
     let until = now_secs() + 60;
     for (session, nonce) in [("s-ok", "a".repeat(32)), ("s-long", "b".repeat(65))] {
-        let id = StakeId::of(session, "key");
+        let id = StakeId::of(session, &crate::consent::Key::of("key"));
         let row = StakeRow {
             approve: true,
             until,
@@ -312,8 +312,17 @@ async fn a_stake_spends_with_a_written_nonce_and_refuses_an_overlong_one() {
         };
         shared.put("stake", id.as_str(), &row).await.unwrap();
     }
-    assert_eq!(shared.spend("s-ok", "key").await.unwrap(), Some(true));
-    let refused = shared.spend("s-long", "key").await.unwrap_err();
+    assert_eq!(
+        shared
+            .spend("s-ok", &crate::consent::Key::of("key"))
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    let refused = shared
+        .spend("s-long", &crate::consent::Key::of("key"))
+        .await
+        .unwrap_err();
     assert!(
         refused
             .to_string()

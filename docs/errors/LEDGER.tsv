@@ -196,7 +196,7 @@ BUSBAR-3403	migrate-launch-directory	1.6.0
 BUSBAR-3404	migrate-failed	1.6.0
 BUSBAR-3405	migrate-refresh-ttl-meaning-changed	1.6.0
 BUSBAR-3406	migrate-admin-scope-widened	1.6.0
-BUSBAR-3407	migrate-empty-allowed-pools-flipped	1.6.0
+BUSBAR-3407	migrate-empty-grant-list-flipped	1.6.0
 BUSBAR-3408	migrate-ungoverned-binding-added	1.6.0
 BUSBAR-3409	migrate-worker-threads-ignored	1.6.0
 BUSBAR-9101	cli-unrecognized-argument	1.6.0

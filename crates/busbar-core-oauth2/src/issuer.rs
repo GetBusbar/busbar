@@ -171,13 +171,7 @@ impl Carried {
 
 /// Core's custody of a secret at rest: what seals the issuer's generated signing key before it is
 /// kept in the store, and opens it again on any node holding the same at-rest key.
-pub(crate) trait KeyCustody: Send + Sync {
-    /// The sealed envelope of `plain`, as it is stored.
-    fn seal(&self, plain: &[u8]) -> Result<String, String>;
-    /// The plaintext of an envelope [`KeyCustody::seal`] wrote, or `None` when this custody did not
-    /// seal it (another at-rest key, or not an envelope at all).
-    fn open(&self, sealed: &str) -> Option<SecureString>;
-}
+pub(crate) use busbar_kernel::governance::at_rest::AtRestKeys as KeyCustody;
 
 /// The associated data the signing key is sealed under: names this one row, so an envelope moved
 /// to another row does not open.
@@ -198,16 +192,95 @@ fn signing_key_meta() -> busbar_contract::records::CredentialMeta {
     }
 }
 
-impl KeyCustody for busbar_kernel::governance::at_rest::AtRestKeys {
-    fn seal(&self, plain: &[u8]) -> Result<String, String> {
-        busbar_kernel::governance::at_rest::AtRestKeys::seal(self, &signing_key_meta(), plain)
+/// The sealed envelope of the signing key `plain`, as it is stored.
+pub(crate) fn seal_signing_key(custody: &KeyCustody, plain: &[u8]) -> Result<String, String> {
+    custody.seal(&signing_key_meta(), plain)
+}
+
+/// The plaintext of an envelope [`seal_signing_key`] wrote, or `None` when this custody did not
+/// seal it (another at-rest key, or not an envelope at all).
+pub(crate) fn open_signing_key(custody: &KeyCustody, sealed: &str) -> Option<SecureString> {
+    busbar_kernel::governance::at_rest::sealed_kid(sealed)?;
+    busbar_kernel::governance::at_rest::open(Some(custody), &signing_key_meta(), sealed)
+}
+
+/// The kept signing key's reading and keeping. Off the request path: only
+/// [`Issuer::build_carrying`] calls [`super::shared::Shared::signing_key`], once per generation
+/// (boot and reload), and the key it returns is held by the generation's carried state.
+impl super::shared::Shared {
+    /// The kept signing key (PKCS#8 DER), opened from its row. A row written before the key was
+    /// sealed (plain base64) is read once and sealed in place.
+    async fn stored_key(&self, custody: &KeyCustody) -> Result<Option<Vec<u8>>, String> {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let Some(body) = self.get_body("key", "signing").await.map_err(|e| e.0)? else {
+            return Ok(None);
+        };
+        let text =
+            std::str::from_utf8(&body).map_err(|_| super::cold::signing_key_undecodable())?;
+        if let Some(opened) = open_signing_key(custody, text) {
+            return b64
+                .decode(opened.as_str())
+                .map(Some)
+                .map_err(|_| super::cold::signing_key_undecodable());
+        }
+        if busbar_kernel::governance::at_rest::sealed_kid(text).is_some() {
+            return Err(super::cold::signing_key_sealed_elsewhere());
+        }
+        // Written in the clear by an earlier build: seal it where it lies. Whoever wins the swap,
+        // the row ends sealed and holds this same key.
+        let der = b64
+            .decode(&body)
+            .map_err(|_| super::cold::signing_key_undecodable())?;
+        let sealed = seal_signing_key(custody, text.as_bytes())?;
+        self.submit(Self::candidate(
+            &super::shared::atomic_schema("key"),
+            "signing",
+            Some(body),
+            sealed.into_bytes(),
+        ))
+        .await
+        .map_err(|e| e.0)?;
+        Ok(Some(der))
     }
 
-    fn open(&self, sealed: &str) -> Option<SecureString> {
-        if busbar_kernel::governance::at_rest::sealed_kid(sealed).is_none() {
-            return None;
+    /// The deployment's one generated signing key: read from the store when a node already
+    /// generated it, else minted by `mint` and kept, SEALED by `custody`, never in the clear. Two
+    /// nodes minting at once keep one: the loser reads the winner's.
+    pub(crate) async fn signing_key(
+        &self,
+        mint: impl FnOnce() -> Result<Vec<u8>, String>,
+        custody: &KeyCustody,
+    ) -> Result<Vec<u8>, String> {
+        use busbar_contract::host_records::conditional::Decision;
+        if let Some(held) = self.stored_key(custody).await? {
+            return Ok(held);
         }
-        busbar_kernel::governance::at_rest::open(Some(self), &signing_key_meta(), sealed)
+        let der = mint()?;
+        use base64::Engine as _;
+        let sealed = {
+            let plain = busbar_contract::secure::SecureString::from(
+                base64::engine::general_purpose::STANDARD.encode(&der),
+            );
+            seal_signing_key(custody, plain.as_str().as_bytes())?
+        };
+
+        match self
+            .submit(Self::candidate(
+                &super::shared::atomic_schema("key"),
+                "signing",
+                None,
+                sealed.into_bytes(),
+            ))
+            .await
+            .map_err(|e| e.0)?
+        {
+            Decision::Applied => Ok(der),
+            Decision::ConditionConflict => self
+                .stored_key(custody)
+                .await?
+                .ok_or_else(super::cold::signing_key_not_kept),
+        }
     }
 }
 
@@ -269,7 +342,7 @@ impl Issuer {
             identity,
             Some(crate::testkit::ADMIN_ORIGIN.to_string()),
             key_material,
-            Some(&custody as &dyn KeyCustody),
+            Some(&custody),
             resources,
             fetch,
             Arc::new(carried),
@@ -281,7 +354,7 @@ impl Issuer {
         identity: AsIdentity,
         admin_origin: Option<String>,
         key_material: Option<&str>,
-        custody: Option<&dyn KeyCustody>,
+        custody: Option<&KeyCustody>,
         resources: Vec<String>,
         fetch: Arc<dyn super::cimd::CimdFetch>,
         carried: Arc<Carried>,
@@ -534,10 +607,7 @@ type BuildFuture = std::pin::Pin<Box<dyn std::future::Future<Output = IssuerHand
 /// the at-rest keys core hands over ([`IssuerBuild::custody`]); with none and no `signing_key`, the
 /// generation stays dormant (fail closed): no private key is kept in the clear.
 pub(crate) fn seam_build<C: crate::Connections>(build: IssuerBuild) -> BuildFuture {
-    let custody = build
-        .custody
-        .clone()
-        .map(|keys| keys as Arc<dyn KeyCustody>);
+    let custody = build.custody.clone();
     Box::pin(async move { Arc::new(generation::<C>(build, custody).await) as IssuerHandle })
 }
 
@@ -553,7 +623,7 @@ enum Dormant {
 /// configured `signing_key` (or a key a predecessor already holds) can sign.
 pub(crate) async fn generation<C: crate::Connections>(
     build: IssuerBuild,
-    custody: Option<Arc<dyn KeyCustody>>,
+    custody: Option<Arc<KeyCustody>>,
 ) -> Generation {
     let IssuerBuild {
         block,

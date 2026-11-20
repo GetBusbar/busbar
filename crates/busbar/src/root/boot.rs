@@ -608,6 +608,22 @@ fn listener_needs_from(
         let candidate = candidates
             .get(selection.candidate)
             .ok_or_else(|| format!("{}: no such candidate", selection.instance))?;
+        if candidate.kind == KindCode::Plane
+            && !candidate
+                .needs
+                .iter()
+                .any(|need| need.direction == DIRECTION_INBOUND && need.target_from == "ingress")
+        {
+            let (settings, base) = settings(candidate, &selection.instance)?;
+            if settings.key_names().iter().any(|key| key == "ingress") {
+                return Err(format!(
+                    "{base}.ingress: names a listener that never opens; plane `{}` declares no \
+                     inbound listener on `ingress`. Remove the block, or serve it on the root \
+                     `listen` address",
+                    candidate.name
+                ));
+            }
+        }
         if !candidate
             .needs
             .iter()
@@ -1427,32 +1443,6 @@ fn configured_block() -> Option<PluginsCfg> {
     plugins.enabled.then_some(plugins)
 }
 
-/// What `--list-plugins` inventories when process start refused the plugins directory: the `plugins:`
-/// block (the default block when none is written) and `store.module` of the config at `path`, read
-/// without any module's words (it is manifest-only, docs/plugins.md "Inspecting and validating").
-/// `None` when the file does not read as YAML or its `plugins:` block is not the current shape.
-pub(crate) fn inventory_block(path: &std::path::Path) -> Option<(PluginsCfg, Option<String>)> {
-    use busbar_contract::yaml::ValueExt;
-    let raw = std::fs::read_to_string(path).ok()?;
-    let text = busbar_kernel::config::interpolate_env_with(
-        &raw,
-        busbar_kernel::config::EnvSubst::Lenient,
-        &mut Vec::new(),
-    )
-    .ok()?;
-    let doc = busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(&text).ok()?;
-    let plugins = match doc.get("plugins") {
-        Some(block) => busbar_contract::yaml::from_value::<PluginsCfg>(block.clone()).ok()?,
-        None => PluginsCfg::default(),
-    };
-    let store = doc
-        .get("store")
-        .and_then(|store| store.get("module"))
-        .and_then(|module| module.as_str())
-        .map(str::to_owned);
-    Some((plugins, store))
-}
-
 #[cfg(test)]
 pub(crate) async fn compose_book(
     journal: Arc<busbar_kernel::persistence::journal::RuntimeJournal>,
@@ -1946,7 +1936,8 @@ fn locate_provider_destination_with(
     installed: &[crate::root::min3_framers::InstalledCarrier],
     present: &dyn Fn(&str) -> bool,
 ) -> Result<busbar_kernel::config_validate::ProviderDestination, String> {
-    let located = busbar_core_connector::native_dial::locate(target)?;
+    let located = busbar_core_connector::native_dial::locate(target)
+        .map_err(|refused| refused.to_string())?;
     let carriers = crate::root::min3_framers::assignment(assigned, installed, present)?;
     carriers
         .get(located.carrier)

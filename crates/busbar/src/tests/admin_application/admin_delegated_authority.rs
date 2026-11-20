@@ -35,7 +35,6 @@ async fn test_admin_v1_idempotency_key_is_principal_scoped() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -121,7 +120,6 @@ async fn test_admin_v1_put_auth_dry_run_guard() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -278,7 +276,6 @@ async fn test_admin_v1_put_auth_accepts_a_renamed_operator_provider() {
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -363,7 +360,6 @@ async fn test_admin_v1_equal_subjects_from_distinct_issuers_cannot_replay_secret
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -485,7 +481,6 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
     );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": ["test-scope-module"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

@@ -3,9 +3,7 @@
 
 //! `governance::runtime` off-path code (see `crate::off_path::governance`).
 
-use crate::governance::recovery::{
-    RecoveryError, RecoveryEvent, RecoveryItem, RecoverySelection, RecoveryState,
-};
+use crate::governance::recovery::{RecoveryError, RecoveryEvent, RecoverySelection};
 use busbar_contract::json::{self, JsonValueMutTrait as _, JsonValueTrait as _};
 
 /// `recovery`: summarize a replayed recovery Store into one verified selection per operation
@@ -32,36 +30,6 @@ pub(crate) fn recovery_summarize_chains(
     Ok(selections.into_values().collect())
 }
 
-/// `recovery`: the operator's recovery list page: unsettled local selections, overlaid by
-/// unsettled foreign inspections, from `after`, at most `limit` (admin control plane).
-pub(crate) fn recovery_list_page(
-    local: Vec<RecoveryEvent>,
-    foreign: Vec<crate::governance::recovery::RecoveryInspection>,
-    after: Option<[u8; 16]>,
-    limit: usize,
-) -> Vec<RecoveryItem> {
-    let mut items: std::collections::BTreeMap<_, _> = local
-        .into_iter()
-        .filter(|event| event.state != RecoveryState::Settled)
-        .map(|event| (event.operation_id, RecoveryItem::from_event(&event)))
-        .collect();
-    for inspection in foreign {
-        if inspection.event.state == RecoveryState::Settled {
-            continue;
-        }
-        let mut item = RecoveryItem::from_event(&inspection.event);
-        item.owner_node = Some(inspection.owner_node);
-        item.can_resolve = false;
-        items.insert(item.operation_id, item);
-    }
-    items
-        .into_iter()
-        .filter(|(id, _)| after.is_none_or(|after| *id > after))
-        .take(limit)
-        .map(|(_, item)| item)
-        .collect()
-}
-
 /// `recovery`: whether any operation still holds custody work (shutdown check).
 pub(crate) fn recovery_any_unsettled<'a>(
     mut entries: impl Iterator<Item = &'a crate::governance::recovery::RecoveryEntry>,
@@ -77,55 +45,6 @@ pub(crate) fn recovery_custody_counts<'a>(
         let (s, x) = entry.custody();
         (staged + usize::from(s), selected + usize::from(x))
     })
-}
-
-/// `recovery`: every selected recovery event (boot attach, recovery resume, operator list).
-pub(crate) fn recovery_selected_events<'a>(
-    entries: impl Iterator<Item = &'a crate::governance::recovery::RecoveryEntry>,
-) -> Vec<RecoveryEvent> {
-    entries.filter_map(|entry| entry.selected.clone()).collect()
-}
-
-/// `raw_recovery`: a recovery custody payload, encoded once per durable custody event.
-pub(crate) fn raw_recovery_encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, json::Error> {
-    json::to_vec(value)
-}
-
-/// `raw_recovery`: a recovered operation's original cells, plain before dated, rebuilt once per
-/// recovered operation.
-pub(crate) fn raw_recovery_cells<T>(plain: Option<T>, dated: Option<T>) -> Vec<T> {
-    plain.into_iter().chain(dated).collect()
-}
-
-/// `raw_recovery`: the bucket a usage recovery child names, owned once per flushed child.
-pub(crate) fn raw_recovery_bucket(bucket: &str) -> String {
-    bucket.to_owned()
-}
-
-/// `raw_recovery`: each selected operation's identity and revision, compared before and after
-/// one recovery resume pass.
-pub(crate) fn raw_recovery_revisions(events: &[RecoveryEvent]) -> Vec<([u8; 16], u64)> {
-    events
-        .iter()
-        .map(|event| (event.operation_id, event.revision))
-        .collect()
-}
-
-/// `raw_recovery`: the borrowed cells a recovered operation resubmits once.
-pub(crate) fn raw_recovery_cell_refs(
-    owned: &[(String, u64, busbar_contract::records::UsageDelta)],
-) -> Vec<(&str, u64, busbar_contract::records::UsageDelta)> {
-    owned
-        .iter()
-        .map(|(bucket, window, delta)| (bucket.as_str(), *window, delta.clone()))
-        .collect()
-}
-
-/// `raw_recovery`: the selected operations' identities, indexed once per custody capture.
-pub(crate) fn raw_recovery_operation_ids(
-    events: &[RecoveryEvent],
-) -> std::collections::BTreeSet<[u8; 16]> {
-    events.iter().map(|event| event.operation_id).collect()
 }
 
 /// `raw_recovery`: a recovery walk's work queue, seeded with its root.
@@ -261,7 +180,9 @@ pub(crate) fn raw_recovery_stamp_origin<E>(
     json::to_vec(&payload).map_err(|e| invalid(&e))
 }
 
-use crate::governance::exact_debt::{BudgetFlushFlight, ExactModelDelta, ExactUsageDelta};
+use crate::governance::exact_debt::{
+    BudgetFlushFlight, ExactModelDelta, ExactUsageDelta, SegmentedUsage, UsageSegment,
+};
 use busbar_contract::count::{Count, CountError, COUNT_SCALE};
 use busbar_contract::records::UsageDelta;
 
@@ -277,46 +198,150 @@ pub(crate) fn exact_debt_model_index(models: &[ExactModelDelta], model: &str) ->
     models.iter().position(|row| row.model == model)
 }
 
-/// `exact_debt`: the row of a flush debt named `era SEP model`, found by comparing the three
-/// parts where they lie: the dated name is not built to look a row up.
-pub(crate) fn exact_debt_era_model_index(
-    models: &[ExactModelDelta],
+/// `exact_debt`: `ExactUsageDelta::unit` for the dated row of `model` in `era`, whose name is
+/// `era SEP model`: an existing row is found by comparing the three parts where they lie, and the
+/// dated name is built only for a new row, which keeps it. Off the request path: flush debt is
+/// segmented by the background flusher, operator corrections and recovery
+/// (`SegmentedUsage::deltas`).
+pub(crate) fn exact_debt_unit_in_era(
+    debt: &mut ExactUsageDelta,
     era: &str,
     separator: char,
     model: &str,
-) -> Option<usize> {
-    models.iter().position(|row| {
+    unit: &str,
+    change: i128,
+) {
+    if change == 0 {
+        return;
+    }
+    let position = debt.models.iter().position(|row| {
         row.model
             .strip_prefix(era)
             .and_then(|rest| rest.strip_prefix(separator))
             == Some(model)
-    })
+    });
+    let row = match position {
+        Some(position) => &mut debt.models[position],
+        None => {
+            debt.models.push(ExactModelDelta {
+                model: format!("{era}{separator}{model}"),
+                scale: COUNT_SCALE,
+                usage_units: std::collections::BTreeMap::new(),
+            });
+            debt.models.last_mut().expect("just inserted raw model")
+        }
+    };
+    let slot = row.usage_units.entry(unit.into()).or_default();
+    *slot = slot
+        .checked_add(change)
+        .expect("raw debt exceeds Count range");
 }
 
-/// `exact_debt`: an acknowledged or parked signed delta as exact flush debt.
-pub(crate) fn exact_debt_from_signed(delta: &UsageDelta) -> Result<ExactUsageDelta, CountError> {
-    Ok(ExactUsageDelta {
-        requests: i128::from(delta.requests),
-        billable_requests: i128::from(delta.billable_requests),
-        models: delta
-            .models
-            .iter()
-            .map(|model| {
-                Ok(ExactModelDelta {
-                    model: model.model.clone(),
-                    scale: COUNT_SCALE,
-                    usage_units: model
-                        .usage_units
-                        .iter()
-                        .map(|(unit, count)| {
-                            Count::from_stored(*count, model.scale)
-                                .map(|n| (unit.clone(), n.micros()))
-                        })
-                        .collect::<Result<_, _>>()?,
+impl ExactUsageDelta {
+    /// `exact_debt`: an acknowledged signed chunk as exact flush debt. Off the request path: read
+    /// by raw recovery custody (quarantine of an unacknowledged chunk) and its tests.
+    pub(crate) fn from_signed(delta: &UsageDelta) -> Self {
+        Self::try_from_signed(delta).expect("internally generated raw debt has a valid scale")
+    }
+
+    /// `exact_debt`: an acknowledged signed delta as exact flush debt, or its scale error. Off the
+    /// request path: raw recovery custody validation (`validate_raw_recovery`) and `from_signed`.
+    pub(crate) fn try_from_signed(delta: &UsageDelta) -> Result<Self, CountError> {
+        Ok(ExactUsageDelta {
+            requests: i128::from(delta.requests),
+            billable_requests: i128::from(delta.billable_requests),
+            models: delta
+                .models
+                .iter()
+                .map(|model| {
+                    Ok(ExactModelDelta {
+                        model: model.model.clone(),
+                        scale: COUNT_SCALE,
+                        usage_units: model
+                            .usage_units
+                            .iter()
+                            .map(|(unit, count)| {
+                                Count::from_stored(*count, model.scale)
+                                    .map(|n| (unit.clone(), n.micros()))
+                            })
+                            .collect::<Result<_, _>>()?,
+                    })
                 })
-            })
-            .collect::<Result<_, CountError>>()?,
-    })
+                .collect::<Result<_, CountError>>()?,
+        })
+    }
+
+    /// `exact_debt`: this debt as the signed wire delta a flush chunk sends, when it fits. The
+    /// debt is handed over: each model and unit name moves into the chunk's own rows. Off the
+    /// request path: read only by `SegmentedUsage::chunk` below (and tests).
+    pub(crate) fn signed(self) -> Option<UsageDelta> {
+        Some(UsageDelta {
+            requests: i64::try_from(self.requests).ok()?,
+            billable_requests: i64::try_from(self.billable_requests).ok()?,
+            models: self
+                .models
+                .into_iter()
+                .map(|model| {
+                    let scale = model.scale;
+                    Some(busbar_contract::records::ModelTokensDelta {
+                        model: model.model,
+                        scale: COUNT_SCALE,
+                        usage_units: model
+                            .usage_units
+                            .into_iter()
+                            .filter(|(_, count)| *count != 0)
+                            .map(|(unit, count)| {
+                                Count::from_stored(count, scale)
+                                    .ok()
+                                    .map(|count| (unit, count.micros()))
+                            })
+                            .collect::<Option<_>>()?,
+                    })
+                })
+                .collect::<Option<_>>()?,
+        })
+    }
+}
+
+impl SegmentedUsage {
+    /// `exact_debt`: the next wire chunk of this debt, plain and dated, each field clamped to what
+    /// the signed wire delta carries. Off the request path: its callers are the background budget
+    /// flusher (`drive_budget_flush_flight`) and raw recovery custody (`usage_recovery_child`).
+    pub(crate) fn chunk(&self) -> (UsageDelta, UsageDelta) {
+        let mut plain = ExactUsageDelta::default();
+        let mut dated = ExactUsageDelta::default();
+        for (segment, count) in &self.0 {
+            let current = match segment {
+                UsageSegment::Requests => plain.requests,
+                UsageSegment::Fee(_) => plain.billable_requests,
+                UsageSegment::Unit { model, unit, .. } => plain
+                    .models
+                    .iter()
+                    .find(|row| row.model == *model)
+                    .and_then(|row| row.usage_units.get(unit))
+                    .copied()
+                    .unwrap_or(0),
+            };
+            let count = match segment {
+                UsageSegment::Requests | UsageSegment::Fee(_) => (*count).clamp(
+                    i128::from(i64::MIN) - current,
+                    i128::from(i64::MAX) - current,
+                ),
+                UsageSegment::Unit { .. } => match current.checked_add(*count) {
+                    Some(_) => *count,
+                    None if *count > 0 => i128::MAX - current,
+                    None => i128::MIN - current,
+                },
+            };
+            Self::add(&mut plain, &mut dated, segment, count);
+        }
+        (
+            plain.signed().expect("chunk aggregate bounded per field"),
+            dated
+                .signed()
+                .expect("chunk dated segments bounded per field"),
+        )
+    }
 }
 
 /// `exact_debt`: a signed delta handed over as exact flush debt (a refund parked in a rolled
@@ -349,41 +374,6 @@ pub(crate) fn exact_debt_from_signed_owned(
     })
 }
 
-/// `exact_debt`: exact flush debt as the signed wire delta a flush chunk sends, when it fits.
-/// The debt is handed over: each model and unit name moves into the chunk's own rows.
-pub(crate) fn exact_debt_signed(debt: ExactUsageDelta) -> Option<UsageDelta> {
-    Some(UsageDelta {
-        requests: i64::try_from(debt.requests).ok()?,
-        billable_requests: i64::try_from(debt.billable_requests).ok()?,
-        models: debt
-            .models
-            .into_iter()
-            .map(|model| {
-                let scale = model.scale;
-                Some(busbar_contract::records::ModelTokensDelta {
-                    model: model.model,
-                    scale: COUNT_SCALE,
-                    usage_units: model
-                        .usage_units
-                        .into_iter()
-                        .filter(|(_, count)| *count != 0)
-                        .map(|(unit, count)| {
-                            Count::from_stored(count, scale)
-                                .ok()
-                                .map(|count| (unit, count.micros()))
-                        })
-                        .collect::<Option<_>>()?,
-                })
-            })
-            .collect::<Option<_>>()?,
-    })
-}
-
-/// `exact_debt`: the dated model name of an era segment, rebuilt when flush debt is segmented.
-pub(crate) fn exact_debt_era_model(era: &str, separator: char, model: &str) -> String {
-    format!("{era}{separator}{model}")
-}
-
 /// `exact_debt`: keep only the positive segments of a custody's raw usage, in place (custody
 /// capture): the map the caller owns is narrowed; nothing is copied.
 pub(crate) fn exact_debt_keep_positive<K: Ord>(segments: &mut std::collections::BTreeMap<K, i128>) {
@@ -413,36 +403,33 @@ pub(crate) fn exact_debt_unpark<T>(parked: &mut Vec<(u64, T)>, window: u64) {
     parked.retain(|(at, _)| *at != window);
 }
 
-/// `exact_debt`: every in-flight flush flight (the flusher's resume pass).
-pub(crate) fn exact_debt_flights<'a>(
-    flights: impl Iterator<Item = &'a std::sync::Arc<BudgetFlushFlight>>,
-) -> Vec<std::sync::Arc<BudgetFlushFlight>> {
-    flights.cloned().collect()
-}
-
-/// `exact_debt`: a deleted bucket's in-flight flush flights, settled once at key or group
-/// deletion.
-pub(crate) fn exact_debt_bucket_flights(
-    flights: &std::collections::BTreeMap<
+/// `exact_debt`: the budget flush flights, keyed by (bucket, window).
+pub(crate) type ExactDebtFlights = std::sync::Mutex<
+    std::collections::BTreeMap<
         (busbar_contract::kept::Text, u64),
         std::sync::Arc<BudgetFlushFlight>,
     >,
-    bucket: &str,
-) -> Vec<std::sync::Arc<BudgetFlushFlight>> {
-    flights
-        .iter()
-        .filter(|((id, _), _)| id == bucket)
-        .map(|(_, flight)| flight.clone())
-        .collect()
-}
+>;
 
-/// `exact_debt`: drive each flush flight in turn (the flusher's resume pass): the receipts it
-/// confirmed and one rendered error per flight that failed.
+/// `exact_debt`: drive each flush flight in turn (the flusher's resume pass): `flights`, or every
+/// in-flight flight when `None`; answers the receipts it confirmed and one rendered error per
+/// flight that failed. Off the request path: the background budget flusher and its final flush
+/// at shutdown.
 pub(crate) async fn exact_debt_resume_flights(
     state: &crate::governance::GovState,
-    flights: Vec<std::sync::Arc<BudgetFlushFlight>>,
+    flushes: &ExactDebtFlights,
+    flights: Option<Vec<std::sync::Arc<BudgetFlushFlight>>>,
     final_flush: bool,
 ) -> (usize, Vec<String>) {
+    let flights = match flights {
+        Some(flights) => flights,
+        None => flushes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .cloned()
+            .collect(),
+    };
     let mut confirmed = 0;
     let mut errors = Vec::new();
     for flight in flights {
@@ -453,6 +440,34 @@ pub(crate) async fn exact_debt_resume_flights(
         }
     }
     (confirmed, errors)
+}
+
+/// `exact_debt`: a deleted bucket's in-flight flush flights, each driven to its outcome, then its
+/// raw usage custody confirmed. Off the request path: once per key or group deletion (control
+/// plane).
+pub(crate) async fn exact_debt_settle_bucket_flights(
+    state: &crate::governance::GovState,
+    flushes: &ExactDebtFlights,
+    bucket: &str,
+) -> RecordStoreResult<()> {
+    let flights: Vec<std::sync::Arc<BudgetFlushFlight>> = flushes
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .filter(|((id, _), _)| id == bucket)
+        .map(|(_, flight)| flight.clone())
+        .collect();
+    for flight in flights {
+        if let (_, Some(error)) = state.drive_budget_flush_flight(&flight, false).await {
+            return Err(error);
+        }
+    }
+    if state.has_unsettled_raw_bucket(bucket)? {
+        return Err(RecordStoreError(
+            "deletion requires confirmed raw usage custody".into(),
+        ));
+    }
+    Ok(())
 }
 
 use crate::governance::unit_checkpoint::UnitCheckpoint;
@@ -523,14 +538,6 @@ pub(crate) fn unit_checkpoint_book_flush_order<'a, T: 'a>(
     firsts
 }
 
-/// `unit_checkpoint/book`: one value per pending checkpoint (a non-retired exit's evidence).
-pub(crate) fn unit_checkpoint_book_map<'a, T: 'a, U>(
-    entries: impl Iterator<Item = (&'a [u8; 16], &'a T)>,
-    f: impl FnMut((&'a [u8; 16], &'a T)) -> U,
-) -> Vec<U> {
-    entries.map(f).collect()
-}
-
 /// `unit_checkpoint/book`: whether every pending checkpoint satisfies `f` (boot only).
 pub(crate) fn unit_checkpoint_book_all<'a, T: 'a>(
     mut entries: impl Iterator<Item = &'a T>,
@@ -572,13 +579,6 @@ pub(crate) fn unit_checkpoint_counts_shards(indices: impl Iterator<Item = usize>
     shards.sort();
     shards.dedup();
     shards
-}
-
-/// `unit_checkpoint_counts`: every captured target, or the first refusal (recovered-unit reload).
-pub(crate) fn unit_checkpoint_counts_try_collect<T>(
-    items: impl Iterator<Item = RecordStoreResult<T>>,
-) -> RecordStoreResult<Vec<T>> {
-    items.collect()
 }
 
 /// `unit_checkpoint_counts`: whether an ordinary flush flight still holds this bucket
@@ -682,14 +682,157 @@ pub(crate) fn identity_runtime_retain_credentials(
     index.retain(|_, entry| keep(entry));
 }
 
-/// `identity_runtime`: a minted credential's id, once per signed-token mint (control plane).
-pub(crate) fn identity_runtime_credential_id(random: &[u8; 16]) -> String {
-    format!("cred_{}", hex::encode(random))
+impl crate::governance::GovState {
+    /// `identity_runtime`: apply only exact rows returned after a native Applied decision.
+    /// Tombstone revisions survive eviction, and older same-key deltas cannot resurrect it.
+    /// Off the request path: its callers are the identity mutations (mint, rotate, update,
+    /// delete, revoke, self-serve issue) once each has its confirmed commit (control plane).
+    pub(crate) fn publish_identity(
+        &self,
+        commit: crate::off_path::governance::persistence::identity::IdentityCommit,
+    ) {
+        use crate::governance::{admit_key_row, install_live_key};
+        let now = crate::store::now();
+        // The subjects whose key rows this commit publishes: once the cache holds them, the live
+        // connections admitted on a row that no longer stands are cut (disabled, rotated,
+        // deleted), as a revocation cuts them.
+        let published: Vec<String> = commit.keys.iter().map(|key| key.id.clone()).collect();
+        self.refresh_order.patch(|| {
+            let mut cache = self.caches_write();
+            cache.revision = cache.revision.max(commit.revision);
+            for subject in commit.denied {
+                self.denylist.insert(&subject);
+            }
+            for key in commit.keys {
+                if admit_key_row(&mut cache, &key) {
+                    install_live_key(&mut cache, std::sync::Arc::new(key));
+                }
+            }
+            for credential in commit.credentials {
+                if cache
+                    .credential_revisions
+                    .get(&credential.meta.id)
+                    .is_some_and(|rev| *rev > credential.meta.revision)
+                {
+                    continue;
+                }
+                cache
+                    .credential_revisions
+                    .insert(credential.meta.id.clone(), credential.meta.revision);
+                identity_runtime_retain_credentials(&mut cache.by_credential, |(_, old)| {
+                    old.meta.id != credential.meta.id
+                });
+                if credential.meta.is_live(now) {
+                    if let Some(owner) = cache.by_id.get(&credential.meta.key_id).cloned() {
+                        if cache
+                            .by_credential
+                            .get(&(
+                                credential.meta.kind.clone(),
+                                credential.meta.public_id.clone(),
+                            ))
+                            .is_some_and(|(_, current)| {
+                                current.meta.revision > credential.meta.revision
+                            })
+                        {
+                            continue;
+                        }
+                        cache.by_credential.insert(
+                            (
+                                credential.meta.kind.clone(),
+                                credential.meta.public_id.clone(),
+                            ),
+                            (owner, credential),
+                        );
+                    }
+                }
+            }
+        });
+        // The cache is written and released: the cut reads the published rows, then the lists.
+        for subject in &published {
+            self.denylist.cut_lapsed(subject);
+        }
+    }
 }
 
-/// `identity_runtime`: the audit resource of one at-rest rewrap pass.
-pub(crate) fn identity_runtime_rewrap_resource(kid: &str, rows: impl std::fmt::Display) -> String {
-    format!("kid:{kid} rows:{rows}")
+/// `identity_runtime`: a minted credential's id, once per signed-token mint (control plane).
+/// The minted key's recoverable credential: a fresh id drawn from the CSPRNG, its row, and its
+/// secret sealed under the node's at-rest key. Off the request path: its one caller is the
+/// signed-token mint (`GovState::mint_signed_with_credential_claimed_async`, control plane).
+pub(crate) fn identity_runtime_sealed_credential(
+    keys: &crate::governance::at_rest::AtRestKeys,
+    key_id: &str,
+    kind: &str,
+    public_id: &str,
+    plain: &[u8],
+    now: u64,
+) -> RecordStoreResult<CredentialSecret> {
+    let mut random = [0u8; 16];
+    busbar_contract::crypto::fill(&mut random)
+        .map_err(|e| crate::cold::governance::runtime::identity_runtime_csprng_refusal(&e))?;
+    let meta = busbar_contract::records::CredentialMeta {
+        id: format!("cred_{}", hex::encode(random)),
+        key_id: key_id.to_owned(),
+        kind: kind.into(),
+        slot: 0,
+        public_id: public_id.to_owned(),
+        secret_form: busbar_contract::records::SecretForm::Recoverable,
+        created_at: now,
+        updated_at: now,
+        expires_at: None,
+        revoked_at: None,
+        revoke_reason: None,
+        revision: 0,
+    };
+    let secret = keys.seal(&meta, plain).map_err(RecordStoreError::from)?;
+    Ok(CredentialSecret {
+        meta,
+        secret: secret.into(),
+    })
+}
+
+impl crate::governance::GovState {
+    /// `identity_runtime`: re-seal every stale recoverable credential under the node's current
+    /// at-rest key, then audit the pass once. Off the request path: its callers are the
+    /// at-rest rewrap at boot and signing-key reload (`rewrap_credentials_async`).
+    pub async fn rewrap_rows_async(
+        &self,
+        rows: Vec<CredentialSecret>,
+        _now: u64,
+    ) -> RecordStoreResult<crate::governance::at_rest::Rewrap> {
+        let Some(keys) = self.at_rest_keys() else {
+            return Ok(Default::default());
+        };
+        let mut pass = crate::governance::at_rest::Rewrap::default();
+        for row in rows {
+            if row.meta.revoked_at.is_some() {
+                continue;
+            }
+            let Some(plain) = crate::governance::at_rest::stale(&keys, &row.meta, &row.secret)
+            else {
+                continue;
+            };
+            let _claim = self.identity_key_guard(&row.meta.key_id).await;
+            let sealed = keys
+                .seal(&row.meta, plain.as_bytes())
+                .map_err(RecordStoreError::from)?;
+            let commit = self.core.identity().rewrap_committed(&row, &sealed).await?;
+            if commit.changed {
+                pass.resealed += 1;
+                self.publish_identity(commit);
+            } else {
+                pass.pending += 1;
+            }
+        }
+        if pass.resealed > 0 {
+            crate::audit_ring::AUDIT.record_by(
+                "credential.at_rest.rewrap",
+                &format!("kid:{} rows:{}", keys.kid(), pass.resealed),
+                crate::audit_ring::OUTCOME_APPLIED,
+                "busbar",
+            );
+        }
+        Ok(pass)
+    }
 }
 
 /// The identity cache maps: key revisions, credential revisions, live keys by id, credentials.
@@ -763,6 +906,7 @@ pub(crate) fn mint_policy_from_auth(
                         .clone()
                         .map(|list| (crate::plane_grants::grant::carried_grant_field(), list))
                         .into_iter()
+                        .chain(c.plane_grants.clone())
                         .collect(),
                     binding_modes: modes_to_wire(&c.binding_modes),
                 },
@@ -835,24 +979,119 @@ pub(crate) fn group_provision_build(
     Ok(next)
 }
 
-/// `self_serve`: a self-serve key id, derived once per self-serve mint (control plane).
-pub(crate) fn self_serve_key_id(prefix: &str, tag: &[u8]) -> String {
-    format!("{prefix}{}", hex::encode(tag))
+/// `group_provision`: an existing group's parent as a refusal names it: `` `name` ``, or
+/// `<root>`.
+struct GroupProvisionParent<'a>(Option<&'a str>);
+
+impl std::fmt::Display for GroupProvisionParent<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(p) => write!(f, "`{p}`"),
+            None => f.write_str("<root>"),
+        }
+    }
 }
 
-/// `self_serve`: a self-serve binding's display name, once per binding write.
-pub(crate) fn self_serve_binding_name(user_sub: &str) -> String {
-    format!("self-serve key ({user_sub})")
-}
+/// `group_provision`: plan a key mint's group, auto-provisioning a leaf under `parent` when the
+/// group does not exist yet. Off the request path: its only callers are the admin key mint
+/// (`busbar-core-admin` keys) and the self-serve mint's handle provisioner (`auth::self_keys`),
+/// both control-plane mints.
+pub(crate) fn group_provision_plan_mint(
+    current: &std::sync::Arc<crate::state::App>,
+    group: &str,
+    parent: Option<&str>,
+    actor: &str,
+) -> Result<Option<std::sync::Arc<crate::state::App>>, crate::config::transaction::TxnError> {
+    use crate::config::transaction::TxnError;
+    use crate::governance::group_provision::{refusal, MAX_GROUP_NAME_LEN};
+    if current.cost.group_named(group).is_some() {
+        if let Some(want) = parent {
+            let actual = current
+                .groups_registry
+                .get(group)
+                .and_then(|g| g.parent.as_deref());
+            if actual != Some(want) {
+                return Err(refusal(
+                    TxnError::Conflict,
+                    format_args!(
+                        "group `{group}` already exists with parent {}; the mint named parent \
+                         `{want}` — a mint cannot re-home an existing group (PATCH the group to \
+                         re-parent it, or drop `parent` to bind as-is)",
+                        GroupProvisionParent(actual),
+                    ),
+                ));
+            }
+        }
+        return Ok(None);
+    }
 
-/// `self_serve`: a fresh self-serve binding's group, once per binding write.
-pub(crate) fn self_serve_group(prefix: &str, user_sub: &str) -> String {
-    format!("{prefix}{user_sub}")
-}
+    let Some(parent) = parent else {
+        return Err(refusal(
+            TxnError::Validation,
+            format_args!(
+                "group '{group}' does not exist in the top-level groups block; either configure it \
+                 first, or pass `parent: <existing-group>` to auto-provision it as a leaf (e.g. \
+                 `parent: team-payments` creates {group} under team-payments and binds the key)"
+            ),
+        ));
+    };
+    if parent.len() > MAX_GROUP_NAME_LEN {
+        return Err(refusal(
+            TxnError::Validation,
+            format_args!(
+                "parent name is {} chars; must be <= {}",
+                parent.len(),
+                MAX_GROUP_NAME_LEN
+            ),
+        ));
+    }
 
-/// `self_serve`: a binding field owned once per binding write (subject, mode, provider).
-pub(crate) fn self_serve_owned(text: &str) -> String {
-    text.to_owned()
+    if current.cost.group_named(parent).is_none() {
+        return Err(refusal(
+            TxnError::Validation,
+            format_args!(
+                "cannot auto-provision `{group}`: its `parent: {parent}` does not exist in the \
+                 top-level groups block; name an existing team/org group"
+            ),
+        ));
+    }
+
+    if current.base_group_names.contains(group) {
+        return Err(refusal(
+            TxnError::Conflict,
+            format_args!(
+                "group `{group}` is defined in the base config file; edit config.yaml (the API \
+                 cannot silently shadow operator file config)"
+            ),
+        ));
+    }
+
+    let ceiling = current.max_auto_provisioned_groups;
+    if ceiling > 0 && current.groups_registry.len() >= ceiling {
+        return Err(refusal(
+            TxnError::Conflict,
+            format_args!(
+                "cannot auto-provision `{group}`: this server already has {} group(s), at the \
+                 `limits.max_auto_provisioned_groups` ceiling of {ceiling}. Delete an unused \
+                 group, raise the ceiling, or bind the key to an existing group",
+                current.groups_registry.len(),
+            ),
+        ));
+    }
+    let leaf = crate::config::groups::provision_child(&current.groups_registry, parent);
+    match group_provision_build(current, group, leaf) {
+        Ok(next) => Ok(Some(std::sync::Arc::new(next))),
+        Err(e) => {
+            let resource = crate::cold::governance::runtime::group_provision_resource(group);
+            crate::audit_ring::AUDIT.record_by(
+                "group.provision",
+                &resource,
+                crate::audit_ring::OUTCOME_REJECTED,
+                actor,
+            );
+            Err(e)
+        }
+    }
 }
 
 use crate::governance::BudgetCell;
@@ -875,20 +1114,127 @@ pub(crate) async fn native_runtime_scrape_cells<'b>(
     Ok((cells, windows))
 }
 
-/// `native_runtime`: one scrape view per bucket, from its cell and observation total (the
-/// /metrics scrape).
-pub(crate) fn native_runtime_scrape_views<T>(
-    buckets: &[(&str, &str)],
-    cells: Vec<BudgetCell>,
-    observed: Vec<BudgetTotal>,
-    mut view: impl FnMut(&str, &str, BudgetCell, BudgetTotal) -> RecordStoreResult<T>,
-) -> RecordStoreResult<Vec<T>> {
-    buckets
-        .iter()
-        .zip(cells)
-        .zip(observed)
-        .map(|((&(id, period), cell), observed)| view(id, period, cell, observed))
-        .collect()
+impl crate::governance::money_view::Inputs {
+    /// `money_view`: everything one bucket's derived figure depends on, read for one usage view.
+    /// `now_ms` is the viewing operation's wall reading: one scrape views every bucket at it. Off
+    /// the request path: the admin usage views and the /metrics scrape (`GovState::viewed_usage`).
+    pub(crate) fn of(
+        cost: &crate::cost::CostModel,
+        period: &str,
+        include_fee: bool,
+        cell: &BudgetCell,
+        now_ms: u64,
+    ) -> Self {
+        let history = crate::rate_apply::dated_history().map(|h| {
+            let view = h.current();
+            let (len, in_force) = (
+                view.entries().len(),
+                view.entry_at(now_ms).map(|entry| entry.id()),
+            );
+            (h, len, in_force)
+        });
+        Self {
+            period: period.to_owned(),
+            include_fee,
+            facts: crate::governance::money_view::Facts {
+                window_start: cell.window_start,
+                requests: cell.requests,
+                billable_requests: cell.billable_requests,
+                fee_eras: cell.fee_eras.clone(),
+                models: (cell.models.iter())
+                    .map(|m| (m.model.clone(), m.era, m.cur.clone()))
+                    .collect(),
+            },
+            card: cost.generation(),
+            history,
+        }
+    }
+}
+
+impl crate::governance::money_view::MoneyView {
+    /// `money_view`: keep a bucket's derived figure (or its refusal) and the inputs it was priced
+    /// from. A bucket already in the memo is re-keyed in place; only its first figure spells its
+    /// key. Off the request path: the admin usage views and the /metrics scrape.
+    pub(crate) fn keep(
+        &self,
+        bucket_id: &str,
+        inputs: crate::governance::money_view::Inputs,
+        usage: Result<crate::governance::DerivedUsage, busbar_kernel_ledger::cost::MoneyError>,
+    ) {
+        let mut memo = self.memo.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(kept) = memo.get_mut(bucket_id) {
+            *kept = (inputs, usage);
+            return;
+        }
+        memo.insert(bucket_id.to_owned(), (inputs, usage));
+    }
+}
+
+impl crate::governance::GovState {
+    /// `native_runtime`: one bucket's viewed usage from a cell and observation total already
+    /// read, viewed at the caller's wall reading `now_ms`, its priced figure memoized per bucket.
+    /// Off the request path: the admin usage views (`viewed_bucket_usage_async`) and the /metrics
+    /// scrape (`scrape_usage_async`).
+    pub(crate) fn viewed_usage(
+        &self,
+        cost: &crate::cost::CostModel,
+        bucket_id: &str,
+        budget_period: &str,
+        include_request_fee: bool,
+        cell: &BudgetCell,
+        observed: &BudgetTotal,
+        now_ms: u64,
+    ) -> RecordStoreResult<crate::governance::DerivedUsage> {
+        use crate::governance::money_refusal;
+        if observed.spent_nanos != 0 || !observed.units.is_empty() {
+            return self
+                .price_observed_cell(cost, include_request_fee, cell, observed)?
+                .map_err(|error| money_refusal(bucket_id, &error));
+        }
+        let inputs = crate::governance::money_view::Inputs::of(
+            cost,
+            budget_period,
+            include_request_fee,
+            cell,
+            now_ms,
+        );
+        let priced = match self.money_view.fresh(bucket_id, &inputs) {
+            Some(priced) => priced,
+            None => {
+                let priced = self.price_cell(cost, include_request_fee, cell)?;
+                self.money_view.keep(bucket_id, inputs, priced.clone());
+                priced
+            }
+        };
+        priced.map_err(|error| money_refusal(bucket_id, &error))
+    }
+
+    /// `native_runtime`: the /metrics view of many buckets (keys or group buckets, each with its
+    /// budget period) in one pass: the accounting marker once, each bucket's usage cell once
+    /// (shared by spend, tokens and per-model lanes) and the observation budgets in batches. A key
+    /// listing the caller just read is the authority for this scrape, so no key record is re-read.
+    /// Off the request path: the /metrics scrape.
+    pub async fn scrape_usage_async(
+        &self,
+        cost: &crate::cost::CostModel,
+        buckets: &[(&str, &str)],
+        now: u64,
+    ) -> RecordStoreResult<Vec<crate::governance::KeyScrape>> {
+        let (cells, windows) = native_runtime_scrape_cells(self, buckets, now).await?;
+        let observed = self.observation_totals_async(&windows).await?;
+        // One reading for the scrape, after its last await: every bucket is viewed at it.
+        let now_ms = crate::store::now_ms();
+        buckets
+            .iter()
+            .zip(cells)
+            .zip(observed)
+            .map(|((&(id, period), cell), observed)| {
+                let models = crate::governance::model_lanes(&cell, &observed)?;
+                let usage = self.viewed_usage(cost, id, period, true, &cell, &observed, now_ms)?;
+                Ok::<_, RecordStoreError>(crate::governance::KeyScrape { usage, models })
+            })
+            .collect()
+    }
 }
 
 /// `native_runtime`: observation totals for many (bucket, window) pairs: one store open, one
