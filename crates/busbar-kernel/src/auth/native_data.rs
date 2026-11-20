@@ -1286,6 +1286,7 @@ impl PendingData {
                         || app.config_generation.load(Ordering::Acquire)
                             != self.route.owners.chain.epoch()
                     {
+                        refused = DataRefused::Binding;
                         return Err(DataRefused::Binding);
                     }
                     let resolved = governed_key(app, &self.prepared, &self.route.owners.chain, now)
