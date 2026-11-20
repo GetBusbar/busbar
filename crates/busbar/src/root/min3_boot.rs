@@ -3308,6 +3308,52 @@ impl ValidateOpened {
         refusals
     }
 
+    /// Each configured export instance's own dry-run check (`Registry::check`, the exporter's `open` with
+    /// `OPEN_DRY_RUN`) over the bag boot opens it with: what an export image refuses of its settings at boot
+    /// (the request-log webhook's `delivery_timeout_secs: 0`, say) it refuses here, in its own words, as
+    /// `export.<name>: <why>`. Nothing opens and nothing serves.
+    pub(crate) async fn export_refusals(&self, cfg: &RootCfg) -> Vec<String> {
+        use busbar_kernel::appbuild::instance_limits;
+        let registry = &self.built.registry;
+        let seal = busbar_kernel::seal::lend();
+        let mut refusals = Vec::new();
+        for (name, def) in &cfg.export_defs {
+            let Some(identity) = registry.identity_of(&def.module) else {
+                continue;
+            };
+            if !registry
+                .described(&identity)
+                .is_some_and(|described| described.kind == KindCode::Export)
+            {
+                continue;
+            }
+            let config = match def.settings.encode() {
+                Ok(config) => config.into_exposed(&seal),
+                Err(error) => {
+                    refusals.push(format!("export.{name}: {error}"));
+                    continue;
+                }
+            };
+            let spec = InstanceSpec {
+                store_migration: None,
+                purpose: busbar_plugin_loader::instance::OpenPurpose::Canonical,
+                identity: &identity,
+                name,
+                config_json: &config,
+                limits: instance_limits(cfg, "export", name),
+                public_url: None,
+                caller_upstreams: &[],
+            };
+            if let Err(error) = registry.check(&spec).await {
+                refusals.push(format!(
+                    "export.{name}: {}",
+                    super::boot::walk::OpenText(&error)
+                ));
+            }
+        }
+        refusals
+    }
+
     /// Each provider whose `auth:` names an outbound style an admitted auth image declares, and whose credential
     /// a linked secret instance resolves, opened as boot opens it (its implicit `<provider>-outbound` binding,
     /// `auth_bindings::bind_providers`) and closed at once: the refusal of each one its image refuses, worded
