@@ -135,6 +135,8 @@ struct Plane {
     piece_log: PieceLog,
     /// The conversations the plane was asked to rewrite its request to, one entry per call.
     rewrites: Mutex<Vec<Vec<u8>>>,
+    /// The fact keys the plane declares (D_FACT_KEY): (key, FK_* flags, name).
+    fact_keys: Vec<(u32, u32, Box<str>)>,
 }
 
 fn nope() -> PortError {
@@ -163,6 +165,10 @@ impl Calls for Plane {
 
     fn resource_scoped(&self, _: u32) -> bool {
         self.resource_scoped
+    }
+
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        &self.fact_keys
     }
 
     fn request(
@@ -642,6 +648,54 @@ fn the_end_user_a_plane_projects_reaches_the_books() {
     assert_eq!(*books.0.lock().unwrap(), ["ended End classes=0"]);
 }
 
+/// FK-LABEL-FACTS (D_FACT_KEY, docs/plugin-interface-1.6-growth.md): the label facts of the
+/// plane's request answer reach the session's [`super::Ran`] under the names the plane declared,
+/// in the order stated, so the unit's request-log record can carry them as `attr.<name>`. A fact
+/// whose key is not declared FK_LABEL is not one, and a label stated twice keeps its first value.
+#[test]
+fn the_request_answers_label_facts_reach_the_units_record() {
+    use busbar_plugin_abi::plane::{FK_LABEL, FK_TEXT};
+    use busbar_ports::FactVal;
+    let plane = Plane {
+        fact_keys: vec![
+            (0x300, FK_TEXT | FK_LABEL, "ingress".into()),
+            (0x301, FK_TEXT, "unlabelled".into()),
+            (0x302, FK_TEXT | FK_LABEL, "op".into()),
+        ],
+        request: vec![
+            It::Fact(0x302, "chat"),
+            It::Fact(0x301, "kept-out"),
+            It::Fact(0x300, "anthropic"),
+            It::Fact(0x302, "second"),
+            It::Respond(200),
+            It::End,
+        ],
+        ..Plane::default()
+    };
+    let books = Log::default();
+    let ran = run(&plane, None, &books).unwrap();
+    assert_eq!(
+        ran.labels,
+        vec![
+            (Box::<str>::from("op"), FactVal::Text("chat".into())),
+            (
+                Box::<str>::from("ingress"),
+                FactVal::Text("anthropic".into())
+            ),
+        ]
+    );
+
+    let unlabelled = Plane {
+        request: vec![It::Fact(0x300, "anthropic"), It::Respond(200), It::End],
+        ..Plane::default()
+    };
+    let ran = run(&unlabelled, None, &Log::default()).unwrap();
+    assert!(
+        ran.labels.is_empty(),
+        "a plane that declares no label fact has none"
+    );
+}
+
 #[test]
 fn a_forwarded_session_is_walked_fed_and_ended_and_the_member_that_served_is_named() {
     let plane = forwarding();
@@ -898,7 +952,7 @@ fn the_unit_books_post_the_end_through_the_unit_and_write_audit_rows_under_the_p
         kernel_verb_only: false,
     };
     let books = UnitBooks::new(&money, &ctx, Some("alice"));
-    let mut usage = SessionUsage::new();
+    let mut usage = SessionUsage::declaring(&["tokens"]);
     usage
         .answer(
             "tokens",
@@ -935,6 +989,174 @@ fn the_unit_books_post_the_end_through_the_unit_and_write_audit_rows_under_the_p
         .last()
         .unwrap()
         .starts_with("cancelled"));
+}
+
+/// A unit served under plane `plane-x`, member `b`: what the books passed on, in order.
+#[derive(Default)]
+struct Laned(Mutex<Vec<String>>);
+
+impl MoneySeam for Laned {
+    fn checkpoint(&self, _: &UnitCtx, units: &[UnitCount]) -> Checkpoint {
+        let counts: Vec<(u32, u64)> = units.iter().map(|u| (u.class, u.amount)).collect();
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("checkpoint {counts:?}"));
+        Checkpoint::Continue
+    }
+    fn cancelled(&self, _: &UnitCtx, bill: &CancelBill) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("cancelled {:?}", bill.cause));
+    }
+    fn finished(&self, _: &UnitCtx) {
+        self.0.lock().unwrap().push("finished".into());
+    }
+    fn unread(&self, _: &UnitCtx, reason: ReasonCode) -> bool {
+        self.0.lock().unwrap().push(format!("unread {reason:?}"));
+        true
+    }
+    fn lane(&self, _: &UnitCtx) -> Option<String> {
+        Some(format!("plane-x{}b", crate::governance::PLANE_LANE_SEP))
+    }
+    fn abandoned(&self, _: &UnitCtx, _: Ended) {}
+}
+
+/// Every audit row as `action resource outcome`.
+#[derive(Default)]
+struct Rows(Mutex<Vec<String>>);
+
+impl AuditSink for Rows {
+    fn record(&self, action: &str, resource: &str, outcome: &'static str, _: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{action} {resource} {outcome}"));
+    }
+}
+
+/// One local-answer session whose request answer states `tokens` 5 (declared) and whose end answer
+/// states `end`, over the production unit books: what the seam took and what was audited.
+fn undeclared_session(
+    end: Vec<It>,
+) -> (Result<super::Ran, SessionError>, Vec<String>, Vec<String>) {
+    let seam = Arc::new(Laned::default());
+    let rows = Arc::new(Rows::default());
+    let money = PortMoney::new(
+        Arc::clone(&seam) as Arc<dyn MoneySeam>,
+        Arc::from(vec!["tokens".to_string()]),
+        Arc::clone(&rows) as Arc<dyn AuditSink>,
+    );
+    let ctx = UnitCtx {
+        call: busbar_contract::caps::CallId::UNBOUND,
+        key: UnitKey::new(9),
+        origin: OriginKind::Client,
+        session: None,
+        generation: Generation::FIRST,
+        admin_listener: false,
+        kernel_verb_only: false,
+    };
+    let books = UnitBooks::new(&money, &ctx, Some("alice"));
+    let plane = Plane {
+        request: vec![
+            It::Usage("tokens", 5),
+            It::Respond(200),
+            It::Body(b"x"),
+            It::End,
+        ],
+        end,
+        classes: &["tokens"],
+        ..Plane::default()
+    };
+    let store = Store;
+    let resolver = Resolver::new(&store, Some([1; 32]));
+    let refusals = CoreRefusals::new();
+    let ran = run_session(
+        &plane,
+        &req(),
+        b"{}",
+        Drive {
+            resolver: &resolver,
+            members: None,
+            send: None,
+            dialect: "openai",
+            refusals: &refusals,
+            effects: &Quiet,
+            books: &books,
+            carrier: None,
+        },
+    );
+    let taken = seam.0.lock().unwrap().clone();
+    let audited = rows.0.lock().unwrap().clone();
+    (ran, taken, audited)
+}
+
+/// NEEDS 142 (USAGE-BOUND): a report naming a class the plane did not declare is refused (the unit
+/// ends refused, nothing of that report is priced), audited once as `usage_class_undeclared` with the
+/// plane and the class, and the usage accepted before bills exactly once (P087B).
+#[test]
+fn usage_class_undeclared_is_refused_and_audited_once_with_the_plane_and_class() {
+    let (ran, taken, audited) =
+        undeclared_session(vec![It::Usage("tokens", 7), It::Usage("images", 2)]);
+    assert!(
+        matches!(
+            ran,
+            Err(SessionError::Violation(
+                crate::plane_driver::port_session::Violation::Usage(
+                    crate::plane_driver::usage::UsageInvalid::Class
+                )
+            ))
+        ),
+        "the undeclared class refused the session: {ran:?}"
+    );
+    assert_eq!(
+        taken,
+        [
+            "checkpoint [(0, 5)]",
+            "unread Unpriced",
+            "checkpoint [(0, 5)]",
+            "finished"
+        ],
+        "the accepted 5 bills once; nothing of the refused report (tokens 7, images 2) is taken"
+    );
+    let sep = crate::governance::PLANE_LANE_SEP;
+    assert_eq!(
+        audited,
+        [
+            "usage_class_undeclared unit:9 plane:plane-x class:images rejected".to_string(),
+            format!("plane-usage-unread unit:9 lane:plane-x{sep}b reason:unpriced refused:class degraded"),
+        ],
+        "one undeclared row naming the plane and the class, then the unread row"
+    );
+}
+
+/// A flood of distinct undeclared classes is refused at the first: one row, for that class only,
+/// and a class past the describe's name limit is cut to it (64 bytes).
+#[test]
+fn usage_class_undeclared_flood_is_audited_once_and_the_class_is_cut_to_the_name_limit() {
+    let long: &'static str = Box::leak("x".repeat(100).into_boxed_str());
+    let mut end = vec![It::Usage(long, 1)];
+    for at in 0..100 {
+        end.push(It::Usage(
+            Box::leak(format!("flood_{at}").into_boxed_str()),
+            1,
+        ));
+    }
+    let (ran, _, audited) = undeclared_session(end);
+    assert!(ran.is_err(), "the undeclared class refused the session");
+    let undeclared: Vec<_> = audited
+        .iter()
+        .filter(|row| row.starts_with("usage_class_undeclared "))
+        .collect();
+    assert_eq!(
+        undeclared,
+        [&format!(
+            "usage_class_undeclared unit:9 plane:plane-x class:{} rejected",
+            "x".repeat(64)
+        )],
+        "audited once, the class cut to 64 bytes, no later class named"
+    );
 }
 
 #[tokio::test]
