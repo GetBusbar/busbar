@@ -413,6 +413,67 @@ mod pin_tests {
     }
 }
 
+#[cfg(test)]
+mod start_reuse_tests {
+    use super::*;
+    use busbar_kernel::config::grammar::Fetch;
+    use busbar_kernel::config::PluginsCfg;
+
+    #[test]
+    fn only_a_read_of_no_directory_can_reuse_the_start_stage_images() {
+        let off = PluginsCfg {
+            enabled: false,
+            ..Default::default()
+        };
+        assert!(scans_no_directory(&PhaseOneIn::of(&off)));
+        let on = PluginsCfg {
+            enabled: true,
+            ..off.clone()
+        };
+        assert!(!scans_no_directory(&PhaseOneIn::of(&on)));
+        let pins: BTreeMap<String, String> = [("busbar-x".into(), "1.0.0".into())].into();
+        let pinned = PhaseOneIn {
+            pins: &pins,
+            ..PhaseOneIn::of(&off)
+        };
+        assert!(!scans_no_directory(&pinned));
+        let reload = PhaseOneIn {
+            fetch: Fetch::Reload,
+            ..PhaseOneIn::of(&off)
+        };
+        assert!(!scans_no_directory(&reload));
+        let elsewhere = PhaseOneIn {
+            dir: std::path::Path::new("/elsewhere"),
+            ..PhaseOneIn::of(&off)
+        };
+        assert!(!scans_no_directory(&elsewhere));
+    }
+
+    #[test]
+    fn the_boot_takes_the_start_stage_images_once() {
+        let process = process().expect("the process's plugin resources");
+        let off = PluginsCfg {
+            enabled: false,
+            ..Default::default()
+        };
+        let start = fixture(&process, &off).expect("the linked images admit");
+        let aliases = start.aliases.clone();
+        *START_PREPARED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((off.clone(), start));
+        let boot = prepare_boot(&process, &PhaseOneIn::of(&off))
+            .unwrap_or_else(|refusal| panic!("{}", refusal.0));
+        assert_eq!(boot.aliases, aliases);
+        assert!(
+            START_PREPARED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none(),
+            "the start stage's images answer one read only"
+        );
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/read_inventory.rs"]
 mod read_inventory_tests;
@@ -501,6 +562,42 @@ pub(crate) fn start_images_grammar() -> Option<&'static Grammar> {
     START_IMAGES_GRAMMAR.get()
 }
 
+/// The start stage's prepare of a read that scans no directory, and that read's `plugins:` block
+/// (SPEED-BOOT). Such a read admits the linked images alone, which cannot change within the process
+/// (a linked image has no archive to replace), so the boot's read of the same block would verify,
+/// describe and judge the same bytes a second time: [`prepare_boot`] hands it this result instead.
+static START_PREPARED: std::sync::Mutex<Option<(busbar_kernel::config::PluginsCfg, FileImages)>> =
+    std::sync::Mutex::new(None);
+
+/// Whether `input` reads no plugin directory: `plugins.enabled: false`, its own directory, no pins
+/// and no fetch. Its admitted images are then exactly the linked ones.
+fn scans_no_directory(input: &PhaseOneIn<'_>) -> bool {
+    !input.plugins.enabled
+        && input.pins.is_empty()
+        && matches!(input.fetch, busbar_kernel::config::grammar::Fetch::None)
+        && input.dir == std::path::Path::new(&input.plugins.dir)
+}
+
+/// The boot's prepare of its configuration read: the start stage's result when both reads have the
+/// same `plugins:` block and scan no directory (the same linked images, already verified and
+/// described in this process), else [`prepare`] itself. The start stage's result is taken by the
+/// first call, so no later read (a reload) is ever answered from it.
+pub(crate) fn prepare_boot(
+    process: &ProcessResources,
+    input: &PhaseOneIn<'_>,
+) -> Result<FileImages, GrammarRefusal> {
+    let start = START_PREPARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some((plugins, prepared)) = start {
+        if scans_no_directory(input) && &plugins == input.plugins {
+            return Ok(prepared);
+        }
+    }
+    prepare(process, input)
+}
+
 pub(crate) fn publish_start() -> Result<(), String> {
     let process = process()?;
     let plugins = super::configured_block().unwrap_or_else(|| busbar_kernel::config::PluginsCfg {
@@ -508,6 +605,12 @@ pub(crate) fn publish_start() -> Result<(), String> {
         ..Default::default()
     });
     let prepared = prepare(&process, &PhaseOneIn::of(&plugins)).map_err(|refusal| refusal.0)?;
+    if scans_no_directory(&PhaseOneIn::of(&plugins)) {
+        *START_PREPARED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((plugins.clone(), prepared.clone()));
+    }
     prepared.publish_secrets();
     prepared.publish_hooks();
     prepared.publish_scope_kinds();

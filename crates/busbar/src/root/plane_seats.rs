@@ -133,6 +133,9 @@ pub(crate) struct SeatShared {
     pub(crate) table: Option<ConnTable>,
     /// Each instance's section `pools:` (members, fallback, `member_granted`), walked natively (#108).
     pub(crate) section_pools: SectionPoolsByInstance,
+    /// The serving kernel's trust judge, which every seat's walk runs Verify against (ONE-PATH step
+    /// 2). `None` = no durable trust record is attached: no book holds a destination.
+    pub(crate) trust: Option<Arc<busbar_kernel::trust::book::TrustBook>>,
 }
 
 /// What one seat runs over.
@@ -1526,6 +1529,10 @@ pub(crate) fn compose(
                 pool.pool.clone(),
                 accept,
                 targets,
+                busbar_kernel::plane_driver::verify_step::SeatVerify::new(
+                    shared.trust.clone(),
+                    instance,
+                ),
             );
             let probes = probes_of(&port, &walk, &pool, catalog.map(Arc::as_ref));
             let held: Arc<dyn HeldHttp> = Arc::new(UpstreamHttp {

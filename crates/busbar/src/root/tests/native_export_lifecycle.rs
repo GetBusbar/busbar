@@ -734,7 +734,8 @@ impl NativeExport {
     }
 
     fn persist(&self, document: &serde_json::Value) -> Result<(), String> {
-        let yaml = busbar_contract::yaml::to_string(document).map_err(|error| error.to_string())?;
+        let value = busbar_contract::json::to_yaml(document)?;
+        let yaml = busbar_contract::yaml::to_string(&value).map_err(|error| error.to_string())?;
         std::fs::write(self.directory.join("config.yaml"), yaml).map_err(|error| error.to_string())
     }
 }

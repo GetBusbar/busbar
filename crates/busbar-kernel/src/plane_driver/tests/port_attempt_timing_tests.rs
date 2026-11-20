@@ -187,7 +187,8 @@ fn walk_one(far: Scripted, deadline: Option<std::time::Instant>) -> Vec<u8> {
     let cell = Mutex::new(Some(far));
     let make =
         |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
-    let walk = EgressWalk::new(&make, &tok, &targets)
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &tok, &targets, &verify)
         .unit(7)
         .deadline(deadline);
     let parent = tracing::debug_span!("timing_request", request_id = 99_u64);
@@ -332,7 +333,8 @@ fn request_timing_a_stalled_stream_records_cancellation_without_completion() {
                 };
                 let due = busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns())
                     + deadline;
-                let walk = EgressWalk::new(&make, &tok, &targets)
+                let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+                let walk = EgressWalk::new(&make, &tok, &targets, &verify)
                     .unit(7)
                     .deadline(Some(due));
                 let parent = tracing::debug_span!("timing_request");
@@ -401,7 +403,8 @@ fn the_summary_note_takes_the_first_status_and_the_failover_reason() {
         let cell = Mutex::new(Some(far));
         let make =
             |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
-        let walk = EgressWalk::new(&make, &tok, &targets).unit(7);
+        let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+        let walk = EgressWalk::new(&make, &tok, &targets, &verify).unit(7);
         let mut members = walk.members();
         let mut send = walk.sender();
         let first: Candidate = finish(members.next(&Wants::default())).unwrap();
