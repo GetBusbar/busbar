@@ -295,7 +295,7 @@ pub(crate) async fn judge(
         Presentation::Refused(reason) => return Err(refuse(reason)),
         Presentation::Dpop { token, proof } => (token, proof),
     };
-    let Some(issuer) = app.oauth_as.as_ref() else {
+    let Some(issuer) = app.issuer.as_ref() else {
         return Err(refuse(Reason::Unverifiable));
     };
     let Some(htu) = public_url.and_then(|public| received_at(public, snapshot.path())) else {

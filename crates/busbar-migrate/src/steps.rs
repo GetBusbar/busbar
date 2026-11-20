@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use crate::change::Change;
+#[cfg(test)]
 use crate::ops::Op;
 use crate::templates::Template;
 use crate::{
@@ -38,6 +39,7 @@ pub(crate) struct Work<'a> {
 
 impl Work<'_> {
     /// Record one typed change of the running step, and its report line.
+    #[cfg(test)]
     pub(crate) fn record(&mut self, change: Change) {
         self.typed.push(self.report.len());
         self.report.push(change.line());
@@ -50,6 +52,7 @@ impl Work<'_> {
     ///
     /// # Errors
     /// VERIFY for an edit no change claims or a text the writer cannot keep; nothing is written.
+    #[cfg(test)]
     pub(crate) fn rewrite(
         &self,
         text: &str,
@@ -76,13 +79,14 @@ impl Work<'_> {
 pub(crate) type Run = fn(&str, &mut Work<'_>) -> Result<String, Refusal>;
 
 /// One step (MIGRATION FRAMEWORK M2.2): it reads format `from` and writes `from + 1`. In order: its
-/// op table ([`crate::ops`]), then its typed passes (`run`, which refuses first what format `from`
+/// op table (test builds only: [`crate::ops`]), then its typed passes (`run`, which refuses first what format `from`
 /// never wrote). Once a release ships a step its conversion never changes.
 #[derive(Clone, Copy)]
 pub(crate) struct Step {
     /// The format the step reads.
     pub(crate) from: u64,
     /// Its pure moves, removals, refusals and reports.
+    #[cfg(test)]
     pub(crate) ops: &'static [Op],
     /// Its typed passes.
     pub(crate) run: Run,
@@ -93,11 +97,14 @@ impl Step {
     /// Every report line the passes push without a typed change becomes a [`Change::pass`].
     pub(crate) fn apply(&self, text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         work.step = self.from;
+        #[cfg(test)]
         let text = if self.ops.is_empty() {
             text.to_owned()
         } else {
             self.apply_ops(text, work)?
         };
+        #[cfg(not(test))]
+        let text = text.to_owned();
         let lines = work.report.len();
         let typed = work.typed.len();
         let text = (self.run)(&text, work)?;
@@ -110,6 +117,7 @@ impl Step {
     }
 
     /// The op table over the template tree, written by the patch writer under proof four.
+    #[cfg(test)]
     fn apply_ops(&self, text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         let template = Template::read(text, work.facts.env, "config.yaml")?;
         let mut after = template.tree().clone();
@@ -147,6 +155,7 @@ pub(crate) const SHIPPED: Ladder<'static> = Ladder {
 /// typed passes are the whole conversion, and its op table is empty.
 pub(crate) const STEPS: [Step; 1] = [Step {
     from: 0,
+    #[cfg(test)]
     ops: &[],
     run: v0,
 }];
@@ -214,6 +223,13 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         &mut work.marks,
     )?;
     crate::outbound_1_6::carry_plaintext_providers(
+        root,
+        template.resolved(),
+        &listed,
+        &work.facts.moves,
+        work.report,
+    );
+    crate::outbound_1_6::carry_plaintext_token_urls(
         root,
         template.resolved(),
         &listed,
