@@ -1073,6 +1073,47 @@ pub(crate) async fn delete_hook(
 
 pub(crate) use busbar_kernel::governance::group_provision::plan_mint_group;
 
+/// Publish a group change: `groups` is the whole tree the change leaves (already judged on a copy
+/// of the serving App), built as a fresh configuration generation over disk and the Store overlay
+/// ([`crate::v1::service::build_with_groups`]), persisted by `persist`, then published with its
+/// rate card. A refused build or persist answers its coded error and publishes nothing.
+fn group_generation<T, P, Fut, V>(
+    snapshot: Arc<busbar_kernel::state::App>,
+    groups: std::collections::BTreeMap<String, busbar_kernel::config::GroupCfg>,
+    operation: &'static str,
+    origin: String,
+    persist: P,
+    value: V,
+) -> Outcome<T, AdminError>
+where
+    T: Send + 'static,
+    P: FnOnce(Arc<busbar_kernel::state::App>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    V: FnOnce(Arc<busbar_kernel::state::App>) -> T + Send + 'static,
+{
+    Outcome::asynchronous(async move {
+        let (next, rotate, limits) = Box::pin(crate::v1::service::build_with_groups(
+            &snapshot, groups, operation,
+        ))
+        .await?;
+        let installed = Arc::new(next);
+        let persisted = persist(installed.clone());
+        let value = value(installed.clone());
+        Ok(Outcome::commit_rates_async_then(
+            installed,
+            persisted,
+            limits,
+            origin,
+            async move {
+                if let Some(rotate) = rotate {
+                    rotate.await;
+                }
+                Ok(Outcome::Value(value))
+            },
+        ))
+    })
+}
+
 pub(crate) async fn register_group(
     State(handle): State<Arc<AppHandle>>,
     axum::Extension(principal): axum::Extension<busbar_kernel::auth::AuthPrincipal>,
