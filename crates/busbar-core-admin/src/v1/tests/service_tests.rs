@@ -570,7 +570,7 @@ fn build_with_registry_rejects_a_dangling_global_hook_reference() {
 #[cfg(test)]
 mod dated_rate_card_history {
     use super::*;
-    use busbar_kernel::cost::{Author, PriceEntryDraft, History, RateCard};
+    use busbar_kernel::cost::{Author, History, PriceEntryDraft, RateCard};
 
     const LANE: &str = "m-priced-chat";
     const PROVIDER: &str = "priced-chat";
@@ -1090,7 +1090,7 @@ mod usage_as_of {
         card, metering_rows, priced_metering_rows, read_as_of, source, windows,
     };
     use super::validated_snapshot;
-    use busbar_kernel::cost::{Author, PriceEntryDraft, History};
+    use busbar_kernel::cost::{Author, History, PriceEntryDraft};
 
     #[tokio::test]
     async fn an_older_snapshot_is_re_derivable_and_the_publish_moves_neither() {
@@ -1842,7 +1842,7 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
     assert_eq!(view.by_model[0].usage.tokens_input, view.total.tokens_input);
     assert_eq!(view.by_key[0].usage.spend_micros, 26);
     // Original and later raw rows keep their own dated rates while parent counts add once.
-    use busbar_kernel::cost::{Author, PriceEntryDraft, History};
+    use busbar_kernel::cost::{Author, History, PriceEntryDraft};
     let mut history = History::opening(cost.card().clone(), 0);
     let mut first = row.clone();
     first.pricing_version = history.entries()[0].id().metering_version();

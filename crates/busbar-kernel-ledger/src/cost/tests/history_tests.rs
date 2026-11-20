@@ -4,7 +4,7 @@
 //! The dated history and the lookup over it: appending never rewrites, the resolution rule takes
 
 use super::*;
-use crate::cost::{Author, PriceEntry, PriceEntryDraft, EntryKey, History, LaneClass, RateCard};
+use crate::cost::{Author, EntryKey, History, LaneClass, PriceEntry, PriceEntryDraft, RateCard};
 
 /// A card pricing one class on one lane at a named rate.
 fn card_at(micro: f64) -> RateCard {
