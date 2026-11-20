@@ -880,6 +880,15 @@ crate::kind! {
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
             D_GROUP_PATH = 0x4003;
+            /// 1.6 growth, describe: the config position (same rules as D_PUBLIC_URL_PATH) where core writes
+            /// the auth facts its configuration binds to this instance's routes, before schema validation,
+            /// `check` and `open`: a JSON object, one member per route a credential is presented on (its
+            /// decimal D_ROUTE id), its value the route's chain in order, each `{"instance", "carriers":
+            /// [{"place": "header"|"query"|"cookie", "field", "scheme"?, "proof"?}], "challenge"?}` (what the
+            /// member's image states: D_CARRIER, D_CRED_HEADER, D_CHALLENGE text unwritten; core's `keys`
+            /// member its key carriers). Field names and scheme words only, never a credential or a setting.
+            /// At most once; the operator may not write that position.
+            D_ROUTE_AUTH_PATH = 0x4004;
         }
         consts {
             REQUIRED: u64 = 0b1111;

@@ -2794,6 +2794,29 @@ mod tests {
         );
     }
 
+    /// PLUG-NEEDS-2 r24: D_ROUTE_AUTH_PATH, the position core writes its route auth facts at, is an
+    /// RFC 6901 pointer to a member, at most once.
+    #[test]
+    fn a_plane_stating_its_route_auth_path_loads_and_a_bad_or_second_position_refuses() {
+        let stated = |items: &[(u16, &str)]| {
+            let mut r = Reply::new();
+            route(&mut r, 1, POST, 0, p::AUTH_PRINCIPAL, "/v1/message");
+            for (tag, text) in items {
+                r.put_text(*tag, text).unwrap();
+            }
+            describe(&r, p::ALL, 0)
+        };
+        assert!(stated(&[(t::D_ROUTE_AUTH_PATH, "/route_auth")]).is_ok());
+        let bad_path = DescribeInvalid("describe.route_auth_path");
+        for bad in ["", "route_auth", "/a~2b"] {
+            assert_eq!(stated(&[(t::D_ROUTE_AUTH_PATH, bad)]).err(), Some(bad_path));
+        }
+        assert_eq!(
+            stated(&[(t::D_ROUTE_AUTH_PATH, "/a"), (t::D_ROUTE_AUTH_PATH, "/b")]).err(),
+            Some(bad_path)
+        );
+    }
+
     #[test]
     fn admin_routes_need_the_openapi_fragment_and_operator_auth() {
         let mut r = Reply::new();
