@@ -636,7 +636,7 @@ macro_rules! kind {
 /// `kind!` and `plugin!` over every one of busbar-ffi's seven layouts: each test kind states its kind's full
 /// method list (its table needs every slot), a fixture plugin implements it, and `plugin!` builds the header.
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use crate::fail::{Fail, refused};
     use crate::host::Host;
     use crate::need::ChainBytes;
@@ -1108,47 +1108,58 @@ mod tests {
         }
     }
 
+    // Three declarations of one kind, differing only in a default body or a doc line (see the test below). They
+    // sit at module level so the module is reachable like a real kind's, and its items are not dead code.
+    pub mod fp_a {
+        crate::kind! {
+            pub trait B: kind = 2, abi = 3 {
+                views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
+                    let _ = (h, reference);
+                    Ok(crate::records::Reply::new())
+                }
+            }
+        }
+    }
+    pub mod fp_b {
+        crate::kind! {
+            pub trait B: kind = 2, abi = 3 {
+                views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
+                    let _ = (h, reference);
+                    Err(crate::fail::Fail::unsupported())
+                }
+            }
+        }
+    }
+    pub mod fp_c {
+        crate::kind! {
+            pub trait B: kind = 2, abi = 3 {
+                views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+                /// A doc line does not move the fingerprint.
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
+                    let _ = (h, reference);
+                    Err(crate::fail::Fail::unsupported())
+                }
+            }
+        }
+    }
+
     /// The default bodies are not hashed; the signatures and docs are (IF §7.5).
     #[test]
     fn the_fingerprint_covers_signatures_not_default_bodies() {
-        mod a {
-            crate::kind! {
-                pub trait B: kind = 2, abi = 3 {
-                    views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
-                    async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
-                        let _ = (h, reference);
-                        Ok(crate::records::Reply::new())
-                    }
-                }
-            }
-        }
-        mod b {
-            crate::kind! {
-                pub trait B: kind = 2, abi = 3 {
-                    views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
-                    async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
-                        let _ = (h, reference);
-                        Err(crate::fail::Fail::unsupported())
-                    }
-                }
-            }
-        }
-        mod c {
-            crate::kind! {
-                pub trait B: kind = 2, abi = 3 {
-                    views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
-                    /// A doc line does not move the fingerprint.
-                    async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
-                        let _ = (h, reference);
-                        Err(crate::fail::Fail::unsupported())
-                    }
-                }
-            }
-        }
         // a and b differ only in a default body; b and c only by one doc line. Neither is wire: a wording
         // fix must not move a pin or refuse a plugin (interface revision C.1 cause 3, C.7).
-        assert_eq!(a::secret::FP, b::secret::FP, "a default body is not hashed");
-        assert_eq!(b::secret::FP, c::secret::FP, "a comment is not hashed");
+        assert_eq!(
+            fp_a::secret::FP,
+            fp_b::secret::FP,
+            "a default body is not hashed"
+        );
+        assert_eq!(
+            fp_b::secret::FP,
+            fp_c::secret::FP,
+            "a comment is not hashed"
+        );
     }
 
     #[cfg(feature = "host")]

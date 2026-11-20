@@ -280,7 +280,7 @@ fn not_used(origin: &str, error: &FilterError, kept: &str) -> String {
 
 /// Where the console filter in force came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LogSource {
+enum LogSource {
     /// Nothing named one (or the one named did not read at boot): `info`.
     Default,
     /// The configuration's `log:`.

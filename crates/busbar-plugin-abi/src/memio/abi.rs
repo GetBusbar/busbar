@@ -8,9 +8,9 @@
 
 use crate::records::{Full, Writer};
 
-use crate::memio::records::Put;
+use crate::memio::records::RecordPut;
 
-impl<W: Writer> Put for W {
+impl<W: Writer> RecordPut for W {
     type Full = Full;
     fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
         Writer::put_parts(self, tag, parts)

@@ -45,6 +45,10 @@ pub struct ImplicitInstance {
     pub style: Box<str>,
     pub credential: CredentialFrom,
     pub settings: Settings,
+    /// The provider whose `providers.<p>.insecure_transport` is this instance's acceptance: the catalog-styled
+    /// `<p>-outbound` binding, which dials the entry's own `token_url`. `None` for every other implicit
+    /// instance (a dialect or upstream binding states no endpoint of a provider entry).
+    pub provider_acceptance: Option<Box<str>>,
 }
 
 impl ImplicitInstance {
@@ -333,6 +337,7 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
             style: style.into(),
             credential: CredentialFrom::ProviderApiKey(p.into()),
             settings,
+            provider_acceptance: None,
         });
     }
 
@@ -363,6 +368,7 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
                     scope: view.scope.map(Box::from),
                     subject: view.subject.map(Box::from),
                 },
+                provider_acceptance: Some(p.into()),
             }),
             Err(why) => refused.push(why.text(&format!("auth.{name}"), word)),
         }
