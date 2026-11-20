@@ -217,14 +217,6 @@ impl AuthPort for FakeOauth {
     }
 }
 
-struct Logins(BTreeMap<&'static str, Arc<dyn AuthPort>>);
-
-impl ConnectLogins for Logins {
-    fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>> {
-        self.0.get(instance).cloned()
-    }
-}
-
 struct Table(BTreeMap<&'static str, Arc<UpstreamDef>>);
 
 impl Upstreams for Table {
@@ -253,7 +245,7 @@ fn upstream(name: &str, auth: Option<UpstreamAuth>) -> Arc<UpstreamDef> {
 pub struct Deployment {
     pub store: Arc<CoreStore>,
     upstreams: Arc<dyn Upstreams>,
-    logins: Arc<dyn ConnectLogins>,
+    logins: Arc<ConnectLogins>,
     pub seen: Arc<Mutex<Seen>>,
 }
 
@@ -285,7 +277,7 @@ impl Deployment {
         Self {
             store: store().await,
             upstreams: Arc::new(Table(table)),
-            logins: Arc::new(Logins(ports)),
+            logins: Arc::new(ConnectLogins::new(ports)),
             seen,
         }
     }

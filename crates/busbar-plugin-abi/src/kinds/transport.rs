@@ -615,7 +615,6 @@ crate::kind! {
                     credit: u64,
                     parts: &[crate::types::Bytes<'_>],
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
-                    use crate::types::Bytes;
                     crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_EMIT), buf, |lease| {
                         pack::emit(
                             crate::host_side::proxy::now(),

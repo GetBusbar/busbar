@@ -110,6 +110,12 @@ pub const ANONYMOUS: &str = "anonymous";
 /// not a chain member: no operator names it, and it is never the anonymous principal.
 pub const TICKET: &str = "ticket";
 
+/// The reserved provider name of a credential core's issuer issued (DESIGN-REFINE R22): its scopes
+/// are the roles it asserts under this name, granted exactly as a provider's roles are, through
+/// `auth.role_bindings.oauth_as.<scope>`. It is not a chain member and no identity provider may
+/// answer to it: only the built-in member `keys` admits such a credential.
+pub const ISSUED: &str = "oauth_as";
+
 /// The load refusal of an explicitly empty chain. An empty list is what a templating slip
 /// produces, and everywhere else an empty list means none: here it would mean everyone.
 pub const EMPTY_CHAIN_REFUSED: &str =
@@ -221,6 +227,8 @@ impl NativeChain {
                 // The word is the built-in member's: no instance may answer to it, or its
                 // principals would earn the open relay's binding.
                 || opened.who.name.as_ref() == ANONYMOUS
+                // Nor to the issued credentials' reserved name, or they would earn their scopes.
+                || opened.who.name.as_ref() == ISSUED
                 || !ids.insert(opened.who.instance)
                 || !names.insert(opened.who.name.as_ref())
                 || opened.methods
@@ -279,6 +287,28 @@ impl NativeChain {
             cutoff: None,
             core: Some(core),
             origin: Origin::Keys,
+        })
+    }
+
+    /// The identity of a caller whose credential core's issuer answered live for the route
+    /// (`auth::native_keys::admit_issued`): the subject the issuer names, attributed to the
+    /// reserved provider [`ISSUED`], its scopes the roles it asserts. It belongs to no instance and
+    /// carries no replay key; the issuer's standing ends where the grant's does.
+    pub(crate) fn issued_identity(
+        self: &Arc<Self>,
+        cx: CallCx,
+        request: Arc<ChargedRequestSnapshot>,
+        issued: crate::issuer::seam::Issued,
+    ) -> Arc<PreparedNativeIdentity> {
+        Arc::new(PreparedNativeIdentity {
+            chain: Arc::clone(self),
+            instance: None,
+            request,
+            identity: busbar_ports::auth::Identity::of_subject(&issued.subject),
+            cx,
+            cutoff: None,
+            core: None,
+            origin: Origin::Issued(issued),
         })
     }
 
@@ -582,6 +612,9 @@ enum Origin {
     Anonymous,
     /// The built-in member `keys` verified a core-signed token.
     Keys,
+    /// The built-in member `keys` admitted a credential core's issuer answered live for the route:
+    /// the facts the issuer asserts about it.
+    Issued(crate::issuer::seam::Issued),
     /// A core ticket admitted the request.
     Ticket {
         /// The issuer's governed key as it stands now.
@@ -666,6 +699,7 @@ impl PreparedNativeIdentity {
         match (&self.instance, &self.origin) {
             (Some(instance), _) => &instance.opened.who.name,
             (None, Origin::Keys) => KEYS,
+            (None, Origin::Issued(_)) => ISSUED,
             (None, Origin::Ticket { .. }) => TICKET,
             (None, Origin::Anonymous | Origin::Instance) => ANONYMOUS,
         }
@@ -677,6 +711,7 @@ impl PreparedNativeIdentity {
                 busbar_contract::kept::Text::from(Arc::clone(&instance.opened.who.name))
             }
             (None, Origin::Keys) => busbar_contract::kept::Text::fixed(KEYS),
+            (None, Origin::Issued(_)) => busbar_contract::kept::Text::fixed(ISSUED),
             (None, Origin::Ticket { .. }) => busbar_contract::kept::Text::fixed(TICKET),
             (None, Origin::Anonymous | Origin::Instance) => {
                 busbar_contract::kept::Text::fixed(ANONYMOUS)
@@ -694,7 +729,7 @@ impl PreparedNativeIdentity {
     pub(crate) fn ticket_key(&self) -> Option<&Arc<busbar_contract::records::VirtualKey>> {
         match &self.origin {
             Origin::Ticket { key, .. } => Some(key),
-            Origin::Instance | Origin::Anonymous | Origin::Keys => None,
+            Origin::Instance | Origin::Anonymous | Origin::Keys | Origin::Issued(_) => None,
         }
     }
     /// The record its plane stored with the ticket that admitted this request (empty when it
@@ -702,12 +737,33 @@ impl PreparedNativeIdentity {
     pub(crate) fn ticket_record(&self) -> Option<&[u8]> {
         match &self.origin {
             Origin::Ticket { record, .. } => Some(&record[..]),
-            Origin::Instance | Origin::Anonymous | Origin::Keys => None,
+            Origin::Instance | Origin::Anonymous | Origin::Keys | Origin::Issued(_) => None,
         }
     }
     /// The core-signed token the built-in member `keys` verified for this identity, if it is one.
     pub(crate) fn core_key(&self) -> Option<&super::native_keys::CoreKey> {
         self.core.as_ref()
+    }
+    /// What core's issuer asserts about the credential that admitted this identity, if one did.
+    pub(crate) fn issued(&self) -> Option<&crate::issuer::seam::Issued> {
+        match &self.origin {
+            Origin::Issued(issued) => Some(issued),
+            Origin::Instance | Origin::Anonymous | Origin::Keys | Origin::Ticket { .. } => None,
+        }
+    }
+    /// When the standing of `key`, the governed key this identity earned, ends (Unix seconds;
+    /// `None` = no expiry): the row's `expires_at`, or the expiry of the core-signed token or of
+    /// the issued grant that admitted it, whichever is first.
+    pub(crate) fn standing_until(&self, key: &busbar_contract::records::VirtualKey) -> Option<u64> {
+        let token = self
+            .core
+            .as_ref()
+            .map(super::native_keys::CoreKey::expires_at)
+            .or_else(|| self.issued().map(|issued| issued.live_until_s));
+        match (key.expires_at, token) {
+            (Some(row), Some(token)) => Some(row.min(token)),
+            (row, token) => row.or(token),
+        }
     }
     pub fn identity(&self) -> &busbar_ports::auth::Identity {
         &self.identity
@@ -727,6 +783,8 @@ impl PreparedNativeIdentity {
                 .identity
                 .live_until_s()
                 .is_some_and(|until| now_s >= until)
+            // The issuer's grant has ended.
+            || self.issued().is_some_and(|issued| now_s >= issued.live_until_s)
             || self.cutoff.is_some_and(|until| now_s >= until)
             || std::time::Instant::now() >= self.cx.deadline
             || self.instance.as_ref().is_some_and(|instance| {

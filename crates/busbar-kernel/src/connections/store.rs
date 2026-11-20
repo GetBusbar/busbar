@@ -57,8 +57,24 @@ const GRANT_KEY: &[u8] = b"grant/";
 /// The opened auth instances a caller connection can run its login through, by configured instance name. The
 /// boot's auth instances answer it; an instance that is not open answers `None` (BEGIN refuses, STATUS answers
 /// CONN_NONE).
-pub trait ConnectLogins: Send + Sync + 'static {
-    fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>>;
+#[derive(Default)]
+pub struct ConnectLogins(std::collections::BTreeMap<Box<str>, Arc<dyn AuthPort>>);
+
+impl ConnectLogins {
+    /// The opened instances' ports, by configured instance name.
+    pub fn new<N: Into<Box<str>>>(ports: impl IntoIterator<Item = (N, Arc<dyn AuthPort>)>) -> Self {
+        Self(
+            ports
+                .into_iter()
+                .map(|(name, port)| (name.into(), port))
+                .collect(),
+        )
+    }
+
+    /// The port of the opened instance named `instance`; `None` when it is not open.
+    pub fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>> {
+        self.0.get(instance).cloned()
+    }
 }
 
 /// AES-256-CTR + HMAC-SHA256 under keys derived from core's at-rest key.
@@ -236,7 +252,7 @@ pub struct StoreConnections<R> {
     records: R,
     seal: Seal,
     upstreams: Arc<dyn Upstreams>,
-    logins: Arc<dyn ConnectLogins>,
+    logins: Arc<ConnectLogins>,
     /// `server.public_url`, without a trailing `/`: the origin BEGIN's `redirect_uri` and `return_to` are judged on.
     public_url: Box<str>,
 }
@@ -249,7 +265,7 @@ impl<R: PluginRecords> StoreConnections<R> {
         records: R,
         at_rest_key: &[u8],
         upstreams: Arc<dyn Upstreams>,
-        logins: Arc<dyn ConnectLogins>,
+        logins: Arc<ConnectLogins>,
         public_url: &str,
     ) -> Option<Self> {
         Some(Self {

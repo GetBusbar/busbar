@@ -156,6 +156,59 @@ fn no_principal_an_admin_key_or_a_malformed_question_is_entitled() {
     assert!(!entitled(admin, "pool:gpt-x"));
 }
 
+/// The seat's services as the boot builds them (`plane_services`), with nothing of ENTITLE's own.
+fn seat_services() -> Services {
+    super::super::plane_services(
+        &busbar_kernel::plane_driver::port_observations::ObsCustody::new(Arc::new(
+            busbar_kernel::store::now_ms,
+        )),
+        Arc::new(super::super::ClosedTickets),
+        None,
+        None,
+        None,
+    )
+}
+
+#[test]
+fn the_seat_answers_entitle_from_the_standing_re_check_it_is_given() {
+    let key = Arc::new(VirtualKey {
+        id: SUBJECT.to_owned(),
+        ..scoped(&[("pool", "gpt-x")])
+    });
+    let standing: Standing = Arc::new(move |asked: &Arc<VirtualKey>, _now: u64| {
+        (asked.id == key.id).then(|| Arc::clone(&key))
+    });
+
+    let services = install(seat_services(), Some(standing));
+
+    let entitlements = services
+        .entitlements
+        .as_ref()
+        .expect("a seat with a standing re-check has ENTITLE");
+    let asked = identity(SUBJECT);
+    assert!(entitlements.check(&plane(), asked.as_bytes(), "pool:gpt-x"));
+    assert!(!entitlements.check(&plane(), asked.as_bytes(), "pool:gpt-y"));
+    assert!(!entitlements.check(&plane(), identity("vk_nobody").as_bytes(), "pool:gpt-x"));
+    // The rest of the seat is the boot's, unchanged.
+    assert!(services.judge.is_some());
+    assert!(services.tickets.is_some());
+    assert!(services.observations.is_some());
+    assert!(services.signer.is_none());
+    assert!(services.media.is_none());
+}
+
+#[test]
+fn a_seat_without_a_standing_re_check_has_no_entitle() {
+    let services = install(seat_services(), None);
+
+    assert!(
+        services.entitlements.is_none(),
+        "no grant source: ENTITLE keeps its fail-closed answer"
+    );
+    assert!(services.judge.is_some());
+    assert!(services.tickets.is_some());
+}
+
 // ROLEBIND-ENTITLE (NEEDS 775): a principal granted only through a role binding is ENTITLEd exactly as
 // request admission admits it. The admitted key below is made by admission's own code
 // (`governance::synthesize_bound_key`, what `native_data::governed_key` calls for a verified identity), and

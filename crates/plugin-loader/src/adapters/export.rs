@@ -28,7 +28,7 @@ use busbar_plugin_abi::host_side::needs::Needs;
 use busbar_plugin_abi::host_side::pool::{sync_bufs, Pool};
 use busbar_plugin_abi::host_side::scrub::fail_text;
 use busbar_plugin_abi::kinds::export::export::{
-    tag, CustodyRec, RecorderRec, ScopeRec, CUSTODY_ACCEPTED, FB_SPAN_RECORDS, M_CONFIRM,
+    tag, CustodyRec, RecorderRec, ScopeRec, CUSTODY_ACCEPTED, FB_SPAN_RECORDS, M_CONFIRM, M_RENDER,
     STREAM_COMPLETIONS, STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT, STREAM_DECISIONS,
     STREAM_EVENTS, STREAM_IDENTITY, STREAM_LOGS, STREAM_METRICS, STREAM_PROMPTS, STREAM_TRACES,
 };
@@ -41,7 +41,9 @@ use busbar_ports::codec::export::{
     decode_ceiling, decode_confirmed, decode_delivered, decode_delivery, encode_batch,
     encode_snapshot,
 };
-use busbar_ports::export::{Custody, Delivered, ExportPort, FamilyIn, RecorderNeeds, ScopeInfo};
+use busbar_ports::export::{
+    Custody, Delivered, ExportPort, FamilyIn, RecorderNeeds, ScopeInfo, PRODUCER_SCOPES,
+};
 use busbar_ports::{CallCx, PortError};
 
 // Round 28/29/33: the ten STREAM_* numbers are pinned to core's `ExportStream` (the enum's one home is
@@ -101,6 +103,7 @@ pub fn decode_describe(
 ) -> Result<Described, RecErr> {
     let mut streams = None;
     let mut scopes = Vec::new();
+    let mut scopes_path = false;
     let mut recorder = None;
     for next in describe {
         let rec = next?;
@@ -122,6 +125,13 @@ pub fn decode_describe(
                     path: path.into(),
                 });
             }
+            tag::D_SCOPES_PATH => {
+                if scopes_path || methods & M_RENDER == 0 {
+                    return Err(RecErr::Size);
+                }
+                core::str::from_utf8(rec.body).map_err(|_| RecErr::Utf8)?;
+                scopes_path = true;
+            }
             tag::D_RECORDER => {
                 if recorder.is_some() {
                     return Err(RecErr::Size);
@@ -134,6 +144,19 @@ pub fn decode_describe(
             }
             _ => {}
         }
+    }
+    // D_SCOPES_PATH: the image serves the scopes core's producers declare and names none of its own.
+    if scopes_path {
+        if !scopes.is_empty() {
+            return Err(RecErr::Size);
+        }
+        scopes = PRODUCER_SCOPES
+            .iter()
+            .map(|s| ScopeInfo {
+                scope: s.scope,
+                path: s.path.into(),
+            })
+            .collect();
     }
     let streams = streams.unwrap_or(0);
     let span_records = facts & FB_SPAN_RECORDS != 0;

@@ -23,6 +23,8 @@ use crate::persistence::scoped::ScopedStore;
 
 #[path = "cancellation_tests.rs"]
 mod cancellation;
+#[path = "retain_tests.rs"]
+mod retain;
 
 const START: u64 = 1_800_000_000;
 

@@ -51,14 +51,14 @@ fn the_store_1_5_5_implied_is_written_where_none_is_named() {
 /// The added block lands at the schema's position: after the last key the schema orders first.
 #[test]
 fn the_added_block_lands_at_the_schema_position() {
-    let (after, _) = named("listen: x\nmodels: {}\nsecurity: {}\n");
+    let (after, _) = named("listen: x\nadmin_listen: y\nsecurity: {}\n");
     let keys: Vec<&str> = after
         .as_mapping()
         .unwrap()
         .iter()
         .filter_map(|(key, _)| key.as_str())
         .collect();
-    assert_eq!(keys, ["listen", "models", "store", "security"]);
+    assert_eq!(keys, ["listen", "admin_listen", "store", "security"]);
 }
 
 /// Every production `.rs` under `src/` (test files excluded), with its path.

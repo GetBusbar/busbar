@@ -2751,11 +2751,13 @@ mod linked_store_rows_tests {
                         identity: "busbar-store-memory".into(),
                         alias: "memory".into(),
                         kind: "store",
+                        former_names: Vec::new(),
                     },
                     busbar_kernel::preflight::LinkedImage {
                         identity: "busbar-plane-llm".into(),
                         alias: "llm".into(),
                         kind: "plane",
+                        former_names: Vec::new(),
                     },
                 ]
             });

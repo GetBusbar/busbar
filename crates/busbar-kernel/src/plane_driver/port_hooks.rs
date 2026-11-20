@@ -316,6 +316,9 @@ pub struct Call {
     pub fallbacks: Vec<Arc<Call>>,
     /// The admitted D_WORD selected by a base-policy binding; absent for ordinary gates.
     pub strategy: Option<Arc<str>>,
+    /// The hook definition's `child_dispatch` grant (DESIGN-REFINE section 23): a call made for a
+    /// unit is bound to that unit as its child's parent. `None` = the hook's CHILD step is DENIED.
+    pub child_dispatch: Option<Arc<crate::hook_child::Grant>>,
 }
 
 impl Call {
