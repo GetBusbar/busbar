@@ -630,6 +630,19 @@ pub mod need {
         NeedFut::new(Req::Directory(op), directory_answer)
     }
 
+    /// What a CHILD answers (§6.1 `op::CHILD`): the child route's status and its answer body.
+    pub struct ChildAnswer {
+        pub status: u16,
+        pub body: SecureVec,
+    }
+    /// DESIGN-REFINE section 23: the one child request this instance's configuration grants, with `payload` as
+    /// its body. Core chooses the plane, route, member and credential from the grant alone, bills the caller and
+    /// runs it at most once per parent unit. NeedErr::Denied: no grant, no parent unit or principal, or refused
+    /// at approval; Limit: payload or answer over the grant, or the spend cap; Timeout; Unavailable.
+    pub fn child(payload: &[u8]) -> NeedFut<'_, ChildAnswer> {
+        NeedFut::new(Req::Child(payload), child_answer)
+    }
+
     /// Pipelining: several Needs in one step (one resume). Results come back in push order.
     #[derive(Default)]
     pub struct Batch<'a> {
@@ -729,6 +742,8 @@ pub mod need {
         Secret(SecretHandle),
         Record(Record<'a>),
         Directory(Dir<'a>),
+        /// The CHILD payload.
+        Child(&'a [u8]),
         /// `sent` = how many leading items went out (the rest stopped at a conn of another chain).
         Batch {
             items: Vec<Req<'a>>,
