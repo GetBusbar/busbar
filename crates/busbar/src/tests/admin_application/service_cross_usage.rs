@@ -166,6 +166,9 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
         .providers(provider_defs.clone()),
     )
     .await;
+    // The current configuration rebuilds against the same Store under the booted App's rules.
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let rules = app.root_rules.clone();
     document["rate_card"] = serde_json::to_value(BTreeMap::from([(
         LANE,
         busbar_kernel::config::RateEntryCfg {
@@ -186,11 +189,9 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     .expect("the current deployment parses");
     let current = busbar_kernel::config::resolve(&current, &provider_defs)
         .expect("the current deployment resolves");
-    // The rebuild runs under the served deployment's own rules and plugin configuration.
-    let rules = std::sync::Arc::clone(&app.root_rules);
     let (next, rotate, limits) = crate::root::real_store::build_app(
         crate::root::test_plugins::plaintext_listeners(current),
-        crate::root::test_plugins::trusted_config(&directory),
+        plugin_config,
         None,
         Default::default(),
         Default::default(),

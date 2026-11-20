@@ -123,7 +123,6 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
         .overlay_path
         .clone()
         .expect("the served App writes through its Store overlay");
-    let rules = std::sync::Arc::clone(&served.current().root_rules);
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
 
@@ -200,6 +199,8 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     {
         let config_path = dir.join("config.json");
         let providers_path = dir.join("providers.json");
+        // The served generation's own rules read the disk, as a reload reads it.
+        let rules = _book.current().root_rules.clone();
         let mut loaded = busbar_kernel::load_config_from_disk_with_store(
             &config_path,
             Some(&providers_path),
