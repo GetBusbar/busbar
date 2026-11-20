@@ -48,35 +48,6 @@ impl GovState {
         )
     }
 
-    /// One bucket's viewed usage from a cell and observation total already read, viewed at the
-    /// caller's wall reading `now_ms`.
-    fn viewed_usage(
-        &self,
-        cost: &crate::cost::CostModel,
-        bucket_id: &str,
-        budget_period: &str,
-        include_request_fee: bool,
-        cell: &BudgetCell,
-        observed: &crate::persistence::observations::BudgetTotal,
-        now_ms: u64,
-    ) -> RecordStoreResult<DerivedUsage> {
-        if observed.spent_nanos != 0 || !observed.units.is_empty() {
-            return self
-                .price_observed_cell(cost, include_request_fee, cell, observed)?
-                .map_err(|error| money_refusal(bucket_id, &error));
-        }
-        let inputs = money_view::Inputs::of(cost, budget_period, include_request_fee, cell, now_ms);
-        let priced = match self.money_view.fresh(bucket_id, &inputs) {
-            Some(priced) => priced,
-            None => {
-                let priced = self.price_cell(cost, include_request_fee, cell)?;
-                self.money_view.keep(bucket_id, inputs, priced.clone());
-                priced
-            }
-        };
-        priced.map_err(|error| money_refusal(bucket_id, &error))
-    }
-
     pub async fn bucket_model_tokens_async(
         &self,
         bucket_id: &str,
@@ -89,38 +60,9 @@ impl GovState {
         model_lanes(&cell, &observed)
     }
 
-    /// The /metrics view of many buckets (keys or group buckets, each with its
-    /// budget period) in one pass: the accounting marker once, each bucket's
-    /// usage cell once (shared by spend, tokens and per-model lanes) and the
-    /// observation budgets in batches. A key listing the caller just read is
-    /// the authority for this scrape, so no key record is re-read.
-    pub async fn scrape_usage_async(
-        &self,
-        cost: &crate::cost::CostModel,
-        buckets: &[(&str, &str)],
-        now: u64,
-    ) -> RecordStoreResult<Vec<KeyScrape>> {
-        let (cells, windows) =
-            crate::off_path::governance::runtime::native_runtime_scrape_cells(self, buckets, now)
-                .await?;
-        let observed = self.observation_totals_async(&windows).await?;
-        // One reading for the scrape, after its last await: every bucket is viewed at it.
-        let now_ms = crate::store::now_ms();
-        crate::off_path::governance::runtime::native_runtime_scrape_views(
-            buckets,
-            cells,
-            observed,
-            |id, period, cell, observed| {
-                let models = model_lanes(&cell, &observed)?;
-                let usage = self.viewed_usage(cost, id, period, true, &cell, &observed, now_ms)?;
-                Ok(KeyScrape { usage, models })
-            },
-        )
-    }
-
     /// Observation totals for many (bucket, window) pairs: one store open, one
     /// accounting-marker read, budgets read in batches of the store scan limit.
-    async fn observation_totals_async(
+    pub(crate) async fn observation_totals_async(
         &self,
         buckets: &[(&str, u64)],
     ) -> RecordStoreResult<Vec<crate::persistence::observations::BudgetTotal>> {
@@ -140,7 +82,7 @@ pub struct KeyScrape {
 
 /// Per-model lane totals of one bucket: the cell's model counts plus the
 /// observed lanes. Shared by the per-key view and the scrape so they agree.
-fn model_lanes(
+pub(crate) fn model_lanes(
     cell: &BudgetCell,
     observed: &crate::persistence::observations::BudgetTotal,
 ) -> RecordStoreResult<Vec<(String, std::collections::BTreeMap<String, Count>)>> {
@@ -205,7 +147,7 @@ impl GovState {
         Ok(total)
     }
 
-    fn price_observed_cell(
+    pub(crate) fn price_observed_cell(
         &self,
         cost: &crate::cost::CostModel,
         include_request_fee: bool,

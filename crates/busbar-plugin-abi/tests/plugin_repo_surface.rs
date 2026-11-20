@@ -5,6 +5,8 @@
 //! own tests and engines): each name is pinned here with its signature, so a change to one fails this
 //! build in the core before it breaks a plugin repository.
 
+#![cfg(feature = "memio")]
+
 use busbar_plugin_abi::memio::records::{self, Buf, RecordPut};
 use busbar_plugin_abi::memio::reference::Checker;
 use busbar_plugin_abi::memio::{MemIo, Output};
