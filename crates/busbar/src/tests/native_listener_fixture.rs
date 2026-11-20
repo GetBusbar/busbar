@@ -644,40 +644,97 @@ const POOL: &str = "fixture";
 /// flat fee.
 fn plane_card() -> RateCard {
     RateCard {
-        lanes: format!(
-            "{{ {MODEL}: {{ input_utok: 2000, output_utok: 8000, units: {{ search_units: 0, \
-             classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, images: 0, \
-             audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-             guardrail_automated_reasoning_policy_units: 0, \
-             guardrail_content_policy_image_units: 0, guardrail_content_policy_units: 0, \
-             guardrail_contextual_grounding_policy_units: 0, \
-             guardrail_sensitive_information_policy_free_units: 0, \
-             guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-             guardrail_word_policy_units: 0 }} }} }}"
-        ),
+        lanes: serde_json::json!({ MODEL: {
+            "input_utok": 2000, "output_utok": 8000,
+            "units": {
+                "search_units": 0, "classifications": 0, "web_fetch_requests": 0,
+                "unitemized_tokens": 0, "images": 0, "audio_ms": 0,
+                "guardrail_automated_reasoning_policies": 0,
+                "guardrail_automated_reasoning_policy_units": 0,
+                "guardrail_content_policy_image_units": 0, "guardrail_content_policy_units": 0,
+                "guardrail_contextual_grounding_policy_units": 0,
+                "guardrail_sensitive_information_policy_free_units": 0,
+                "guardrail_sensitive_information_policy_units": 0,
+                "guardrail_topic_policy_units": 0, "guardrail_word_policy_units": 0,
+            },
+        } }),
         per_request_fee: 0,
     }
 }
 
-/// One configured LLM plane instance served from the linked plane image: an OpenAI provider at
-/// the loopback `upstream`, [`MODEL`] on it, the pool [`POOL`], and the anonymous caller granted
-/// exactly that pool.
-fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
+/// One configured instance of the linked LLM plane (OpenAI dialect): the provider `upstream`
+/// at the loopback `base_url` (plaintext, under the plane's own audited acceptance) and `model`
+/// on it, with the deployment's `auth` section and any further `sections`.
+fn llm_deployment(
+    card: RateCard,
+    model: &str,
+    base_url: &str,
+    auth: &str,
+    sections: &str,
+) -> Deployment {
     Deployment {
-        card: plane_card(),
+        card,
         sections: format!(
-            "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ \
-             allowed_pools: [{POOL}] }}\nproviders:\n  upstream:\n    api_key: none\n\
-             models:\n  {MODEL}:\n    provider: upstream\npools:\n  {POOL}:\n    members:\n      \
-             - {{ model: {MODEL} }}\nllm:\n  insecure_transport: {{ accept: plaintext, reason: \
-             \"loopback scripted upstream\" }}\n"
+            "{auth}providers:\n  upstream:\n    api_key: none\nmodels:\n  {model}:\n    \
+             provider: upstream\n{sections}llm:\n  insecure_transport: {{ accept: plaintext, \
+             reason: \"loopback scripted upstream\" }}\n"
         ),
         catalog: format!(
-            "upstream:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{}\"\n  \
-             error_map: {{}}\n",
-            upstream.port
+            "upstream:\n  protocol: openai\n  base_url: {base_url:?}\n  error_map: {{}}\n"
         ),
     }
+}
+
+/// The plane deployment of this file's own tests: [`MODEL`] on the loopback `upstream`, the
+/// pool [`POOL`], and the anonymous caller granted exactly that pool.
+fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
+    llm_deployment(
+        plane_card(),
+        MODEL,
+        &format!("http://127.0.0.1:{}", upstream.port),
+        &format!(
+            "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ \
+             allowed_pools: [{POOL}] }}\n"
+        ),
+        &format!("pools:\n  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n"),
+    )
+}
+
+/// The fixture serving one configured instance of the linked LLM plane (OpenAI dialect): the
+/// provider at the loopback `upstream` URL and `model` on it, priced by `card`, with the `keys`
+/// data chain over a configured signing key (`auth.signing_key: { file: .. }`, the documented
+/// reference) so [`NativeFixture::mint`] keys are verified. Served and billed as production
+/// composes it ([`served_over`]).
+pub(crate) async fn with_native_fixture_serving<F, Fut>(
+    card: RateCard,
+    model: &str,
+    upstream: &str,
+    exercise: F,
+) where
+    F: FnOnce(NativeFixture) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    if !in_own_process() {
+        return;
+    }
+    let keys = root::test_plugins::scratch("native-listener-fixture-signing-key");
+    let signing_key = keys.join("signing-key");
+    // A fresh 32-byte key from the OS CSPRNG, hex, as `--generate-signing-key` writes one.
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).expect("the OS CSPRNG");
+    std::fs::write(&signing_key, hex::encode(seed)).expect("write the signing key");
+    let deployment = llm_deployment(
+        card,
+        model,
+        upstream,
+        &format!(
+            "auth:\n  chain: [keys]\n  signing_key: {{ file: {:?} }}\n",
+            signing_key.display().to_string()
+        ),
+        "",
+    );
+    with_native_fixture(deployment, exercise).await;
+    std::fs::remove_dir_all(&keys).expect("remove the signing key's directory");
 }
 
 /// The chat answer the scripted upstream gives every call.

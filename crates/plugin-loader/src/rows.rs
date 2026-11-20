@@ -77,63 +77,6 @@ impl PluginRows for PluginRegistry {
     }
 }
 
-/// The D_SECRET_PATH and D_REF_PATH pointers each admitted native image stated in its describe, by the
-/// SHA-256 of its bytes. A native image carries no Statement (its manifest may not: its operational
-/// metadata is the signed image's own), so these are the positions its `secret_slots` and
-/// `reference_slots` answer: what the image itself declared, for exactly those bytes. An image no
-/// admission described declares nothing, and a reference in its settings stays refused.
-static DECLARED: Mutex<BTreeMap<[u8; 32], Vec<(u16, String)>>> = Mutex::new(BTreeMap::new());
-
-/// Record the declared positions of the admitted native image of `sha256` from its describe
-/// (`ImagesBuilder::admit`, the one describe every admitted image passes through).
-pub(crate) fn record_declared(sha256: &[u8; 32], described: &crate::instance::Described) {
-    let positions = [tag::D_SECRET_PATH, tag::D_REF_PATH]
-        .into_iter()
-        .flat_map(|wanted| {
-            described
-                .paths(wanted)
-                .filter_map(settings_path)
-                .map(move |path| (wanted, path))
-        })
-        .collect();
-    DECLARED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(*sha256, positions);
-}
-
-/// The settings paths the admitted native image whose manifest digest is `sha256_hex` declared under
-/// `wanted` (D_SECRET_PATH or D_REF_PATH), in describe order.
-pub(crate) fn declared(sha256_hex: &str, wanted: u16) -> Vec<String> {
-    let Some(digest) = hex::decode(sha256_hex.to_ascii_lowercase())
-        .ok()
-        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-    else {
-        return Vec::new();
-    };
-    DECLARED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&digest)
-        .map(|positions| {
-            positions
-                .iter()
-                .filter(|(t, _)| *t == wanted)
-                .map(|(_, path)| path.clone())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The `.`-joined settings path an RFC 6901 pointer names (`/hosts/*/password` -> `hosts.*.password`),
-/// the form a Statement's slots take. `None` for the whole document, an empty token or a token holding
-/// a `.`, which no settings path can name: a reference there is not admitted by this answer.
-fn settings_path(pointer: &str) -> Option<String> {
-    let tokens = crate::upstream_paths::tokens(pointer)?;
-    (!tokens.is_empty() && tokens.iter().all(|t| !t.is_empty() && !t.contains('.')))
-        .then(|| tokens.join("."))
-}
-
 #[must_use]
 pub fn registry_of(rows: &dyn PluginRows) -> Option<&PluginRegistry> {
     rows.as_any().downcast_ref::<PluginRegistry>()
