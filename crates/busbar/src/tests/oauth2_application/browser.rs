@@ -113,9 +113,25 @@ pub(crate) async fn send(
     url: &str,
     form: Option<&[(&str, &str)]>,
 ) -> (reqwest::StatusCode, reqwest::header::HeaderMap, String) {
+    send_as(client, jar, method, url, form, None).await
+}
+
+/// [`send`] by a browser that also presents `bearer` (the operator's credential, on an admin page
+/// the admin chain guards).
+pub(crate) async fn send_as(
+    client: &super::Client,
+    jar: &mut Jar,
+    method: reqwest::Method,
+    url: &str,
+    form: Option<&[(&str, &str)]>,
+    bearer: Option<&str>,
+) -> (reqwest::StatusCode, reqwest::header::HeaderMap, String) {
     let path = path_of(url);
     let post = method == reqwest::Method::POST;
     let mut req = client.request(method, url);
+    if let Some(bearer) = bearer {
+        req = req.bearer_auth(bearer);
+    }
     if let Some(cookie) = jar.header_for(&path) {
         req = req.header(reqwest::header::COOKIE, cookie);
     }
@@ -252,10 +268,22 @@ pub(crate) async fn answer_consent(
     page: &str,
     answer: &str,
 ) -> (reqwest::StatusCode, reqwest::header::HeaderMap, String) {
+    answer_consent_as(client, jar, consent, page, answer, None).await
+}
+
+/// [`answer_consent`] by an operator whose browser presents `bearer` to the admin listener.
+pub(crate) async fn answer_consent_as(
+    client: &super::Client,
+    jar: &mut Jar,
+    consent: &str,
+    page: &str,
+    answer: &str,
+    bearer: Option<&str>,
+) -> (reqwest::StatusCode, reqwest::header::HeaderMap, String) {
     let return_to = percent_decode(&query_param(consent, "return").expect("the pending request"));
     let reference = query_param(consent, "ref").expect("the starting browser");
     let token = csrf_of(page);
-    send(
+    send_as(
         client,
         jar,
         reqwest::Method::POST,
@@ -266,6 +294,7 @@ pub(crate) async fn answer_consent(
             ("csrf_token", token.as_str()),
             ("answer", answer),
         ]),
+        bearer,
     )
     .await
 }
