@@ -3383,7 +3383,8 @@ impl ValidateOpened {
                 identity: &implicit.module,
                 name: &implicit.name,
                 config_json: &config,
-                limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+                // The limits boot opens it with (`min3_provider_plan::implicit_limits`).
+                limits: super::min3_provider_plan::implicit_limits(cfg, implicit),
                 public_url: None,
                 caller_upstreams: &[],
             };
