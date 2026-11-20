@@ -72,7 +72,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
-use busbar_plugin_test::spec::{self, Case, Cell, Expect, MessageKind, Mode, Refusal, Shapes, Side, Table, AT_ROUTE};
+use busbar_plugin_test::spec::{
+    self, Case, Cell, Expect, MessageKind, Mode, Refusal, Shapes, Side, Table, AT_ROUTE,
+};
 use futures::{SinkExt as _, StreamExt as _};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -738,7 +740,10 @@ fn query_object(query: &str) -> Map {
     let mut out = Map::new();
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        out.insert(&percent_decode(name), Value::from(percent_decode(value).as_str()));
+        out.insert(
+            &percent_decode(name),
+            Value::from(percent_decode(value).as_str()),
+        );
     }
     out
 }
@@ -859,7 +864,10 @@ impl Received {
 
     /// Its envelope under the upstream route's template.
     fn envelope(&self, template: &str) -> Value {
-        let (path, query) = self.target.split_once('?').unwrap_or((self.target.as_str(), ""));
+        let (path, query) = self
+            .target
+            .split_once('?')
+            .unwrap_or((self.target.as_str(), ""));
         let route = route_params(template, path).unwrap_or_default();
         if !self.session {
             envelope(route, query_object(query), body_member(&self.body), None)
@@ -867,7 +875,9 @@ impl Received {
             let frames = self
                 .frames
                 .iter()
-                .map(|f| json::parse_value(f).unwrap_or_else(|_| Value::from(String::from_utf8_lossy(f))))
+                .map(|f| {
+                    json::parse_value(f).unwrap_or_else(|_| Value::from(String::from_utf8_lossy(f)))
+                })
                 .collect();
             envelope(route, query_object(query), None, Some(frames))
         }
@@ -963,13 +973,17 @@ fn parse_answer(raw: &[u8]) -> Result<Answered, String> {
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.clone())
     };
-    let (body, complete) = if find("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
-        dechunk_partial(rest)
-    } else if let Some(length) = find("content-length").and_then(|v| v.parse::<usize>().ok()) {
-        (rest[..length.min(rest.len())].to_vec(), rest.len() >= length)
-    } else {
-        (rest.to_vec(), true)
-    };
+    let (body, complete) =
+        if find("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
+            dechunk_partial(rest)
+        } else if let Some(length) = find("content-length").and_then(|v| v.parse::<usize>().ok()) {
+            (
+                rest[..length.min(rest.len())].to_vec(),
+                rest.len() >= length,
+            )
+        } else {
+            (rest.to_vec(), true)
+        };
     Ok(Answered {
         status,
         headers,
@@ -1131,7 +1145,12 @@ fn read_request(conn: &mut TcpStream) -> Option<Received> {
     })
 }
 
-fn write_head(conn: &mut TcpStream, status: u16, headers: &[(String, String)], length: Option<usize>) {
+fn write_head(
+    conn: &mut TcpStream,
+    status: u16,
+    headers: &[(String, String)],
+    length: Option<usize>,
+) {
     let mut head = format!("HTTP/1.1 {status} Scripted\r\nconnection: close\r\n");
     for (name, value) in headers {
         head.push_str(&format!("{name}: {value}\r\n"));
@@ -1149,7 +1168,10 @@ fn serve_http(mut conn: TcpStream, script: &Mutex<Script>, received: &Mutex<Vec<
     let Some(request) = read_request(&mut conn) else {
         return;
     };
-    received.lock().expect("the far end's requests").push(request);
+    received
+        .lock()
+        .expect("the far end's requests")
+        .push(request);
     let script = script.lock().expect("the far end's script").clone();
     match script {
         Script::Whole {
@@ -1184,7 +1206,8 @@ fn serve_http(mut conn: TcpStream, script: &Mutex<Script>, received: &Mutex<Vec<
             }
         }
         Script::Unset | Script::Session(_) => {
-            let body = br#"{"error":"the xdialect far end has no answer scripted for this request"}"#;
+            let body =
+                br#"{"error":"the xdialect far end has no answer scripted for this request"}"#;
             write_head(
                 &mut conn,
                 500,
@@ -1346,7 +1369,8 @@ impl FarEnd {
     fn since(&self, mark: usize) -> Vec<Received> {
         let deadline = Instant::now() + WAIT;
         loop {
-            let got: Vec<Received> = self.received.lock().expect("the far end's requests")[mark..].to_vec();
+            let got: Vec<Received> =
+                self.received.lock().expect("the far end's requests")[mark..].to_vec();
             if got.iter().all(|r| r.done) || Instant::now() >= deadline {
                 return got;
             }
@@ -1418,10 +1442,16 @@ pub fn upstream_request_valid(
 ) -> Vec<Fault> {
     let mut faults = Vec::new();
     if received.is_empty() {
-        faults.push(Fault::product(2, format!("the {} far end was never dialled", cell.upstream)));
+        faults.push(Fault::product(
+            2,
+            format!("the {} far end was never dialled", cell.upstream),
+        ));
     }
     for other in elsewhere {
-        faults.push(Fault::product(2, format!("the request was sent to the {other} far end")));
+        faults.push(Fault::product(
+            2,
+            format!("the request was sent to the {other} far end"),
+        ));
     }
     for (at, request) in received.iter().enumerate() {
         if !route.admits(request) {
@@ -1438,7 +1468,10 @@ pub fn upstream_request_valid(
                 Ok(body) => vec![body],
                 Err(_) if request.body.is_empty() && request.method == "GET" => Vec::new(),
                 Err(_) => {
-                    faults.push(Fault::product(2, format!("request {at} to the far end is not JSON")));
+                    faults.push(Fault::product(
+                        2,
+                        format!("request {at} to the far end is not JSON"),
+                    ));
                     Vec::new()
                 }
             }
@@ -1450,10 +1483,14 @@ pub fn upstream_request_valid(
                 .collect()
         };
         for message in &messages {
-            if let Err(why) = shapes.check(&cell.upstream, &cell.op, MessageKind::Request, message) {
+            if let Err(why) = shapes.check(&cell.upstream, &cell.op, MessageKind::Request, message)
+            {
                 faults.push(Fault::product(
                     2,
-                    format!("the request the far end received is not {}'s documented request: {why}", cell.upstream),
+                    format!(
+                        "the request the far end received is not {}'s documented request: {why}",
+                        cell.upstream
+                    ),
                 ));
             }
         }
@@ -1501,7 +1538,11 @@ pub fn answer_valid(
         if let Err(why) = shapes.check(&cell.upstream, &cell.op, scripted_kind, message) {
             faults.push(Fault::case(
                 3,
-                format!("the scripted {} answer is not its documented {}: {why}", cell.upstream, scripted_kind.word()),
+                format!(
+                    "the scripted {} answer is not its documented {}: {why}",
+                    cell.upstream,
+                    scripted_kind.word()
+                ),
             ));
         }
     }
@@ -1522,7 +1563,10 @@ pub fn answer_valid(
         if read.media_type().as_deref() != Some(want.as_str()) {
             faults.push(Fault::product(
                 3,
-                format!("the caller read content type {:?}, its document's is {want}", read.header("content-type")),
+                format!(
+                    "the caller read content type {:?}, its document's is {want}",
+                    read.header("content-type")
+                ),
             ));
         }
     }
@@ -1530,7 +1574,11 @@ pub fn answer_valid(
         if let Err(why) = shapes.check(&cell.caller, &cell.op, read_kind, message) {
             faults.push(Fault::product(
                 3,
-                format!("the answer the caller read is not {}'s documented {}: {why}", cell.caller, read_kind.word()),
+                format!(
+                    "the answer the caller read is not {}'s documented {}: {why}",
+                    cell.caller,
+                    read_kind.word()
+                ),
             ));
         }
     }
@@ -1540,9 +1588,9 @@ pub fn answer_valid(
 /// Whether the audit log holds a row of `action` for the unit `unit`.
 pub fn audited(audit: &[Value], action: &str, unit: Option<&str>) -> bool {
     unit.is_some_and(|unit| {
-        audit
-            .iter()
-            .any(|row| row["action"].as_str() == Some(action) && row["request_id"].as_str() == Some(unit))
+        audit.iter().any(|row| {
+            row["action"].as_str() == Some(action) && row["request_id"].as_str() == Some(unit)
+        })
     })
 }
 
@@ -1589,7 +1637,8 @@ pub fn semantics(cell: &Cell, case: &Case, seen: &Exchange<'_>) -> Vec<Fault> {
         .map(|entries| entries.iter().map(|e| e.at.clone()).collect())
         .unwrap_or_default();
     let mut caller_cover: Vec<String> = Vec::new();
-    let dropped_check = |fact: &str, faults: &mut Vec<Fault>| match case.dropped_for(fact, c, u) {
+    let dropped_check = |fact: &str, faults: &mut Vec<Fault>| {
+        match case.dropped_for(fact, c, u) {
         None => faults.push(Fault::product(
             4,
             format!("fact `{fact}` has no place in {u} and the case does not name it dropped: a silent drop"),
@@ -1602,6 +1651,7 @@ pub fn semantics(cell: &Cell, case: &Case, seen: &Exchange<'_>) -> Vec<Fault> {
                 ));
             }
         }
+    }
     };
     for fact in &case.facts {
         let (source, dest, source_env, dest_env) = match fact.on {
@@ -1629,7 +1679,10 @@ pub fn semantics(cell: &Cell, case: &Case, seen: &Exchange<'_>) -> Vec<Fault> {
         let Some(carried) = carried else {
             faults.push(Fault::case(
                 4,
-                format!("fact `{}` is not at {source_at} in {source}'s spelling", fact.id),
+                format!(
+                    "fact `{}` is not at {source_at} in {source}'s spelling",
+                    fact.id
+                ),
             ));
             continue;
         };
@@ -1664,7 +1717,9 @@ pub fn semantics(cell: &Cell, case: &Case, seen: &Exchange<'_>) -> Vec<Fault> {
         if !caller_cover.iter().any(|by| covers(by, &leaf)) {
             faults.push(Fault::case(
                 4,
-                format!("{c}'s request member {leaf} is covered by no fact (the case is incomplete)"),
+                format!(
+                    "{c}'s request member {leaf} is covered by no fact (the case is incomplete)"
+                ),
             ));
         }
     }
@@ -1751,7 +1806,10 @@ pub fn refusal_holds(
     if read.status != refusal.status {
         faults.push(Fault::product(
             4,
-            format!("refused with status {}, the table's refusal is {}", read.status, refusal.status),
+            format!(
+                "refused with status {}, the table's refusal is {}",
+                read.status, refusal.status
+            ),
         ));
     }
     match json::parse_value(&read.body) {
@@ -1760,7 +1818,10 @@ pub fn refusal_holds(
             if let Err(why) = shapes.check(&cell.caller, &cell.op, MessageKind::Error, &body) {
                 faults.push(Fault::product(
                     4,
-                    format!("the refusal is not {}'s documented error: {why}", cell.caller),
+                    format!(
+                        "the refusal is not {}'s documented error: {why}",
+                        cell.caller
+                    ),
                 ));
             }
             match error_at {
@@ -1773,14 +1834,20 @@ pub fn refusal_holds(
                     if kind != Some(refusal.kind.as_str()) {
                         faults.push(Fault::product(
                             4,
-                            format!("the refusal's kind is {kind:?}, the table's is {}", refusal.kind),
+                            format!(
+                                "the refusal's kind is {kind:?}, the table's is {}",
+                                refusal.kind
+                            ),
                         ));
                     }
                     let words = json::pointer(&body, &at.words).and_then(|v| v.as_str());
                     if words != Some(refusal.words.as_str()) {
                         faults.push(Fault::product(
                             4,
-                            format!("the refusal says {words:?}, the table's words are {:?}", refusal.words),
+                            format!(
+                                "the refusal says {words:?}, the table's words are {:?}",
+                                refusal.words
+                            ),
                         ));
                     }
                 }
@@ -1788,24 +1855,36 @@ pub fn refusal_holds(
         }
     }
     if dialled > 0 {
-        faults.push(Fault::product(4, format!("a refused row dialled the far ends {dialled} time(s)")));
+        faults.push(Fault::product(
+            4,
+            format!("a refused row dialled the far ends {dialled} time(s)"),
+        ));
     }
     if records.is_empty() {
-        faults.push(Fault::product(4, "no unit record was sealed for the refusal"));
+        faults.push(Fault::product(
+            4,
+            "no unit record was sealed for the refusal",
+        ));
     }
     for record in records {
         let billed = classes(record);
         if !billed.is_empty() || record["usage"]["fee_count"].as_u64() != Some(0) {
             faults.push(Fault::product(
                 4,
-                format!("the refusal billed {billed:?} and {} fee(s)", record["usage"]["fee_count"]),
+                format!(
+                    "the refusal billed {billed:?} and {} fee(s)",
+                    record["usage"]["fee_count"]
+                ),
             ));
         }
     }
     if let Some(action) = &refusal.audit {
         let unit = records.first().and_then(|r| r["unit"].as_str());
         if !audited(audit, action, unit) {
-            faults.push(Fault::product(4, format!("the refusal wrote no `{action}` audit row for its unit")));
+            faults.push(Fault::product(
+                4,
+                format!("the refusal wrote no `{action}` audit row for its unit"),
+            ));
         }
     }
     faults
@@ -1871,11 +1950,17 @@ pub fn stream_holds(
     if let Some(cut) = &decoded.cut {
         faults.push(Fault::product(
             5,
-            format!("the caller's stream is not {}: {cut}", expect.framing.word()),
+            format!(
+                "the caller's stream is not {}: {cut}",
+                expect.framing.word()
+            ),
         ));
     }
     if !ends_whole(&expect.end, read.complete, &decoded) {
-        faults.push(Fault::product(5, "the caller's stream does not end as its document ends a stream"));
+        faults.push(Fault::product(
+            5,
+            "the caller's stream does not end as its document ends a stream",
+        ));
     }
     let content = assemble(&decoded.frames, &expect.content);
     if content != upstream_content {
@@ -1912,7 +1997,10 @@ pub fn bill_holds(cell: &Cell, case: &Case, records: &[Value]) -> Vec<Fault> {
     if got == want {
         Vec::new()
     } else {
-        vec![Fault::product(6, format!("the unit billed {got:?}; the case bills {want:?}"))]
+        vec![Fault::product(
+            6,
+            format!("the unit billed {got:?}; the case bills {want:?}"),
+        )]
     }
 }
 
@@ -1942,7 +2030,9 @@ pub fn billing_identity(case: &Case, bills: &[Bill]) -> Vec<(String, String)> {
         if rest != first_rest {
             out.push((
                 label.clone(),
-                format!("billed {rest:?} where {first_label} billed {first_rest:?} for the same case"),
+                format!(
+                    "billed {rest:?} where {first_label} billed {first_rest:?} for the same case"
+                ),
             ));
         }
         match by_upstream.get(upstream.as_str()) {
@@ -1978,7 +2068,9 @@ fn transport(spelling: &Value, upstream: bool) -> Result<Transport, String> {
         ("sigv4", false) => Ok(Transport::SigV4),
         ("grpc", false) => Ok(Transport::Grpc),
         (other, true) => Err(format!("`{other}` is not an upstream transport (http, ws)")),
-        (other, false) => Err(format!("`{other}` is not a caller transport (http, sigv4, ws, grpc)")),
+        (other, false) => Err(format!(
+            "`{other}` is not a caller transport (http, sigv4, ws, grpc)"
+        )),
     }
 }
 
@@ -2015,7 +2107,11 @@ fn outgoing(side: &Value, transport: Transport) -> Result<Outgoing, String> {
         .to_owned();
     let method = side["method"]
         .as_str()
-        .unwrap_or(if transport == Transport::Ws { "GET" } else { "POST" })
+        .unwrap_or(if transport == Transport::Ws {
+            "GET"
+        } else {
+            "POST"
+        })
         .to_owned();
     let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
     let route = match side["route"].as_str() {
@@ -2059,7 +2155,10 @@ fn outgoing(side: &Value, transport: Transport) -> Result<Outgoing, String> {
                     .as_str()
                     .and_then(|text| base64::engine::general_purpose::STANDARD.decode(text).ok())
                     .ok_or_else(|| "a gRPC message is base64".to_owned())?;
-                frames.push(Frame { name: None, data: bytes });
+                frames.push(Frame {
+                    name: None,
+                    data: bytes,
+                });
             }
             out.grpc = Framing::Grpc.encode(&frames);
             let mut env = Map::new();
@@ -2117,7 +2216,9 @@ fn scripted_events(answer: &Value) -> Result<(Vec<Frame>, Vec<Value>), String> {
             });
             messages.push(event["data"].clone());
         } else {
-            return Err(format!("the scripted event {event} has neither `data` nor `raw`"));
+            return Err(format!(
+                "the scripted event {event} has neither `data` nor `raw`"
+            ));
         }
     }
     Ok((frames, messages))
@@ -2144,7 +2245,8 @@ struct Deploy {
 }
 
 fn deploy(text: &str) -> Result<Deploy, String> {
-    let tree: Value = busbar_contract::yaml::from_str(text).map_err(|e| format!("deploy.yaml: {e}"))?;
+    let tree: Value =
+        busbar_contract::yaml::from_str(text).map_err(|e| format!("deploy.yaml: {e}"))?;
     let mut far_ends = Vec::new();
     for (dialect, spec) in tree["far_ends"]
         .as_object()
@@ -2154,13 +2256,22 @@ fn deploy(text: &str) -> Result<Deploy, String> {
         let ws = match spec["transport"].as_str().unwrap_or("http") {
             "http" => false,
             "ws" => true,
-            other => return Err(format!("deploy.yaml: far end {dialect}'s transport `{other}` is not http or ws")),
+            other => {
+                return Err(format!(
+                    "deploy.yaml: far end {dialect}'s transport `{other}` is not http or ws"
+                ))
+            }
         };
         far_ends.push((dialect.to_owned(), ws));
     }
     let stage = tree["stage"]
         .as_array()
-        .map(|items| items.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|s| s.as_str().map(str::to_owned))
+                .collect()
+        })
         .unwrap_or_default();
     let mut providers = Vec::new();
     if let Some(object) = tree["providers"].as_object() {
@@ -2229,7 +2340,9 @@ impl<'t> Matrix<'t> {
             far_ends
                 .get(dialect)
                 .map(FarEnd::base_url)
-                .unwrap_or_else(|| panic!("XDIALECT {plane}: deploy.yaml names no far end {dialect}"))
+                .unwrap_or_else(|| {
+                    panic!("XDIALECT {plane}: deploy.yaml names no far end {dialect}")
+                })
         };
         let mut deployment = Deployment::new(&format!("xdialect-{plane}"));
         for image in &plan.stage {
@@ -2297,7 +2410,11 @@ impl<'t> Matrix<'t> {
                 );
                 let got: Vec<Value> = json::parse_value(&reply.body)
                     .ok()
-                    .and_then(|page| page["items"].as_array().map(|items| items.iter().cloned().collect()))
+                    .and_then(|page| {
+                        page["items"]
+                            .as_array()
+                            .map(|items| items.iter().cloned().collect())
+                    })
                     .unwrap_or_default();
                 if audited(&got, action, unit) || Instant::now() >= deadline {
                     rows.extend(got);
@@ -2328,7 +2445,10 @@ impl<'t> Matrix<'t> {
         let mut headers = out.headers.clone();
         match (transport, signer) {
             (Transport::SigV4, Some((akid, secret))) => {
-                let (path, query) = out.target.split_once('?').unwrap_or((out.target.as_str(), ""));
+                let (path, query) = out
+                    .target
+                    .split_once('?')
+                    .unwrap_or((out.target.as_str(), ""));
                 let signing = super::SigV4 {
                     akid: akid.clone(),
                     secret: secret.clone(),
@@ -2353,14 +2473,29 @@ impl<'t> Matrix<'t> {
         }
         match transport {
             Transport::Http | Transport::SigV4 => {
-                if !out.body.is_empty() && !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("content-type")) {
+                if !out.body.is_empty()
+                    && !headers
+                        .iter()
+                        .any(|(n, _)| n.eq_ignore_ascii_case("content-type"))
+                {
                     headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
                 }
-                http_call(self.node.data, &out.method, &out.target, &headers, &out.body)
+                http_call(
+                    self.node.data,
+                    &out.method,
+                    &out.target,
+                    &headers,
+                    &out.body,
+                )
             }
             Transport::Grpc => self
                 .runtime
-                .block_on(super::grpc_call(self.node.data, &out.target, &headers, &out.grpc))
+                .block_on(super::grpc_call(
+                    self.node.data,
+                    &out.target,
+                    &headers,
+                    &out.grpc,
+                ))
                 .map(|answer| Answered {
                     status: answer.http_status,
                     headers: answer
@@ -2372,7 +2507,12 @@ impl<'t> Matrix<'t> {
                     frames: Vec::new(),
                     grpc_status: answer.grpc_status,
                 }),
-            Transport::Ws => self.runtime.block_on(ws_session(self.node.data, &out.target, &headers, &out.session)),
+            Transport::Ws => self.runtime.block_on(ws_session(
+                self.node.data,
+                &out.target,
+                &headers,
+                &out.session,
+            )),
         }
     }
 
@@ -2402,7 +2542,14 @@ impl<'t> Matrix<'t> {
         faults
     }
 
-    fn run(&mut self, cell: &Cell, case: &Case, caller: &Value, upstream: &Value, run: Run) -> Vec<Fault> {
+    fn run(
+        &mut self,
+        cell: &Cell,
+        case: &Case,
+        caller: &Value,
+        upstream: &Value,
+        run: Run,
+    ) -> Vec<Fault> {
         let table: &'t Table = self.table;
         let shapes = &table.shapes;
         let mode = cell.mode.word();
@@ -2411,8 +2558,13 @@ impl<'t> Matrix<'t> {
                 (Ok(c), Ok(u)) => (c, u),
                 (Err(why), _) | (_, Err(why)) => return vec![Fault::case(1, why)],
             };
-        if cell.mode == Mode::Stream && (caller_transport == Transport::Ws || upstream_transport == Transport::Ws) {
-            return vec![Fault::case(5, "a WebSocket session is a whole row: its events are its frames")];
+        if cell.mode == Mode::Stream
+            && (caller_transport == Transport::Ws || upstream_transport == Transport::Ws)
+        {
+            return vec![Fault::case(
+                5,
+                "a WebSocket session is a whole row: its events are its frames",
+            )];
         }
         let side = &caller[mode];
         let out = match outgoing(side, caller_transport) {
@@ -2422,7 +2574,10 @@ impl<'t> Matrix<'t> {
         let mut faults = caller_request_valid(shapes, cell, &out.messages);
         let up = &upstream[mode];
         let Some(far) = self.far_ends.get(&cell.upstream) else {
-            faults.push(Fault::case(2, format!("deploy.yaml has no far end for {}", cell.upstream)));
+            faults.push(Fault::case(
+                2,
+                format!("deploy.yaml has no far end for {}", cell.upstream),
+            ));
             return faults;
         };
 
@@ -2438,10 +2593,22 @@ impl<'t> Matrix<'t> {
             let route = match up["route"].as_str().map(Route::parse) {
                 Some(Ok(route)) => route,
                 Some(Err(why)) => return [faults, vec![Fault::case(2, why)]].concat(),
-                None => return [faults, vec![Fault::case(2, format!("{}'s spelling has no `route`", cell.upstream))]].concat(),
+                None => {
+                    return [
+                        faults,
+                        vec![Fault::case(
+                            2,
+                            format!("{}'s spelling has no `route`", cell.upstream),
+                        )],
+                    ]
+                    .concat()
+                }
             };
             let answer = &up["answer"];
-            let status = answer["status"].as_u64().and_then(|s| u16::try_from(s).ok()).unwrap_or(200);
+            let status = answer["status"]
+                .as_u64()
+                .and_then(|s| u16::try_from(s).ok())
+                .unwrap_or(200);
             let mut headers = headers_of(&answer["headers"]);
             if let Some(ct) = answer["content_type"].as_str() {
                 headers.push(("content-type".to_owned(), ct.to_owned()));
@@ -2470,12 +2637,28 @@ impl<'t> Matrix<'t> {
                     if headers.iter().all(|(n, _)| n != "content-type") {
                         headers.push(("content-type".to_owned(), "application/json".to_owned()));
                     }
-                    far.set(Script::Whole { status, headers, body });
+                    far.set(Script::Whole {
+                        status,
+                        headers,
+                        body,
+                    });
                 }
                 (_, Run::Stream(_) | Run::Failing) => {
                     let framing = match answer["framing"].as_str().and_then(Framing::parse) {
                         Some(framing) => framing,
-                        None => return [faults, vec![Fault::case(5, format!("{}'s scripted stream names no `framing`", cell.upstream))]].concat(),
+                        None => {
+                            return [
+                                faults,
+                                vec![Fault::case(
+                                    5,
+                                    format!(
+                                        "{}'s scripted stream names no `framing`",
+                                        cell.upstream
+                                    ),
+                                )],
+                            ]
+                            .concat()
+                        }
                     };
                     let (frames, messages) = match scripted_events(answer) {
                         Ok(read) => read,
@@ -2485,7 +2668,13 @@ impl<'t> Matrix<'t> {
                     scripted_messages = messages;
                     match up["content"].as_str() {
                         Some(pointer) => upstream_content = Some(assemble(&frames, pointer)),
-                        None => faults.push(Fault::case(5, format!("{}'s scripted stream names no `content` pointer", cell.upstream))),
+                        None => faults.push(Fault::case(
+                            5,
+                            format!(
+                                "{}'s scripted stream names no `content` pointer",
+                                cell.upstream
+                            ),
+                        )),
                     }
                     let pieces = framing.encode(&frames);
                     let (writes, complete) = match run {
@@ -2496,7 +2685,12 @@ impl<'t> Matrix<'t> {
                             (pieces[..half.min(pieces.len())].to_vec(), false)
                         }
                     };
-                    far.set(Script::Stream { status, headers, writes, complete });
+                    far.set(Script::Stream {
+                        status,
+                        headers,
+                        writes,
+                        complete,
+                    });
                 }
                 (_, Run::Refused) => {}
             }
@@ -2509,7 +2703,13 @@ impl<'t> Matrix<'t> {
             Ok(minted) => minted,
             Err(why) => return [faults, vec![Fault::product(4, why)]].concat(),
         };
-        let answered = self.call(caller_transport, &out, &key, signer.as_ref(), &caller["sigv4"]);
+        let answered = self.call(
+            caller_transport,
+            &out,
+            &key,
+            signer.as_ref(),
+            &caller["sigv4"],
+        );
         let mut credentials = vec![key.token.clone()];
         if let Some((akid, secret)) = &signer {
             credentials.push(akid.clone());
@@ -2528,21 +2728,30 @@ impl<'t> Matrix<'t> {
             }
         }
         let records = self.records(&key);
-        let unit = records.first().and_then(|r| r["unit"].as_str()).map(str::to_owned);
+        let unit = records
+            .first()
+            .and_then(|r| r["unit"].as_str())
+            .map(str::to_owned);
         let read = match answered {
             Ok(read) => read,
             Err(why) => {
-                faults.push(Fault::product(3, format!("the caller read no answer: {why}")));
+                faults.push(Fault::product(
+                    3,
+                    format!("the caller read no answer: {why}"),
+                ));
                 return faults;
             }
         };
 
         // A refused row.
         if let Expect::Refused(refusal) = &cell.expect {
-            let error_at = caller["error"]["kind"].as_str().zip(caller["error"]["words"].as_str()).map(|(kind, words)| ErrorAt {
-                kind: kind.to_owned(),
-                words: words.to_owned(),
-            });
+            let error_at = caller["error"]["kind"]
+                .as_str()
+                .zip(caller["error"]["words"].as_str())
+                .map(|(kind, words)| ErrorAt {
+                    kind: kind.to_owned(),
+                    words: words.to_owned(),
+                });
             let actions: BTreeSet<String> = refusal.audit.iter().cloned().collect();
             let audit = self.audit(&actions, unit.as_deref());
             faults.extend(refusal_holds(
@@ -2562,23 +2771,45 @@ impl<'t> Matrix<'t> {
         let route = route.expect("a served run has its upstream route");
 
         // Checks 2 and 3.
-        faults.extend(upstream_request_valid(shapes, cell, &route, &received_here, &elsewhere, &credentials));
+        faults.extend(upstream_request_valid(
+            shapes,
+            cell,
+            &route,
+            &received_here,
+            &elsewhere,
+            &credentials,
+        ));
         let expect = AnswerExpect {
-            status: side["status"].as_u64().and_then(|s| u16::try_from(s).ok()).unwrap_or(match caller_transport {
-                Transport::Ws => 101,
-                _ => 200,
-            }),
+            status: side["status"]
+                .as_u64()
+                .and_then(|s| u16::try_from(s).ok())
+                .unwrap_or(match caller_transport {
+                    Transport::Ws => 101,
+                    _ => 200,
+                }),
             content_type: side["content_type"].as_str().map(str::to_ascii_lowercase),
         };
-        let stream = if run == Run::Whole { None } else { Some(stream_expect(side)) };
+        let stream = if run == Run::Whole {
+            None
+        } else {
+            Some(stream_expect(side))
+        };
         let (read_messages, read_kind, answer_env) = match (caller_transport, &stream) {
             (Transport::Ws, _) => {
-                let frames: Vec<Value> = read.frames.iter().filter_map(|f| json::parse_value(f).ok()).collect();
+                let frames: Vec<Value> = read
+                    .frames
+                    .iter()
+                    .filter_map(|f| json::parse_value(f).ok())
+                    .collect();
                 let env = json!({ "frames": frames.clone() });
                 (frames, MessageKind::Event, Some(env))
             }
             (_, None) => match json::parse_value(&read.body) {
-                Ok(body) => (vec![body.clone()], MessageKind::Answer, Some(json!({ "body": body }))),
+                Ok(body) => (
+                    vec![body.clone()],
+                    MessageKind::Answer,
+                    Some(json!({ "body": body })),
+                ),
                 Err(_) => {
                     if read.status == expect.status {
                         faults.push(Fault::product(3, "the caller's whole answer is not JSON"));
@@ -2596,7 +2827,10 @@ impl<'t> Matrix<'t> {
                         }
                         match frame.json() {
                             Some(event) => events.push(event),
-                            None => faults.push(Fault::product(3, format!("event {at} the caller read is not JSON"))),
+                            None => faults.push(Fault::product(
+                                3,
+                                format!("event {at} the caller read is not JSON"),
+                            )),
                         }
                     }
                 }
@@ -2649,11 +2883,17 @@ impl<'t> Matrix<'t> {
         }
 
         // Check 5: the stream.
-        let pair = (cell.case.clone(), cell.caller.clone(), cell.upstream.clone());
+        let pair = (
+            cell.case.clone(),
+            cell.caller.clone(),
+            cell.upstream.clone(),
+        );
         match (&stream, run) {
             (None, Run::Whole) => {
                 if let (Some(pointer), Some(env)) = (side["content"].as_str(), &answer_env) {
-                    if let Some(text) = json::pointer(env, &format!("/body{pointer}")).and_then(|v| v.as_str()) {
+                    if let Some(text) =
+                        json::pointer(env, &format!("/body{pointer}")).and_then(|v| v.as_str())
+                    {
                         self.whole_content.insert(pair, text.to_owned());
                     }
                 }
@@ -2681,10 +2921,11 @@ impl<'t> Matrix<'t> {
                     Run::Stream(cut) => format!("{} ({})", cell.label(), cut.word()),
                     _ => cell.label(),
                 };
-                self.bills
-                    .entry(cell.case.clone())
-                    .or_default()
-                    .push((label, cell.upstream.clone(), classes(record)));
+                self.bills.entry(cell.case.clone()).or_default().push((
+                    label,
+                    cell.upstream.clone(),
+                    classes(record),
+                ));
             }
         }
         faults
@@ -2716,7 +2957,11 @@ async fn ws_session(
     for step in plan {
         match step {
             Step::Send(event) => {
-                if session.send(Message::text(event.to_string())).await.is_err() {
+                if session
+                    .send(Message::text(event.to_string()))
+                    .await
+                    .is_err()
+                {
                     read.complete = false;
                     break;
                 }
@@ -2783,7 +3028,10 @@ pub fn run(plane: &str) {
             }
         }
     }
-    let failed = results.iter().filter(|(_, faults)| !faults.is_empty()).count();
+    let failed = results
+        .iter()
+        .filter(|(_, faults)| !faults.is_empty())
+        .count();
     let ran = results.len();
     println!(
         "XDIALECT {plane} {} passed, {failed} failed, {ran} ran of {} rows; {} documents verified",
@@ -2791,8 +3039,15 @@ pub fn run(plane: &str) {
         table.cells.len(),
         table.shapes.documents()
     );
-    assert!(ran == table.cells.len(), "XDIALECT {plane}: {ran} cells ran of {} rows", table.cells.len());
-    assert!(failed == 0, "XDIALECT {plane}: {failed} cell(s) failed (the XDIALECT lines above say why)");
+    assert!(
+        ran == table.cells.len(),
+        "XDIALECT {plane}: {ran} cells ran of {} rows",
+        table.cells.len()
+    );
+    assert!(
+        failed == 0,
+        "XDIALECT {plane}: {failed} cell(s) failed (the XDIALECT lines above say why)"
+    );
 }
 
 /// Read a case from its text (the self-test's planted cases).
