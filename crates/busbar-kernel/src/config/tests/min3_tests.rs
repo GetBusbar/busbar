@@ -1102,8 +1102,7 @@ fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_u
         &deploy_only,
         &catalog("  token_url: \"http://10.0.0.5:9/token\"\n"),
     )
-    .err()
-    .expect("a catalog token_url off loopback: refused");
+    .expect_err("a catalog token_url off loopback: refused");
     assert!(
         errors.iter().any(|e| e.starts_with(
             "BUSBAR-3163: providers.p.insecure_transport is set, but the provider's token_url is not on a \

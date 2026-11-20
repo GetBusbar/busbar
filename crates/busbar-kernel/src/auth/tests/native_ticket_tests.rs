@@ -686,7 +686,7 @@ async fn ticket_cap_a_saturated_key_is_refused_before_its_ticket_record_is_writt
     for n in 0..TICKETS_PER_KEY_MAX {
         let minted = mint("saturated", &full).await;
         assert!(minted.is_ok(), "mint {n} is under the per-key cap");
-        held.push(minted.ok().expect("minted").0);
+        held.push(minted.expect("minted").0);
     }
     let written = bound.inner.mints.load(Ordering::SeqCst);
     assert_eq!(written, TICKETS_PER_KEY_MAX);

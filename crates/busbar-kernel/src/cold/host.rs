@@ -21,6 +21,7 @@ pub(crate) fn services_demotion_key(instance: &str, counterparty: &str) -> Strin
 }
 
 /// The one-time durable binding row of a principal seen for the first time: absent, then put.
+#[cfg(test)]
 #[cold]
 pub(crate) fn services_caller_binding(
     op: crate::persistence::scoped::Op,

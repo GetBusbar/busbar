@@ -26,6 +26,7 @@ tokio::task_local! {
 /// The forward path takes it once per attempt, reads the clock only when it is `Some`, and stores
 /// with [`record_upstream_rtt`]. A unit polled outside the request's scope (a streamed body pumped
 /// after the head went out, a detached child) finds none, after the header was already written.
+#[cfg(test)]
 pub(crate) fn upstream_rtt_slot() -> Option<std::sync::Arc<std::sync::atomic::AtomicU64>> {
     MEASURING
         .try_with(|timing| std::sync::Arc::clone(&timing.upstream_us))
@@ -34,6 +35,7 @@ pub(crate) fn upstream_rtt_slot() -> Option<std::sync::Arc<std::sync::atomic::At
 
 /// Record `rtt` as the request's upstream round trip. The last recording wins, as in 1.5.5: on
 /// failover the answering attempt's round trip replaces a failed one's.
+#[cfg(test)]
 pub(crate) fn record_upstream_rtt(slot: &std::sync::atomic::AtomicU64, rtt: std::time::Duration) {
     let us = u64::try_from(rtt.as_micros()).unwrap_or(u64::MAX - 1);
     slot.store(us, std::sync::atomic::Ordering::Relaxed);

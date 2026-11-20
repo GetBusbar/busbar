@@ -458,6 +458,9 @@ impl WorkOutcome<'_> {
     }
 }
 
+/// What an accepted RENDEZVOUS yields: the local session description and the bridge the session holds.
+type Rendezvous<'a> = BoxFut<'a, Result<(Box<str>, Box<dyn Held>), RecordsDenied>>;
+
 /// What resolving an intent needs from core. A call that reaches the store, the push queue or a kernel service is
 /// awaited on the session's task (`BoxFut`: the host is a trait object the seat holds, so its future is boxed, one
 /// allocation per intent the plane states; a session that states none pays none). The pure reads stay synchronous.
@@ -585,11 +588,7 @@ pub trait IntentHost: Send + Sync {
     }
     /// RENDEZVOUS(RV_ACCEPT) on `route`: the local session description and the bridge the session holds under the
     /// exchange. The default is unavailable.
-    fn rendezvous_accept<'a>(
-        &'a self,
-        _route: u32,
-        _offer: &'a str,
-    ) -> BoxFut<'a, Result<(Box<str>, Box<dyn Held>), RecordsDenied>> {
+    fn rendezvous_accept<'a>(&'a self, _route: u32, _offer: &'a str) -> Rendezvous<'a> {
         Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
     }
     /// OBS_SCOPE as the principal whose identity records are `identity`: (OBS_READY | OBS_CLOSED | OBS_PENDING |

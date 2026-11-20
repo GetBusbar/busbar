@@ -508,8 +508,7 @@ fn a_catalog_file_states_no_consent_key() {
         "vendor:\n  protocol: openai\n  base_url: https://x.example\n  api_key: DO_NOT_ECHO\n",
         &grammar,
     )
-    .err()
-    .expect("the catalog reader refuses a credential")
+    .expect_err("the catalog reader refuses a credential")
     .to_string();
     assert!(refused.contains("`vendor.api_key`"), "{refused}");
     assert!(!refused.contains("DO_NOT_ECHO"), "{refused}");
@@ -757,7 +756,7 @@ fn v155_entry_loads_unchanged() {
     let auth_settings =
         json::to_value(&c.auth_settings.authoring(&seal)).expect("the binding's settings");
     assert_eq!(
-        auth_settings.get(&"subject").and_then(|v| v.as_str()),
+        auth_settings.get("subject").and_then(|v| v.as_str()),
         Some("svc@example")
     );
     for key in ["api_key", "subject", "auth", "base_url", "protocol"] {

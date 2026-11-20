@@ -13,6 +13,7 @@ use crate::state::App;
 pub(crate) struct RequestFamily {
     pub(crate) requests: [CounterSlot; OUTCOMES.len()],
     pub(crate) duration: HistogramSlot,
+    #[cfg(test)]
     pub(crate) producer_duration: [HistogramSlot; OUTCOMES.len()],
 }
 
@@ -188,6 +189,7 @@ fn request_finished_in(
     }
 }
 
+#[cfg(test)]
 fn model_request_finished_in(
     slots: &AppSlots,
     ingress_protocol: &str,
@@ -398,6 +400,7 @@ pub fn translation(from: &str, to: &str) {
 // Internal observation stream: Source exports exact cumulative integer samples, not a summary.
 pub(crate) const REQUEST_PHASE_DURATION: &str = "busbar_request_phase_duration_seconds";
 pub(crate) const REQUEST_PHASE_DROPPED: &str = "busbar_request_phase_observations_dropped_total";
+#[cfg(test)]
 pub(crate) const PRODUCER_DRIVE: &str = "LlmProducerDrive";
 pub(crate) const RESPONSE_READY: &str = "MountedResponseReady";
 

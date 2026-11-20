@@ -61,14 +61,12 @@ fn readme_grant() -> Grant {
     }
 }
 
+/// A root term's operations: (operation, target, members).
+type Operations = Vec<(&'static str, &'static str, Vec<&'static str>)>;
+
 /// Planes as declared: (root term, [(operation, target, members)]). A target is served by a route
 /// whose pattern is that exact path or ends in `/*` over it.
-struct Declared(
-    Vec<(
-        &'static str,
-        Vec<(&'static str, &'static str, Vec<&'static str>)>,
-    )>,
-);
+struct Declared(Vec<(&'static str, Operations)>);
 
 impl ServingPlanes for Declared {
     fn declares_term(&self, term: &str) -> bool {
@@ -86,7 +84,7 @@ impl ServingPlanes for Declared {
                             .strip_suffix("/*")
                             .is_some_and(|prefix| target.starts_with(prefix)))
             })
-            .map(|(_, _, members)| members.iter().any(|m| *m == member))
+            .map(|(_, _, members)| members.contains(&member))
             .collect()
     }
 }

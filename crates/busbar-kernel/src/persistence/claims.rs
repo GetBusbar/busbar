@@ -69,8 +69,10 @@ fn claim_value(expires_at: u64) -> Secret<Vec<u8>> {
     value.extend_from_slice(&expires_at.to_be_bytes());
     Secret::new(value)
 }
+#[cfg(test)]
 type MigrationRows = Vec<(Address, Secret<Vec<u8>>)>;
 
+#[cfg(test)]
 pub(super) fn migration_rows(
     owner: &str,
     kind: &str,
@@ -82,6 +84,7 @@ pub(super) fn migration_rows(
         claim_value(expires_at),
     )])
 }
+#[cfg(test)]
 pub(super) fn migration_authorizes(owner: &str, kind: &str, address: &Address) -> bool {
     let Ok(parts) = keys::components(&address.key, b'C') else {
         return false;
