@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+//! Core's issuer of OAuth grants: its build, its generation hand-over and its sweep. Its request
+//! path is the marked `issuer::serve`.
+//!
+//! ALWAYS BUILT, AWAKE ONLY WHEN IT CAN BE. Every boot and every reload builds one generation. It
+//! serves only while its three preconditions hold: an identity (`public_url`), a place to keep
+//! clients, codes and tokens (the core store), and a route that admits core-issued credentials (a
+//! resource it may name). Missing any of them it is DORMANT: every public path answers exactly as
+//! no route, no key is generated, no store row is written, the sweep does nothing, and one boot
+//! line names what is missing.
+
 use std::sync::Arc;
 
 use oauth_as::server::{
@@ -8,9 +18,11 @@ use oauth_as::server::{
 };
 
 use crate::config::AsIdentity;
+use busbar_contract::secure::SecureString;
 use busbar_kernel::diagnostics::{
     diag_debug, diag_warn, OAUTH_AS_EPHEMERAL_SIGNING_KEY, OAUTH_AS_SWEEP_FAILED,
 };
+use busbar_kernel::issuer::seam::{IssuerBuild, IssuerHandle};
 
 use super::signer::{Es256Key, Es256Verifier, Ps256Verifier};
 
@@ -32,8 +44,10 @@ use super::signer::{Es256Key, Es256Verifier, Ps256Verifier};
 )]
 mod serve;
 pub(crate) use serve::Granted;
+#[cfg(test)]
+pub(crate) use serve::{ProofAt, ProofRefused, ProofVerdict};
 
-pub(crate) use serve::{seam_access_standing, seam_prove_dpop, seam_verify_dpop};
+pub(crate) use serve::seam_judge;
 
 pub(crate) type AsStore = super::cimd::CimdStore;
 
@@ -41,11 +55,29 @@ pub(crate) type AsServer = AuthorizationServer<AsStore, SystemClock>;
 
 pub(crate) type AsService = oauth_as::http::AuthorizationService<AsStore, SystemClock>;
 
-pub(crate) struct AsPlane {
+/// One generation of the issuer, as core carries it (the opaque [`IssuerHandle`]): serving, or
+/// dormant with the state a later generation that wakes takes over.
+pub(crate) struct Generation {
+    serving: Option<Issuer>,
+    /// The state the next generation takes over: this one's, or the dormant one's predecessor's.
+    carried: Option<Arc<Carried>>,
+    /// The admin listener's origin as it was bound at boot, or why busbar cannot know it. The
+    /// listener is bound once, so every later generation keeps the boot one.
+    admin_origin: Result<String, String>,
+}
+
+/// The serving issuer of `handle`: `None` while it is dormant (or the handle is not this owner's),
+/// and every path then answers as no route.
+pub(crate) fn serving(handle: &IssuerHandle) -> Option<&Issuer> {
+    handle.downcast_ref::<Generation>()?.serving.as_ref()
+}
+
+pub(crate) struct Issuer {
     identity: AsIdentity,
-    /// The admin listener's origin (`busbar_kernel::oauth_as::seam::admin_origin`): where the operator
-    /// approval pages live, and the address published for them.
-    admin_origin: String,
+    /// The admin listener's origin (`busbar_kernel::issuer::seam::admin_origin`): where the operator
+    /// approval pages live, and the address published for them. `None` when busbar cannot know it
+    /// (a non-loopback `admin_listen`): every flow that needs an approval page is refused.
+    admin_origin: Option<String>,
     service: AsService,
     server: Arc<AsServer>,
 
@@ -67,7 +99,7 @@ pub(crate) struct Carried {
     /// The store-kept signing key (PKCS#8 DER), read by the first generation that ran without
     /// `signing_key` and signed with by every later one that runs without it: a reload does not
     /// void the tokens it signed.
-    ephemeral_key: std::sync::OnceLock<Vec<u8>>,
+    kept_key: std::sync::OnceLock<Vec<u8>>,
     /// The throttle every generation's server asks ([`serve::Throttle`]): one budget across reloads.
     limiter: Arc<oauth_as::FixedWindowRateLimiter>,
     /// The node's registration budget ([`Registrations`]): one across reloads, as the limiter is.
@@ -94,8 +126,7 @@ struct RegistrationWindow {
 }
 
 impl super::shared::Shared {
-    /// Every schema the authorization server's store scope holds: named once, when the scope is
-    /// opened at boot.
+    /// Every schema the issuer's store scope holds: named once, when the scope is opened.
     pub(crate) fn schemas() -> Vec<String> {
         [
             "bucket", "family", "uc", "key", "ix.tok", "ix.rt", "ix.code", "ix.par", "ix.dev",
@@ -122,7 +153,7 @@ impl Carried {
                 super::shared::Shared::new(Arc::new(scoped)),
             ))),
             sessions: Arc::default(),
-            ephemeral_key: std::sync::OnceLock::new(),
+            kept_key: std::sync::OnceLock::new(),
             limiter: Arc::default(),
             registrations: Arc::default(),
         })
@@ -138,7 +169,49 @@ impl Carried {
     }
 }
 
-/// Why the plane could not be built. Distinct from [`super::config::AsCfgError`] because these are
+/// Core's custody of a secret at rest: what seals the issuer's generated signing key before it is
+/// kept in the store, and opens it again on any node holding the same at-rest key.
+pub(crate) trait KeyCustody: Send + Sync {
+    /// The sealed envelope of `plain`, as it is stored.
+    fn seal(&self, plain: &[u8]) -> Result<String, String>;
+    /// The plaintext of an envelope [`KeyCustody::seal`] wrote, or `None` when this custody did not
+    /// seal it (another at-rest key, or not an envelope at all).
+    fn open(&self, sealed: &str) -> Option<SecureString>;
+}
+
+/// The associated data the signing key is sealed under: names this one row, so an envelope moved
+/// to another row does not open.
+fn signing_key_meta() -> busbar_contract::records::CredentialMeta {
+    busbar_contract::records::CredentialMeta {
+        id: "oauth-as".to_string(),
+        key_id: "signing".to_string(),
+        kind: "issuer-signing-key".to_string(),
+        slot: 0,
+        public_id: String::new(),
+        secret_form: busbar_contract::records::SecretForm::Recoverable,
+        created_at: 0,
+        updated_at: 0,
+        expires_at: None,
+        revoked_at: None,
+        revoke_reason: None,
+        revision: 0,
+    }
+}
+
+impl KeyCustody for busbar_kernel::governance::at_rest::AtRestKeys {
+    fn seal(&self, plain: &[u8]) -> Result<String, String> {
+        busbar_kernel::governance::at_rest::AtRestKeys::seal(self, &signing_key_meta(), plain)
+    }
+
+    fn open(&self, sealed: &str) -> Option<SecureString> {
+        if busbar_kernel::governance::at_rest::sealed_kid(sealed).is_none() {
+            return None;
+        }
+        busbar_kernel::governance::at_rest::open(Some(self), &signing_key_meta(), sealed)
+    }
+}
+
+/// Why the issuer could not be built. Distinct from [`super::config::AsCfgError`] because these are
 /// failures of the RUNTIME (a key that will not load, an endpoint the library refuses to route)
 /// rather than of the grammar, and an operator needs to be able to tell the two apart.
 #[derive(Debug)]
@@ -147,6 +220,9 @@ pub(crate) enum AsBuildError {
     SigningKey(super::signer::KeyError),
     /// The signing key secret reference did not resolve, or did not decode as base64.
     SigningKeyMaterial(String),
+    /// No `signing_key` is configured and core holds no at-rest key to seal a generated one: no
+    /// private key is ever kept in the store in the clear.
+    NoCustody,
     /// `oauth-as` refused to build its service. In practice this is an advertised endpoint that is
     /// not under the issuer, which cannot happen with endpoints this module derives — it is carried
     /// rather than unwrapped because "cannot happen" is not a thing a boot path should assert.
@@ -165,27 +241,35 @@ impl std::fmt::Display for AsBuildError {
                  key — what `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
                  -outform DER | base64` produces."
             ),
+            AsBuildError::NoCustody => f.write_str(
+                "no oauth_as.signing_key is configured and core holds no at-rest key (it is \
+                 derived from auth.signing_key) to seal a generated one, and a private key is \
+                 never kept in the store in the clear. Set auth.signing_key, or set \
+                 oauth_as.signing_key (a secret reference).",
+            ),
             AsBuildError::Service(e) => write!(f, "oauth_as: {e}"),
             AsBuildError::Crypto(e) => write!(f, "oauth_as.crypto: {e}"),
         }
     }
 }
 
-impl AsPlane {
+impl Issuer {
+    /// A serving issuer over a fresh in-memory store, with a test at-rest key in custody.
     #[cfg(test)]
     pub(crate) async fn build(
         identity: AsIdentity,
         key_material: Option<&str>,
-        protected_resources: Vec<String>,
+        resources: Vec<String>,
         fetch: Arc<dyn super::cimd::CimdFetch>,
     ) -> Result<Self, AsBuildError> {
         let carried = Carried::over(crate::testkit::memory_store().await)
             .expect("the in-memory store opens the oauth-as scope");
         Self::build_carrying(
             identity,
-            crate::testkit::ADMIN_ORIGIN.to_string(),
+            Some(crate::testkit::ADMIN_ORIGIN.to_string()),
             key_material,
-            protected_resources,
+            Some(&crate::testkit::custody()),
+            resources,
             fetch,
             Arc::new(carried),
         )
@@ -194,9 +278,10 @@ impl AsPlane {
 
     pub(crate) async fn build_carrying(
         identity: AsIdentity,
-        admin_origin: String,
+        admin_origin: Option<String>,
         key_material: Option<&str>,
-        protected_resources: Vec<String>,
+        custody: Option<&dyn KeyCustody>,
+        resources: Vec<String>,
         fetch: Arc<dyn super::cimd::CimdFetch>,
         carried: Arc<Carried>,
     ) -> Result<Self, AsBuildError> {
@@ -210,15 +295,19 @@ impl AsPlane {
                     .map_err(AsBuildError::SigningKey)?
             }
             None => {
-                let der = match carried.ephemeral_key.get() {
+                let der = match carried.kept_key.get() {
                     Some(der) => der,
                     None => {
-                        let fresh = carried
+                        let custody = custody.ok_or(AsBuildError::NoCustody)?;
+                        let kept = carried
                             .store()
-                            .signing_key(|| Es256Key::generate_pkcs8().map_err(|e| e.to_string()))
+                            .signing_key(
+                                || Es256Key::generate_pkcs8().map_err(|e| e.to_string()),
+                                custody,
+                            )
                             .await
                             .map_err(AsBuildError::SigningKeyMaterial)?;
-                        carried.ephemeral_key.get_or_init(|| fresh)
+                        carried.kept_key.get_or_init(|| kept)
                     }
                 };
                 Es256Key::from_pkcs8_der(identity.key_id(), der)
@@ -226,22 +315,21 @@ impl AsPlane {
             }
         };
 
-        let verification_uri = format!("{admin_origin}{}", crate::config::OPERATOR_DEVICE_PATH);
+        // No approval page an operator can reach: the device endpoint is refused before the library
+        // answers it (`serve::handle`), so this address is never published.
+        let verification_uri = admin_origin
+            .as_deref()
+            .map(|origin| format!("{origin}{}", crate::config::OPERATOR_DEVICE_PATH))
+            .unwrap_or_default();
         let mut config = ServerConfig::new(identity.issuer(), verification_uri);
-        let (authorization, token, device, revocation) = (
-            format!("{}/authorize", identity.issuer()),
-            format!("{}/token", identity.issuer()),
-            format!(
-                "{}{}",
-                identity.origin(),
-                identity.device_authorization_path()
-            ),
-            format!("{}{}", identity.origin(), identity.revocation_path()),
-        );
-        config.authorization_endpoint = Some(authorization);
-        config.token_endpoint = Some(token);
-        config.device_authorization_endpoint = Some(device);
-        config.revocation_endpoint = Some(revocation);
+        let origin = identity.origin();
+        config.authorization_endpoint = Some(format!("{origin}{}", identity.authorize_path()));
+        config.token_endpoint = Some(format!("{origin}{}", identity.token_path()));
+        config.device_authorization_endpoint = Some(format!(
+            "{origin}{}",
+            identity.device_authorization_path()
+        ));
+        config.revocation_endpoint = Some(format!("{origin}{}", identity.revocation_path()));
         config.jwks_uri = Some(identity.jwks_uri());
         config.registration = Some(super::policy::registration_config(&identity));
         config.access_token_ttl = identity.access_token_ttl();
@@ -251,18 +339,14 @@ impl AsPlane {
             (!identity.default_grant().is_empty()).then(|| identity.default_grant().to_vec());
         config.scopes_supported = scopes;
 
-        let allowed: Box<[Box<str>]> = protected_resources
+        let allowed: Box<[Box<str>]> = resources
             .iter()
             .map(|r| r.as_str().into())
             .collect::<Vec<Box<str>>>()
             .into_boxed_slice();
         config.allowed_resources = Some(allowed);
-        let audience = protected_resources
-            .first()
-            .cloned()
-            .unwrap_or_else(|| identity.issuer().to_string());
-        config.protected_resources =
-            (!protected_resources.is_empty()).then_some(protected_resources);
+        let audience = default_audience(&resources, identity.issuer()).to_string();
+        config.protected_resources = (!resources.is_empty()).then_some(resources);
         config.access_token_format = oauth_as::jwt::AccessTokenFormat::Jwt(Box::new(
             oauth_as::jwt::JwtConfig::new(key, audience).with_jwks_uri(identity.jwks_uri()),
         ));
@@ -295,12 +379,16 @@ impl AsPlane {
 
         let sessions = Arc::clone(&carried.sessions);
         // The library's own device verification page is never reached: `verification_uri` is on the
-        // admin origin, which busbar serves itself (`routes::device_page`), so no CSRF seam is wired.
+        // admin origin, which busbar serves itself (`operator::device_page`), so no CSRF seam is wired.
+        let consent_url = admin_origin
+            .as_deref()
+            .map(|origin| format!("{origin}{}", crate::config::OPERATOR_CONSENT_PATH))
+            .unwrap_or_default();
         let service = oauth_as::http::ServiceBuilder::new(Arc::clone(&server))
             .with_subject_resolver(super::consent::subject_resolver(Arc::clone(&sessions)))
             .with_approval_resolver(super::consent::approval_resolver(
                 Arc::clone(&sessions),
-                format!("{admin_origin}{}", crate::config::OPERATOR_CONSENT_PATH),
+                consent_url,
             ))
             .build()
             .map_err(AsBuildError::Service)?;
@@ -326,18 +414,17 @@ impl AsPlane {
         &self.identity
     }
 
-    /// The admin listener's origin: where the operator approval pages live.
-    pub(crate) fn admin_origin(&self) -> &str {
-        &self.admin_origin
+    /// The admin listener's origin, where the operator approval pages live: `None` when busbar
+    /// cannot know it, and then no approval flow is served.
+    pub(crate) fn admin_origin(&self) -> Option<&str> {
+        self.admin_origin.as_deref()
     }
 
-    /// The consent page's absolute URL, on the admin origin.
-    pub(crate) fn consent_url(&self) -> String {
-        format!(
-            "{}{}",
-            self.admin_origin,
-            crate::config::OPERATOR_CONSENT_PATH
-        )
+    /// The consent page's absolute URL, on the admin origin, when that origin is known.
+    pub(crate) fn consent_url(&self) -> Option<String> {
+        self.admin_origin
+            .as_deref()
+            .map(|origin| format!("{origin}{}", crate::config::OPERATOR_CONSENT_PATH))
     }
 
     pub(crate) fn server(&self) -> &Arc<AsServer> {
@@ -347,6 +434,16 @@ impl AsPlane {
     #[cfg(test)]
     pub(crate) fn sessions(&self) -> &Arc<super::consent::Sessions> {
         &self.sessions
+    }
+}
+
+/// The audience of a token whose grant names no resource (RFC 8707). With exactly one resource it
+/// is that resource; with two or more no single one is meant, so it is the issuer itself, which no
+/// audience-bound route admits. Never the first of several.
+pub(crate) fn default_audience<'a>(resources: &'a [String], issuer: &'a str) -> &'a str {
+    match resources {
+        [only] => only,
+        _ => issuer,
     }
 }
 
@@ -432,87 +529,169 @@ fn plain_metadata(server: &AsServer) -> bytes::Bytes {
     bytes::Bytes::from(document)
 }
 
-type BuildFuture = std::pin::Pin<
-    Box<
-        dyn std::future::Future<Output = Result<Arc<dyn std::any::Any + Send + Sync>, String>>
-            + Send,
-    >,
->;
+type BuildFuture = std::pin::Pin<Box<dyn std::future::Future<Output = IssuerHandle> + Send>>;
 
-pub(crate) fn seam_build<C: crate::Connections>(
-    block: busbar_contract::yaml::Value,
-    secrets: Vec<(String, String)>,
-    protected_resources: Vec<String>,
-    prior: Option<Arc<dyn std::any::Any + Send + Sync>>,
-    store: Arc<busbar_kernel::persistence::facade::CoreStore>,
-    admin_origin: String,
-) -> BuildFuture {
-    Box::pin(async move {
-        let identity = crate::config::identity_of(&block)?;
-        let carried = match prior.and_then(|p| p.downcast::<AsPlane>().ok()) {
-            Some(plane) => {
-                // The admin listener is bound once, at boot, and every pending login was sent to the
-                // address it published. An apply cannot move it; a restart can.
-                if plane.admin_origin != admin_origin {
-                    return Err(format!(
-                        "oauth_as: the admin listener is `{}` since boot, and this config names \
-                         `{admin_origin}` (admin_listen or admin_tls changed). The listener is \
-                         bound once at boot and the operator approval pages are published at its \
-                         address, so this cannot change on apply. Restart busbar to apply it.",
-                        plane.admin_origin
-                    ));
-                }
-                Arc::clone(&plane.carried)
-            }
-            None => Arc::new(Carried::over(store)?),
-        };
+/// The seam's `build`: one generation, never a failure. Core's build input carries no at-rest key
+/// yet, so a generation with no `signing_key` stays dormant (fail closed) until it does.
+pub(crate) fn seam_build<C: crate::Connections>(build: IssuerBuild) -> BuildFuture {
+    Box::pin(async move { Arc::new(generation::<C>(build, None).await) as IssuerHandle })
+}
 
-        let key_material = match identity.signing_key() {
-            None if carried.ephemeral_key.get().is_some() => None,
+/// Why a generation serves nothing. Named in its one boot line.
+enum Dormant {
+    /// A precondition is not met: info, it is a deployment that does not issue.
+    Unmet(&'static str),
+    /// The configuration cannot be served as written: warn, the operator asked for something.
+    Refused(String),
+}
 
-            None => {
+/// Build one generation from `build`. `custody` seals a generated signing key; with none, only a
+/// configured `signing_key` (or a key a predecessor already holds) can sign.
+pub(crate) async fn generation<C: crate::Connections>(
+    build: IssuerBuild,
+    custody: Option<Arc<dyn KeyCustody>>,
+) -> Generation {
+    let IssuerBuild {
+        block,
+        secrets,
+        public_url,
+        resources,
+        prior,
+        store,
+        admin_origin,
+    } = build;
+    let prior = prior.and_then(|p| p.downcast::<Generation>().ok());
+    // The admin listener is bound once, at boot, and every pending login was sent to the address
+    // it published: an apply cannot move it, a restart can.
+    let admin_origin = match &prior {
+        Some(prior) => {
+            if prior.admin_origin != admin_origin {
                 diag_warn!(
-                OAUTH_AS_EPHEMERAL_SIGNING_KEY,
-                "oauth_as: no signing_key configured; signing with the key minted once for the \
-                 deployment and kept in its store, where whoever reads the store can read it, as \
-                 they read the deployment keyset. Set `oauth_as.signing_key` (a secret reference) \
-                 to keep the signing key out of the store."
-            );
-                None
+                    OAUTH_AS_EPHEMERAL_SIGNING_KEY,
+                    "core issuer: admin_listen or admin_tls changed; the admin listener is bound \
+                     once at boot and its operator approval pages keep the address published \
+                     then. Restart busbar to apply it."
+                );
             }
-            Some(_) => Some({
-                let found = secrets
-                    .iter()
-                    .find(|(path, _)| path == crate::config::SIGNING_KEY_PATH)
-                    .map(|(_, value)| value.as_str())
-                    .ok_or_else(|| {
-                        format!(
-                            "{}: the reference was not resolved",
-                            crate::config::SIGNING_KEY_PATH
-                        )
-                    });
-                found?
-            }),
-        };
+            prior.admin_origin.clone()
+        }
+        None => admin_origin,
+    };
+    let carried_before = prior.as_ref().and_then(|p| p.carried.clone());
+    let dormant = |why: Dormant| {
+        match why {
+            Dormant::Unmet(what) => {
+                tracing::info!("core issuer: serving nothing: {what}");
+            }
+            Dormant::Refused(why) => {
+                diag_warn!(
+                    OAUTH_AS_EPHEMERAL_SIGNING_KEY,
+                    "core issuer: serving nothing: {why}"
+                );
+            }
+        }
+        Generation {
+            serving: None,
+            carried: carried_before.clone(),
+            admin_origin: admin_origin.clone(),
+        }
+    };
 
-        let fetch = Arc::new(super::cimd::ConnectorFetch { table: C::table });
-        let mut plane = AsPlane::build_carrying(
-            identity,
-            admin_origin,
-            key_material,
-            protected_resources,
-            fetch,
-            carried,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-
-        plane.sweeper = Some(sweep_on_clock(
-            plane.server(),
-            std::time::Duration::from_secs(60),
+    let cfg = match crate::config::settings_of(block.as_ref()) {
+        Ok(cfg) => cfg,
+        Err(why) => return dormant(Dormant::Refused(why)),
+    };
+    let Some(public_url) = public_url else {
+        return dormant(match &cfg.issuer {
+            Some(issuer) => Dormant::Refused(
+                crate::config::AsCfgError::IssuerWithoutPublicUrl(issuer.clone()).to_string(),
+            ),
+            None => Dormant::Unmet("public_url is not set, so it has no identity"),
+        });
+    };
+    let Some(store) = store else {
+        return dormant(Dormant::Unmet(
+            "no core store is open to keep its clients, codes and tokens",
         ));
-        Ok(Arc::new(plane) as Arc<dyn std::any::Any + Send + Sync>)
-    })
+    };
+    if resources.is_empty() {
+        return dormant(Dormant::Unmet(
+            "no route admits core-issued credentials, so no token it issued would be admitted",
+        ));
+    }
+    let identity = match AsIdentity::from_cfg(&cfg, &public_url) {
+        Ok(identity) => identity,
+        Err(why) => return dormant(Dormant::Refused(why.to_string())),
+    };
+    let key_material = match identity.signing_key() {
+        None => None,
+        Some(_) => match secrets
+            .iter()
+            .find(|(path, _)| path == crate::config::SIGNING_KEY_PATH)
+        {
+            Some((_, value)) => Some(value),
+            None => {
+                return dormant(Dormant::Refused(format!(
+                    "{}: the reference was not resolved",
+                    crate::config::SIGNING_KEY_PATH
+                )))
+            }
+        },
+    };
+    let carried = match carried_before.clone() {
+        Some(carried) => carried,
+        None if key_material.is_none() && custody.is_none() => {
+            return dormant(Dormant::Refused(AsBuildError::NoCustody.to_string()));
+        }
+        None => match Carried::over(store) {
+            Ok(carried) => Arc::new(carried),
+            Err(why) => return dormant(Dormant::Refused(why)),
+        },
+    };
+    if key_material.is_none() && carried.kept_key.get().is_none() {
+        diag_warn!(
+            OAUTH_AS_EPHEMERAL_SIGNING_KEY,
+            "core issuer: no oauth_as.signing_key configured; signing with the key generated once \
+             for the deployment and kept in the core store sealed under core's at-rest key. Set \
+             `oauth_as.signing_key` (a secret reference) to hold it in your own secret store."
+        );
+    }
+
+    let fetch = Arc::new(super::cimd::ConnectorFetch { table: C::table });
+    let built = Issuer::build_carrying(
+        identity,
+        admin_origin.as_ref().ok().cloned(),
+        key_material.map(SecureString::as_str),
+        custody.as_deref(),
+        resources,
+        fetch,
+        Arc::clone(&carried),
+    )
+    .await;
+    let mut issuer = match built {
+        Ok(issuer) => issuer,
+        Err(why) => {
+            return Generation {
+                carried: Some(carried),
+                ..dormant(Dormant::Refused(why.to_string()))
+            }
+        }
+    };
+    if let Err(why) = &admin_origin {
+        tracing::info!(
+            "core issuer: authorization-code and device flows are refused, because they need an \
+             operator approval page and busbar cannot know the admin listener's address: {why}"
+        );
+    }
+    issuer.sweeper = Some(sweep_on_clock(
+        issuer.server(),
+        std::time::Duration::from_secs(60),
+    ));
+    Generation {
+        serving: Some(issuer),
+        carried: Some(carried),
+        admin_origin,
+    }
 }
 
 /// Holds the sweep's work alive; the clock task ends when it drops.
@@ -527,7 +706,7 @@ impl Sweeper {
     }
 }
 
-impl AsPlane {
+impl Issuer {
     #[cfg(test)]
     pub(crate) fn sweeper(&self) -> Option<&Sweeper> {
         self.sweeper.as_ref()
@@ -589,20 +768,20 @@ async fn sweep_once(server: &AsServer, now: std::time::SystemTime) {
         }
         Ok(n) => {
             SWEEP_FAILED_WARNED.store(false, std::sync::atomic::Ordering::Relaxed);
-            tracing::debug!(reclaimed = n, "oauth_as: swept expired records");
+            tracing::debug!(reclaimed = n, "core issuer: swept expired records");
         }
         Err(e) => {
             if !SWEEP_FAILED_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 diag_warn!(
                     OAUTH_AS_SWEEP_FAILED,
                     error = %e,
-                    "oauth_as: sweeping expired records failed; retrying on the next tick"
+                    "core issuer: sweeping expired records failed; retrying on the next tick"
                 );
             } else {
                 diag_debug!(
                     OAUTH_AS_SWEEP_FAILED,
                     error = %e,
-                    "oauth_as: sweeping expired records failed; retrying on the next tick"
+                    "core issuer: sweeping expired records failed; retrying on the next tick"
                 );
             }
         }

@@ -15,9 +15,9 @@ mod e2e_support;
 
 use std::time::Duration;
 
+use busbar_contract::json::json;
 use bytes::Bytes;
 use e2e_support::{bearer, closed_port, Deployment, Node};
-use serde_json::json;
 
 /// The registered agent's name.
 const AGENT: &str = "grpc-agent";
