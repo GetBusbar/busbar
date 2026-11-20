@@ -115,9 +115,12 @@ pub struct MintPolicy {
 pub struct MintRequest<'a> {
     pub roles: &'a [String],
 
-    /// The requested scopes; only the `kind == "pool"` entries are read. `None` = ALL pools.
+    /// The requested scopes, every kind, each judged under its own kind's ceiling. `None` = the
+    /// mint names no `allowed_<kind>s`, i.e. every grant.
     pub requested_pools: Option<&'a [busbar_contract::records::ScopeRef]>,
 
+    /// Not read: whether another kind is granted is judged from `requested_pools` itself, per kind.
+    /// Kept only until its two setters build the request with [`MintRequest::new`].
     pub grants_other_kinds: bool,
 
     pub requested_ttl_secs: u64,
