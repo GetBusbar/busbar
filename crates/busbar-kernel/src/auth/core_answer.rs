@@ -193,6 +193,62 @@ pub fn unverified(presented: bool, challenge: Option<&str>) -> CoreAnswer {
     answer(refusal, &refusal.row(false), TEXT_UNVERIFIED, challenge)
 }
 
+/// The record a plane renders for `refusal`, decided before its caller was verified, on a route
+/// whose plane renders every refusal there (D_REFUSAL_ENVELOPE). A rejected credential is handed
+/// over as an absent one: the plane is never told which check failed, so it cannot say it.
+pub fn record_before_verification(refusal: Refusal) -> crate::refusal::ClientRefusal {
+    let refusal = match refusal {
+        Refusal::Unverified { .. } | Refusal::DigestMismatch => {
+            Refusal::Unverified { presented: false }
+        }
+        other => other,
+    };
+    client_refusal(&refusal.row(false), "")
+}
+
+/// `core` with its body in a route's dialect: `rendered` is the route's plane rendering the same
+/// row (D_REFUSAL_ENVELOPE). Only the body and its content type are the plane's; the status, the
+/// challenge and the headers the row fixes stay core's, so every unverified caller of the route
+/// is given one answer whoever writes the body. A rendering of another status, with no body, or
+/// holding anything but its head, body pieces and the end is not used: `core` is returned as is.
+#[must_use]
+pub fn in_dialect(core: CoreAnswer, rendered: Vec<ToClient>) -> CoreAnswer {
+    let mut items = rendered.into_iter();
+    let Some(ToClient::Head { status, fields }) = items.next() else {
+        return core;
+    };
+    if status != core.status {
+        return core;
+    }
+    let mut body = Vec::new();
+    for item in items {
+        match item {
+            ToClient::Body(piece) => body.extend_from_slice(&piece),
+            ToClient::End => {}
+            ToClient::Head { .. } | ToClient::Msg { .. } | ToClient::Trailers(_) => return core,
+        }
+    }
+    if body.is_empty() {
+        return core;
+    }
+    let content_type = fields
+        .into_iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(CONTENT_TYPE))
+        .map(|(_, value)| value);
+    let mut answer = core;
+    if let Some(content_type) = content_type {
+        if let Some((_, value)) = answer
+            .fields
+            .iter_mut()
+            .find(|(name, _)| name.as_slice() == CONTENT_TYPE)
+        {
+            *value = content_type;
+        }
+    }
+    answer.body = body;
+    answer
+}
+
 /// The `ClientRefusal` a row records and hands a plane to render.
 pub fn client_refusal(row: &Row, text: &str) -> crate::refusal::ClientRefusal {
     crate::refusal::ClientRefusal {

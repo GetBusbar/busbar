@@ -16,11 +16,16 @@ use busbar_kernel::host_units::UnitRecord;
 use busbar_kernel::plane_driver::port::{HttpHead, HttpIn, ServeIn, Served};
 use busbar_kernel::plane_driver::port_auth::{Credentials, Principal};
 use busbar_kernel::plane_driver::port_billing::{end_of, PortBilling};
-use busbar_kernel::plane_driver::port_session::{ClientSink, ToClient};
+use busbar_kernel::plane_driver::port_egress::{PortUpstream, SessionFacts};
+use busbar_kernel::plane_driver::port_serve::{Ran, SessionRun};
+use busbar_kernel::plane_driver::port_session::{ClientSink, SessionError, ToClient};
 use busbar_kernel::plane_driver::HeadFields;
+use busbar_plugin_abi::host_side::caller::BoxFut;
 
 use super::{DispatchSnapshot, NEST_INPUT_FULL, NEST_PARENT_GONE, NEST_REPLY_MAX, NEST_UNREAD};
 
+/// A host-bound child whose grant's target is no member its seat's walk reaches, or whose spend cap
+/// cannot be set: refused before anything is walked.
 const CONSTRAINTS_UNAVAILABLE: &str = "native child target and spend constraints are not available";
 const PARENT_ADMISSION: &str = "native child has no live parent billing admission";
 /// A child nested after its parent's budget is spent: refused, nothing opened, nothing charged.
