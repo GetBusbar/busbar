@@ -1027,12 +1027,11 @@ fn scanned_registry(plugins: &PluginsCfg) -> Result<PluginRegistry, String> {
             // The pinned branch answers from the installed bytes alone when they match the pin;
             // only a mismatch reaches the download, which process start never makes.
             let not_fetched = |_: &str| -> Result<Vec<u8>, String> {
-                Err(format!(
-                    "the installed \"{file}\" is not the archive its sha256 pin names, and \
-                     process start fetches nothing: remove it so plugins.fetch downloads the \
-                     pinned archive, or install the intended signed archive and update its \
-                     sha256 pin together"
-                ))
+                Err("the installed archive is not the one its sha256 pin names, and process \
+                     start fetches nothing: remove it so plugins.fetch downloads the pinned \
+                     archive, or install the intended signed archive and update its sha256 pin \
+                     together"
+                    .to_owned())
             };
             match super::loader::fetch_plugins(dir, std::slice::from_ref(&spec), true, &not_fetched)
             {
