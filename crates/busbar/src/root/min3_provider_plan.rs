@@ -583,4 +583,53 @@ mod tests {
             "a loopback token_url: the login binding takes the provider's acceptance"
         );
     }
+
+    /// PV2-SEC-IDP-REFUSAL: a provider whose `auth` names an `identity-providers:` instance dials its token
+    /// endpoint through that instance, which reads its own `insecure_transport`; the provider's acceptance would
+    /// widen the provider's data dials instead of the endpoint the operator meant. Refused (BUSBAR-3163) at plan
+    /// capture, naming both paths. A style word with no authored instance, a catalog style, no `auth`, or no
+    /// acceptance is not refused.
+    #[test]
+    fn a_provider_acceptance_is_refused_when_its_auth_names_an_identity_provider() {
+        let cfg = accepting_provider("");
+        let accepted = &cfg.min3.insecure_transport;
+        let idp = |name: &str| name == "corp-sso";
+        let select = |auth: ProviderAuthSelection| BTreeMap::from([("p".to_owned(), auth)]);
+        let refusal = identity_provider_acceptance_refusal(
+            accepted,
+            &select(ProviderAuthSelection::Instance("corp-sso".into())),
+            &idp,
+        )
+        .expect_err("an identity-providers instance: refused");
+        assert!(
+            refusal.starts_with(
+                "BUSBAR-3163: providers.p.insecure_transport is set, but the provider's auth names the \
+                 identity-providers instance 'corp-sso'"
+            ),
+            "{refusal}"
+        );
+        assert!(
+            refusal.contains("identity-providers.corp-sso.insecure_transport"),
+            "{refusal}"
+        );
+        for auth in [
+            ProviderAuthSelection::Instance("jwt-bearer".into()),
+            ProviderAuthSelection::Style("jwt-bearer".into()),
+            ProviderAuthSelection::Implicit,
+        ] {
+            assert_eq!(
+                identity_provider_acceptance_refusal(accepted, &select(auth), &idp),
+                Ok(())
+            );
+        }
+        assert_eq!(
+            identity_provider_acceptance_refusal(
+                &Default::default(),
+                &select(ProviderAuthSelection::Instance("corp-sso".into())),
+                &idp,
+            ),
+            Ok(()),
+            "no acceptance on the provider: nothing to refuse"
+        );
+    }
 }
