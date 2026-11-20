@@ -254,3 +254,86 @@ fn the_operator_token_ref_is_checked_by_shape_only() {
         "the refusal never reads or echoes the variable"
     );
 }
+
+/// A pool member core cannot reach refuses the load, naming the member: a model whose provider is not
+/// configured (by the config read), and a member whose provider states no `auth:` while its serving plane's
+/// image declares no presentation for the provider's dialect (by the provider bindings every config read runs
+/// before any auth instance opens, `min3_provider_plan::capture`). A reachable member binds.
+#[test]
+fn a_member_that_cannot_be_reached_refuses_the_load_naming_it() {
+    use busbar_kernel::auth_bindings::{
+        bind_providers, MemberView, ProviderAuth, ProviderPlan, ProviderView,
+    };
+    use busbar_ports::codec::plane::{DialectAuthOwned, PresentationOwned};
+
+    crate::dist_root_install::install();
+    hand_in_the_root_words();
+    let document = serde_json::json!({
+        "listen": "127.0.0.1:8080",
+        "providers": {},
+        "models": { "m": { "provider": "q" } },
+        "auth": { "chain": [] },
+    });
+    let unknown = match busbar_kernel::config::deploy_from_deserializer(
+        document,
+        &crate::root::boot::axis_test_grammar(),
+    ) {
+        Err(refused) => refused.to_string(),
+        Ok(deploy) => match busbar_kernel::config::resolve(&deploy, &Default::default()) {
+            Err(refused) => refused.join("; "),
+            Ok(cfg) => busbar_kernel::config_validate::validate(&cfg)
+                .expect_err("a model whose provider is unknown refuses the load")
+                .join("; "),
+        },
+    };
+    assert!(
+        unknown.contains("model 'm'") && unknown.contains("unknown provider 'q'"),
+        "the refusal names the member and its provider: {unknown}"
+    );
+
+    let rows = vec![(
+        "llm",
+        vec![DialectAuthOwned {
+            dialect: "openai".into(),
+            present: PresentationOwned::Header {
+                key_header: None,
+                own_header: None,
+                passthrough_header: None,
+                families: Vec::new(),
+            },
+        }],
+    )];
+    let styles: Vec<(&str, Vec<&str>)> = vec![("hdr", vec!["bearer", "api-key"])];
+    let bind = |protocol: &str| {
+        let members = [MemberView {
+            member: "m",
+            plane: "llm",
+            image: "llm",
+            provider: "p",
+            dialect: None,
+        }];
+        let providers = [ProviderView {
+            name: "p",
+            protocol,
+            auth: ProviderAuth::None,
+            has_api_key: true,
+        }];
+        bind_providers(&ProviderPlan {
+            members: &members,
+            providers: &providers,
+            rows: &rows,
+            styles: &styles,
+            operator: &[],
+        })
+        .map(|_| ())
+    };
+    let unreached = bind("cohere").expect_err("no presentation reaches the member");
+    assert!(
+        unreached.iter().any(|e| e.contains("member 'm'")
+            && e.contains("provider 'p'")
+            && e.contains("no `auth:`")
+            && e.contains("'cohere'")),
+        "the refusal names the member, its provider and the dialect: {unreached:?}"
+    );
+    bind("openai").expect("a member its plane's dialect presentation reaches binds");
+}
