@@ -10,7 +10,7 @@
 pub const BEARER: &str = "bearer";
 /// Style `api-key`: `<settings.header>: <credential>`.
 pub const API_KEY: &str = "api-key";
-/// Style `sigv4`: a request signature (`settings.service`; the signing region is the auth instance's own).
+/// Style `sigv4`: a request signature (`settings.service`, `settings.region`).
 pub const SIGV4: &str = "sigv4";
 /// Style `oauth-token-exchange`: RFC 8693 (`settings.token_url`, `resource`, `subject_token_type`).
 pub const TOKEN_EXCHANGE: &str = "oauth-token-exchange";
@@ -95,6 +95,10 @@ pub enum Row<'a> {
     Sign {
         /// The signing service name.
         service: &'a str,
+        /// Host labels after which the region appears.
+        region_after: &'a [Box<str>],
+        /// The region used when none is read from the host.
+        region_default: &'a str,
     },
 }
 
@@ -143,14 +147,16 @@ pub enum Settings {
         /// The protocol word.
         protocol: Box<str>,
     },
-    /// `sigv4` from a `Sign` row: `service` only. Core derives no region from a destination host (ARCH-PLAN E06):
-    /// the signing instance reads its region from the URL it signs for, or from its own `region` setting.
+    /// `sigv4` from a `Sign` row: `service`, `region`, and core's `region_unread` text when the default was used.
     Sign {
         /// The signing service.
         service: Box<str>,
+        /// The signing region.
+        region: Box<str>,
+        /// Core's text when the default region was used.
+        region_unread: Option<Box<str>>,
     },
-    /// A catalog style word's binding: the forwarded keys of the resolved provider entry (§8.6 item 2). The
-    /// entry's format is unchanged (ARCH DESIGN-REVIEW E06-C1); the declaring auth image reads these keys.
+    /// A catalog style word's binding: the forwarded keys of the resolved provider entry (§8.6 item 2).
     Forwarded {
         /// The provider's token endpoint.
         token_url: Option<Box<str>>,
@@ -284,7 +290,15 @@ impl Settings {
                 out.push(("families", format!("[{}]", items.join(","))));
                 out.push(("protocol", quote(protocol)));
             }
-            Settings::Sign { service } => out.push(("service", quote(service))),
+            Settings::Sign {
+                service,
+                region,
+                region_unread,
+            } => {
+                out.push(("service", quote(service)));
+                out.push(("region", quote(region)));
+                opt(&mut out, "region_unread", region_unread);
+            }
             Settings::Forwarded {
                 token_url,
                 scope,
@@ -336,10 +350,48 @@ impl Settings {
     }
 }
 
-/// `CORE_DIALECT_STYLES` applied to one row: the binding's style word and settings. `protocol` = the resolved
-/// dialect (core's word). Core reads no destination here: a binding's settings never depend on a host.
+/// Core's text when the signing region could not be derived from the provider host (auth-sigv4 logs it per
+/// signature; the wording is core's).
 #[must_use]
-pub fn dialect_binding(row: &Row<'_>, protocol: &str) -> (&'static str, Settings) {
+pub fn region_unread_text(host: &str, default: &str, labels: &[Box<str>]) -> String {
+    format!(
+        "could not derive the signing region from the provider host '{host}'; signing with the default region \
+         '{default}' (use a host whose label after one of {} is the region)",
+        labels.join(", ")
+    )
+}
+
+/// The region of a `Sign` row for a provider host: the DNS label after the first label equal to one of
+/// `region_after`, else `region_default` (with core's unread text).
+#[must_use]
+pub fn derive_region(
+    host: &str,
+    region_after: &[Box<str>],
+    region_default: &str,
+) -> (Box<str>, Option<Box<str>>) {
+    let labels: Vec<&str> = host.split('.').collect();
+    let found = labels
+        .iter()
+        .position(|l| region_after.iter().any(|a| a.as_ref() == *l))
+        .and_then(|i| labels.get(i + 1))
+        .filter(|l| !l.is_empty());
+    match found {
+        Some(region) => ((*region).into(), None),
+        None => (
+            region_default.into(),
+            Some(region_unread_text(host, region_default, region_after).into()),
+        ),
+    }
+}
+
+/// `CORE_DIALECT_STYLES` applied to one row: the binding's style word and settings. `protocol` = the resolved
+/// dialect (core's word); `base_url` = the provider's resolved `base_url` (read only by a `Sign` row).
+#[must_use]
+pub fn dialect_binding(
+    row: &Row<'_>,
+    protocol: &str,
+    base_url: Option<&str>,
+) -> (&'static str, Settings) {
     let style = dialect_style(row.class());
     let settings = match row {
         Row::Header {
@@ -361,9 +413,19 @@ pub fn dialect_binding(row: &Row<'_>, protocol: &str) -> (&'static str, Settings
                 .collect(),
             protocol: protocol.into(),
         },
-        Row::Sign { service } => Settings::Sign {
-            service: (*service).into(),
-        },
+        Row::Sign {
+            service,
+            region_after,
+            region_default,
+        } => {
+            let host = base_url.and_then(crate::net::url_host).unwrap_or_default();
+            let (region, region_unread) = derive_region(&host, region_after, region_default);
+            Settings::Sign {
+                service: (*service).into(),
+                region,
+                region_unread,
+            }
+        }
     };
     (style, settings)
 }
@@ -390,7 +452,7 @@ mod tests {
             passthrough_header: None,
             families: &families,
         };
-        let (style, settings) = dialect_binding(&row, "anthropic");
+        let (style, settings) = dialect_binding(&row, "anthropic", None);
         assert_eq!(style, API_KEY);
         assert_eq!(
             settings.to_json(),
@@ -407,7 +469,7 @@ mod tests {
             passthrough_header: None,
             families: &[],
         };
-        let (style, settings) = dialect_binding(&row, "openai");
+        let (style, settings) = dialect_binding(&row, "openai", None);
         assert_eq!(style, BEARER);
         assert_eq!(
             settings.to_json(),
@@ -415,15 +477,52 @@ mod tests {
         );
     }
 
-    /// Guards ARCH-PLAN E06 (CC-28, cross-area #3): core derives no signing region from a destination host. The
-    /// auth instance that signs owns its region (from the URL it is handed, or its own `region` setting); core
-    /// writes only the row's service and is handed no host to read one from.
+    /// Guards region derivation from the host and core's unread text on the default.
     #[test]
-    fn a_sign_row_writes_its_service_and_core_derives_no_region() {
-        let row = Row::Sign { service: "svc" };
-        let (style, settings) = dialect_binding(&row, "d");
+    fn a_sign_row_derives_the_region_after_its_label_else_the_default_with_core_text() {
+        let after: Vec<Box<str>> = [
+            "bedrock-runtime",
+            "bedrock-runtime-fips",
+            "bedrock",
+            "bedrock-fips",
+        ]
+        .into_iter()
+        .map(Box::from)
+        .collect();
+        let row = Row::Sign {
+            service: "bedrock",
+            region_after: &after,
+            region_default: "us-east-1",
+        };
+        let (style, settings) = dialect_binding(
+            &row,
+            "bedrock",
+            Some("https://bedrock-runtime.eu-west-1.amazonaws.com/model"),
+        );
         assert_eq!(style, SIGV4);
-        assert_eq!(settings.to_json(), r#"{"service":"svc"}"#);
+        assert_eq!(
+            settings.to_json(),
+            r#"{"service":"bedrock","region":"eu-west-1"}"#
+        );
+
+        let (_, settings) = dialect_binding(&row, "bedrock", Some("https://proxy.example.com"));
+        let Settings::Sign {
+            region,
+            region_unread,
+            ..
+        } = settings
+        else {
+            panic!("a sign row writes sign settings");
+        };
+        assert_eq!(&*region, "us-east-1");
+        assert_eq!(
+            region_unread.as_deref(),
+            Some(
+                "could not derive the signing region from the provider host 'proxy.example.com'; signing with \
+                 the default region 'us-east-1' (use a host whose label after one of bedrock-runtime, \
+                 bedrock-runtime-fips, bedrock, bedrock-fips is the region)"
+            )
+        );
     }
 
     /// Guards the upstream form table (C-STYLE-VOCAB's two auth-oauth styles included).
