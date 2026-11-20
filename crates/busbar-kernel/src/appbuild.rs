@@ -162,6 +162,38 @@ fn catalog_pools(catalogs: &ProviderCatalogs) -> Result<Vec<(&str, &config::Pool
         .collect())
 }
 
+/// The all-pools upstream-credential default the lane tables report (`App::upstream_creds`: the
+/// keys-versus-passthrough boot warning and the admin auth view). It is each plane's block default,
+/// which that plane's direct-model walks carry (a direct model has no pool of its own to override
+/// it). Planes stating different defaults report the one that forwards or binds caller
+/// credentials, so neither reader hides it: passthrough if any plane states it, else connection if
+/// any does, else own.
+fn catalog_upstream_credentials(
+    catalogs: &ProviderCatalogs,
+) -> busbar_contract::config::UpstreamCreds {
+    use busbar_contract::config::UpstreamCreds;
+    let defaults: Vec<UpstreamCreds> = catalogs
+        .values()
+        .flat_map(|plan| {
+            plan.targets()
+                .iter()
+                .filter(|((walk, _), _)| {
+                    plan.pools()
+                        .get(walk)
+                        .is_some_and(|pool| matches!(pool.kind, RouteKind::DirectModel(_)))
+                })
+                .map(|(_, member)| member.credential_mode)
+        })
+        .collect();
+    if defaults.contains(&UpstreamCreds::Passthrough) {
+        UpstreamCreds::Passthrough
+    } else if defaults.contains(&UpstreamCreds::Connection) {
+        UpstreamCreds::Connection
+    } else {
+        UpstreamCreds::Own
+    }
+}
+
 const SESSION_STORE_CAPACITY: usize = 65_536;
 
 const SESSION_STORE_TTL_MS: u64 = 60 * 60 * 1_000;
@@ -2425,7 +2457,7 @@ async fn build_app_native(
         &lane_inputs,
         &pool_inputs,
         &by_model,
-        cfg.upstream_credentials,
+        catalog_upstream_credentials(&catalogs),
     ));
 
     let fallback = crate::plane_driver::dispatch::fallback_decl();
