@@ -241,13 +241,6 @@ fn judge_with_plugins(
 
     errors.extend(instance_ids::instance_id_collisions(cfg));
 
-    // Core validates only core: each plane's root block goes whole and unread to that plane's own
-    // check, and its refusals are reported in the plane's words.
-    let blocks = cfg.instance_sections();
-    plane_blocks::plane_block_refusals(
-        blocks.iter().map(|(term, block)| (*term, block)),
-        &mut errors,
-    );
 
     for provider_name in cfg.providers.keys() {
         if reserved_legacy_admin_name(provider_name) {
@@ -1737,12 +1730,10 @@ pub mod deal;
 mod declared_units;
 mod destinations;
 pub mod instance_ids;
-mod plane_blocks;
 pub mod schemes;
 pub use declared_units::{install_declared_units, DeclaredUnits, PlaneUnits};
 pub use destinations::{validate_provider_destinations, ProviderDestination};
 pub use instance_ids::{instance_id_collisions, CORE_INSTANCES};
-pub use plane_blocks::{install_plane_block_check, PlaneBlockCheck};
 
 pub(crate) mod secret_refs;
 mod undeclared_secret_refs;

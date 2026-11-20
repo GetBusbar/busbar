@@ -12,6 +12,7 @@ use crate::{map, Error};
 /// The dimpl crypto provider to build a DTLS association with. A backend may refuse DTLS
 /// (`supports(alg::DTLS_SRTP)` says so).
 pub fn dtls_provider() -> Result<dimpl::crypto::CryptoProvider, Error> {
+    crate::power_on::gate();
     b::dtls_provider().map_err(map)
 }
 
@@ -37,5 +38,6 @@ impl DtlsCert {
 
 /// Mint a fresh per-session self-signed certificate.
 pub fn dtls_self_signed() -> Result<DtlsCert, Error> {
+    crate::power_on::gate();
     b::dtls_self_signed().map(DtlsCert).map_err(map)
 }

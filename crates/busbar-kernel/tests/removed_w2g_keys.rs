@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Pre-release config keys that were never in a release and are gone: `plugins.logs.*` and
-//! `hooks.<h>.child_dispatch`. A config that sets one is refused as an unknown key, both read from
-//! config.yaml and composed from an admin `PUT /config/settings` `document_patch`. A 1.5.5-shaped
+//! Pre-release config keys that were never in a release and are gone: `plugins.logs.*`. A config
+//! that sets one is refused as an unknown key, both read from config.yaml and composed from an admin
+//! `PUT /config/settings` `document_patch`. `hooks.<h>.child_dispatch` is NOT removed: it is core's
+//! key in a hook definition, the operator's CHILD grant (DESIGN-REFINE section 23, R45;
+//! `config/tests/child_dispatch.rs`). A 1.5.5-shaped
 //! config (no removed key; `hooks.<h>.signals` kept) still parses. `models.<m>.protocol` is not
 //! removed: it is the adopted member dialect override (ABI-MIN3-INTERFACE r34 §8.6 item 2, §16.135).
 
@@ -47,10 +49,6 @@ fn pools_model(
 // states no `models:` (a root `models:` no longer exists, and a `pools:` block is not admitted here).
 const BASE: &str = "hooks:\n  h: { module: acme }\n";
 
-const GRANT: &str = "{ revision: 1, plane: decision, operation: POST, \
-    target: /busbar/decisions/v1/classify, target_binding: classifier, max_input_bytes: 16384, \
-    max_output_bytes: 65536, max_children: 1, timeout_ms: 1000, max_budget_micros: 1000000 }";
-
 fn refused(text: &str) -> String {
     match deploy_from_yaml_str(text, &Grammar::empty()) {
         Ok(_) => panic!("a config carrying a removed key must be refused:\n{text}"),
@@ -83,14 +81,6 @@ fn models_protocol_is_the_adopted_dialect_override() {
         pools_model(&deploy, "m").protocol.as_deref(),
         Some("openai")
     );
-}
-
-#[test]
-fn hooks_child_dispatch_is_refused_as_an_unknown_key() {
-    let err = refused(&format!(
-        "hooks:\n  h:\n    module: acme\n    kind: gate\n    child_dispatch: {GRANT}\n"
-    ));
-    assert!(err.contains("unknown field `child_dispatch`"), "{err}");
 }
 
 #[test]
@@ -133,20 +123,8 @@ fn composed(tag: &str, patch: serde_json::Value) -> Result<(), String> {
 
 #[test]
 fn the_settings_door_refuses_a_patch_that_sets_a_removed_key() {
-    let grant: serde_json::Value = serde_json::json!({
-        "revision": 1, "plane": "decision", "operation": "POST",
-        "target": "/busbar/decisions/v1/classify", "target_binding": "classifier",
-        "max_input_bytes": 16384, "max_output_bytes": 65536, "max_children": 1,
-        "timeout_ms": 1000, "max_budget_micros": 1000000
-    });
-    for (tag, set, key) in [
-        ("logs-level", "/plugins/logs", "logs"),
-        ("child", "/hooks/h/child_dispatch", "child_dispatch"),
-    ] {
-        let value = match key {
-            "logs" => serde_json::json!({"level": "debug"}),
-            _ => grant.clone(),
-        };
+    for (tag, set, key) in [("logs-level", "/plugins/logs", "logs")] {
+        let value = serde_json::json!({"level": "debug"});
         let err = composed(tag, serde_json::json!({"set": {set: value}}))
             .expect_err("the removed key is refused at the settings door");
         assert!(
@@ -162,14 +140,16 @@ fn the_settings_door_refuses_a_patch_that_sets_a_removed_key() {
 #[test]
 fn the_settings_door_names_only_the_callers_own_key_and_never_a_value() {
     const REDACTED: &str = "patched configuration failed boot parsing";
-    // Named by the patch's own path: quoted, and the value it set is not.
+    // Named by the patch's own path: quoted, and the value it set is not. (`hooks.<h>` is a
+    // boot-parsed core section; `child_dispatch` is a live key there now, so the named key is one
+    // no hook definition has.)
     let err = composed(
         "redact-named",
-        serde_json::json!({"set": {"/hooks/h/child_dispatch": "CANARY-VALUE-1"}}),
+        serde_json::json!({"set": {"/hooks/h/no_such_hook_key": "CANARY-VALUE-1"}}),
     )
-    .expect_err("the removed key is refused");
+    .expect_err("the unknown key is refused");
     assert!(
-        err.contains(&format!("{REDACTED}: unknown field `child_dispatch`")),
+        err.contains(&format!("{REDACTED}: unknown field `no_such_hook_key`")),
         "{err}"
     );
     assert!(!err.contains("CANARY-VALUE-1"), "a value was quoted: {err}");

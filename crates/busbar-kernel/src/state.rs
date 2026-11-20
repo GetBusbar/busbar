@@ -173,6 +173,10 @@ pub struct App {
     /// Rebuilt on boot AND reload (`build_app_from_config`), Arc-shared so `App::clone` is cheap.
     pub admin_modules: Arc<crate::auth::AdminAuthChain>,
     pub native_admin: Option<Arc<crate::auth::native_admin::NativeAdmin>>,
+    /// The configured data chain, as a listener slot binds it: what judges a head no route carries
+    /// (a line session's credential, the token exchange's). `None`: no data chain is configured,
+    /// so nobody is admitted there.
+    pub native_data: Option<Arc<crate::auth::native_chain::NativeChain>>,
     /// The RESOLVED hosted-login methods (`auth.methods:`, 1.5.2) — each opened as a login
     /// capable `kind: auth` plugin over ABI v2, keyed by the config method/module name (insertion
     /// order = login-page button order). Carries the CORE-only confidential-client secret and the
@@ -736,6 +740,7 @@ impl App {
             admin_chain,
             admin_modules,
             native_admin: None,
+            native_data: None,
             login_methods,
             public_url,
             oauth_as,
@@ -1311,6 +1316,7 @@ impl AppHandle {
 
     pub(crate) fn check_candidate_generation(&self, next: &App) -> Result<(), String> {
         self.check_config_publication()?;
+        next.root_rules.check_publication(next)?;
         next.check_selected_preparation(&self.load())?;
         if let Some(held) = next
             .publication_generation

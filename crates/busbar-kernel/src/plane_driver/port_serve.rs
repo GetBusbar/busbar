@@ -442,10 +442,21 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     };
     let (mut task, first) = Task::begin(calls, req, body, &buffered).map_err(at("begin"))?;
     let outcome = async {
-        let mut answers = task
-            .resolve_before_hooks(first, drive.resolver, &buffered)
-            .await
-            .map_err(at("screen"))?;
+        // A route that binds no hook has nothing between its walk and its money to show the
+        // request to: its screen holds every write, and asks nothing of the plane's answers that
+        // only a hook needs.
+        let hooked = drive
+            .effects
+            .hooks()
+            .is_some_and(|hooks| hooks.binder.active(req.route));
+        let mut answers = if hooked {
+            task.resolve_before_hooks(first, drive.resolver, &buffered)
+                .await
+        } else {
+            task.resolve_before_admission(first, drive.resolver, &buffered)
+                .await
+        }
+        .map_err(at("screen"))?;
         let wants = answers
             .iter()
             .find_map(|answer| answer.forward.as_ref())

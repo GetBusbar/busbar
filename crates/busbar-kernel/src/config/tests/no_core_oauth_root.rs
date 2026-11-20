@@ -3,7 +3,9 @@
 
 //! E03 (KR-I9, KR-B9): a hosted-login method's client credentials are its auth instance's own
 //! settings, never core keys (RED until BrowserLoginCfg loses client_id/client_secret); the `keys`
-//! reader's carriers are the `keys` entry's own settings.
+//! reader's carriers are the `keys` entry's own settings. DESIGN-REFINE R22 (supersedes OAUTH-CORE
+//! S11): the top-level `oauth_as:` block stays (optional, opaque to the kernel, as docs and site
+//! say); `auth.issuance` is no key.
 
 use crate::config::{augment_config_error, BrowserLoginCfg, DeployCfg};
 
@@ -20,17 +22,23 @@ fn refused<T: serde::de::DeserializeOwned + std::fmt::Debug>(yaml: &str, key: &s
 
 /// RED until `BrowserLoginCfg` loses `client_id`/`client_secret` (KR-I9): the plugin reads its own
 /// client credentials from its settings; core keeps only the generic attempt-limit keys.
-/// S11 (OAUTH-CORE.md; owned by OAC-4 once E03 releases this file): a legacy top-level `oauth_as:`
-/// is refused at load, naming the key; it is never ignored. RED until DeployCfg holds no `oauth_as`.
+/// R22 (DESIGN-REFINE; docs/configuration.md "Plane sections and `oauth_as`"): a 1.5.5/1.6-dev
+/// top-level `oauth_as:` block loads unchanged, opaque to the kernel; the issuer settings never move
+/// to `auth.issuance`, which is refused as an unknown key, naming it.
 #[test]
-fn a_top_level_oauth_as_root_is_not_a_core_key() {
-    let yaml = "oauth_as:\n  issuer: https://as.example\n";
-    let err = match busbar_contract::yaml::from_str::<DeployCfg>(yaml).map_err(augment_config_error)
+fn a_top_level_oauth_as_block_loads_and_auth_issuance_is_no_key() {
+    let deploy =
+        busbar_contract::yaml::from_str::<DeployCfg>("oauth_as:\n  issuer: https://as.example\n")
+            .map_err(augment_config_error)
+            .expect("the documented top-level `oauth_as:` block loads (R22)");
+    assert!(deploy.oauth_as.is_some(), "the block is kept for its owner");
+    let err = match busbar_contract::yaml::from_str::<DeployCfg>("auth:\n  issuance: {}\n")
+        .map_err(augment_config_error)
     {
-        Ok(_) => panic!("a top-level `oauth_as:` must be refused, naming the key"),
+        Ok(_) => panic!("`auth.issuance` must be refused, naming the key"),
         Err(err) => err,
     };
-    assert!(err.contains("oauth_as"), "{err}");
+    assert!(err.contains("issuance"), "{err}");
 }
 
 #[test]

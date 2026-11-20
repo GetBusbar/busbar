@@ -360,7 +360,7 @@ mod tests {
         SelectedTargetConfig {
             instance: "p",
             kind: SelectedTargetKind::Model,
-            pool: "pool",
+            walk: "pool",
             member: "p\u{1f}member",
             resource: Some("r"),
             attempt_accounting: true,

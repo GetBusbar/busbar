@@ -598,7 +598,7 @@ busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-
 busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "dcc867e2a15a6c550e31aae1d990e9d586a563e3" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
-busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "1106120e12d0b6b8d43cbb92a7743024cd638548" }
+busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "665e7f1d3a96cd5844f8ead159a300ffe64bed42" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "7f764b70e374f18a0cae1e7255076f6459175c6e" }
 busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "7f764b70e374f18a0cae1e7255076f6459175c6e" }
@@ -611,11 +611,13 @@ busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/b
 busbar-secret-env = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-env", rev = "656e02d6fee8788664b01499f5b1345cd50679be" }
 busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-file", rev = "718180b0729f4acf1a6328f0bc2b439b5a627bda" }
 # THE HTTP TRANSPORT (kind: transport), a MIN-3 image pulled at a pinned rev; the logic crate whose `PLUGIN` header
-# the root admits. The pin is the transport 2.0 image (its line/all head 01876b3f85, on the cohort SDK with the helper in busbar-plugin-abi feature `memio`): one output model, every byte
+# the root admits. The pin is the transport 2.0 image (its line/all head 7f70c4a933, on the cohort SDK with the helper in busbar-plugin-abi feature `memio`): one output model, every byte
 # either role writes a WIRE_PART naming its stream; an image before transport 2.0 is refused at load by its version.
 # It states D_IDLE: an HTTP/1.1 server session between messages lets go of hyper's connection at the idle notice
 # (`MemIo::retire_tasks`, which this tree's busbar-plugin-abi carries through the [patch] below).
-busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "21151d32b3c0c498a977d44a8ccfa7355f86733c" }
+# 7f70c4a933 (SPEED-INGRESS): a request makes no channel, no head buffer, no block per answer line and no
+# queue for a one-piece body; the stream table is searched by number, no hash per lookup.
+busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "7f70c4a933135d93e4dee785ad4270531ec0bcaa" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
@@ -666,10 +668,10 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "4ac99f82c88804293c29b0e4038f7dd092a27f12" }
 # Published MIN-3 MCP implementation, linked through its PLUGIN header.
-busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "159ed245ba020d0ce9a64ba67a29aa207ef4919a" }
+busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "92d70c16ad18a63672cafc901fad6ea65faf3532" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
-busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "67cc9adef1b770b67ead0d44fbd5f2f921367a25" }
+busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "5976097931e80268f296acd14d5f54a6c3b2146f" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header.
 busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "5bc5c2c9840a6c55c39ee5c9719ca4ce60d82bfd" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact.

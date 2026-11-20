@@ -385,13 +385,15 @@ fn test_response_headers_cfg_defaults_and_parses() {
         busbar_contract::yaml::from_str("server_timing: true").expect("the toggle parses");
     assert!(cfg.server_timing);
 
-    // `route_policy` was removed in 1.6.0 (DES-NATIVE-HOOKS-PARITY r3 §C): Busbar names no routing
-    // policy or member in a response header, so the key is an unknown field.
-    let err = busbar_contract::yaml::from_str::<ResponseHeadersCfg>("route_policy: false")
-        .expect_err("the removed key is refused");
+    // `route_policy` is kept (owner, UD-34): the opt-in `x-busbar-route-policy` /
+    // `x-busbar-route-target` headers, default OFF (a fingerprint, as in 1.5.5).
+    assert!(!default.route_policy, "route_policy defaults OFF");
+    let cfg: ResponseHeadersCfg =
+        busbar_contract::yaml::from_str("route_policy: true").expect("the kept toggle parses");
+    assert!(cfg.route_policy);
     assert!(
-        err.to_string().contains("unknown field") && err.to_string().contains("route_policy"),
-        "{err}"
+        !cfg.server_timing,
+        "setting one toggle leaves the other OFF"
     );
 
     let err =
@@ -2383,12 +2385,12 @@ fn test_auth_method_browser_login_parses() {
     let yaml = "\
 test-idp-double:
   module: oidc-plugin
-  browser_login:
-    client_secret: { module: fixture-source, settings: { slot: BUSBAR_OIDC_SECRET } }
-    client_id: busbar-web
+  browser_login: {}
   settings:
     issuer: https://idp.example/
     audience: busbar
+    client_id: busbar-web
+    client_secret: { module: fixture-source, settings: { slot: BUSBAR_OIDC_SECRET } }
 ";
     let providers: crate::config::IdentityProviders =
         busbar_contract::yaml::from_str(yaml).expect("the provider definition must parse");
@@ -2407,18 +2409,22 @@ test-idp-double:
         method.module, "oidc-plugin",
         "the method carries the definition's MODULE, distinct from its NAME"
     );
-    let bl = method
-        .browser_login
-        .as_ref()
-        .expect("browser_login present");
-    assert_eq!(bl.client_id.as_deref(), Some("busbar-web"));
-
-    assert_eq!(
-        bl.client_secret.as_ref(),
-        Some(&crate::config::secret::descriptor_reference(
-            "BUSBAR_OIDC_SECRET"
-        ))
+    assert!(
+        method.browser_login.is_some(),
+        "an empty browser_login block is present: it puts the button on the hosted login page"
     );
+    // The login client's credentials are the instance's own settings (KR-I9), never core keys.
+    assert_eq!(
+        serde_json::to_value(method.settings.authoring(&crate::seal::acquire()))
+            .unwrap()
+            .get("client_id")
+            .and_then(|v| v.as_str()),
+        Some("busbar-web")
+    );
+    assert!(method
+        .settings
+        .key_names()
+        .contains(&"client_secret".to_owned()));
 
     assert_eq!(
         serde_json::to_value(method.settings.authoring(&crate::seal::acquire()))
@@ -2447,7 +2453,7 @@ fn test_browser_login_deny_unknown_field() {
 oidc:
   module: oidc-plugin
   browser_login:
-    client_secret: { module: fixture-source, settings: { slot: X } }
+    max_failures: 3
     client_idd: oops
 ";
     let err = busbar_contract::yaml::from_str::<crate::config::IdentityProviders>(yaml)

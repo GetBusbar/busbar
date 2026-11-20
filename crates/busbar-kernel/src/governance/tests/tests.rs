@@ -486,7 +486,7 @@ async fn test_try_admit_rejects_at_group_cap() {
             group: "g".to_string(),
             metric: "budget",
             window: Some("total"),
-            pool: None,
+            scope: None,
             downgrade_to: None,
             retry_after: None,
         },
@@ -2387,7 +2387,7 @@ async fn test_chain_enforcement_rejects_naming_the_blocking_group() {
             group: "broke".to_string(),
             metric: "budget",
             window: Some("month"),
-            pool: None,
+            scope: None,
             downgrade_to: None,
             retry_after: crate::governance::window_end("month", at)
                 .map(|end| end.saturating_sub(at).max(1)),
@@ -2472,7 +2472,7 @@ async fn test_group_token_spend_blocks_chain_admission() {
             group,
             metric: "budget",
             window: Some("total"),
-            pool: None,
+            scope: None,
             downgrade_to: None,
             retry_after: None,
         } => assert_eq!(group, "team"),
@@ -5221,11 +5221,7 @@ async fn flush_metering_failure_warns_once_per_tick_not_per_key() {
     }
 
     let cap = MeteringWarnings::default();
-    // A callsite another test in this process hit first, with no subscriber listening, caches
-    // "never": the scoped capture is registered first and every callsite's interest rebuilt
-    // over it, so the warn is seen whatever ran before (NEEDS 814).
-    let subscriber = tracing::Dispatch::new(tracing_subscriber::registry().with(cap.clone()));
-    tracing::callsite::rebuild_interest_cache();
+    let subscriber = tracing_subscriber::registry().with(cap.clone());
     let flushed = {
         use tracing::instrument::WithSubscriber;
         gov.flush_metering().with_subscriber(subscriber).await
