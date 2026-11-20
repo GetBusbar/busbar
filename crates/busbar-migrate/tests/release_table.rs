@@ -364,7 +364,7 @@ fn walk(path: &mut Vec<Step>, out: &mut Vec<String>) {
         }
         Found::Enum(words) => {
             out.push(format!("{at}: one of {}", words.join(" | ")));
-            for word in words {
+            for &word in words {
                 path.push(Step::Variant(word));
                 walk(path, out);
                 path.pop();
