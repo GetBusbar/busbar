@@ -152,7 +152,7 @@ async fn serve(client: &reqwest::Client, addr: std::net::SocketAddr, calls: usiz
 
 /// Wait until every unit the node served is retired and the money book has nothing unsettled
 /// (bounded by [`SETTLE`]); then the live heap bytes, and what the node still held when the wait
-/// ended (units installed, in the terminal book, money units open, metering cells pending, the
+/// ended (units installed, in the terminal book, money units open, the
 /// journal's unflushed records, and whether the money book reports anything unsettled).
 async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
     let governance = fixture
@@ -172,12 +172,11 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
     .await
     .is_ok();
     let held = format!(
-        "settled: {settled}, installed {}, terminal {}, open {}, cells {}, journal {}, unsettled \
+        "settled: {settled}, installed {}, terminal {}, open {}, journal {}, unsettled \
          {}",
         fixture.node.native_pending(),
         fixture.node.terminal_pending(),
         fixture.node.native_open_unit_count(),
-        governance.pending_cells(),
         fixture.book.runtime_journal.pending_records(),
         governance.has_unsettled_persistence()
     );
