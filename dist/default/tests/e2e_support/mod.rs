@@ -768,3 +768,262 @@ pub fn streams_section(extra: &str) -> String {
         "streaming:\n  session:\n    model: test-model\n  context_window_tokens: 16384\n{extra}"
     )
 }
+
+// ---------------------------------------------------------------------------------------------
+// The callers the cross-dialect runner lends from the single-pair tests: the WebSocket caller of
+// `e2e_realtime_session.rs`, the gRPC caller of `e2e_a2a_grpc_trailers.rs` and the SigV4 signer
+// of `sigv4_both_ways.rs`, each taking what those tests fix as arguments.
+// ---------------------------------------------------------------------------------------------
+
+/// A caller's WebSocket session on the data listener.
+pub type WsSession = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+/// Open a WebSocket on the node's data listener at `target` with these headers. `Err(status)` is
+/// the HTTP answer given instead of a 101; `Err(0)` an upgrade answered by neither within [`WAIT`].
+pub async fn ws_open(port: u16, target: &str, headers: &[(String, String)]) -> Result<WsSession, u16> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
+    let Ok(tcp) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
+        return Err(0);
+    };
+    let Ok(mut request) = format!("ws://127.0.0.1:{port}{target}").into_client_request() else {
+        return Err(0);
+    };
+    for (name, value) in headers {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) {
+            request.headers_mut().insert(name, value);
+        }
+    }
+    match tokio::time::timeout(WAIT, tokio_tungstenite::client_async(request, tcp)).await {
+        Ok(Ok((session, _))) => Ok(session),
+        Ok(Err(tokio_tungstenite::tungstenite::Error::Http(answer))) => {
+            Err(answer.status().as_u16())
+        }
+        Ok(Err(_)) | Err(_) => Err(0),
+    }
+}
+
+/// What a gRPC call came back as.
+#[derive(Debug, Clone, Default)]
+pub struct GrpcAnswer {
+    pub http_status: u16,
+    pub content_type: Option<String>,
+    /// `grpc-status` from the head (a trailers-only answer) or the closing trailers.
+    pub grpc_status: Option<String>,
+    /// The answer's DATA bytes, length-prefixed messages as sent.
+    pub body: Vec<u8>,
+    /// Whether the answer closed in trailers (or was trailers-only).
+    pub trailers: bool,
+}
+
+/// One gRPC call on the data listener: `path` (`/<service>/<method>`), these headers, then each
+/// of `messages` (already length-prefixed) as DATA, the request ending with its last frame.
+pub async fn grpc_call(
+    port: u16,
+    path: &str,
+    headers: &[(String, String)],
+    messages: &[Vec<u8>],
+) -> Result<GrpcAnswer, String> {
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .map_err(|error| format!("connect: {error}"))?;
+    let (client, connection) = h2::client::handshake(tcp)
+        .await
+        .map_err(|error| format!("the HTTP/2 handshake: {error}"))?;
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let mut client = client.ready().await.map_err(|error| error.to_string())?;
+    let mut request = http::Request::builder()
+        .method("POST")
+        .uri(format!("http://127.0.0.1:{port}{path}"))
+        .header("content-type", "application/grpc")
+        .header("te", "trailers");
+    for (name, value) in headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    let request = request
+        .body(())
+        .map_err(|error| format!("the request head: {error}"))?;
+    let (response, mut stream) = client
+        .send_request(request, messages.is_empty())
+        .map_err(|error| format!("open the call: {error}"))?;
+    for (at, message) in messages.iter().enumerate() {
+        stream
+            .send_data(bytes::Bytes::from(message.clone()), at + 1 == messages.len())
+            .map_err(|error| format!("send message {at}: {error}"))?;
+    }
+    let response = tokio::time::timeout(WAIT, response)
+        .await
+        .map_err(|_| format!("no answer within {WAIT:?}"))?
+        .map_err(|error| format!("the connection was cut before an answer: {error}"))?;
+    let header = |map: &http::HeaderMap, name: &str| {
+        map.get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
+    let mut answer = GrpcAnswer {
+        http_status: response.status().as_u16(),
+        content_type: header(response.headers(), "content-type"),
+        grpc_status: header(response.headers(), "grpc-status"),
+        body: Vec::new(),
+        trailers: false,
+    };
+    answer.trailers = answer.grpc_status.is_some();
+    let mut body = response.into_body();
+    while let Some(data) = tokio::time::timeout(WAIT, body.data())
+        .await
+        .map_err(|_| format!("the answer's body stopped within {WAIT:?}"))?
+    {
+        let data = data.map_err(|error| format!("the answer's body was cut: {error}"))?;
+        answer.body.extend_from_slice(&data);
+        body.flow_control()
+            .release_capacity(data.len())
+            .map_err(|error| format!("release the answer's window: {error}"))?;
+    }
+    let trailers = tokio::time::timeout(WAIT, body.trailers())
+        .await
+        .map_err(|_| format!("the answer's trailers stopped within {WAIT:?}"))?
+        .map_err(|error| format!("the answer's trailers were cut: {error}"))?;
+    if let Some(trailers) = trailers {
+        answer.trailers = true;
+        if let Some(status) = header(&trailers, "grpc-status") {
+            answer.grpc_status = Some(status);
+        }
+    }
+    Ok(answer)
+}
+
+/// The headers of a SigV4-signed request (AWS Signature Version 4; `x-amz-content-sha256` signed):
+/// `authorization`, `x-amz-date` and `x-amz-content-sha256`, for `method host path?query body`
+/// signed at `epoch` seconds with this access key.
+#[allow(clippy::too_many_arguments)]
+pub fn sigv4_headers(
+    akid: &str,
+    secret: &str,
+    region: &str,
+    service: &str,
+    method: &str,
+    host: &str,
+    path: &str,
+    query: &str,
+    body: &[u8],
+    epoch: u64,
+) -> Vec<(String, String)> {
+    let (amzdate, datestamp) = amz_time(epoch);
+    let payload_hash = hex::encode(busbar_contract::crypto::sha256(body));
+    let signed_headers = "host;x-amz-content-sha256;x-amz-date";
+    let mut pairs: Vec<(String, String)> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (aws_encode(name, false), aws_encode(value, false))
+        })
+        .collect();
+    pairs.sort();
+    let canonical_query = pairs
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let canonical_request = format!(
+        "{method}\n{}\n{canonical_query}\nhost:{host}\nx-amz-content-sha256:{payload_hash}\n\
+         x-amz-date:{amzdate}\n\n{signed_headers}\n{payload_hash}",
+        aws_encode(path, true)
+    );
+    let scope = format!("{datestamp}/{region}/{service}/aws4_request");
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{amzdate}\n{scope}\n{}",
+        hex::encode(busbar_contract::crypto::sha256(canonical_request.as_bytes()))
+    );
+    let hmac = |key: &[u8], msg: &[u8]| {
+        busbar_contract::crypto::hmac_sha256(key, msg)
+            .expect("HMAC-SHA256")
+            .to_vec()
+    };
+    let k_date = hmac(format!("AWS4{secret}").as_bytes(), datestamp.as_bytes());
+    let k_region = hmac(&k_date, region.as_bytes());
+    let k_service = hmac(&k_region, service.as_bytes());
+    let k_signing = hmac(&k_service, b"aws4_request");
+    let signature = hex::encode(hmac(&k_signing, string_to_sign.as_bytes()));
+    vec![
+        (
+            "authorization".to_owned(),
+            format!(
+                "AWS4-HMAC-SHA256 Credential={akid}/{scope}, SignedHeaders={signed_headers}, \
+                 Signature={signature}"
+            ),
+        ),
+        ("x-amz-date".to_owned(), amzdate),
+        ("x-amz-content-sha256".to_owned(), payload_hash),
+    ]
+}
+
+/// SigV4's URI encoding: every byte but the unreserved set, and `/` in a path.
+fn aws_encode(text: &str, path: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for &b in text.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'/' if path => out.push('/'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// `(YYYYMMDDTHHMMSSZ, YYYYMMDD)` of an epoch second (the civil-from-days algorithm).
+fn amz_time(epoch: u64) -> (String, String) {
+    let days = (epoch / 86_400) as i64;
+    let sod = epoch % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let date = format!("{y:04}{m:02}{d:02}");
+    let stamp = format!(
+        "{date}T{:02}{:02}{:02}Z",
+        sod / 3600,
+        (sod % 3600) / 60,
+        sod % 60
+    );
+    (stamp, date)
+}
+
+/// Mint a key that also carries an AWS credential (`issue_aws_credential`): the key, then its
+/// access key id and secret access key.
+pub fn mint_aws(node: &Node, name: &str) -> Result<(Key, String, String), String> {
+    let reply = node.operator(
+        "POST",
+        "/api/v1/admin/keys",
+        Some(&json!({ "name": name, "issue_aws_credential": true })),
+    );
+    if reply.status >= 300 {
+        return Err(format!("the operator mints an AWS key: {}", reply.status));
+    }
+    let minted = busbar_contract::json::parse_value(&reply.body)
+        .map_err(|_| "the mint answered non-JSON".to_owned())?;
+    let field = |name: &str| {
+        minted[name]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("the mint states no `{name}`"))
+    };
+    Ok((
+        Key {
+            id: field("id")?,
+            token: field("token")?,
+        },
+        field("aws_access_key_id")?,
+        field("aws_secret_access_key")?,
+    ))
+}
