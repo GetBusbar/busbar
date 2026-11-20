@@ -380,6 +380,25 @@ pub(super) fn refusal_response(
     else {
         return Err(InputError::Invalid);
     };
+    // A refusal is a whole answer (head, body pieces, end; no trailers): state its length, so it
+    // leaves under Content-Length and not chunked, unless its head already states one.
+    let rest = items.as_slice();
+    if !rest
+        .iter()
+        .any(|item| matches!(item, ToClient::Trailers(_)))
+        && !values
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(b"content-length"))
+    {
+        let length: usize = rest
+            .iter()
+            .map(|item| match item {
+                ToClient::Body(bytes) => bytes.len(),
+                _ => 0,
+            })
+            .sum();
+        values.push((b"content-length".to_vec(), length.to_string().into_bytes()));
+    }
     let (headers, head_credit) = fields(source, values).map_err(|_| InputError::Capacity)?;
     let status = StatusCode::from_u16(status).map_err(|_| InputError::Invalid)?;
     let mut response = Response::new(Body::new(RefusalBody {
