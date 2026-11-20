@@ -62,12 +62,7 @@ pub(super) fn seat_of(
     let RouteTarget::Plane(target) = binding.route().target() else {
         return Err(InputError::Invalid);
     };
-    let routes = binding
-        .prepared()
-        .data()
-        .ok_or(InputError::Invalid)?
-        .downcast::<crate::root::serve::DataRoutes>()
-        .map_err(|_| InputError::Invalid)?;
+    let routes = data_routes(binding)?;
     let seat = routes
         .served
         .ports
@@ -107,24 +102,12 @@ pub(super) async fn prepare_verified(
         Err(failed) => return refused(request, failed, &route, &seat),
     };
     // Step 5 on a catalog: core builds the list of what this key may see; the plane only
-    // renders it. A restricted key sees only the members its grant names and no others.
-    let members = if route.route_admission() == Admission::Catalog {
-        let mut names = busbar_kernel::endpoints::catalog_names(
-            binding.app(),
-            &busbar_kernel::governance::GovCtx {
-                key: Some(Arc::clone(authorization.key())),
-            },
-            &LaneQualifier::default(),
-        );
-        // The seat's own pools and members, each shown only where the key's grant approves it.
-        for name in seat.request_routes.listed_for(authorization.key()) {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-        names
+    // renders it. A restricted key sees only the members its grant names and no others. A
+    // listing more than one plane declares is rendered by the plane the arbitration picks.
+    let (render_seat, render_route, members) = if route.route_admission() == Admission::Catalog {
+        listing(&binding, &seat, route_id, &authorization)?
     } else {
-        Vec::new()
+        (seat.clone(), route_id, Vec::new())
     };
     let principal = Principal::Verified(Subject::Identity(authorization.identity().clone()));
     let snapshot = Arc::clone(authorization.snapshot());
@@ -140,8 +123,8 @@ pub(super) async fn prepare_verified(
     let owner = Arc::new(request.complete_unbilled(authorization)?);
     serve(
         owner,
-        seat,
-        route_id,
+        render_seat,
+        render_route,
         ServeParts {
             snapshot,
             withheld,
@@ -151,6 +134,114 @@ pub(super) async fn prepare_verified(
         },
     )
     .await
+}
+
+/// What one declarer of a listing lists for the caller: its seat, its route, and the names.
+struct Listed {
+    seat: PortSeat,
+    route: u32,
+    names: Vec<String>,
+}
+
+/// The catalog a verified caller reads on `seat`'s listing route `route`: the plane that renders
+/// it, its route, and the names it lists.
+///
+/// One declarer (the path is this plane's alone): the names core's own table shows the key
+/// (`endpoints::catalog_names`) and the seat's own members its grant approves, rendered by the
+/// seat. Several declarers (`port_mount::SharedListings`, sealed on the first one's line): each
+/// lists the members of its own walk kind the key may see (core's own table counted for the
+/// declarer walking that table's kind, else for the first), and core picks the renderer by kinds
+/// and declarations alone, naming no plane: (b) a declarer that lists every visible name renders
+/// its own list, the first such in the arbitration order; (c) otherwise the first declarer
+/// renders every visible name. A request a core ticket admitted is answered by the plane whose
+/// route the ticket was spent on, as on any route.
+fn listing(
+    binding: &busbar_kernel::inbound::native::RequestBinding,
+    seat: &PortSeat,
+    route: u32,
+    authorization: &busbar_kernel::auth::native_data::DataAuthorization,
+) -> Result<(PortSeat, u32, Vec<String>), InputError> {
+    let key = authorization.key();
+    let table = || {
+        busbar_kernel::endpoints::catalog_names(
+            binding.app(),
+            &busbar_kernel::governance::GovCtx {
+                key: Some(Arc::clone(key)),
+            },
+            &LaneQualifier::default(),
+        )
+    };
+    let own = |names: &mut Vec<String>, seat: &PortSeat| {
+        // The seat's own pools and members, each shown only where the key's grant approves it.
+        for name in seat.request_routes.listed_for(key) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    };
+    let routes = data_routes(binding)?;
+    let shared = routes
+        .listings
+        .sealed_on(&seat.instance, route)
+        .filter(|_| authorization.ticket_record().is_none());
+    let Some(shared) = shared else {
+        let mut names = table();
+        own(&mut names, seat);
+        return Ok((seat.clone(), route, names));
+    };
+    let mut declarers = Vec::with_capacity(shared.declarers.len());
+    for (instance, route) in &shared.declarers {
+        let seat = routes
+            .served
+            .ports
+            .iter()
+            .find(|seat| &seat.instance == instance)
+            .ok_or(InputError::Invalid)?;
+        declarers.push(Listed {
+            seat: seat.clone(),
+            route: *route,
+            names: Vec::new(),
+        });
+    }
+    // Core's own table is judged under one kind: it is the list of the declarer walking that
+    // kind (the arbitration order puts it first), else of the first declarer.
+    if let Some(first) = declarers.first_mut() {
+        first.names = table();
+    }
+    for listed in &mut declarers {
+        own(&mut listed.names, &listed.seat);
+    }
+    let mut visible: Vec<String> = Vec::new();
+    for listed in &declarers {
+        for name in &listed.names {
+            if !visible.contains(name) {
+                visible.push(name.clone());
+            }
+        }
+    }
+    // (b) a declarer that lists every visible name renders its own list.
+    if let Some(at) = declarers
+        .iter()
+        .position(|listed| visible.iter().all(|name| listed.names.contains(name)))
+    {
+        let listed = declarers.swap_remove(at);
+        return Ok((listed.seat, listed.route, listed.names));
+    }
+    // (c) otherwise the first declarer renders every visible name.
+    let first = declarers.into_iter().next().ok_or(InputError::Invalid)?;
+    Ok((first.seat, first.route, visible))
+}
+
+/// The serving generation's data routes the request was bound under.
+fn data_routes(
+    binding: &busbar_kernel::inbound::native::RequestBinding,
+) -> Result<Arc<crate::root::serve::DataRoutes>, InputError> {
+    binding
+        .prepared()
+        .data()
+        .ok_or(InputError::Invalid)?
+        .downcast::<crate::root::serve::DataRoutes>()
+        .map_err(|_| InputError::Invalid)
 }
 
 /// A request on a route whose record admits a caller that presents nothing: a public route, or an
