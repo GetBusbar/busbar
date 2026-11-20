@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_loader::instance::{BootPhase, BootPlan, OpenError};
 
-use crate::root::boot::walk::{deployment_bytes, walk, BootRefused, BootSteps};
+use crate::root::boot::walk::{BootRefused, BootSteps, deployment_bytes, walk};
 
 const ID: [u8; 16] = *b"deployment-id-16";
 
@@ -333,10 +333,12 @@ async fn effective_replanning_retains_only_completed_bootstrap_leases() {
             .collect::<Vec<_>>(),
         vec![(0, 0), (1, 1), (2, 2)]
     );
-    assert!(leases
-        .opened
-        .iter()
-        .all(|(_, phase, _)| *phase != BootPhase::Rest));
+    assert!(
+        leases
+            .opened
+            .iter()
+            .all(|(_, phase, _)| *phase != BootPhase::Rest)
+    );
     assert!(!steps.opened_before(3));
     assert!(!steps.opened_before(4));
     assert_eq!(
