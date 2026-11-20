@@ -108,7 +108,7 @@ impl SessionUsage {
     }
 
     /// Keep one USAGE from any `request`, `piece` or `end` answer: it replaces the (class, source)'s
-    /// previous value, never adds to it.
+    /// previous value, never adds to it. A class the plane did not declare is refused and not kept.
     pub fn answer(&mut self, class: &str, rec: UsageRec) -> Result<(), UsageInvalid> {
         if class.is_empty()
             || class.len() > MAX_CLASS
