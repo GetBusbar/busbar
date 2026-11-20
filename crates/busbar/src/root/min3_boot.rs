@@ -1060,7 +1060,7 @@ struct Steps<'r> {
     /// what [`Steps::admit_trust`] admits each instance's counterparties with.
     trust_approvals: busbar_kernel::config::min3::TrustEntries,
     /// The opened auth instances a caller connection logs in through; set once they are open, before any plane.
-    logins: Option<Arc<dyn ConnectLogins>>,
+    logins: Option<Arc<ConnectLogins>>,
     /// Every seat's caller connections, by instance: what core's connect and callback routes answer through.
     connects: Mutex<super::connect_mount::Seats>,
 }
@@ -2838,7 +2838,7 @@ pub(super) async fn finish_with_store(
         )?
         .reading_keys_from(key_carriers),
     );
-    steps.logins = Some(Arc::new(super::connect_mount::AuthLogins(Arc::clone(
+    steps.logins = Some(Arc::new(super::connect_mount::auth_logins(Arc::clone(
         &auth,
     ))));
     use busbar_kernel::retry::{RetryPolicy, RetrySite};
@@ -2992,8 +2992,8 @@ pub(super) async fn finish_with_store(
     }
     let queue: Arc<StorePushQueue> = shared.push.clone();
     // PUSH-DELIVERY: one delivery worker per seat, woken by its own enqueues, over core's one guarded fetch.
-    let fetch: Arc<dyn busbar_kernel::plane_driver::port_fetch::PlaneFetch> =
-        Arc::new(super::push_fetch::ConnectorPlaneFetch::root());
+    let fetch: Arc<busbar_kernel::plane_driver::port_fetch::PlaneFetch> =
+        Arc::new(Arc::new(super::push_fetch::ConnectorPlaneFetch::root()).plane_fetch());
     let push_policy: Arc<dyn busbar_kernel::retry::RetryPolicy> =
         Arc::new(RetryPolicyImpl::default());
     for seat in ticking {
