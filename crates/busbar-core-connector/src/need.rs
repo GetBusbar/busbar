@@ -1164,7 +1164,7 @@ pub(crate) async fn child_answer(
     use futures::future::{select, Either};
     use hook_child::Turn;
 
-    let parent = hook_child::parent().ok_or(NeedErr::Denied)?;
+    let parent = None::<Arc<hook_child::ChildParent>>.ok_or(NeedErr::Denied)?;
     if cx.kind != KindCode::Hook || *parent.hook != *cx.name {
         return Err(NeedErr::Denied);
     }
