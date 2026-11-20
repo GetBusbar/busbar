@@ -943,3 +943,113 @@ fn owned_capture_preserves_nonempty_seat_and_pool_refusal() {
     assert!(Inputs::capture(&cfg, String::new(), Some("seat".into())).is_err());
     assert!(Inputs::capture(&cfg, "seat".into(), Some(String::new())).is_err());
 }
+
+/// One seat's provider catalog: the pool `e2e` (its own gate `own`) and the direct model `model`,
+/// each under an internal walk key distinct from its operator name, as the egress walks them.
+fn seat_catalog(instance: &str) -> crate::plane_driver::provider_catalog::CatalogPlan {
+    use crate::plane_driver::provider_catalog::{CatalogPlan, CatalogPool, RouteKind};
+    CatalogPlan {
+        instance: instance.into(),
+        image: "plane-image".into(),
+        pools: BTreeMap::from([
+            (
+                "walk:pool:e2e".to_owned(),
+                CatalogPool {
+                    kind: RouteKind::NamedPool("e2e".into()),
+                    config: crate::config::PoolCfg {
+                        gates: vec!["own".into()],
+                        ..Default::default()
+                    },
+                },
+            ),
+            (
+                "walk:model:model".to_owned(),
+                CatalogPool {
+                    kind: RouteKind::DirectModel("model".into()),
+                    config: Default::default(),
+                },
+            ),
+        ]),
+        selectors: BTreeMap::new(),
+        targets: BTreeMap::new(),
+    }
+}
+
+#[tokio::test]
+async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refuses() {
+    let deploy = crate::config::deploy_from_yaml_str(
+        "store: { module: memory }\n",
+        &crate::config::Grammar::empty(),
+    )
+    .unwrap();
+    let mut cfg = crate::config::resolve(&deploy, &Default::default()).unwrap();
+    for name in ["global", "own"] {
+        cfg.hooks.insert(name.into(), definition());
+    }
+    cfg.global_hooks = vec!["global".into()];
+    let catalog = seat_catalog("seat");
+    assert!(
+        Inputs::capture_walking(&cfg, "seat".into(), None, Some(&seat_catalog("other"))).is_err(),
+        "a seat bound over another plane's catalog"
+    );
+    let inputs =
+        Inputs::capture_walking(&cfg, "seat".into(), Some("seat".into()), Some(&catalog)).unwrap();
+    assert!(
+        inputs.walks_pool("e2e"),
+        "the catalog pool runs its own hooks"
+    );
+    assert!(
+        inputs.walks_pool("seat"),
+        "the registration pool runs its own hooks"
+    );
+    assert!(!inputs.walks_pool("model"), "a direct model is no pool");
+    assert!(!inputs.walks_pool("foreign"));
+    let governance = Arc::new(
+        GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .unwrap(),
+    );
+    let ports = ["global", "own"]
+        .into_iter()
+        .map(|name| (name.to_owned(), opened(1 << POINT_ROUTE, 0, &[])))
+        .collect::<BTreeMap<_, _>>();
+    let bound = inputs
+        .bind(
+            vec![17],
+            &ports,
+            &BTreeMap::new(),
+            governance,
+            Arc::new(CostModel::resolve_parts(None, 0, &BTreeMap::new())),
+            Arc::new(NodeAmendments::new()),
+        )
+        .unwrap();
+    let select = |pool: &str| {
+        bound.select(&Selection {
+            route: 17,
+            pool,
+            container: "",
+            dialect: "openai",
+            principal: None,
+            key: None,
+            request_id: 1,
+            now_s: 0,
+        })
+    };
+    // Each walk, under the key its far end reports, finds its own pool's gates beside the global.
+    let pooled = select("walk:pool:e2e").ok().unwrap();
+    assert_eq!(names(&pooled.gates), ["global", "own"]);
+    let direct = select("walk:model:model").ok().unwrap();
+    assert_eq!(names(&direct.gates), ["global"]);
+    assert!(direct.policy.is_none());
+    assert_eq!(names(&select("").ok().unwrap().gates), ["global"]);
+    // A pool no frozen walk holds refuses (fail closed): never the unscoped selection, which
+    // would skip that pool's own gates. The operator name is not the walk the egress runs.
+    for unwalked in ["e2e", "foreign", "walk:pool:other"] {
+        assert!(select(unwalked).is_err(), "{unwalked} was selected");
+    }
+    let counters = pooled.counters.unwrap();
+    assert_eq!(
+        &*counters.pool, "e2e",
+        "a walk's counters carry its operator name"
+    );
+}

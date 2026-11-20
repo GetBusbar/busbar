@@ -28,10 +28,11 @@ impl Plan {
                 Inputs::capture(cfg, name.clone(), Some(name.clone()))?,
             );
         }
-        // A pool attachment cannot disappear because no native seat walks that pool.
+        // A pool attachment cannot disappear because no native seat walks that pool: some seat's
+        // walks (its registration pool or a pool of its provider catalog) must run its own hooks.
         for (name, pool) in &cfg.pools {
             if (!pool.gates.is_empty() || pool.policy.native_name().is_some())
-                && !inputs.contains_key(name)
+                && !inputs.values().any(|seat: &Inputs| seat.walks_pool(name))
             {
                 return Err(format!(
                     "native hook pool `{name}` has no configured plane walk"

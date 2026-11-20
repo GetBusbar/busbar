@@ -4939,13 +4939,21 @@ async fn a_shed_followed_by_a_credential_refusal_is_the_walks_answer() {
 /// the failure the attempt loop tells it. Answers the Retry-After the walk states for the exhausted session
 /// (`Members::retry_after`, the wait core stamps on the P_EXHAUSTED answer's head).
 async fn exhausted_wait_over(hosts: &[(&'static str, Script)]) -> Option<u32> {
+    exhausted_end_over(&rig(hosts, OnExhausted::Status503, None))
+        .await
+        .0
+}
+
+/// [`exhausted_wait_over`] over `r`: the walk's end as the exhausted session reads it, the Retry-After
+/// (`Members::retry_after`) and why the last attempt sent nothing (`Members::unsent`, the `FACT_UNSENT` the
+/// P_EXHAUSTED piece carries). No member of these walks serves: every answer is one the plane fails over from.
+async fn exhausted_end_over(r: &Rig) -> (Option<u32>, Option<u32>) {
     use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
     use crate::plane_driver::port_session::UpExchange;
     use crate::plane_driver::port_upstream::{Failure, Members, UpSend, Wants};
     use crate::plane_driver::request_admission::RequestPoolReceipt;
     use busbar_plugin_abi::plane::{ATT_RETRY, FC_SERVER};
 
-    let r = rig(hosts, OnExhausted::Status503, None);
     let t = token();
     let make = |_: &Wants, _: Option<&RequestPoolReceipt>| r.egress.unit(route());
     let targets = |_: &str, _: &str| Some(MemberTarget::bare());
@@ -4966,11 +4974,11 @@ async fn exhausted_wait_over(hosts: &[(&'static str, Script)]) -> Option<u32> {
             body: b"{}".to_vec(),
             ..UpExchange::default()
         };
-        let sent = send.open(&member, exchange).await.is_ok();
-        assert!(!sent, "no member of these walks serves");
+        // An answer (a shed) the plane reads as RETRY, a send that failed as the attempt loop reports it.
+        let _answered = send.open(&member, exchange).await.is_ok();
         members.failed(&member, &unsent);
     }
-    members.retry_after()
+    (members.retry_after(), members.unsent())
 }
 
 /// v1.5.5 `an_exhausted_walk_whose_last_member_refused_its_credential_fails_credential_unavailable`
@@ -5001,6 +5009,96 @@ async fn an_exhausted_walk_whose_last_member_refused_its_credential_fails_creden
         exhausted_wait_over(&[("a.test", refused()), ("b.test", shed())]).await,
         Some(2),
         "the last member shed: the walk's retryable answer and its wait stand"
+    );
+}
+
+/// v1.5.5 `a_walk_that_exhausted_with_nothing_sent_names_why_on_its_refused_piece` (PROOF-093-C row 154, P094
+/// ruling on NEEDS 163): a walk none of whose attempts sent a request names its last attempt's pre-byte class
+/// on its exhausted piece (`FACT_UNSENT` after the REFUSAL, port_serve's `exhausted`), so a plane can tell a hop
+/// that never left from one that left and failed over; a walk that sent an attempt names none. The ABI's class
+/// numbers are the wire refusal codes of the same classes, one per class.
+#[tokio::test]
+async fn a_walk_that_exhausted_with_nothing_sent_names_why_on_its_refused_piece() {
+    use busbar_plugin_abi::fail::unsent::{
+        UN_AUTH_FAILED, UN_FIELD_NAME, UN_NEED_UNBOUND, UN_NO_ATTEMPT, UN_NO_ROUTE,
+        UN_OPEN_REFUSED, UN_TARGET_NOT_PATH, UN_UNRECORDED,
+    };
+    let classes = [
+        (UN_NO_ATTEMPT, RefusalCode::UnsentNoAttempt),
+        (UN_NO_ROUTE, RefusalCode::UnsentNoRoute),
+        (UN_NEED_UNBOUND, RefusalCode::UnsentNeedUnbound),
+        (UN_TARGET_NOT_PATH, RefusalCode::UnsentTargetNotPath),
+        (UN_FIELD_NAME, RefusalCode::UnsentFieldName),
+        (UN_UNRECORDED, RefusalCode::UnsentUnrecorded),
+        (UN_AUTH_FAILED, RefusalCode::UnsentAuthFailed),
+        (UN_OPEN_REFUSED, RefusalCode::UnsentOpenRefused),
+    ];
+    for (class, code) in classes {
+        assert_eq!(class, code.code(), "{code:?}");
+    }
+    assert_eq!(
+        RefusalCode::ALL.iter().filter(|code| code.unsent()).count(),
+        classes.len(),
+        "one class per pre-byte refusal"
+    );
+
+    let shed = rig(
+        &[("a.test", Script::Answer(503, None, vec![b"x"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    assert_eq!(
+        exhausted_end_over(&shed).await,
+        (Some(2), None),
+        "a walk whose last attempt left names no class"
+    );
+    let credential = rig(
+        &[("a.test", Script::OpenFails(ConnError::AuthRefused))],
+        OnExhausted::Status503,
+        None,
+    );
+    assert_eq!(
+        exhausted_end_over(&credential).await.1,
+        Some(UN_AUTH_FAILED),
+        "the member's credential could not be presented: nothing left"
+    );
+    let unopened = rig(
+        &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    unopened.table.fail_defaults.store(true, Ordering::SeqCst);
+    assert_eq!(
+        exhausted_end_over(&unopened).await.1,
+        Some(UN_OPEN_REFUSED),
+        "the connection table refused to open the attempt: nothing left"
+    );
+    assert!(unopened.table.opened.lock().unwrap().is_empty());
+    let after_a_shed = rig(
+        &[
+            ("a.test", Script::Answer(503, None, vec![b"x"])),
+            ("b.test", Script::OpenFails(ConnError::AuthRefused)),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    assert_eq!(
+        exhausted_end_over(&after_a_shed).await,
+        (None, None),
+        "a walk that sent an attempt names no pre-byte class (and its credential refusal states no wait)"
+    );
+    let neither = rig(
+        &[
+            ("a.test", Script::OpenFails(ConnError::AuthRefused)),
+            ("b.test", Script::OpenFails(ConnError::AuthFailed)),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    assert_eq!(
+        exhausted_end_over(&neither).await.1,
+        Some(UN_AUTH_FAILED),
+        "no attempt left: the last one's class is named"
     );
 }
 

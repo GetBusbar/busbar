@@ -234,6 +234,8 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
     }
     for anchor_target in [case.as_deref() == Some("anchor")] {
         crate::dist_root_install::install();
+        // Bind the linked operator: the deployment's identity-providers key is the bound provider.
+        crate::root::test_plugins::bind_operator();
         let library_path = std::path::PathBuf::from(
             std::env::var_os("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN")
                 .expect("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN names the actual built store"),

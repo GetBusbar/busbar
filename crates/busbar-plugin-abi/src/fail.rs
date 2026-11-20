@@ -255,9 +255,9 @@ pub mod fact {
     pub const FACT_TLS_PIN: u32 = 3;
     /// Core-written into an upstream P_HEAD: 1 = core offered the configured client identity (mTLS) to the peer.
     pub const FACT_TLS_CLIENT_ID: u32 = 4;
-    /// Core-written into a P_EXHAUSTED piece after its REFUSAL (§12.3): the walk's last attempt sent no request,
-    /// and this is why, one of [`super::unsent`]. Absent = the attempt left (or no attempt was made). A plane
-    /// tells a hop that never left from one that left and failed over; it never states this fact itself.
+    /// Core-written into a P_EXHAUSTED piece after its REFUSAL (§12.3): no attempt of the walk sent a request,
+    /// and this is why the last did not, one of [`super::unsent`]. Absent = an attempt left. A plane tells a
+    /// hop that never left from one that left and failed over; it never states this fact itself.
     pub const FACT_UNSENT: u32 = 5;
     /// Request projection (plane `request` answer when RQ_PROJECT is set; copied by core, unchanged, into the
     /// hook view). Text keys are FACT_TEXT, the rest FACT. Replaces plane-llm `HookView` (exchange/project.rs).
@@ -272,8 +272,9 @@ pub mod fact {
     pub const PJ_TEXT_COMPLETE: u32 = 0x18; // 1 = every prompt item was plain text (CONVERSATION is lossless)
 }
 
-/// The values of [`fact::FACT_UNSENT`]: the pre-byte class that kept a walk's last attempt from sending its
-/// request. The numbers are the wire refusal codes of the same classes (append-only, never reused).
+/// The values of [`fact::FACT_UNSENT`]: the pre-byte class that kept the last attempt of a walk that sent
+/// nothing from sending its request. The numbers are the wire refusal codes of the same classes
+/// (append-only, never reused).
 pub mod unsent {
     /// The attempt had no member in hand when its request was to go out.
     pub const UN_NO_ATTEMPT: u32 = 46;
