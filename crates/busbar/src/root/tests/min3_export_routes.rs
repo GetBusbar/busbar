@@ -189,7 +189,8 @@ impl Rig {
             }),
         )
         .expect("the listener selects the installed slot");
-        let budget = ProcessAdmission::with_limits(64, 1 << 22, 1 << 22);
+        // A Data listener only: no Operator reserve, so every byte of the budget is Data's.
+        let budget = ProcessAdmission::with_limits(64, 1 << 22, 0);
         let connection = listener.connect(
             AcceptedConnection::capture(
                 &budget.connection_storage(AdmissionClass::Data),
