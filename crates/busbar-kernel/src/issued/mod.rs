@@ -162,7 +162,7 @@ impl KeyCarriers {
     }
 
     /// The carrier field names, lowercase, in order.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
+    pub fn names(&self) -> impl Iterator<Item = &str> + Clone {
         self.0.iter().map(|name| &**name)
     }
 
