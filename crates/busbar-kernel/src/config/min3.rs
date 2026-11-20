@@ -863,6 +863,112 @@ impl InsecureTransport {
     }
 }
 
+/// Each registration's own hook attach list, keyed `<term>/<member>`: what core hands the hook
+/// attachment table (DESIGN-REVIEW M4).
+pub type RegistrationHooks = BTreeMap<String, Vec<String>>;
+
+/// Take each registration's own `hooks:` off a plane's bag, at every member of the plane's declared
+/// registration pointers (`D_UPSTREAM_PATH`, RFC 6901, last token `*`), before the plane's schema,
+/// `check` and `open` see the bag. A list of bare hook names is returned keyed `<term>/<member>`; any
+/// other shape, an empty name, a dotted name or a name reaching onto another section (`sections`)
+/// is refused, never dropped. A member writing no `hooks` attaches nothing.
+pub fn lift_registration_hooks(
+    term: &str,
+    bag: &mut JsonValue,
+    pointers: &[&str],
+    sections: &[&'static str],
+) -> Result<RegistrationHooks, Vec<String>> {
+    use busbar_contract::section::REGISTRATION_HOOKS_KEY as HOOKS;
+    let mut attached = RegistrationHooks::new();
+    let mut refused = Vec::new();
+    for pointer in pointers {
+        let Some(parent) = registration_parent(pointer) else {
+            refused.push(format!(
+                "{term}{pointer}: a registration path is an RFC 6901 pointer ending in its only `*`"
+            ));
+            continue;
+        };
+        let Some(members) = parent
+            .iter()
+            .try_fold(&mut *bag, |node, token| {
+                node.as_object_mut()?.get_mut(&token.as_str())
+            })
+            .and_then(|node| node.as_object_mut())
+        else {
+            continue;
+        };
+        for (member, entry) in members.iter_mut() {
+            let at = format!("{term}{}/{}", parent_text(&parent), escaped(member));
+            let Some(written) = entry.as_object_mut().and_then(|e| e.remove(&HOOKS)) else {
+                continue;
+            };
+            let names = match written.as_array() {
+                Some(list) => list
+                    .iter()
+                    .map(|name| name.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>(),
+                None => None,
+            };
+            let Some(names) = names else {
+                refused.push(format!(
+                    "{at}: `{HOOKS}:` must be a list of hook names from the top-level `{HOOKS}:` map"
+                ));
+                continue;
+            };
+            let mut ok = true;
+            for name in &names {
+                if let Err(why) = super::plane_sections::refuse_cross_plane_reference(&at, name, sections) {
+                    refused.push(why);
+                    ok = false;
+                }
+            }
+            let key = format!("{term}/{member}");
+            if attached.contains_key(&key) {
+                refused.push(format!("{at}: `{member}` is registered twice in `{term}`"));
+            } else if ok && !names.is_empty() {
+                attached.insert(key, names);
+            }
+        }
+    }
+    if refused.is_empty() {
+        Ok(attached)
+    } else {
+        Err(refused)
+    }
+}
+
+/// The decoded tokens above a registration pointer's final `*`, or `None` when it is not one.
+fn registration_parent(pointer: &str) -> Option<Vec<String>> {
+    let mut tokens = pointer
+        .strip_prefix('/')?
+        .split('/')
+        .map(|token| {
+            let mut decoded = String::new();
+            let mut chars = token.chars();
+            while let Some(c) = chars.next() {
+                decoded.push(match (c, c == '~') {
+                    (_, false) => c,
+                    (_, true) => match chars.next()? {
+                        '0' => '~',
+                        '1' => '/',
+                        _ => return None,
+                    },
+                });
+            }
+            Some(decoded)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (tokens.pop()? == "*" && !tokens.iter().any(|t| t == "*")).then_some(tokens)
+}
+
+fn escaped(token: &str) -> String {
+    token.replace('~', "~0").replace('/', "~1")
+}
+
+fn parent_text(tokens: &[String]) -> String {
+    tokens.iter().map(|t| format!("/{}", escaped(t))).collect()
+}
+
 #[cfg(test)]
 #[path = "tests/min3_tests.rs"]
 mod tests;
