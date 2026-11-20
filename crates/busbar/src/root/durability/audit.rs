@@ -106,6 +106,31 @@ impl NativeStagedAudit {
         self.line
     }
 
+    /// Note this staged line on its unit's checkpoint (SHUTDOWN-HANG F1a), as the port path's seal
+    /// does: the checkpoint's removal then reads this one line, not a journal scan, and the
+    /// journal cut never passes it while the checkpoint is in custody. A unit with no single live
+    /// checkpoint entry is a counted miss; its removal keeps the cold lookup.
+    pub(crate) fn note_on_checkpoint(
+        &self,
+        book: &Arc<std::sync::Mutex<Durability>>,
+        unit: busbar_contract::UnitKey,
+    ) {
+        let hints = book
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .audit_hints
+            .clone();
+        let Some(gov) = hints.as_ref().and_then(std::sync::Weak::upgrade) else {
+            return;
+        };
+        if !gov.unit_checkpoints_enabled() {
+            return;
+        }
+        if let Some(line) = self.run.carried().next() {
+            gov.note_unit_audit(unit.get(), line.seq, line.hash).ok();
+        }
+    }
+
     /// Drive only the retained original. Success means journal Applied, never a notary receipt.
     pub(crate) async fn confirm_journal(
         &self,

@@ -113,6 +113,13 @@ impl Boot<'_> {
             ),
         )
         .expect("providers.yaml");
+        // A loopback plaintext far end takes no credential: a credential is never presented over
+        // plaintext, so a keyed provider there is not dialled.
+        let api_key = if self.far_end.is_some() {
+            "none"
+        } else {
+            "{ env: MOCK_KEY }"
+        };
         let served = if self.far_end.is_some() {
             format!(
                 "pools:\n  e2e:\n    members:\n      - {{ model: test-model }}\n\
@@ -145,7 +152,7 @@ identity-providers:
   admin-tokens: {operator}
 {idps}{auth}{signing_key}providers:
   mock:
-    api_key: {{ env: MOCK_KEY }}
+    api_key: {api_key}
 models:
   test-model:
     provider: mock

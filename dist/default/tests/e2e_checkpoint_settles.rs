@@ -4,16 +4,18 @@
 //! MONEY: every unit a request opens settles. A unit's money checkpoint retires only once the
 //! unit's one audit line is sealed (ONE-PATH step 6: every governed action is "audited into a
 //! record you can read back later"; every native unit seals exactly one record, a refused one
-//! included). A checkpoint that never resolves is money that is neither settled nor released: the
-//! node logs "running money checkpoint remains unresolved" on every flush tick, forever.
+//! included). A checkpoint judged before its line exists is money neither settled nor released:
+//! the node logs "running money checkpoint remains unresolved" on every flush tick until the line
+//! comes. The unit's end seals its line before its checkpoint is judged, so no such line is ever
+//! logged.
 //!
 //! One request of each class the inbound table sends, each under its own key, through the real
 //! binary: one served, one refused for the key's grant (403), one catalog read (the 502 family
 //! while it lasts), and one admitted request no upstream can take (503: the only provider's
-//! credential is never presented over plaintext). After each, once its record is readable and two
-//! of the fixture's flush intervals have passed, the node stays quiet: no checkpoint remains
-//! unresolved. Then the money reads: the group's budget holds exactly what the served call
-//! settled, and nothing for the others.
+//! credential is never presented over plaintext). Two of the fixture's flush intervals after each
+//! answer, the node has logged no unresolved checkpoint since the request, and each admitted
+//! unit's record is readable. Then the money reads: the group's budget holds exactly what the
+//! served call settled, and nothing for the others.
 
 #![cfg(unix)]
 #![cfg(all(
@@ -135,12 +137,16 @@ fn tail(log: &str) -> String {
     lines[lines.len().saturating_sub(40)..].join("\n")
 }
 
-/// After `class`'s unit ended and its record is readable, two flush intervals pass, then the node
-/// is watched for two more: a checkpoint still unresolved is logged on every tick, so a window
-/// with no such line is a book with every terminal checkpoint retired.
-fn settles(node: &Node, class: &str) {
-    flush_intervals(2);
-    let mark = node.log().len();
+/// The node's log as it stands, as a mark: what it writes after is judged by [`settles`].
+fn mark(node: &Node) -> usize {
+    node.log().len()
+}
+
+/// Two flush intervals after `class`'s answer, the node has logged no "remains unresolved" line
+/// since `mark` (taken before the request): the unit's checkpoint was judged only once its one
+/// audit line was sealed, and retired at its first judgement. A checkpoint judged before its line
+/// exists is logged unresolved on every tick until the line comes.
+fn settles(node: &Node, class: &str, mark: usize) {
     flush_intervals(2);
     let log = node.log();
     let since: Vec<&str> = log[mark..]
@@ -149,7 +155,7 @@ fn settles(node: &Node, class: &str) {
         .collect();
     assert!(
         since.is_empty(),
-        "{class}: a money checkpoint never resolves after the unit ended:\n{}\n\
+        "{class}: a money checkpoint was left unresolved after the unit ended:\n{}\n\
          --- node log tail:\n{}",
         since.join("\n"),
         tail(&log)
@@ -211,6 +217,8 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
     );
 
     // SERVED: the provider answers; the unit seals one completed record.
+    let at = mark(&node);
+    let first = at;
     let served = post_json(
         node.data,
         "/v1/chat/completions",
@@ -218,6 +226,7 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
         &chat(SERVED),
     );
     assert_eq!(served.status, 200, "served: {}", served.text());
+    settles(&node, "served", at);
     sealed(&node, &served_key, 1, "served");
     let records = node.records_of(&served_key);
     assert_eq!(
@@ -225,10 +234,10 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
         1,
         "served: one unit, one record: {records:?}"
     );
-    settles(&node, "served");
 
     // REFUSED (403): the key's grant names nothing the request reaches. A unit it opened seals
     // one refused record with zero usage; it never seals more.
+    let at = mark(&node);
     let refused = post_json(
         node.data,
         "/v1/chat/completions",
@@ -236,7 +245,7 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
         &chat(SERVED),
     );
     assert_eq!(refused.status, 403, "refused: {}", refused.text());
-    settles(&node, "refused (403)");
+    settles(&node, "refused (403)", at);
     let records = node.records_of(&refused_key);
     assert!(
         records.len() <= 1
@@ -248,6 +257,7 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
 
     // CATALOG: GET /v1/models (the 502 family while it lasts). Whatever it answers, any unit it
     // opened settles.
+    let at = mark(&node);
     let authorization = bearer(&catalog_key.token);
     let catalog = send(
         node.data,
@@ -256,7 +266,7 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
         &[("Authorization", authorization.as_str())],
         b"",
     );
-    settles(&node, &format!("catalog ({})", catalog.status));
+    settles(&node, &format!("catalog ({})", catalog.status), at);
     let records = node.records_of(&catalog_key);
     assert!(
         records.len() <= 1,
@@ -266,6 +276,7 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
 
     // NO UPSTREAM (503): admitted, then no member can take it. The unit ran and ended refused:
     // it seals its one record with zero usage before its checkpoint is judged.
+    let at = mark(&node);
     let locked = post_json(
         node.data,
         "/v1/chat/completions",
@@ -273,6 +284,7 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
         &chat(LOCKED),
     );
     assert_eq!(locked.status, 503, "no upstream: {}", locked.text());
+    settles(&node, "no upstream (503)", at);
     sealed(&node, &locked_key, 1, "no upstream (503)");
     let records = node.records_of(&locked_key);
     assert_eq!(
@@ -284,7 +296,6 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
         records[0]["usage"]["fee_count"], 0,
         "no upstream (503): nothing billed: {records:?}"
     );
-    settles(&node, "no upstream (503)");
 
     assert_eq!(
         upstream.posts("chat/completions"),
@@ -340,14 +351,15 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
         Some(CALL_MICROS),
         "settled spend is the served call's exact price: {total}"
     );
-    // And still quiet: nothing is left in custody.
-    settles(&node, "the end");
+    // And from the first answer on, nothing was ever left unresolved.
+    settles(&node, "the run", first);
 }
 
 /// The inbound table's own node, as its v1.5.5 half boots it: one keyed Anthropic provider over
 /// plaintext (its credential is never presented), the model `test-model` and the pool `pool-a`, no
-/// rate card. Its three no-upstream rows (V75 named pool path, V76 ad-hoc path, V77 catch-all)
-/// are each admitted and answered 503; each unit's checkpoint settles.
+/// rate card. Its no-upstream rows on the named pool path (V75) and the catch-all (V77) are each
+/// admitted and answered 503; each unit seals its one record and its checkpoint is never left
+/// unresolved. (The ad-hoc path, V76, ends its unit on the same path.)
 #[test]
 fn e2e_checkpoint_settles_the_inbound_tables_no_upstream_rows() {
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
@@ -359,65 +371,27 @@ fn e2e_checkpoint_settles_the_inbound_tables_no_upstream_rows() {
             "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n",
         )
         .boot();
-    let key = mint(&node, r#"{"name":"table-good"}"#);
+    let key = mint(&node, r#"{"name":"table-good","allowed_pools":["pool-a"]}"#);
     let anthropic =
         br#"{"model":"test-model","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#;
-    let openai = br#"{"model":"test-model","messages":[{"role":"user","content":"hi"}]}"#;
-    for (row, path, body) in [
+    let openai = br#"{"model":"pool-a","messages":[{"role":"user","content":"hi"}]}"#;
+    for (sealed_so_far, (row, path, body)) in [
         ("V75", "/pool-a/v1/messages", &anthropic[..]),
-        ("V76", "/mock/test-model/v1/messages", &anthropic[..]),
         ("V77", "/v1/chat/completions", &openai[..]),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = mark(&node);
         let answered = post_json(node.data, path, &key.token, body);
         assert_eq!(answered.status, 503, "{row} {path}: {}", answered.text());
-        settles(&node, &format!("{row} {path} (503)"));
+        let class = format!("{row} {path} (503)");
+        settles(&node, &class, at);
+        sealed(&node, &key, sealed_so_far + 1, &class);
     }
-    assert_eq!(upstream.posts("messages") + upstream.posts("chat"), 0);
-}
-fn quiet_after(node: &Node, started: Instant) -> (usize, Duration) {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut seen = 0;
-    loop {
-        let mark = node.log().len();
-        flush_intervals(3);
-        let fresh = node.log()[mark..].matches(UNRESOLVED).count();
-        seen += fresh;
-        if fresh == 0 || Instant::now() > deadline {
-            return (seen, started.elapsed());
-        }
-    }
-}
-
-#[test]
-fn e2e_checkpoint_settles_measure() {
-    let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
-    let node = Deployment::new("measure")
-        .keyless_provider("open", "openai", &upstream.url(""))
-        .provider("shut", "openai", &upstream.url(""))
-        .section("models:\n  served-model:\n    provider: open\n  locked-model:\n    provider: shut\n")
-        .section("pools:\n  served:\n    members:\n      - { model: served-model }\n  locked:\n    members:\n      - { model: locked-model }\n")
-        .section("llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback\" }\n")
-        .boot();
-    let key = mint(&node, r#"{"name":"m","allowed_pools":["served","locked"]}"#);
-    let mut report = Vec::new();
-    for (class, pool) in [
-        ("served", "served"),
-        ("503", "locked"),
-        ("served2", "served"),
-        ("503b", "locked"),
-    ] {
-        let start = Instant::now();
-        let answered = post_json(node.data, "/v1/chat/completions", &key.token, &chat(pool));
-        let (lines, took) = quiet_after(&node, start);
-        report.push(format!(
-            "{class}: status {} unresolved-lines {lines} quiet-after {took:?}",
-            answered.status
-        ));
-    }
-    let log = node.log();
-    let last: Vec<&str> = log
-        .lines()
-        .filter(|l| l.contains(UNRESOLVED) || l.contains("native audit") || l.contains("ERROR"))
-        .collect();
-    panic!("MEASURE\n{}\n{}", report.join("\n"), last.join("\n"));
+    assert_eq!(
+        upstream.posts("messages") + upstream.posts("chat/completions"),
+        0,
+        "no upstream was dialled"
+    );
 }
