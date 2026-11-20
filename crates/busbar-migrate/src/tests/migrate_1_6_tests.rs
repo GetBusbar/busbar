@@ -144,8 +144,10 @@ fn a_provider_1_5_5_admitted_ungoverned_gains_the_ungoverned_binding() {
         bindings.at("keys").is_null(),
         "the signed-key verifier needs no binding"
     );
-    assert_eq!(bindings.at("corp").at("*"), &Value::Map(Vec::new()));
-    assert_eq!(bindings.at("sso").at("*"), &Value::Map(Vec::new()));
+    // The added binding keeps 1.5.5's every-pool reach (deny by default, ARCH-DECISIONS §7).
+    let every_pool = value("{allowed_pools: ['*']}");
+    assert_eq!(bindings.at("corp").at("*"), &every_pool);
+    assert_eq!(bindings.at("sso").at("*"), &every_pool);
     assert_eq!(
         bindings.at("sso").at("eng").at("allowed_pools"),
         &value("[fast]"),
