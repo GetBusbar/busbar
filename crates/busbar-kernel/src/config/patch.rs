@@ -86,8 +86,9 @@ section_patch!(
         usage_flush_interval_ms: u64,
         wait_for_commit: bool,
     } removed {
+        // `worker_threads` is read once at start and is not in this patch: a patch naming it is
+        // refused as an unknown field, as 1.5.5's patch (which never had it) refused it.
         rate_sweep_interval,
-        worker_threads,
     } moved {
         // Home: `telemetry.response_headers`. BOOT-TIME (restart-to-apply): `server_timing` is
         // baked into router middleware state, so a live PUT is stored but does not take effect
