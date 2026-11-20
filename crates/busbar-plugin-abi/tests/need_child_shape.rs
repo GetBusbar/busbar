@@ -8,7 +8,7 @@
 #![cfg(feature = "host")]
 
 use busbar_plugin_abi::host_side::driver::{Need, NeedRow, decode_need};
-use busbar_plugin_abi::need::need::NeedErr;
+use busbar_plugin_abi::host_side::needs::NeedErr;
 use busbar_plugin_abi::need::op;
 use busbar_plugin_abi::types::KindCode;
 
