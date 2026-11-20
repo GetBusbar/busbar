@@ -39,10 +39,3 @@ test-support = ["tls"]
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "deny"
 missing_debug_implementations = "deny"
-
-# Effective only when this crate is its own lock root (its committed Cargo.lock): the same pinned forks
-# the core roots patch, so this lock resolves the same AWS-LC sources.
-[patch.crates-io]
-aws-lc-sys = { git = "https://github.com/MattJackson/aws-lc-sys", rev = "3469edb189e0cc2fab40e88f551713a828a5d867" }
-jobserver = { git = "https://github.com/MattJackson/jobserver-rs", rev = "fbe3efc1acc11add04854cc093f97876e439e129" }
-dunce = { git = "https://github.com/MattJackson/dunce", rev = "bb4757b8dffd9bdc619ce1fda1a147bd53e7b29d" }
