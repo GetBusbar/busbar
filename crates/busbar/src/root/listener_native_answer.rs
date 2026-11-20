@@ -71,6 +71,40 @@ pub(super) fn unverified(
     )
 }
 
+/// Core's answer to `refusal`, decided before its caller was verified, on the plane route
+/// `route` of `seat`. Where the route's plane declared it renders every refusal there
+/// (D_REFUSAL_ENVELOPE), the body is the plane's rendering of the row in its dialect, the plane
+/// lent the route's method and path alone; the status, the challenge and the headers the row fixes
+/// stay core's, and a rejected credential is rendered as an absent one, so every unverified caller
+/// of the route is given the same bytes. A route with no envelope, or a plane that cannot render,
+/// gets core's own answer.
+pub(super) fn before_verification(
+    binding: &RequestBinding,
+    refusal: Refusal,
+    challenge: Option<&str>,
+    seat: &PortSeat,
+    route: u32,
+) -> Result<Response, InputError> {
+    let row = refusal.row(false);
+    tracing::debug!(
+        row = row.row,
+        status = row.status,
+        code = row.code,
+        "native request refused"
+    );
+    let core = core_answer::answer(refusal, &row, "", challenge);
+    let head = binding.head();
+    let record = core_answer::record_before_verification(refusal);
+    let answer = match seat
+        .driver
+        .render_unverified(route, &head.method, &head.target, &record)
+    {
+        Some(rendered) => core_answer::in_dialect(core, rendered),
+        None => core,
+    };
+    data::refusal_response(answer.into_items(), &binding.request().storage())
+}
+
 /// What a refusal after verification is rendered with: the route's plane, on the head it was
 /// lent, with the route's credential carriers withheld.
 pub(super) struct Renderer<'a> {
