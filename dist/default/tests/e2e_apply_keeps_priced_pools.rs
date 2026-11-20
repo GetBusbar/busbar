@@ -18,7 +18,9 @@ mod e2e_support;
 
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{self, JsonValueMutTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{
+    self, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Value,
+};
 use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Node, Reply, Scripted};
 use e2e_support::{ADMIN_TOKEN, WAIT};
 
