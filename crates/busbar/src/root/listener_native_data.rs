@@ -1119,10 +1119,9 @@ mod tests {
                 ToClient::Body(b"world".to_vec()),
                 ToClient::End,
             ];
-            let unit =
-                tokio::spawn(
-                    async move { std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await },
-                );
+            let unit = tokio::spawn(async move {
+                std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await
+            });
             let stated = (&mut pipe.head).await.expect("a head");
             let response = pipe.response(stated);
             assert_eq!(
@@ -1216,7 +1215,10 @@ mod tests {
             stalled,
             "the second write waited on the unread body until the unit's own timer"
         );
-        assert_eq!(untaken, 1, "nothing past the window was taken from the unit");
+        assert_eq!(
+            untaken, 1,
+            "nothing past the window was taken from the unit"
+        );
         unit.await.expect("the unit ran to its end");
         drop((response, producer));
     }
