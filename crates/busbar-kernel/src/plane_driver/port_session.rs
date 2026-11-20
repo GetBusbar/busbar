@@ -1481,6 +1481,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     ) -> Result<(Self, Answer), SessionError> {
         let buffered = Buffered::new(effects);
         let declaration = FrozenUsage::of(calls, None, None)?;
+        let usage = SessionUsage::declared(Arc::clone(&declaration.classes));
         let invocation = effects.invocation().cloned();
         let mut once = Once::default();
         let mut answer = Answer::default();
