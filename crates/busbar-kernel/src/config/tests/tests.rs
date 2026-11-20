@@ -156,6 +156,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         telemetry: Default::default(),
         records: Default::default(),
         audit: Default::default(),
+        trust: Default::default(),
     }
 }
 
