@@ -959,6 +959,44 @@ fn breaker_policy(
     )
 }
 
+/// Each catalog destination's lifetime request budget (`models.<m>.max_requests`): one budget per
+/// configured model, shared by that model's destinations in every pool it is a member of (the
+/// budget is lane-global, docs/circuit-breaker.md), as its concurrency slots are. A model with no
+/// cap (`-1`, the default) declares none. A capped route with no sealed destination refuses: a cap
+/// that reaches no destination would serve it uncapped.
+fn lifetime_budgets(
+    catalog: Option<&CatalogSeat>,
+) -> Result<
+    Vec<(
+        busbar_kernel_breaker::DestinationId,
+        Arc<busbar_kernel_breaker::budget::LifetimeBudget>,
+    )>,
+    String,
+> {
+    let Some(catalog) = catalog else {
+        return Ok(Vec::new());
+    };
+    let mut by_model = BTreeMap::<&str, Arc<busbar_kernel_breaker::budget::LifetimeBudget>>::new();
+    let mut budgets = Vec::new();
+    for (pair, target) in catalog.plan.targets() {
+        if target.max_requests < 0 {
+            continue;
+        }
+        let association = catalog
+            .sealed
+            .associations
+            .get(pair)
+            .ok_or("a model's max_requests has no sealed destination to cap")?;
+        let budget = by_model.entry(target.model.as_str()).or_insert_with(|| {
+            Arc::new(busbar_kernel_breaker::budget::LifetimeBudget::limited(
+                target.max_requests,
+            ))
+        });
+        budgets.push((association.destination, Arc::clone(budget)));
+    }
+    Ok(budgets)
+}
+
 /// The seat's egress walk over `table`: its members' needs declared and their anchors sealed, then the walk.
 /// `stated_ceiling_secs`: the session ceiling the seat's plane states (D_SESSION_CEILING_S, `0` = none),
 /// the same value the listener bounds the seat's upgraded sessions by.
