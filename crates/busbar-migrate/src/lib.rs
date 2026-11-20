@@ -900,13 +900,15 @@ struct Chained {
     changes: Vec<Change>,
 }
 
-/// The steps of `ladder` from the source's grammar up to its target, each step from the grammar the
-/// one before it wrote, over the source text in memory, then one stamp of the target (replacing a
-/// stamped start's). The shipped ladder is [`steps::SHIPPED`]; a test runs a longer one.
+/// The steps of `ladder` from the source's grammar ([`version::detect`], the one place a version is
+/// detected) up to its target, each step from the grammar the one before it wrote, over the source
+/// text in memory, then one stamp of the target (replacing a stamped start's). The shipped ladder
+/// is [`steps::SHIPPED`]; a test runs a longer one.
 ///
 /// # Errors
-/// A step's refusal; VERIFY when the ladder holds no step from a grammar on the way, or its steps
-/// do not reach the target.
+/// A step's refusal; UNSUPPORTED in the shape's words when no step reads the source's older shape
+/// (a 1.x config today); VERIFY when the ladder holds no step from a format on the way, or its
+/// steps do not reach the target.
 fn chain(
     ladder: steps::Ladder<'_>,
     path: &Path,
@@ -916,7 +918,8 @@ fn chain(
     overlay: Option<&overlay::Read>,
     report: &mut Vec<String>,
 ) -> Result<Chained, Refusal> {
-    let start = Grammar::Format(from);
+    let detected = version::detect(source, from, facts.env)?;
+    let start = detected.grammar;
     let mut work = steps::Work {
         path,
         facts,
@@ -934,11 +937,10 @@ fn chain(
     let mut at = start;
     let mut taken = 0;
     while at != goal {
-        let step = steps.iter().find(|step| step.from == at).ok_or_else(|| {
-            Refusal::Authored(format!(
-                "this busbar holds no upgrade step from {at}; nothing was written"
-            ))
-        })?;
+        let step = steps
+            .iter()
+            .find(|step| step.from == at)
+            .ok_or_else(|| detected.no_step(at))?;
         taken += 1;
         if taken > steps.len() {
             return Err(Refusal::Authored(format!(
