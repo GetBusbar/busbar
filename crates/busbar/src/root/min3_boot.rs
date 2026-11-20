@@ -3034,6 +3034,31 @@ fn serving_auth_refusal(index: impl std::fmt::Display, name: &str, error: &OpenE
     )
 }
 
+/// `--validate`'s line for a credential judgement (1.6 growth, D_JUDGE_CREDENTIAL): the image's refusal is
+/// BUSBAR config_provider_credential_invalid naming the provider, the style and the reference as the operator wrote
+/// it (`from`, never resolved material), with the image's text verbatim; any other error keeps the binding's
+/// own words.
+fn judged_credential_refusal(
+    provider: &str,
+    style: &str,
+    from: &str,
+    binding: &str,
+    error: &OpenError,
+) -> String {
+    match error {
+        OpenError::Config { text, .. } => {
+            busbar_kernel::diagnostics::coded::config_provider_credential_invalid(format_args!(
+                "provider '{provider}' {style} credential (from {from}) is invalid: {text}"
+            ))
+            .to_string()
+        }
+        _ => format!(
+            "provider '{provider}' {style} binding `auth.{binding}` was refused: {}",
+            super::boot::walk::OpenText(error)
+        ),
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/min3_boot.rs"]
 mod tests;
@@ -3375,12 +3400,35 @@ impl ValidateOpened {
                 public_url: None,
                 caller_upstreams: &[],
             };
+            let described = cfg.grammar().map_or_else(
+                |_| provider.api_key.describe(),
+                |grammar| shorthand_of(&grammar.sugars, &provider.api_key),
+            );
+            let refs = self.prefix.refs();
+            // 1.6 growth (D_JUDGE_CREDENTIAL): an image that states the judgement for this style judges the
+            // resolved credential in its pure DRY_RUN check; its refusal is the provider's credential refusal.
+            // An image that states none is not called, and its `open` below judges what it judges.
+            if let Err(error) = self
+                .built
+                .registry
+                .judge_credential(&spec, &implicit.style, &refs)
+                .await
+            {
+                refusals.push(judged_credential_refusal(
+                    name,
+                    &implicit.style,
+                    &described,
+                    &implicit.name,
+                    &error,
+                ));
+                continue;
+            }
             let needs = self.built.bootstrap_needs_for(Arc::clone(&self.prefix));
             let opened = match self.built.registry.reserve(&spec) {
                 Ok(prepared) => {
                     self.built
                         .registry
-                        .open_auth_reserved(prepared, &needs, &self.prefix.refs())
+                        .open_auth_reserved(prepared, &needs, &refs)
                         .await
                 }
                 Err(error) => Err(error),
@@ -3388,10 +3436,6 @@ impl ValidateOpened {
             let Err(error) = opened else {
                 continue;
             };
-            let described = cfg.grammar().map_or_else(
-                |_| provider.api_key.describe(),
-                |grammar| shorthand_of(&grammar.sugars, &provider.api_key),
-            );
             refusals.push(match &error {
                 OpenError::Config { text, .. } | OpenError::Failed { text, .. }
                     if text.starts_with("credential: ") =>
