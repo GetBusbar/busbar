@@ -137,6 +137,19 @@ impl DialectWords {
     /// of them, naming both images and the word; nothing of `plane` is recorded then. A word one
     /// image repeats never reaches here: its describe is refused (`DescribeInvalid`).
     pub fn admit(&mut self, plane: &DescribedPlane<'_>) -> Result<(), String> {
+        let taken = plane.dialects.iter().find_map(|word| {
+            self.declared
+                .iter()
+                .find(|(declared, _)| **declared == **word)
+        });
+        if let Some((word, first)) = taken {
+            return Err(format!(
+                "CONFIG: admitted planes `{first}` and `{second}` both declare the dialect `{word}`; \
+                 a provider's `protocol` names exactly one plane, so a dialect word may be declared \
+                 by one admitted plane only",
+                second = plane.instance,
+            ));
+        }
         self.declared.extend(
             (plane.dialects.iter()).map(|word| (Box::from(*word), Box::from(plane.instance))),
         );
