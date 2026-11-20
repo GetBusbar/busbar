@@ -1855,7 +1855,7 @@
         "type": "object"
       },
       "BuildInfo": {
-        "description": "The compiled-in feature proof (`InfoView.build`): what this binary links, read from the binary,\nnever from configuration, so a smaller build provably shows a smaller surface. No LLM content.",
+        "description": "The compiled-in feature proof (`InfoView.build`): what this binary links, read from the binary,\nnever from configuration, so a smaller build provably shows a smaller surface. No request content.",
         "properties": {
           "auth_modules": {
             "description": "Auth modules baked into this binary: the built-in `keys` module, then every linked auth\nrow that declares itself an inbound auth-chain module.",
@@ -1903,7 +1903,7 @@
         "type": "object"
       },
       "ClassUsage": {
-        "description": "One plane-declared class's consumption on a usage row: its raw count and its cost.\n\nNEW IN 1.6.0 (1.5.5's usage rows carried the token split alone, and 1.5.5 served no plane that\ndeclares a class of its own): ledgered by the FLIP-A2A ruling. `cost` is in the same MICRO-units\nas [`UsageBreakdown::spend_micros`], priced by the same card in force at the row's instant, and is\npart of that row's `spend_micros`, never added to it a second time.",
+        "description": "One plane-declared class's consumption on a usage row: its raw count and its cost.\n\nNEW IN 1.6.0 (1.5.5's usage rows carried the token split alone, and 1.5.5 served no plane that\ndeclares a class of its own): carried on every row that ledgers one. `cost` is in the same MICRO-units\nas [`UsageBreakdown::spend_micros`], priced by the same card in force at the row's instant, and is\npart of that row's `spend_micros`, never added to it a second time.",
         "properties": {
           "cost": {
             "description": "What the card in force priced that count at, in micro-units (1e-6 of the cost unit), as a\nJSON integer truncated toward zero from this class's own exact sum.",
@@ -3679,9 +3679,17 @@
               "null"
             ]
           },
+          "issue": {
+            "default": [],
+            "description": "Issued credential kinds to ALSO mint beside the token: each entry names the issued kind an\nadmitted auth plugin declares (its `D_ISSUED_KIND`), minted to that plugin's declared shape.\nA mint issues at most one. Each issued credential is returned ONCE in the answer's `issued`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "issue_aws_credential": {
             "default": false,
-            "description": "When true, ALSO issue an AWS-style access-key-id + secret access key (the MinIO/S3-compatible\nmodel) so a Bedrock-SDK client can authenticate via inbound SigV4. Both are returned ONCE.",
+            "description": "The 1.5.5 spelling of `issue` (it named the one issued kind the deployment admits, answered\nunder 1.5.5's own field names). Kept so a 1.5.5 client keeps working until the declaring\nauth plugin states its legacy spelling through the interface (NEEDS row, ARCH-E14).",
             "type": "boolean"
           },
           "labels": {
@@ -3710,7 +3718,7 @@
         "type": "object"
       },
       "CreatedKeyView": {
-        "description": "`POST /keys` (mint): the key metadata plus the ONCE-shown signed token, and (when an AWS SigV4\ncredential was requested) the AccessKeyId + secret access key. The AWS fields are absent on a\nbearer-only mint.",
+        "description": "`POST /keys` (mint): the key metadata plus the ONCE-shown signed token, and (when the mint named\n`issue`) each issued credential. The issued fields are absent on a token-only mint.",
         "properties": {
           "admin": {
             "anyOf": [
@@ -3733,14 +3741,14 @@
             ]
           },
           "aws_access_key_id": {
-            "description": "AWS AccessKeyId (present only when `issue_aws_credential` was set). Not secret.",
+            "description": "1.5.5 spelling of `issued[0].public_id`, present only when the mint used the 1.5.5 request\nspelling. Not secret.",
             "type": [
               "string",
               "null"
             ]
           },
           "aws_secret_access_key": {
-            "description": "AWS SigV4 secret access key, shown once (present only with an AWS credential).",
+            "description": "1.5.5 spelling of `issued[0].secret`, shown once, present only beside `aws_access_key_id`.",
             "type": [
               "string",
               "null"
@@ -3818,6 +3826,32 @@
               "string",
               "null"
             ]
+          },
+          "issued": {
+            "description": "The credentials issued beside the token when the mint named `issue`: one entry per issued\nkind, its secret shown ONCE. Absent on a token-only mint.",
+            "items": {
+              "properties": {
+                "kind": {
+                  "description": "The issued kind (the declaring auth plugin's D_ISSUED_KIND).",
+                  "type": "string"
+                },
+                "public_id": {
+                  "description": "The credential's public id. Not secret.",
+                  "type": "string"
+                },
+                "secret": {
+                  "description": "The credential's secret, shown exactly once.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "public_id",
+                "secret"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           },
           "labels": {
             "additionalProperties": {
@@ -4620,7 +4654,7 @@
         "type": "object"
       },
       "HookHealthView": {
-        "description": "The live health of one hook's transport (`GET /api/v1/admin/hooks/{name}/health`). Checks\nwhether the hook resolves to a LOADED `kind: hook` plugin in the process's plugin registry;\nthis is a plugin-LOAD status check, not a network reachability probe: it never opens a\nconnection, and it cannot tell you whether a `kind: hook` plugin's own configured external\nendpoint (e.g. `busbar-webrequest-hook`'s `settings.url`) is actually reachable, only that the\nplugin itself is loaded. Never fires the hook. Additive-only.",
+        "description": "The live health of one hook's transport (`GET /api/v1/admin/hooks/{name}/health`). Checks\nwhether the hook resolves to a LOADED `kind: hook` plugin in the process's plugin registry;\nthis is a plugin-LOAD status check, not a network reachability probe: it never opens a\nconnection, and it cannot tell you whether a `kind: hook` plugin's own configured external\nendpoint (a URL in the plugin's settings) is actually reachable, only that the\nplugin itself is loaded. Never fires the hook. Additive-only.",
         "properties": {
           "detail": {
             "description": "A short human note on the resolution (why `false`, or the resolved plugin's kind). Never a\nsecret.",
@@ -7497,7 +7531,7 @@
         "type": "object"
       },
       "PluginView": {
-        "description": "One plugin in the plugin catalog (`GET /api/v1/admin/plugins?type=`). A plugin is either\nCOMPILED-IN (baked into the binary, feature-gated, provably removable via `--no-default-features`)\nor a signed DYNAMIC-LIBRARY plugin (a loadable `.so`/`.dll`/`.dylib`, dlopen'd over the signed\nplugin ABI; this covers `auth`, `hooks`, and `store` plugin kinds alike as of 1.5.0; the\nretired 1.4.x socket/webhook \"external\" transport is gone). `active` is `Some(true/false)`\nwhere activation is tracked (auth modules: in the chain?; hook plugins: configured = true;\ndynamic store: the configured `store.module`) and `None` where it is a per-pool concern not\nsummarized here (compiled-in ranking policies). Additive-only.",
+        "description": "One plugin in the plugin catalog (`GET /api/v1/admin/plugins?type=`). A plugin is either\nCOMPILED-IN (baked into the binary, feature-gated, provably removable via `--no-default-features`)\nor a signed DYNAMIC-LIBRARY plugin (a loadable `.so`/`.dll`/`.dylib`, dlopen'd over the signed\nplugin ABI; this covers `auth`, `hooks`, and `store` plugin kinds alike as of 1.5.0; the\nretired 1.4.x socket/webhook \"external\" transport is gone). `active` is `Some(true/false)`\nwhere activation is tracked (auth modules: in the chain?; hook plugins: configured = true;\ndynamic store: the configured `store.module`) and `None` where it is a per-member-group concern not\nsummarized here (compiled-in routing policies). Additive-only.",
         "properties": {
           "active": {
             "description": "Whether the plugin is currently active, where tracked; `None` when activation is not summarized\nat this level.",
