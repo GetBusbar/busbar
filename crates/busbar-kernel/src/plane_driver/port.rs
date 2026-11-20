@@ -1953,16 +1953,42 @@ mod forward_span {
         }
     }
 
-    /// A plane with one public route that states no entry span; it refuses every request, which
-    /// it renders.
-    struct Unnamed {
+    /// A plane with one public route, the entry span it states for it (if any) and the fact keys
+    /// it declares; it refuses every request, which it renders.
+    struct Stub {
         routes: [RouteInfo; 1],
+        span: Option<Box<str>>,
+        fact_keys: Vec<(u32, u32, Box<str>)>,
     }
 
-    impl PlanePort for Unnamed {
+    impl Stub {
+        fn on(pattern: &str) -> Self {
+            Self {
+                routes: [RouteInfo {
+                    route: 1,
+                    methods: 1,
+                    flags: 0,
+                    auth: AUTH_PUBLIC,
+                    pattern: pattern.into(),
+                    cred_header: None,
+                    resource_kinds: Default::default(),
+                }],
+                span: None,
+                fact_keys: Vec::new(),
+            }
+        }
+    }
+
+    impl PlanePort for Stub {
         fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
             use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
             Some((SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, ""))
+        }
+        fn route_span(&self, route: u32) -> Option<&str> {
+            (route == 1).then_some(self.span.as_deref()).flatten()
+        }
+        fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+            &self.fact_keys
         }
         fn routes(&self) -> &[RouteInfo] {
             &self.routes
@@ -2073,8 +2099,12 @@ mod forward_span {
         }
     }
 
-    /// One closed span: its name, its parent's name, and its recorded fields.
-    type Closed = (String, Option<String>, Fields);
+    /// One closed span: its name, its parent's name, its recorded fields and the names of every
+    /// field its callsite declares.
+    type Closed = (String, Option<String>, Fields, Vec<String>);
+
+    /// The field names a span's callsite declares, kept as the span opens.
+    struct Declared(Vec<String>);
 
     /// Every span closed while the layer was the default, in close order.
     #[derive(Clone, Default)]
@@ -2089,7 +2119,18 @@ mod forward_span {
         ) {
             let mut fields = Fields::new();
             attrs.record(&mut Values(&mut fields));
-            ctx.span(id).unwrap().extensions_mut().insert(fields);
+            let declared = Declared(
+                attrs
+                    .metadata()
+                    .fields()
+                    .iter()
+                    .map(|field| field.name().to_string())
+                    .collect(),
+            );
+            let span = ctx.span(id).unwrap();
+            let mut ext = span.extensions_mut();
+            ext.insert(fields);
+            ext.insert(declared);
         }
 
         fn on_record(
@@ -2105,17 +2146,19 @@ mod forward_span {
 
         fn on_close(&self, id: tracing::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
             let span = ctx.span(&id).unwrap();
+            let ext = span.extensions();
             self.0.lock().unwrap().push((
                 span.name().into(),
                 span.parent().map(|parent| parent.name().into()),
-                span.extensions().get::<Fields>().unwrap().clone(),
+                ext.get::<Fields>().unwrap().clone(),
+                ext.get::<Declared>().unwrap().0.clone(),
             ));
         }
     }
 
-    /// Serves one public request (`request_id` 7) on route 1 of `plane` with `seen` the default
-    /// subscriber, on one current-thread core as the data listener runs it.
-    fn serve_seen(plane: Arc<dyn PlanePort>, seen: &Seen) {
+    /// Serves one public request (`request_id` 7) to `path` on route 1 of `plane` with `seen` the
+    /// default subscriber, on one current-thread core as the data listener runs it.
+    fn serve_seen(plane: Arc<dyn PlanePort>, path: &str, seen: &Seen) {
         let driver = PortDriver::new(
             plane,
             Arc::new(KernelServices::new()),
@@ -2133,7 +2176,7 @@ mod forward_span {
             http: HttpIn::new(
                 HttpHead::Text {
                     method: "POST".into(),
-                    path: "/forward".into(),
+                    path: path.into(),
                     query: String::new(),
                     headers: Vec::new(),
                 },
@@ -2163,32 +2206,24 @@ mod forward_span {
         });
     }
 
+    /// The closed spans named `name`.
+    fn named<'a>(closed: &'a [Closed], name: &str) -> Vec<&'a Closed> {
+        closed.iter().filter(|(n, ..)| n == name).collect()
+    }
+
     #[test]
     fn a_route_with_no_span_opens_forward_alone() {
-        let plane = Arc::new(Unnamed {
-            routes: [RouteInfo {
-                route: 1,
-                methods: 1,
-                flags: 0,
-                auth: AUTH_PUBLIC,
-                pattern: "/forward".into(),
-                cred_header: None,
-                resource_kinds: Default::default(),
-            }],
-        });
+        let plane = Arc::new(Stub::on("/forward"));
         let seen = Seen::default();
-        serve_seen(plane, &seen);
+        serve_seen(plane, "/forward", &seen);
         let closed = seen.0.lock().unwrap();
-        let forward: Vec<&Closed> = closed
-            .iter()
-            .filter(|(name, ..)| name == "forward")
-            .collect();
+        let forward = named(&closed, "forward");
         assert_eq!(
             forward.len(),
             1,
             "one forward span per dispatched session: {closed:?}"
         );
-        let (_, parent, fields) = forward[0];
+        let (_, parent, fields, _) = forward[0];
         assert_eq!(
             *parent, None,
             "a route that states no entry span opens forward as the root"
@@ -2198,6 +2233,57 @@ mod forward_span {
             fields.get("pool"),
             None,
             "a session that walked no pool records none"
+        );
+    }
+
+    /// PROOF-093-F row 388 (DESIGN-REFINE section 14): a route that states D_ROUTE_SPAN opens that
+    /// span around its arrival, its fields the route pattern's placeholders filled from the matched
+    /// path; the unit's `forward` opens beneath it and declares a field per FK_LABEL fact the
+    /// plane declared (an unlabelled fact key is not one).
+    #[test]
+    fn an_arrival_opens_its_claims_span_with_the_units_forward_span_beneath_it() {
+        use busbar_plugin_abi::plane::{FK_LABEL, FK_TEXT};
+        let mut stub = Stub::on("/{pool}/v1/messages");
+        stub.span = Some("named".into());
+        stub.fact_keys = vec![
+            (0x300, FK_TEXT | FK_LABEL, "ingress".into()),
+            (0x301, FK_TEXT, "unlabelled".into()),
+        ];
+        let seen = Seen::default();
+        serve_seen(Arc::new(stub), "/p1/v1/messages", &seen);
+        let closed = seen.0.lock().unwrap();
+        let entry = named(&closed, "named");
+        assert_eq!(entry.len(), 1, "one entry span per arrival: {closed:?}");
+        let (_, parent, fields, declared) = entry[0];
+        assert_eq!(*parent, None, "the entry span is the arrival's root");
+        assert_eq!(
+            declared,
+            &["pool"],
+            "its fields are the pattern's placeholders"
+        );
+        assert_eq!(
+            fields.get("pool").map(String::as_str),
+            Some("p1"),
+            "filled from the matched path"
+        );
+        let forward = named(&closed, "forward");
+        assert_eq!(forward.len(), 1, "one forward span: {closed:?}");
+        let (_, parent, fields, declared) = forward[0];
+        assert_eq!(
+            parent.as_deref(),
+            Some("named"),
+            "forward opens beneath the arrival's entry span"
+        );
+        assert_eq!(fields.get("request_id").map(String::as_str), Some("7"));
+        assert_eq!(
+            fields.get("pool"),
+            None,
+            "forward's pool is the walked member group, never the path's word"
+        );
+        assert_eq!(
+            declared,
+            &["pool", "request_id", "ingress"],
+            "core's two fields, then one per declared label fact"
         );
     }
 }
