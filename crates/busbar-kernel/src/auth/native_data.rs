@@ -943,6 +943,7 @@ pub fn withheld_carriers(chain: &NativeChain, cred_header: Option<&str>) -> Arc<
     let mut carriers: Vec<Box<str>> = Vec::new();
     for name in std::iter::once("authorization")
         .chain(chain.carriers())
+        .chain(chain.key_carriers())
         .chain(cred_header)
     {
         if !carriers
