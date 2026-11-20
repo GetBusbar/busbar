@@ -16,9 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const TICKET_RECORD_KIND: &str = "ticket";
 pub const TICKET_SPENT_KIND: &str = "ticket-spent";
-const OWNER: &str = "@kernel.tickets";
-const EXPIRY_SCHEMA: &str = "ticket-expiry";
-fn expiry_key(id: &str, expiry: u64) -> Vec<u8> {
+pub(crate) const OWNER: &str = "@kernel.tickets";
+pub(crate) const EXPIRY_SCHEMA: &str = "ticket-expiry";
+pub(crate) fn expiry_key(id: &str, expiry: u64) -> Vec<u8> {
     crate::cold::governance::state::tickets_expiry_key(id, expiry)
 }
 
@@ -106,7 +106,7 @@ fn ticket_id() -> Result<String, TicketRefusal> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LegacyTicketError;
-fn valid_ticket_id(id: &str) -> bool {
+pub(crate) fn valid_ticket_id(id: &str) -> bool {
     id.len() == 32
         && id
             .bytes()
@@ -149,48 +149,6 @@ pub(crate) fn legacy_ticket_token(
     .map_err(|_| LegacyTicketError)?;
     // A spent marker is the record encoding with no body: the one encoder builds it.
     Ok((address, encoded_record(expires_at, b"")))
-}
-pub(crate) fn legacy_ticket_expiry(
-    id: &str,
-    expires_at: u64,
-) -> Result<(busbar_contract::persistence::Address, Secret<Vec<u8>>), LegacyTicketError> {
-    if !valid_ticket_id(id) {
-        return Err(LegacyTicketError);
-    }
-    Ok((
-        crate::persistence::scoped::migration_address(
-            true,
-            OWNER,
-            EXPIRY_SCHEMA,
-            &expiry_key(id, expires_at),
-        )
-        .map_err(|_| LegacyTicketError)?,
-        Secret::new(vec![1]),
-    ))
-}
-pub(crate) fn legacy_ticket_authorizes(address: &busbar_contract::persistence::Address) -> bool {
-    let Some(id) = address
-        .key
-        .get(address.key.len().saturating_sub(32)..)
-        .and_then(|id| std::str::from_utf8(id).ok())
-        .filter(|id| valid_ticket_id(id))
-    else {
-        return false;
-    };
-    if let Some(suffix) = address.key.get(address.key.len().saturating_sub(40)..) {
-        if suffix.len() == 40 && suffix[8..] == *id.as_bytes() {
-            let expiry = u64::from_be_bytes(suffix[..8].try_into().expect("eight byte expiry"));
-            if legacy_ticket_expiry(id, expiry).is_ok_and(|(expected, _)| expected == *address) {
-                return true;
-            }
-        }
-    }
-    [TICKET_RECORD_KIND, TICKET_SPENT_KIND]
-        .iter()
-        .any(|schema| {
-            crate::persistence::scoped::migration_address(true, OWNER, schema, id.as_bytes())
-                .is_ok_and(|expected| expected == *address)
-        })
 }
 
 /// A ticket's identity: its 32 lowercase hex digits, held inline.
@@ -708,33 +666,29 @@ impl GovState {
     /// Drive retained immutable ticket attempts without admitting a credential.
     /// Root may call this during maintenance/drain, including after expiry.
     pub async fn settle_ticket_operations(&self) -> usize {
-        let pending = crate::off_path::governance::state::tickets_pending_snapshot(
-            &*self
-                .ticket_operations
-                .pending
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()),
-        );
-        let mut settled = 0;
-        for (_, operation) in pending {
-            let Ok(_running) = operation.runner.enter(false).await else {
-                continue;
-            };
-            if matches!(
-                self.ticket_attempt(&operation).await,
-                Some(
-                    Outcome::Applied
-                        | Outcome::ConditionConflict
-                        | Outcome::OpIdConflict
-                        | Outcome::NoEffect(_)
-                )
-            ) {
-                operation.delivered.store(true, Ordering::Release);
-                self.forget_ticket_operation(&operation);
-                settled += 1;
-            }
-        }
-        settled
+        crate::off_path::governance::state::tickets_settle(
+            &self.ticket_operations.pending,
+            |operation| async move {
+                let Ok(_running) = operation.runner.enter(false).await else {
+                    return false;
+                };
+                if matches!(
+                    self.ticket_attempt(&operation).await,
+                    Some(
+                        Outcome::Applied
+                            | Outcome::ConditionConflict
+                            | Outcome::OpIdConflict
+                            | Outcome::NoEffect(_)
+                    )
+                ) {
+                    operation.delivered.store(true, Ordering::Release);
+                    self.forget_ticket_operation(&operation);
+                    return true;
+                }
+                false
+            },
+        )
+        .await
     }
     /// Verify, prepare and redeem one ticket in a single call (tests only; a request carries
     /// its auth point's verified ticket to the final gate instead).

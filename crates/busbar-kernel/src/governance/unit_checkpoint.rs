@@ -66,12 +66,13 @@ pub struct UnitTarget {
 /// they always were, so the stored bytes do not change. The last checkpoint holding them
 /// releases them.
 #[derive(Clone, PartialEq, Eq)]
-pub struct AuditFacts(Arc<[u8]>);
+pub struct AuditFacts(Arc<Vec<u8>>);
 
 impl From<Vec<u8>> for AuditFacts {
-    /// Moves the capture into the one shared allocation; every later copy of a checkpoint shares it.
+    /// Moves the capture into the one shared allocation (its bytes are not copied); every later
+    /// copy of a checkpoint shares it.
     fn from(bytes: Vec<u8>) -> Self {
-        Self(Arc::from(bytes))
+        Self(Arc::new(bytes))
     }
 }
 
