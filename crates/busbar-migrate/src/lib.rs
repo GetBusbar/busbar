@@ -45,6 +45,7 @@ mod lock;
 mod migrate_1_6;
 mod moves;
 pub use moves::{Adopted, GroupPaths, KeysCarriers, LegacyPlane, Moves};
+#[cfg(test)]
 mod ops;
 mod outbound_1_6;
 pub use outbound_1_6::{carried_provider_audit, CARRIED_PROVIDER_REASON};
