@@ -259,7 +259,7 @@ pub trait Kind: sealed::Kind + 'static {
 
 /// The kind markers: the list of kind codes, and the only place this crate names a kind.
 pub mod kind {
-    use super::{sealed, Kind, KindCode};
+    use super::{Kind, KindCode, sealed};
 
     pub struct Store;
     impl sealed::Kind for Store {}

@@ -2443,7 +2443,7 @@ pub(super) async fn finish_with_store(
                 .ok_or("CONFIG: settlement image has no describe")?;
             if instance.kind == KindCode::Plane {
                 plane_checks.push((
-                    instance.name.clone(),
+                    section_key(&described, &instance.name),
                     described.registration_paths().map(str::to_owned).collect(),
                 ));
             }
@@ -2556,7 +2556,7 @@ pub(super) async fn finish_with_store(
             .ok_or("CONFIG: normalization image has no describe")?;
         if instance.kind == KindCode::Plane {
             plane_checks.push((
-                instance.name.clone(),
+                section_key(&described, &instance.name),
                 described.registration_paths().map(str::to_owned).collect(),
             ));
         }
@@ -2854,6 +2854,19 @@ pub(crate) mod transports;
 
 #[path = "min3_settled.rs"]
 mod settlement;
+
+/// The top-level key plane instance `instance`'s block is written under: the root term its describe
+/// states, by core's one rule ([`busbar_kernel::config::recognizer::section_key`]).
+fn section_key(described: &busbar_plugin_loader::instance::Described, instance: &str) -> String {
+    let root_term = described
+        .plane_describe()
+        .and_then(|describe| describe.root_term);
+    busbar_kernel::config::recognizer::section_key(root_term.as_deref(), instance).to_owned()
+}
+
+#[cfg(test)]
+#[path = "tests/min3_settled_root_term.rs"]
+mod settled_root_term_tests;
 
 /// LEGACY-KEYFILE-MARKER r2 §5/§6 at step 5, for an auth instance the plan marked: each marked slot's
 /// original reference is resolved in memory (never logged), the leak guard and B-S2 run over the

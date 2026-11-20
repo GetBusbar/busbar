@@ -4,8 +4,11 @@
 //! DESIGN-REFINE G2: a plane's settled block is written back under its section key (the root term
 //! it states), never under its instance name, which is no configuration key.
 
-use super::*;
+use super::settlement::answer;
+use super::Configured;
 use busbar_contract::secure::SecureVec;
+use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_loader::instance::{Described, Settled};
 
 fn plane(items: Vec<(u16, Vec<u8>)>) -> (Configured, Described) {
     let instance = Configured {

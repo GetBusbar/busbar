@@ -295,6 +295,23 @@ impl Images {
         )
     }
 
+    /// 1.6 growth (E01, D_STYLE_SCHEMA): the JSON Schema of one outbound style's binding settings, as the admitted
+    /// auth image `identity` declared it (checked at `add`); `None` when it declared none or the pair is unknown.
+    /// Core forwards a binding's settings keys from this schema, never from a style table of its own.
+    pub fn style_schema(&self, identity: &str, style: &str) -> Option<&str> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.described.kind == KindCode::Auth && &*e.identity == identity)?;
+        entry
+            .described
+            .items
+            .iter()
+            .filter(|(t, _)| *t == busbar_plugin_abi::auth::tag::D_STYLE_SCHEMA)
+            .filter_map(|(_, b)| crate::chains::style_schema_of(b))
+            .find_map(|(word, schema)| (word == style).then_some(schema))
+    }
+
     /// Round 22: the D_STYLE_FLAGS mask (`auth::STYLE_*`) an admitted auth image declared for one of its styles
     /// (decoded at `add`; 0 when it declared none or the pair is unknown). Read only by K6 when it resolves a
     /// binding's credential mode and O_SCOPE (§12.18 "credential mode").
@@ -700,6 +717,11 @@ impl Registry {
             KindCode::Auth,
             busbar_plugin_abi::auth::tag::D_OUTBOUND_STYLE,
         )
+    }
+
+    /// 1.6 growth (E01, D_STYLE_SCHEMA): see [`Images::style_schema`].
+    pub fn style_schema(&self, identity: &str, style: &str) -> Option<&str> {
+        self.images.style_schema(identity, style)
     }
 
     /// Round 22: the D_STYLE_FLAGS mask (`auth::STYLE_*`) an admitted auth image declared for one of its styles

@@ -33,7 +33,7 @@ fn card(version: &str) -> Value {
 fn boot(agent: &Scripted) -> Node {
     Deployment::new("trust-book-boot")
         .section(&format!(
-            "a2a:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
+            "agents:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
              format: 2\n  agents:\n    {AGENT}:\n      url: \"{}\"\n      pin: unpinned\n      \
              allow_private: true\n",
             agent.url("/a2a")

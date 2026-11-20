@@ -267,3 +267,61 @@ fn no_login_methods_build_empty() {
     let methods = login(&AuthCfg::default_none()).expect("no methods build");
     assert!(methods.methods.is_empty());
 }
+
+/// NATIVE-AUTH-BOOT: a provider whose module a native (MIN-3) auth image answers, with no
+/// `browser_login` block (a route verifier such as a webhook signer bound by
+/// `<plane>.routes.<r>.auth_instances`), asks for no hosted login: it is no login method, so the
+/// build does not refuse it; its instance is the root's native chain's.
+#[test]
+fn a_native_provider_without_browser_login_is_no_login_method() {
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        native_auth: Some(|module| module == "native-op"),
+        ..Default::default()
+    });
+    let mut cfg = AuthCfg::default_none();
+    cfg.methods.insert(
+        "signer".into(),
+        AuthMethodCfg {
+            module: "native-op".into(),
+            browser_login: None,
+            settings: Default::default(),
+        },
+    );
+    let methods = match login(&cfg) {
+        Ok(methods) => methods,
+        Err(refusal) => panic!("a native verifier-only provider refused boot: {refusal}"),
+    };
+    assert!(methods.methods.is_empty());
+}
+
+/// NATIVE-AUTH-BOOT: a native image's provider that asks for hosted login (`browser_login`) is
+/// still refused: no hosted login is served for it, and the ask is never dropped silently.
+#[test]
+fn a_native_provider_asking_for_hosted_login_is_refused() {
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        native_auth: Some(|module| module == "native-op"),
+        ..Default::default()
+    });
+    let mut cfg = AuthCfg::default_none();
+    cfg.methods.insert(
+        "corp-sso".into(),
+        AuthMethodCfg {
+            module: "native-op".into(),
+            browser_login: Some(crate::config::BrowserLoginCfg {
+                client_secret: None,
+                client_id: Some("busbar".into()),
+                max_failures: None,
+                failure_window: None,
+            }),
+            settings: Default::default(),
+        },
+    );
+    let Err(refusal) = login(&cfg) else {
+        panic!("a native provider's hosted-login ask built with no hosted login served");
+    };
+    assert_eq!(
+        refusal,
+        "identity-providers.corp-sso.browser_login: hosted login is not served for the native \
+         `kind: auth` image 'native-op'; remove `browser_login` to use 'corp-sso' as a verifier only"
+    );
+}

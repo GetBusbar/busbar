@@ -534,13 +534,15 @@ fn settle_routes(
             };
             match held {
                 Some(held) if held == value => {}
-                Some(_) => return Err(refuse(
-                    index,
-                    &format!(
+                Some(_) => {
+                    return Err(refuse(
+                        index,
+                        &format!(
                         "the settled settings change `routes.{id}.{member}`, which the operator \
                              wrote; a plane never changes or removes an audience"
                     ),
-                )),
+                    ))
+                }
                 None => {
                     let route = match at {
                         Some(at) => &mut routes[at].1,

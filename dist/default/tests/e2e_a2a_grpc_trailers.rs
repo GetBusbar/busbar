@@ -31,7 +31,7 @@ const EMPTY_MESSAGE: [u8; 5] = [0, 0, 0, 0, 0];
 fn boot(tag: &str) -> Node {
     Deployment::new(tag)
         .section(&format!(
-            "a2a:\n  format: 2\n  agents:\n    {AGENT}:\n      \
+            "agents:\n  format: 2\n  agents:\n    {AGENT}:\n      \
              url: \"http://127.0.0.1:{}/a2a\"\n      pin: unpinned\n",
             closed_port()
         ))

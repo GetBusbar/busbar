@@ -268,7 +268,7 @@ auth:
   role_bindings:
     keys:
       "*": {binding}
-mcp:
+tools:
   format: 2
   resource:
     authorization_servers: ["http://127.0.0.1:{admin}"]

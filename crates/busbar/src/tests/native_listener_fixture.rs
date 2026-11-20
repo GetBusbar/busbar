@@ -17,8 +17,9 @@
 //! - the transport: the carrier the build assigns (`LINKED_CARRIERS`), opened by `finish` through
 //!   the admitted registry; the source names no plugin;
 //! - the money book: the `NodeBook` the Store binds (rate-card history, usage recovery, journal,
-//!   response intents), bound to the fixture's own `Node`, which every unit posts to and the
-//!   served seats bill through;
+//!   response intents), bound to the process `Node` (`plane_node::node`), which every unit posts
+//!   to, the served seats bill through and the GovState hands its fee captures to; each fixture
+//!   test runs alone in its own process, as a deployment boots once per process;
 //! - the auth: the deployment's own `auth:` chain, opened by `finish`; the admin chain is the
 //!   native admin authority over Store-backed credential owners.
 //!
@@ -141,7 +142,7 @@ impl NativeFixture {
 }
 
 /// The served seats of `native`, their billing and the node's posting site, composed over the
-/// fixture's own `node` as a serving generation composes them (`min3_candidate::native_served`;
+/// process `node` as a serving generation composes them (`min3_candidate::native_served`;
 /// the initial boot's `serve::compose_native` is the same over the process node).
 fn served_over(
     native: &Arc<root::min3_boot::Booted>,
@@ -316,6 +317,14 @@ where
     };
     let (cfg, catalogs) = resolve();
     let guard = root::connector::dest_judge(&cfg).guard().clone();
+    // The boot's one request admission (`limits.max_inbound_concurrent`): the process node's
+    // terminal book is funded from it before any plane, book or listener exists, and the
+    // listener admits under it, as at boot. The node is the process's own (`plane_node::node`):
+    // every GovState the root builds hands its fee captures to it (`fee_debt_owner`), and the
+    // native dial charges its account; this process boots this one deployment ([`in_own_process`]).
+    let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
+    let node = root::plane_node::node();
+    node.rebind_terminal_storage(&budget);
 
     let (bootstrap, startup) = root::min3_boot::prepare_bootstrap(
         tokio::runtime::Handle::current(),
@@ -375,11 +384,6 @@ where
         .await
         .expect("confirm the fixture's limits");
 
-    // The boot's one request admission (`limits.max_inbound_concurrent`): the node's terminal book
-    // is funded from it before anything enters, and the listener admits under it, as at boot.
-    let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
-    let node = Arc::new(root::plane_node::Node::new());
-    node.rebind_terminal_storage(&budget);
     node.bind_book(Arc::clone(&book.durability));
     // The node receives the original signed pages before any native admission, as at boot.
     node.bind_native_notary()

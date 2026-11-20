@@ -118,8 +118,10 @@ fn validate_rejects_an_empty_canonical_file_secret_ref() {
         make_provider, make_root_cfg, proto_a, validate,
     };
     use std::collections::HashMap;
-    // Bind the linked operator: the fixture's default admin chain resolves, so validate reaches the provider
-    // credential instead of stopping at the missing admin credential (BUSBAR-3115).
+    // Bind the linked operator (judged from the claims the root install publishes, so install first): the
+    // fixture's default admin chain resolves, so validate reaches the provider credential instead of
+    // stopping at the missing admin credential (BUSBAR-3115).
+    crate::dist_root_install::install();
     busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
     let empty_file: config::SecretRef =
         busbar_contract::yaml::from_str("{ module: file, settings: { path: \"\" } }")

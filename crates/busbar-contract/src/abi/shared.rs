@@ -106,7 +106,6 @@ pub struct WireField {
 
 /// Every closed vocabulary a slot or the row carries crosses as a byte, `0` = absent where the
 pub mod code {
-    use crate::grammar::SelectorForm;
     use crate::transport::wire::{Framing, StatusAt, Unit0Trigger, WireStatusClass};
     use crate::transport::Side;
 
@@ -154,23 +153,6 @@ pub mod code {
             Some(Unit0Trigger::Handshake) => 6,
         }
     }
-
-    /// Every selector form, in code order: a form's code is its index here plus one.
-    pub const SELECTOR_FORMS: [SelectorForm; 13] = [
-        SelectorForm::ExactPath,
-        SelectorForm::PrefixOneLevel,
-        SelectorForm::Sni,
-        SelectorForm::ClientCertSubject,
-        SelectorForm::PathPattern,
-        SelectorForm::HeaderExact,
-        SelectorForm::HeaderPresent,
-        SelectorForm::HeaderPrefix,
-        SelectorForm::PathSuffix,
-        SelectorForm::PathContains,
-        SelectorForm::StreamName,
-        SelectorForm::Alpn,
-        SelectorForm::Port,
-    ];
 
     /// Which end of a connection, `0..=1`.
     #[must_use]
