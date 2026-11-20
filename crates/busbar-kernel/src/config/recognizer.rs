@@ -197,7 +197,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn oauth_as_protected_resources_match_the_http_instances_routes() {
+    fn the_issuer_resources_are_the_http_instances_route_audiences() {
         let sections = std::collections::BTreeMap::from([
             (
                 "decisions",
