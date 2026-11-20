@@ -20,7 +20,6 @@ listen_insecure_transport:
   - plaintext
   reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade
 admin_listen: "127.0.0.1:8081"
-providers_file: providers.busbar-1.6.yaml
 admin_require_mtls: true                      # false waives the exposed-admin mTLS guard (scary on purpose)
 # tls:
 #   cert: { file: /run/secrets/tls-cert.pem }
