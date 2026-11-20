@@ -148,6 +148,7 @@ identity-providers:
   signing_key: {{ env: BUSBAR_SIGNING_KEY }}
 {bindings_and_more}"#,
         plugins = common::plugins::trusted_config_document(&dir.join("plugins")),
+        module = idp_module(),
     )
 }
 
