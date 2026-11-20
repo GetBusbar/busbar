@@ -740,6 +740,160 @@ async fn a_replayed_idempotency_key_answers_the_first_answers_bytes() {
     );
 }
 
+/// A back-dated correction out-ranks earlier entries, so a client that lost the answer and retries
+/// with the same `Idempotency-Key` must be answered the first answer and append nothing: neither a
+/// second correction, nor (after a newer correction landed) the stale rates over the newer ones.
+#[tokio::test]
+async fn a_replayed_amendment_key_appends_nothing_and_answers_the_first_answer() {
+    let history: &'static crate::root::kernel::RootHistory =
+        Box::leak(Box::new(a_seeded_history()));
+    let book = a_memory_book().await;
+    let journal = Arc::new(a_journal_over(&book));
+    let store = crate::root::real_store::admin_scoped().await;
+    let replay_store: bound::ReplayStore = Arc::new(move || Some(Arc::clone(&store)));
+    let admin = crate::root::kernel::new_kernel().admin_token();
+    let amend = |key: &str, body: Vec<u8>| {
+        let mut request = a_request();
+        request.edit_for_test(|draft| {
+            draft.method = "POST".into();
+            draft.path = "/api/v1/admin/ledger/amend-rate-history".into();
+            draft.headers = vec![("idempotency-key".into(), key.into())];
+            draft.body = body;
+            draft.at = ARRIVED;
+        });
+        request
+    };
+    let ask = async |cache: Arc<bound::ReplayCache>, request: &AdminRequest| {
+        let governance = CoreGovernance::new(
+            Arc::new(RefusingDispatch),
+            Arc::new(UnopenedLedger),
+            None,
+            KernelVerb::AmendRateHistory,
+            request.clone(),
+        )
+        .amending(Some(Arc::clone(&journal)), an_attribution())
+        .correcting(history)
+        .replaying(cache, Some(Arc::clone(&replay_store)));
+        busbar_core_admin::Governance::execute_new_verb(
+            &governance,
+            KernelVerb::AmendRateHistory,
+            &admin,
+            request.body(),
+        )
+        .await
+        .unwrap_or_else(|refused| {
+            panic!("the production caller answers a keyed amendment, refused {refused:?}")
+        })
+    };
+    let cache = Arc::new(bound::ReplayCache::new());
+    let first_request = amend("amend-march", a_correction_body());
+
+    let first = ask(Arc::clone(&cache), &first_request).await;
+    assert_eq!(
+        first.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&first.body)
+    );
+    assert_eq!(history.len(), 2, "the first call appends one correction");
+    let sealed = journal.sealed_through();
+
+    let mut marked = first.headers.clone();
+    marked.push((bound::REPLAYED_HEADER.to_string(), "true".to_string()));
+    let assert_replayed = |who: &str, replayed: &AdminAnswer, entries: usize| {
+        assert_eq!(replayed.status, first.status, "{who}: the first status");
+        assert_eq!(
+            replayed.headers, marked,
+            "{who}: the first headers, marked replayed"
+        );
+        assert_eq!(replayed.body, first.body, "{who}: the first body's bytes");
+        assert_eq!(history.len(), entries, "{who}: a replay appends nothing");
+        assert_eq!(
+            journal.sealed_through(),
+            sealed,
+            "{who}: a replay seals no second amendment record"
+        );
+    };
+
+    let again = ask(Arc::clone(&cache), &first_request).await;
+    assert_replayed("the same node", &again, 2);
+    let restarted = ask(Arc::new(bound::ReplayCache::new()), &first_request).await;
+    assert_replayed("a restarted node", &restarted, 2);
+
+    let newer = ask(
+        Arc::clone(&cache),
+        &amend(
+            "amend-march-again",
+            a_body(json::json!({
+                "effective_from": 0,
+                "effective_until": 86_400_000,
+                "rates": [ { "lane": "gpt", "class": "input", "micro_per_unit": 3.0 } ],
+                "reason": "vendor re-issued the March price sheet",
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        newer.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&newer.body)
+    );
+    assert_eq!(
+        history.len(),
+        3,
+        "a newer correction under its own key applies"
+    );
+    let sealed = journal.sealed_through();
+    let late = ask(Arc::clone(&cache), &first_request).await;
+    assert_eq!(late.status, first.status, "a late retry: the first status");
+    assert_eq!(
+        late.body, first.body,
+        "a late retry: the first body's bytes"
+    );
+    assert_eq!(
+        history.len(),
+        3,
+        "a late retry does not re-assert the stale rates over the newer correction"
+    );
+    assert_eq!(
+        journal.sealed_through(),
+        sealed,
+        "a late retry seals nothing"
+    );
+
+    let other = ask(
+        Arc::clone(&cache),
+        &amend(
+            "amend-march",
+            a_body(json::json!({
+                "effective_from": 0,
+                "effective_until": 86_400_000,
+                "rates": [ { "lane": "gpt", "class": "input", "micro_per_unit": 9.0 } ],
+                "reason": "a different correction under a used key",
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        other.status,
+        409,
+        "{}",
+        String::from_utf8_lossy(&other.body)
+    );
+    assert!(
+        String::from_utf8_lossy(&other.body).contains("idempotency_mismatch"),
+        "{}",
+        String::from_utf8_lossy(&other.body)
+    );
+    assert_eq!(
+        history.len(),
+        3,
+        "a different body under a used key appends nothing"
+    );
+    assert_eq!(journal.sealed_through(), sealed, "and seals nothing");
+}
+
 struct AnsweringDispatch;
 
 #[async_trait::async_trait]
