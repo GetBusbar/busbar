@@ -6,7 +6,8 @@ ModernCI's release-signing "v1 formats" before 1.6.0 ships, and it lives in one 
 (`crates/plugin-loader/src/release_trust/wire.rs`) so that it can change without touching the chain.
 
 This source integration does not provision roots or release signers, generate owner keys, perform
-a hardware signing ceremony, or establish that artifacts have passed the publish gate. The named
+a hardware signing ceremony. That an artefact passed the FIPS release gates is established only by
+the gate claim the release signers sign (section 2, check 12). The named
 roles below describe the intended provisioning. Actual public roots, signed keys documents and
 release artifacts still require owner-controlled provisioning and separate qualification.
 
@@ -80,6 +81,24 @@ what to do.
 | 9 | The release manifest lists the plugin's name and version | `not-in-release` | **never** |
 | 10 | It lists them for this binary's target (`PLUGIN_TARGET`, its Rust target triple) | `wrong-target` | **never** |
 | 11 | The listed sha256 equals the sha256 of the plugin's canonical manifest bytes | `hash-mismatch` | **never** |
+| 12 | **FIPS build only** (`busbar_crypto::EXTERNAL_PLUGINS == false`): the matched target entry's `custom.attest` names this binary's crypto backend (`busbar_crypto::BACKEND`) and both the `crypto-graph` and `fips-verify` gates | `crypto_unattested` (BUSBAR-6002, a rejected `plugin.trust` audit record) | **never** |
+
+**The gate claim (check 12, #260).** A release seal says who released an artefact; on a FIPS
+build that is not enough. The release signers also threshold-sign, in each target entry, what was
+checked for it: the crypto backend it was built and checked against, and the commit at which each
+release gate ran for it (`crypto-graph`: the facade backend is the only crypto in the graph;
+`fips-verify`: every shipped object links the validated module alone and boots in FIPS mode). A
+FIPS build loads a first-party plugin only when that claim names its own backend and both gates,
+and refuses it `crypto_unattested` otherwise, whatever `plugins.trust` says. A build whose backend
+admits external plugins never reads the claim for admission (it still refuses a malformed one,
+`release-seal-malformed`). The plugin's own manifest and stamp are never read for this: the claim
+is the release signer's, made after the gates ran, never the plugin's.
+
+**Seals without the claim.** A release sealed before the claim existed, or by a pipeline that did
+not run both gates, carries no `attest`. Such a seal still loads on a build whose backend admits
+external plugins, and is refused `crypto_unattested` on a FIPS build until the plugin is
+re-released: a new release manifest written with `--attest` and signed again. Nothing is rebuilt;
+the tarball, its canonical manifest and its hash are unchanged.
 
 Before any of these checks, the library's sha256 must equal the manifest's `sha256`, as for every
 plugin. Nothing here defaults open. An empty role, a zero threshold, an unknown field, an unknown
@@ -212,12 +231,21 @@ Busbar verifies P-256 with `ring` (`ECDSA_P256_SHA256_ASN1`), the build's one cr
   "_type":"targets","spec_version":"0.1-provisional","version":1793204252,"expires":"2027-01-26T00:00:00Z",
   "role":"busbar-plugins",
   "targets":{"<name>/<version>/<target>":{"length":1234,"hashes":{"sha256":"<hex>"},
-                                          "custom":{"name":"…","version":"…","target":"…"}}}},
+                                          "custom":{"name":"…","version":"…","target":"…",
+                                                    "attest":{"backend":"fips",
+                                                              "gates":{"crypto-graph":"<40 hex>",
+                                                                       "fips-verify":"<40 hex>"}}}}}},
  "signatures":[{"keyid":"<signer keyid>","sig":"<hex DER>"}]}
 ```
 
 The target path must equal `<name>/<version>/<target>` of its `custom`. `length` and
 `hashes.sha256` describe the canonical manifest bytes.
+
+`custom.attest` is optional (absent: no attestation). `backend` is 1-8 bytes of `[a-z0-9-]`, in
+`busbar_crypto::BACKEND` spelling; `gates` maps a gate name (1-32 bytes of `[a-z0-9-]`) to the
+40-lowercase-hex commit of the gate's own source that ran it, and is never empty. Any other field
+is refused. Extra well-formed gate names may be listed; they only add a claim and never widen
+admission.
 
 **Seal** (in the plugin manifest's `signature` field): `seal:` followed by the canonical JSON
 `{"keys":<keys envelope>,"targets":<release manifest envelope>}`. A per-plugin Ed25519 signature
@@ -252,6 +280,11 @@ separate qualification results, not implied by this source integration.
 2. Once every check is green, the signing step runs:
    - `busbar-plugin-pack release-manifest --version <unix time> --expires <keys doc expiry> --out rm.signed <tarball>=<target>...`
      writes the signed bytes of the one release manifest.
+     In a FIPS release it also takes `--attest attest.json`, the gate claim
+     `{"backend":"fips","gates":{"crypto-graph":"<commit>","fips-verify":"<commit>"}}`, which it
+     writes into every entry. The signing job writes that file only from the receipts of the
+     crypto-graph and fips-verify jobs of the same pipeline, which it `needs:` and which may not
+     fail, so the claim exists only when both gates passed for exactly these artefacts.
    - The release signer signs `rm.signed` **once**: `CMD rm.signed rm.sig`.
      - The interim CI signer reads the PEM from the step's secret environment through a pipe and
        never writes it to disk.

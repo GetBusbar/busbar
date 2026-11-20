@@ -489,6 +489,98 @@ fn on_a_fips_backend_a_first_party_seal_without_the_gate_claim_is_refused() {
     );
 }
 
+const GATE_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn attest(backend: &str, gates: &[&str]) -> crate::release_trust::Attest {
+    crate::release_trust::Attest {
+        backend: backend.into(),
+        gates: gates
+            .iter()
+            .map(|g| (g.to_string(), GATE_COMMIT.to_string()))
+            .collect(),
+    }
+}
+
+impl Release {
+    fn attested(&self, m: Manifest, claim: crate::release_trust::Attest) -> Manifest {
+        let mut e = entry(&m.name, &m.version, PLUGIN_TARGET, &listed(&m));
+        e.attest = Some(claim);
+        self.seal(
+            m,
+            &keys_doc(&[&self.signer]),
+            &self.kms,
+            vec![e],
+            &self.signer,
+        )
+    }
+}
+
+fn on_fips(m: &Manifest, policy: &TrustPolicy) -> Result<Verdict, Rejected> {
+    let _fips = FipsBackend::link();
+    evaluate(LIB, m, policy)
+}
+
+#[test]
+fn on_a_fips_backend_a_release_attesting_both_gates_for_it_loads_as_first_party() {
+    let r = Release::new();
+    let m = r.attested(unsealed(), attest("fips", &["crypto-graph", "fips-verify"]));
+    assert_eq!(on_fips(&m, &r.policy()), Ok(first_party()));
+    assert_eq!(evaluate(LIB, &m, &r.policy()), Ok(first_party()));
+}
+
+#[test]
+fn on_a_fips_backend_a_release_missing_a_gate_or_attesting_another_backend_is_refused() {
+    let r = Release::new();
+    let open = TrustPolicy {
+        allow_untrusted: true,
+        ..r.policy()
+    };
+    for (claim, names) in [
+        (attest("fips", &["crypto-graph"]), "fips-verify"),
+        (
+            attest("fips", &["fips-verify", "extra-gate"]),
+            "crypto-graph",
+        ),
+        (
+            attest("software", &["crypto-graph", "fips-verify"]),
+            "'software'",
+        ),
+    ] {
+        let m = r.attested(unsealed(), claim.clone());
+        let e = on_fips(&m, &open).expect_err("refused");
+        assert_eq!(
+            e.kind,
+            RejectKind::CryptoUnattested,
+            "{claim:?}: {}",
+            e.reason
+        );
+        assert_eq!(e.kind.code(), "crypto_unattested");
+        assert!(e.reason.contains(names), "{claim:?}: {}", e.reason);
+        assert_eq!(
+            evaluate(LIB, &m, &open),
+            Ok(first_party()),
+            "a backend that admits external plugins never reads the claim"
+        );
+    }
+}
+
+#[test]
+fn a_revoked_attested_release_keeps_its_revoked_refusal_on_a_fips_backend() {
+    let r = Release::new();
+    let m = unsealed();
+    let mut keys = keys_doc(&[&r.signer]);
+    keys.revoked_digests
+        .insert(listed(&m), "pulled for a defect".into());
+    let mut e = entry(&m.name, &m.version, PLUGIN_TARGET, &listed(&m));
+    e.attest = Some(attest("fips", &["crypto-graph", "fips-verify"]));
+    let m = r.seal(m, &keys, &r.kms, vec![e], &r.signer);
+    refused(
+        on_fips(&m, &r.policy()),
+        RejectKind::Revoked,
+        "digest-revoked",
+    );
+}
+
 #[test]
 fn malformed_release_key_spec_surfaces_its_parse_error_p29_craft_0() {
     assert!(release_key_parse_error(None).is_none());
