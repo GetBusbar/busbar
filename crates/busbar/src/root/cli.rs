@@ -533,6 +533,7 @@ pub(crate) async fn validate_judged(
     )
     .map_err(|refusal| ValidateRefusal::Load(refusal.0))?;
     let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
+    let aliases = images.aliases.clone();
     let opened = crate::root::min3_boot::ValidateOpened::open(&process, images.images, &cfg, guard)
         .await
         .map_err(ValidateRefusal::Load)?;
@@ -549,7 +550,13 @@ pub(crate) async fn validate_judged(
         },
     )
     .map_err(ValidateRefusal::Check)?;
-    let refusals = opened.outbound_refusals(&cfg).await;
+    let mut refusals = opened.outbound_refusals(&cfg).await;
+    // A stamped config's plane sections are judged by each plane's own check over the bag boot opens it with, so
+    // `--validate` refuses what boot refuses. An unstamped (1.5.5) config's planes are converted by the upgrade
+    // boot, which judges them there.
+    if loaded.deploy.config_version == Some(busbar_contract::upgrade::CONFIG_FORMAT) {
+        refusals.extend(opened.plane_refusals(&cfg, &aliases).await);
+    }
     if !refusals.is_empty() {
         return Err(ValidateRefusal::Check(config_validate::Refusal::Config(
             refusals,
