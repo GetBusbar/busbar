@@ -194,6 +194,75 @@ async fn no_url_without_public_url() {
     );
 }
 
+/// Seats for plane instances `tools` (of `plane-mcp`, the instance `plane()` names) and `agents`.
+fn seats(rig: &Rig, tools_plugin: &str) -> ConnectSeats<StoreRecords> {
+    let mut seats = ConnectSeats::default();
+    seats.insert("plane-a2a", "agents", Arc::new(rig.replica()));
+    seats.insert(tools_plugin, "tools", Arc::new(rig.replica()));
+    seats
+}
+
+#[tokio::test]
+async fn the_seats_begin_and_complete_through_the_instance_the_url_names() {
+    let rig = Rig::new().await;
+    let seats = seats(&rig, "plane-mcp");
+    let conns = rig.replica();
+    let who = plane();
+    let url = conns
+        .connect_url(&who, "alice", "github")
+        .await
+        .expect("URL");
+    assert_eq!(
+        seats.visit(query(&url), "mallory").await,
+        VisitAnswer::SecurityCheck
+    );
+    assert!(!begun(&rig));
+    let url = conns
+        .connect_url(&who, "alice", "github")
+        .await
+        .expect("URL");
+    assert!(matches!(
+        seats.visit(query(&url), "alice").await,
+        VisitAnswer::Redirect { .. }
+    ));
+    let state_key = rig.state_key();
+    let answer = seats
+        .callback(CALLBACK, &format!("code=abc&state={state_key}"))
+        .await;
+    assert!(
+        matches!(answer, CallbackAnswer::Connected { .. }),
+        "{answer:?}"
+    );
+    assert_eq!(conns.status(&who, "alice", "github").await, CONN_READY);
+    assert_eq!(
+        seats
+            .callback(CALLBACK, &format!("code=abc&state={state_key}"))
+            .await,
+        CallbackAnswer::SecurityCheck,
+        "a login state is redeemed once"
+    );
+}
+
+#[tokio::test]
+async fn a_row_of_an_instance_now_of_another_plugin_is_not_begun() {
+    let rig = Rig::new().await;
+    let seats = seats(&rig, "plane-other");
+    let url = rig
+        .replica()
+        .connect_url(&plane(), "alice", "github")
+        .await
+        .expect("URL");
+    assert_eq!(seats.visit(query(&url), "alice").await, VisitAnswer::Failed);
+    assert!(!begun(&rig));
+    assert_eq!(
+        ConnectSeats::<StoreRecords>::default()
+            .visit(query(&url), "alice")
+            .await,
+        VisitAnswer::SecurityCheck,
+        "no seat at all answers nothing"
+    );
+}
+
 fn refusal(code: u32) -> ClientRefusal {
     ClientRefusal {
         status: 403,
