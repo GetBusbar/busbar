@@ -144,7 +144,9 @@ impl NativeExport {
         let reservation = observers.reserve([name.clone()]).unwrap();
         let built = &serving.owners.built;
         let instances = configured(&cfg, &[]).unwrap();
-        let specs = specifications(&instances, cfg.public_url.as_deref(), false);
+        // No plane opens here with route auth facts written.
+        let no_route_auth = std::collections::BTreeMap::new();
+        let specs = specifications(&instances, cfg.public_url.as_deref(), &no_route_auth, false);
         let (_, spec) = specs
             .iter()
             .find(|(kind, spec)| *kind == KindCode::Export && spec.name == name)

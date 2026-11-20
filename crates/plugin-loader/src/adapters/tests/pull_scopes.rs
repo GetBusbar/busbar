@@ -65,7 +65,7 @@ fn export_image() -> Described {
 fn core_writes_the_producer_scopes_at_d_scopes_path() {
     let mut v = json::parse_value(br#"{"listen":"x"}"#).unwrap();
     export_image()
-        .write_core_values(&mut v, None, &[], "prom")
+        .write_core_values(&mut v, None, &[], None, "prom")
         .expect("written");
     for (i, s) in PRODUCER_SCOPES.iter().enumerate() {
         let at = |member: &str| json::pointer(&v, &format!("/scopes/{i}/{member}")).cloned();
@@ -82,6 +82,6 @@ fn core_writes_the_producer_scopes_at_d_scopes_path() {
 fn the_operator_may_not_write_the_scopes_position() {
     let mut v = json::parse_value(br#"{"scopes":[{"scope":9,"path":"/elsewhere"}]}"#).unwrap();
     assert!(export_image()
-        .write_core_values(&mut v, None, &[], "prom")
+        .write_core_values(&mut v, None, &[], None, "prom")
         .is_err());
 }
