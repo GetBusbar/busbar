@@ -409,7 +409,9 @@ impl Walk {
             now,
         } = at;
         let members = self.shaped(pool, shape, primary)?;
-        let Some(mut picked) = pick_among(
+        // The hooks' order is lent to the pick out of the walk, and handed back after it.
+        let order = std::mem::take(&mut self.order);
+        let picked = pick_among(
             &PickInput {
                 breaker: ports.breaker,
                 capacity: ports.capacity,
@@ -417,29 +419,25 @@ impl Walk {
                 pool: &pool.name,
                 members: &members,
                 affinity,
-                preference: (!self.order.is_empty()).then_some(self.order.as_slice()),
+                preference: (!order.is_empty()).then_some(order.as_slice()),
                 now,
                 token,
             },
             &mut self.ctx,
-        ) else {
+        );
+        let chosen = picked.and_then(|mut picked| {
+            let member = members
+                .iter()
+                .find(|m| m.destination == picked.destination)
+                .cloned()?;
+            let probe = picked.take_probe_epoch();
+            Some((member, picked.permit, probe))
+        });
+        self.order = order;
+        let Some((member, permit, probe)) = chosen else {
             return Ok(None);
         };
-        let Some(member) = members
-            .iter()
-            .find(|m| m.destination == picked.destination)
-            .cloned()
-        else {
-            return Ok(None);
-        };
-        let probe = picked.take_probe_epoch();
-        Ok(Some(self.take(
-            &pool.name,
-            member,
-            picked.permit,
-            probe,
-            !primary,
-        )))
+        Ok(Some(self.take(&pool.name, member, permit, probe, !primary)))
     }
 
     /// `pool`'s admissible members as the unit's hooks `shape` them for a pick of the walk's own
