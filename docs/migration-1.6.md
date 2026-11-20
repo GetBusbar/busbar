@@ -52,7 +52,7 @@ the upgrade.
    complete SHA-256 in the operator base `plugins.fetch` entry. A downloaded release index
    does not authorize execution; see [plugin security](plugins.md#how-plugins-are-secured).
 4. Start 1.6.0 with the deployment's config path, secret sources and working directory.
-   Do not add `--ignore-overlay` to bypass an old overlay that still needs folding.
+   Do not add `--config-only` to bypass an old overlay that still needs folding.
    For an unstamped config, do not use `--providers`: set `providers_file:` in the document.
 5. Read the migration reports and refusals. The first boot plans configuration changes,
    initializes the configured instances (each brings its own supported settings and data to
@@ -171,7 +171,7 @@ current YAML or plugin settings. Invalid overlay JSON and unsupported overlay ve
 the upgrade; review the report and retained original before accepting the fold.
 
 1.6.0 checks the overlay only on this one upgrade boot. A stamped boot does not read that old overlay file or its environment selector. The CLI option
-`--safe-mode` is removed and returns a usage error. After migration, `--ignore-overlay` boots
+`--safe-mode` and the 1.6 interim `--ignore-overlay` are removed; each returns a usage error naming `--config-only`. After migration, `--config-only` boots
 from the base configuration alone and leaves the **Store** overlay untouched; boot without it
 to apply the stored configuration again.
 
@@ -534,8 +534,8 @@ Core owns the whole command line; no plugin of any kind defines a flag.
 
 - `busbar --stdio` serves the one configured plane line route on the process's own stdin and
   stdout, for a host that runs Busbar as a child process. Pre-release builds spelled the MCP
-  form `--mcp-stdio`; that spelling is an unknown argument. See
-  [the MCP stdio entry point](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#inbound-busbar---stdio).
+- `--migrate-config`, `--migrate-overlay` and `--safe-mode` are gone, as described above.
+  `--config-only` replaces `--safe-mode` (and the interim `--ignore-overlay`), which are usage errors.
 - `--migrate-config`, `--migrate-overlay` and `--safe-mode` are gone, as described above.
   `--ignore-overlay` replaces `--safe-mode`.
 
