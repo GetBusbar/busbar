@@ -1246,6 +1246,104 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
 /// OWED-095 P095-46 (PROOF-093-G rows 24/25): the per-attempt cap a pool member is staged with, as the
 /// native provider catalog resolves it (`off_path::plane_provider_catalog::add_pool`; the root copies
 /// it onto the walked member, `root::plane_seats::extend_catalog`).
+/// OPERATOR-EGRESS (DECISIONS-LOG 19 Nov 20:39, SECURITY): the far end of an operator egress is the
+/// instance's own pool narrowed to the ONE member the plane names, when an operator may reach it,
+/// and to nothing otherwise: no spill or fallback to another member, nothing dialled for an empty
+/// or unknown name, and never a member that relays a caller's own credential (by its configured
+/// binding or as a passthrough pool member), since an operator egress has no caller.
+#[tokio::test]
+async fn an_operator_egress_reaches_only_the_one_named_member_an_operator_may_reach() {
+    use std::sync::Arc;
+
+    use crate::plane_driver::far_end::tests::ProbeEgress;
+
+    fn walk_over(rig: &ProbeEgress) -> super::PortEgress {
+        let targets: super::Targets = Arc::new(|_: &str, _: &str| Some(MemberTarget::bare()));
+        super::PortEgress::new(
+            Arc::clone(&rig.egress),
+            Arc::new(crate::teller::Kernel::new()),
+            "p".into(),
+            Accept::default(),
+            targets,
+            crate::plane_driver::verify_step::SeatVerify::new(None, "p"),
+        )
+    }
+
+    fn request() -> OutboundRequest {
+        OutboundRequest {
+            text: false,
+            member: busbar_contract::kept::Text::EMPTY,
+            pool: busbar_contract::kept::Text::EMPTY,
+            attempt_no: 1,
+            verb: b"POST".to_vec(),
+            target: b"/connect".to_vec(),
+            fields: vec![(b"content-type".to_vec(), b"application/json".to_vec())],
+            body: b"{}".to_vec(),
+            need: 0,
+            scope: None,
+            no_member_auth: false,
+        }
+    }
+
+    let t = token();
+    let wants = Wants::default();
+
+    // The named member an operator may reach: walked, dialled, and nothing else after it.
+    let rig = ProbeEgress::pair();
+    let walk = walk_over(&rig);
+    let far = walk.operator_far_end("m0", &wants);
+    assert!(
+        matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m0"),
+        "the named member is walked"
+    );
+    assert!(far.send(&t, request()).await, "and dialled");
+    while let Some(piece) = far.next(&t).await {
+        far.judged(&t, FAULT_NONE);
+        if piece.last {
+            break;
+        }
+    }
+    assert!(
+        !matches!(far.member(&t, 2).await, Pick::Member { .. }),
+        "no other member of the pool is ever walked after it"
+    );
+    let opened = rig.opened_urls();
+    assert_eq!(opened.len(), 1, "one dial: {opened:?}");
+    assert!(opened[0].starts_with("https://a.test/"), "{opened:?}");
+
+    // No name, an unknown name, a member whose binding relays the caller's credential: no member.
+    for named in ["", "nobody", "m1"] {
+        let rig = ProbeEgress::pair();
+        let walk = walk_over(&rig);
+        let far = walk.operator_far_end(named, &wants);
+        assert!(
+            !matches!(far.member(&t, 1).await, Pick::Member { .. }),
+            "{named:?}: an operator egress reaches no member"
+        );
+        assert!(
+            rig.opened_urls().is_empty(),
+            "{named:?}: nothing is dialled"
+        );
+    }
+
+    // A pool member marked passthrough is never reached by an operator, whatever its binding.
+    let mut rig = ProbeEgress::pair();
+    Arc::get_mut(&mut rig.egress)
+        .expect("the rig's walk is not shared yet")
+        .pools
+        .get_mut("p")
+        .unwrap()
+        .members[0]
+        .passthrough = true;
+    let walk = walk_over(&rig);
+    let far = walk.operator_far_end("m0", &wants);
+    assert!(
+        !matches!(far.member(&t, 1).await, Pick::Member { .. }),
+        "a passthrough pool member is never an operator's far end"
+    );
+    assert!(rig.opened_urls().is_empty(), "nothing is dialled");
+}
+
 mod staged_attempt_caps {
     use crate::plane_driver::provider_catalog::ProviderPlane;
 

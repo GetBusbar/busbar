@@ -305,7 +305,9 @@ async fn supervise(
     let (mut heads, mut answered) = (0_usize, 0_usize);
     let mut ended = "the supervisor stopped";
     // Fired when a credential or grant a live request of this connection was admitted on is
-    // revoked: the governance revocation itself wakes it, no clock is read for it.
+    // revoked, or its key row is published disabled, rotated or deleted: the governance
+    // publication itself wakes it, no clock is read for it. Its admitted expiry is a deadline
+    // taken from the one reading made at admission.
     let revocation = ingress.connection.revocation();
     loop {
         if driver_done {
@@ -353,17 +355,20 @@ async fn supervise(
         let session_limit = adopted.as_ref().and_then(|side| side.until);
         tokio::select! {
             biased;
-            // A credential or grant this connection's live request was admitted on was revoked:
-            // the connection ends now, as revoked (CR_REVOKED, transport-ws 1008). Its requests
-            // are cancelled as for any end core decides, so each open unit settles once, as a
-            // cut answer billed what its plane stated.
-            subject = revocation.revoked(), if close.is_some() => {
+            // A credential or grant this connection's live request was admitted on no longer
+            // stands: revoked, its key row published disabled, rotated or deleted, or its admitted
+            // expiry passed (the cut carries that expiry as its deadline). The connection ends
+            // now, as revoked (CR_REVOKED, transport-ws 1008). Its requests are cancelled as for
+            // any end core decides, so each open unit settles once, as a cut answer billed what
+            // its plane stated.
+            (subject, why) = revocation.revoked(), if close.is_some() => {
                 tracing::warn!(
                     listener = %native.slot,
                     admin = native.admin.is_some(),
                     key = %subject,
+                    reason = why.as_str(),
                     "a native connection ended: a credential or grant its live request was \
-                     admitted on was revoked (CR_REVOKED)"
+                     admitted on no longer stands (CR_REVOKED)"
                 );
                 input_open = false;
                 stop_connection(&ingress, &mut waiting, &mut close, CR_REVOKED);
