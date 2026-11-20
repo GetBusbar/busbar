@@ -61,7 +61,7 @@ pub(crate) struct PoolKey {
     pub(crate) reach: bool,
     /// The registration whose own sealed anchors the dial was held to (`None`: the destination's):
     /// a line that presented one registration's client identity is never lent to another's open.
-    pub(crate) anchored_as: Option<String>,
+    pub(crate) anchored_as: Option<Arc<str>>,
     /// The client config the dial was secured with (`None`: none): the need's own, its operator CA
     /// on top of the public roots, or the connector's. A line verified under one is never lent to
     /// an open secured with another, even of the same need declared again.
