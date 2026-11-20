@@ -227,7 +227,7 @@ impl TokenSigner {
                 kid: &self.kid,
                 generation,
                 aud: None,
-                cid: None,
+                minted_via: None,
                 ticket: None,
             },
         )
@@ -239,7 +239,7 @@ impl TokenSigner {
         exp: u64,
         generation: Option<&str>,
         aud: &str,
-        cid: Option<&str>,
+        minted_via: Option<MintedViaRef<'_>>,
     ) -> String {
         self.sign_token(
             TOKEN_PREFIX,
@@ -249,7 +249,7 @@ impl TokenSigner {
                 kid: &self.kid,
                 generation,
                 aud: Some(Audience::Uri(aud)),
-                cid,
+                minted_via,
                 ticket: None,
             },
         )
@@ -271,7 +271,7 @@ impl TokenSigner {
                 kid: &self.kid,
                 generation,
                 aud: Some(Audience::Ticket(consumer)),
-                cid: None,
+                minted_via: None,
                 ticket: Some(ticket),
             },
         )
@@ -295,8 +295,8 @@ struct MintClaims<'a> {
     generation: Option<&'a str>,
     #[serde(rename = "a", skip_serializing_if = "Option::is_none")]
     aud: Option<Audience<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cid: Option<&'a str>,
+    #[serde(rename = "mv", skip_serializing_if = "Option::is_none")]
+    minted_via: Option<MintedViaRef<'a>>,
     #[serde(rename = "t", skip_serializing_if = "Option::is_none")]
     ticket: Option<&'a str>,
 }
