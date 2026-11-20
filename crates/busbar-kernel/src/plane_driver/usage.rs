@@ -12,7 +12,10 @@
 
 use busbar_contract::caps::{QuantitySource, ReasonCode, UsageLine};
 use busbar_contract::{Count, MeterClassId};
+use std::sync::Arc;
+
 use busbar_plugin_abi::plane::{UsageRec, SRC_ESTIMATED, SRC_FLOOR, SRC_REPORTED};
+use busbar_ports::plane::UsageClass;
 
 /// The four pinned 1.5.5 cancel rules, as core's own text (IF §12.4). Byte-equal to the headings of
 /// busbar-contract abi/plane/mod.rs until D1 deletes that module; C-CANCEL-BILL pins it.
@@ -117,7 +120,7 @@ impl SessionUsage {
         if rec.scale > MAX_SCALE {
             return Err(UsageInvalid::Scale);
         }
-        if !matches!(rec.source, SRC_REPORTED | SRC_ESTIMATED | SRC_FLOOR) {
+        if !SOURCES.contains(&rec.source) {
             return Err(UsageInvalid::Source);
         }
         if let Some(kept) = self
