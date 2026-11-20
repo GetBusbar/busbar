@@ -40,6 +40,15 @@ fn every_declared_dialect_style_row_reaches_the_provider_binding() {
             .filter(|(id, _)| id == identity)
             .flat_map(|(_, rows)| rows.iter().map(|row| &*row.dialect))
             .collect();
+        let dialects: Vec<String> = described
+            .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
+            .map(str::to_owned)
+            .collect();
+        assert!(
+            false,
+            "PROBE {identity}: dialects {dialects:?} declared {declared} reached {reached:?} items {:?}",
+            described.items.iter().map(|(tag, _)| *tag).collect::<Vec<_>>()
+        );
         assert_eq!(
             reached.len(),
             declared,
