@@ -269,11 +269,6 @@ impl ExecutionAdmission {
         )
     }
 
-    /// The selected generation's own invocation this admission was completed for.
-    pub(super) fn invocation(&self) -> Option<&Invocation> {
-        self.origin.as_ref()
-    }
-
     pub(super) fn matches_http(
         &self,
         method: &str,
