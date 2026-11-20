@@ -172,9 +172,10 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
     .await
     .is_ok();
     let held = format!(
-        "settled: {settled}, installed {}, terminal {}, open {}, journal {}, unsettled \
-         {}",
+        "settled: {settled}, installed {}, lacking [terminal, line, journal, checkpoint, fee, \
+         notary, physical] {:?}, terminal {}, open {}, journal {}, unsettled {}",
         fixture.node.native_pending(),
+        fixture.node.native_join_census(),
         fixture.node.terminal_pending(),
         fixture.node.native_open_unit_count(),
         fixture.book.runtime_journal.pending_records(),

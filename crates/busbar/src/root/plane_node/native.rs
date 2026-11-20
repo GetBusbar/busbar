@@ -169,6 +169,52 @@ impl Node {
             })
     }
 
+    /// Test probe (RSS-PER-CALL): of the installed native units, how many lack each of
+    /// [`Node::advance_native`]'s retirement joins, in its order: `[no terminal, no staged line,
+    /// journal unconfirmed, money checkpoint unconfirmed, fee join incomplete, no notary receipt,
+    /// not physically retired]`.
+    #[cfg(test)]
+    pub(crate) fn native_join_census(&self) -> [usize; 7] {
+        let mut census = [0; 7];
+        let guard = self
+            .lost
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(book) = guard.as_ref() else {
+            return census;
+        };
+        for entry in book.values() {
+            let RetainedState::Native(native) = &entry.state else {
+                continue;
+            };
+            let admitted = native
+                .terminal
+                .as_ref()
+                .is_some_and(|terminal| terminal.admission().is_some());
+            let lacks = [
+                native.terminal.is_none(),
+                native.staged.is_none(),
+                !native.journal_confirmed,
+                admitted
+                    && !native
+                        .billing
+                        .ordinary_checkpoint_confirmed(&native.ordinary)
+                        .unwrap_or(false),
+                admitted && !native.ordinary.fee_join_complete(),
+                !native
+                    .staged
+                    .as_ref()
+                    .zip(native.original_receipt.as_ref())
+                    .is_some_and(|(staged, receipt)| receipt.confirms(staged)),
+                !native.physical_retired(),
+            ];
+            for (count, lacking) in census.iter_mut().zip(lacks) {
+                *count += usize::from(lacking);
+            }
+        }
+        census
+    }
+
     /// Install original physical/audit ownership before opening the monetary callback gate.
     pub(crate) fn install_native(
         self: &Arc<Self>,
