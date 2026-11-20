@@ -126,12 +126,16 @@ impl Signal {
     /// Whether hook 3.0 retired this signal: the kernel sends it to no hook, whatever a hook's
     /// `signals:` asks for. The entry keeps its name and its bit (the catalog is append-only), so
     /// an old config that names it still parses; config load then drops it ([`configured`]).
+    ///
+    /// Only `response_tokens_out` (a plane's usage, not core vocabulary). `candidate_error_rate`
+    /// is core's own breaker fact about a member, names no plane, and is a live signal (owner
+    /// decision UD-07).
     pub fn retired(self) -> bool {
-        matches!(self, Signal::CandidateErrorRate | Signal::ResponseTokensOut)
+        matches!(self, Signal::ResponseTokensOut)
     }
 }
 
-/// A hook's `signals:` as config load keeps it: `stated` less the retired signals
+/// A hook's `signals:` as config load keeps it: `stated` less the retired signal(s)
 /// ([`Signal::retired`]), in the stated order. `dropped` is told each retired signal that was
 /// stated, once per statement.
 pub fn keep_live(stated: Vec<Signal>, mut dropped: impl FnMut(Signal)) -> Vec<Signal> {
