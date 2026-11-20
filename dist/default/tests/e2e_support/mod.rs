@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Value, json};
 
 use crate::common;
 
