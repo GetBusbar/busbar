@@ -696,7 +696,7 @@ pub fn run_with(
     let mut report = Report {
         physical_from: summary.physical_from,
         physical_to: summary.physical_to,
-        headless_cells: summary.headless_cells,
+        headless_cells: summary.headless_cells + found.legacy_headless,
         ignored: summary.ignored,
         digest: summary.digest.clone(),
         audit_breaks: found.audit_breaks,

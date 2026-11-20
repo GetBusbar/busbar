@@ -496,8 +496,8 @@ pub const TEXT_TRAILERS: &str = "request trailers are not accepted";
 pub const TEXT_DENIED: &str = "Your API key does not have permission to access this resource.";
 pub const TEXT_DISABLED: &str = "This API key is disabled.";
 pub const TEXT_REPLAYED: &str = "this request was already received";
-pub const TEXT_NOT_AN_UPGRADE: &str = "this route accepts only a websocket upgrade request";
-pub const TEXT_NO_WEBSOCKET: &str = "no transport on this listener can carry a websocket upgrade";
+pub const TEXT_NOT_AN_UPGRADE: &str = "this route accepts only an upgrade request";
+pub const TEXT_NO_UPGRADE_TRANSPORT: &str = "no transport on this listener can carry an upgrade";
 
 impl Refusal {
     /// The row. `verified`: the caller was verified before this refusal, so a plane may render it;
@@ -675,7 +675,7 @@ impl Refusal {
                 status: 501,
                 code: R_UNSUPPORTED,
                 by: plane,
-                text: Some(TEXT_NO_WEBSOCKET),
+                text: Some(TEXT_NO_UPGRADE_TRANSPORT),
                 ..base
             },
             Self::Draining => Row {
