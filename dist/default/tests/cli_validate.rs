@@ -1436,9 +1436,11 @@ fn boot_refuses_a_set_retired_worker_threads_variable_before_config_migration() 
         }),
         "the retired setting must explain the refusal: {stderr}"
     );
-    assert!(std::fs::read_to_string(dir.join("config.yaml"))
-        .unwrap()
-        .contains("goovernance"));
+    assert!(
+        std::fs::read_to_string(dir.join("config.yaml"))
+            .unwrap()
+            .contains("goovernance")
+    );
     assert!(
         !dir.join("config.yaml.1.5.5").exists(),
         "no migration backup before refusal"

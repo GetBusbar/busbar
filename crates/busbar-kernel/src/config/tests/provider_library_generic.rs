@@ -37,10 +37,7 @@ fn schema(keys: Vec<Key>, deny_unknown: bool) -> ProviderKeys {
 /// A plane speaking a dialect word and an error map (the shape of a model-serving plane).
 fn dialect_plane() -> ProviderKeys {
     schema(
-        vec![
-            key("protocol", Shape::Str),
-            key("error_map", Shape::StrMap),
-        ],
+        vec![key("protocol", Shape::Str), key("error_map", Shape::StrMap)],
         true,
     )
 }
@@ -110,10 +107,19 @@ fn provider_library_generic_two_planes_one_resolver() {
         Some("https://api.anthropic.example")
     );
     assert!(model.core.get(&"base_url").is_none());
-    assert!(model.core.get(&"protocol").is_none(), "core keeps no plane key");
-    assert_eq!(text(&model, "plane", "protocol").as_deref(), Some("anthropic"));
+    assert!(
+        model.core.get(&"protocol").is_none(),
+        "core keeps no plane key"
+    );
+    assert_eq!(
+        text(&model, "plane", "protocol").as_deref(),
+        Some("anthropic")
+    );
     assert!(model.plane.get(&"error_map").is_some());
-    assert!(model.plane.get(&"auth").is_none(), "a plane never sees the binding");
+    assert!(
+        model.plane.get(&"auth").is_none(),
+        "a plane never sees the binding"
+    );
 }
 
 #[test]
@@ -191,7 +197,9 @@ fn provider_library_generic_a_reference_cannot_redirect_the_entrys_binding() {
         )
         .expect_err("a reference restating a core key is refused");
         assert!(
-            refused.iter().any(|e| e.contains(k) && e.contains("pools.models.m")),
+            refused
+                .iter()
+                .any(|e| e.contains(k) && e.contains("pools.models.m")),
             "{k}: {refused:?}"
         );
         assert!(
@@ -210,7 +218,10 @@ fn provider_library_generic_unknown_entry_and_retired_keys_are_refused() {
         Some(&keyless_plane()),
     )
     .expect_err("an unknown library entry is refused");
-    assert!(unknown.iter().any(|e| e.contains("providers.nowhere")), "{unknown:?}");
+    assert!(
+        unknown.iter().any(|e| e.contains("providers.nowhere")),
+        "{unknown:?}"
+    );
 
     // A secret never reaches a plane as a plane-owned key: the 1.5.5 credential keys are core's retired keys,
     // moved into an outbound auth instance by migrate.
@@ -248,15 +259,27 @@ fn provider_library_generic_defaults_overlay_by_key() {
         "mine": {"url": "https://m.example"},
     }));
     let merged = overlay_library(&defaults, &deployed);
-    let anthropic = merged.get(&"anthropic").and_then(|v| v.as_object()).unwrap();
+    let anthropic = merged
+        .get(&"anthropic")
+        .and_then(|v| v.as_object())
+        .unwrap();
     assert_eq!(
         anthropic.get(&"base_url").and_then(|v| v.as_str()),
         Some("https://mine.example")
     );
-    assert!(anthropic.get(&"protocol").is_none(), "null unsets a default");
-    let errors = anthropic.get(&"error_map").and_then(|v| v.as_object()).unwrap();
+    assert!(
+        anthropic.get(&"protocol").is_none(),
+        "null unsets a default"
+    );
+    let errors = anthropic
+        .get(&"error_map")
+        .and_then(|v| v.as_object())
+        .unwrap();
     assert_eq!(errors.get(&"500").and_then(|v| v.as_str()), Some("retry"));
-    assert_eq!(errors.get(&"529").and_then(|v| v.as_str()), Some("overloaded"));
+    assert_eq!(
+        errors.get(&"529").and_then(|v| v.as_str()),
+        Some("overloaded")
+    );
     assert!(merged.get(&"only-default").is_some());
     assert!(merged.get(&"mine").is_some());
 }
