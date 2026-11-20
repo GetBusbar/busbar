@@ -29,6 +29,8 @@
 
 #[path = "common/boot.rs"]
 mod boot;
+#[path = "common/llm_card.rs"]
+mod llm_card;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -535,20 +537,10 @@ const RETIRED_HEADER: &str = "x-admin-token";
 /// The admin audit action a refused retired-header request is recorded under.
 const RETIRED_ACTION: &str = "admin.retired_header";
 
-/// One `pools.rate_card:` entry: the model priced per token (an unwritten write tier at the input
-/// rate, as 1.5.5 billed it), every open class explicit 0, so a call is never refused for want of
-/// a price.
+/// One `pools.rate_card:` entry: the model priced per token, every declared class at the figure
+/// 1.5.5 billed it at (`llm_card`), so a call is never refused for want of a price.
 fn rate_entry(model: &str) -> String {
-    format!(
-        "    {model}: {{ units: {{ input: 1, output: 1, cache_read: 0, cache_write: 1, \
-         search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
-         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }}\n"
-    )
+    llm_card::lane(model, 1, 1)
 }
 
 /// An OpenAI far end on loopback: every request is answered one chat completion, and its head is
