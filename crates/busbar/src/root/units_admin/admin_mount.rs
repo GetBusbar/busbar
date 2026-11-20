@@ -604,7 +604,10 @@ fn refuse_retired_header(walk: &mut AdminWalk) -> Outcome {
         busbar_contract::caps::StepName::Authenticate,
         ReasonCode::Unauthenticated,
     );
-    note_retired_header(walk.request.path(), walk.request.at());
+    note_retired_header(
+        walk.request.path(),
+        walk.request.at().saturating_mul(1_000),
+    );
     walk.expected_refusal = Some(refused);
     refused
 }
