@@ -592,7 +592,7 @@ pub(super) fn plane_instances(
                 // (`plane_seats::plane_section`: a pool's `breaker:` and a member's tier are the
                 // walk's): the plane owns and validates the rest of its documented block,
                 // `canonical_uri` included (core also reads the audience off it, [`plane_audiences`]).
-                serde_json::to_vec(&super::plane_seats::plane_section(section))
+                serde_json::to_vec(section)
                     .map_err(|error| format!("{name}: the plane's section is not JSON ({error})"))?
             }
             None => b"{}".to_vec(),

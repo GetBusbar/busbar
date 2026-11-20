@@ -194,6 +194,14 @@ pub trait SecretAxis: Send + Sync {
     /// Whether `module` names a secret plugin this build LINKS (a reference to it needs no
     fn linked(&self, module: &str) -> bool;
 
+    /// Whether the secret image `module` names declares module-level settings (a settings schema
+    /// for its `secrets.<module>` block), whatever its arrival: linked and dropped-in images answer
+    /// alike. The default declares none, so a `secrets.<module>` block is refused until the axis
+    /// states the image's schema (fail closed).
+    fn declares_module_settings(&self, _module: &str) -> bool {
+        false
+    }
+
     /// JUDGE one reference to `module` at config time, before anything resolves: its plugin's
     fn check(
         &self,
