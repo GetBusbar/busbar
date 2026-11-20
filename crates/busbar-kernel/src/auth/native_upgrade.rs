@@ -61,6 +61,14 @@ impl NativeUpgradeRoute {
         if seat.driver.has_hooks(mounted.route) {
             return Err("the native upgrade path does not run route hooks");
         }
+        // D6: an upgrade route reads its caller's credential; on a plane that states its mount it
+        // is served only bound to that resource (`native_data::unbound_resource`).
+        if super::native_data::unbound_resource(seat) {
+            return Err(
+                "the plane states its mount and no public URL is configured to name the \
+                 resource it is, so the upgrade route would be served unbound",
+            );
+        }
         Ok(())
     }
 

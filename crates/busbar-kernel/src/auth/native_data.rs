@@ -161,9 +161,19 @@ pub enum Planned {
 }
 
 const OTHER_PATH_SIGNED: &str = "a signed route is served by the listener's signed-ingress class";
+const NO_RESOURCE_FOR_ITS_MOUNT: &str =
+    "the plane states its mount and no public URL is configured to \
+     name the resource it is, so a route that reads a credential would be served unbound";
 const OTHER_PATH_OPERATOR: &str = "an admin route is served by the admin door";
 const NO_CONFIGURED_MODEL: &str =
     "no configured model routes to this plane, so the route has nothing to reach";
+
+/// Whether `seat`'s plane states its mount (D_MOUNT) and the seat is bound to no audience: no
+/// public URL named the resource and the operator wrote none. No route of it that reads a caller's
+/// credential is mounted then (data and upgrade paths alike).
+pub(crate) fn unbound_resource(seat: &PortSeat) -> bool {
+    seat.audience.is_none() && seat.driver.port().mount().is_some()
+}
 
 impl NativeDataRoute {
     /// The actual inventory this canonical route selects from after verification
@@ -316,6 +326,13 @@ impl NativeDataRoute {
         // chain that never answers 401 (`[anonymous]` alone) writes no challenge at all.
         if !open_chain && record.mounted_challenge(seat.public_url()).is_err() {
             return Err(NotMounted::NoPublicUrlForItsChallenge.reason());
+        }
+        // D6: a plane that states its mount (D_MOUNT) is one protected resource, and a route that
+        // reads a caller's credential is served only bound to it. A seat bound to none (no public
+        // URL names the resource, and the operator wrote no audience) leaves such a route
+        // unmounted: it is never served admitting a plain key or a token for another resource.
+        if !open_chain && unbound_resource(seat) && admission_of(record) != Admission::Public {
+            return Err(NO_RESOURCE_FOR_ITS_MOUNT);
         }
         // A plane that states dialects (wire protocols) walks the members its block declares: its
         // walk route is served only while its one walk holds a member (docs/decisions.md: "No
