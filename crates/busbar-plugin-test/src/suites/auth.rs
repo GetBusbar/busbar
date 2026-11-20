@@ -60,7 +60,10 @@ fn describe(verdict: &Result<VerifyAnswer, PortError>) -> String {
                 id.subject(),
                 key.len()
             ),
-            None => format!("identity (subject {:?}) without a REPLAY record", id.subject()),
+            None => format!(
+                "identity (subject {:?}) without a REPLAY record",
+                id.subject()
+            ),
         },
         Ok(VerifyAnswer::NotMine) => "not mine".to_owned(),
         Ok(VerifyAnswer::Refused { code, text }) => format!("rejected (code {code}, {text:?})"),
@@ -362,6 +365,122 @@ mod tests {
             REFRESHES.load(Ordering::SeqCst),
             0,
             "the loader never refreshes a raw answer"
+        );
+    }
+
+    /// An auth plugin that answers an identity with a REPLAY record on `/signed` and without one on `/plain`.
+    mod replay {
+        use super::*;
+        use busbar_plugin_abi::auth::ReplayRec;
+
+        pub(super) const KEY: &[u8] = b"standard-webhooks/1700000000/msg_1";
+        pub(super) const TTL_S: u64 = 300;
+        pub(super) const SUBJECT: &str = "hook";
+
+        pub struct ReplayAuth;
+        impl Open for ReplayAuth {
+            async fn open(_: &'static Host, _: ChainBytes) -> Result<Self, Fail> {
+                Ok(Self)
+            }
+            fn check(_: &Host, config: &[u8], _: &mut Endpoints<'_>) -> Result<(), Fail> {
+                busbar_contract::json::parse_value(config)
+                    .map(|_| ())
+                    .map_err(|_| Fail::refused(R_CONFIG))
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.schema(r#"{"type":"object"}"#);
+                d.methods(abi::M_VERIFY);
+                d.item_text(tag::D_CRED_HEADER, "webhook-signature");
+            }
+        }
+        impl busbar_plugin_abi::Auth for ReplayAuth {
+            fn verify(&self, _: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+                let full = |_| Fail::refused(R_CONFIG);
+                out.put_text(tag::ID_SUBJECT, SUBJECT).map_err(full)?;
+                if req.path.get() == "/signed" {
+                    out.put_pod_tail(tag::REPLAY, &ReplayRec { ttl_s: TTL_S }, KEY)
+                        .map_err(full)?;
+                }
+                Ok(())
+            }
+        }
+        busbar_plugin_abi::plugin!(Auth, ReplayAuth, name: "fixture-replay-auth");
+
+        pub(super) fn run_one(path: &str, expect: Expect<'_>) {
+            let req = busbar_ports::auth::AuthIn {
+                method: "POST",
+                path,
+                query: "",
+                authority: "example",
+                headers: &[],
+                peer: "",
+                tls_peer_cert: &[],
+                body: &[],
+                now_s: 1000,
+            };
+            run(
+                &PLUGIN,
+                b"{}",
+                FakeNeeds::new(),
+                &[AuthCase { req, expect }],
+            );
+        }
+    }
+
+    #[test]
+    fn replay_expect_passes_on_the_right_key_and_ttl() {
+        replay::run_one(
+            "/signed",
+            Expect::SubjectReplay {
+                subject: replay::SUBJECT,
+                key: replay::KEY,
+                ttl_s: replay::TTL_S,
+            },
+        );
+    }
+
+    #[test]
+    fn replay_expect_is_not_asserted_by_a_plain_subject() {
+        replay::run_one("/signed", Expect::Subject(replay::SUBJECT));
+        replay::run_one("/plain", Expect::Subject(replay::SUBJECT));
+    }
+
+    #[test]
+    #[should_panic(expected = "expected identity (subject \"hook\") with a REPLAY record")]
+    fn replay_expect_fails_on_a_wrong_key() {
+        replay::run_one(
+            "/signed",
+            Expect::SubjectReplay {
+                subject: replay::SUBJECT,
+                key: b"standard-webhooks/1700000000/msg_2",
+                ttl_s: replay::TTL_S,
+            },
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "expected identity (subject \"hook\") with a REPLAY record")]
+    fn replay_expect_fails_on_a_wrong_ttl() {
+        replay::run_one(
+            "/signed",
+            Expect::SubjectReplay {
+                subject: replay::SUBJECT,
+                key: replay::KEY,
+                ttl_s: replay::TTL_S + 1,
+            },
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "got identity (subject \"hook\") without a REPLAY record")]
+    fn replay_expect_fails_on_a_missing_record() {
+        replay::run_one(
+            "/plain",
+            Expect::SubjectReplay {
+                subject: replay::SUBJECT,
+                key: replay::KEY,
+                ttl_s: replay::TTL_S,
+            },
         );
     }
 
