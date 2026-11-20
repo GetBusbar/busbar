@@ -401,21 +401,18 @@ impl Deployment {
     /// With the variable unset the distribution is taken to link the image: a node that neither
     /// links it nor is given it refuses to boot, and the test fails there.
     pub fn staged_image(self, kind: &str, variable: &str) -> Deployment {
-        self.staged_under(kind, variable, common::plugins::FIXTURE_PUBLISHER)
+        self.staged_under(kind, variable, false)
     }
 
-    /// The image `variable` names, dropped in as the release's own: published by Busbar and
-    /// signed by the key this harness node takes as its first-party release key. What only a
+    /// The image `variable` names, dropped in as the release's own: published by Busbar under a
+    /// real release seal rooted at the key this harness node takes as its first-party release
+    /// key (a bare manifest signature is refused for a first-party artifact). What only a
     /// first-party image is granted (the host recorder of `/metrics`) is then granted to it.
     pub fn staged_release_image(self, kind: &str, variable: &str) -> Deployment {
-        self.staged_under(
-            kind,
-            variable,
-            busbar_plugin_loader::sign::FIRST_PARTY_PUBLISHER,
-        )
+        self.staged_under(kind, variable, true)
     }
 
-    fn staged_under(mut self, kind: &str, variable: &str, publisher: &str) -> Deployment {
+    fn staged_under(mut self, kind: &str, variable: &str, release: bool) -> Deployment {
         let Some(path) = std::env::var_os(variable) else {
             return self;
         };
