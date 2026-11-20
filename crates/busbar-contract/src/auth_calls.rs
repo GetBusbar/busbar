@@ -648,7 +648,7 @@ pub fn prepare_references(
         sources,
         owner,
         &|reference| resolver.resolve_at_config(reference, scope),
-        crate::plugin_settings::ReferenceDelivery::Strip(field_base),
+        field_base,
     )
 }
 

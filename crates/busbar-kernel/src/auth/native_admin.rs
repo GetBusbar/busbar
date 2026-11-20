@@ -69,6 +69,51 @@ impl NativeAdmin {
     }
 }
 
+/// What core's issuer answers for the `Authorization` credentials an admin request presents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IssuedAtAdmin {
+    /// The issuer issued none of them: the admin chain judges the request.
+    NotIssued,
+    /// One is a credential core's issuer issued, live or dead: the one 401. No admin position is
+    /// asked, so no operator instance is ever handed it.
+    Issued,
+    /// The issuer could not answer for one: no verdict (503), never handed on instead.
+    Unavailable,
+}
+
+/// The admin listener's judgement of credentials core's own issuer issued (OAUTH-CORE S3, as
+/// `native_data::judge_by_core` judges them on data routes): such a credential is core's alone to
+/// judge, and it confers no admin authority (`role_bindings.oauth_as` may hold no `admin_scope` or
+/// `verbs`), so the admin chain refuses it before any of its positions, built-in or operator, is
+/// asked. Each `Authorization` value is presented on its own and without any proof field, so a
+/// sender-constrained grant's proof is never spent here (presented without it, it is dead, and
+/// refused all the same). No proof is presented, so nothing is proven against a URL.
+pub(crate) async fn issued_presented(
+    issuer: &crate::issuer::seam::IssuerHandle,
+    method: &str,
+    headers: &axum::http::HeaderMap,
+) -> IssuedAtAdmin {
+    use crate::issuer::seam::{judge, IssuerVerdict, Presentation};
+    for value in headers.get_all(axum::http::header::AUTHORIZATION) {
+        // A value that is not text names no credential the issuer issued.
+        let Ok(value) = value.to_str() else {
+            continue;
+        };
+        let fields = [("authorization", value)];
+        let presented = Presentation {
+            method,
+            url: "",
+            fields: &fields,
+        };
+        match judge(issuer, presented).await {
+            IssuerVerdict::NotMine => {}
+            IssuerVerdict::Live(_) | IssuerVerdict::Dead => return IssuedAtAdmin::Issued,
+            IssuerVerdict::Unavailable => return IssuedAtAdmin::Unavailable,
+        }
+    }
+    IssuedAtAdmin::NotIssued
+}
+
 pub enum PreparedAnswer {
     Identity(Arc<PreparedIdentity>),
     NotMine,
