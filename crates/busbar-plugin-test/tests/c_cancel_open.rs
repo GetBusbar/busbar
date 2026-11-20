@@ -214,7 +214,7 @@ fn buffers_are_released_zeroed_after_cancel_returns_and_the_lease_last() {
     let me = std::thread::current().id();
     assert!(OWNER.set(me).is_ok(), "one watching test per process");
     observe_pool(observe);
-    let needs = Arc::new(ParkNeeds::default());
+    let needs = Arc::new(SlotNeeds(ParkNeeds::default()));
     let registry: &'static Registry = Box::leak(Box::new(fx::registry(
         Arc::clone(&needs),
         MAX_STEPS,
