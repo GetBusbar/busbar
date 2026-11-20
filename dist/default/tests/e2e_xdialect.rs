@@ -26,7 +26,7 @@ use busbar_plugin_test::spec::{self, Cell, Expect, MessageKind, Mode, Shapes};
 use e2e_support::xdialect::{
     self, answer_valid, bill_holds, billing_identity, caller_request_valid, cell_line, crc32,
     ends_failed, ends_whole, semantics, stream_holds, AnswerExpect, Answered, Cut, Exchange, Fault,
-    Frame, Framing, Messages, Rule, StreamExpect,
+    Framing, Messages, Rule, StreamEvent, StreamExpect,
 };
 
 #[cfg(linked_section_pools)]
@@ -331,15 +331,15 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
     };
     let whole: Vec<u8> = Framing::Sse
         .encode(&[
-            Frame {
+            StreamEvent {
                 name: None,
                 data: br#"{"t":"o"}"#.to_vec(),
             },
-            Frame {
+            StreamEvent {
                 name: None,
                 data: br#"{"t":"k"}"#.to_vec(),
             },
-            Frame {
+            StreamEvent {
                 name: None,
                 data: b"[DONE]".to_vec(),
             },
@@ -370,7 +370,7 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
 fn e2e_xdialect_selftest_framings_round_trip_and_see_a_cut() {
     // The CRC catalogue's check value of CRC-32/ISO-HDLC.
     assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-    let named = |name: Option<&str>, data: &[u8]| Frame {
+    let named = |name: Option<&str>, data: &[u8]| StreamEvent {
         name: name.map(str::to_owned),
         data: data.to_vec(),
     };
