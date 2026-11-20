@@ -447,6 +447,13 @@ pub trait PlanePort: Send + Sync + 'static {
     fn session_ceiling_s(&self) -> Option<u64> {
         None
     }
+    /// D_RETAIN_MAX: how many records stored with LK_RETAIN core keeps for one instance of this
+    /// plane, across every caller scope, the oldest-written out first (the number the plane's own
+    /// documentation states). `None`: it states none, and an LK_RETAIN STORE fails. Additive: a
+    /// port that predates the item states none.
+    fn retain_max(&self) -> Option<u64> {
+        None
+    }
     /// D_CHECKED_KIND: the scope kinds the plane checks a caller's grant under that no route's
     /// admission states. Core declares them with the route-stated kinds when the plane mounts.
     /// Additive: a port that predates the item states none.
