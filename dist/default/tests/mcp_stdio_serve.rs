@@ -83,11 +83,21 @@ fn install_auth_plugin(dir: &Path) {
     common::fresh_namespace::stage(dir);
 }
 
-fn plane_section() -> String {
-    include_str!("fixtures/stdio_plane_section.yaml").replace("{canonical}", canonical())
+/// The MCP plane's own section: its resource facts, then `servers` (the upstream registrations,
+/// entries indented under the section). In 1.6.0 the registrations live in the plane's section; the
+/// 1.5.5 top-level `tools:` is not a core section.
+fn plane_section(servers: &str) -> String {
+    include_str!("fixtures/stdio_plane_section.yaml").replace("{canonical}", canonical()) + servers
 }
 
+/// The budget battery's one registration (`ws`, its operator prompt asking the caller first).
+const BUDGET_SERVERS: &str = include_str!("fixtures/stdio_budget_servers.yaml");
+
 fn write_configs(dir: &Path, extra: &str) {
+    write_configs_serving(dir, extra, "");
+}
+
+fn write_configs_serving(dir: &Path, extra: &str, servers: &str) {
     let provider_lanes = cfg!(linked_section_pools);
     std::fs::write(
         dir.join("providers.yaml"),
@@ -114,13 +124,16 @@ fn write_configs(dir: &Path, extra: &str) {
         dir.join("config.yaml"),
         format!(
             r#"config_version: 1
-listen: "127.0.0.1:0"
+listen: "127.0.0.1:{data}"
 listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test listener" }}
-admin_listen: "127.0.0.1:0"
+admin_listen: "127.0.0.1:{admin}"
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test admin listener" }}
 store: {store}
 {providers}{section}{extra}"#,
-            section = plane_section(),
+            section = plane_section(servers),
+            // Two distinct loopback ports: the listener plan is judged even on a line launch.
+            data = common::boot::free_port(),
+            admin = common::boot::free_port(),
         ),
     )
     .unwrap();
@@ -190,9 +203,10 @@ fn a_broken_stdout_ends_the_line_session_without_waiting_for_stdin_eof() {
     use std::process::Stdio;
     let dir = fixture_dir("broken-output");
     install_auth_plugin(&dir);
-    write_configs(
+    write_configs_serving(
         &dir,
         &governed_config(&dir, include_str!("fixtures/stdio_budget_bindings.yaml")),
+        BUDGET_SERVERS,
     );
     let token = token_for(canonical());
     let mut child = common::boot::Reap(
@@ -226,9 +240,10 @@ fn a_stdin_read_error_is_not_a_successful_eof() {
     use std::process::Stdio;
     let dir = fixture_dir("broken-input");
     install_auth_plugin(&dir);
-    write_configs(
+    write_configs_serving(
         &dir,
         &governed_config(&dir, include_str!("fixtures/stdio_budget_bindings.yaml")),
+        BUDGET_SERVERS,
     );
     let token = token_for(canonical());
     let mut child = common::boot::Reap(
@@ -366,9 +381,10 @@ fn a_budgeted_stdio_session_serves_within_budget_and_refuses_over_it() {
     let dir = fixture_dir("budget");
     install_auth_plugin(&dir);
     let token = token_for(canonical());
-    write_configs(
+    write_configs_serving(
         &dir,
         &governed_config(&dir, include_str!("fixtures/stdio_budget_bindings.yaml")),
+        BUDGET_SERVERS,
     );
     let mut child = spawn(&dir, Some(&token));
 
@@ -530,21 +546,21 @@ fn an_ungranted_tool_is_refused_per_call_on_the_line() {
     let dir = fixture_dir("ungranted");
     install_auth_plugin(&dir);
     let token = token_for(canonical());
-    write_configs(
+    write_configs_serving(
         &dir,
         &governed_config(
             &dir,
             r#"  role_bindings:
     idp:
       tester: { allowed_pools: [elsewhere] }
-tools:
-  ws:
+"#,
+        ),
+        r#"  ws:
     url: "http://127.0.0.1:9/rpc"
     pin: { mechanism: cert_spki, key: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" }
     tools_allow:
       read: { schema_hash: "sha256:0000" }
 "#,
-        ),
     );
     let mut child = spawn(&dir, Some(&token));
     for i in 0..2 {
@@ -577,7 +593,7 @@ fn the_line_flag_with_no_plane_claiming_the_carrier_refuses_and_binds_nothing() 
     let dir = fixture_dir("unclaimed");
     write_configs(&dir, "auth:\n  chain: []\n");
 
-    let section = plane_section();
+    let section = plane_section("");
     let config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
     assert!(
         config.contains(&section),

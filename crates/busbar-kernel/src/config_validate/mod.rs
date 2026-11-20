@@ -2499,3 +2499,7 @@ mod instance_id_tests;
 #[cfg(test)]
 #[path = "tests/member_tls_anchor_shadow_tests.rs"]
 mod member_tls_anchor_shadow_tests;
+
+#[cfg(test)]
+#[path = "tests/plaintext_listener_scope.rs"]
+mod plaintext_listener_scope;

@@ -343,3 +343,34 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
     // And still quiet: nothing is left in custody.
     settles(&node, "the end");
 }
+
+/// The inbound table's own node, as its v1.5.5 half boots it: one keyed Anthropic provider over
+/// plaintext (its credential is never presented), the model `test-model` and the pool `pool-a`, no
+/// rate card. Its three no-upstream rows (V75 named pool path, V76 ad-hoc path, V77 catch-all)
+/// are each admitted and answered 503; each unit's checkpoint settles.
+#[test]
+fn e2e_checkpoint_settles_the_inbound_tables_no_upstream_rows() {
+    let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
+    let node = Deployment::new("checkpoint-settles-table")
+        .provider("mock", "anthropic", &upstream.url(""))
+        .section("models:\n  test-model:\n    provider: mock\n")
+        .section("pools:\n  pool-a:\n    members:\n      - { model: test-model }\n")
+        .section(
+            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n",
+        )
+        .boot();
+    let key = mint(&node, r#"{"name":"table-good"}"#);
+    let anthropic =
+        br#"{"model":"test-model","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#;
+    let openai = br#"{"model":"test-model","messages":[{"role":"user","content":"hi"}]}"#;
+    for (row, path, body) in [
+        ("V75", "/pool-a/v1/messages", &anthropic[..]),
+        ("V76", "/mock/test-model/v1/messages", &anthropic[..]),
+        ("V77", "/v1/chat/completions", &openai[..]),
+    ] {
+        let answered = post_json(node.data, path, &key.token, body);
+        assert_eq!(answered.status, 503, "{row} {path}: {}", answered.text());
+        settles(&node, &format!("{row} {path} (503)"));
+    }
+    assert_eq!(upstream.posts("messages") + upstream.posts("chat"), 0);
+}

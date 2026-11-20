@@ -70,24 +70,42 @@ pub(crate) const PLANE_CARD_KEYS: [&str; 2] = ["rate_card", "fees"];
 /// judged by [`super::min3::parse_min3`] with every other kind's, and never part of the plane's bag.
 pub(crate) const PLANE_INSECURE_TRANSPORT_KEY: &str = "insecure_transport";
 
-/// A plane section's core-owned per-route keys (IF §12.11 `routes.<id>.auth_instances`): lifted raw
-/// here, judged by [`super::min3::parse_min3`], never part of the plane's bag.
-pub(crate) const PLANE_ROUTES_KEY: &str = "routes";
+/// A plane section's core-owned per-route keys (IF §12.11 `routes.<id>.auth_instances`, D6
+/// `routes.<id>.audience`): lifted raw here, judged by [`super::min3::parse_min3`], never part of
+/// the plane's bag.
+pub const PLANE_ROUTES_KEY: &str = "routes";
 
-/// A plane section's audience (RFC 8707 `canonical_uri`): core's word, read off the section by
-/// [`super::recognizer::plane_audiences`] and taken off the plane's bag before it opens.
-pub const PLANE_AUDIENCE_KEY: &str = "canonical_uri";
+/// A route's audience (D6 `<term>.routes.<id>.audience`, RFC 8707): the only place core reads an
+/// audience from. Core knows no plane's own audience word; a plane's migrate states an older one
+/// here (DESIGN-REFINE §17).
+pub const PLANE_ROUTE_AUDIENCE_KEY: &str = "audience";
 
-/// Every word core owns in a plane section: its card and fees, its transport acceptance, its
-/// routes and its audience. None reaches the plane's bag, so a plane's settled bag never states
-/// one; the migrator's write-back of a settled plane block keeps them as the operator wrote them.
-pub const PLANE_CORE_KEYS: [&str; 5] = [
+/// Every word core owns in a plane section: its card and fees, its transport acceptance and its
+/// routes (each route's `auth_instances` and `audience`). None reaches the plane's bag, so a
+/// plane's settled bag states none but a route audience its migrate adds; the migrator's
+/// write-back of a settled plane block keeps them as the operator wrote them.
+pub const PLANE_CORE_KEYS: [&str; 4] = [
     PLANE_CARD_KEYS[0],
     PLANE_CARD_KEYS[1],
     PLANE_INSECURE_TRANSPORT_KEY,
     PLANE_ROUTES_KEY,
-    PLANE_AUDIENCE_KEY,
 ];
+
+/// RFC 8707 §2: a resource indicator (a route audience) is an absolute URI without a fragment; an
+/// http(s) one names an authority. Anything else is an audience no token can name.
+#[must_use]
+pub fn is_resource_indicator(uri: &str) -> bool {
+    let Some(rest) = uri
+        .strip_prefix("https://")
+        .or_else(|| uri.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?']).next().unwrap_or_default();
+    !authority.is_empty()
+        && !uri.contains('#')
+        && !uri.chars().any(|c| c.is_whitespace() || c.is_control())
+}
 
 fn plane_remainder_in<'de, D: Deserializer<'de>>(
     section_key: &'static str,

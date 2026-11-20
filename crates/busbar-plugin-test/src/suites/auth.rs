@@ -396,7 +396,8 @@ mod tests {
         impl busbar_plugin_abi::Auth for ReplayAuth {
             fn verify(&self, _: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
                 let full = |_| Fail::refused(R_CONFIG);
-                out.put_text(tag::ID_SUBJECT, SUBJECT).map_err(full)?;
+                out.put_text(busbar_plugin_abi::records::tag::ID_SUBJECT, SUBJECT)
+                    .map_err(full)?;
                 if req.path.get() == "/signed" {
                     out.put_pod_tail(tag::REPLAY, &ReplayRec { ttl_s: TTL_S }, KEY)
                         .map_err(full)?;

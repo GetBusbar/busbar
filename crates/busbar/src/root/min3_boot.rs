@@ -245,6 +245,7 @@ impl Shared {
         push: Arc<StorePushQueue>,
         store: Arc<busbar_kernel::persistence::facade::CoreStore>,
         binder: Arc<WorkBinder>,
+        ticket_caps: busbar_kernel::auth::native_ticket::TicketCaps,
     ) -> Self {
         Self {
             records,
@@ -256,7 +257,8 @@ impl Shared {
                 binder,
                 Arc::new(busbar_kernel::store::now_ms),
             )),
-            issuers: Issuers::new(),
+            // `auth.tickets`, checked at load: a reload builds a new generation and so a new book.
+            issuers: Issuers::with_caps(ticket_caps),
         }
     }
 }
@@ -2201,7 +2203,13 @@ pub(super) async fn finish_with_store(
         Arc::clone(&core),
         Arc::new(RetryPolicyImpl::default()),
     ));
-    let shared = Arc::new(Shared::new(records.clone(), push, core, work_binder));
+    let shared = Arc::new(Shared::new(
+        records.clone(),
+        push,
+        core,
+        work_binder,
+        auth_policy.ticket_caps,
+    ));
     let seat = SeatShared {
         upstreams: declared
             .iter()
@@ -2512,9 +2520,19 @@ pub(super) async fn finish_with_store(
                     spec.name,
                 )
                 .map_err(|error| format!("CONFIG: {error:?}"))?;
-            let settled = busbar_contract::json::parse_value(answer.config_json.as_slice())
+            // Core's values are core's on both sides: a plane may echo them in its settled bag or
+            // leave them out (they are written before every open, never the plane's to keep), so
+            // the settled bag is held to the same core values. A plane that settles another value
+            // at a core position is the same refusal.
+            let mut settled = busbar_contract::json::parse_value(answer.config_json.as_slice())
                 .map_err(|_| "CONFIG: invalid candidate normalized settings")?;
-            if authored != settled {
+            let echoed = described.write_core_values(
+                &mut settled,
+                spec.public_url,
+                spec.caller_upstreams,
+                spec.name,
+            );
+            if echoed.is_err() || authored != settled {
                 return Err(format!(
                     "CONFIG: instance `{}` requires a new normalized configuration read",
                     instance.name

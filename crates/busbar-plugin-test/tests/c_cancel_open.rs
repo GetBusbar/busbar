@@ -16,6 +16,7 @@ use busbar_plugin_abi::host_side::needs::{
     ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
 };
 use busbar_plugin_abi::host_side::pool::{observe_pool, PoolEvent};
+use busbar_plugin_abi::host_side::scrub::Scrub;
 use busbar_plugin_loader::instance::{OpenError, Registry};
 use busbar_ports::CallCx;
 
@@ -282,8 +283,23 @@ impl Needs for SlotNeeds {
 
 /// The registry the pool observer asks about the watched slot.
 static WATCHED: OnceLock<&'static Registry> = OnceLock::new();
-/// The slot of the parked chain, once known (`u32::MAX` before).
-static SLOT: AtomicU32 = AtomicU32::new(u32::MAX);
+/// The parked chain's lease, once known: its slot and the scrub set that slot's record held. The slot table is
+/// the process's, and a freed slot number is leased again at once by whichever test opens next, so "this lease
+/// is held" means this very record (`Arc::ptr_eq`) is still the slot's, never merely that the slot is leased.
+static LEASE: std::sync::Mutex<Option<(u32, Arc<Scrub>)>> = std::sync::Mutex::new(None);
+
+/// Whether the parked chain's own lease is still held.
+fn lease_held() -> bool {
+    let lease = LEASE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match (lease.as_ref(), WATCHED.get()) {
+        (Some((slot, scrub)), Some(registry)) => registry
+            .scrub_of(*slot)
+            .is_some_and(|now| Arc::ptr_eq(&now, scrub)),
+        _ => false,
+    }
+}
 
 /// The thread running the watching test. The observer is process-wide, so it records only the blocks this
 /// thread's calls take and return: the pool is shared with every other test of the process, whose blocks are
@@ -300,15 +316,10 @@ fn observe(event: PoolEvent<'_>) {
     match event {
         PoolEvent::Taken { block } => fx::step(Step::Taken(block)),
         PoolEvent::Released { block, bytes } => {
-            let slot = SLOT.load(Ordering::SeqCst);
-            let leased = WATCHED
-                .get()
-                .and_then(|registry| registry.scrub_of(slot))
-                .is_some();
             fx::step(Step::Returned {
                 block,
                 zeroed: bytes.iter().all(|&b| b == 0),
-                leased,
+                leased: lease_held(),
             });
         }
     }
@@ -369,18 +380,17 @@ fn buffers_are_released_zeroed_after_cancel_returns_and_the_lease_last() {
         4,
         "req, both OutBufs and results are out of the pool while the chain is parked: {held:x?}"
     );
-    assert!(
-        registry.scrub_of(slot).is_some(),
-        "the chain's slot is leased while it is parked"
-    );
-    SLOT.store(slot, Ordering::SeqCst);
+    let scrub = registry
+        .scrub_of(slot)
+        .expect("the chain's slot is leased while it is parked");
+    *LEASE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((slot, scrub));
+    assert!(lease_held(), "the chain's own lease is held while parked");
 
     drop(boot);
     let full = fx::trace();
-    assert!(
-        registry.scrub_of(slot).is_none(),
-        "the slot lease was released by the drop"
-    );
+    assert!(!lease_held(), "the slot lease was released by the drop");
     let after = |at: usize| full.iter().enumerate().skip(at);
     let dropped = after(at_park)
         .find(|(_, s)| **s == Step::Dropped("cancel-bufs".to_owned()))
