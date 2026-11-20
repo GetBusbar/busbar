@@ -240,6 +240,21 @@ fn plane_route_span() {
     assert_ne!(p::D_ROUTE_SPAN, p::LG_CLASS);
 }
 
+/// PS-8 (DECISIONS-LOG 20 Nov 08:40): the retention bound a plane states for its LK_RETAIN records, the next
+/// free number after D_ROUTE_SPAN; LK_RETAIN is the next free LK_* bit.
+#[test]
+fn plane_retain_max() {
+    use plane::tag as p;
+    assert_eq!(p::D_RETAIN_MAX, 0x01AC);
+    assert!(is_describe(p::D_RETAIN_MAX) && p::LIST.contains(&p::D_RETAIN_MAX));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_RETAIN_MAX));
+    assert_eq!(plane::LK_RETAIN, 8);
+    assert_eq!(
+        plane::LK_RETAIN & (plane::LK_PREFIX | plane::LK_CALLER | plane::LK_CHAIN),
+        0
+    );
+}
+
 /// DESIGN-REVIEW E01-C11: the member-group position, beside D_UPSTREAM_PATH in the wide describe range.
 #[test]
 fn group_path() {
