@@ -787,6 +787,7 @@ dependencies = [
  "axum",
  "busbar-contract",
  "busbar-core-admin",
+ "busbar-core-connector",
  "busbar-ffi",
  "busbar-kernel",
  "busbar-plugin-abi",
