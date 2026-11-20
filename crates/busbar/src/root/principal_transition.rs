@@ -443,7 +443,7 @@ pub(crate) async fn execute(
                     &required,
                     ephemeral,
                     instance,
-                    &busbar_kernel::host_record_bootstrap::store_fingerprint(&effective_store)?,
+                    &busbar_kernel::host_record_bootstrap::store_fingerprint(&effective_store),
                 )
                 .await?;
                 return Ok(Execution {
