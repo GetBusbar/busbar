@@ -312,31 +312,48 @@ keeps the type tracing-opentelemetry 0.33 gave it: an `i64`, `bool` or `f64` fie
 `u64` field (`lane`, `request_id`) is its text.
 
 `HOTPATH_LEVEL` is `DEBUG`, not the `tracing::Level::TRACE` variant, because it pairs with the
-OTHER half of the one-spot policy: `observability::log_levels()`, which builds the stderr and OTLP
-filters. Logs are always written to stderr, never stdout, so stdout stays free for a
-plane serving its protocol there (the core `--stdio` flag, which serves the one configured plane line route; see [mcp.md](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md)). Stderr takes `RUST_LOG` (default `info`, so hot-path spans are off). OTLP floors at
+OTHER half of the one-spot policy: the console filter (`observability::console_filter`) and the
+OTLP floor taken from it when the subscriber is installed. Logs are always written to stderr, never
+stdout, so stdout stays free for a plane serving its protocol there (the core `--stdio` flag, which serves the one configured plane line route; see [mcp.md](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md)). Stderr takes the log filter (default `info`, so hot-path spans are off). OTLP floors at
 `DEBUG` unconditionally, specifically so pointing an OTLP-exporting `kind: export` instance at a collector gets
-the request-path spans without ALSO having to set `RUST_LOG=debug` and flood stderr with every debug
-line in the process. Both stay off at the default `RUST_LOG=info` filter either way. Set
-`RUST_LOG=debug` (or `RUST_LOG=busbar=debug`) to see hot-path spans on the console, or configure an OTLP-exporting export instance
+the request-path spans without ALSO having to set `log: debug` and flood stderr with every debug
+line in the process. Both stay off at the default `info` filter either way. Set
+`log: debug` (or `log: busbar=debug`) to see hot-path spans on the console, or configure an OTLP-exporting export instance
 to get them exported without touching the console at all.
 
-**`RUST_LOG` grammar.** `observability::console_filter` reads it, once, at boot:
+**The log filter: `log:` and `--log`.** Busbar has one logging surface, in its own terms:
 
-| `RUST_LOG` | Console filter |
+- `log: <filter>`, a top-level key of config.yaml, is the source of truth. It is reloadable: an
+  admin apply or `POST /config/reload` that changes it takes effect at once, without a restart.
+  Absent means `info`.
+- `--log <filter>` on the command line overrides `log:` for that one run; a reload does not
+  replace it.
+- `RUST_LOG` is not read. When it is set, the start says so once (`RUST_LOG is set and is ignored`,
+  naming `log:` and `--log`); its value is never read or printed.
+
+The console starts at `--log` (or `info`) and takes `log:` as soon as the configuration is read, so
+the first few boot lines before that use `--log` or `info`. The admin configuration read
+(`GET /api/v1/admin/config`) carries a `log` section: `configured` (the `log:` value as written),
+`in_force` (the filter the console uses now), `source` (`default`, `config` or `flag`) and
+`flag_overrides`.
+
+| Filter | Console filter |
 |---|---|
-| unset, empty or blank | `info` for every target (unchanged) |
+| absent, empty or blank | `info` for every target |
 | one level word: `error`, `warn`, `info`, `debug`, `trace` (any case), or `1`..`5` | that level for every target |
 | `off` or `0` | nothing on the console |
 | comma-separated `target=level` directives, optionally with one bare level | per-target levels by target prefix; the bare level (default `info`) covers every target no directive names, e.g. `busbar=debug,hyper=warn`, `warn,busbar::request=debug` |
 
-Anything else stops boot with `[error] BUSBAR-9007: RUST_LOG="…" is not a log filter: …` and exit
-status 1; it is never replaced by a default. A bare word that is not a level (`RUST_LOG=busbar`) is refused
-rather than read as "this target at trace", because a misspelt level would otherwise switch every
-other target off. Span and field directives (`[forward]=debug`) are refused: the filter is a static
-per-target table, so every callsite's interest is decided once and cached. The filter stays on the
-console layer, never the registry, so the OTLP floor above still holds; OTLP's level is the
-console's most verbose level, floored at `DEBUG`.
+Anything else is one warning that names where the value came from (`log:` or `--log`), the value,
+why it does not read and the accepted grammar, and is never fatal: at boot the filter in force is
+`info`; on a reload the filter already in force stays. A bare word that is not a level (`busbar`)
+is not read as "this target at trace", because a misspelt level would otherwise switch every
+other target off. Span and field directives (`[forward]=debug`) are not supported: the filter is a
+static per-target table, so every callsite's interest is decided once and cached until the filter
+is replaced. The filter stays on the console layer, never the registry, so the OTLP floor above
+still holds; OTLP's level is the boot filter's most verbose level, floored at `DEBUG`. Error-level
+security notices (the open-relay banner, the inert-keys banner) are written at ERROR and
+unconditionally on stderr, so no filter masks them.
 
 **The per-request summary: `busbar::request`.** At `DEBUG`, every unit a plane drives emits one
 `request finished` event as it ends (health probes excepted): `request_id` (the `forward` span's),
@@ -347,7 +364,7 @@ budget downgrade), `key_id`, `governance` (`admitted`, `downgraded`, `no_key`, `
 `walk` and `walk_detail` (how the walk ended), `outcome`, `step` and `reason` (a refusal's or
 failure's reason code), `status`, `streamed`, `cut`, `latency_ms`, `latency_us`. Fields are native
 values; unknown facts are omitted. It never carries a body, a header, a credential or a hook's
-message text. `RUST_LOG=info,busbar::request=debug` turns on the summary alone.
+message text. `log: info,busbar::request=debug` turns on the summary alone.
 
 Its cost is gated once per unit: below `DEBUG` the unit asks `observability::request::enabled()`
 (the `tracing` max-level comparison every disabled `debug!` makes) and carries `None`; nothing is
