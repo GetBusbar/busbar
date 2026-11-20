@@ -463,6 +463,51 @@ fn price_open_units(
     Ok(())
 }
 
+/// The 1.5.5 grant key a role binding and a stored key carried; 1.5.5 judged no other kind.
+pub(crate) const POOL_GRANT: &str = "allowed_pools";
+/// The 1.6.0 spelling of "every item of the kind".
+pub(crate) const EVERY: &str = "*";
+
+/// KEY ACCESS = DENY BY DEFAULT (owner, ARCH-DECISIONS.md §7): in 1.6.0 a binding with no
+/// `allowed_*` reaches nothing, and in 1.5.5 (only the LLM plane) an omitted `allowed_pools` was
+/// every pool. Each role binding that states none gains `allowed_pools: ["*"]`, so it reaches what it
+/// reached; a stated list is kept exactly, and no other kind is written. One line names them all.
+fn keep_pool_reach(root: &mut Pairs, report: &mut Vec<String>) {
+    let Some(bindings) =
+        mapping_mut(root, "auth").and_then(|auth| mapping_mut(auth, "role_bindings"))
+    else {
+        return;
+    };
+    let mut kept: Vec<String> = Vec::new();
+    for (provider, roles) in bindings.iter_mut() {
+        let (Some(provider), Value::Map(roles)) = (provider.as_str(), roles) else {
+            continue;
+        };
+        for (role, binding) in roles.iter_mut() {
+            let (Some(role), Value::Map(fields)) = (role.as_str(), binding) else {
+                continue;
+            };
+            if fields.contains_key(POOL_GRANT) {
+                continue;
+            }
+            fields.insert_key(POOL_GRANT, Value::Array(vec![Value::from(EVERY)]));
+            kept.push(format!(
+                "{}.\"{}\"",
+                escape_control(provider),
+                escape_control(role)
+            ));
+        }
+    }
+    if !kept.is_empty() {
+        report.push(format!(
+            "auth.role_bindings: `{POOL_GRANT}: [\"{EVERY}\"]` written on {} (no `{POOL_GRANT}` on \
+             1.5.5 meant every pool, and 1.6.0 grants nothing a binding does not name); review and \
+             narrow them",
+            kept.join(", ")
+        ));
+    }
+}
+
 /// 1.5.5 admitted a principal of a non-`keys` chain provider with no grant; 1.6.0 refuses one
 /// (401) unless a binding grants it. Each such provider gains an empty `"*"` binding, which keeps
 /// 1.5.5's access, unless it has one.
