@@ -15,6 +15,9 @@ path = "src/lib.rs"
 default = []
 # Core's side: answers, the buffer pool, the Need driver, the entry guard, the Host static and the scrubber (§10).
 host = ["busbar-ffi/host", "dep:busbar-crypto", "dep:crossbeam-queue", "dep:aho-corasick", "dep:arc-swap", "dep:base64", "dep:percent-encoding", "dep:hex"]
+# Dev-only, like busbar-kernel's `conformance`: exposes host_vt's panic injection point (`host_vt::conformance`)
+# to the conformance crate's dev edge (C-PANIC-HOST, C-DEPLOYMENT-ID (c)). Never in a release build.
+conformance = ["host"]
 # DESIGN-REFINE R7: one strict JSON-document check for plugins (`json::is_document`), over core's reader.
 json = ["dep:busbar-json", "dep:serde"]
 # DESIGN-REFINE R8: the transport images' hyper/h2 helper (`memio`); never in `default` or `host`.
