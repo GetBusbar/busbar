@@ -1362,7 +1362,7 @@ impl DeclaredConns for Connector {
         trust: Option<&str>,
     ) -> Result<(), ConnError> {
         // A need is declared once per configuration: off the request path.
-        self.declare_need(owner, need, spec, target, trust)
+        self.declare_read_need(owner, need, spec, target, trust)
     }
 
     fn declare_pinned(
