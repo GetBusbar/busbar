@@ -341,7 +341,7 @@ mod admitted {
         let plane = Arc::new(AdminPlane {
             routes: [RouteInfo {
                 route: 7,
-                methods: METHOD_POST | METHOD_GET,
+                methods: METHOD_POST | busbar_contract::route::METHOD_GET,
                 flags: ROUTE_ADMIN,
                 auth: AUTH_OPERATOR,
                 pattern: pattern.into(),
