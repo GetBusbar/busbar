@@ -12,15 +12,16 @@ use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_NOT_FOUND, R_UNSUPPORTED};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::{
-    CommittedRec, ConnectAns, IssuedRec, LookupHit, MintedRec, ObsReceipt, ObsScopeAns, RefusalRec, SignedRec,
-    TrustAns, TrustItemState, UsageRec, WorkAns, CONNECT_BEGIN, CONNECT_STATUS, CONN_READY,
-    CONN_REFUSED, DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED, DISTRUST_NONE,
+    CommittedRec, ConnectAns, IssuedRec, LookupHit, MintedRec, ObsReceipt, ObsScopeAns, RefusalRec,
+    SignedRec, TrustAns, TrustItemState, UsageRec, WorkAns, CONNECT_BEGIN, CONNECT_STATUS,
+    CONN_READY, CONN_REFUSED, DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED, DISTRUST_NONE,
     DISTRUST_NOT_APPROVED, DISTRUST_UNSIGHTED, FROM_CORE, ISSUE_ONCE, JUDGE_REFUSE_PRIVATE,
-    JUDGE_RESOLVE, LK_CALLER, LK_PREFIX, MINT_ONCE, P_ISSUED, OBS_ATTACH, OBS_CREATE, OBS_FINAL, OBS_READY, OBS_REFUSED,
-    P_COMMITTED, P_CONNECT, P_ENTITLE, P_JUDGED, P_LOOKUP, P_MINTED, P_OBSERVED, P_RENDEZVOUS,
-    P_RV_FAILED, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_ALGORITHM,
-    SIGNED_VERIFIED, SIGN_JWS_COMPACT, SIGN_JWS_DETACHED, TRUST_SERVES, TRUST_STATE, TS_APPROVED,
-    TS_SIGHTED, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
+    JUDGE_RESOLVE, LK_CALLER, LK_PREFIX, MINT_ONCE, OBS_ATTACH, OBS_CREATE, OBS_FINAL, OBS_READY,
+    OBS_REFUSED, P_COMMITTED, P_CONNECT, P_ENTITLE, P_ISSUED, P_JUDGED, P_LOOKUP, P_MINTED,
+    P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT,
+    RV_REMOTE, SIGNED_ALGORITHM, SIGNED_VERIFIED, SIGN_JWS_COMPACT, SIGN_JWS_DETACHED,
+    TRUST_SERVES, TRUST_STATE, TS_APPROVED, TS_SIGHTED, WORK_FIND, WORK_LIVE, WORK_OPEN,
+    WORK_SETTLE, WORK_SETTLED,
 };
 use busbar_plugin_abi::records::{commit, tag as g, RecPredRec, RecPutRec, Records, Reply, Writer};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
@@ -1747,6 +1748,108 @@ fn a_mint_the_host_refuses_answers_its_generic_code_and_no_ticket() {
     let rec = Records::new(&bytes).next().unwrap().unwrap();
     let (ans, text) = rec.pod_tail::<MintedRec>().unwrap();
     assert_eq!((ans.status, text.len()), (R_UNSUPPORTED, 0));
+}
+
+/// The resource the issue intents of these tests name: a member of a plane-declared kind.
+const RESOURCE: &str = "streams:test-model";
+
+fn issue(record: Option<&'static [u8]>) -> Script {
+    Script {
+        request: vec![It::Issue {
+            resource: RESOURCE,
+            record,
+        }],
+        ..Script::default()
+    }
+}
+
+/// The one I_ISSUED of the one P_ISSUED piece: (check, status, expires_at_s, credential text).
+fn issued(script: &Script) -> (u32, u32, u64, Vec<u8>) {
+    let bytes = only_piece(script, P_ISSUED);
+    let mut records = Records::new(&bytes);
+    let rec = records.next().unwrap().unwrap();
+    assert!(records.next().is_none(), "one I_ISSUED per intent");
+    assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::I_ISSUED);
+    let (ans, text) = rec.pod_tail::<IssuedRec>().unwrap();
+    (ans.check, ans.status, ans.expires_at_s, text.to_vec())
+}
+
+#[test]
+fn a_caller_granted_the_resource_is_issued_a_single_use_credential_scoped_to_it() {
+    let script = issue(Some(b"rec"));
+    let host = Host {
+        granted: vec![RESOURCE],
+        ..Host::default()
+    };
+    run_as(&script, &host, b"ID").unwrap();
+    assert_eq!(
+        host.seen(),
+        [
+            "entitle streams:test-model identity=ID",
+            "mint subject=alice scope=streams:test-model aud=ticket ttl=600 once=true prefix= record=3"
+        ],
+        "core judges the grant of the very resource, then seals the credential to the caller and it"
+    );
+    assert_eq!(issued(&script), (9, 0, 1234, b"bbt1.xyz".to_vec()));
+}
+
+#[test]
+fn a_caller_not_granted_the_resource_is_denied_and_nothing_is_issued() {
+    let script = issue(Some(b"rec"));
+    let host = Host {
+        granted: vec!["streams:other-model"],
+        ..Host::default()
+    };
+    run_as(&script, &host, b"ID").unwrap();
+    assert_eq!(
+        host.seen(),
+        ["entitle streams:test-model identity=ID"],
+        "the ticket store is never asked for a resource the caller is not granted"
+    );
+    assert_eq!(issued(&script), (9, R_DENIED, 0, Vec::new()));
+}
+
+#[test]
+fn an_issue_with_no_verified_caller_is_denied_and_the_host_is_never_asked() {
+    let script = issue(None);
+    let host = Host {
+        granted: vec![RESOURCE],
+        ..Host::default()
+    };
+    run(&script, &host, None).unwrap();
+    assert!(host.seen().is_empty());
+    assert_eq!(issued(&script), (9, R_DENIED, 0, Vec::new()));
+}
+
+#[test]
+fn the_anonymous_principal_is_never_issued_a_credential() {
+    let script = issue(None);
+    let host = Host {
+        granted: vec![RESOURCE],
+        ..Host::default()
+    };
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    let resolver =
+        Resolver::new(&host, None).with_principal(crate::auth::native_chain::ANONYMOUS, b"ID");
+    finish(task.resolve(first, &resolver, &Quiet)).unwrap();
+    assert!(
+        host.seen().iter().all(|call| !call.starts_with("mint")),
+        "no credential is minted for the shared anonymous principal: {:?}",
+        host.seen()
+    );
+    assert_eq!(issued(&script), (9, R_DENIED, 0, Vec::new()));
+}
+
+#[test]
+fn an_issue_the_ticket_store_refuses_answers_its_generic_code_and_no_credential() {
+    let script = issue(None);
+    let host = Host {
+        granted: vec![RESOURCE],
+        refuse: Some(R_UNSUPPORTED),
+        ..Host::default()
+    };
+    run_as(&script, &host, b"ID").unwrap();
+    assert_eq!(issued(&script), (9, R_UNSUPPORTED, 0, Vec::new()));
 }
 
 #[test]

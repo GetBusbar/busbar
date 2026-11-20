@@ -1497,7 +1497,10 @@ mod tests {
         let (no, text) = records[1]
             .pod_tail::<plane::IssuedRec>()
             .expect("IssuedRec");
-        assert_eq!((no.check, no.status, no.expires_at_s, text.len()), (2, 4, 0, 0));
+        assert_eq!(
+            (no.check, no.status, no.expires_at_s, text.len()),
+            (2, 4, 0, 0)
+        );
     }
 
     #[test]
