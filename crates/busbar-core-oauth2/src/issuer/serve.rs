@@ -236,9 +236,12 @@ impl Issuer {
                 };
                 let checked = self
                     .proof_checks(at, now)
-                    .and_then(|proof| match proof.jkt == **jkt {
-                        true => Ok(proof),
-                        false => Err(ProofRefused::KeyBinding),
+                    .and_then(|proof| {
+                        if proof.jkt == **jkt {
+                            Ok(proof)
+                        } else {
+                            Err(ProofRefused::KeyBinding)
+                        }
                     });
                 let verdict = match checked {
                     Ok(proof) => self.claim(&proof).await,
@@ -260,7 +263,12 @@ impl Issuer {
             // has the resource refuse both.
             (Some(_), false) | (None, true) => return IssuerVerdict::Dead,
         };
-        let Some(audience) = audience_at(&issued.resource, &jws, presented.url) else {
+        let Some(audience) = audience_at(
+            &issued.resource,
+            &jws,
+            presented.url,
+            self.identity.issuer(),
+        ) else {
             return IssuerVerdict::Dead;
         };
         let client = String::from(issued.client_id.as_str());
