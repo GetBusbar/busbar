@@ -121,9 +121,14 @@ fn piece(
     bytes: &[u8],
 ) -> Vec<Told> {
     let mut seen = Vec::new();
-    port.piece(session, from, ref_plane::EXCHANGE, flags, bytes, &mut |out| {
-        seen.push(told(out))
-    })
+    port.piece(
+        session,
+        from,
+        ref_plane::EXCHANGE,
+        flags,
+        bytes,
+        &mut |out| seen.push(told(out)),
+    )
     .unwrap_or_else(|error| panic!("piece({from}, {flags:#x}) is answered: {error:?}"));
     seen
 }
@@ -155,7 +160,8 @@ fn the_reference_plane_declares_one_holder_route_that_opens_a_unit() {
 fn an_accepted_rendezvous_answers_the_client_and_echoes_each_message_on_its_stream() {
     let (_h, port) = opened();
     let (session, seen) = request(&*port, OFFER);
-    let mut session = session.unwrap_or_else(|error| panic!("the offer opens a session: {error:?}"));
+    let mut session =
+        session.unwrap_or_else(|error| panic!("the offer opens a session: {error:?}"));
     // The offer goes to core as the accept of client exchange EXCHANGE; the client hears nothing yet.
     assert_eq!(
         seen,
@@ -168,7 +174,13 @@ fn an_accepted_rendezvous_answers_the_client_and_echoes_each_message_on_its_stre
 
     // Core's local description is the client's answer.
     assert_eq!(
-        piece(&*port, &mut session, p::FROM_CORE, p::P_RENDEZVOUS, ANSWER.as_bytes()),
+        piece(
+            &*port,
+            &mut session,
+            p::FROM_CORE,
+            p::P_RENDEZVOUS,
+            ANSWER.as_bytes()
+        ),
         [
             Told::Respond(201),
             Told::Header("content-type".to_owned(), b"application/sdp".to_vec()),
@@ -223,13 +235,25 @@ fn an_accepted_rendezvous_answers_the_client_and_echoes_each_message_on_its_stre
 fn a_refused_rendezvous_reaches_the_client_with_cores_status() {
     let (_h, port) = opened();
     let (session, _) = request(&*port, OFFER);
-    let mut session = session.unwrap_or_else(|error| panic!("the offer opens a session: {error:?}"));
+    let mut session =
+        session.unwrap_or_else(|error| panic!("the offer opens a session: {error:?}"));
     // Core's REFUSAL for a datagram session it could not open (port_intents `rv_failed`, Unavailable).
     let mut refusal = Reply::new();
-    encode_refusal(&mut refusal, 502, F_UNAVAILABLE, "the media session is unavailable")
-        .expect("a REFUSAL fits a reply");
+    encode_refusal(
+        &mut refusal,
+        502,
+        F_UNAVAILABLE,
+        "the media session is unavailable",
+    )
+    .expect("a REFUSAL fits a reply");
     assert_eq!(
-        piece(&*port, &mut session, p::FROM_CORE, p::P_RV_FAILED, refusal.as_bytes()),
+        piece(
+            &*port,
+            &mut session,
+            p::FROM_CORE,
+            p::P_RV_FAILED,
+            refusal.as_bytes()
+        ),
         [Told::Respond(502), Told::End, Told::Finish]
     );
     port.end(session, &mut |_| {})
@@ -248,9 +272,17 @@ fn a_message_before_core_answered_and_an_empty_offer_are_not_echoed() {
     assert!(seen.is_empty(), "nothing reaches core for a refused offer");
 
     let (session, _) = request(&*port, OFFER);
-    let mut session = session.unwrap_or_else(|error| panic!("the offer opens a session: {error:?}"));
+    let mut session =
+        session.unwrap_or_else(|error| panic!("the offer opens a session: {error:?}"));
     assert!(
-        piece(&*port, &mut session, p::FROM_CLIENT, p::P_TEXT, &message(1, b"early")).is_empty(),
+        piece(
+            &*port,
+            &mut session,
+            p::FROM_CLIENT,
+            p::P_TEXT,
+            &message(1, b"early")
+        )
+        .is_empty(),
         "no message is echoed before core answered the rendezvous"
     );
     port.end(session, &mut |_| {})
