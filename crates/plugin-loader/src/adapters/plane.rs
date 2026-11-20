@@ -460,6 +460,40 @@ pub fn decode_describe(
             _ => return Err(DescribeInvalid("describe")),
         }
     }
+    // 1.6 growth: each stated caller class names a declared route. A route with mask 0 takes the mask its
+    // class stands for (core reads the mask until it reads the class), then meets the route rules; a route
+    // stating both must mean one class by every bit of its mask.
+    for &(route, class) in &d.route_callers {
+        let r = d
+            .routes
+            .iter_mut()
+            .find(|r| r.route == route)
+            .ok_or(DescribeInvalid("describe.route_caller"))?;
+        if r.auth == 0 {
+            r.auth = mask_of_class(class, r.flags);
+            route_rules(&p::RouteRec {
+                route: r.route,
+                methods: r.methods,
+                flags: r.flags,
+                auth: r.auth,
+            })?;
+        } else if (0..32)
+            .map(|i| r.auth & (1 << i))
+            .any(|bit| bit != 0 && class_of_bit(bit) != class)
+        {
+            return Err(DescribeInvalid("describe.route_caller"));
+        }
+    }
+    if d.routes.iter().any(|r| r.auth == 0) {
+        return Err(DescribeInvalid("describe.route.auth"));
+    }
+    if !d
+        .refusal_envelope_routes
+        .iter()
+        .all(|route| d.routes.iter().any(|r| r.route == *route))
+    {
+        return Err(DescribeInvalid("describe.refusal_envelope"));
+    }
     for (route, name) in headers {
         let r = d.routes.iter_mut().find(|r| r.route == route);
         match r {
