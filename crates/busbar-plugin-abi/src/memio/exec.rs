@@ -20,7 +20,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use crate::memio::labels::{Ended, Label, Queue, Shape};
-use crate::memio::records::{Put, WireEnd, WirePart, WireSealed, PART_MAX, WIRE_CONTROL};
+use crate::memio::records::{PART_MAX, Put, WIRE_CONTROL, WireEnd, WirePart, WireSealed};
 
 type Task = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
@@ -1054,8 +1054,9 @@ mod tests {
             assert_eq!(ends, 1, "stream {stream}");
         }
         // Nothing was written that is not one of the two answers.
-        assert!(got
-            .iter()
-            .all(|rec| !matches!(rec, Rec::Part(p, _) if p.stream == 0)));
+        assert!(
+            got.iter()
+                .all(|rec| !matches!(rec, Rec::Part(p, _) if p.stream == 0))
+        );
     }
 }
