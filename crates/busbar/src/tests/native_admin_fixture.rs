@@ -48,6 +48,9 @@ pub(crate) struct AdminServing {
     config_paths: (Option<PathBuf>, Option<PathBuf>),
     providers: Option<std::collections::HashMap<String, busbar_kernel::config::ProviderDef>>,
     book: bool,
+    /// Bind each listener at the address the document configures (`listen`, `admin_listen`)
+    /// instead of a fresh loopback port.
+    configured_binds: bool,
     edits: Vec<Edit>,
 }
 
@@ -69,6 +72,7 @@ impl AdminServing {
             config_paths: (None, None),
             providers: None,
             book: true,
+            configured_binds: false,
             edits: Vec::new(),
         }
     }
@@ -111,6 +115,16 @@ impl AdminServing {
     #[must_use]
     pub(crate) fn without_book(mut self) -> Self {
         self.book = false;
+        self
+    }
+
+    /// Bind each listener at the address the document configures (`listen`, `admin_listen`), as
+    /// the production boot does, instead of a fresh loopback port: for a deployment whose
+    /// configuration publishes its own addresses (`public_url`, the issuer's approval pages on
+    /// `admin_listen`), so what it publishes is where it is reached.
+    #[must_use]
+    pub(crate) fn at_configured_binds(mut self) -> Self {
+        self.configured_binds = true;
         self
     }
 
@@ -264,6 +278,8 @@ pub(crate) struct Prepared {
     /// The limits still to confirm: only when the test binds the rate-card history itself.
     limits: Option<busbar_kernel::InstalledLimits>,
     wrap_admin: Option<Box<dyn FnOnce(axum::Router) -> axum::Router>>,
+    /// Bind at the document's configured addresses ([`AdminServing::at_configured_binds`]).
+    configured_binds: bool,
 }
 
 /// The process's start stage over the staged `plugins` (the linked AND dropped-in images' words,
@@ -302,6 +318,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         config_paths,
         providers,
         book,
+        configured_binds,
         edits,
     } = serving;
     // The document states the very plugin policy its Store is admitted under, so the grammar
@@ -435,6 +452,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             book,
             limits,
             wrap_admin: None,
+            configured_binds,
         },
     )
 }
@@ -475,6 +493,7 @@ impl Prepared {
             book,
             limits,
             wrap_admin,
+            configured_binds,
         } = self;
         if let Some(limits) = limits {
             limits
@@ -710,11 +729,15 @@ impl Prepared {
                 )
                 .expect("validate the native socket factory"),
             );
-            let listener = busbar_core_connector::listen::Listening::bind_stream(
-                "127.0.0.1:0",
-                crate::ROOT_BIND_LIMITS,
-            )
-            .expect("bind the listener's loopback socket");
+            let at = match (configured_binds, bind.at.as_str()) {
+                (true, "listen") => cfg.listen.as_str(),
+                (true, "admin_listen") => cfg.admin_listen.as_str(),
+                (true, other) => panic!("unsupported native listener slot {other}"),
+                (false, _) => "127.0.0.1:0",
+            };
+            let listener =
+                busbar_core_connector::listen::Listening::bind_stream(at, crate::ROOT_BIND_LIMITS)
+                    .expect("bind the listener's loopback socket");
             let addr = listener.local_addr();
             let task = tokio::spawn(crate::serve_listener(
                 listener,

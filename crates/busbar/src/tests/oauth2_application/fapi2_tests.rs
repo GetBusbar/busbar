@@ -11,7 +11,6 @@ use busbar_contract::json::{self, json, JsonType, JsonValueTrait as _, Value};
 
 use busbar_core_oauth2::config::{OauthAsCfg, StaticClientCfg, StaticClientJwk, StaticClientJwks};
 
-use super::application_with_resource_auth_at;
 use super::browser::{
     answer_consent, encode_component, location, path_of, percent_decode, query_param, send, Jar,
 };
@@ -265,8 +264,11 @@ impl RsaKey {
     }
 }
 
+/// The whole deployment under test, served as the binary serves it: booted in the production
+/// order and reached only through its native listeners (`listen` for the issuer and the resource,
+/// `admin_listen` for the operator's approval pages), never a router handed a request directly.
 struct Subject {
-    app: Arc<busbar_kernel::state::App>,
+    /// `public_url`: the issuer's identity and the data listener's address.
     origin: String,
     client: super::Client,
 
@@ -275,15 +277,52 @@ struct Subject {
     other: Key,
 
     rsa: RsaKey,
+
+    _served: crate::distribution::rig::native_admin::ServedAdmin,
+}
+
+/// The test's child process: every case boots one deployment, and a deployment boots once per
+/// process, so each case runs alone in a child of its own.
+const CHILD: &str = "BUSBAR_FAPI2_SERVED_CASE";
+const WITNESS: &str = "FAPI2 served case completed";
+
+/// A loopback address with a port no listener holds now: the deployment binds it, because it
+/// publishes it (`public_url`, the approval pages' origin on `admin_listen`).
+fn loopback_address() -> String {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback probe");
+    probe.local_addr().expect("the probe's address").to_string()
 }
 
 async fn serve(fapi2: bool) -> Subject {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let (admin_listener, admin_listen) = super::bind_admin().await;
-    let origin = format!("https://{}", listener.local_addr().expect("addr"));
+    let (store_module, directory, store_settings) =
+        crate::distribution::rig::actual_store("fapi2-served");
+    // The composition root's registration of its issuer of core credentials, as main makes it.
+    busbar_core_oauth2::install::<crate::root::connector::AuthServerConns>();
+
+    // The resource's token verifier: the pinned OIDC product image, dropped in beside the Store.
+    let verifier = crate::root::test_plugins::token_verifier_cdylib_path()
+        .expect("build the pinned auth-oidc product cdylib before running OAuth application tests");
+    let manifest = crate::root::test_plugins::native_manifest(
+        "auth",
+        &verifier,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let verifier_module = manifest.name.clone();
+    let archive = crate::root::test_plugins::signed(
+        &crate::dist_root_install::release_key(),
+        manifest,
+        &std::fs::read(&verifier).expect("the actual auth library reads"),
+    );
+    std::fs::write(directory.join("auth-product.tar.gz"), archive)
+        .expect("stage the actual auth archive");
+    let trusted = || crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&trusted());
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&operator_token, "fapi2-operator").expect("write the operator input");
+
+    let (listen, admin_listen) = (loopback_address(), loopback_address());
+    let origin = format!("http://{listen}");
     let (key, other) = (Key::new("fapi-client-key"), Key::new("fapi-client-2-key"));
     let rsa = RsaKey::new("fapi-client-ps256-key");
     let declared = |client_id: &str, jwk: StaticClientJwk| StaticClientCfg {
@@ -307,19 +346,65 @@ async fn serve(fapi2: bool) -> Subject {
         ],
     };
 
-    let deployment = super::AsDeployment {
-        public_url: &origin,
-        block: &cfg,
-    };
-    let app = application_with_resource_auth_at(Some(deployment), true, &admin_listen).await;
-    super::serve_split(Arc::clone(&app), listener, admin_listener, true);
+    // The verifier reads the issuer's key set when it opens, so the key set is served (over TLS,
+    // as a verifier requires) from the built App before the boot opens its auth instances.
+    let jwks = std::net::TcpListener::bind("127.0.0.1:0").expect("the OAuth JWKS TLS listener");
+    jwks.set_nonblocking(true)
+        .expect("nonblocking JWKS listener");
+    let jwks_url = format!("https://{}/jwks", jwks.local_addr().expect("JWKS address"));
+
+    let mut document = json!({
+        "listen": listen,
+        "admin_listen": admin_listen,
+        "public_url": origin,
+        "oauth_as": json::to_value(&cfg.authoring(&busbar_kernel::seal::acquire()))
+            .expect("the OAuth config serializes"),
+        "providers": {},
+        "store": { "module": store_module, "settings": store_settings },
+        "plugins": crate::root::test_plugins::config_document(&trusted()),
+        "advanced": {},
+        "auth": {
+            "chain": ["oauth-resource"],
+            "admin_auth": [operator],
+            "role_bindings": { "oauth-resource": { "read": {} } },
+        },
+        "identity-providers": {
+            "oauth-resource": {
+                "module": verifier_module,
+                "settings": {
+                    "issuer": origin,
+                    "audience": origin,
+                    "jwks_url": jwks_url,
+                    "ca_cert_pem": super::tls_identity().1,
+                    "role_claim": "scope",
+                },
+            },
+        },
+    });
+    document["identity-providers"][operator] = json!({
+        "module": operator,
+        "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(document, trusted())
+            .at_configured_binds(),
+    )
+    .await;
+    super::serve_boot_jwks(jwks, Arc::new(app.clone()));
+    let served = prepared.serve(app).await;
+    assert_eq!(
+        served.data_addr.to_string(),
+        listen,
+        "the issuer is reached at the address it publishes"
+    );
     Subject {
-        app,
         origin,
         client: super::client(),
         key,
         other,
         rsa,
+        _served: served,
     }
 }
 
@@ -472,6 +557,7 @@ async fn metadata(s: &Subject) -> Value {
 
 #[tokio::test]
 async fn the_metadata_advertises_the_profile() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
     let meta = metadata(&s).await;
     assert_eq!(
@@ -502,10 +588,12 @@ async fn the_metadata_advertises_the_profile() {
         meta["authorization_response_iss_parameter_supported"],
         json!(true)
     );
+    println!("{WITNESS}");
 }
 
 #[tokio::test]
 async fn the_plain_posture_advertises_none_of_the_profile() {
+    isolated!(CHILD, WITNESS);
     let s = serve(false).await;
     let meta = metadata(&s).await;
     for member in [
@@ -525,10 +613,12 @@ async fn the_plain_posture_advertises_none_of_the_profile() {
         status, 201,
         "the plain posture serves no pushed authorization endpoint"
     );
+    println!("{WITNESS}");
 }
 
 #[tokio::test]
 async fn the_profile_flow_mints_a_sender_constrained_token() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
     let dpop = Key::new("dpop");
     let request_uri = push(&s, &push_form(&s, CLIENT_ID, &s.key), &dpop).await;
@@ -583,10 +673,12 @@ async fn the_profile_flow_mints_a_sender_constrained_token() {
         );
         assert_eq!(body["token_type"], json!("DPoP"));
     }
+    println!("{WITNESS}");
 }
 
 #[tokio::test]
 async fn showing_the_consent_screen_does_not_spend_the_pushed_request() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
     let dpop = Key::new("dpop");
     let request_uri = push(&s, &push_form(&s, CLIENT_ID, &s.key), &dpop).await;
@@ -615,10 +707,12 @@ async fn showing_the_consent_screen_does_not_spend_the_pushed_request() {
         query_param(&redirect, "code").is_some(),
         "the twice-shown request still mints a code: {redirect}"
     );
+    println!("{WITNESS}");
 }
 
 #[tokio::test]
 async fn a_pushed_request_naming_no_scope_is_shown_the_default_it_is_granted() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
     let dpop = Key::new("dpop");
     let form = with(&push_form(&s, CLIENT_ID, &s.key), "scope", Value::new());
@@ -649,10 +743,12 @@ async fn a_pushed_request_naming_no_scope_is_shown_the_default_it_is_granted() {
         json!(SCOPE),
         "the token carries the scope the screen named: {token}"
     );
+    println!("{WITNESS}");
 }
 
 #[tokio::test]
 async fn the_operator_can_deny_a_pushed_request() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
     let dpop = Key::new("dpop");
     let request_uri = push(&s, &push_form(&s, CLIENT_ID, &s.key), &dpop).await;
@@ -672,6 +768,7 @@ async fn the_operator_can_deny_a_pushed_request() {
     assert_eq!(query_param(&redirect, "state").as_deref(), Some("s1"));
     assert!(query_param(&redirect, "iss").is_some(), "{redirect}");
     assert!(query_param(&redirect, "code").is_none(), "{redirect}");
+    println!("{WITNESS}");
 }
 
 async fn assert_refused_with_a_page(s: &Subject, url: &str, code: &str) {
@@ -695,6 +792,7 @@ async fn assert_refused_with_a_page(s: &Subject, url: &str, code: &str) {
 
 #[tokio::test]
 async fn an_authorization_request_not_pushed_is_refused() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
     let url = format!(
         "{}/authorize?response_type=code&client_id={CLIENT_ID}&redirect_uri={}&scope={SCOPE}\
@@ -703,10 +801,12 @@ async fn an_authorization_request_not_pushed_is_refused() {
         encode_component(REDIRECT_URI)
     );
     assert_refused_with_a_page(&s, &url, "invalid_request").await;
+    println!("{WITNESS}");
 }
 
 #[tokio::test]
 async fn a_request_uri_is_single_use_and_bound_to_its_client() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
     let dpop = Key::new("dpop");
 
@@ -724,6 +824,7 @@ async fn a_request_uri_is_single_use_and_bound_to_its_client() {
     let redirect = consent(&s, &mut jar, &authorize, "approve").await;
     assert!(query_param(&redirect, "code").is_some(), "{redirect}");
     assert_refused_with_a_page(&s, &authorize, "invalid_request").await;
+    println!("{WITNESS}");
 }
 
 async fn assert_push_refused(
@@ -748,6 +849,7 @@ async fn assert_push_refused(
 
 #[tokio::test]
 async fn the_pushed_authorization_endpoint_refuses_what_the_profile_forbids() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
 
     let good = || push_form(&s, CLIENT_ID, &s.key);
@@ -856,6 +958,7 @@ async fn the_pushed_authorization_endpoint_refuses_what_the_profile_forbids() {
         "FAPI2 s5.3.2.2-6: redirect_uri is required in a pushed request",
     )
     .await;
+    println!("{WITNESS}");
 }
 
 async fn assert_token_refused(
@@ -876,6 +979,7 @@ async fn assert_token_refused(
 
 #[tokio::test]
 async fn the_token_endpoint_refuses_what_the_profile_forbids() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
     let dpop = Key::new("dpop");
     let token_endpoint = format!("{}/token", s.origin);
@@ -942,6 +1046,7 @@ async fn the_token_endpoint_refuses_what_the_profile_forbids() {
         "RFC 6749 s4.1.2: a code is single use",
     )
     .await;
+    println!("{WITNESS}");
 }
 
 fn ath(token: &str) -> String {
@@ -972,6 +1077,7 @@ async fn resource(s: &Subject, authorization: &str, proofs: &[String]) -> u16 {
 
 #[tokio::test]
 async fn a_dpop_bound_token_reaches_the_resource_with_its_proof() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
     let dpop = Key::new("dpop");
     let token = bound_token(&s, &dpop).await;
@@ -984,10 +1090,12 @@ async fn a_dpop_bound_token_reaches_the_resource_with_its_proof() {
             "`{scheme}` with a valid proof is admitted"
         );
     }
+    println!("{WITNESS}");
 }
 
 #[tokio::test]
 async fn with_an_authorization_server_a_bound_token_is_admitted_only_with_its_proof() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
     let dpop = Key::new("dpop");
     let token = bound_token(&s, &dpop).await;
@@ -1018,212 +1126,27 @@ async fn with_an_authorization_server_a_bound_token_is_admitted_only_with_its_pr
         200,
         "a proven presentation still admits"
     );
+    println!("{WITNESS}");
 }
 
-struct InboundCandidate {
-    calls: Arc<dyn busbar_contract::auth_calls::AuthCalls>,
-    expected: busbar_contract::redacted::Secret<Vec<u8>>,
-    seen: AtomicU64,
-}
-
-impl busbar_contract::auth_calls::AuthCalls for InboundCandidate {
-    fn name(&self) -> &str {
-        "inbound-candidate"
-    }
-    fn facts(&self) -> u32 {
-        self.calls.facts()
-    }
-    fn verify_now(
-        &self,
-        request: &busbar_contract::auth_calls::VerifyRequest,
-    ) -> Option<busbar_contract::auth_calls::VerifyAnswer> {
-        self.calls.verify_now(request)
-    }
-    fn verify(
-        &self,
-        request: busbar_contract::auth_calls::VerifyRequest,
-    ) -> Box<dyn busbar_contract::auth_calls::Verifying> {
-        assert_eq!(
-            request.credential.as_ref(),
-            Some(&self.expected),
-            "the original candidate reaches the IdP verifier"
-        );
-        self.seen.fetch_add(1, Ordering::SeqCst);
-        self.calls.verify(request)
-    }
-    fn refresh(&self) -> Result<u64, String> {
-        self.calls.refresh()
-    }
-}
-
-async fn resource_after_inbound(s: &Subject, token: &str, scheme: &str, proofs: &[String]) -> u16 {
-    use busbar_contract::abi::host::service::UnitRef;
-    use busbar_contract::route::{AuthPoints, POINT_HEAD};
-    use busbar_contract::route::{METHOD_GET, PATH_EXACT};
-    use busbar_contract::services::codes::FLOW_CONTINUE;
-    use busbar_kernel::guest::{Claimant, GuestList, Line, LineAuth, Route};
-    use busbar_kernel::inbound::{Call, HandIn, Head, Inbound, Listener, Seals};
-
-    let provider = "oauth-resource";
-    let verifier = Arc::new(InboundCandidate {
-        calls: s
-            .app
-            .auth
-            .position_calls(provider)
-            .expect("the actual configured OIDC verifier"),
-        expected: busbar_contract::redacted::Secret::new(token.as_bytes().to_vec()),
-        seen: AtomicU64::new(0),
-    });
-    let count = Arc::new(AtomicU64::new(100));
-    let inbound = Inbound::new(
-        Seals {
-            mint: Arc::new(move || count.fetch_add(1, Ordering::SeqCst)),
-            mac: Arc::new(|tag| {
-                Some(tag.unit ^ tag.owner ^ tag.generation ^ tag.secret[0] ^ tag.secret[1])
-            }),
-        },
-        Arc::new(|future| {
-            tokio::spawn(future);
-        }),
-        Arc::new(|_| {}),
-    );
-    let guests = GuestList::seal(vec![Line {
-        route: Route {
-            methods: METHOD_GET,
-            path_form: PATH_EXACT,
-            path: "/stats".into(),
-            fields: Vec::new(),
-            rung: 0,
-        },
-        claimant: Claimant::Clean("stats".into()),
-        dialect: 0,
-        auth: LineAuth::Chain(vec![provider.into()], AuthPoints::HEAD),
-        upgrade: None,
-        offered: AuthPoints::HEAD,
-    }])
-    .unwrap();
-    inbound
-        .install_at(
-            7,
-            71,
-            3,
-            Listener {
-                guests,
-                auths: [(
-                    provider.into(),
-                    Arc::clone(&verifier) as Arc<dyn busbar_contract::auth_calls::AuthCalls>,
-                )]
-                .into_iter()
-                .collect(),
-                body_limit: 1024,
-                app: Arc::clone(&s.app),
-                door_refusals: Vec::new(),
-                ids: vec![10],
-                signed_ingress: Arc::new(|_, _| false),
-                scope: None,
-            },
-        )
-        .unwrap();
-    inbound.framing_started(7, 71, 1, 3).unwrap();
-    inbound.grant_stream(7, 1, 1, 3).unwrap();
-    let mut head = Head {
-        method: "GET".into(),
-        target: "/stats".into(),
-        authority: String::new(),
-        query: None,
-        fields: vec![(
-            "authorization".into(),
-            format!("{scheme} {token}").into_bytes(),
-        )],
-    };
-    head.fields.extend(
-        proofs
-            .iter()
-            .map(|proof| ("dpop".into(), proof.as_bytes().to_vec())),
-    );
-    let (send, recv) = tokio::sync::oneshot::channel();
-    let answer = match inbound.auth_call(
-        Call {
-            owner: 7,
-            generation: 3,
-            auth: 10,
-            unit: UnitRef::NONE,
-            point: POINT_HEAD,
-            conn: 1,
-            stream: 1,
-            framing: 1,
-            head: head.clone(),
-            body: None,
-            deadline: None,
-        },
-        Box::new(move |answer| {
-            let _ = send.send(answer);
-        }),
-    ) {
-        Some(answer) => answer,
-        None => recv.await.unwrap(),
-    }
-    .unwrap();
-    assert_eq!(
-        answer.flow, FLOW_CONTINUE,
-        "candidate preflight does not spend or certify a proof"
-    );
-    assert_eq!(verifier.seen.load(Ordering::SeqCst), 1);
-    head.fields.retain(|(name, _)| {
-        !answer.strips.iter().any(|strip| {
-            strip.place == busbar_contract::auth_calls::StripPlace::Field
-                && strip.name.eq_ignore_ascii_case(name)
-        })
-    });
-    assert_eq!(
-        inbound
-            .hand_in(HandIn {
-                owner: 7,
-                generation: 3,
-                auth: 10,
-                unit: answer.unit,
-                line: 0,
-                conn: 1,
-                stream: 1,
-                framing: Some(1),
-                head: head.clone(),
-            })
-            .unwrap()
-            .0,
-        FLOW_CONTINUE
-    );
-    let receipt = inbound.claim_request(7, 1, 1, &head).unwrap();
-
-    let router = busbar_kernel::build_router(Arc::clone(&s.app)).layer(axum::Extension(receipt));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, router).await.unwrap();
-    });
-    let mut request = s.client.get(format!("http://{addr}/stats"));
-    for (name, value) in &head.fields {
-        request = request.header(name.as_str(), value.as_slice());
-    }
-    let status = request.send().await.unwrap().status().as_u16();
-    server.abort();
-    inbound.exit(answer.unit.id);
-    status
-}
-
+/// The resource as the native data listener admits it: the listener's head preflight runs the
+/// configured verifier on the original candidate and must neither spend nor certify the DPoP
+/// proof; the one final judgement verifies it and spends its `jti` exactly once.
 #[tokio::test]
 async fn an_inbound_receipt_preserves_real_dpop_proof_checks_and_single_use() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
     let dpop = Key::new("inbound-dpop");
     let token = bound_token(&s, &dpop).await;
     let htu = format!("{}/stats", s.origin);
     let good = || dpop.resource_proof("GET", &htu, Some(&ath(&token)), now());
     assert_eq!(
-        resource_after_inbound(&s, &token, "DPoP", &[]).await,
+        resource(&s, &format!("DPoP {token}"), &[]).await,
         401,
         "missing proof"
     );
     assert_eq!(
-        resource_after_inbound(&s, &token, "Bearer", &[good()]).await,
+        resource(&s, &format!("Bearer {token}"), &[good()]).await,
         401,
         "a bound bearer remains refused"
     );
@@ -1239,26 +1162,25 @@ async fn an_inbound_receipt_preserves_real_dpop_proof_checks_and_single_use() {
         ),
         dpop.resource_proof("GET", &htu, Some(&ath("different-token")), now()),
     ] {
-        assert_eq!(
-            resource_after_inbound(&s, &token, "DPoP", &[proof]).await,
-            401
-        );
+        assert_eq!(resource(&s, &format!("DPoP {token}"), &[proof]).await, 401);
     }
     let once = good();
     assert_eq!(
-        resource_after_inbound(&s, &token, "DPoP", std::slice::from_ref(&once)).await,
+        resource(&s, &format!("DPoP {token}"), std::slice::from_ref(&once)).await,
         200,
-        "inbound did not consume the proof; the real AS verifies it at the final gate"
+        "the listener's preflight did not consume the proof; the final judgement verifies it"
     );
     assert_eq!(
-        resource_after_inbound(&s, &token, "DPoP", &[once]).await,
+        resource(&s, &format!("DPoP {token}"), &[once]).await,
         401,
-        "the final gate consumed this jti exactly once"
+        "the final judgement consumed this jti exactly once"
     );
+    println!("{WITNESS}");
 }
 
 #[tokio::test]
 async fn the_resource_refuses_what_rfc_9449_forbids() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
     let dpop = Key::new("dpop");
     let token = bound_token(&s, &dpop).await;
@@ -1357,10 +1279,12 @@ async fn the_resource_refuses_what_rfc_9449_forbids() {
         401,
         "s11.1: a proof's jti is single use"
     );
+    println!("{WITNESS}");
 }
 
 #[tokio::test]
 async fn a_token_revoked_by_code_reuse_no_longer_reaches_the_resource() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
     let dpop = Key::new("dpop");
     let code = code_for(&s, &dpop).await;
@@ -1398,10 +1322,12 @@ async fn a_token_revoked_by_code_reuse_no_longer_reaches_the_resource() {
         401,
         "the token the reused code minted is revoked at busbar's resource too"
     );
+    println!("{WITNESS}");
 }
 
 #[tokio::test]
 async fn a_ps256_client_runs_the_profile_and_rs256_is_refused() {
+    isolated!(CHILD, WITNESS);
     let s = serve(true).await;
     let rsa = &s.rsa;
     let par = format!("{}/par", s.origin);
@@ -1485,4 +1411,5 @@ async fn a_ps256_client_runs_the_profile_and_rs256_is_refused() {
         200,
         "busbar's resource verifies a PS256 proof"
     );
+    println!("{WITNESS}");
 }
