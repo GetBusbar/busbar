@@ -576,6 +576,26 @@ impl Rig {
         path: &str,
         fields: Vec<(String, Vec<u8>)>,
     ) -> (CompletingPhysicalRequest, StreamOwner) {
+        Self::arrive_classed(
+            connection,
+            &self.budget,
+            AdmissionClass::Data,
+            stream,
+            path,
+            fields,
+        )
+    }
+
+    /// One physical arrival on `connection`, admitted to `budget` under `class` (the class of the
+    /// listener the connection was accepted on).
+    fn arrive_classed(
+        connection: &PhysicalConnection,
+        budget: &Arc<ProcessAdmission>,
+        class: AdmissionClass,
+        stream: u64,
+        path: &str,
+        fields: Vec<(String, Vec<u8>)>,
+    ) -> (CompletingPhysicalRequest, StreamOwner) {
         let arrival = Arrival::at(
             busbar_kernel::store::monotonic_ns(),
             Duration::from_secs(30),
