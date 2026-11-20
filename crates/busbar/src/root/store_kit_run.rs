@@ -432,9 +432,16 @@ fn prepare(args: Args) -> Result<Prepared, String> {
     // The store's native Needs run on this runtime, the one the kit drives it on (#298: an explicit
     // stage runtime, never the process reactor fallback).
     let store = KitStore::new(&process, guard, builder.finish(), runtime.handle().clone())?;
+    let store = Arc::new(store);
     Ok(Prepared {
         runtime,
-        fixture: kit_fixture(store, template),
+        fixture: kit_fixture(
+            move |instance, config| {
+                let store = Arc::clone(&store);
+                Box::pin(async move { store.open(instance, &config).await })
+            },
+            template,
+        ),
         _process: process,
     })
 }

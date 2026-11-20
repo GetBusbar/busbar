@@ -61,6 +61,10 @@ const OIDC_IMAGE: &str = "BUSBAR_TEST_AUTH_OIDC_CDYLIB";
 /// The identity the OIDC image's stamp states: the plugin scope the test trust admits it under.
 const OIDC: &str = "busbar-auth-oidc";
 
+/// The former names the OIDC image's header states (`oidc`, the 1.5.5 alias, and its old cdylib package), which its
+/// signed manifest states as they are: the loader refuses a manifest that disagrees with the stamp.
+const OIDC_FORMER_NAMES: &[&str] = &["oidc", "busbar-auth-oidc-plugin"];
+
 /// The audience every instance validates tokens for (the settings require one; no token is presented here).
 const AUDIENCE: &str = "api://busbar";
 
