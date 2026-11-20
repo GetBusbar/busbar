@@ -300,6 +300,23 @@ pub(super) async fn handshake(
     })
 }
 
+/// A test's framer, put in place of the session a handed-over transport's `begin` makes.
+#[cfg(test)]
+pub(crate) type Framer = fn(
+    crate::framed_stream::session::Call<'_>,
+    &mut dyn FnMut(busbar_ports::transport::TransportOut<'_>),
+);
+
+/// THE ADMITTED CLIENT TRANSPORTS A FETCH RIDES (CC-44): the transport instance the build assigned each
+/// outbound carrier, and the account their framer sessions are charged to, as the root hands them to this
+/// network owner once the transports are open.
+pub struct Carried {
+    pub(super) carriers: Vec<crate::native_dial::NativeCarrier>,
+    pub(super) storage: busbar_contract::storage::StorageSource,
+    #[cfg(test)]
+    pub(super) framer: Option<Framer>,
+}
+
 /// The production I/O, retaining one complete immutable network owner.
 #[derive(Clone)]
 pub struct ConnectorIo {
@@ -309,6 +326,45 @@ pub struct ConnectorIo {
 impl ConnectorIo {
     pub(super) fn from_state(state: Arc<super::network::State>) -> Self {
         Self { state }
+    }
+
+    /// THE HAND-OVER (CC-44): from now on a FETCH of this network owner rides the admitted client transport its
+    /// URL's scheme resolves to in the process's scheme table, and only that: core keeps no HTTP client of its
+    /// own for it. `carriers` are the transports the build assigned the outbound carriers, `storage` the account
+    /// their sessions are charged to. Once per owner: a later hand-over keeps the first (transports are fixed for
+    /// the process).
+    pub fn carry(
+        &self,
+        carriers: Vec<crate::native_dial::NativeCarrier>,
+        storage: busbar_contract::storage::StorageSource,
+    ) {
+        let _kept = self.state.carried.set(Carried {
+            carriers,
+            storage,
+            #[cfg(test)]
+            framer: None,
+        });
+    }
+
+    /// Whether [`Self::carry`] was called on this owner.
+    #[must_use]
+    pub fn carries_fetch(&self) -> bool {
+        self.state.carried.get().is_some()
+    }
+
+    /// [`Self::carry`], each session framed by `framer` in place of the one a port's `begin` makes (tests).
+    #[cfg(test)]
+    pub(crate) fn carry_framed(
+        &self,
+        carriers: Vec<crate::native_dial::NativeCarrier>,
+        storage: busbar_contract::storage::StorageSource,
+        framer: Framer,
+    ) {
+        let _kept = self.state.carried.set(Carried {
+            carriers,
+            storage,
+            framer: Some(framer),
+        });
     }
 
     pub(super) fn configs(&self) -> &Configs {
