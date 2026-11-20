@@ -678,7 +678,9 @@ fn member_tiers(pool: &busbar_contract::yaml::Value) -> Vec<u32> {
 /// The section a plane is handed: as written, with each section pool's core-owned words lifted off.
 /// Its `breaker:` block goes to its walk, never to the plane; each member reaches the plane as its
 /// bare name (its tier is the walk's). A section that states no pool is handed as written.
-pub(crate) fn plane_section(section: &busbar_contract::yaml::Value) -> busbar_contract::yaml::Value {
+pub(crate) fn plane_section(
+    section: &busbar_contract::yaml::Value,
+) -> busbar_contract::yaml::Value {
     use busbar_contract::section::{
         POOL_MEMBERS_KEY, POOL_MEMBER_MODEL_KEY, POOL_MEMBER_NAME_KEY, RESERVED_POOLS_KEY,
     };
