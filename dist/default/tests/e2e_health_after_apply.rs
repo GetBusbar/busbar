@@ -255,10 +255,10 @@ fn healthz_answers_200_after_an_apply_and_503_only_while_the_upstream_is_down() 
 
     let log = dir.join("node.log");
     let out = std::fs::File::create(&log).expect("the node's log");
-    let node = Node {
+    let mut node = Node {
         child: Command::new(common::boot::exe())
             .env("BUSBAR_CONFIG", dir.join("config.yaml"))
-            .env("BUSBAR_PROVIDERS", dir.join("providers.yaml"))
+            .env_remove("BUSBAR_PROVIDERS")
             .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
             .env("MOCK_KEY", "k")
             .env("RUST_LOG", "info")
@@ -269,7 +269,6 @@ fn healthz_answers_200_after_an_apply_and_503_only_while_the_upstream_is_down() 
             .expect("spawn busbar"),
         log: log.clone(),
     };
-    let mut node = node;
     let deadline = Instant::now() + Duration::from_secs(60);
     while !(common::boot::log_shows_data_and_admin_listening(
         &std::fs::read_to_string(&log).unwrap_or_default(),
