@@ -1266,9 +1266,10 @@ mod carriers {
             ("a served data request", keyed("key-alice")),
             ("a rendered refusal", anonymous()),
         ] {
-            let _ = core().block_on(seat.driver.serve(serve_in(
-                &budget, CLAIM, "/claim", creds, None,
-            )));
+            let _ = core().block_on(
+                seat.driver
+                    .serve(serve_in(&budget, CLAIM, "/claim", creds, None)),
+            );
             let crossed = plane.take();
             assert!(!crossed.is_empty(), "{case}: the plane was crossed");
             for c in &crossed {
