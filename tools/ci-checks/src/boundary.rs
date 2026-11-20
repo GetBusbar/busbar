@@ -4,8 +4,10 @@
 //! The core/plugin boundary rules (ARCH-PLAN §4, BOUNDARY-AUDIT "Source rules"; owner, 19 Nov: "core knows
 //! nothing about specific plugins, only kinds" and "plugins know only how to talk to core").
 //!
-//! Over core's tree (`core-boundary`), every crate under `crates/` (S1; `dist/*` is composition, not core):
-//! - S1: the §15.8 identity rule (`core_scan.rs`) over every crate, not the old list;
+//! Over core's tree (`core-boundary`), every Rust file of the repository but `dist/` (composition) and test code
+//! (S1; MGR-C1: no list of scanned paths, so a file no card owns is scanned too). Core speaks the seven kinds,
+//! the ONE-PATH steps and its generic services, nothing specific (owner rule, ONE-PATH.md):
+//! - S1: the §15.8 identity rule (`core_scan.rs`) over that whole scope, not the old crate list;
 //! - S2 concept-words: no plugin concept word in an identifier, a string literal or a comment. The words are
 //!   generated, never kept here: each `plugins.yaml` entry's `vocabulary:` (the plugin's root term, resource
 //!   kinds, units and protocol words) plus its distinctive names (repo, manifest name, former names);
@@ -43,10 +45,9 @@ use super::fleet::parse_registry;
 use super::plugin_rules::{fs_lines, is_plugin_crate, KINDS};
 use super::{is_test, item_attrs, rel, rust_files, scan_source, sorted_entries, Outcome};
 
-/// Core words a plugin may never claim: `pool(s)` are core's generic member groups in every plane block
-/// (ARCH-PLAN D5, `docs/configuration.md` "Reserved settings Busbar owns"), `provider(s)` the generic
-/// connection library (D2).
-const CORE_WORDS: [&str; 4] = ["pool", "pools", "provider", "providers"];
+/// Core words a plugin may never claim: `provider(s)`, the generic connection library (D2). `pool(s)` is not
+/// one (E18-C1, M14): a pool is the llm plane's word, refused even as a reserved key.
+const CORE_WORDS: [&str; 2] = ["provider", "providers"];
 /// Core compounds a plugin word may sit inside: the rate card is core money (D3).
 const CORE_COMPOUNDS: [&str; 1] = ["rate_card"];
 /// S4's subject: core's authn, ingress and validation code. `(path, stem)`: a directory or file, or (stem)
@@ -833,30 +834,35 @@ pub(crate) fn core_file_findings(rel: &str, text: &str, vocab: &Vocab) -> Vec<St
     findings
 }
 
-/// S1-S6 over every crate under `<root>/crates`.
+/// S1-S6 over every Rust file under `root` but `dist/`, build output and test code (S1, MGR-C1).
 pub(crate) fn scan_core(root: &Path, vocab: &Vocab) -> Outcome {
     let mut findings = Vec::new();
-    for dir in sorted_entries(&root.join("crates"))? {
-        if !dir.is_dir() {
+    let mut files = Vec::new();
+    for dir in sorted_entries(root)? {
+        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if matches!(name, "dist" | "target") || name.starts_with('.') {
             continue;
         }
-        let mut files = Vec::new();
-        rust_files(&dir, &mut files)?;
-        let mut texts = Vec::new();
-        let mut test_modules = Vec::new();
-        for file in files {
-            let text = std::fs::read_to_string(&file)
-                .map_err(|error| format!("{}: {error}", rel(root, &file)))?;
-            test_modules.extend(scan_source(&file, &text).test_modules);
-            texts.push((file, text));
+        if dir.is_dir() {
+            rust_files(&dir, &mut files)?;
+        } else if dir.extension().is_some_and(|e| e == "rs") {
+            files.push(dir);
         }
-        for (file, text) in texts {
-            let relative = rel(root, &file);
-            if test_file(Path::new(&relative)) || test_modules.iter().any(|m| m.covers(&file)) {
-                continue;
-            }
-            findings.extend(core_file_findings(&relative, &text, vocab));
+    }
+    let mut texts = Vec::new();
+    let mut test_modules = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file)
+            .map_err(|error| format!("{}: {error}", rel(root, &file)))?;
+        test_modules.extend(scan_source(&file, &text).test_modules);
+        texts.push((file, text));
+    }
+    for (file, text) in texts {
+        let relative = rel(root, &file);
+        if test_file(Path::new(&relative)) || test_modules.iter().any(|m| m.covers(&file)) {
+            continue;
         }
+        findings.extend(core_file_findings(&relative, &text, vocab));
     }
     findings.extend(foreign_kinds(root)?);
     Ok(findings)

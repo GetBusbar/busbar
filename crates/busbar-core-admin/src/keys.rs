@@ -78,11 +78,6 @@ pub(crate) struct CreateKeyReq {
     /// A mint issues at most one. Each issued credential is returned ONCE in the answer's `issued`.
     #[serde(default)]
     issue: Vec<String>,
-    /// The 1.5.5 spelling of `issue` (it named the one issued kind the deployment admits, answered
-    /// under 1.5.5's own field names). Kept so a 1.5.5 client keeps working until the declaring
-    /// auth plugin states its legacy spelling through the interface (NEEDS row, ARCH-E14).
-    #[serde(default)]
-    issue_aws_credential: bool,
     /// Make this key an ADMIN credential (ADMIN-API r5 section 2.1): a scope ceiling and the verbs
     /// held. Only a `full` principal may mint one, and an admin key carries no other grant.
     #[serde(default)]
@@ -102,35 +97,25 @@ pub(crate) struct AdminReq {
 }
 
 impl CreateKeyReq {
-    /// Whether this mint asks for an issued credential beside the token, in either spelling.
+    /// Whether this mint asks for an issued credential beside the token.
     fn issues_credential(&self) -> bool {
-        self.issue_aws_credential || !self.issue.is_empty()
+        !self.issue.is_empty()
     }
 
     /// The one issued kind this mint asks for, judged against the kind the admitted auth plugins
     /// declare (`admitted`, their `D_ISSUED_KIND`). `Ok(None)`: no issued credential asked.
-    /// Refused: both spellings at once, more than one kind, or a kind no admitted plugin declares.
+    /// Refused: more than one kind, or a kind no admitted plugin declares.
     fn issued_kind<'a>(&self, admitted: Option<&'a str>) -> Result<Option<&'a str>, String> {
-        let wanted = match (self.issue.as_slice(), self.issue_aws_credential) {
-            ([], false) => return Ok(None),
-            ([], true) => None,
-            ([one], false) => Some(one.as_str()),
-            ([_], true) => {
-                return Err("`issue` and its 1.5.5 spelling cannot be combined; set one".into())
-            }
-            (_, _) => {
-                return Err("`issue` names more than one kind; a mint issues at most one".into())
-            }
+        let want = match self.issue.as_slice() {
+            [] => return Ok(None),
+            [one] => one.as_str(),
+            _ => return Err("`issue` names more than one kind; a mint issues at most one".into()),
         };
-        match (wanted, admitted) {
-            (None, Some(kind)) => Ok(Some(kind)),
-            (Some(want), Some(kind)) if want == kind => Ok(Some(kind)),
-            (Some(want), _) => Err(format!(
+        match admitted {
+            Some(kind) if want == kind => Ok(Some(kind)),
+            _ => Err(format!(
                 "`issue` names `{want}`, which no admitted auth plugin declares as its issued kind"
             )),
-            (None, None) => {
-                Err("no admitted auth plugin declares an issued credential kind".into())
-            }
         }
     }
 
@@ -1112,8 +1097,6 @@ async fn create_key_owned(
             return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
         }
     };
-    // Which answer spelling the mint asked in: 1.5.5's own field names, or the generic `issued` list.
-    let legacy_issue = req.issue_aws_credential;
 
     let admin_grant = match req.admin_grant(plane_scopes.as_ref().is_some_and(|p| !p.is_empty())) {
         Ok(grant) => grant,
@@ -1492,13 +1475,7 @@ async fn create_key_owned(
     body["group_provisioned"] = json!(provisioned_group);
     if let (Some((public_id, secret)), Some(kind)) = (issued_secret, issued_kind) {
         let secret = secret.expose(&busbar_kernel::seal::lend());
-        if legacy_issue {
-            // 1.5.5's answer spelling, for the 1.5.5 request spelling only.
-            body["aws_access_key_id"] = json!(public_id);
-            body["aws_secret_access_key"] = json!(secret);
-        } else {
-            body["issued"] = json!([{ "kind": kind, "public_id": public_id, "secret": secret }]);
-        }
+        body["issued"] = json!([{ "kind": kind, "public_id": public_id, "secret": secret }]);
     }
     let response = commit_key_answer(idem_reservation.take(), StatusCode::CREATED, &body);
     settle_in_store(

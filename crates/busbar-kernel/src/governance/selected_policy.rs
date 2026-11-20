@@ -246,7 +246,7 @@ impl SelectedPolicy {
     }
 
     /// Run against the same validated groups, CostModel and actual target set that the
-    /// candidate App will publish. Ordinary group/pool validation remains with its owner.
+    /// candidate App will publish. Ordinary group and member validation remains with its owner.
     pub fn compile(
         groups: &BTreeMap<String, GroupCfg>,
         cost: Arc<CostModel>,

@@ -200,6 +200,7 @@ pub fn declared_with_library(
             &at,
             &Value::from(core.clone()),
             schema,
+            &[],
         ) {
             Ok(connection) => connection,
             Err(mut errors) => {
@@ -207,6 +208,15 @@ pub fn declared_with_library(
                 continue;
             }
         };
+        if connection.credential.is_some() {
+            // Fail closed: a registration's credential is bound by `auth:` (an instance or a core form); the
+            // entry's own `api_key` is presented only on the provider binding path today.
+            refused.push(format!(
+                "{at}: its `providers:` entry carries `api_key`, which a registration's connection does not \
+                 present; bind the credential with `auth:` on the entry"
+            ));
+            continue;
+        }
         if !connection.allow_metadata_hosts.is_empty() {
             // Fail closed and say so: a registration's destination keeps core's metadata block.
             refused.push(format!(

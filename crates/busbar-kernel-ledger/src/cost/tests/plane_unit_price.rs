@@ -6,7 +6,16 @@
 //! multiplies. The card is built from whatever units the plane declared: no class is reserved, and
 //! no unit is special to the core.
 
-use crate::cost::{whole, RateCard, Tally, PLANE_LANE_SEP, STANDARD_TIER_BP};
+use serde::Deserialize as _;
+
+use crate::cost::{whole, RateCard, Tally, UnitRate, PLANE_LANE_SEP, STANDARD_TIER_BP};
+
+/// A configured rate read from its decimal TEXT, exactly, as the config intake reads it: no float.
+fn rate(text: &str) -> Option<u64> {
+    UnitRate::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(text))
+        .ok()
+        .map(UnitRate::nanos_per_unit)
+}
 
 /// Plane X's lane, qualified by its plane key: no lane is unqualified.
 fn lane_x() -> String {
@@ -24,10 +33,10 @@ fn card() -> RateCard {
     let (x, y) = (lane_x(), lane_y());
     RateCard::from_config(
         Some([
-            (x.as_str(), vec![("stuff", Some(2_750))]),
+            (x.as_str(), vec![("stuff", rate("2.75"))]),
             (
                 y.as_str(),
-                vec![("token", Some(1_000)), ("cache", Some(500))],
+                vec![("token", rate("1")), ("cache", rate("0.5"))],
             ),
         ]),
         0,
@@ -52,11 +61,19 @@ fn priced(
 }
 
 /// "planes ledge "stuff":27 ... core looks at rate card for that plane and for "stuff" and sees its
-/// 2.75 per stuff. So billed at 2.75*27": exactly 74.25 micro-units, 74 250 nano-units.
+/// 2.75 per stuff. So billed at 2.75*27": exactly 74.25 micro-units held inside (74 250 nano-units),
+/// and 74 whole micro-units reported (`spend_micros`, the one truncation toward zero). The rate is
+/// read from its decimal text and every step after it is integer: no float in the path.
 #[test]
 fn plane_unit_price_stuff_27_at_2_75_is_exactly_74_25() {
     let card = card();
-    assert_eq!(priced(&card, &lane_x(), &[("stuff", 27)]), Ok(74_250));
+    let exact = priced(&card, &lane_x(), &[("stuff", 27)]);
+    assert_eq!(exact, Ok(74_250), "74.25 micro-units, exactly");
+    assert_eq!(
+        exact.and_then(super::micros_nanos),
+        Ok(74),
+        "spend_micros is the exact sum truncated once"
+    );
     assert_eq!(
         card.lane_rates(&lane_x())
             .filter(|r| r.class_priced("stuff"))

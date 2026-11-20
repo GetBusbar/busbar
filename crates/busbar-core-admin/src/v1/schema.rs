@@ -167,14 +167,6 @@ pub struct CreatedKeyView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "issued_credentials_schema")]
     pub issued: Option<Vec<busbar_contract::json::Value>>,
-    /// 1.5.5 spelling of `issued[0].public_id`, present only when the mint used the 1.5.5 request
-    /// spelling. Not secret.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub aws_access_key_id: Option<String>,
-    /// 1.5.5 spelling of `issued[0].secret`, shown once, present only beside `aws_access_key_id`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "Option<String>")]
-    pub aws_secret_access_key: Option<busbar_contract::Secret<String>>,
 }
 
 /// `POST /keys/{id}/rotate`: the key metadata plus the ONCE-shown fresh CREDENTIAL. Exactly one of

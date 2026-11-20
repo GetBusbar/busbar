@@ -783,7 +783,7 @@ crate::kind! {
             /// D_UPSTREAM_PATH: RFC 6901 pointer to this plane's registrations; the final decoded token is
             /// `*` (object members), with no earlier wildcard; at most four; duplicates and ancestor overlap
             /// refuse describe. Core consumes url, command, tls, auth, upstream_credentials and allow_private
-            /// at each member before schema, `check` and `open`.
+            /// at each member, and its `hooks`, before schema, `check` and `open`.
             D_PUBLIC_URL_PATH = 0x4000;
             D_CALLER_UPSTREAMS_PATH = 0x4001;
             D_UPSTREAM_PATH = 0x4002;
@@ -853,6 +853,17 @@ crate::kind! {
             PROJECT_FIELD = 0x015B;
             /// 1.6 growth, `request` answer under RQ_PROJECT: the content document (≤ 4 MiB) of D_CONTENT_TYPE.
             CONTENT = 0x015C;
+            /// 1.6 growth, describe: a legacy name of one of this plane's classes, for migrate. Nested, in order:
+            /// LG_FROM (TEXT ≤ 64: a 1.5.5 column, rate-card field or API member name) and LG_CLASS (TEXT: one of
+            /// this plane's D_USAGE_CLASS names). At most 64. An unqualified 1.5.5 lane belongs to the one plane
+            /// that declares any; two such planes are refused at registry add.
+            D_LEGACY_CLASS = 0x01A8;
+            LG_FROM = 0x01A9;
+            LG_CLASS = 0x01AA;
+            /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
+            /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
+            /// and names no group key of its own. At most four.
+            D_GROUP_PATH = 0x4003;
         }
         consts {
             REQUIRED: u64 = 0b1111;
@@ -959,6 +970,8 @@ crate::kind! {
             CARRIER_GRPC: u32 = 2;
             CARRIER_WEBSOCKET: u32 = 3;
             CARRIER_RTC: u32 = 4;
+        /// 1.6 growth: the core datagram carrier (D8), the number CARRIER_RTC names until its name retires.
+            CARRIER_DATAGRAM: u32 = 4;
         /// a child process core runs from the upstream's configured command (CHANNEL only).
             CARRIER_STDIO: u32 = 5;
             CH_PER_CALLER: u32 = 1;

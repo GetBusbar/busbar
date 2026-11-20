@@ -8,9 +8,9 @@
 //! becomes the count of the unit the plane declares for that column ([`LegacyColumns`], the
 //! plane's legacy column map). Pure: the seam calls it per converted row, and nothing here prices.
 //!
-//! Money: every count is carried exactly. A non-zero count in a column the plane's map does not name
-//! refuses UNKNOWN (never dropped), and two columns summed into one unit add with `checked_add`
-//! (BOUNDS on overflow, never a wrap). So the per-unit totals of the converted rows equal the
+//! Money: every count is carried exactly. A column the plane's map (`D_LEGACY_CLASS`) names no
+//! class for refuses UNKNOWN naming it, whatever its count (never dropped, never zeroed), and two
+//! columns summed into one unit add with `checked_add` (BOUNDS on overflow, never a wrap). So the per-unit totals of the converted rows equal the
 //! per-column totals of the 1.5.5 rows under the map, exactly ([`totals`]).
 
 use busbar_kernel_ledger::cost::PLANE_LANE_SEP;
@@ -62,7 +62,7 @@ fn columns(units: &Units) -> [(&'static str, u64); 4] {
 /// One row's counts at `lane` (unqualified, 1.5.5's), as the plane's units.
 ///
 /// # Errors
-/// UNKNOWN for a non-zero count in a column the map does not name; BOUNDS when two columns summed
+/// UNKNOWN naming a column the map gives no class; BOUNDS when two columns summed
 /// into one unit exceed what 1.6.0 stores.
 pub fn of_units(
     lane: &str,
@@ -72,16 +72,17 @@ pub fn of_units(
     let lane = qualified(legacy.term, lane);
     let mut out: Vec<(String, u64)> = Vec::new();
     for (column, count) in columns(units) {
-        if count == 0 {
-            continue;
-        }
         let Some((_, unit)) = legacy.columns.iter().find(|(name, _)| *name == column) else {
             return Err(Refusal::Unknown(format!(
-                "a 1.5.5 row of lane `{lane}` counts {count} in `{column}`, and the plane `{}` \
-                 declares no unit for that column; nothing native was written",
+                "the 1.5.5 column `{column}` (lane `{lane}`) has no usage class the plane `{}` \
+                 declares (`D_LEGACY_CLASS`), so its counts cannot move and are never dropped or \
+                 zeroed; nothing native was written",
                 legacy.term
             )));
         };
+        if count == 0 {
+            continue;
+        }
         match out.iter_mut().find(|(name, _)| name == unit) {
             Some((_, total)) => {
                 *total = total.checked_add(count).ok_or_else(|| {

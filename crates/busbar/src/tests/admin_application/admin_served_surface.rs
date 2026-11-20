@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use busbar_contract::json;
+use busbar_contract::json::JsonValueTrait as _;
 use busbar_core_admin::v1::contract::taxonomy::{declared_errors, DocErr, MethodTag};
 use busbar_core_admin::v1::contract::ADMIN_PREFIX;
 

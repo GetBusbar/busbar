@@ -20,7 +20,7 @@ fn admin_mint_refuses_mixed_grants() {
         r#"{"name":"c","admin":{"scope":"full"},"group":"g"}"#,
         r#"{"name":"c","admin":{"scope":"full"},"allowed_pools":["fast"]}"#,
         r#"{"name":"c","admin":{"scope":"full"},"audience":"https://x"}"#,
-        r#"{"name":"c","admin":{"scope":"full"},"issue_aws_credential":true}"#,
+        r#"{"name":"c","admin":{"scope":"full"},"issue":["planted-kind"]}"#,
     ] {
         assert!(mint(mixed).is_err(), "{mixed} must be refused");
     }

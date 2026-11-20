@@ -151,6 +151,8 @@ crate::kind! {
             D_BODY_MAX = 0x0185;
             /// 1.6 growth, describe: the `WWW-Authenticate` value (TEXT, 1..=256 bytes) core sends on a 401 for a
             /// route this instance is bound to; core substitutes `{public_url}` and `{mount}` at mount. At most one.
+            /// Those two are the only brace words the text may hold (`challenge_ok`); any other is DescribeInvalid,
+            /// so the text cannot ask core for route facts.
             D_CHALLENGE = 0x0186;
             /// 1.6 growth, describe or `open` answer: CarrierRec + nested DC_FIELD, DC_SCHEME?: one credential
             /// carrier this instance reads (CF_* place, CF_PROOF flag). Core strips every declared carrier of every
@@ -296,6 +298,26 @@ crate::kind! {
         async fn serve(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> { let _ = (h, req); Err(crate::fail::Fail::unsupported()) }
 
         extras {
+            /// D_CHALLENGE text rule: 1..=256 bytes, and every `{`..`}` word is `{public_url}` or `{mount}`.
+            pub fn challenge_ok(text: &str) -> bool {
+                if !(1..=256).contains(&text.len()) {
+                    return false;
+                }
+                let mut rest = text;
+                while let Some(open) = rest.find(['{', '}']) {
+                    let tail = &rest[open..];
+                    let word = if tail.starts_with("{public_url}") {
+                        "{public_url}"
+                    } else if tail.starts_with("{mount}") {
+                        "{mount}"
+                    } else {
+                        return false;
+                    };
+                    rest = &tail[word.len()..];
+                }
+                true
+            }
+
             /// The host side of the auth kind: a typed face over busbar-ffi's `Instance` (IF §10.4).
             /// `live` points into the plugin image and is valid because `inst` holds the image (I13).
             #[cfg(feature = "host")]

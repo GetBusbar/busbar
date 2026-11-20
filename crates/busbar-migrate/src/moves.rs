@@ -1,27 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! 1d, the boundary moves (ARCH-PLAN E16): the 1.5.5 shapes core used to own that 1.6.0 hands to a
-//! plugin kind, moved by generic mechanisms only. Core names no plugin and no plane here: every move
-//! is driven by what the installed plugins declare, handed in by the boot as [`Moves`] (built from
-//! the registry's declarations; empty on a build whose plugins declare nothing, and the chain then
-//! moves nothing).
+//! 1d, the boundary moves (ARCH-PLAN E16, DESIGN-REVIEW E16-C1): the 1.5.5 shapes core used to own
+//! that 1.6.0 hands to a plane, moved by generic mechanisms only. Core names no plugin and no plane
+//! here: every move is driven by what the installed planes declare, handed in by the boot as
+//! [`Moves`] (built from the registry's declarations; empty on a build whose planes declare
+//! nothing, and the chain then moves nothing).
 //!
-//! - **Adopted roots** ([`Adopted`]): a plane or auth image declares a legacy root path it adopts
-//!   (`D_ADOPTS_ROOT`); the value moves into that plane's root block (`<term>.<path>`) or into an auth
-//!   instance under `identity-providers:` (the whole block as its `settings`, or one settings key),
-//!   optionally joining `auth.chain` and binding plane routes (`<term>.routes.<id>.auth_instances`).
-//! - **The price table** ([`Moves::card_term`]): the 1.5.5 root `rate_card:` priced the lanes of one
-//!   plane; it moves to `<term>.rate_card` with each `<class>_utok` written as `units.<class>` (the
-//!   suffix rule), and the 1.5.5 tier defaults written explicitly so every figure prices as it did.
-//!   The root `per_request_fee:` moves to `<term>.fees.per_request`.
+//! - **Adopted roots** ([`Adopted`], `D_ADOPTS_ROOT`): a plane declares a legacy root path
+//!   (`AR_FROM`) and where it goes inside its block (`AR_INTO`); the value moves to
+//!   `<term>.<into>`, as written.
+//! - **The price table** ([`LegacyPlane`], `D_LEGACY_CLASS`): the 1.5.5 root `rate_card:` priced the
+//!   lanes of the one plane that declares legacy names; it moves to `<term>.rate_card`, each lane
+//!   field written as `units.<class>` by that plane's map and nothing else. A field the map names no
+//!   class for refuses the upgrade naming it: a price is never dropped and never zeroed. Each class
+//!   the map names that a lane does not price is written at 0, as 1.5.5 billed an omitted tier. The
+//!   root `per_request_fee:` moves to `<term>.fees.per_request`.
 //! - **Ordering words** ([`Moves::strategy_words`]): a bare pool `hooks:` entry naming a word an
 //!   admitted hook image declares, and no hook of that name, is written `{strategy: <word>}`.
-//! - **Key carriers** ([`KeysCarriers`]): the fields 1.5.5's key reader took a key from, written into
-//!   the keys instance's settings, so a 1.5.5 client keeps presenting its key where it did.
+//! - **Key carriers** ([`KeysCarriers`]): the fields 1.5.5's key reader took a key from (data the
+//!   distribution states, never a literal here), written into the keys instance's settings.
 //!
 //! A destination that already holds a value refuses CONFIG naming the path: the upgrade never
-//! overwrites or merges what an operator wrote, and never guesses which of two values was meant.
+//! overwrites, merges or renames what an operator wrote.
 
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
@@ -31,7 +32,7 @@ use crate::templates::{computed, is_template};
 use crate::Refusal;
 
 /// The section auth instances are defined in (core's auth kind).
-pub(crate) const AUTH_INSTANCES: &str = "identity-providers";
+const AUTH_INSTANCES: &str = "identity-providers";
 
 /// The keys core reserves inside every plane block (docs/configuration.md "Reserved names"): never a
 /// registration, so never a pool whose `hooks:` names an ordering word.
@@ -44,19 +45,6 @@ const RESERVED_BLOCK_KEYS: [&str; 6] = [
     "fees",
 ];
 
-/// The suffix of a 1.5.5 tier rate (`<class>_utok`, micro-units per unit).
-const RATE_SUFFIX: &str = "_utok";
-
-/// The 1.5.5 root card's own tiers, in its order, and how an omitted one priced on 1.5.5 (the
-/// 1.5.5 card grammar, docs/configuration.md `rate_card`): `None` at 0, `Some(t)` at tier `t`'s rate.
-/// Written explicitly by the move, so no figure changes when the tier defaults are gone.
-const LEGACY_TIERS: [(&str, Option<&str>); 4] = [
-    ("input", None),
-    ("output", None),
-    ("cache_read", None),
-    ("cache_write", Some("input")),
-];
-
 /// The key a plane block's fees use for the per-request fee (`fees: {per_request, per_session}`).
 const FEE_PER_REQUEST: &str = "per_request";
 
@@ -66,67 +54,68 @@ const LEGACY_FEE: &str = "per_request_fee";
 /// The 1.5.5 root card key, and the core-reserved card key in every plane block.
 const CARD: &str = "rate_card";
 
-/// What the installed plugins declare about the 1.5.5 shapes they take over (built by the boot from
+/// What the installed planes declare about the 1.5.5 shapes they take over (built by the boot from
 /// the registry; nothing here is read from config.yaml). [`Moves::default`] moves nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Moves {
     /// The root term of every installed plane (`D_ROOT_TERM`).
     pub terms: Vec<String>,
-    /// Every legacy root path an installed image adopts (`D_ADOPTS_ROOT`).
+    /// Every legacy root path an installed plane adopts (`D_ADOPTS_ROOT`).
     pub adopted: Vec<Adopted>,
-    /// The root term of the plane whose lanes the 1.5.5 root `rate_card:` and `per_request_fee:`
-    /// priced; `None` while core still reads the root card.
-    pub card_term: Option<String>,
+    /// The one plane that declares legacy names, and its map; `None` while core still reads the
+    /// root card (nothing moves).
+    pub legacy: Option<LegacyPlane>,
     /// The ordering words admitted hook images declare (`D_WORD`).
     pub strategy_words: Vec<String>,
     /// The keys instance's carriers; `None` while core's key reader has its own.
     pub keys_carriers: Option<KeysCarriers>,
-    /// `(module word, D_OUTBOUND_STYLE words)` per installed auth plugin, when a provider's outbound
-    /// credential is bound by an explicit auth instance named in `providers.<p>.auth`
-    /// ([`crate::provider_bindings`]); `None` keeps the 1.5.5 entry shape and core's implicit binding.
-    pub outbound_styles: Option<Vec<(String, Vec<String>)>>,
     /// Every module word an installed plugin answers to (identities and `former_names`); `None`
     /// when the boot cannot list them, and no line is reported.
     pub modules: Option<Vec<String>>,
 }
 
-/// One legacy root path an installed image adopts.
+/// One legacy root path a plane adopts (`D_ADOPTS_ROOT`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adopted {
-    /// The path from the document's root, one key per segment (`["models"]`,
+    /// `AR_FROM`: the path from the document's root, one key per segment (`["models"]`,
     /// `["limits", "default_max_tokens"]`).
     pub from: Vec<String>,
-    /// Where the value goes.
-    pub to: Target,
+    /// The declaring plane's root term.
+    pub term: String,
+    /// `AR_INTO`: the path inside the plane's block, one key per segment.
+    pub into: Vec<String>,
 }
 
-/// Where an adopted value goes.
+/// The plane an unqualified 1.5.5 lane belongs to (the one plane declaring `D_LEGACY_CLASS`), and
+/// its map: `(LG_FROM, LG_CLASS)`, a 1.5.5 column, card field or API member name to one of its
+/// declared usage classes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Target {
-    /// Into the declaring plane's root block, at the same path: `<term>.<from>`.
-    Block {
-        /// The plane's root term.
-        term: String,
-    },
-    /// Into an auth instance the declaring image serves.
-    Instance(Instance),
+pub struct LegacyPlane {
+    /// The plane's root term.
+    pub term: String,
+    /// `(legacy name, class)`.
+    pub classes: Vec<(String, String)>,
 }
 
-/// An auth instance an adopted value lands in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Instance {
-    /// Its name under `identity-providers:`.
-    pub name: String,
-    /// The `module:` word the declaring image answers to.
-    pub module: String,
-    /// `None`: the whole legacy value is the instance's `settings` (the instance must not exist);
-    /// `Some(key)`: the value is `settings.<key>` (an existing instance gains the key).
-    pub key: Option<String>,
-    /// Whether the instance joins `auth.chain`.
-    pub chain: bool,
-    /// Plane routes the instance judges: `(term, route id)`, bound in
-    /// `<term>.routes.<id>.auth_instances`.
-    pub routes: Vec<(String, String)>,
+impl LegacyPlane {
+    /// The class `name` maps to, if declared.
+    fn class_of(&self, name: &str) -> Option<&str> {
+        self.classes
+            .iter()
+            .find(|(from, _)| from == name)
+            .map(|(_, class)| class.as_str())
+    }
+
+    /// Every class the map names, in first-declared order.
+    fn classes(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for (_, class) in &self.classes {
+            if !out.contains(&class.as_str()) {
+                out.push(class);
+            }
+        }
+        out
+    }
 }
 
 /// The keys instance and the carriers 1.5.5's key reader took a key from.
@@ -151,8 +140,8 @@ pub(crate) fn run(
     for adopted in &moves.adopted {
         adopt(root, adopted, report)?;
     }
-    if let Some(term) = &moves.card_term {
-        move_card(root, term, report)?;
+    if let Some(legacy) = &moves.legacy {
+        move_card(root, legacy, report)?;
     }
     if !moves.strategy_words.is_empty() {
         structure_strategies(root, moves, report);
@@ -253,37 +242,6 @@ fn put(root: &mut Pairs, path: &[String], value: Value, from: &str) -> Result<()
     Ok(())
 }
 
-/// One adopted root: the value at `from` moves to its target, one report line.
-fn adopt(root: &mut Pairs, adopted: &Adopted, report: &mut Vec<String>) -> Result<(), Refusal> {
-    let from: Vec<&str> = adopted.from.iter().map(String::as_str).collect();
-    let from_text = shown(&from);
-    // Decide before any edit: a refusal leaves the tree as it was.
-    let present = lookup(root, &from).is_some_and(|value| !value.is_null());
-    if !present {
-        return Ok(());
-    }
-    match &adopted.to {
-        Target::Block { term } => {
-            let mut path = vec![term.clone()];
-            path.extend(adopted.from.iter().cloned());
-            let to: Vec<&str> = path.iter().map(String::as_str).collect();
-            if lookup(root, &to).is_some_and(|value| !value.is_null()) {
-                return Err(occupied(&shown(&to), &from_text));
-            }
-            let value = take(root, &adopted.from).unwrap_or(Value::Null);
-            put(root, &path, value, &from_text)?;
-            report.push(format!(
-                "`{from_text}` moved to `{}`: the plane whose root term is `{}` declares it adopts \
-                 this 1.5.5 root, and 1.6.0 core reads no such section of its own",
-                shown(&to),
-                escape_control(term)
-            ));
-        }
-        Target::Instance(instance) => adopt_into_instance(root, adopted, instance, report)?,
-    }
-    Ok(())
-}
-
 /// The value at `path` from `root`, if any.
 fn lookup<'a>(root: &'a Pairs, path: &[&str]) -> Option<&'a Value> {
     let (first, rest) = path.split_first()?;
@@ -294,145 +252,54 @@ fn lookup<'a>(root: &'a Pairs, path: &[&str]) -> Option<&'a Value> {
     Some(at)
 }
 
-fn adopt_into_instance(
-    root: &mut Pairs,
-    adopted: &Adopted,
-    instance: &Instance,
-    report: &mut Vec<String>,
-) -> Result<(), Refusal> {
+/// One adopted root: the value at `from` moves to `<term>.<into>`, one report line. An occupied
+/// destination refuses before any edit.
+fn adopt(root: &mut Pairs, adopted: &Adopted, report: &mut Vec<String>) -> Result<(), Refusal> {
     let from: Vec<&str> = adopted.from.iter().map(String::as_str).collect();
     let from_text = shown(&from);
-    let name = instance.name.as_str();
-    let exists = lookup(root, &[AUTH_INSTANCES, name]).is_some_and(|value| !value.is_null());
-    let place = match &instance.key {
-        None if exists => {
-            return Err(occupied(&shown(&[AUTH_INSTANCES, name]), &from_text));
-        }
-        None => shown(&[AUTH_INSTANCES, name, "settings"]),
-        Some(key) => {
-            if lookup(root, &[AUTH_INSTANCES, name, "settings", key.as_str()])
-                .is_some_and(|value| !value.is_null())
-            {
-                return Err(occupied(
-                    &shown(&[AUTH_INSTANCES, name, "settings", key.as_str()]),
-                    &from_text,
-                ));
-            }
-            shown(&[AUTH_INSTANCES, name, "settings", key.as_str()])
-        }
-    };
+    if !lookup(root, &from).is_some_and(|value| !value.is_null()) || adopted.into.is_empty() {
+        return Ok(());
+    }
+    let mut path = vec![adopted.term.clone()];
+    path.extend(adopted.into.iter().cloned());
+    let to: Vec<&str> = path.iter().map(String::as_str).collect();
+    if lookup(root, &to).is_some_and(|value| !value.is_null()) {
+        return Err(occupied(&shown(&to), &from_text));
+    }
     let value = take(root, &adopted.from).unwrap_or(Value::Null);
-    let instances = map_at(root, AUTH_INSTANCES, true, AUTH_INSTANCES)?;
-    if !exists {
-        instances.insert_key(
-            name,
-            Value::Map(vec![(
-                Value::from("module"),
-                Value::from(instance.module.as_str()),
-            )]),
-        );
-    }
-    let entry = map_at(instances, name, false, &shown(&[AUTH_INSTANCES, name]))?;
-    match &instance.key {
-        None => {
-            entry.insert_key("settings", value);
-        }
-        Some(key) => {
-            let settings = map_at(
-                entry,
-                "settings",
-                false,
-                &shown(&[AUTH_INSTANCES, name, "settings"]),
-            )?;
-            settings.insert_key(key.as_str(), value);
-        }
-    }
+    put(root, &path, value, &from_text)?;
     report.push(format!(
-        "`{from_text}` moved to `{place}`: the auth plugin answering to `module: {}` declares it \
-         adopts this 1.5.5 root, and 1.6.0 core serves it only through that instance",
-        escape_control(&instance.module)
+        "`{from_text}` moved to `{}`: the plane whose root term is `{}` declares it adopts this \
+         1.5.5 root, and 1.6.0 core reads no such section of its own",
+        shown(&to),
+        escape_control(&adopted.term)
     ));
-    if instance.chain {
-        join_chain(root, name, report);
-    }
-    for (term, route) in &instance.routes {
-        bind_route(root, term, route, name, report)?;
-    }
     Ok(())
 }
 
-/// `auth.chain` gains `name` when it is a list without it. A document whose `auth:` has no chain
-/// list is not given one (that would change who is admitted): one line says what to add.
-fn join_chain(root: &mut Pairs, name: &str, report: &mut Vec<String>) {
-    let chain = match root.get_key_mut("auth") {
-        Some(Value::Map(auth)) => auth.get_key_mut("chain"),
-        _ => None,
-    };
-    match chain {
-        Some(Value::Array(names)) => {
-            if names.iter().any(|entry| entry.as_str() == Some(name)) {
-                return;
-            }
-            names.push(Value::from(name));
-            report.push(format!(
-                "auth.chain: `{}` added, the instance that verifies what it issued (1.5.5 verified \
-                 it without a chain entry)",
-                escape_control(name)
-            ));
-        }
-        _ => report.push(format!(
-            "auth.chain: this config has no chain list, so `{}` was not added; add it to \
-             `auth.chain` for the credentials it issues to be accepted",
-            escape_control(name)
-        )),
-    }
-}
-
-/// `<term>.routes.<route>.auth_instances` gains `name`.
-fn bind_route(
+/// D3a: the 1.5.5 root card and fee move into the legacy plane's block.
+fn move_card(
     root: &mut Pairs,
-    term: &str,
-    route: &str,
-    name: &str,
+    legacy: &LegacyPlane,
     report: &mut Vec<String>,
 ) -> Result<(), Refusal> {
-    let block = map_at(root, term, true, term)?;
-    let routes = map_at(block, "routes", false, &shown(&[term, "routes"]))?;
-    let entry = map_at(routes, route, false, &shown(&[term, "routes", route]))?;
-    let path = shown(&[term, "routes", route, "auth_instances"]);
-    let list = entry.entry_or_insert_with("auth_instances", || Value::Array(Vec::new()));
-    if list.is_null() {
-        *list = Value::Array(Vec::new());
-    }
-    let Value::Array(names) = list else {
-        return Err(Refusal::Config(format!(
-            "`{path}` is not a list, and 1.6.0 binds a 1.5.5 route's verifier there; write it as a \
-             list, then boot again; nothing was written"
-        )));
-    };
-    if !names.iter().any(|entry| entry.as_str() == Some(name)) {
-        names.push(Value::from(name));
-        report.push(format!(
-            "`{path}`: `{}` added, so the route is judged by the instance that judged it on 1.5.5",
-            escape_control(name)
-        ));
-    }
-    Ok(())
-}
-
-/// D3a: the 1.5.5 root card and fee move into `term`'s block.
-fn move_card(root: &mut Pairs, term: &str, report: &mut Vec<String>) -> Result<(), Refusal> {
+    let term = legacy.term.as_str();
     let has_card = root.get_key(CARD).is_some_and(|card| !card.is_null());
     let has_fee = root.get_key(LEGACY_FEE).is_some_and(|fee| !fee.is_null());
     if !has_card && !has_fee {
         return Ok(());
     }
-    // The card's refusals are decided before the first edit (any refusal discards the whole plan).
+    // Any refusal below discards the whole plan, edits included.
+    if let Some(Value::Map(card)) = root.get_key_mut(CARD) {
+        crate::migrate_1_6::spell_write_rate(card, report);
+    }
     let card = if has_card {
         if lookup(root, &[term, CARD]).is_some_and(|value| !value.is_null()) {
             return Err(occupied(&shown(&[term, CARD]), CARD));
         }
-        root.get_key(CARD).map(price_table).transpose()?
+        root.get_key(CARD)
+            .map(|card| price_table(card, legacy))
+            .transpose()?
     } else {
         None
     };
@@ -449,10 +316,9 @@ fn move_card(root: &mut Pairs, term: &str, report: &mut Vec<String>) -> Result<(
         let block = map_at(root, term, true, term)?;
         block.insert_key(CARD, card);
         report.push(format!(
-            "rate_card moved to `{}.rate_card`: each lane's `<class>_utok` rate is now \
-             `units.<class>` at the same figure, and each tier 1.5.5 priced by default (an omitted \
-             input, output or cache_read at 0, an omitted cache_write at input) is written \
-             explicitly, so every lane prices exactly as on 1.5.5",
+            "rate_card moved to `{}.rate_card`: each lane field is now `units.<class>` at the same \
+             figure, by the classes the plane declares for its 1.5.5 names, and each such class a \
+             lane did not price is written at 0, as 1.5.5 billed an omitted tier",
             escape_control(term)
         ));
     }
@@ -470,10 +336,9 @@ fn move_card(root: &mut Pairs, term: &str, report: &mut Vec<String>) -> Result<(
     Ok(())
 }
 
-/// The 1.5.5 card `card` in the 1.6.0 lane form: every lane's tiers under `units:`. `Err` for a
-/// lane 1.5.5 never wrote (a qualified one), a templated or inexact rate (it would have to be
-/// computed), or a class written twice.
-fn price_table(card: &Value) -> Result<Value, Refusal> {
+/// The 1.5.5 card in the 1.6.0 lane form. `Err` for a lane 1.5.5 never wrote (a qualified one), a
+/// field the plane's map names no class for, a templated or inexact rate, or a class priced twice.
+fn price_table(card: &Value, legacy: &LegacyPlane) -> Result<Value, Refusal> {
     let Value::Map(lanes) = card else {
         // Not a mapping: 1.5.5 refused it, and so does the strict parse, in its own words.
         return Ok(card.clone());
@@ -492,86 +357,72 @@ fn price_table(card: &Value) -> Result<Value, Refusal> {
             out.push((lane.clone(), entry.clone()));
             continue;
         };
-        out.push((lane.clone(), Value::Map(lane_units(lane_text, fields)?)));
+        out.push((
+            lane.clone(),
+            Value::Map(lane_units(lane_text, fields, legacy)?),
+        ));
     }
     Ok(Value::Map(out))
 }
 
-/// One lane: `<class>_utok: r` becomes `units.<class>: r` (the exact rate, as the card holds it),
-/// with the 1.5.5 tier defaults written explicitly; every other key is kept in place.
-fn lane_units(lane: &str, fields: &Pairs) -> Result<Pairs, Refusal> {
-    let rate_of = |class: &str| -> Result<Option<Value>, Refusal> {
-        let key = format!("{class}{RATE_SUFFIX}");
-        let Some(source) = fields.get_key(key.as_str()) else {
-            return Ok(None);
-        };
-        let path = format!("rate_card.{}.{key}", escape_control(lane));
-        if is_template(source) {
-            return Err(computed(&path));
-        }
-        exact_rate(source)
-            .map(|(value, _)| Some(value))
-            .ok_or_else(|| {
-                Refusal::Config(format!(
-                "`{path}` is not a rate the card can hold exactly; write it as an exact decimal \
-                 (at most three decimal places), then boot again; nothing was written"
-            ))
-            })
-    };
+/// One lane: every field but `units` becomes `units.<class>` (the exact rate, as the card holds it)
+/// by the plane's map; each class the map names that the lane leaves unpriced is written at 0; the
+/// open classes the lane already priced follow.
+fn lane_units(lane: &str, fields: &Pairs, legacy: &LegacyPlane) -> Result<Pairs, Refusal> {
+    let lane_shown = escape_control(lane);
     let mut units: Pairs = match fields.get_key("units") {
         Some(Value::Map(open)) => open.clone(),
-        Some(other) if !other.is_null() => return Err(Refusal::Config(format!(
-            "`rate_card.{}.units` is not a mapping; 1.5.5 refused this too; nothing was written",
-            escape_control(lane)
-        ))),
+        Some(other) if !other.is_null() => {
+            return Err(Refusal::Config(format!(
+                "`rate_card.{lane_shown}.units` is not a mapping; 1.5.5 refused this too; nothing \
+                 was written"
+            )))
+        }
         _ => Pairs::new(),
     };
-    let mut kept = Pairs::new();
-    let mut tiers: Vec<(String, Value)> = Vec::new();
-    for (key, value) in fields {
-        let Some(name) = key.as_str() else {
-            kept.push((key.clone(), value.clone()));
-            continue;
-        };
+    let mut priced: Vec<(String, Value)> = Vec::new();
+    for (key, source) in fields {
+        let name = key.as_str().unwrap_or_default();
         if name == "units" {
             continue;
         }
-        match name.strip_suffix(RATE_SUFFIX) {
-            Some(class) if !class.is_empty() => {
-                let rate = rate_of(class)?.unwrap_or(Value::Null);
-                tiers.push((class.to_owned(), rate));
-            }
-            _ => kept.push((key.clone(), value.clone())),
-        }
-    }
-    for (class, default) in LEGACY_TIERS {
-        if tiers.iter().any(|(written, _)| written == class) {
-            continue;
-        }
-        let rate = match default {
-            None => Value::from(0),
-            Some(from) => match tiers.iter().find(|(written, _)| written == from) {
-                Some((_, rate)) => rate.clone(),
-                None => Value::from(0),
-            },
-        };
-        tiers.push((class.to_owned(), rate));
-    }
-    // The card's own tier order first, then the open classes the lane already priced.
-    let mut ordered = Pairs::with_capacity(tiers.len() + units.len());
-    for (class, rate) in tiers {
-        if units.contains_key(class.as_str()) {
+        let path = format!("rate_card.{lane_shown}.{}", escape_control(name));
+        let Some(class) = legacy.class_of(name) else {
             return Err(Refusal::Config(format!(
-                "`rate_card.{lane}` prices `{class}` twice (`{class}{RATE_SUFFIX}` and \
-                 `units.{class}`); keep one, then boot again; nothing was written",
-                lane = escape_control(lane)
+                "`{path}`: the plane `{}` declares no usage class for the 1.5.5 name `{}`, so this \
+                 price cannot move and is never dropped; nothing was written",
+                escape_control(&legacy.term),
+                escape_control(name)
+            )));
+        };
+        if is_template(source) {
+            return Err(computed(&path));
+        }
+        let (rate, _) = exact_rate(source).ok_or_else(|| {
+            Refusal::Config(format!(
+                "`{path}` is not a rate the card can hold exactly; write it as an exact decimal \
+                 (at most three decimal places), then boot again; nothing was written"
+            ))
+        })?;
+        if priced.iter().any(|(written, _)| written == class) || units.contains_key(class) {
+            return Err(Refusal::Config(format!(
+                "`rate_card.{lane_shown}` prices class `{class}` twice; keep one, then boot \
+                 again; nothing was written"
             )));
         }
-        ordered.push((Value::from(class), rate));
+        priced.push((class.to_owned(), rate));
     }
+    for class in legacy.classes() {
+        if !priced.iter().any(|(written, _)| written == class) && !units.contains_key(class) {
+            priced.push((class.to_owned(), Value::from(0)));
+        }
+    }
+    let mut ordered: Pairs = priced
+        .into_iter()
+        .map(|(class, rate)| (Value::from(class), rate))
+        .collect();
     ordered.append(&mut units);
-    kept.push((Value::from("units"), Value::Map(ordered)));
-    Ok(kept)
+    Ok(vec![(Value::from("units"), Value::Map(ordered))])
 }
 
 /// A bare pool `hooks:` entry naming a declared ordering word, in any plane block, becomes
@@ -587,13 +438,13 @@ fn structure_strategies(root: &mut Pairs, moves: &Moves, report: &mut Vec<String
                 .collect()
         })
         .unwrap_or_default();
-    let adopted: Vec<&str> = moves
-        .adopted
-        .iter()
-        .filter(|adopted| matches!(adopted.to, Target::Block { .. }))
-        .filter_map(|adopted| adopted.from.first().map(String::as_str))
-        .collect();
     for term in &moves.terms {
+        let adopted: Vec<&str> = moves
+            .adopted
+            .iter()
+            .filter(|adopted| &adopted.term == term)
+            .filter_map(|adopted| adopted.into.first().map(String::as_str))
+            .collect();
         let Some(Value::Map(block)) = root.get_key_mut(term.as_str()) else {
             continue;
         };

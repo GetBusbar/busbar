@@ -1166,26 +1166,21 @@ fn unauthorized_ingress_response(ingress: crate::plane_driver::dispatch::Ingress
     crate::ingress::native::native_error(ingress, status, kind, message)
 }
 
-/// The inbound candidate credential: a DPoP-bound token first (when this node is an OAuth
-/// authorization server), else the first carrier. Read once per unit, by its `Derived` record,
-/// which counts the read; a refusal with no unit reads it through a record of its own.
+/// The inbound candidate credential: the first credential on a configured carrier, the same
+/// whichever auth plugins are linked (KA-F5). Read once per unit, by its `Derived` record, which
+/// counts the read; a refusal with no unit reads it through a record of its own.
 pub(crate) fn candidate_of(
     app: &crate::state::App,
     headers: &HeaderMap,
 ) -> Option<busbar_contract::redacted::Secret<String>> {
-    candidate_from_metadata(app.oauth_as.is_some(), app.auth.carriers(), headers)
+    candidate_from_metadata(app.auth.carriers(), headers)
 }
 
 fn candidate_from_metadata(
-    has_oauth_as: bool,
     carriers: &[HeaderName],
     headers: &HeaderMap,
 ) -> Option<busbar_contract::redacted::Secret<String>> {
-    has_oauth_as
-        .then(|| dpop::dpop_credential(headers))
-        .flatten()
-        .or_else(|| carried_credential(carriers, headers))
-        .map(busbar_contract::redacted::Secret::new)
+    carried_credential(carriers, headers).map(busbar_contract::redacted::Secret::new)
 }
 
 pub fn carried_credential(carriers: &[HeaderName], headers: &HeaderMap) -> Option<String> {

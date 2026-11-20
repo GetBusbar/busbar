@@ -188,7 +188,8 @@ pub struct Credentials<'a> {
     pub principal: Principal,
     /// An operator principal is present (AUTH_OPERATOR).
     pub operator: bool,
-    /// The route's webhook signature check: `Some(verified)`, `None` when it was not run.
+    /// A signed route's verdict from the auth instance core config binds it to: `Some(verified)`, `None` when no
+    /// check ran.
     pub signed: Option<bool>,
 }
 

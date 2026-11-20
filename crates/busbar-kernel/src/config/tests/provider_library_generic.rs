@@ -9,7 +9,18 @@
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
 use busbar_contract::provider_keys::{Key, ProviderKeys, Shape, Table};
 
-use super::{overlay_library, resolve_connection, Connection, LIBRARY_CORE_KEYS};
+use super::resolve_connection as resolve_with_style;
+use super::{overlay_library, Connection, LIBRARY_CORE_KEYS};
+
+/// The resolver for a binding whose style declares no settings keys.
+fn resolve_connection(
+    library: &Map,
+    at: &str,
+    written: &Value,
+    schema: Option<&ProviderKeys>,
+) -> Result<Connection, Vec<String>> {
+    resolve_with_style(library, at, written, schema, &[])
+}
 
 fn key(name: &str, shape: Shape) -> Key {
     Key {
@@ -210,7 +221,7 @@ fn provider_library_generic_a_reference_cannot_redirect_the_entrys_binding() {
 }
 
 #[test]
-fn provider_library_generic_unknown_entry_and_retired_keys_are_refused() {
+fn provider_library_generic_unknown_entry_is_refused() {
     let unknown = resolve_connection(
         &library(),
         "tools.x",
@@ -222,29 +233,76 @@ fn provider_library_generic_unknown_entry_and_retired_keys_are_refused() {
         unknown.iter().any(|e| e.contains("providers.nowhere")),
         "{unknown:?}"
     );
+}
 
-    // A secret never reaches a plane as a plane-owned key: the 1.5.5 credential keys are core's retired keys,
-    // moved into an outbound auth instance by migrate.
-    for retired in ["api_key", "token_url", "scope", "subject"] {
-        let mut lib = library();
-        let mut entry = map(json::json!({"url": "https://x.example"}));
-        entry.insert(&retired, json::json!({"env": "SECRET_VAR"}));
-        lib.insert(&"legacy", Value::from(entry));
-        let open = schema(Vec::new(), false);
-        let refused = resolve_connection(
-            &lib,
-            "pools.models.m",
-            &json::json!({"provider": "legacy"}),
-            Some(&open),
-        )
-        .expect_err("a retired credential key is refused, never passed to the plane");
-        assert!(
-            refused
-                .iter()
-                .any(|e| e.contains(retired) && e.contains("migrate")),
-            "{retired}: {refused:?}"
-        );
+/// DESIGN-REVIEW E06-C1: the 1.5.5 provider entry loads unchanged. `api_key` stays the entry's credential (core's,
+/// never a plane's); `auth: <style word>` binds the auth image that declares the style (D_OUTBOUND_STYLE), with no
+/// style table in core; the keys that style's settings schema declares (`subject`) go to that image as the
+/// binding's settings; the rest is the plane's.
+#[test]
+fn v155_entry_loads_unchanged() {
+    let mut lib = library();
+    lib.insert(
+        &"vertex",
+        json::json!({
+            "base_url": "https://vertex.example/v1",
+            "protocol": "gemini",
+            "api_key": {"env": "SA_KEY"},
+            "auth": "jwt-bearer",
+            "subject": "svc@example",
+        }),
+    );
+    let style_keys = ["token_url", "scope", "subject"];
+    let c = resolve_with_style(
+        &lib,
+        "pools.models.g",
+        &json::json!({"provider": "vertex"}),
+        Some(&dialect_plane()),
+        &style_keys,
+    )
+    .expect("a 1.5.5 entry with a style word, api_key and subject loads with no rewrite");
+    assert_eq!(text(&c, "core", "auth").as_deref(), Some("jwt-bearer"));
+    assert_eq!(
+        text(&c, "core", "url").as_deref(),
+        Some("https://vertex.example/v1")
+    );
+    let credential = c.credential.as_ref().expect("api_key is the binding's credential");
+    assert_eq!(
+        credential.get("env").and_then(|v| v.as_str()),
+        Some("SA_KEY")
+    );
+    assert!(c.core.get(&"api_key").is_none());
+    assert_eq!(
+        c.auth_settings.get(&"subject").and_then(|v| v.as_str()),
+        Some("svc@example")
+    );
+    for key in ["api_key", "subject", "auth", "base_url"] {
+        assert!(c.plane.get(&key).is_none(), "`{key}` never reaches the plane");
     }
+    assert_eq!(text(&c, "plane", "protocol").as_deref(), Some("gemini"));
+
+    // The style word binds the image that declares it: core reads the declaration, it keeps no table.
+    let declared: Vec<(&str, Vec<&str>)> = vec![
+        ("image-a", vec!["bearer"]),
+        ("image-b", vec!["jwt-bearer", "oauth-client-credentials"]),
+    ];
+    let style = text(&c, "core", "auth").unwrap();
+    assert_eq!(
+        busbar_contract::config::outbound_owner(&declared, &style).ok(),
+        Some("image-b")
+    );
+
+    // A reference cannot restate the entry's credential either.
+    let refused = resolve_with_style(
+        &lib,
+        "pools.models.g",
+        &json::json!({"provider": "vertex", "api_key": {"env": "OTHER"}}),
+        Some(&dialect_plane()),
+        &style_keys,
+    )
+    .expect_err("a reference restating the credential is refused");
+    assert!(refused.iter().any(|e| e.contains("api_key")), "{refused:?}");
+    assert!(!refused.iter().any(|e| e.contains("OTHER")), "{refused:?}");
 }
 
 #[test]
@@ -293,7 +351,6 @@ fn provider_library_generic_core_keys_name_no_plane_concept() {
         "path_base",
         "health",
         "model_capabilities",
-        "api_key",
         "token_url",
         "scope",
         "subject",

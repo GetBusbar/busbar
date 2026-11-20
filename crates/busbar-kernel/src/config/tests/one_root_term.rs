@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! ONE ROOT TERM PER PLANE (ARCH-PLAN D1, D1a, D1b; ARCH-DECISIONS §1). At boot each plane states
-//! one root config term; core hands that whole block to the plane, opaque, and keeps only its own
-//! reserved keys (card, fees, transport acceptance, routes). Core's own document names no plane
-//! key: no `models`, `pools`, `rate_card`, `per_request_fee`, `providers_file` or `oauth_as`
+//! ONE ROOT TERM PER PLANE (ARCH-PLAN D1, D1a, D1b; ARCH-DECISIONS §1; DESIGN-REVIEW M5). At boot each
+//! plane states one root config term and core hands that block to the plane. Core owns exactly the
+//! words of ONE list, `busbar_contract::section::PLANE_RESERVED_WORDS`, which equals the two tables of
+//! `docs/configuration.md`: each is taken off the plane's bag into core's lifted view. Every other key
+//! reaches the plane unchanged and in order, and core reads none of them. Core's own document names no
+//! plane key: no `models`, `pools`, `rate_card`, `per_request_fee`, `providers_file` or `oauth_as`
 //! section of its own, and no plane-only limit.
 
 use super::*;
 use crate::config::grammar::{Item, ItemKind, Standing};
+use busbar_contract::section::PLANE_RESERVED_WORDS;
+use busbar_contract::yaml::{MappingExt as _, ValueExt as _};
 
 /// A grammar whose admitted planes state `terms` as their root terms.
 fn grammar(terms: &[&str]) -> Grammar {
@@ -30,11 +34,66 @@ fn yaml(text: &str) -> busbar_contract::yaml::Value {
     busbar_contract::yaml::from_str(text).expect("test yaml")
 }
 
-/// A block whose keys mean nothing to core, including words core used to read itself.
-const BLOCK: &str = "\
+fn indented(block: &str) -> String {
+    block.lines().map(|line| format!("  {line}\n")).collect()
+}
+
+/// The keys of a mapping, in order.
+fn keys(value: &busbar_contract::yaml::Value) -> Vec<String> {
+    value
+        .as_mapping()
+        .expect("a mapping")
+        .keys()
+        .map(|key| key.as_str().expect("a text key").to_owned())
+        .collect()
+}
+
+/// The backticked names in the first column of the markdown table under `heading`.
+fn documented_words(doc: &str, heading: &str) -> Vec<String> {
+    let mut lines = doc.lines().skip_while(|line| line.trim() != heading).skip(1);
+    let mut words = Vec::new();
+    let mut in_table = false;
+    for line in lines.by_ref() {
+        let line = line.trim();
+        if let Some(row) = line.strip_prefix('|') {
+            in_table = true;
+            let cell = row.split('|').next().unwrap_or("").trim();
+            if let Some(word) = cell.strip_prefix('`').and_then(|c| c.strip_suffix('`')) {
+                words.push(word.to_owned());
+            }
+        } else if in_table {
+            break;
+        }
+    }
+    assert!(!words.is_empty(), "no table under `{heading}`");
+    words
+}
+
+/// The words core lifted off `term`'s block into its own view.
+fn lifted(deploy: &DeployCfg, term: &str) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if deploy.plane_rate_cards.contains_key(term) {
+        out.push("rate_card");
+    }
+    if deploy.plane_fees.contains_key(term) {
+        out.push("fees");
+    }
+    if deploy.plane_routes.contains_key(term) {
+        out.push("routes");
+    }
+    if deploy.plane_insecure_transport.contains_key(term) {
+        out.push("insecure_transport");
+    }
+    out
+}
+
+/// The plane's own keys, including words core used to read itself (`models`, `limits`,
+/// `canonical_uri`).
+const PLANE_KEYS: &str = "\
 greeting: hi
 models:
   m1: { provider: p1, weight: 3 }
+canonical_uri: https://plane.example
 limits:
   default_max_tokens: 8
   reasoning_effort_budgets: { low: 1 }
@@ -43,22 +102,106 @@ nested:
   deep: { a: { b: { c: d } } }
 ";
 
-fn indented(block: &str) -> String {
-    block.lines().map(|line| format!("  {line}\n")).collect()
+/// Every top-level reserved word, each in a shape core accepts. The pool and member settings
+/// (`breaker`, `on_exhausted`, `affinity`, `gates`, `tier`, `repeatable`, `timeout`) ride inside
+/// `pools` and the registrations, which core consumes with them.
+const RESERVED_BLOCK: &str = "\
+hooks: [h]
+upstream_credentials: own
+usage_observations: {}
+routes: { r1: { auth_instances: [a] } }
+pools: { p: { members: [m1], breaker: { trip: 3 }, gates: [g] } }
+work: { max_live: 4, retain_s: 60 }
+rate_card: { srv: { units: { calls: 3 } } }
+fees: { per_request: 3 }
+insecure_transport: { accept: plaintext, reason: lab }
+";
+
+const TOP_LEVEL_RESERVED: [&str; 9] = [
+    "hooks",
+    "upstream_credentials",
+    "usage_observations",
+    "routes",
+    "pools",
+    "work",
+    "rate_card",
+    "fees",
+    "insecure_transport",
+];
+
+#[test]
+fn the_reserved_word_list_is_the_documented_tables() {
+    let doc = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/configuration.md"
+    ))
+    .expect("docs/configuration.md");
+    let mut documented = documented_words(&doc, "### Reserved at the top of every plane section");
+    documented.extend(documented_words(&doc, "### Reserved settings Busbar owns"));
+    assert_eq!(
+        PLANE_RESERVED_WORDS,
+        documented.iter().map(String::as_str).collect::<Vec<_>>(),
+        "the one reserved-word list and the documented tables must be the same words"
+    );
+    for word in TOP_LEVEL_RESERVED {
+        assert!(PLANE_RESERVED_WORDS.contains(&word), "{word}");
+    }
 }
 
 #[test]
-fn a_stub_plane_term_receives_its_whole_block_unchanged() {
-    let text = format!("xyz:\n{}", indented(BLOCK));
+fn every_unreserved_key_reaches_the_plane_unchanged_and_in_order() {
+    // Reserved words interleaved with the plane's own keys: the order of the plane's keys survives.
+    let mut plane_entries = Vec::<String>::new();
+    for line in PLANE_KEYS.lines() {
+        match plane_entries.last_mut() {
+            Some(entry) if line.starts_with(' ') => entry.push_str(&format!("{line}\n")),
+            _ => plane_entries.push(format!("{line}\n")),
+        }
+    }
+    let mut reserved = RESERVED_BLOCK.lines();
+    let mut block = String::new();
+    for entry in &plane_entries {
+        if let Some(word) = reserved.next() {
+            block.push_str(&format!("{word}\n"));
+        }
+        block.push_str(entry);
+    }
+    for word in reserved {
+        block.push_str(&format!("{word}\n"));
+    }
+    let text = format!("xyz:\n{}", indented(&block));
     let deploy = deploy_from_yaml_str(&text, &grammar(&["xyz"]))
         .expect("a block under a declared root term parses");
-    assert_eq!(deploy.door_sections().get("xyz"), Some(&yaml(BLOCK)));
+    let bag = deploy
+        .door_sections()
+        .remove("xyz")
+        .expect("the plane receives its block");
+    assert_eq!(bag, yaml(PLANE_KEYS), "the plane's keys reach it unchanged");
+    assert_eq!(keys(&bag), keys(&yaml(PLANE_KEYS)), "and in order");
+    for word in PLANE_RESERVED_WORDS {
+        assert!(
+            bag.get(*word).is_none(),
+            "core's `{word}` never reaches the plane's bag"
+        );
+    }
+    let lifted = lifted(&deploy, "xyz");
+    for word in TOP_LEVEL_RESERVED {
+        assert!(
+            lifted.contains(&word),
+            "core's `{word}` is in core's lifted view: {lifted:?}"
+        );
+    }
+    // Core reads no other key: not even the audience a plane's block used to carry (D6).
+    assert!(
+        recognizer::plane_audiences(&deploy.instance_sections, |_| true).is_empty(),
+        "core read `canonical_uri` out of the plane's block"
+    );
 }
 
 #[test]
-fn the_term_pools_receives_its_whole_block_with_models_and_limits() {
+fn the_term_pools_receives_its_plane_keys_with_models_and_limits() {
     // D1a/D1b: the llm plane states `pools`; `models` and its limits are keys inside that block.
-    let block = format!("{BLOCK}main:\n  members: [m1]\n");
+    let block = format!("{PLANE_KEYS}main:\n  members: [m1]\n");
     let text = format!("pools:\n{}", indented(&block));
     let deploy = deploy_from_yaml_str(&text, &grammar(&["pools"]))
         .expect("`pools:` under a plane that states it parses as that plane's block");

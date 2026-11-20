@@ -213,3 +213,58 @@ fn a_bad_or_unrouted_growth_item_is_refused() {
         DescribeInvalid("describe.refusal_envelope")
     );
 }
+
+#[test]
+fn legacy_classes_and_group_paths_are_accepted_and_kept() {
+    let mut r = Reply::new();
+    route(&mut r, p::AUTH_PRINCIPAL);
+    let class = p::UsageClassRec {
+        unit: p::UNIT_COUNT,
+        _r: 0,
+        expected_units: f64::NAN,
+    };
+    r.put_pod_tail(t::D_USAGE_CLASS, &class, b"stuff").unwrap();
+    let mut legacy = Reply::new();
+    legacy.put_text(t::LG_FROM, "stuff_count").unwrap();
+    legacy.put_text(t::LG_CLASS, "stuff").unwrap();
+    r.put(t::D_LEGACY_CLASS, legacy.as_bytes()).unwrap();
+    r.put_text(t::D_GROUP_PATH, "/groups/*").unwrap();
+    let d = describe(&r).expect("loads");
+    assert_eq!(
+        d.legacy_classes,
+        [(Box::from("stuff_count"), Box::from("stuff"))]
+    );
+    assert_eq!(d.group_paths, [Box::from("/groups/*")]);
+}
+
+#[test]
+fn a_legacy_name_for_an_undeclared_class_or_a_bad_group_path_is_refused() {
+    let mut r = Reply::new();
+    route(&mut r, p::AUTH_PRINCIPAL);
+    let mut legacy = Reply::new();
+    legacy.put_text(t::LG_FROM, "stuff_count").unwrap();
+    legacy.put_text(t::LG_CLASS, "stuff").unwrap();
+    r.put(t::D_LEGACY_CLASS, legacy.as_bytes()).unwrap();
+    assert_eq!(
+        describe(&r).unwrap_err(),
+        DescribeInvalid("describe.legacy_class")
+    );
+    for paths in [
+        &["/groups"][..],
+        &["/*/x/*"][..],
+        &[""][..],
+        &["/groups/*", "/groups/*"][..],
+        &["/*", "/groups/*"][..],
+    ] {
+        let mut r = Reply::new();
+        route(&mut r, p::AUTH_PRINCIPAL);
+        for path in paths {
+            r.put_text(t::D_GROUP_PATH, path).unwrap();
+        }
+        assert_eq!(
+            describe(&r).unwrap_err(),
+            DescribeInvalid("describe.group_path"),
+            "{paths:?}"
+        );
+    }
+}

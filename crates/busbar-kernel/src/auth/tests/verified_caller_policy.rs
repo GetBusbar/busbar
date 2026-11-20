@@ -57,20 +57,16 @@ fn the_opaque_caller_uses_only_the_verified_credential_for_every_carrier() {
 }
 
 #[tokio::test]
-async fn inbound_candidate_metadata_preserves_bearer_and_only_enables_dpop_with_the_as() {
+async fn inbound_candidate_metadata_preserves_bearer_and_reads_only_configured_carriers() {
     let carriers = [HeaderName::from_static("authorization")];
-    for (has_as, scheme, expected) in [
-        (false, "Bearer", Some("candidate")),
-        (false, "DPoP", None),
-        (true, "DPoP", Some("candidate")),
-    ] {
+    for (scheme, expected) in [("Bearer", Some("candidate")), ("DPoP", None)] {
         let mut headers = HeaderMap::new();
         headers.insert(
             "authorization",
             HeaderValue::from_str(&format!("{scheme} candidate")).unwrap(),
         );
         headers.insert("x-safe", HeaderValue::from_static("unchanged"));
-        let candidate = candidate_from_metadata(has_as, &carriers, &headers);
+        let candidate = candidate_from_metadata(&carriers, &headers);
         assert_eq!(
             candidate
                 .as_ref()
@@ -102,9 +98,9 @@ async fn inbound_candidate_metadata_preserves_bearer_and_only_enables_dpop_with_
     let mut headers = HeaderMap::new();
     headers.insert(
         "authorization",
-        HeaderValue::from_str(&format!("DPoP {}", token.expose(&crate::seal::lend()))).unwrap(),
+        HeaderValue::from_str(&format!("Bearer {}", token.expose(&crate::seal::lend()))).unwrap(),
     );
-    let candidate = candidate_from_metadata(true, &carriers, &headers).unwrap();
+    let candidate = candidate_from_metadata(&carriers, &headers).unwrap();
     let verdict = keys_arm_verdict(
         Some(&gov),
         Some(candidate.expose(&crate::seal::lend())),
@@ -113,7 +109,13 @@ async fn inbound_candidate_metadata_preserves_bearer_and_only_enables_dpop_with_
     );
     assert!(
         matches!(verdict, ChainVerdict::Identified { resolved: Some(resolved), .. } if resolved.id == key.id),
-        "candidate preflight checks the real key without claiming a DPoP proof"
+        "candidate preflight checks the real key"
     );
-    assert!(candidate_from_metadata(false, &carriers, &headers).is_none());
+    // The same key in a scheme no configured carrier reads is no candidate at all.
+    let mut scheme = HeaderMap::new();
+    scheme.insert(
+        "authorization",
+        HeaderValue::from_str(&format!("DPoP {}", token.expose(&crate::seal::lend()))).unwrap(),
+    );
+    assert!(candidate_from_metadata(&carriers, &scheme).is_none());
 }

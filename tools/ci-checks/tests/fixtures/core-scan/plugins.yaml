@@ -3,7 +3,7 @@ plugins:
   - repo: busbar-plane-llm
     kind: plane
     alias: llm
-    vocabulary: [llm, pools, model, models]
+    vocabulary: [llm, pool, pools, model, models]
   - repo: busbar-plane-mcp
     kind: plane
     alias: mcp

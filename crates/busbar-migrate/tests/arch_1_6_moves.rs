@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! ARCH-PLAN E16 red-first: every 1.5.5 shape core used to own moves through a generic mechanism
-//! driven by what the installed plugins declare, and nothing else. A 1.5.5 config with `models:`,
-//! `limits` keys, a root `rate_card:` and `per_request_fee:`, `oauth_as:` and a jwt-bearer provider
-//! migrates to the D1b (the plane's block), D3a (`units.<class>` under the plane's card, the fee
-//! under `fees`), D7 (an auth instance) and D2 (an outbound binding named by the provider) shapes;
-//! a 1.5.5 ledger converts to `(lane, unit, count)` rows with identical totals.
+//! ARCH-PLAN E16 (with DESIGN-REVIEW E16-C1, M6) red-first: every 1.5.5 shape core used to own
+//! moves through a generic mechanism driven by what the installed planes declare, and nothing else.
+//! A 1.5.5 config with `models:`, a `limits` key, a root `rate_card:` and `per_request_fee:`
+//! migrates to the D1b (the plane's block, `D_ADOPTS_ROOT`) and D3a (`units.<class>` under the
+//! plane's card by its `D_LEGACY_CLASS` map, the fee under `fees`) shapes; `oauth_as:` (core's own)
+//! and the provider entry (its format does not change) are kept as written; a 1.5.5 ledger converts
+//! to `(lane, unit, count)` rows with identical totals; and a legacy name the plane declares no
+//! class for refuses the upgrade naming it, never dropped and never zeroed.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use busbar_contract::yaml::{self, Value, ValueExt};
 use busbar_migrate::records::units::{self, LegacyColumns, UnitCounts};
 use busbar_migrate::records::{Metering, Units, UsageCell};
-use busbar_migrate::{plan, Adopted, Facts, Inputs, Instance, Mark, Moves, Target};
+use busbar_migrate::{plan, Adopted, Facts, Inputs, LegacyPlane, Moves};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -83,44 +85,52 @@ store:
   module: memory
 ";
 
-/// The term the stand-in LLM plane declares, and the auth word its oauth image answers to.
-const TERM: &str = "pools";
-const AS_WORD: &str = "oauth-as";
-const JWT_OWNER: &str = "outbound-jwt";
+/// The term a stand-in plane declares.
+const TERM: &str = "xyz";
 
-/// What a build whose plane declares `pools` and adopts `models` and a limits key, whose auth image
-/// adopts `oauth_as`, and whose outbound auth plugin declares `jwt-bearer`, hands the upgrade.
-fn declared() -> Facts {
+/// The stand-in plane's `D_LEGACY_CLASS` map: its 1.5.5 card fields and ledger columns, each to one
+/// of its declared classes.
+const LEGACY: [(&str, &str); 8] = [
+    ("input_utok", "input"),
+    ("output_utok", "output"),
+    ("cache_read_utok", "cache_read"),
+    ("cache_write_utok", "cache_write"),
+    ("tokens_input", "input"),
+    ("tokens_output", "output"),
+    ("tokens_cache_read", "cache_read"),
+    ("tokens_cache_write", "cache_write"),
+];
+
+fn legacy_plane(map: &[(&str, &str)]) -> LegacyPlane {
+    LegacyPlane {
+        term: TERM.to_owned(),
+        classes: map
+            .iter()
+            .map(|(from, class)| ((*from).to_owned(), (*class).to_owned()))
+            .collect(),
+    }
+}
+
+/// What a build whose plane declares `xyz`, adopts `models` and a limits key, and maps its legacy
+/// names, hands the upgrade.
+fn declared(map: &[(&str, &str)]) -> Facts {
     let mut facts = Facts::of_process(Vec::new(), vec!["protocol".to_owned()]);
     facts.env = no_env;
+    let adopt = |from: &[&str], into: &[&str]| Adopted {
+        from: from.iter().map(|s| (*s).to_owned()).collect(),
+        term: TERM.to_owned(),
+        into: into.iter().map(|s| (*s).to_owned()).collect(),
+    };
     facts.moves = Moves {
         terms: vec![TERM.to_owned()],
         adopted: vec![
-            Adopted {
-                from: vec!["models".to_owned()],
-                to: Target::Block {
-                    term: TERM.to_owned(),
-                },
-            },
-            Adopted {
-                from: vec!["limits".to_owned(), "default_max_tokens".to_owned()],
-                to: Target::Block {
-                    term: TERM.to_owned(),
-                },
-            },
-            Adopted {
-                from: vec!["oauth_as".to_owned()],
-                to: Target::Instance(Instance {
-                    name: AS_WORD.to_owned(),
-                    module: AS_WORD.to_owned(),
-                    key: None,
-                    chain: true,
-                    routes: Vec::new(),
-                }),
-            },
+            adopt(&["models"], &["models"]),
+            adopt(
+                &["limits", "default_max_tokens"],
+                &["limits", "default_max_tokens"],
+            ),
         ],
-        card_term: Some(TERM.to_owned()),
-        outbound_styles: Some(vec![(JWT_OWNER.to_owned(), vec!["jwt-bearer".to_owned()])]),
+        legacy: Some(legacy_plane(map)),
         ..Moves::default()
     };
     facts
@@ -131,10 +141,10 @@ fn at<'v>(doc: &'v Value, path: &[&str]) -> Option<&'v Value> {
 }
 
 #[test]
-fn arch_1_6_moves_a_1_5_5_config_to_the_plugin_owned_shapes() {
+fn arch_1_6_moves_a_1_5_5_config_to_the_plane_owned_shapes() {
     let dir = Dir::new();
     let path = dir.deployment(SOURCE);
-    let facts = declared();
+    let facts = declared(&LEGACY);
     let planned = plan(&Inputs::new(&path, &facts, &accept))
         .unwrap_or_else(|refusal| panic!("the 1.5.5 config upgrades: {refusal}"));
     let doc: Value = yaml::from_str(planned.planned()).expect("the planned document parses");
@@ -155,8 +165,8 @@ fn arch_1_6_moves_a_1_5_5_config_to_the_plugin_owned_shapes() {
     );
     assert!(at(&doc, &["limits", "default_max_tokens"]).is_none());
 
-    // D3a: the card and the fee sit under the plane's block; every tier is a unit, priced as on
-    // 1.5.5 (omitted cache_read at 0, omitted cache_write at the input rate).
+    // D3a: the card and the fee sit under the plane's block, every field a declared class, priced
+    // as on 1.5.5 (omitted cache_read at 0, omitted cache_write at the input rate).
     assert!(doc.get("rate_card").is_none() && doc.get("per_request_fee").is_none());
     let lane = at(&doc, &[TERM, "rate_card", "gemini"]).expect("the lane moved");
     assert!(lane.get("input_utok").is_none() && lane.get("output_utok").is_none());
@@ -178,59 +188,21 @@ fn arch_1_6_moves_a_1_5_5_config_to_the_plugin_owned_shapes() {
         Some(2)
     );
 
-    // D7: `oauth_as:` is an auth instance of the image that adopts it, in the data chain.
-    assert!(doc.get("oauth_as").is_none());
+    // Kept as written: core's `oauth_as:` and the provider entry's format (M6).
     assert_eq!(
-        at(&doc, &["identity-providers", AS_WORD, "module"]).and_then(Value::as_str),
-        Some(AS_WORD)
-    );
-    assert_eq!(
-        at(&doc, &["identity-providers", AS_WORD, "settings", "issuer"]).and_then(Value::as_str),
+        at(&doc, &["oauth_as", "issuer"]).and_then(Value::as_str),
         Some("https://gw.example.com")
     );
-    let chain: Vec<&str> = at(&doc, &["auth", "chain"])
-        .and_then(ValueExt::as_sequence)
-        .map(|names| names.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    assert_eq!(chain, ["keys", AS_WORD]);
-
-    // D2: the provider names an outbound binding; the binding carries the style, the credential
-    // reference as written and the forwarded keys; its credential slot is marked, never read.
-    let binding = "vertex-outbound";
     assert_eq!(
         at(&doc, &["providers", "vertex", "auth"]).and_then(Value::as_str),
-        Some(binding)
-    );
-    assert!(at(&doc, &["providers", "vertex", "api_key"]).is_none());
-    assert!(at(&doc, &["providers", "vertex", "scope"]).is_none());
-    let instance = at(&doc, &["identity-providers", binding]).expect("the binding");
-    assert_eq!(
-        instance.get("module").and_then(Value::as_str),
-        Some(JWT_OWNER)
-    );
-    assert_eq!(
-        at(instance, &["settings", "style"]).and_then(Value::as_str),
         Some("jwt-bearer")
     );
     assert_eq!(
-        at(instance, &["settings", "credential", "env"]).and_then(Value::as_str),
+        at(&doc, &["providers", "vertex", "api_key", "env"]).and_then(Value::as_str),
         Some("VERTEX_SA")
     );
-    assert_eq!(
-        at(instance, &["settings", "settings", "scope"]).and_then(Value::as_str),
-        Some("https://www.googleapis.com/auth/cloud-platform")
-    );
-    assert_eq!(
-        planned.legacy_marks(),
-        [Mark {
-            instance: vec!["auth".to_owned(), binding.to_owned()],
-            pointer: "/credential".to_owned(),
-        }]
-    );
-    assert!(
-        !planned.report().join("\n").contains("VERTEX_SA"),
-        "no reference or value is reported"
-    );
+    assert!(at(&doc, &["providers", "vertex", "scope"]).is_some());
+    assert!(at(&doc, &["identity-providers", "vertex-outbound"]).is_none());
 }
 
 /// A destination an operator already uses is never overwritten: a pool named like an adopted root
@@ -238,16 +210,17 @@ fn arch_1_6_moves_a_1_5_5_config_to_the_plugin_owned_shapes() {
 #[test]
 fn arch_1_6_moves_never_overwrite_an_occupied_destination() {
     let dir = Dir::new();
-    let path = dir.deployment(&format!(
-        "{SOURCE}pools:\n  models:\n    members: [gemini]\n"
-    ));
-    let facts = declared();
+    let path = dir.deployment(&format!("{SOURCE}{TERM}:\n  models:\n    members: [gemini]\n"));
+    let facts = declared(&LEGACY);
     let refusal = plan(&Inputs::new(&path, &facts, &accept)).expect_err("occupied destination");
     assert_eq!(refusal.word(), "CONFIG", "{refusal}");
-    assert!(refusal.to_string().contains("`pools.models`"), "{refusal}");
+    assert!(
+        refusal.to_string().contains(&format!("`{TERM}.models`")),
+        "{refusal}"
+    );
 }
 
-/// A build whose plugins declare nothing moves nothing: the root shapes stay for the core that
+/// A build whose planes declare nothing moves nothing: the root shapes stay for the core that
 /// still reads them.
 #[test]
 fn arch_1_6_moves_nothing_without_declarations() {
@@ -258,25 +231,40 @@ fn arch_1_6_moves_nothing_without_declarations() {
     let planned = plan(&Inputs::new(&path, &facts, &accept)).expect("plans");
     let doc: Value = yaml::from_str(planned.planned()).expect("parses");
     for root in ["models", "rate_card", "per_request_fee", "oauth_as"] {
-        assert!(
-            doc.get(root).is_some(),
-            "{root} kept:\n{}",
-            planned.planned()
-        );
+        assert!(doc.get(root).is_some(), "{root} kept:\n{}", planned.planned());
     }
-    assert_eq!(
-        at(&doc, &["providers", "vertex", "auth"]).and_then(Value::as_str),
-        Some("jwt-bearer")
-    );
 }
 
-/// The plane's legacy column map: its four 1.5.5 count columns and the units it declares for them.
-const COLUMNS: [(&str, &str); 4] = [
-    ("tokens_input", "input"),
-    ("tokens_output", "output"),
-    ("tokens_cache_read", "cache_read"),
-    ("tokens_cache_write", "cache_write"),
-];
+/// E16-C1: a 1.5.5 card field or ledger column the plane declares no class for refuses the
+/// upgrade naming it; the price and the counts are never dropped and never zeroed.
+#[test]
+fn undeclared_legacy_column_refused() {
+    let dir = Dir::new();
+    let path = dir.deployment(SOURCE);
+    let without_output: Vec<(&str, &str)> = LEGACY
+        .iter()
+        .copied()
+        .filter(|(from, _)| !from.contains("output"))
+        .collect();
+    let facts = declared(&without_output);
+    let refusal = plan(&Inputs::new(&path, &facts, &accept)).expect_err("undeclared field");
+    assert_eq!(refusal.word(), "CONFIG", "{refusal}");
+    assert!(
+        refusal.to_string().contains("`rate_card.gemini.output_utok`"),
+        "{refusal}"
+    );
+
+    let columns = LegacyColumns {
+        term: TERM,
+        columns: &without_output,
+    };
+    for output in [0, 5] {
+        let refused = units::of_units("gemini", &counts(1, 3, output, 0, 0), &columns)
+            .expect_err("undeclared column");
+        assert_eq!(refused.word(), "UNKNOWN", "{refused}");
+        assert!(refused.to_string().contains("`tokens_output`"), "{refused}");
+    }
+}
 
 fn counts(requests: u64, input: u64, output: u64, read: u64, write: u64) -> Units {
     Units {
@@ -291,9 +279,14 @@ fn counts(requests: u64, input: u64, output: u64, read: u64, write: u64) -> Unit
 
 #[test]
 fn arch_1_6_moves_a_1_5_5_ledger_round_trips_with_identical_totals() {
+    let columns: Vec<(&str, &str)> = LEGACY
+        .iter()
+        .copied()
+        .filter(|(from, _)| from.starts_with("tokens_"))
+        .collect();
     let legacy = LegacyColumns {
         term: TERM,
-        columns: &COLUMNS,
+        columns: &columns,
     };
     let metering = [
         Metering {
@@ -336,10 +329,7 @@ fn arch_1_6_moves_a_1_5_5_ledger_round_trips_with_identical_totals() {
         assert_eq!(row.lane, units::qualified(TERM, lane));
         assert_ne!(row.lane, lane);
     }
-    assert_eq!(
-        rows.iter().map(|row| row.requests).sum::<u64>(),
-        3 + 1 + 3 + 1
-    );
+    assert_eq!(rows.iter().map(|row| row.requests).sum::<u64>(), 3 + 1 + 3 + 1);
 
     // The per-unit totals equal the 1.5.5 per-column totals, exactly.
     let sources: Vec<Units> = metering
@@ -359,12 +349,4 @@ fn arch_1_6_moves_a_1_5_5_ledger_round_trips_with_identical_totals() {
     assert_eq!(total("output"), column(|u| u.tokens_output));
     assert_eq!(total("cache_read"), column(|u| u.tokens_cache_read));
     assert_eq!(total("cache_write"), column(|u| u.tokens_cache_write));
-
-    // A count in a column the plane's map does not name is refused, never dropped.
-    let partial = LegacyColumns {
-        term: TERM,
-        columns: &COLUMNS[..3],
-    };
-    let refused = units::of_metering(&metering[1], &partial).expect_err("unmapped count");
-    assert_eq!(refused.word(), "UNKNOWN", "{refused}");
 }

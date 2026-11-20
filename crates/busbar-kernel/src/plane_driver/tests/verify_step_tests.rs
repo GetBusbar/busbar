@@ -138,6 +138,11 @@ fn verify_step_the_book_outranks_config_for_a_subject_it_holds() {
         "a configured registration never outranks a missing operator approval"
     );
     assert_eq!(audited, vec![AUDIT_DESTINATION_UNVERIFIED.to_owned()]);
+    assert_eq!(
+        verdict.map_err(Unverified::distrust),
+        Err(DISTRUST_UNSIGHTED),
+        "origin config approves the destination only, never the checked plane's approval"
+    );
 
     approve(&held, "up");
     assert_eq!(

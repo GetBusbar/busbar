@@ -97,3 +97,38 @@ fn a_describe_stating_any_retired_plane_tag_is_refused() {
         assert!(p::RETIRED_TAGS.contains(&tag), "{tag:#06x} is retired");
     }
 }
+
+/// DESIGN-REVIEW E01-C12: the http carrier word is a framer's, not core's; a plane states T_PROTOCOL with
+/// CARRIER_DEFAULT. Red until the retire phase.
+#[test]
+fn carrier_http_refused() {
+    use crate::adapters::plane::{decode_answer, Call, PlaneDescribe};
+    use busbar_plugin_abi::records::tag as g;
+    use busbar_ports::codec::fallback_usage::Declaration;
+    const CARRIER_HTTP: u32 = 1;
+    let describe = PlaneDescribe::default();
+    let declaration =
+        Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+    let mut out = Reply::new();
+    out.put_pod(
+        t::UP_CARRIER,
+        &p::UpCarrier {
+            carrier: CARRIER_HTTP,
+            outbound: p::OUTBOUND_DEFAULT,
+        },
+    )
+    .unwrap();
+    out.put(g::H_METHOD, b"POST").unwrap();
+    out.put(g::H_PATH, b"/x").unwrap();
+    out.put(t::UP_BODY, b"{}").unwrap();
+    assert!(decode_answer(
+        Call::Upstream,
+        false,
+        declaration,
+        None,
+        None,
+        Records::new(out.as_bytes()),
+        &mut |_| {},
+    )
+    .is_err());
+}
