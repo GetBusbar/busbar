@@ -1507,6 +1507,40 @@ pub fn dry_run_admin_scope(
     admin_scope_from_door(&probe_admin_door(app, "GET", "/", headers, false))
 }
 
+/// The scope THIS request's caller would earn under `next` (a candidate configuration): the
+/// candidate's chain judged over the request's own credential. A native admin request is judged
+/// on the invocation its execution was admitted for, by the same verifiers that admitted it (no
+/// replay is claimed and nothing is executed); a native node cannot judge a header-only call, so
+/// any other request is judged as [`dry_run_admin_scope`] judges it.
+pub async fn dry_run_admin_scope_for(
+    next: &crate::state::App,
+    headers: &HeaderMap,
+    execution: Option<&native_admin::ExecutionAdmission>,
+) -> busbar_contract::authz::Grants {
+    let invocation = execution.and_then(native_admin::ExecutionAdmission::invocation);
+    let Some(invocation) = invocation.filter(|_| !next.admin_chain.is_empty()) else {
+        return dry_run_admin_scope(next, headers);
+    };
+    let mut carried = AdminCarried::default();
+    let (verdict, cap) = run_admin_chain(
+        next,
+        invocation.request.method(),
+        invocation.request.target(),
+        headers,
+        false,
+        &mut carried,
+        Some(invocation),
+    )
+    .await;
+    match admin_chain_outcome(verdict, carried.no_verdict) {
+        Ok(verdict) => {
+            let (door, _) = admin_door_claim_of(next, verdict, cap, None, carried.denial);
+            admin_scope_from_door(&door)
+        }
+        Err(_) => busbar_contract::authz::Grants::default(),
+    }
+}
+
 fn admin_scope_from_door(door: &AdminDoor) -> busbar_contract::authz::Grants {
     match door {
         AdminDoor::Identified(_, grants) | AdminDoor::Listed(_, grants, _) => *grants,
