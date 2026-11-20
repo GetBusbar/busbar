@@ -1945,7 +1945,7 @@ fn locate_provider_destination_with(
     Ok(busbar_kernel::config_validate::ProviderDestination {
         authority: located.authority,
         secure: located.secure,
-        name: located.name,
+        name: located.name.as_deref().map(str::to_owned),
     })
 }
 

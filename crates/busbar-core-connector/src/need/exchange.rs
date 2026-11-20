@@ -463,7 +463,7 @@ async fn carried<P: Reply>(
     };
     let located = Located {
         authority: authority.clone(),
-        name: to.https.then(|| to.host.to_owned()),
+        name: to.https.then(|| std::sync::Arc::<str>::from(&*to.host)),
         secure: to.https,
         carrier: carrier.carrier,
         scheme: to.scheme,

@@ -1278,7 +1278,7 @@ impl super::Connector {
                 door: Arc::as_ptr(&carrier.port).cast::<()>() as usize,
                 authority,
                 secure: located.secure,
-                name: crate::off_path::conns::owned_name(located.name.as_deref()),
+                name: located.name.clone(),
                 class: (judged_class, native.egress_class),
                 reach,
                 anchored_as,
