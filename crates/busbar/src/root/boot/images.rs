@@ -203,7 +203,7 @@ impl FileImages {
     /// count columns.
     pub(crate) fn publish_planes(&self) -> Result<(), String> {
         use busbar_kernel::plane_driver::registry::{
-            described_plane, install_described_planes, DescribedPlane,
+            DescribedPlane, described_plane, install_described_planes,
         };
         let mut decls = Vec::new();
         for (identity, alias) in &self.aliases {
@@ -264,7 +264,7 @@ impl FileImages {
     /// the running executable). Called once by the start stage, before any requirement is read.
     pub(crate) fn publish_native_auth(&self) -> Result<(), String> {
         use busbar_kernel::governance::principal_transition::{
-            install_native_auth_images, NativeAuthImage,
+            NativeAuthImage, install_native_auth_images,
         };
         let images = self
             .aliases
@@ -378,7 +378,9 @@ impl BootImages {
             if proof.kind == busbar_plugin_abi::types::KindCode::Secret
                 && !self.proofs.contains_key(name)
             {
-                return Err(format!("overlay-only image {name} contributes secret reference grammar; restart required"));
+                return Err(format!(
+                    "overlay-only image {name} contributes secret reference grammar; restart required"
+                ));
             }
         }
         Ok(())
@@ -422,17 +424,18 @@ mod pin_tests {
             kind: KindCode::Secret,
             digest: Some([3; 32]),
         };
-        assert!(held
-            .check_proofs(&[("source".into(), secret)].into())
-            .is_err());
+        assert!(
+            held.check_proofs(&[("source".into(), secret)].into())
+                .is_err()
+        );
     }
 }
 
 #[cfg(test)]
 mod start_reuse_tests {
     use super::*;
-    use busbar_kernel::config::grammar::Fetch;
     use busbar_kernel::config::PluginsCfg;
+    use busbar_kernel::config::grammar::Fetch;
 
     #[test]
     fn only_a_read_of_no_directory_can_reuse_the_start_stage_images() {

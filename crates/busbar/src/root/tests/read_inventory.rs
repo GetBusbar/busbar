@@ -6,7 +6,7 @@
 use super::*;
 use busbar_kernel::config::{PluginPublisher, PluginPublisherKey, PluginsCfg, PluginsTrustCfg};
 use busbar_plugin_loader::instance::{InstanceSpec, OpenPurpose, Registry};
-use busbar_plugin_loader::test_host::{test_key, test_manifest, TEST_PUBLISHER};
+use busbar_plugin_loader::test_host::{TEST_PUBLISHER, test_key, test_manifest};
 use std::path::{Path, PathBuf};
 
 const NAME: &str = "busbar-secret-c-fixture";

@@ -187,7 +187,7 @@ fn skipped_secret_word_refusal_names_the_file() {
 /// shorthand, and says what must be installed and admitted. It names no plugin.
 #[test]
 fn undeclared_shorthand_refusal_names_word_kind_and_remedy() {
-    use busbar_contract::secret_ref::{context, SecretRef, Sugars};
+    use busbar_contract::secret_ref::{SecretRef, Sugars, context};
     let refused = busbar_contract::yaml::with_deserializer("{fixture-word: signing}\n", |d| {
         context::deserialize::<SecretRef, _>(d, &Sugars::default())
     })
@@ -396,7 +396,7 @@ fn plane_replaced_in_place_is_reported_restart_to_apply() {
 #[test]
 fn a_plane_with_a_manifest_alias_parses_under_the_alias_at_start_and_at_reload() {
     use busbar_kernel::config::grammar::{ItemKind, Standing};
-    use busbar_kernel::config::{deploy_from_yaml_str, Grammar};
+    use busbar_kernel::config::{Grammar, deploy_from_yaml_str};
     use std::collections::BTreeMap;
     const FILE: &str = "aliased-plane.tar.gz";
     const MODULE: &str = "aliased-plane-module";
