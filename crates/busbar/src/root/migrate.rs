@@ -649,12 +649,14 @@ pub(crate) fn plane_units(
         .iter()
         .filter_map(|(identity, alias)| {
             let describe = files.images.described(identity)?.plane_describe()?;
+            let instance = if alias.is_empty() { identity } else { alias };
             Some(busbar_kernel::config_validate::PlaneUnits {
-                instance: if alias.is_empty() {
-                    identity.clone()
-                } else {
-                    alias.clone()
-                },
+                section: busbar_kernel::config::recognizer::section_key(
+                    describe.root_term.as_deref(),
+                    instance,
+                )
+                .to_owned(),
+                instance: instance.clone(),
                 classes: describe
                     .usage_classes
                     .iter()
