@@ -1186,7 +1186,7 @@ crate::kind! {
             FC_RETRY_ELSEWHERE: u32 = 11;
             FC_MEMBER_DOWN: u32 = 12;
         }
-        /// UP_* 0x0107..=0x0109 were round 1's upstream head records: retired, never reused.
+        // UP_* 0x0107..=0x0109 were round 1's upstream head records: retired, never reused.
         retired { 0x0107, 0x0108, 0x0109 }
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
         /// (answered locally); FORWARD + wants (core picks candidates, then calls `upstream`); intents alone
