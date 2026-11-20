@@ -100,8 +100,8 @@ fn boot(tag: &str, agent: &Agent) -> Node {
     Deployment::new(tag)
         .section(&format!(
             "a2a:\n  format: 2\n  agents:\n    {AGENT}:\n      \
-             allow_private: true\n      \
-             pin: {{ mechanism: jws_issuer_key, key: \"{root}\" }}\n",
+             url: \"http://127.0.0.1:{port}/a2a\"\n      allow_private: true\n      \
+             pin: unpinned\n",
             port = agent.port,
         ))
         .boot()
@@ -156,7 +156,6 @@ fn call(node: &Node, token: &str) -> (u16, String) {
 
 #[test]
 fn e2e_a2a_served_register_connect_approve_call() {
-    
     let agent = Agent::start(card());
     let node = boot("a2a-served", &agent);
     let token = node
