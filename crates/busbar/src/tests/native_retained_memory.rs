@@ -220,7 +220,7 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
         format!(
         "settled: {settled} in {:?}, installed {}, lacking [terminal, line, journal, checkpoint, \
          fee, notary, physical] {:?}, terminal {}, open {}, journal {}, unsettled {}, last flush \
-         error {flushed:?}, live tasks {}, upstream connections {} accepted, {} open, recovery held {recovery:?}, heap left by the checkpoint pass {by_flush} B, by the retirement pulse {by_drive} B, held {:?}",
+         error {flushed:?}, live tasks {}, upstream connections {} accepted, {} open, recovery held {recovery:?}, heap left by the checkpoint pass {by_flush} B, by the retirement pulse {by_drive} B, held {:?}, journal records {}",
         started.elapsed(),
         fixture.node.native_pending(),
         fixture.node.native_join_census(),
@@ -232,6 +232,7 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
         UPSTREAM_ACCEPTED.load(std::sync::atomic::Ordering::Relaxed),
         UPSTREAM_OPEN.load(std::sync::atomic::Ordering::Relaxed),
         governance.retained_census(),
+        fixture.book.runtime_journal.next_seq(),
     );
     // The node's own pulses after the last settlement (audit queue, notary) run once more.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -266,6 +267,14 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
         serve(&client, addr, POOL, true, CALLS).await;
         let served_unsettled = live_heap();
         let (last, last_held) = settled_heap(&fixture).await;
+        // Idle: nothing served, nothing to settle; whatever grows now grows with time.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let idle = live_heap();
+        println!(
+            "native_retained_memory: {} B grown over 5 s idle, journal at {}",
+            idle - last,
+            fixture.book.runtime_journal.next_seq()
+        );
         println!("native_retained_memory: {per_refused} B a refused call ({refused_held})");
         println!(
             "native_retained_memory: {} B a served call before settling, {} B a call by settling",
