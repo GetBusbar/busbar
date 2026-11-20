@@ -774,7 +774,7 @@ mod routed {
         );
         let (_, _, words, _) = crate::ingress::limit_refusal("", blocked);
         assert!(
-            words.contains("pool 'third'"),
+            words.contains("scope 'pool:third'"),
             "the refusal names the last pool: {words}"
         );
         assert_eq!(b.money.open_units(), 1, "a refused unit opens no money");
