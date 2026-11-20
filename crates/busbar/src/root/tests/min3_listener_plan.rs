@@ -370,3 +370,54 @@ mod route_credential_header {
         );
     }
 }
+
+/// E01 security row (D6): the loader hands a CALLER_SIGNED route the principal mask, so core alone keeps it
+/// unserved until `<term>.routes.<id>.auth_instances` binds it. Unbound, or bound to an empty list, it is
+/// never mounted; bound, it is planned like any route; any other caller class is untouched by this rule.
+mod signed_route_needs_binding {
+    use super::*;
+    use busbar_kernel::config::min3::RouteAuthInstances;
+    use busbar_plugin_abi::plane::{CALLER_ANYONE, CALLER_HOLDER, CALLER_SIGNED};
+
+    fn bound(names: &[&str]) -> RouteAuthInstances {
+        RouteAuthInstances::from([(
+            (Box::from("voice"), 5),
+            names.iter().map(|name| Box::from(*name)).collect(),
+        )])
+    }
+
+    #[test]
+    fn a_signed_route_no_config_binds_is_never_served() {
+        let none = RouteAuthInstances::new();
+        assert!(signed_unbound(Some(CALLER_SIGNED), "voice", 5, &none));
+        assert!(signed_unbound(Some(CALLER_SIGNED), "voice", 5, &bound(&[])));
+        // A binding of another route or another plane instance binds nothing here.
+        assert!(signed_unbound(
+            Some(CALLER_SIGNED),
+            "voice",
+            6,
+            &bound(&["signer"])
+        ));
+        assert!(signed_unbound(
+            Some(CALLER_SIGNED),
+            "other",
+            5,
+            &bound(&["signer"])
+        ));
+        assert!(signed_unbound_line("voice", 5, "/twilio/{call}").contains("is not served"));
+    }
+
+    #[test]
+    fn a_bound_signed_route_and_every_other_class_are_planned_as_before() {
+        assert!(!signed_unbound(
+            Some(CALLER_SIGNED),
+            "voice",
+            5,
+            &bound(&["signer"])
+        ));
+        let none = RouteAuthInstances::new();
+        for caller in [None, Some(CALLER_HOLDER), Some(CALLER_ANYONE)] {
+            assert!(!signed_unbound(caller, "voice", 5, &none), "{caller:?}");
+        }
+    }
+}
