@@ -391,8 +391,7 @@ fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, Strin
                  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  \
                  resource: {{ authorization_servers: [\"http://127.0.0.1:{admin}\"] }}\n  \
                  servers:\n    s1:\n      transport: stdio\n      pin: {{ mechanism: local_program, key: /bin/cat }}\n      \
-                 command:\n        argv: [/bin/cat]\n        \
-                 cwd: /tmp\n        pin: {{ mechanism: local_program, key: /bin/cat }}\n        \
+                 command: /bin/cat\n      cwd: /tmp\n      \
                  env: {{ TOKEN: {{ module: file, settings: {{ path: \"{path}\" }} }} }}\n"
             ),
         ),
