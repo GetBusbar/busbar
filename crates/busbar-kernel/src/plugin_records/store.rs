@@ -496,6 +496,19 @@ impl PluginRecords for StoreRecords {
         self.put_one(who, scope, key, value, ttl_s)
     }
 
+    fn put_retained(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        ttl_s: u64,
+        max: u64,
+    ) -> impl Future<Output = Result<(), RecordsDenied>> + Send {
+        let _ = max;
+        self.put_one(who, scope, key, value, ttl_s)
+    }
+
     fn claim(
         &self,
         who: &Caller<'_>,
