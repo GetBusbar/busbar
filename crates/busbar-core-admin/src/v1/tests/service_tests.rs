@@ -570,7 +570,7 @@ fn build_with_registry_rejects_a_dangling_global_hook_reference() {
 #[cfg(test)]
 mod dated_rate_card_history {
     use super::*;
-    use busbar_kernel::cost::{Author, CardEntryDraft, History, RateCard, TierRates};
+    use busbar_kernel::cost::{Author, CardEntryDraft, History, RateCard};
 
     const LANE: &str = "m-priced-chat";
     const PROVIDER: &str = "priced-chat";
@@ -583,10 +583,11 @@ mod dated_rate_card_history {
         RateCard::from_config(
             Some([(
                 LANE,
-                TierRates {
+                busbar_contract::billing::RawTierRates {
                     input: Some((micro_per_token * 1000.0).round() as u64),
                     ..Default::default()
-                },
+                }
+                .units(),
             )]),
             0,
         )

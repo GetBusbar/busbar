@@ -85,12 +85,13 @@ fn ledger_card(rates: Option<&[(&str, Rates4)]>, fee: i64) -> RateCard {
             rows.iter().map(|(lane, r)| {
                 (
                     *lane,
-                    ledger_cost::TierRates {
+                    busbar_contract::billing::RawTierRates {
                         input: busbar_kernel_ledger::cost::representable_nano_rate(r[0]),
                         output: busbar_kernel_ledger::cost::representable_nano_rate(r[1]),
                         cache_read: busbar_kernel_ledger::cost::representable_nano_rate(r[2]),
                         cache_write: busbar_kernel_ledger::cost::representable_nano_rate(r[3]),
-                    },
+                    }
+                    .units(),
                 )
             })
         }),

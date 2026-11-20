@@ -4,7 +4,7 @@
 use crate::root::test_plugins as plugins;
 use busbar_contract::json::{self, JsonValueTrait};
 use busbar_kernel::cost::{
-    self as ledger_cost, Author, CardEntryDraft, History, LedgerEntry, RateCard, TierRates,
+    self as ledger_cost, Author, CardEntryDraft, History, LedgerEntry, RateCard,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,10 +25,11 @@ fn card(micro_per_token: f64) -> RateCard {
     RateCard::from_config(
         Some([(
             LANE,
-            TierRates {
+            busbar_contract::billing::RawTierRates {
                 input: Some((micro_per_token * 1000.0).round() as u64),
                 ..Default::default()
-            },
+            }
+            .units(),
         )]),
         0,
     )

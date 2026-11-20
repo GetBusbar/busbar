@@ -23,12 +23,8 @@ fn provider<'a>(name: &'a str, protocol: &'a str) -> ProviderView<'a> {
     ProviderView {
         name,
         protocol,
-        base_url: None,
         auth: ProviderAuth::None,
         has_api_key: true,
-        token_url: None,
-        scope: None,
-        subject: None,
     }
 }
 
