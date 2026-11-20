@@ -17,6 +17,8 @@ pub mod pkce {
     };
 }
 
+// The 401 challenge of a route whose chain admits core-issued credentials.
+mod challenge;
 mod cold;
 mod hosted_login;
 // Core's issuer of OAuth grants: its build, generation hand-over and sweep; its request path is
@@ -71,6 +73,9 @@ pub mod testkit;
 #[path = "tests/always_on_tests.rs"]
 mod always_on_tests;
 #[cfg(test)]
+#[path = "tests/challenge_tests.rs"]
+mod challenge_tests;
+#[cfg(test)]
 #[path = "tests/config_tests.rs"]
 mod config_tests;
 #[cfg(test)]
@@ -124,5 +129,6 @@ pub fn install<C: Connections>() {
         mount: mount::seam_mount,
         mount_operator: mount::seam_mount_operator,
         judge: issuer::seam_judge,
+        challenge: challenge::seam_challenge,
     });
 }
