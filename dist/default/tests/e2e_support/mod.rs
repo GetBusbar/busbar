@@ -363,7 +363,14 @@ impl Deployment {
 
     /// A provider of this protocol at this base URL that only the decisions plane reaches: the
     /// catalog entry carries no llm-plane `error_map`.
-    pub fn decisions_provider(mut self, name: &str, protocol: &str, base_url: &str) -> Deployment {
+    pub fn decisions_provider(self, name: &str, protocol: &str, base_url: &str) -> Deployment {
+        self.non_llm_provider(name, protocol, base_url)
+    }
+
+    /// A provider of this protocol at this base URL that only a plane other than llm reaches (its
+    /// members are that plane's own): the catalog entry carries no llm-plane `error_map`, which no
+    /// image reaching it owns.
+    pub fn non_llm_provider(mut self, name: &str, protocol: &str, base_url: &str) -> Deployment {
         self.non_llm.push(name.to_owned());
         self.provider(name, protocol, base_url)
     }
@@ -785,21 +792,32 @@ pub fn reject(status: u16, message: &str) -> Value {
     json!({ "reject": { "status": status, "message": message } })
 }
 
-/// The streaming plane over one OpenAI Realtime provider at `base_url`, with the model
-/// `test-model` its sessions dial.
+/// The streaming plane's one OpenAI Realtime provider `rt` at `base_url`, which only that plane
+/// reaches: the model `test-model` its sessions dial is the plane's own member, written in its
+/// section by [`realtime_section`].
 pub fn realtime(deployment: Deployment, base_url: &str) -> Deployment {
-    deployment
-        .provider("rt", "openai", base_url)
-        .section("pools:\n  models:\n    test-model:\n      provider: rt\n")
+    deployment.non_llm_provider("rt", "openai", base_url)
 }
 
-/// The streaming plane's section the realtime tests share; `extra` is appended inside it. A 1.6
-/// plane section is keyed by the admitted plane instance's name (`streaming`), not by the 1.5
-/// `streams:` key the plane's own bag still reads (the config recognizer, WP1-GAP-plane-sections).
+/// The streaming plane's section the realtime tests share; `extra` is appended inside it. A plane
+/// section is written under the plane's root term (`streams`, its D_ROOT_TERM; the config
+/// recognizer keys a section by the term the plane states). The section holds no member: a node
+/// written with it has a streaming plane whose sessions reach no model (see [`realtime_section`]).
 /// No `media:`: the browser media listener is core route config in 1.6 (`routes.<id>.media`); in
 /// the plane section it is the 1.5 shape the plane converts on open, which a 1.6 document refuses.
 pub fn streams_section(extra: &str) -> String {
     format!("streams:\n  session:\n    model: test-model\n  context_window_tokens: 16384\n{extra}")
+}
+
+/// [`streams_section`] with the plane's one member, `test-model` on the provider `rt` of
+/// [`realtime`]: a plane's members are the entries at its declared member path (plane-streaming
+/// states `/models/*`), read by core with its member grammar and served on that plane alone
+/// (ROOT-TERM-CUT G4), so a session dials only a model its own section names.
+pub fn realtime_section(extra: &str) -> String {
+    format!(
+        "streams:\n  models:\n    test-model:\n      provider: rt\n  session:\n    model: \
+         test-model\n  context_window_tokens: 16384\n{extra}"
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
