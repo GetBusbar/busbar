@@ -468,9 +468,11 @@ async fn a_dropped_leader_hands_the_mint_to_a_waiter() {
 
 #[tokio::test(start_paused = true)]
 async fn a_refusal_reaches_the_waiters_and_opens_no_window() {
+    // A verdict other than not-found or permission-denied (those, on a first mint, open the window: the
+    // first_mint tests below).
     let fx = Fixture::new(CredPolicy::DEFAULT);
     let endpoint = Endpoint::new(
-        &[Reply::Refuse, Reply::Token("tok-1", 600)],
+        &[Reply::Refuse(R_INVALID), Reply::Token("tok-1", 600)],
         Duration::from_millis(5),
     );
     let detached = Arc::new(AtomicUsize::new(0));
