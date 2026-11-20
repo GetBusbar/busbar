@@ -79,6 +79,10 @@ pub struct ResolvedMember {
     pub attempt_timeout_ms: Option<u64>,
     pub context_max: Option<usize>,
     pub resource: Option<Box<str>>,
+    /// The provider entry's `health:` block (docs/configuration.md "Health probing"), what the member's
+    /// probe runs by. None: the entry states none (the documented `mode: none`), or the provider is keyless
+    /// (`api_key: none`), which is never probed whatever its block says.
+    pub health: Option<crate::config::providers::HealthCfg>,
 }
 
 /// Only root can join these facts to actual routes, NativeBindings and admission owners.

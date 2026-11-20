@@ -676,6 +676,11 @@ fn add_pool(
                     .or(model.attempt_timeout_ms),
                 context_max: member.context_max,
                 resource: model.resource.clone(),
+                health: if provider.api_key.is_none() {
+                    None
+                } else {
+                    provider.health.clone()
+                },
             },
         );
     }
