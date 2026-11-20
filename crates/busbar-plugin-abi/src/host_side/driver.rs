@@ -1017,6 +1017,12 @@ pub fn decode_need(body: &[u8]) -> Result<Need<'_>, NeedErr> {
         }
         op::RECORD => decode_record(&rec, [a0, a1, a2, a3]).map(Need::Record),
         op::DIRECTORY => decode_directory(&rec, [a0, a1, a2, a3]).map(Need::Directory),
+        op::CHILD => {
+            // The plugin names no plane, route, member, credential or URL: every field but the payload is 0.
+            ensure(rec.flags == 0 && rec.a == 0 && rec.b == 0 && rec.secret == 0 && rec.trust == 0)?;
+            ensure(a1.is_empty() && a2.is_empty() && a3.is_empty())?;
+            Ok(Need::Child { payload: a0 })
+        }
         _ => Err(INVALID),
     }
 }
