@@ -37,10 +37,15 @@ pub(crate) fn source_principal(label: &str) -> String {
     format!("source:{label}")
 }
 
-/// The audit resource of the suppressed-records summary (at most once a minute).
+/// The first outage of credential method `method` on this node: its breaker, keyed once by the
+/// method's name and then shared, records the outage. Whether the breaker opened.
 #[cold]
-pub(crate) fn suppressed_count(count: u64) -> String {
-    count.to_string()
+pub(crate) fn first_outage(
+    breakers: &mut foldhash::HashMap<String, crate::auth::login_limits::node::Breaker>,
+    method: &str,
+    now: u64,
+) -> bool {
+    breakers.entry(owned_name(method)).or_default().outage(now)
 }
 
 /// `busbar_login_throttled_total{method,limiter}`: one throttled submission.
