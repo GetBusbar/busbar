@@ -242,6 +242,7 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
         pool.pool.clone(),
         Accept::default(),
         upstream_targets("mcp", three()),
+        crate::plane_driver::verify_step::SeatVerify::new(None, "mcp"),
     );
     assert!(walk.reaches_member("alpha") && walk.reaches_member("beta"));
     assert!(

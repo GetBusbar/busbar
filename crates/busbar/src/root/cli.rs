@@ -579,6 +579,28 @@ pub(crate) async fn validate_config_command() -> i32 {
     let config_path = std::path::PathBuf::from(resolve_config_path(argv.config.as_deref()));
     let ignore_overlay = argv.ignore_overlay;
 
+    // Old settings are migrated, never refused: an unstamped (1.5.5) config.yaml is judged as boot
+    // runs it, the document boot's migration plans in memory, and the plan's report is said. Nothing
+    // is written.
+    match crate::root::migrate::plan_for_validate(
+        &config_path,
+        providers_override.is_some(),
+        ignore_overlay,
+    ) {
+        Ok(lines) => {
+            for line in lines {
+                println!("migration: {line}");
+            }
+        }
+        Err(refusal) => {
+            eprintln!(
+                "[error] {}",
+                diagnostics::CLI_VALIDATE_CONFIG_INVALID.coded(refusal)
+            );
+            return EXIT_FAILURE;
+        }
+    }
+
     let Validated {
         cfg,
         loaded,
