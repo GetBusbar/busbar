@@ -78,6 +78,9 @@ pub struct Moves {
     /// Where each installed plane keeps its member groups and its registrations in its block
     /// (`D_GROUP_PATH`, `D_UPSTREAM_PATH`): the groups [`Moves`] writes in the one member shape.
     pub groups: Vec<GroupPaths>,
+    /// The routes the installed planes state a signed-sender caller for (`D_ROUTE_CALLER` of
+    /// `CALLER_SIGNED`): the door a 1.5.5 chain's signature verifier is bound to.
+    pub signed_routes: Vec<crate::SignedRoute>,
 }
 
 /// Where one plane's member groups and registrations sit inside its block (`D_GROUP_PATH`,
