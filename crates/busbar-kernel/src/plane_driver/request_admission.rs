@@ -495,8 +495,9 @@ impl RequestAllocation {
         if !self.context.is_live() || self.context.instance() != routes.instance {
             return Err(AdmissionError::Stale);
         }
+        let selection = self.selection.as_deref();
         let grants = if let Some((_, walk_key)) = &walk {
-            let grants = routes.member_grants(&self.key, self.selection.as_deref());
+            let grants = routes.walk_grants(&self.key, selection, &domain);
             if !grants.contains_key(walk_key.as_str()) {
                 return Err(AdmissionError::Scope);
             }
@@ -505,13 +506,17 @@ impl RequestAllocation {
             MemberGrants::new()
         };
         // Only a forwarded walk is re-routed; the route it asked for stays acceptable to a
-        // later FORWARD of the same session (`AdmittedRequest::accepts_route`).
-        let (domain, walk, asked) = match walk {
-            Some((walk, key)) => match self.downgraded(routes, &grants, &domain) {
-                Some((to, to_key)) => (to, Some((walk, to_key)), Some((domain, key))),
-                None => (domain, Some((walk, key)), None),
+        // later FORWARD of the same session (`AdmittedRequest::accepts_route`). A moved walk
+        // reaches what the key's grants reach of the walk it moved to, never of the one asked.
+        let (domain, walk, asked, grants) = match walk {
+            Some((walk, key)) => match self.downgraded(routes, &domain) {
+                Some((to, to_key)) => {
+                    let grants = routes.walk_grants(&self.key, selection, &to);
+                    (to, Some((walk, to_key)), Some((domain, key)), grants)
+                }
+                None => (domain, Some((walk, key)), None, grants),
             },
-            None => (domain, None, None),
+            None => (domain, None, None, grants),
         };
         let pool = format!("{}{PLANE_LANE_SEP}{}", routes.instance, domain.name());
         self.context.admission_phase().change(RESOLVING, READY)?;

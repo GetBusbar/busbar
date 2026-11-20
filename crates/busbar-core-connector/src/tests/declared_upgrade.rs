@@ -174,7 +174,12 @@ async fn a_declared_owned_line_never_reaches_the_framer_and_every_other_line_doe
         );
     }
     assert!(!holds(records, b"chosen-by-the-plane"));
-    for kept in [&b"x-proto-protocol"[..], b"realtime", b"x-plane-line", b"kept"] {
+    for kept in [
+        &b"x-proto-protocol"[..],
+        b"realtime",
+        b"x-plane-line",
+        b"kept",
+    ] {
         assert!(
             holds(records, kept),
             "{}: not the transport's",

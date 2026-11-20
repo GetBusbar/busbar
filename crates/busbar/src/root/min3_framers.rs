@@ -288,8 +288,13 @@ fn declared_framing(carrier: u32) -> (bool, Arc<[Box<str>]>) {
         (
             true,
             Arc::from(
-                ["upgrade", "connection", "sec-websocket-key", "sec-websocket-version"]
-                    .map(Box::from),
+                [
+                    "upgrade",
+                    "connection",
+                    "sec-websocket-key",
+                    "sec-websocket-version",
+                ]
+                .map(Box::from),
             ),
         )
     } else {
