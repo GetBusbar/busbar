@@ -185,7 +185,8 @@ fn read_out<R: UpChunks>(rest: &mut R) -> Result<Vec<u8>, SendFailed> {
 fn walk_one(far: Scripted, deadline: Option<std::time::Instant>) -> Vec<u8> {
     let tok = token();
     let cell = Mutex::new(Some(far));
-    let make = |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make =
+        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
     let walk = EgressWalk::new(&make, &tok, &targets)
         .unit(7)
         .deadline(deadline);
@@ -316,30 +317,33 @@ fn request_timing_a_stalled_stream_records_cancellation_without_completion() {
     // walk is dropped with its reply unfinished.
     let run = |deadline: Duration, wait: Duration| {
         let seen = Seen::default();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(seen.clone()), || {
-            let tok = token();
-            let cell = Mutex::new(Some(stalled()));
-            let make = |_: &Wants, _: Option<&super::RequestPoolReceipt>| {
-                cell.lock().unwrap().take().unwrap()
-            };
-            let due = busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns())
-                + deadline;
-            let walk = EgressWalk::new(&make, &tok, &targets)
-                .unit(7)
-                .deadline(Some(due));
-            let parent = tracing::debug_span!("timing_request");
-            let _entered = parent.enter();
-            let mut members = walk.members();
-            let mut send = walk.sender();
-            let member = finish(members.next(&Wants::default())).unwrap();
-            let mut open = finish(send.open(&member, exchange())).unwrap();
-            assert_eq!(
-                finish(open.rest.next()).unwrap(),
-                Some(Chunk::Body(b"hello ".to_vec()))
-            );
-            std::thread::sleep(wait);
-            drop(open);
-        });
+        tracing::subscriber::with_default(
+            tracing_subscriber::registry().with(seen.clone()),
+            || {
+                let tok = token();
+                let cell = Mutex::new(Some(stalled()));
+                let make = |_: &Wants, _: Option<&super::RequestPoolReceipt>| {
+                    cell.lock().unwrap().take().unwrap()
+                };
+                let due = busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns())
+                    + deadline;
+                let walk = EgressWalk::new(&make, &tok, &targets)
+                    .unit(7)
+                    .deadline(Some(due));
+                let parent = tracing::debug_span!("timing_request");
+                let _entered = parent.enter();
+                let mut members = walk.members();
+                let mut send = walk.sender();
+                let member = finish(members.next(&Wants::default())).unwrap();
+                let mut open = finish(send.open(&member, exchange())).unwrap();
+                assert_eq!(
+                    finish(open.rest.next()).unwrap(),
+                    Some(Chunk::Body(b"hello ".to_vec()))
+                );
+                std::thread::sleep(wait);
+                drop(open);
+            },
+        );
         let records = seen.attempts.lock().unwrap().clone();
         assert_eq!(records.len(), 1, "{records:?}");
         records[0].1.clone()
@@ -421,7 +425,10 @@ fn the_summary_note_takes_the_first_status_and_the_failover_reason() {
     let summary = &summaries[0];
     assert_eq!(summary["unit_id"], "7", "{summary:?}");
     assert_eq!(summary["attempts"], "2", "{summary:?}");
-    assert_eq!(summary["lane"], "west", "the last attempt's lane: {summary:?}");
+    assert_eq!(
+        summary["lane"], "west",
+        "the last attempt's lane: {summary:?}"
+    );
     assert_eq!(summary["provider"], "prov", "{summary:?}");
     let tried: Vec<&str> = summary["tried"].split(", ").collect();
     assert_eq!(tried.len(), 2, "{summary:?}");
