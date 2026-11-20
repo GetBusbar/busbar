@@ -655,7 +655,7 @@ impl PartitionedUsageV1 {
     }
 
     /// Restore only captured facts; a process-local rate cell or live dispatch is never recreated.
-    pub(super) fn recover_running(&mut self) {
+    pub(crate) fn recover_running(&mut self) {
         self.fee.recover();
         if self.disposition == Disposition::Running {
             self.disposition = Disposition::RecoveredRunning;
