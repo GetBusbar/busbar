@@ -561,9 +561,9 @@ pub(crate) fn retired_header_answer() -> AdminAnswer {
     answer
 }
 
-/// Say, in the log and in the admin audit log (stamped `at_s`, the request's own wall reading), that
+/// Say, in the log and in the admin audit log (stamped `at_ms`, the request's own wall reading), that
 /// the retired header was presented on `path`: its name only, never its value.
-fn note_retired_header(path: &str, at_s: u64) {
+fn note_retired_header(path: &str, at_ms: u64) {
     use busbar_contract::json;
     let path = path.split('?').next().unwrap_or("");
     tracing::warn!(
@@ -587,7 +587,7 @@ fn note_retired_header(path: &str, at_s: u64) {
                 .unwrap_or_default(),
             ..Default::default()
         },
-        at_s.saturating_mul(1_000),
+        at_ms,
     );
 }
 
