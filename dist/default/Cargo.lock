@@ -640,7 +640,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-webrequest"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-webrequest?rev=611ac65785940e5c7d5284e3e4726e0550863cbd#611ac65785940e5c7d5284e3e4726e0550863cbd"
+source = "git+https://github.com/GetBusbar/busbar-hook-webrequest?rev=9bfb79c0bda2ffeaa329141aeb7f1cdd3a2da48f#9bfb79c0bda2ffeaa329141aeb7f1cdd3a2da48f"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
@@ -779,7 +779,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-a2a"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=4349863a6175b5560c0e80f56f29fd3c064f6dbe#4349863a6175b5560c0e80f56f29fd3c064f6dbe"
+source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=51d391a5f9155d2ab28f0f9835ba4558a792b946#51d391a5f9155d2ab28f0f9835ba4558a792b946"
 dependencies = [
  "busbar-plugin-abi",
  "pbjson",
@@ -794,7 +794,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=aadc870952c702c5182a06f625ec574933f16d91#aadc870952c702c5182a06f625ec574933f16d91"
+source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=93543d38026b99647b28103e4526e55ee2190d2b#93543d38026b99647b28103e4526e55ee2190d2b"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
@@ -844,7 +844,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=f5a9649f1c38a7772b219e4ac3d5e20196525a36#f5a9649f1c38a7772b219e4ac3d5e20196525a36"
+source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=5cb0e73c232bcc6b288737495555f374ff21c599#5cb0e73c232bcc6b288737495555f374ff21c599"
 dependencies = [
  "bumpalo",
  "busbar-contract",
@@ -972,7 +972,7 @@ dependencies = [
 [[package]]
 name = "busbar-store-postgres"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=d262a28aba4fff2c60f2fdb8af7a82522c5f49ce#d262a28aba4fff2c60f2fdb8af7a82522c5f49ce"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=f6358a8a0a0dce31f69cd5a1371764144c07541e#f6358a8a0a0dce31f69cd5a1371764144c07541e"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
@@ -990,7 +990,7 @@ dependencies = [
 [[package]]
 name = "busbar-store-sqlite"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-sqlite?rev=ad78848e0a57b7f29a0d4be173d11c78f7ae5d70#ad78848e0a57b7f29a0d4be173d11c78f7ae5d70"
+source = "git+https://github.com/GetBusbar/busbar-store-sqlite?rev=22b2ce167d4dd19a7d9c6dba77cbf99ddfa839ab#22b2ce167d4dd19a7d9c6dba77cbf99ddfa839ab"
 dependencies = [
  "busbar-plugin-abi",
  "rusqlite",
@@ -1000,7 +1000,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=c2b71bae8f416ac4ac20894fb2013ca3852463a5#c2b71bae8f416ac4ac20894fb2013ca3852463a5"
+source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=f7deeddbc0e32026194948e7779f183f370049d5#f7deeddbc0e32026194948e7779f183f370049d5"
 dependencies = [
  "busbar-plugin-abi",
  "bytes",
@@ -1017,7 +1017,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-webrtc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=fa23000151589f7e0a32f65d1e95f27bcbe38088#fa23000151589f7e0a32f65d1e95f27bcbe38088"
+source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=be6b080a991087a69ad16c8d4c7bc602ab30f996#be6b080a991087a69ad16c8d4c7bc602ab30f996"
 dependencies = [
  "busbar-plugin-abi",
  "foldhash 0.2.0",
