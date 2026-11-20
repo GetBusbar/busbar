@@ -514,7 +514,12 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         loop {
             let n = s.picks.get().saturating_add(1);
             s.picks.set(n);
-            match far.member(s.token, n).await {
+            // The pick's wait is read only while an attempt's span or note records it.
+            let began = s.recording().then(super::timing::traced_now);
+            let picked = far.member(s.token, n).await;
+            let route_wait =
+                began.map(|began| super::timing::traced_now().saturating_duration_since(began));
+            match picked {
                 Pick::Member {
                     name,
                     pool,
@@ -552,6 +557,11 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     s.names.set((name, pool));
                     let preparation = s.preparations.get().checked_add(1)?;
                     s.preparations.set(preparation);
+                    s.picked.set(Some(Picked {
+                        lane: candidate.qualified_member.clone(),
+                        provider: provider.as_str().into(),
+                        route_wait,
+                    }));
                     s.selected.set(Some((
                         candidate.clone(),
                         preparation,
@@ -580,6 +590,12 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
             // The plane's own wait (a body Retry-After it read) rides with its verdict into the breaker (§12.3).
             let wait = (failure.retry_after_s > 0).then_some(failure.retry_after_s);
             far.judged_waiting(self.0.token, fault_of(failure), wait);
+            let reason = far.failure(self.0.token);
+            self.0.attempt.with(|attempt| {
+                if let Some(attempt) = attempt.as_mut() {
+                    attempt.retry(reason);
+                }
+            });
         }
     }
 
@@ -588,6 +604,11 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         if let Some(far) = s.far.get() {
             far.judged_stating(s.token, FAULT_NONE, None);
         }
+        s.attempt.with(|attempt| {
+            if let Some(attempt) = attempt.as_mut() {
+                attempt.served();
+            }
+        });
         // The unit's money follows the member that served it: its lane and its provider.
         if let Some(pending) = &s.pending {
             s.selected.with(|held| {

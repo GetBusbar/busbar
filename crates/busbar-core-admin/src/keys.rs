@@ -118,7 +118,9 @@ impl CreateKeyReq {
             ([_], true) => {
                 return Err("`issue` and its 1.5.5 spelling cannot be combined; set one".into())
             }
-            (_, _) => return Err("`issue` names more than one kind; a mint issues at most one".into()),
+            (_, _) => {
+                return Err("`issue` names more than one kind; a mint issues at most one".into())
+            }
         };
         match (wanted, admitted) {
             (None, Some(kind)) => Ok(Some(kind)),
@@ -126,7 +128,9 @@ impl CreateKeyReq {
             (Some(want), _) => Err(format!(
                 "`issue` names `{want}`, which no admitted auth plugin declares as its issued kind"
             )),
-            (None, None) => Err("no admitted auth plugin declares an issued credential kind".into()),
+            (None, None) => {
+                Err("no admitted auth plugin declares an issued credential kind".into())
+            }
         }
     }
 
