@@ -109,7 +109,6 @@ pub mod verification;
 // MIN-3 (ABI-MIN3-INTERFACE §4.3, §8.8, §11): the frozen request encoders and answer decoders, the ports and
 // adapters the kernel consumes, admission, the stamp scan, refusals and instances. Wave-0 stubs (W0-ABI);
 // each wave-1 owner replaces the stubs in its own files.
-#[deny(unsafe_code)]
 /// The harness half of the `abi_crossings` security test.
 #[cfg(any(test, feature = "test-support", feature = "crossing-witness"))]
 #[deny(unsafe_code)]

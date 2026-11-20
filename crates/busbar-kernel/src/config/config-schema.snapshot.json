@@ -1794,6 +1794,10 @@
           "optional": true,
           "type": "HealthCfg"
         },
+        "insecure_transport": {
+          "optional": true,
+          "type": "serde_yaml::Value"
+        },
         "max_output_key": {
           "optional": true,
           "type": "MaxOutputKeyCfg"
