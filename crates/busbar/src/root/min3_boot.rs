@@ -682,22 +682,17 @@ fn configured_secrets(cfg: &RootCfg) -> Result<Vec<Configured>, String> {
             limits: instance_limits(cfg, "secrets", name),
         });
     }
-    let store = cfg
-        .store
-        .as_ref()
-        .ok_or_else(busbar_kernel::config::store_required)?;
-    let config = store
-        .settings
-        .encode()
-        .map_err(|error| format!("store: {error}"))?
-        .into_exposed(&seal);
-    out.push(Configured {
-        kind: KindCode::Store,
-        identity: store.module.clone(),
-        name: STORE_INSTANCE.to_owned(),
-        config,
-        limits: instance_limits(cfg, STORE_INSTANCE, STORE_INSTANCE),
-    });
+    Ok(out)
+}
+
+/// The rows of [`configured`] after the Store: planes, hooks, identity providers and exports, appended to `out`.
+fn configured_after_store(
+    cfg: &RootCfg,
+    planes: &[PlaneImage],
+    mut out: Vec<Configured>,
+) -> Result<Vec<Configured>, String> {
+    use busbar_kernel::appbuild::instance_limits;
+    let seal = busbar_kernel::seal::lend();
     out.extend(plane_instances(
         planes,
         &cfg.instance_sections(),

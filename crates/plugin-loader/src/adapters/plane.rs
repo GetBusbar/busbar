@@ -97,6 +97,63 @@ pub struct PlaneDescribe {
     /// route's admission states. Core declares them beside the route-stated kinds. Empty: the plane
     /// states none (a describe written before the item).
     pub checked_kinds: Vec<Box<str>>,
+    /// 1.6 growth (E01): D_ROOT_TERM, the one root config key this plane owns. `None`: a describe
+    /// written before the item.
+    pub root_term: Option<Box<str>>,
+    /// D_ADOPTS_ROOT*: (legacy dotted path, dotted path inside the plane's block), for migrate.
+    pub adopts_roots: Vec<(Box<str>, Box<str>)>,
+    /// D_ROUTE_CALLER*: (route, CALLER_*), at most one per route.
+    pub route_callers: Vec<(u32, u32)>,
+    /// D_WANT_KEY*: the capacity names W_NEEDS may state.
+    pub want_keys: Vec<Box<str>>,
+    /// D_FACT_KEY*: (key, FK_* flags, name).
+    pub fact_keys: Vec<(u32, u32, Box<str>)>,
+    /// D_REFUSAL_ENVELOPE*: the routes whose every refusal the plane renders.
+    pub refusal_envelope_routes: Vec<u32>,
+    /// D_PROJECT_KEY*: the projection keys PROJECT_FIELD may state.
+    pub project_keys: Vec<Box<str>>,
+    /// D_CONTENT_TYPE: the plane's content document name.
+    pub content_type: Option<Box<str>>,
+}
+
+/// A 1.6 name: `[a-z]` then up to `max - 1` of `[a-z0-9]` and `extra`.
+fn name_ok(w: &str, max: usize, extra: &[u8]) -> bool {
+    let b = w.as_bytes();
+    (1..=max).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(c))
+}
+
+/// A dotted config path (D_ADOPTS_ROOT): 1..=128 bytes of dot-separated `[a-z0-9_-]` segments.
+fn dotted_ok(w: &str) -> bool {
+    (1..=128).contains(&w.len())
+        && w.split('.').all(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
+        })
+}
+
+/// The caller class an old AUTH_* bit means (D6): one class per bit.
+fn class_of_bit(bit: u32) -> u32 {
+    match bit {
+        p::AUTH_OPTIONAL | p::AUTH_PUBLIC => p::CALLER_ANYONE,
+        p::AUTH_SIGNED_INGRESS => p::CALLER_SIGNED,
+        _ => p::CALLER_HOLDER,
+    }
+}
+
+/// The AUTH_* mask a stated caller class stands for while core still reads the mask (phase 1 of the
+/// 1.6 growth): HOLDER is a principal (an operator on a ROUTE_ADMIN route), ANYONE is optional, SIGNED is a
+/// signed ingress.
+fn mask_of_class(class: u32, flags: u32) -> u32 {
+    match class {
+        p::CALLER_ANYONE => p::AUTH_OPTIONAL,
+        p::CALLER_SIGNED => p::AUTH_SIGNED_INGRESS,
+        _ if flags & p::ROUTE_ADMIN != 0 => p::AUTH_OPERATOR,
+        _ => p::AUTH_PRINCIPAL,
+    }
 }
 
 /// The longest session ceiling the engine can enforce: whole seconds its nanosecond clock holds.
@@ -128,7 +185,11 @@ pub fn decode_describe(
                 let bad = DescribeInvalid("describe.route");
                 let (r, tail) = rec.pod_tail::<p::RouteRec>().map_err(|_| bad)?;
                 let pattern = core::str::from_utf8(tail).map_err(|_| bad)?;
-                route_rules(&r)?;
+                // 1.6 growth: a route that states its caller class (D_ROUTE_CALLER) may leave the mask 0;
+                // its rules are judged once the class is known, after the walk.
+                if r.auth != 0 {
+                    route_rules(&r)?;
+                }
                 if pattern.is_empty() || d.routes.iter().any(|x| x.route == r.route) {
                     return Err(bad);
                 }

@@ -60,9 +60,8 @@ pub struct IdentityProviderCfg {
     #[serde(default)]
     pub token: Option<SecretRef>,
     /// HOSTED-LOGIN parameters (freeze blocker). The 1.5.2 `auth.methods:` block FOLDED into this
-    /// definition: `browser_login` is inherently per-provider (a client id/secret belongs to ONE
-    /// IdP registration), so a separate parallel map was duplicate structure whose two halves could
-    /// disagree. PRESENCE of this block is what puts a button on the hosted login page; a provider
+    /// definition: `browser_login` is inherently per-provider, so a separate parallel map was
+    /// duplicate structure whose two halves could disagree. PRESENCE of this block is what puts a button on the hosted login page; a provider
     /// without it is headless-only (still usable via `POST /auth/token`).
     #[serde(default)]
     pub browser_login: Option<BrowserLoginCfg>,

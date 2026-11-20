@@ -541,11 +541,7 @@ pub(crate) fn card_from_config<'r>(
     flat_minor: i64,
     present: bool,
 ) -> busbar_kernel_ledger::cost::RateCard {
-    let lanes = present.then(|| {
-        rates.into_iter().map(|(lane, raw)| {
-            (lane, raw.units())
-        })
-    });
+    let lanes = present.then(|| rates.into_iter().map(|(lane, raw)| (lane, raw.units())));
 
     busbar_kernel_ledger::cost::RateCard::from_config(lanes, flat_minor)
 }
@@ -782,17 +778,12 @@ impl CardForm {
         let figure = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
         let base = if self.present {
             RateCard::from_config(
-                Some(
-                    self.lanes
-                        .iter()
-                        .filter(|lane| kept(lane))
-                        .map(|lane| {
-                            (
-                                lane.as_str(),
-                                busbar_contract::billing::RawTierRates::default().units(),
-                            )
-                        }),
-                ),
+                Some(self.lanes.iter().filter(|lane| kept(lane)).map(|lane| {
+                    (
+                        lane.as_str(),
+                        busbar_contract::billing::RawTierRates::default().units(),
+                    )
+                })),
                 figure(self.flat),
             )
         } else {
@@ -889,9 +880,7 @@ pub(crate) fn cells_onto(
         match class.as_str() {
             busbar_contract::records::UNIT_INPUT => entry.input_utok = micro_of(*nanos),
             busbar_contract::records::UNIT_OUTPUT => entry.output_utok = micro_of(*nanos),
-            busbar_contract::records::UNIT_CACHE_READ => {
-                entry.cache_read_utok = micro_of(*nanos)
-            }
+            busbar_contract::records::UNIT_CACHE_READ => entry.cache_read_utok = micro_of(*nanos),
             busbar_contract::records::UNIT_CACHE_WRITE => {
                 entry.cache_write_utok = Some(micro_of(*nanos));
             }
