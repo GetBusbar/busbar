@@ -23,7 +23,7 @@
 mod common;
 mod e2e_support;
 
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{bearer, post_json, send, streams_section, Deployment, Node, Reply, Scripted};
 
 const MINT: &str = "/v1/realtime/client_secrets";

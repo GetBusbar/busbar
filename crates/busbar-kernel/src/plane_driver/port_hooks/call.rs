@@ -247,6 +247,9 @@ async fn invoke(
     let priced = call
         .signals
         .wants(busbar_contract::signal::Signal::CandidateRouteCost);
+    let error_rate_wanted = call
+        .signals
+        .wants(busbar_contract::signal::Signal::CandidateErrorRate);
     let mut tags = smallvec::SmallVec::<[Tags<'_>; CANDIDATES_INLINE]>::new();
     let mut costs = smallvec::SmallVec::<[Terms<'_>; CANDIDATES_INLINE]>::new();
     for candidate in input.candidates.iter() {
@@ -302,8 +305,14 @@ async fn invoke(
                 rec.flags |= abi::C_HAS_BUDGET;
                 rec.budget_remaining_micros = value;
             }
-            // Hook 3.0 retired the error-rate presence bit (no shipped hook read it and v1.5.5
-            // never sent it): `error_rate_ppm` stays in the record's layout and is always 0.
+            // The error rate core's breaker holds for this member (the one reading the candidate
+            // list took), only for a hook that asked for it; no outcome yet = no sample.
+            if error_rate_wanted {
+                if let Some(value) = facts.error_rate {
+                    rec.flags |= C_HAS_ERROR_RATE;
+                    rec.error_rate_ppm = ppm(value);
+                }
+            }
             if let Some(value) = input.selected.rate_headroom {
                 rec.flags |= abi::C_HAS_RATE_HEADROOM;
                 rec.rate_headroom_ppm = ppm(value);
