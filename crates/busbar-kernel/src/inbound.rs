@@ -186,8 +186,9 @@ pub struct Answer {
     pub flow: u32,
     /// The request's unit.
     pub unit: UnitRef,
-    /// The field lines and query keys the line's auths named, the union so far.
-    pub strips: Vec<Strip>,
+    /// The field lines and query keys the line's auths named, the union so far: the unit's own
+    /// list, shared with it, never copied per answer.
+    pub strips: Arc<Vec<Strip>>,
 }
 
 pub type Done = Box<dyn FnOnce(Result<Answer, &'static str>) + Send>;
@@ -557,7 +558,7 @@ pub(crate) struct AdmittedRequest {
     handed: Arc<Head>,
     /// What the unit derived from `original`, carried from its auth calls (SP-A1 / SP-AU1).
     derived: Arc<Derived>,
-    pub(crate) strips: Vec<Strip>,
+    pub(crate) strips: Arc<Vec<Strip>>,
     replay: Option<Arc<ReplayAdmission>>,
     deadline: Option<std::time::Instant>,
     alive: Arc<std::sync::atomic::AtomicBool>,
@@ -913,7 +914,8 @@ struct UnitState {
     identities: Vec<Option<VerifiedIdentity>>,
     replays: Vec<Option<Arc<ReplayAdmission>>>,
     replay: Option<Arc<ReplayAdmission>>,
-    strips: Vec<Strip>,
+    /// Grown in place while only the unit holds it (an answer shares it, it is not copied).
+    strips: Arc<Vec<Strip>>,
     admitted: Option<Admitted>,
 
     credential: Option<Secret<String>>,
@@ -961,7 +963,7 @@ impl UnitState {
             identities: vec![None; providers.len()],
             replays: vec![None; providers.len()],
             replay: None,
-            strips: Vec::new(),
+            strips: Arc::clone(&NO_STRIPS),
             admitted: None,
             credential: None,
             signed: false,
@@ -1126,8 +1128,18 @@ fn peer_payload_empty(unit: UnitRef, head: &Head, body: Option<&[u8]>) -> bool {
     unit.is_none() && body.is_none() && head.is_empty()
 }
 
-fn inbound_answer(fixed: Option<Fixed>, unit: UnitRef, peer: bool, strips: &[Strip]) -> Answer {
-    let strips = if peer { Vec::new() } else { strips.to_vec() };
+/// No line named: shared by every unit until its first strip and by every peer answer.
+static NO_STRIPS: std::sync::LazyLock<Arc<Vec<Strip>>> =
+    std::sync::LazyLock::new(|| Arc::new(Vec::new()));
+
+/// A unit's answer: its strips are shared with it (a peer answer names none).
+fn shared_answer(
+    fixed: Option<Fixed>,
+    unit: UnitRef,
+    peer: bool,
+    strips: &Arc<Vec<Strip>>,
+) -> Answer {
+    let strips = Arc::clone(if peer { &*NO_STRIPS } else { strips });
     Answer {
         flow: match fixed {
             Some(Fixed::Denied | Fixed::Overloaded) => FLOW_STOP,
@@ -1136,6 +1148,12 @@ fn inbound_answer(fixed: Option<Fixed>, unit: UnitRef, peer: bool, strips: &[Str
         unit,
         strips,
     }
+}
+
+/// [`shared_answer`] over a list of strips the unit does not hold yet.
+#[cfg(test)]
+fn inbound_answer(fixed: Option<Fixed>, unit: UnitRef, peer: bool, strips: &[Strip]) -> Answer {
+    shared_answer(fixed, unit, peer, &Arc::new(strips.to_vec()))
 }
 
 fn connection_allows_key_prestep(answers: &[Option<Judged>]) -> bool {
@@ -2005,7 +2023,7 @@ impl Inbound {
                 original: unit.head.as_ref().unwrap_or(handed).clone(),
                 handed: handed.clone(),
                 derived: Arc::clone(&unit.derived),
-                strips: unit.strips.clone(),
+                strips: Arc::clone(&unit.strips),
                 replay: unit.replay.clone(),
                 deadline: unit.deadline,
                 alive: Arc::clone(&unit.alive),
@@ -2489,7 +2507,7 @@ impl Inbound {
                                     u.signed_pending = false;
                                     for strip in strips {
                                         if !u.strips.contains(&strip) {
-                                            u.strips.push(strip);
+                                            Arc::make_mut(&mut u.strips).push(strip);
                                         }
                                     }
                                 })
@@ -2569,10 +2587,10 @@ impl Inbound {
                                 for carrier in table.listener.app.auth.carriers() {
                                     let strip = Strip::field(carrier.as_str().to_string());
                                     if !u.strips.contains(&strip) {
-                                        u.strips.push(strip);
+                                        Arc::make_mut(&mut u.strips).push(strip);
                                     }
                                 }
-                                (retired, u.strips.clone())
+                                (retired, Arc::clone(&u.strips))
                             })
                             .ok_or(UNIT_FOREIGN)?;
                         drop(retired);
@@ -2666,7 +2684,7 @@ impl Inbound {
 
     fn answer(&self, target: Target, unit: UnitRef, peer: bool) -> Result<Answer, &'static str> {
         self.with_state(target, |u| {
-            inbound_answer(u.fixed_at(peer), unit, peer, &u.strips)
+            shared_answer(u.fixed_at(peer), unit, peer, &u.strips)
         })
         .ok_or(UNIT_FOREIGN)
     }
@@ -2752,7 +2770,7 @@ impl Inbound {
             }
             for s in strips {
                 if !u.strips.contains(&s) {
-                    u.strips.push(s);
+                    Arc::make_mut(&mut u.strips).push(s);
                 }
             }
             if let Some(slot) = u.answers.get_mut(index) {
