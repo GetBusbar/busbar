@@ -1982,18 +1982,34 @@ ignored, never written back, and one warning line says so at boot and on every a
 `advanced.rate_sweep_interval is no longer a setting and is ignored: ...`. Delete the line when
 convenient.
 
-#### Removed: `advanced.worker_threads`
+#### `advanced.worker_threads`
 
-No longer a setting. The engine runs one data worker per CPU core the process may use: the
-operating system's answer (`std::thread::available_parallelism`), which counts the process's CPU
-affinity and, on Linux, the container's CPU limit (cgroup v1 or v2 quota). Never more than 65,535,
-the most the Tokio scheduler can run. To run fewer workers, give the container a lower CPU limit
-or the process a narrower CPU affinity; that is also what keeps a small sidecar small.
+The number of data-plane workers, read once at start. In order, the first that is set decides,
+as in 1.5.5:
 
-A configuration that still carries the key (in `config.yaml`, a `PUT /config/settings` body or an
-admin document edit) loads and applies: the value is ignored, never written back, and one warning
-line says so at boot and on every apply. `BUSBAR_WORKER_THREADS` and `TOKIO_WORKER_THREADS` set in
-a launcher are ignored with one `BUSBAR-3029` line each.
+1. `BUSBAR_WORKER_THREADS`, when it is a positive integer;
+2. `advanced.worker_threads`;
+3. `TOKIO_WORKER_THREADS`, when it is a positive integer;
+4. one worker per CPU core the process may use: the operating system's answer
+   (`std::thread::available_parallelism`), which counts the process's CPU affinity and, on Linux,
+   the container's CPU limit (cgroup v1 or v2 quota), so a pod with a 2-CPU limit on a 64-core node
+   runs 2 workers.
+
+Never more than 65,535, the most the Tokio scheduler can run. The key must be a positive integer:
+`0`, a negative number or a non-number is refused when the configuration is read, naming the key.
+A launch variable that is set but is not a positive integer is said once (never echoing its value)
+and the next source decides. The `busbar starting` line states the count (`data_workers`) and what
+chose it (`data_workers_from`). Footprint-sensitive sidecars set 1 or 2.
+
+```yaml
+advanced:
+  worker_threads: 2
+```
+
+The count cannot change on a running engine: `PUT /config/settings` refuses the key as an unknown
+field, as 1.5.5 did, and a document edit takes effect at the next restart. On upgrade, a 1.5.5
+value is carried unchanged; a 1.5.5 `worker_threads: 0`, which 1.5.5 ignored, is removed with one
+report line, so the default count runs as before.
 
 <a id="advancedtls"></a>
 
