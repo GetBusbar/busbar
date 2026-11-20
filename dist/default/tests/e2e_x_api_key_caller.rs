@@ -24,8 +24,8 @@ mod e2e_support;
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::json::json;
 use e2e_support::{send, Deployment, Key, Node, Reply};
+use serde_json::json;
 
 /// The model the granted pool routes, and the model only the other pool routes.
 const MODEL: &str = "xkey-model";
@@ -112,8 +112,13 @@ fn node(tag: &str, far_end: u16) -> (Node, Key, Key) {
             rate_entry(OTHER_MODEL)
         ))
         .boot();
-    let open = node.mint(&json!({ "name": "xkey-open" }));
-    let scoped = node.mint(&json!({ "name": "xkey-scoped", "allowed_pools": [GRANTED_POOL] }));
+    // The mint spec is parsed into whichever JSON value the support module's `mint` takes.
+    let open = node.mint(&r#"{"name":"xkey-open"}"#.parse().expect("the open key's spec"));
+    let scoped = node.mint(
+        &format!(r#"{{"name":"xkey-scoped","allowed_pools":["{GRANTED_POOL}"]}}"#)
+            .parse()
+            .expect("the scoped key's spec"),
+    );
     (node, open, scoped)
 }
 
