@@ -526,7 +526,7 @@ Core owns the whole command line; no plugin of any kind defines a flag.
 - `busbar --stdio` serves the one configured plane line route on the process's own stdin and
   stdout, for a host that runs Busbar as a child process. Pre-release builds spelled the MCP
   form `--mcp-stdio`; that spelling is an unknown argument. See
-  [the MCP stdio entry point](mcp.md#inbound-busbar---stdio).
+  [the MCP stdio entry point](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#inbound-busbar---stdio).
 - `--migrate-config`, `--migrate-overlay` and `--safe-mode` are gone, as described above.
   `--ignore-overlay` replaces `--safe-mode`.
 
@@ -672,7 +672,7 @@ address is derived only from a loopback `admin_listen` (`http(s)://127.0.0.1:808
   history or artifacts (read a task with `GetTask`). A non-empty `contextId`, a set
   `statusTimestampAfter` and `includeArtifacts: true` are refused with `INVALID_PARAMS`. A
   caller holding more than 256 tasks across all agents is refused (`UNSUPPORTED_OPERATION`)
-  rather than given a truncated list. See [`ListTasks`](/docs/a2a/#listtasks).
+  rather than given a truncated list. See [`ListTasks`](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md#listtasks).
 - **Plane trust approvals are keyed by plane instance name** and their digests are written
   `sha256:<hex>`. A 1.5.5 A2A `fingerprint` in another form reads as drift until you approve the
   agent again.

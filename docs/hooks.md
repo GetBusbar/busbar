@@ -169,8 +169,8 @@ projects identity on **gate decision payloads only**; tap and transform payloads
 
 ## The other two planes: MCP tool calls and A2A submissions (1.6.0)
 
-The full operator reference for each of those planes is its own page: [MCP](/docs/mcp/) and
-[A2A](/docs/a2a/). This section is the hook-shaped slice of both.
+The full operator reference for each of those planes is its own page: [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and
+[A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md). This section is the hook-shaped slice of both.
 
 **A hook is a decision about one request, and it does not matter which protocol carried it.** The
 same `hooks:` definitions attach to a registered MCP server and to a registered A2A agent, by the
@@ -193,7 +193,7 @@ agents:
 ```
 
 A `cert_spki` pin is checked on top of certificate chain validation, not instead of it; to pin a
-self-signed tool server, follow [A self-signed upstream](mcp.md#a-self-signed-upstream).
+self-signed tool server, follow [A self-signed upstream](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#a-self-signed-upstream).
 
 **Where they fire.** On the DISPATCH path, never the catalogue: what a caller may SEE is decided by
 its key grants and nothing else, and a hook decides what a caller may DO. On MCP that is inside
