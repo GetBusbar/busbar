@@ -3296,6 +3296,10 @@ mod verified_caller_policy;
 #[path = "tests/caller_custody_tests.rs"]
 mod caller_custody_tests;
 
+#[cfg(test)]
+#[path = "tests/one_authn_tests.rs"]
+mod one_authn_tests;
+
 // Script only the plugin boundary; the regression runs the ordinary inbound host.
 #[cfg(test)]
 impl AuthMiddleware {
