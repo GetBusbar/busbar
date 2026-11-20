@@ -31,15 +31,15 @@ use busbar_contract::route::Route;
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::auth::native_data::verify_core_key;
 use busbar_kernel::governance::{GovState, NewKeySpec};
+use busbar_kernel::inbound::Head;
 use busbar_kernel::inbound::native::{
     AcceptedConnection, Arrival, CompletingPhysicalRequest, PhysicalConnection, PhysicalListener,
     StreamOwner,
 };
-use busbar_kernel::inbound::Head;
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 use busbar_kernel::plugin_records::StoreRecords;
 use busbar_kernel::plugin_routes::{
-    build_route_table, PluginHttpDispatch, PluginRouteTable, RouteDecl, RouteKind,
+    PluginHttpDispatch, PluginRouteTable, RouteDecl, RouteKind, build_route_table,
 };
 use busbar_kernel::state::AppHandle;
 use busbar_ports::CallCx;
@@ -292,10 +292,7 @@ impl Rig {
         let (request, _owner) = self.arrive(stream, path, fields);
         let binding = request.binding().clone();
         assert!(
-            matches!(
-                binding.route().target(),
-                RouteTarget::Core(RouteAuth::Key)
-            ),
+            matches!(binding.route().target(), RouteTarget::Core(RouteAuth::Key)),
             "{path}: core authenticates first: an export route on the data listener is a keyed core route"
         );
         let chain = crate::root::serve::native_slot(binding.app(), "listen")

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::loader::{boot::*, PluginRegistry};
+use super::loader::{PluginRegistry, boot::*};
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::plugin_rows::PluginRows;
 use busbar_kernel::config::{FetchTarget, PluginsCfg};
@@ -678,7 +678,10 @@ fn listener_needs_from(
                         || (old.owner != BindOwner::Root || binding.max_conns_explicit)
                             && old.max_conns != bind.max_conns
                     {
-                        return Err(format!("{}: inbound declaration is incompatible with physical listener {}; configure a different listen address or matching TLS and connection limits", bind.at, old.at));
+                        return Err(format!(
+                            "{}: inbound declaration is incompatible with physical listener {}; configure a different listen address or matching TLS and connection limits",
+                            bind.at, old.at
+                        ));
                     }
                     old.at.clone()
                 } else {
@@ -1508,6 +1511,9 @@ pub(crate) struct BookPreparation {
     lease_watch: Option<LeaseWatch>,
     node_lease_task: Option<NodeLeaseTask>,
     node_lease: Option<Arc<busbar_kernel::persistence::boot_identity::NodeLease>>,
+    /// Whether this book binds and boots the rate-card history (`ROOT_CARD`) itself: always, but for
+    /// a test that bound that history over its own Store calls first ([`book_over_kept_prices`]).
+    binds_prices: bool,
 }
 struct LeaseWatch {
     stop: tokio::sync::watch::Receiver<bool>,
@@ -1589,6 +1595,7 @@ impl BookPreparation {
             lease_watch: None,
             node_lease_task: None,
             node_lease: None,
+            binds_prices: true,
         })
     }
     async fn finish(
@@ -1692,7 +1699,9 @@ impl BookPreparation {
             .map_err(|error| format!("native journal admission refused: {error:?}"))?,
         );
         self.phase = BookPhase::BindPrices;
-        super::kernel::ROOT_CARD.keep_in_store(self.core.clone(), node)?;
+        if self.binds_prices {
+            super::kernel::ROOT_CARD.keep_in_store(self.core.clone(), node)?;
+        }
         self.phase = BookPhase::BuildDurability;
         self.durability = Some(
             super::durability::build_on_store(
@@ -1706,7 +1715,9 @@ impl BookPreparation {
             .map_err(|error| format!("the native boot journal could not be opened: {error}"))?,
         );
         self.phase = BookPhase::BootPrices;
-        super::kernel::ROOT_CARD.boot_bound_store().await?;
+        if self.binds_prices {
+            super::kernel::ROOT_CARD.boot_bound_store().await?;
+        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -1891,6 +1902,27 @@ pub async fn book(
     .map(|(book, _)| book)
 }
 
+/// The boot book over a rate-card history the caller already bound and booted (`ROOT_CARD`, over
+/// its own Store calls, as a test that injects price-history faults does): every other phase is the
+/// production book's, so the node it serves has its journal, response-intent signer and audit. A
+/// history that is not bound yet is refused: a book never serves without one.
+#[cfg(test)]
+pub(crate) async fn book_over_kept_prices(
+    app: &busbar_kernel::state::App,
+    store: &str,
+) -> Result<super::durability::NodeBook, BookFailure> {
+    if !super::kernel::ROOT_CARD.keeps_store() {
+        return Err(BookFailure::unstarted(
+            "the caller has not bound the rate-card history".into(),
+        ));
+    }
+    let mut preparation = BookPreparation::new(app).map_err(BookFailure::unstarted)?;
+    preparation.binds_prices = false;
+    Box::pin(preparation.finish(app, store))
+        .await
+        .map(|(book, _)| book)
+}
+
 /// Start the existing lease watcher before boot recovery, then transfer that
 /// exact task alongside the book into the retained serving candidate.
 pub(crate) async fn book_with_lease_watch(
@@ -1966,7 +1998,7 @@ pub(crate) fn bootstrap_witness(
 pub(crate) async fn stored_format_refusal(
     backend: &dyn busbar_contract::persistence::PersistenceBackend,
 ) -> String {
-    use busbar_kernel::persistence::startup::{classify, Format};
+    use busbar_kernel::persistence::startup::{Format, classify};
     let read = backend
         .read(std::sync::Arc::new(busbar_contract::persistence::Read {
             dataset: backend.info().dataset,
