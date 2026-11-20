@@ -62,10 +62,16 @@ pub struct Reported {
     pub scale: u32,
 }
 
+/// The USAGE sources a session keeps one value of per class (§8.6).
+const SOURCES: [u32; 3] = [SRC_REPORTED, SRC_ESTIMATED, SRC_FLOOR];
+
 /// The last value per (class, source) a session answered (IF §12.4, §8.6 `UsageRec` round 11).
 #[derive(Debug, Clone, Default)]
 pub struct SessionUsage {
     last: Vec<Reported>,
+    /// The usage classes the plane declared at describe (ARCH-DECISIONS 2), shared, never copied:
+    /// the only classes this session keeps. `None` only for a session opened without a declaration.
+    declared: Option<Arc<[UsageClass]>>,
     /// How many times a USAGE changed the kept set (0 = never): two reads of one session's usage
     /// at the same revision are the same set.
     revision: u64,
@@ -75,6 +81,26 @@ impl SessionUsage {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A session's usage bounded by the plane's declared classes: it keeps only those, so its kept
+    /// set is sized once at open (one value per declared class and source) and never grows.
+    #[must_use]
+    pub fn declared(classes: Arc<[UsageClass]>) -> Self {
+        Self {
+            last: Vec::with_capacity(classes.len() * SOURCES.len()),
+            declared: Some(classes),
+            revision: 0,
+        }
+    }
+
+    /// Whether this session keeps `class`: a declared class, or any well-formed class when the
+    /// session was opened without a declaration.
+    #[must_use]
+    pub fn declares(&self, class: &str) -> bool {
+        self.declared
+            .as_deref()
+            .is_none_or(|classes| classes.iter().any(|declared| &*declared.class == class))
     }
 
     /// Keep one USAGE from any `request`, `piece` or `end` answer: it replaces the (class, source)'s
