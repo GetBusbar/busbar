@@ -59,6 +59,9 @@ async fn proof_role_binding_mode_ceiling_bounds_a_delegated_admin() {
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
+        // The IdP is a loopback JWKS: 1.6.0 admits a private identity provider only with the
+        // private-address refusal off (docs/configuration.md `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "identity-providers": {},
     });
     document["identity-providers"][operator] = json::json!({
@@ -162,6 +165,9 @@ async fn proof_role_binding_mode_ceiling_bounds_a_delegated_admin_allowed() {
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
+        // The IdP is a loopback JWKS: 1.6.0 admits a private identity provider only with the
+        // private-address refusal off (docs/configuration.md `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "identity-providers": {},
     });
     document["identity-providers"][operator] = json::json!({
@@ -421,6 +427,9 @@ async fn proof_role_mint_ceiling_bounds_a_delegated_admin() {
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
+        // The IdP is a loopback JWKS: 1.6.0 admits a private identity provider only with the
+        // private-address refusal off (docs/configuration.md `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "identity-providers": {},
     });
     document["identity-providers"][operator] = json::json!({
@@ -527,6 +536,9 @@ async fn proof_role_mint_ceiling_bounds_a_delegated_admin_over_ttl() {
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
+        // The IdP is a loopback JWKS: 1.6.0 admits a private identity provider only with the
+        // private-address refusal off (docs/configuration.md `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "identity-providers": {},
     });
     document["identity-providers"][operator] = json::json!({
@@ -633,6 +645,9 @@ async fn proof_role_mint_ceiling_bounds_a_delegated_admin_allowed() {
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
+        // The IdP is a loopback JWKS: 1.6.0 admits a private identity provider only with the
+        // private-address refusal off (docs/configuration.md `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "identity-providers": {},
     });
     document["identity-providers"][operator] = json::json!({
