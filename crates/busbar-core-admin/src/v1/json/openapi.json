@@ -33466,8 +33466,19 @@
     },
     "/api/v1/admin/ledger/amend-rate-history": {
       "post": {
-        "description": "The correction out-ranks the entry it corrects and rewrites nothing; recompute reprices the corrected window against the new entry. A body carrying `currency` is refused. The durable record is written ahead of the append.",
+        "description": "The correction out-ranks the entry it corrects and rewrites nothing; recompute reprices the corrected window against the new entry. A body carrying `currency` is refused. The durable record is written ahead of the append. Honors an `Idempotency-Key` header (per-principal, ~10min replay): a retry with the same key and body answers the first correction and appends nothing again.",
         "operationId": "PostLedgerAmendRateHistory",
+        "parameters": [
+          {
+            "description": "Optional replay action identity scoped to authenticated actor, operation and target. Retained about 10 minutes. Exact request bytes must match. Credential secret replay is process-local; a durable applied receipt survives restart without retaining the secret. See operation recovery semantics before retrying.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -33644,6 +33655,45 @@
               }
             },
             "description": "`not_found`: the history has no opening entry to correct",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`conflict`: the same correction is already in the history, `this Idempotency-Key was already used with a different request body`, or `a request with this Idempotency-Key is already in flight`",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",

@@ -1381,7 +1381,9 @@ fn doc_for(
             description: "The correction out-ranks the entry it corrects and rewrites nothing; \
                           recompute reprices the corrected window against the new entry. A body \
                           carrying `currency` is refused. The durable record is written ahead of \
-                          the append."
+                          the append. Honors an `Idempotency-Key` header (per-principal, ~10min \
+                          replay): a retry with the same key and body answers the first correction \
+                          and appends nothing again."
                 .to_string(),
             success: Success::Json(
                 schema_of(gen.subschema_for::<AmendRateHistoryView>()),
@@ -1402,6 +1404,13 @@ fn doc_for(
                 (
                     "404",
                     "`not_found`: the history has no opening entry to correct".to_string(),
+                ),
+                (
+                    "409",
+                    "`conflict`: the same correction is already in the history, `this \
+                     Idempotency-Key was already used with a different request body`, or `a \
+                     request with this Idempotency-Key is already in flight`"
+                        .to_string(),
                 ),
                 unavailable_503(
                     "the node could not take the unit, or no amendment journal will record it",

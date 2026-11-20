@@ -125,6 +125,7 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
                     "/keys/{id}/rotate",
                     "/plane-record-write",
                     "/commit-upgrade",
+                    "/ledger/amend-rate-history",
                 ]
                 .iter()
                 .any(|suffix| path == &format!("{prefix}{suffix}"))
@@ -466,6 +467,7 @@ mod tests {
             "/keys/{id}/rotate",
             "/plane-record-write",
             "/commit-upgrade",
+            "/ledger/amend-rate-history",
         ] {
             assert!(paths[&format!("/api/v1/admin{path}")]["post"]["parameters"]
                 .as_array()

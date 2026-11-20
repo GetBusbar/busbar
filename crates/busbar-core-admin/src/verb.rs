@@ -68,7 +68,8 @@ pub struct VerbRow {
     /// row) and the generated document does not describe it.
     pub bound: bool,
     /// The verb keeps its own `Idempotency-Key` semantics (ADMIN-API-1.6 6.3), so the router layer
-    /// leaves the header to it: key mint and rotate, `adjust`, `plane-record-write`, `commit-upgrade`.
+    /// leaves the header to it: key mint and rotate, `adjust`, `plane-record-write`, `commit-upgrade`,
+    /// `ledger/amend-rate-history`.
     pub self_idempotent: bool,
 }
 
@@ -108,6 +109,7 @@ const fn row(
                 | KernelVerb::Adjust
                 | KernelVerb::PlaneRecordWrite
                 | KernelVerb::CommitUpgrade
+                | KernelVerb::AmendRateHistory
         ),
     }
 }
