@@ -58,6 +58,10 @@ use crate::io::{Direction, Registered};
 #[path = "native_dial/tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "tests/declared_upgrade.rs"]
+mod declared_upgrade;
+
 // Where the dial meets the outbound parts (delivery, sealing, credit, the proxy tunnel, the race over
 // a name's addresses): the dial keeps its socket, its TLS session and its queue, and decides nothing
 // about those itself.
