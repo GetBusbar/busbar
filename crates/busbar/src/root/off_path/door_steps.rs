@@ -368,34 +368,10 @@ pub(crate) fn kernel_sections(
         );
         providers.insert_key(Value::from(name.clone()), Value::Map(m));
     }
-    let limits = section_map([
-        (
-            "default_max_tokens",
-            Value::from(cfg.limits.default_max_tokens),
-        ),
-        (
-            "request_body_max_bytes",
-            Value::from(cfg.limits.request_body_max_bytes as u64),
-        ),
-        (
-            "reasoning_effort_budgets",
-            section_map([
-                (
-                    "minimal",
-                    Value::from(cfg.limits.reasoning_effort_budgets.minimal),
-                ),
-                ("low", Value::from(cfg.limits.reasoning_effort_budgets.low)),
-                (
-                    "medium",
-                    Value::from(cfg.limits.reasoning_effort_budgets.medium),
-                ),
-                (
-                    "high",
-                    Value::from(cfg.limits.reasoning_effort_budgets.high),
-                ),
-            ]),
-        ),
-    ]);
+    let limits = section_map([(
+        "request_body_max_bytes",
+        Value::from(cfg.limits.request_body_max_bytes as u64),
+    )]);
     if !providers.is_empty() {
         out.insert(
             busbar_contract::plugin::Kind::Transport.root(),
