@@ -71,10 +71,11 @@ fn a_1_5_5_config_is_stamped_once_in_place_with_its_backup() {
     let written = std::fs::read_to_string(&path).unwrap();
     assert_eq!(
         written,
-        "# production gateway\nconfig_version: 1\nlisten: 0.0.0.0:8080   # data plane\n\
-         {CARRIED_BLOCK}\
-         admin_listen: '127.0.0.1:8081'\n\nmodels:\n  sonnet:\n    provider: anthropic\n\
-         store:\n  module: sqlite\n"
+        format!(
+            "# production gateway\nconfig_version: 1\nlisten: 0.0.0.0:8080   # data plane\n\
+             {CARRIED_LISTEN}admin_listen: '127.0.0.1:8081'\n\nmodels:\n  sonnet:\n    \
+             provider: anthropic\nstore:\n  module: sqlite\n"
+        )
     );
     assert_eq!(
         std::fs::read_to_string(backup_path(&path)).unwrap(),
