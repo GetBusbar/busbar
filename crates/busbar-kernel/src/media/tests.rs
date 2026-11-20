@@ -232,7 +232,7 @@ fn a_dial_with_an_opening_it_cannot_state_is_never_dialled() {
     );
 }
 
-/// The UP_NEW(CARRIER_RTC) PAIR* resolution K8 runs (§12.13): one decimal `mirror` alone, or valid lines;
+/// The datagram UP_NEW PAIR* resolution K8 runs (§12.13): one decimal `mirror` alone, or valid lines;
 /// anything else is the FAULT.
 #[test]
 fn up_new_pairs_resolve_to_one_mirror_or_valid_lines() {

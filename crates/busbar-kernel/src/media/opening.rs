@@ -19,7 +19,7 @@ pub struct Lines {
     pub channels: Vec<Box<str>>,
 }
 
-/// What an UP_NEW(CARRIER_RTC) PAIR* names: the RV_ACCEPT bridge of client exchange `n` in this session
+/// What an datagram UP_NEW PAIR* names: the RV_ACCEPT bridge of client exchange `n` in this session
 /// (its `opening()` is the dial's), or explicit lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialOpening {
@@ -116,7 +116,7 @@ fn line_value(value: &[u8]) -> Result<&str, RecordsDenied> {
     }
 }
 
-/// The UP_NEW(CARRIER_RTC) opening resolution (§12.13): exactly one `mirror` = <decimal n> and nothing else, or
+/// The datagram UP_NEW opening resolution (§12.13): exactly one `mirror` = <decimal n> and nothing else, or
 /// lines that [`Lines::read`] would keep. Anything else = `Invalid` (the plane task's FAULT; nothing is dialled).
 pub fn resolve<'a>(
     pairs: impl IntoIterator<Item = (&'a str, &'a [u8])>,

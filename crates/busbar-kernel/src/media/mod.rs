@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Media rendezvous: RV_ACCEPT, UP_NEW(CARRIER_RTC) and RV_REMOTE over the datagram transport (IF §12.13),
-//! kernel side (W1-K11). Core decides here: what a dial offers ([`Lines`], and [`resolve`] for the UP_NEW
+//! Datagram rendezvous: RV_ACCEPT, a datagram UP_NEW and RV_REMOTE over a transport-kind datagram session (IF
+//! §12.13), kernel side (W1-K11). Core routes the rendezvous; what a line or a channel carries is the plane's and
+//! the transport's, never core's. Core decides here: what a dial offers ([`Lines`], and [`resolve`] for the UP_NEW
 //! PAIR* the plane task reads), that a dial whose opening says nothing is never dialled, and that an answered
 //! leg mirrors what was offered. The connector carries: it binds the listener, begins the datagram session and
-//! implements [`DatagramCarrier`] and [`DatagramLeg`]; [`Media`] puts core's rules in front of it.
+//! implements [`DatagramCarrier`] and [`DatagramLeg`]; [`Rendezvous`] puts core's rules in front of it.
 
 mod opening;
 
@@ -15,13 +16,12 @@ use busbar_plugin_abi::host_side::caller::BoxFut;
 
 use crate::plugin_records::RecordsDenied;
 
-/// RENDEZVOUS(RV_ACCEPT), UP_NEW(CARRIER_RTC) and RENDEZVOUS(RV_REMOTE). Core picks the datagram listener
-/// (`routes.<id>.media`, moved out of the plane's own config: plane-streaming `streams.media` becomes core route
-/// config, handed over once by the plane's own `migrate` as CORE_CFG(ROUTE_MEDIA), §12.10), the datagram transport (by protocol "webrtc"), and the
-/// session; it never tells the plane which transport or listener served it, nor the transport which plane asked.
+/// RENDEZVOUS(RV_ACCEPT), a datagram UP_NEW and RENDEZVOUS(RV_REMOTE). Core picks the datagram listener (the
+/// route's core config, CORE_CFG(ROUTE_MEDIA), §12.10), the admitted datagram transport (by the protocol word
+/// the route names), and the session; it never tells the plane which transport or listener served it, nor the transport which plane asked.
 pub trait DatagramRendezvous: Send + Sync + 'static {
     /// A client's offer: bind/choose the listener, `TransportPort::begin(ROLE_DATAGRAM, CONN_ACCEPT)`,
-    /// `event(Rendezvous(offer))`, return the transport's RENDEZVOUS text and a bridge that carries the media
+    /// `event(Rendezvous(offer))`, return the transport's RENDEZVOUS text and a bridge that carries the datagram
     /// session's streams to the plane session as exchange `exchange` (FROM_CLIENT pieces, EX_MSG back).
     fn accept<'a>(
         &'a self,
@@ -39,7 +39,7 @@ pub trait DatagramRendezvous: Send + Sync + 'static {
     ) -> BoxFut<'a, Result<(Box<str>, DatagramBridge), RecordsDenied>>;
 }
 
-/// One media session's leg as the connector's session task holds it (today's `Pairing` and its `Bridge`).
+/// One datagram session's leg as the connector's session task holds it (today's `Pairing` and its `Bridge`).
 /// Dropping it drops the TransportSession.
 pub trait DatagramLeg: Send + Sync + 'static {
     /// An accepted leg: wait until the caller's lines have settled (today's `Pairing::wait_opening`), then its
@@ -178,7 +178,7 @@ impl DatagramBridge {
             Ok(())
         })
     }
-    /// Resolves once the media session has closed: what a plane session holding this bridge waits on.
+    /// Resolves once the datagram session has closed: what a plane session holding this bridge waits on.
     pub fn closed(&self) -> BoxFut<'_, ()> {
         self.leg.closed()
     }
