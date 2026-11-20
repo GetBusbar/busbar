@@ -1246,7 +1246,7 @@ async fn create_key_owned(
             key_id: String,
         },
         TokenOnly(Box<(busbar_kernel::governance::VirtualKey, Secret<String>)>),
-        Aws(
+        Issued(
             Box<(
                 busbar_kernel::governance::VirtualKey,
                 Secret<String>,
@@ -1418,7 +1418,7 @@ async fn create_key_owned(
         }
     };
 
-    let (key, token, aws) = match minted {
+    let (key, token, issued_secret) = match minted {
         MintOutcome::Applied { key_id } => {
             audit::AUDIT.record_by(
                 "key.create",
@@ -1458,7 +1458,7 @@ async fn create_key_owned(
             let (key, token) = *b;
             (key, token, None)
         }
-        MintOutcome::Aws(b) => {
+        MintOutcome::Issued(b) => {
             let (key, token, access_key_id, secret_access_key) = *b;
             (key, token, Some((access_key_id, secret_access_key)))
         }
@@ -1486,10 +1486,15 @@ async fn create_key_owned(
     body["expires_at"] = json!(exp);
 
     body["group_provisioned"] = json!(provisioned_group);
-    if let Some((access_key_id, secret_access_key)) = aws {
-        body["aws_access_key_id"] = json!(access_key_id);
-        body["aws_secret_access_key"] =
-            json!(secret_access_key.expose(&busbar_kernel::seal::lend()));
+    if let (Some((public_id, secret)), Some(kind)) = (issued_secret, issued_kind) {
+        let secret = secret.expose(&busbar_kernel::seal::lend());
+        if legacy_issue {
+            // 1.5.5's answer spelling, for the 1.5.5 request spelling only.
+            body["aws_access_key_id"] = json!(public_id);
+            body["aws_secret_access_key"] = json!(secret);
+        } else {
+            body["issued"] = json!([{ "kind": kind, "public_id": public_id, "secret": secret }]);
+        }
     }
     let response = commit_key_answer(idem_reservation.take(), StatusCode::CREATED, &body);
     settle_in_store(

@@ -1024,7 +1024,7 @@ pub struct DeployCfg {
     #[serde(default)]
     pub store: Option<StoreCfg>,
     /// Module-level `open()` config for `kind: secret` plugins, keyed by module name — the delivery
-    /// path a Vault-style secret plugin needs (address / namespace / auth token / CA). Absent = every
+    /// path a remote secret-store plugin needs (address / namespace / auth token / CA). Absent = every
     /// secret plugin opens with `{}`. Mirrors `store.settings` for the store plugin.
     #[serde(default)]
     pub secrets: std::collections::BTreeMap<String, SecretModuleCfg>,
@@ -1059,7 +1059,8 @@ pub struct DeployCfg {
     /// that compiled the plane out declares nothing for it, so its section is refused at parse as an
     /// unknown field (Option A, S11b (c) / Q67).
     ///
-    /// A lifted CARRIER, exactly as `mcp:` above is: one field for every such section.
+    /// A lifted CARRIER, exactly as [`DeployCfg::instance_sections`] is: one field for every such
+    /// section.
     #[serde(skip)]
     pub declared: DeclaredSections,
 
