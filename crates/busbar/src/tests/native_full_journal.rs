@@ -20,7 +20,7 @@
 
 use super::*;
 
-use crate::native_listener_fixture::{with_native_fixture_serving, NativeFixture, RateCard};
+use crate::native_listener_fixture::{with_native_fixture, Deployment, NativeFixture, RateCard};
 use busbar_kernel::persistence::journal::runtime::{RuntimeError, RuntimeJournal};
 use busbar_kernel_wal::{Entry, RecordClass};
 use http_body_util::BodyExt;
@@ -31,8 +31,8 @@ use std::time::Duration;
 
 /// The model the fixture's plane serves, keyed in the stated card.
 const MODEL: &str = "fixture-model";
-/// The flat fee the card states (cents per request): every request is billable.
-const PER_REQUEST_FEE: i64 = 1;
+/// The deployment's one pool, the anonymous caller's whole grant: the model a call names.
+const POOL: &str = "fixture";
 /// The boot's journal custody budget in records (`root/boot.rs`, `BufferBudget { records }`).
 const BOOT_JOURNAL_RECORDS: usize = 65_536;
 /// The journal's reason for a full custody buffer, which the refusal carries as its text.
@@ -100,17 +100,53 @@ fn upstream(posts: Arc<AtomicUsize>) -> String {
     url
 }
 
+/// The fixture's plane deployment (`native_listener_fixture.rs` `plane_deployment`): one instance
+/// of the linked LLM plane (OpenAI dialect) serving [`MODEL`] from the loopback `upstream`, the
+/// pool [`POOL`], and the anonymous caller granted exactly that pool. Priced per token, every
+/// other class an explicit 0, no flat fee: a call on it is a billable unit.
+fn deployment(upstream: &str) -> Deployment {
+    Deployment {
+        card: RateCard {
+            lanes: serde_json::json!({ MODEL: {
+                "units": {
+                    "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000,
+                    "search_units": 0, "classifications": 0, "web_fetch_requests": 0,
+                    "unitemized_tokens": 0, "images": 0, "audio_ms": 0,
+                    "guardrail_automated_reasoning_policies": 0,
+                    "guardrail_automated_reasoning_policy_units": 0,
+                    "guardrail_content_policy_image_units": 0, "guardrail_content_policy_units": 0,
+                    "guardrail_contextual_grounding_policy_units": 0,
+                    "guardrail_sensitive_information_policy_free_units": 0,
+                    "guardrail_sensitive_information_policy_units": 0,
+                    "guardrail_topic_policy_units": 0, "guardrail_word_policy_units": 0,
+                },
+            } }),
+            per_request_fee: 0,
+        },
+        sections: format!(
+            "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ \
+             allowed_pools: [{POOL}] }}\nproviders:\n  upstream:\n    api_key: none\n{term}:\n  \
+             models:\n    {MODEL}:\n      provider: upstream\n  insecure_transport: {{ accept: \
+             plaintext, reason: \"loopback scripted upstream\" }}\n  {POOL}:\n    members:\n      \
+             - {{ model: {MODEL} }}\n",
+            term = busbar_contract::section::RESERVED_POOLS_KEY,
+        ),
+        catalog: format!(
+            "upstream:\n  protocol: openai\n  base_url: {upstream:?}\n  error_map: {{}}\n"
+        ),
+    }
+}
+
 /// ONE caller connection to the listener: every request of the test rides this same socket, so an
 /// answer read after a refusal proves the refusal did not close it.
 struct Caller {
     send: hyper::client::conn::http1::SendRequest<http_body_util::Full<bytes::Bytes>>,
     connection: tokio::task::JoinHandle<Result<(), hyper::Error>>,
     host: String,
-    key: String,
 }
 
 impl Caller {
-    async fn connect(addr: std::net::SocketAddr, key: String) -> Self {
+    async fn connect(addr: std::net::SocketAddr) -> Self {
         let stream = tokio::net::TcpStream::connect(addr)
             .await
             .expect("connect to the native listener");
@@ -122,7 +158,6 @@ impl Caller {
             send,
             connection: tokio::spawn(connection),
             host: addr.to_string(),
-            key,
         }
     }
 
@@ -153,13 +188,12 @@ impl Caller {
     /// A billable chat call for the fixture's model.
     async fn chat(&mut self) -> (u16, String) {
         let body = serde_json::json!({
-            "model": MODEL,
+            "model": POOL,
             "messages": [{"role": "user", "content": "ping"}],
         })
         .to_string();
         let request = hyper::Request::post("/v1/chat/completions")
             .header(hyper::header::HOST, &self.host)
-            .header(hyper::header::AUTHORIZATION, format!("Bearer {}", self.key))
             .header(hyper::header::CONTENT_TYPE, "application/json")
             .body(http_body_util::Full::new(bytes::Bytes::from(body)))
             .expect("the chat request builds");
@@ -229,15 +263,10 @@ async fn a_full_journal_answers_durability_unavailable_and_keeps_the_connection_
         .try_init();
     let posts = Arc::new(AtomicUsize::new(0));
     let url = upstream(Arc::clone(&posts));
-    let card = RateCard {
-        lanes: serde_json::json!({ MODEL: { "units": { "input": 1, "output": 1, "cache_read": 0, "cache_write": 1 } } }),
-        per_request_fee: PER_REQUEST_FEE,
-    };
-    with_native_fixture_serving(card, MODEL, &url, |fixture| async move {
-        let key = fixture.mint("p107").await;
+    with_native_fixture(deployment(&url), |fixture| async move {
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
-        let mut caller = Caller::connect(addr, key).await;
+        let mut caller = Caller::connect(addr).await;
         let journal = fixture.book.runtime_journal();
 
         // A first fill marks the process pulse: once it has drained the buffer, the next pulse is
