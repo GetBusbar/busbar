@@ -11,11 +11,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use busbar_contract::records::VirtualKey;
 use busbar_contract::UnitKey;
 use busbar_kernel::guest::{Claimant, GuestList, Matched};
+#[cfg(test)]
 use busbar_kernel::hook_child::CHILD_OVER_CAP;
 use busbar_kernel::host_services::{InvocationContext, KernelServices, Nest, NestReply};
 use busbar_kernel::host_units::UnitRecord;
 use busbar_kernel::plane_driver::port::{HttpHead, HttpIn, ServeIn, Served};
-use busbar_kernel::plane_driver::port_auth::{Credentials, Principal, Subject};
+#[cfg(test)]
+use busbar_kernel::plane_driver::port_auth::Subject;
+use busbar_kernel::plane_driver::port_auth::{Credentials, Principal};
 use busbar_kernel::plane_driver::port_billing::{end_of, PortBilling};
 use busbar_kernel::plane_driver::port_egress::{PortUpstream, SessionFacts};
 use busbar_kernel::plane_driver::port_serve::{Ran, SessionRun};
@@ -30,12 +33,15 @@ use super::{DispatchSnapshot, NEST_INPUT_FULL, NEST_PARENT_GONE, NEST_REPLY_MAX,
 const CONSTRAINTS_UNAVAILABLE: &str = "native child target and spend constraints are not available";
 /// A host-bound child whose grant binds a member its route's walk does not reach (bound outside
 /// the group): Approve refuses it, before anything opens.
+#[cfg(test)]
 const SCOPE_DENIED: &str =
     "scope_denied: the child's grant binds no member its route's walk reaches";
 /// A host-bound child whose selected route is not its grant's own (plane, operation and target):
 /// unserved, before anything opens.
+#[cfg(test)]
 const ROUTE_NOT_GRANTED: &str = "native child route is not the one its grant names";
 /// The one audit record of a host-bound child.
+#[cfg(test)]
 const CHILD_AUDIT_ACTION: &str = "hook_child";
 const PARENT_ADMISSION: &str = "native child has no live parent billing admission";
 /// A child nested after its parent's budget is spent: refused, nothing opened, nothing charged.
