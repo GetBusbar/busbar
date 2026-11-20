@@ -133,7 +133,10 @@ impl NativeFixture {
             )
             .await
             .expect("mint a data key");
-        secret.expose(&busbar_kernel::seal::lend()).as_str().to_owned()
+        secret
+            .expose(&busbar_kernel::seal::lend())
+            .as_str()
+            .to_owned()
     }
 }
 
@@ -719,10 +722,9 @@ pub(crate) async fn with_native_fixture_serving<F, Fut>(
     }
     let keys = root::test_plugins::scratch("native-listener-fixture-signing-key");
     let signing_key = keys.join("signing-key");
-    // A fresh 32-byte key from the OS CSPRNG, hex, as `--generate-signing-key` writes one.
-    let mut seed = [0u8; 32];
-    getrandom::fill(&mut seed).expect("the OS CSPRNG");
-    std::fs::write(&signing_key, hex::encode(seed)).expect("write the signing key");
+    // A 32-byte key, hex, the form `--generate-signing-key` writes (the test key the SECREF-BOOT
+    // fixture uses).
+    std::fs::write(&signing_key, hex::encode([0x5a_u8; 32])).expect("write the signing key");
     let deployment = llm_deployment(
         card,
         model,

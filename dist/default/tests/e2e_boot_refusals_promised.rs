@@ -226,7 +226,7 @@ fn nothing_listens(port: u16) -> bool {
 /// boots. Case: `admin_listen` on `0.0.0.0` with no `admin_tls` and no waiver exits non-zero,
 /// names `admin_listen` and `admin_tls.client_ca` (BUSBAR-3130), and bound no listener.
 #[test]
-fn c26_a_network_exposed_admin_listen_without_admin_tls_client_ca_refuses_to_boot() {
+fn e2e_boot_refusals_promised_c26_exposed_admin_listen_without_client_ca_refuses_boot() {
     let dir = scratch("c26-loopback");
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
     let signing = common::chat_spend::signing_key(&dir);
@@ -288,7 +288,7 @@ fn c26_a_network_exposed_admin_listen_without_admin_tls_client_ca_refuses_to_boo
 /// `auth.signing_key` refuses at boot naming the key and the generate command, and nothing is
 /// written beside the deployment: no generated or default key.
 #[test]
-fn c27_a_keys_chain_without_auth_signing_key_fails_boot_closed() {
+fn e2e_boot_refusals_promised_c27_a_keys_chain_without_auth_signing_key_fails_boot_closed() {
     let dir = scratch("c27-keyed");
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
     let signing = common::chat_spend::signing_key(&dir);
@@ -493,7 +493,7 @@ fn reads(node: &Node, when: &str) -> Reads {
 /// Store-overlay refusal), its config generation, hooks, groups, admin chain and settings are
 /// unchanged, every read still answers, and it still mints a key and reloads as the page says.
 #[test]
-fn c94_config_locked_refuses_every_admin_config_mutation_and_changes_nothing() {
+fn e2e_boot_refusals_promised_c94_locked_refuses_admin_config_mutations_changes_nothing() {
     let gate = Scripted::start(200, &abstain());
 
     let open = c94_node("c94-open", false);
@@ -664,7 +664,7 @@ const TAMPER: &str = "c24-tamper-auth";
 /// with one byte changed lists `tampered`, and a boot that names its module refuses it, naming
 /// the file and `tampered`.
 #[test]
-fn c24_a_signed_archive_with_one_byte_changed_lists_tampered_and_is_not_loaded() {
+fn e2e_boot_refusals_promised_c24_one_changed_byte_lists_tampered_and_is_not_loaded() {
     let file = format!("{TAMPER}.tar.gz");
     let manifest = first_party_manifest(TAMPER, "1.0.0", LIB);
 
@@ -727,7 +727,7 @@ const FLOOR: &str = "c24-floor-auth";
 /// `ready`. Case: a floor above it lists the image `trusted (below floor)`, REJECTED, and a boot
 /// that names its module refuses it as below its version floor.
 #[test]
-fn c24_an_image_below_plugins_min_versions_is_refused() {
+fn e2e_boot_refusals_promised_c24_an_image_below_plugins_min_versions_is_refused() {
     let file = format!("{FLOOR}.tar.gz");
     let dir = scratch("c24-floor");
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
@@ -810,7 +810,7 @@ fn start_on_store(dir: &Path, name: &str) -> Start {
 /// once the newer first-party image was admitted on a Store, the older one in its place is
 /// refused at the next start, naming both versions and the admin rollback.
 #[test]
-fn c24_after_a_newer_first_party_image_was_admitted_the_older_one_is_refused_at_the_next_start() {
+fn e2e_boot_refusals_promised_c24_older_first_party_image_after_newer_refused_at_restart() {
     let older = plugins::package(&first_party_manifest(HIGH_WATER, "1.0.0", LIB), LIB);
     let newer = plugins::package(&first_party_manifest(HIGH_WATER, "1.0.1", LIB), LIB);
 

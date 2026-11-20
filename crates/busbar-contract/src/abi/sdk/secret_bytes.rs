@@ -44,11 +44,6 @@ impl SecretBytes {
     pub(crate) fn into_secure(mut self) -> SecureVec {
         SecureVec::from(std::mem::take(&mut self.0))
     }
-
-    /// Transfer the complete allocation to an existing caller-owned wire API. No copy is made.
-    pub(crate) fn into_vec(mut self) -> Vec<u8> {
-        std::mem::take(&mut self.0)
-    }
 }
 
 impl Drop for SecretBytes {

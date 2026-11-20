@@ -853,19 +853,6 @@ pub(crate) mod guarded_reader {
 
     impl Custody for Unwatched {
         fn held(self, what: Held, bytes: &[u8]) {
-            #[cfg(any(test, feature = "test-seal"))]
-            OBSERVER.with(|slot| {
-                if let Some(observe) = slot.get() {
-                    observe(
-                        match what {
-                            Held::View => "parse view",
-                            Held::Key => "parsed key",
-                            Held::Value => "parsed value",
-                        },
-                        bytes,
-                    );
-                }
-            });
             let _ = (what, bytes);
         }
     }
@@ -1088,24 +1075,6 @@ pub(crate) mod guarded_reader {
         Ok(value)
     }
 
-    #[cfg(any(test, feature = "test-seal"))]
-    type Observer = fn(&'static str, &[u8]);
-    #[cfg(any(test, feature = "test-seal"))]
-    thread_local! {
-        static OBSERVER: std::cell::Cell<Option<Observer>> = const { std::cell::Cell::new(None) };
-    }
-    #[cfg(any(test, feature = "test-seal"))]
-    pub(crate) fn observing<T>(observe: Observer, action: impl FnOnce() -> T) -> T {
-        struct Restore(Option<Observer>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                OBSERVER.with(|slot| slot.set(self.0));
-            }
-        }
-        let _restore = Restore(OBSERVER.with(|slot| slot.replace(Some(observe))));
-        action()
-    }
-
     /// A settings JSON value whose strings and object keys wipe on drop, including partially parsed
     /// trees and replaced duplicate values. This is for readable configuration, not extracted secret
     /// responses. Numeric scratch in serde_json is not zeroized.
@@ -1132,12 +1101,6 @@ pub(crate) mod guarded_reader {
     }
 
     impl SettingsValue {
-        /// Mutably visit a configuration value by JSON pointer. Any value moved out must be put
-        /// into another wiping owner by the caller; dropping this document only wipes what remains.
-        pub fn pointer_mut(&mut self, pointer: &str) -> Option<&mut Value> {
-            self.0.pointer_mut(pointer)
-        }
-
         fn object() -> Self {
             Self(Value::Object(serde_json::Map::new()))
         }
@@ -1153,17 +1116,6 @@ pub(crate) mod guarded_reader {
         fn push(&mut self, value: &mut Value) {
             if let Value::Array(items) = &mut self.0 {
                 items.push(std::mem::take(value));
-            }
-        }
-        /// Move a configuration member out, leaving null under its wiping key.
-        pub fn take(&mut self, key: &str) -> Option<Self> {
-            self.0.get_mut(key).map(|value| Self(std::mem::take(value)))
-        }
-        /// Move a configuration string out. The caller owns its cleanup from here.
-        pub fn into_string(mut self) -> Option<String> {
-            match &mut self.0 {
-                Value::String(s) => Some(std::mem::take(s)),
-                _ => None,
             }
         }
     }

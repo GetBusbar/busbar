@@ -91,6 +91,7 @@ auth:
 providers:
   typesafe:
     api_key: {{ env: JEV_PROVIDER_KEY }}
+    auth: bearer
 models: {{}}
 decisions:
   ingress: {{ listen: "127.0.0.1:{decisions}" }}

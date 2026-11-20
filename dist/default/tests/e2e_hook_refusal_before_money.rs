@@ -50,7 +50,12 @@ fn a_refusing_gate_answers_a_billed_route_before_any_money_moves() {
     let node = llm("gate-billed", &upstream, Some(&gate))
         .section("groups:\n  once:\n    limits:\n      - { requests: 1, per: total }\n")
         .boot();
-    let key = node.mint(&json!({ "name": "e2e-gate-billed", "group": "once" }));
+    // Granted the pool it calls: a key naming no pool reaches none (1.6 one-grant rule).
+    let key = node.mint(&json!({
+        "name": "e2e-gate-billed",
+        "group": "once",
+        "allowed_pools": ["e2e"]
+    }));
 
     let refused = post_json(node.data, "/v1/chat/completions", &key.token, CHAT);
 
