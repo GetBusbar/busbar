@@ -1519,6 +1519,9 @@ const FIXTURES: [(&str, &str, Form, &str); 7] = [
     ),
 ];
 
+/// How long a mint waits out the operator's per-minute mutation budget: one window and its turn.
+const MINT_PATIENCE: Duration = Duration::from_secs(70);
+
 /// The forms the table's served rows name (the first five fixtures).
 const SERVED_FORMS: usize = 5;
 
@@ -1632,13 +1635,43 @@ impl Matrix {
         self.members.iter().find(|m| m.form_name == form_name)
     }
 
+    /// A key of its own for one cell. The operator's admin mutations are budgeted per minute
+    /// (BUSBAR-8108, `retryable`, "retry next minute"): a mint the budget refuses is asked again
+    /// once the window has turned, as the answer says, never more than [`MINT_PATIENCE`].
     fn mint(&self) -> Key {
         let n = self.keys.fetch_add(1, Ordering::Relaxed);
-        self.node.mint(&json!({
+        let spec = json!({
             "name": format!("xdialect-mcp-{n}"),
             "allowed_tools": ["*"],
             "audience": format!("http://127.0.0.1:{}/mcp", self.node.data),
-        }))
+        });
+        let deadline = Instant::now() + MINT_PATIENCE;
+        loop {
+            let reply = self
+                .node
+                .operator("POST", "/api/v1/admin/keys", Some(&spec));
+            if reply.status == 429 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+            assert!(
+                reply.status < 300,
+                "the operator mints a key: {} {}",
+                reply.status,
+                reply.text()
+            );
+            let minted = reply.json();
+            let field = |name: &str| {
+                minted[name]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("a minted key states its `{name}`: {minted}"))
+                    .to_owned()
+            };
+            return Key {
+                id: field("id"),
+                token: field("token"),
+            };
+        }
     }
 
     /// The key's sealed records, waited for up to `wait`.
@@ -1984,7 +2017,7 @@ impl Matrix {
         if served_call && records.is_empty() {
             faults.push("check 5: the served call sealed no unit record".to_owned());
         }
-        if let Some(record) = records.first() {
+        if let Some(record) = records.first().filter(|_| answer.get("error").is_none()) {
             let group = if method == "tools/call" {
                 "tools/call"
             } else {
@@ -2303,8 +2336,15 @@ impl Matrix {
         let mut faults = Vec::new();
         let mut differs = BTreeMap::new();
         let groups: BTreeSet<&String> = bills.iter().map(|(g, _, _, _)| g).collect();
-        if !groups.iter().any(|g| g.as_str() == "tools/call") {
-            faults.push("no served tools/call was billed".to_owned());
+        let billed_calls = bills
+            .iter()
+            .filter(|(g, _, _, classes)| g == "tools/call" && classes.contains_key("tool_calls"))
+            .count();
+        if billed_calls == 0 {
+            faults.push(
+                "no served tools/call was billed `tool_calls`: nothing to hold identical"
+                    .to_owned(),
+            );
         }
         for group in groups {
             let of: Vec<&Bill> = bills.iter().filter(|(g, _, _, _)| g == group).collect();
