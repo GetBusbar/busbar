@@ -568,6 +568,14 @@ fn a_1_5_5_network_plaintext_listener_gains_its_acceptance_and_a_warning() {
         "the reason says the upgrade carried it from 1.5.5"
     );
     assert!(
+        CARRIED_LISTEN.contains(&format!("  reason: {CARRIED_LISTENER_REASON}\n")),
+        "the writer emits the reason as one plain line"
+    );
+    assert!(
+        text.contains(CARRIED_LISTEN),
+        "as written in the planned text: {text}"
+    );
+    assert!(
         doc.get("admin_listen_insecure_transport").is_none(),
         "the loopback admin listener gets nothing: {doc:?}"
     );

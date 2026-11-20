@@ -105,8 +105,10 @@ fn a_store_less_1_5_5_config_names_the_store_1_5_5_implied() {
     );
     // 1b always reports the overlay it looked for (package 2); the chain changed nothing of the store.
     assert!(
-        report.iter().all(|line| line.starts_with("overlay: ")
-            || crate::carried_listener_audit(line).is_some()),
+        report
+            .iter()
+            .all(|line| line.starts_with("overlay: ")
+                || crate::carried_listener_audit(line).is_some()),
         "{report:?}"
     );
 }
