@@ -1419,12 +1419,12 @@ const URL_ALIAS: &str = "base_url";
 /// The entry's credential: a secret reference core resolves and hands only to the outbound auth instance its
 /// `auth` binds (a style word resolved to the declaring auth image, D_OUTBOUND_STYLE, or a configured instance).
 /// Core's, never a plane's: the 1.5.5 entry format is unchanged (DESIGN-REVIEW E06-C1).
-pub const LIBRARY_CREDENTIAL_KEY: &str = "api_key";
+const LIBRARY_CREDENTIAL_KEY: &str = "api_key";
 
 /// The keys a providers catalog file (`providers.yaml`, or the file `providers_file:` names) never states: the
 /// credential and the operator's consent. They are written in the operator's own document only, so a catalog
 /// update can never bind a credential or consent to a destination by itself.
-pub const CATALOG_REFUSED_KEYS: &[&str] = &[
+const CATALOG_REFUSED_KEYS: &[&str] = &[
     LIBRARY_CREDENTIAL_KEY,
     "insecure_transport",
     "allow_private",
@@ -1813,7 +1813,7 @@ pub fn judge_library(
 /// The refusal for a catalog file stating `key` in entry `name`: the credential and the consent keys are the
 /// operator's document's alone. Names the file and the key, never the value.
 #[must_use]
-pub fn catalog_key_refusal(file: &str, name: &str, key: &str) -> String {
+fn catalog_key_refusal(file: &str, name: &str, key: &str) -> String {
     format!(
         "{file}: `{name}.{key}`: a providers catalog states endpoints only; `api_key`, `allow_private` and \
          `insecure_transport` are written under `providers.{name}` in config.yaml"
@@ -1965,7 +1965,7 @@ pub fn overlay_library(
 /// One entry: the operator's `over` laid on its shipped `base` key by key. The operator's key wins, an explicit
 /// `null` unsets the default, and two string-to-string maps merge member by member. Generic: no key is named.
 #[must_use]
-pub fn overlay_entry(
+fn overlay_entry(
     base: Option<&busbar_contract::json::Map>,
     over: &busbar_contract::json::Map,
 ) -> busbar_contract::json::Map {
