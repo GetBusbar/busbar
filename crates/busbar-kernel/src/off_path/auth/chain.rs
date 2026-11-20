@@ -94,6 +94,9 @@ impl AuthMiddleware {
             match entry.module.as_str() {
                 crate::config::KEYS_MODULE => {
                     keys_in_chain = true;
+                    // The carriers the keys reader takes a key from are operator config on the
+                    // `keys` entry: a malformed list refuses the build.
+                    cfg.key_carriers()?;
                 }
                 // The built-in member `anonymous` opens no plugin and reads no credential: the
                 // native data chain admits it (`NativeChain::data_with`) under its binding.

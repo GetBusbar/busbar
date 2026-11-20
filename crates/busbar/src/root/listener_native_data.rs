@@ -748,6 +748,8 @@ pub(super) async fn prepare_for(
             Some(handle) => DataPrepareError::HeldNode { error, handle },
             None => DataPrepareError::Input(error),
         })?;
+    // The id the unit's sealed record carries: every answer of this unit is stamped with it.
+    let unit_id = node.unit_id(unit.ctx.key);
     let result: Result<DataResponse, InputError> = async {
         let callback_billing = billing.clone();
         let callback_slot = ordinary.clone();

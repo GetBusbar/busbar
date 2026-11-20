@@ -6,7 +6,7 @@
 //! An HTTP exchange hands the connection its whole request at the open, so `Exchange::write`
 //! refuses any later bytes. A WebSocket exchange is the opposite: its open is the handshake, and
 //! everything after the 101 is messages, both ways, until one side closes. The states are
-//! `crate::outbound::ws::Upstream`; this file is where the exchange and the connection use them.
+//! `crate::outbound::upgraded::Upstream`; this file is where the exchange and the connection use them.
 //!
 //! DECLARED by `native_conns.rs`: `Exchange::ws` is set by `open_native` for a WebSocket carrier,
 //! `Exchange::write` and `Exchange::read` call the two functions below.
@@ -20,7 +20,7 @@ use super::{Exchange, State};
 
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
-use crate::outbound::ws::{Kind, Message, Refusal, Upstream};
+use crate::outbound::upgraded::{Kind, Message, Refusal, Upstream};
 
 /// WHAT THE READS OF A WEBSOCKET ENTRY STATED, for the connection table's reader
 /// (`PollConns::message_text`, `PollConns::close_code`): the kind of the message the body piece last read
