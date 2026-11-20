@@ -16,7 +16,7 @@ use busbar_contract::services::codes::{
     DEST_INTERNAL, DEST_METADATA, DEST_NO_HOST, DEST_OBFUSCATED, DEST_PLAINTEXT, DEST_SCHEME,
     DEST_UNRESOLVABLE,
 };
-use busbar_contract::services::{HostServices, Later, Ran, Stored};
+use busbar_contract::services::{Later, Ran, Stored};
 use busbar_core_connector::guard::{Guard, Resolve, Resolved};
 use busbar_core_connector::process::GuardJudge;
 use busbar_kernel::host_services::KernelServices as Host;
