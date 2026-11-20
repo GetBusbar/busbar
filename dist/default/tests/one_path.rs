@@ -240,10 +240,7 @@ identity-providers:
 auth:
   chain: {chain}
   admin_auth: [admin-tokens]
-  role_bindings:
-    anonymous:
-      "*": {binding}
-providers:
+{bindings}providers:
 {keyed}models:
 {models}pools:
 {pools}# The base upstream is plaintext loopback: only the llm plane's own audited acceptance admits that dial.
@@ -251,7 +248,11 @@ llm:
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 {streams}{tools}{agents}"#,
             chain = shape.chain,
-            binding = shape.binding,
+            bindings = if shape.binding.is_empty() {
+                String::new()
+            } else {
+                format!("  role_bindings:\n    anonymous:\n      \"*\": {}\n", shape.binding)
+            },
             streams = streams_section(""),
         ),
     )
