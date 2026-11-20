@@ -309,8 +309,9 @@ fn the_generator_refuses_every_retired_axis() {
             "[features]\nrow = []\n[package.metadata.busbar.linked]\nrow = \"busbar-example\"\n\
              [package.metadata.busbar.linked-axes]\nrow = \"min3-images {axis}\"\n"
         );
-        let refused = std::panic::catch_unwind(|| linked_source(&manifest, &|_| true))
-            .expect_err(&format!("a row on the retired `{axis}` axis must be refused"));
+        let refused = std::panic::catch_unwind(|| linked_source(&manifest, &|_| true)).expect_err(
+            &format!("a row on the retired `{axis}` axis must be refused"),
+        );
         let message = refused
             .downcast_ref::<String>()
             .cloned()

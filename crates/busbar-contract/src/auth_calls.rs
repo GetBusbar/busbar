@@ -254,25 +254,6 @@ pub struct LoginCallback {
     pub login: CompleteLogin,
 }
 
-/// One `begin_login` or `complete_login` in flight. Dropping it before it answered abandons it.
-pub trait LoginCall: Future<Output = LoginOutcome> + Send + Unpin {
-    /// The answer, if it has arrived; never waits.
-    fn settled(&mut self) -> Option<LoginOutcome>;
-
-    /// Whether the step's answer is a FAULT: the plugin broke its contract (a caught panic, a
-    fn faulted(&self) -> bool {
-        false
-    }
-
-    /// Why a declined credential was declined, when the plugin said
-    /// (`crate::abi::auth::EXT_REJECT_HINT` on a `LOGIN_BAD_CREDENTIAL` reply). The host acts on it
-    /// (it stops forwarding attempts for the account) and never shows it to the client. `None`
-    /// before the step answered, for any other answer, and when the plugin stated nothing.
-    fn reject_hint(&self) -> Option<RejectHint> {
-        None
-    }
-}
-
 /// What a plugin may say about WHY it declined a credential (`complete_login`'s reply extension
 /// `crate::abi::auth::EXT_REJECT_HINT`). Additive: a plugin that states nothing is a plain decline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,7 +264,8 @@ pub enum RejectHint {
     Throttled,
 }
 
-/// A login step answered before anything crossed.
+/// One `begin_login` or `complete_login` step, answered before anything crossed. Dropping it
+/// before it answered abandons it. It is `Send + Unpin`, as the kernel awaits it.
 #[derive(Debug)]
 pub struct LoginSettled(pub Option<LoginOutcome>);
 
@@ -297,9 +279,24 @@ impl Future for LoginSettled {
     }
 }
 
-impl LoginCall for LoginSettled {
-    fn settled(&mut self) -> Option<LoginOutcome> {
+impl LoginSettled {
+    /// The answer, if it has arrived; never waits.
+    pub fn settled(&mut self) -> Option<LoginOutcome> {
         Some(self.0.take().unwrap_or(LoginOutcome::Reject))
+    }
+
+    /// Whether the step's answer is a FAULT: the plugin broke its contract (a caught panic). A
+    /// step answered before anything crossed never faulted.
+    pub fn faulted(&self) -> bool {
+        false
+    }
+
+    /// Why a declined credential was declined, when the plugin said
+    /// (`crate::abi::auth::EXT_REJECT_HINT` on a `LOGIN_BAD_CREDENTIAL` reply). The host acts on it
+    /// (it stops forwarding attempts for the account) and never shows it to the client. `None`:
+    /// a step answered before anything crossed carries no plugin statement.
+    pub fn reject_hint(&self) -> Option<RejectHint> {
+        None
     }
 }
 
