@@ -1369,6 +1369,41 @@ mod declare_open_refusals {
         );
         assert!(dialled(&listener, LANDS), "and is dialled");
         connector.close(OWNER, conn).unwrap();
+
+        // Accepted, but the located address is not loopback (a public address the guard admits): the credential
+        // is refused at the judged address, before anything is dialled or audited as admitted.
+        let public = "93.184.216.34:8080";
+        let public_target = format!("http://{public}/v1");
+        assert_eq!(
+            DeclaredConns::open_request(
+                &connector,
+                OWNER,
+                NEED,
+                &desc(&public_target),
+                true,
+                5_000
+            )
+            .map(drop),
+            Err(ConnError::AuthRefused),
+            "a credential in clear to an address that is not loopback is refused whatever was accepted"
+        );
+        assert_eq!(
+            connector.refusal(OWNER, NEED),
+            Some(NeedRefusal::Policy(refusal_text::PLAINTEXT))
+        );
+        assert_eq!(
+            judge.asked(),
+            vec![
+                (addr.to_string(), EGRESS_DEFAULT),
+                (public.to_owned(), EGRESS_DEFAULT)
+            ],
+            "judged on its located address, once"
+        );
+        assert!(
+            crate::conns::native_conns::audited::naming(public).is_empty(),
+            "nothing dialled: no credential admitted in clear"
+        );
+        assert!(!dialled(&listener, SETTLE), "no refusal dialled");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
