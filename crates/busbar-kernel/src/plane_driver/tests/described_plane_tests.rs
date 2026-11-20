@@ -18,6 +18,7 @@ fn a_described_plane_s_row_is_built_from_its_describe_alone() {
             (PER_REQUEST, "count"),
         ],
         legacy: false,
+        dialects: &[],
     });
     assert_eq!(decl.key, "probe-instance");
     assert_eq!(decl.config_section, "widgets");
@@ -63,6 +64,7 @@ fn the_plane_declaring_legacy_names_is_the_fallback_and_a_kindless_one_is_named_
         kinds: &[],
         classes: &[(PER_SESSION, "count"), (PER_REQUEST, "count")],
         legacy: true,
+        dialects: &[],
     });
     assert!(decl.fallback);
     assert_eq!(decl.subject_noun, "probe-legacy");
